@@ -1,0 +1,645 @@
+use std::collections::HashMap;
+
+pub fn adler32(data: &[u8]) -> u32 {
+    let mut a: u32 = 1;
+    let mut b: u32 = 0;
+    for &byte in data {
+        a = (a + byte as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    (b << 16) | a
+}
+
+pub struct BinaryReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> BinaryReader<'a> {
+    pub fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
+    }
+
+    pub fn at(data: &'a [u8], pos: usize) -> Self {
+        Self { data, pos }
+    }
+
+    pub fn pos(&self) -> usize {
+        self.pos
+    }
+
+    pub fn set_pos(&mut self, pos: usize) {
+        self.pos = pos;
+    }
+
+    pub fn read_u8(&mut self) -> Result<u8, String> {
+        if self.pos >= self.data.len() {
+            return Err("Unexpected end of data".to_string());
+        }
+        let val = self.data[self.pos];
+        self.pos += 1;
+        Ok(val)
+    }
+
+    pub fn read_u16(&mut self) -> Result<u16, String> {
+        if self.pos + 2 > self.data.len() {
+            return Err("Unexpected end of data".to_string());
+        }
+        let val = u16::from_le_bytes([self.data[self.pos], self.data[self.pos + 1]]);
+        self.pos += 2;
+        Ok(val)
+    }
+
+    pub fn read_u32(&mut self) -> Result<u32, String> {
+        if self.pos + 4 > self.data.len() {
+            return Err("Unexpected end of data".to_string());
+        }
+        let val = u32::from_le_bytes([
+            self.data[self.pos],
+            self.data[self.pos + 1],
+            self.data[self.pos + 2],
+            self.data[self.pos + 3],
+        ]);
+        self.pos += 4;
+        Ok(val)
+    }
+
+    pub fn read_uleb128(&mut self) -> Result<u32, String> {
+        let mut result: u32 = 0;
+        let mut shift = 0;
+        loop {
+            let byte = self.read_u8()?;
+            result |= ((byte & 0x7f) as u32) << shift;
+            if (byte & 0x80) == 0 {
+                break;
+            }
+            shift += 7;
+            if shift >= 35 {
+                return Err("Malformed ULEB128".to_string());
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn read_sleb128(&mut self) -> Result<i32, String> {
+        let mut result: i32 = 0;
+        let mut shift = 0;
+        let mut byte;
+        loop {
+            byte = self.read_u8()?;
+            result |= ((byte & 0x7f) as i32) << shift;
+            shift += 7;
+            if (byte & 0x80) == 0 {
+                break;
+            }
+            if shift >= 35 {
+                return Err("Malformed SLEB128".to_string());
+            }
+        }
+        if shift < 32 && (byte & 0x40) != 0 {
+            result |= -1 << shift;
+        }
+        Ok(result)
+    }
+
+    pub fn read_mutf8(&mut self) -> Result<String, String> {
+        let _utf16_size = self.read_uleb128()?;
+        let mut bytes = Vec::new();
+        loop {
+            let b = self.read_u8()?;
+            if b == 0 {
+                break;
+            }
+            bytes.push(b);
+        }
+
+        let mut out = String::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            let b1 = bytes[i];
+            i += 1;
+            if b1 < 0x80 {
+                out.push(b1 as char);
+            } else if (b1 & 0xe0) == 0xc0 {
+                if i >= bytes.len() {
+                    return Err("Truncated MUTF-8 sequence".to_string());
+                }
+                let b2 = bytes[i];
+                i += 1;
+                let ch = (((b1 & 0x1f) as u16) << 6) | ((b2 & 0x3f) as u16);
+                out.push(char::from_u32(ch as u32).unwrap_or('\u{FFFD}'));
+            } else if (b1 & 0xf0) == 0xe0 {
+                if i + 1 >= bytes.len() {
+                    return Err("Truncated MUTF-8 sequence".to_string());
+                }
+                let b2 = bytes[i];
+                let b3 = bytes[i + 1];
+                i += 2;
+                let ch = (((b1 & 0x0f) as u32) << 12)
+                    | (((b2 & 0x3f) as u32) << 6)
+                    | ((b3 & 0x3f) as u32);
+                out.push(char::from_u32(ch).unwrap_or('\u{FFFD}'));
+            } else {
+                out.push('\u{FFFD}');
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DexHeader {
+    pub magic: [u8; 8],
+    pub checksum: u32,
+    pub signature: [u8; 20],
+    pub file_size: u32,
+    pub header_size: u32,
+    pub endian_tag: u32,
+    pub link_size: u32,
+    pub link_off: u32,
+    pub map_off: u32,
+    pub string_ids_size: u32,
+    pub string_ids_off: u32,
+    pub type_ids_size: u32,
+    pub type_ids_off: u32,
+    pub proto_ids_size: u32,
+    pub proto_ids_off: u32,
+    pub field_ids_size: u32,
+    pub field_ids_off: u32,
+    pub method_ids_size: u32,
+    pub method_ids_off: u32,
+    pub class_defs_size: u32,
+    pub class_defs_off: u32,
+    pub data_size: u32,
+    pub data_off: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProtoId {
+    pub shorty_idx: u32,
+    pub return_type_idx: u32,
+    pub parameters: Vec<u16>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FieldId {
+    pub class_idx: u16,
+    pub type_idx: u16,
+    pub name_idx: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct MethodId {
+    pub class_idx: u16,
+    pub proto_idx: u16,
+    pub name_idx: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct EncodedField {
+    pub field_idx: u32,
+    pub access_flags: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct EncodedMethod {
+    pub method_idx: u32,
+    pub access_flags: u32,
+    pub code_off: u32,
+    pub code: Option<CodeItem>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TryItem {
+    pub start_addr: u32,
+    pub insn_count: u16,
+    pub handler_off: u16,
+}
+
+#[derive(Debug, Clone)]
+pub struct CatchHandler {
+    pub offset: u16,
+    pub pairs: Vec<(u32, u32)>,
+    pub catch_all_addr: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CodeItem {
+    pub registers_size: u16,
+    pub ins_size: u16,
+    pub outs_size: u16,
+    pub tries_size: u16,
+    pub debug_info_off: u32,
+    pub insns_size: u32,
+    pub insns: Vec<u16>,
+    pub tries: Vec<TryItem>,
+    pub handlers: Vec<CatchHandler>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClassDef {
+    pub class_idx: u32,
+    pub access_flags: u32,
+    pub superclass_idx: u32,
+    pub interfaces: Vec<u16>,
+    pub source_file_idx: u32,
+    pub annotations_off: u32,
+    pub class_data_off: u32,
+    pub static_values_off: u32,
+    pub static_fields: Vec<EncodedField>,
+    pub instance_fields: Vec<EncodedField>,
+    pub direct_methods: Vec<EncodedMethod>,
+    pub virtual_methods: Vec<EncodedMethod>,
+}
+
+pub struct DexFile {
+    pub header: DexHeader,
+    pub strings: Vec<String>,
+    pub types: Vec<u32>,
+    pub protos: Vec<ProtoId>,
+    pub fields: Vec<FieldId>,
+    pub methods: Vec<MethodId>,
+    pub class_defs: Vec<ClassDef>,
+    class_map: HashMap<String, usize>,
+}
+
+impl DexFile {
+    pub fn parse(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() < 112 {
+            return Err("Invalid DEX file: smaller than header size".to_string());
+        }
+
+        let magic = &bytes[0..8];
+        if magic != b"dex\n035\0"
+            && magic != b"dex\n037\0"
+            && magic != b"dex\n038\0"
+            && magic != b"dex\n039\0"
+        {
+            return Err("Invalid or unsupported DEX magic".to_string());
+        }
+
+        let calculated_checksum = adler32(&bytes[12..]);
+        let mut reader = BinaryReader::new(bytes);
+
+        let mut magic_arr = [0u8; 8];
+        magic_arr.copy_from_slice(&bytes[0..8]);
+        reader.set_pos(8);
+        let checksum = reader.read_u32()?;
+        if checksum != calculated_checksum {
+            return Err("DEX Adler32 checksum mismatch".to_string());
+        }
+
+        let mut signature = [0u8; 20];
+        signature.copy_from_slice(&bytes[12..32]);
+        reader.set_pos(32);
+
+        let file_size = reader.read_u32()?;
+        let header_size = reader.read_u32()?;
+        let endian_tag = reader.read_u32()?;
+        let link_size = reader.read_u32()?;
+        let link_off = reader.read_u32()?;
+        let map_off = reader.read_u32()?;
+        let string_ids_size = reader.read_u32()?;
+        let string_ids_off = reader.read_u32()?;
+        let type_ids_size = reader.read_u32()?;
+        let type_ids_off = reader.read_u32()?;
+        let proto_ids_size = reader.read_u32()?;
+        let proto_ids_off = reader.read_u32()?;
+        let field_ids_size = reader.read_u32()?;
+        let field_ids_off = reader.read_u32()?;
+        let method_ids_size = reader.read_u32()?;
+        let method_ids_off = reader.read_u32()?;
+        let class_defs_size = reader.read_u32()?;
+        let class_defs_off = reader.read_u32()?;
+        let data_size = reader.read_u32()?;
+        let data_off = reader.read_u32()?;
+
+        let header = DexHeader {
+            magic: magic_arr,
+            checksum,
+            signature,
+            file_size,
+            header_size,
+            endian_tag,
+            link_size,
+            link_off,
+            map_off,
+            string_ids_size,
+            string_ids_off,
+            type_ids_size,
+            type_ids_off,
+            proto_ids_size,
+            proto_ids_off,
+            field_ids_size,
+            field_ids_off,
+            method_ids_size,
+            method_ids_off,
+            class_defs_size,
+            class_defs_off,
+            data_size,
+            data_off,
+        };
+
+        let mut strings = Vec::with_capacity(string_ids_size as usize);
+        for i in 0..string_ids_size {
+            let offset_pos = (string_ids_off + i * 4) as usize;
+            let mut off_reader = BinaryReader::at(bytes, offset_pos);
+            let str_off = off_reader.read_u32()? as usize;
+            let mut str_reader = BinaryReader::at(bytes, str_off);
+            strings.push(str_reader.read_mutf8()?);
+        }
+
+        let mut types = Vec::with_capacity(type_ids_size as usize);
+        for i in 0..type_ids_size {
+            let offset_pos = (type_ids_off + i * 4) as usize;
+            let mut type_reader = BinaryReader::at(bytes, offset_pos);
+            types.push(type_reader.read_u32()?);
+        }
+
+        let mut protos = Vec::with_capacity(proto_ids_size as usize);
+        for i in 0..proto_ids_size {
+            let offset_pos = (proto_ids_off + i * 12) as usize;
+            let mut proto_reader = BinaryReader::at(bytes, offset_pos);
+            let shorty_idx = proto_reader.read_u32()?;
+            let return_type_idx = proto_reader.read_u32()?;
+            let parameters_off = proto_reader.read_u32()? as usize;
+
+            let mut parameters = Vec::new();
+            if parameters_off != 0 {
+                let mut params_reader = BinaryReader::at(bytes, parameters_off);
+                let count = params_reader.read_u32()?;
+                for _ in 0..count {
+                    parameters.push(params_reader.read_u16()?);
+                }
+            }
+
+            protos.push(ProtoId {
+                shorty_idx,
+                return_type_idx,
+                parameters,
+            });
+        }
+
+        let mut fields = Vec::with_capacity(field_ids_size as usize);
+        for i in 0..field_ids_size {
+            let offset_pos = (field_ids_off + i * 8) as usize;
+            let mut field_reader = BinaryReader::at(bytes, offset_pos);
+            fields.push(FieldId {
+                class_idx: field_reader.read_u16()?,
+                type_idx: field_reader.read_u16()?,
+                name_idx: field_reader.read_u32()?,
+            });
+        }
+
+        let mut methods = Vec::with_capacity(method_ids_size as usize);
+        for i in 0..method_ids_size {
+            let offset_pos = (method_ids_off + i * 8) as usize;
+            let mut meth_reader = BinaryReader::at(bytes, offset_pos);
+            methods.push(MethodId {
+                class_idx: meth_reader.read_u16()?,
+                proto_idx: meth_reader.read_u16()?,
+                name_idx: meth_reader.read_u32()?,
+            });
+        }
+
+        let mut class_defs = Vec::with_capacity(class_defs_size as usize);
+        for i in 0..class_defs_size {
+            let offset_pos = (class_defs_off + i * 32) as usize;
+            let mut def_reader = BinaryReader::at(bytes, offset_pos);
+            let class_idx = def_reader.read_u32()?;
+            let access_flags = def_reader.read_u32()?;
+            let superclass_idx = def_reader.read_u32()?;
+            let interfaces_off = def_reader.read_u32()? as usize;
+            let source_file_idx = def_reader.read_u32()?;
+            let annotations_off = def_reader.read_u32()?;
+            let class_data_off = def_reader.read_u32()? as usize;
+            let static_values_off = def_reader.read_u32()?;
+
+            let mut interfaces = Vec::new();
+            if interfaces_off != 0 {
+                let mut iface_reader = BinaryReader::at(bytes, interfaces_off);
+                let count = iface_reader.read_u32()?;
+                for _ in 0..count {
+                    interfaces.push(iface_reader.read_u16()?);
+                }
+            }
+
+            let mut static_fields = Vec::new();
+            let mut instance_fields = Vec::new();
+            let mut direct_methods = Vec::new();
+            let mut virtual_methods = Vec::new();
+
+            if class_data_off != 0 {
+                let mut data_reader = BinaryReader::at(bytes, class_data_off);
+                let static_fields_size = data_reader.read_uleb128()?;
+                let instance_fields_size = data_reader.read_uleb128()?;
+                let direct_methods_size = data_reader.read_uleb128()?;
+                let virtual_methods_size = data_reader.read_uleb128()?;
+
+                let mut last_idx = 0;
+                for _ in 0..static_fields_size {
+                    let diff = data_reader.read_uleb128()?;
+                    last_idx += diff;
+                    let flags = data_reader.read_uleb128()?;
+                    static_fields.push(EncodedField {
+                        field_idx: last_idx,
+                        access_flags: flags,
+                    });
+                }
+
+                last_idx = 0;
+                for _ in 0..instance_fields_size {
+                    let diff = data_reader.read_uleb128()?;
+                    last_idx += diff;
+                    let flags = data_reader.read_uleb128()?;
+                    instance_fields.push(EncodedField {
+                        field_idx: last_idx,
+                        access_flags: flags,
+                    });
+                }
+
+                last_idx = 0;
+                for _ in 0..direct_methods_size {
+                    let diff = data_reader.read_uleb128()?;
+                    last_idx += diff;
+                    let flags = data_reader.read_uleb128()?;
+                    let code_off = data_reader.read_uleb128()?;
+                    let code = if code_off != 0 {
+                        Some(Self::parse_code_item(bytes, code_off as usize)?)
+                    } else {
+                        None
+                    };
+                    direct_methods.push(EncodedMethod {
+                        method_idx: last_idx,
+                        access_flags: flags,
+                        code_off,
+                        code,
+                    });
+                }
+
+                last_idx = 0;
+                for _ in 0..virtual_methods_size {
+                    let diff = data_reader.read_uleb128()?;
+                    last_idx += diff;
+                    let flags = data_reader.read_uleb128()?;
+                    let code_off = data_reader.read_uleb128()?;
+                    let code = if code_off != 0 {
+                        Some(Self::parse_code_item(bytes, code_off as usize)?)
+                    } else {
+                        None
+                    };
+                    virtual_methods.push(EncodedMethod {
+                        method_idx: last_idx,
+                        access_flags: flags,
+                        code_off,
+                        code,
+                    });
+                }
+            }
+
+            class_defs.push(ClassDef {
+                class_idx,
+                access_flags,
+                superclass_idx,
+                interfaces,
+                source_file_idx,
+                annotations_off,
+                class_data_off: class_data_off as u32,
+                static_values_off,
+                static_fields,
+                instance_fields,
+                direct_methods,
+                virtual_methods,
+            });
+        }
+
+        let mut class_map = HashMap::new();
+        for (i, def) in class_defs.iter().enumerate() {
+            let str_idx = types[def.class_idx as usize] as usize;
+            if str_idx < strings.len() {
+                class_map.insert(strings[str_idx].clone(), i);
+            }
+        }
+
+        Ok(Self {
+            header,
+            strings,
+            types,
+            protos,
+            fields,
+            methods,
+            class_defs,
+            class_map,
+        })
+    }
+
+    fn parse_code_item(bytes: &[u8], offset: usize) -> Result<CodeItem, String> {
+        let mut reader = BinaryReader::at(bytes, offset);
+        let registers_size = reader.read_u16()?;
+        let ins_size = reader.read_u16()?;
+        let outs_size = reader.read_u16()?;
+        let tries_size = reader.read_u16()?;
+        let debug_info_off = reader.read_u32()?;
+        let insns_size = reader.read_u32()?;
+
+        let mut insns = Vec::with_capacity(insns_size as usize);
+        for _ in 0..insns_size {
+            insns.push(reader.read_u16()?);
+        }
+
+        let mut tries = Vec::new();
+        let mut handlers = Vec::new();
+
+        if tries_size > 0 {
+            if insns_size % 2 == 1 {
+                let _pad = reader.read_u16()?;
+            }
+
+            for _ in 0..tries_size {
+                tries.push(TryItem {
+                    start_addr: reader.read_u32()?,
+                    insn_count: reader.read_u16()?,
+                    handler_off: reader.read_u16()?,
+                });
+            }
+
+            let handlers_base = reader.pos();
+            let handlers_count = reader.read_uleb128()?;
+            for _ in 0..handlers_count {
+                let handler_offset = (reader.pos() - handlers_base) as u16;
+                let size = reader.read_sleb128()?;
+                let abs_size = size.unsigned_abs();
+                let mut pairs = Vec::with_capacity(abs_size as usize);
+                for _ in 0..abs_size {
+                    let type_idx = reader.read_uleb128()?;
+                    let addr = reader.read_uleb128()?;
+                    pairs.push((type_idx, addr));
+                }
+                let catch_all_addr = if size <= 0 {
+                    Some(reader.read_uleb128()?)
+                } else {
+                    None
+                };
+                handlers.push(CatchHandler {
+                    offset: handler_offset,
+                    pairs,
+                    catch_all_addr,
+                });
+            }
+        }
+
+        Ok(CodeItem {
+            registers_size,
+            ins_size,
+            outs_size,
+            tries_size,
+            debug_info_off,
+            insns_size,
+            insns,
+            tries,
+            handlers,
+        })
+    }
+
+    pub fn get_string(&self, idx: u32) -> Option<&str> {
+        self.strings.get(idx as usize).map(|s| s.as_str())
+    }
+
+    pub fn get_type_name(&self, type_idx: u32) -> Option<&str> {
+        let str_idx = *self.types.get(type_idx as usize)?;
+        self.get_string(str_idx)
+    }
+
+    pub fn get_field(&self, field_idx: u32) -> Option<(&str, &str, &str)> {
+        let field = self.fields.get(field_idx as usize)?;
+        let class_name = self.get_type_name(field.class_idx as u32)?;
+        let type_name = self.get_type_name(field.type_idx as u32)?;
+        let name = self.get_string(field.name_idx)?;
+        Some((class_name, type_name, name))
+    }
+
+    pub fn get_method(&self, method_idx: u32) -> Option<(&str, &str, &ProtoId)> {
+        let method = self.methods.get(method_idx as usize)?;
+        let class_name = self.get_type_name(method.class_idx as u32)?;
+        let name = self.get_string(method.name_idx)?;
+        let proto = self.protos.get(method.proto_idx as usize)?;
+        Some((class_name, name, proto))
+    }
+
+    pub fn find_class(&self, descriptor: &str) -> Option<&ClassDef> {
+        let idx = self.class_map.get(descriptor)?;
+        self.class_defs.get(*idx)
+    }
+
+    pub fn get_proto_signature(&self, proto: &ProtoId) -> Option<String> {
+        let ret = self.get_type_name(proto.return_type_idx)?;
+        let mut sig = String::from("(");
+        for &param_idx in &proto.parameters {
+            let param_type = self.get_type_name(param_idx as u32)?;
+            sig.push_str(param_type);
+        }
+        sig.push(')');
+        sig.push_str(ret);
+        Some(sig)
+    }
+}

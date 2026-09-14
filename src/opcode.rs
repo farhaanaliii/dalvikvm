@@ -1,0 +1,1063 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Opcode {
+    Nop = 0x00,
+    Move = 0x01,
+    MoveFrom16 = 0x02,
+    Move16 = 0x03,
+    MoveWide = 0x04,
+    MoveWideFrom16 = 0x05,
+    MoveWide16 = 0x06,
+    MoveObject = 0x07,
+    MoveObjectFrom16 = 0x08,
+    MoveObject16 = 0x09,
+    MoveResult = 0x0a,
+    MoveResultWide = 0x0b,
+    MoveResultObject = 0x0c,
+    MoveException = 0x0d,
+    ReturnVoid = 0x0e,
+    Return = 0x0f,
+    ReturnWide = 0x10,
+    ReturnObject = 0x11,
+    Const4 = 0x12,
+    Const16 = 0x13,
+    Const = 0x14,
+    ConstHigh16 = 0x15,
+    ConstWide16 = 0x16,
+    ConstWide32 = 0x17,
+    ConstWide = 0x18,
+    ConstWideHigh16 = 0x19,
+    ConstString = 0x1a,
+    ConstStringJumbo = 0x1b,
+    ConstClass = 0x1c,
+    MonitorEnter = 0x1d,
+    MonitorExit = 0x1e,
+    CheckCast = 0x1f,
+    InstanceOf = 0x20,
+    ArrayLength = 0x21,
+    NewInstance = 0x22,
+    NewArray = 0x23,
+    FilledNewArray = 0x24,
+    FilledNewArrayRange = 0x25,
+    FillArrayData = 0x26,
+    Throw = 0x27,
+    Goto = 0x28,
+    Goto16 = 0x29,
+    Goto32 = 0x2a,
+    PackedSwitch = 0x2b,
+    SparseSwitch = 0x2c,
+    CmplFloat = 0x2d,
+    CmpgFloat = 0x2e,
+    CmplDouble = 0x2f,
+    CmpgDouble = 0x30,
+    CmpLong = 0x31,
+    IfEq = 0x32,
+    IfNe = 0x33,
+    IfLt = 0x34,
+    IfGe = 0x35,
+    IfGt = 0x36,
+    IfLe = 0x37,
+    IfEqz = 0x38,
+    IfNez = 0x39,
+    IfLtz = 0x3a,
+    IfGez = 0x3b,
+    IfGtz = 0x3c,
+    IfLez = 0x3d,
+    Aget = 0x44,
+    AgetWide = 0x45,
+    AgetObject = 0x46,
+    AgetBoolean = 0x47,
+    AgetByte = 0x48,
+    AgetChar = 0x49,
+    AgetShort = 0x4a,
+    Aput = 0x4b,
+    AputWide = 0x4c,
+    AputObject = 0x4d,
+    AputBoolean = 0x4e,
+    AputByte = 0x4f,
+    AputChar = 0x50,
+    AputShort = 0x51,
+    Iget = 0x52,
+    IgetWide = 0x53,
+    IgetObject = 0x54,
+    IgetBoolean = 0x55,
+    IgetByte = 0x56,
+    IgetChar = 0x57,
+    IgetShort = 0x58,
+    Iput = 0x59,
+    IputWide = 0x5a,
+    IputObject = 0x5b,
+    IputBoolean = 0x5c,
+    IputByte = 0x5d,
+    IputChar = 0x5e,
+    IputShort = 0x5f,
+    Sget = 0x60,
+    SgetWide = 0x61,
+    SgetObject = 0x62,
+    SgetBoolean = 0x63,
+    SgetByte = 0x64,
+    SgetChar = 0x65,
+    SgetShort = 0x66,
+    Sput = 0x67,
+    SputWide = 0x68,
+    SputObject = 0x69,
+    SputBoolean = 0x6a,
+    SputByte = 0x6b,
+    SputChar = 0x6c,
+    SputShort = 0x6d,
+    InvokeVirtual = 0x6e,
+    InvokeSuper = 0x6f,
+    InvokeDirect = 0x70,
+    InvokeStatic = 0x71,
+    InvokeInterface = 0x72,
+    InvokeVirtualRange = 0x74,
+    InvokeSuperRange = 0x75,
+    InvokeDirectRange = 0x76,
+    InvokeStaticRange = 0x77,
+    InvokeInterfaceRange = 0x78,
+    NegInt = 0x7b,
+    NotInt = 0x7c,
+    NegLong = 0x7d,
+    NotLong = 0x7e,
+    NegFloat = 0x7f,
+    NegDouble = 0x80,
+    IntToLong = 0x81,
+    IntToFloat = 0x82,
+    IntToDouble = 0x83,
+    LongToInt = 0x84,
+    LongToFloat = 0x85,
+    LongToDouble = 0x86,
+    FloatToInt = 0x87,
+    FloatToLong = 0x88,
+    FloatToDouble = 0x89,
+    DoubleToInt = 0x8a,
+    DoubleToLong = 0x8b,
+    DoubleToFloat = 0x8c,
+    IntToByte = 0x8d,
+    IntToChar = 0x8e,
+    IntToShort = 0x8f,
+    AddInt = 0x90,
+    SubInt = 0x91,
+    MulInt = 0x92,
+    DivInt = 0x93,
+    RemInt = 0x94,
+    AndInt = 0x95,
+    OrInt = 0x96,
+    XorInt = 0x97,
+    ShlInt = 0x98,
+    ShrInt = 0x99,
+    UshrInt = 0x9a,
+    AddLong = 0x9b,
+    SubLong = 0x9c,
+    MulLong = 0x9d,
+    DivLong = 0x9e,
+    RemLong = 0x9f,
+    AndLong = 0xa0,
+    OrLong = 0xa1,
+    XorLong = 0xa2,
+    ShlLong = 0xa3,
+    ShrLong = 0xa4,
+    UshrLong = 0xa5,
+    AddFloat = 0xa6,
+    SubFloat = 0xa7,
+    MulFloat = 0xa8,
+    DivFloat = 0xa9,
+    RemFloat = 0xaa,
+    AddDouble = 0xab,
+    SubDouble = 0xac,
+    MulDouble = 0xad,
+    DivDouble = 0xae,
+    RemDouble = 0xaf,
+    AddInt2Addr = 0xb0,
+    SubInt2Addr = 0xb1,
+    MulInt2Addr = 0xb2,
+    DivInt2Addr = 0xb3,
+    RemInt2Addr = 0xb4,
+    AndInt2Addr = 0xb5,
+    OrInt2Addr = 0xb6,
+    XorInt2Addr = 0xb7,
+    ShlInt2Addr = 0xb8,
+    ShrInt2Addr = 0xb9,
+    UshrInt2Addr = 0xba,
+    AddLong2Addr = 0xbb,
+    SubLong2Addr = 0xbc,
+    MulLong2Addr = 0xbd,
+    DivLong2Addr = 0xbe,
+    RemLong2Addr = 0xbf,
+    AndLong2Addr = 0xc0,
+    OrLong2Addr = 0xc1,
+    XorLong2Addr = 0xc2,
+    ShlLong2Addr = 0xc3,
+    ShrLong2Addr = 0xc4,
+    UshrLong2Addr = 0xc5,
+    AddFloat2Addr = 0xc6,
+    SubFloat2Addr = 0xc7,
+    MulFloat2Addr = 0xc8,
+    DivFloat2Addr = 0xc9,
+    RemFloat2Addr = 0xca,
+    AddDouble2Addr = 0xcb,
+    SubDouble2Addr = 0xcc,
+    MulDouble2Addr = 0xcd,
+    DivDouble2Addr = 0xce,
+    RemDouble2Addr = 0xcf,
+    AddIntLit16 = 0xd0,
+    RsubInt = 0xd1,
+    MulIntLit16 = 0xd2,
+    DivIntLit16 = 0xd3,
+    RemIntLit16 = 0xd4,
+    AndIntLit16 = 0xd5,
+    OrIntLit16 = 0xd6,
+    XorIntLit16 = 0xd7,
+    AddIntLit8 = 0xd8,
+    RsubIntLit8 = 0xd9,
+    MulIntLit8 = 0xda,
+    DivIntLit8 = 0xdb,
+    RemIntLit8 = 0xdc,
+    AndIntLit8 = 0xdd,
+    OrIntLit8 = 0xde,
+    XorIntLit8 = 0xdf,
+    ShlIntLit8 = 0xe0,
+    ShrIntLit8 = 0xe1,
+    UshrIntLit8 = 0xe2,
+}
+
+impl Opcode {
+    pub fn from_u8(val: u8) -> Option<Self> {
+        match val {
+            0x00 => Some(Opcode::Nop),
+            0x01 => Some(Opcode::Move),
+            0x02 => Some(Opcode::MoveFrom16),
+            0x03 => Some(Opcode::Move16),
+            0x04 => Some(Opcode::MoveWide),
+            0x05 => Some(Opcode::MoveWideFrom16),
+            0x06 => Some(Opcode::MoveWide16),
+            0x07 => Some(Opcode::MoveObject),
+            0x08 => Some(Opcode::MoveObjectFrom16),
+            0x09 => Some(Opcode::MoveObject16),
+            0x0a => Some(Opcode::MoveResult),
+            0x0b => Some(Opcode::MoveResultWide),
+            0x0c => Some(Opcode::MoveResultObject),
+            0x0d => Some(Opcode::MoveException),
+            0x0e => Some(Opcode::ReturnVoid),
+            0x0f => Some(Opcode::Return),
+            0x10 => Some(Opcode::ReturnWide),
+            0x11 => Some(Opcode::ReturnObject),
+            0x12 => Some(Opcode::Const4),
+            0x13 => Some(Opcode::Const16),
+            0x14 => Some(Opcode::Const),
+            0x15 => Some(Opcode::ConstHigh16),
+            0x16 => Some(Opcode::ConstWide16),
+            0x17 => Some(Opcode::ConstWide32),
+            0x18 => Some(Opcode::ConstWide),
+            0x19 => Some(Opcode::ConstWideHigh16),
+            0x1a => Some(Opcode::ConstString),
+            0x1b => Some(Opcode::ConstStringJumbo),
+            0x1c => Some(Opcode::ConstClass),
+            0x1d => Some(Opcode::MonitorEnter),
+            0x1e => Some(Opcode::MonitorExit),
+            0x1f => Some(Opcode::CheckCast),
+            0x20 => Some(Opcode::InstanceOf),
+            0x21 => Some(Opcode::ArrayLength),
+            0x22 => Some(Opcode::NewInstance),
+            0x23 => Some(Opcode::NewArray),
+            0x24 => Some(Opcode::FilledNewArray),
+            0x25 => Some(Opcode::FilledNewArrayRange),
+            0x26 => Some(Opcode::FillArrayData),
+            0x27 => Some(Opcode::Throw),
+            0x28 => Some(Opcode::Goto),
+            0x29 => Some(Opcode::Goto16),
+            0x2a => Some(Opcode::Goto32),
+            0x2b => Some(Opcode::PackedSwitch),
+            0x2c => Some(Opcode::SparseSwitch),
+            0x2d => Some(Opcode::CmplFloat),
+            0x2e => Some(Opcode::CmpgFloat),
+            0x2f => Some(Opcode::CmplDouble),
+            0x30 => Some(Opcode::CmpgDouble),
+            0x31 => Some(Opcode::CmpLong),
+            0x32 => Some(Opcode::IfEq),
+            0x33 => Some(Opcode::IfNe),
+            0x34 => Some(Opcode::IfLt),
+            0x35 => Some(Opcode::IfGe),
+            0x36 => Some(Opcode::IfGt),
+            0x37 => Some(Opcode::IfLe),
+            0x38 => Some(Opcode::IfEqz),
+            0x39 => Some(Opcode::IfNez),
+            0x3a => Some(Opcode::IfLtz),
+            0x3b => Some(Opcode::IfGez),
+            0x3c => Some(Opcode::IfGtz),
+            0x3d => Some(Opcode::IfLez),
+            0x44 => Some(Opcode::Aget),
+            0x45 => Some(Opcode::AgetWide),
+            0x46 => Some(Opcode::AgetObject),
+            0x47 => Some(Opcode::AgetBoolean),
+            0x48 => Some(Opcode::AgetByte),
+            0x49 => Some(Opcode::AgetChar),
+            0x4a => Some(Opcode::AgetShort),
+            0x4b => Some(Opcode::Aput),
+            0x4c => Some(Opcode::AputWide),
+            0x4d => Some(Opcode::AputObject),
+            0x4e => Some(Opcode::AputBoolean),
+            0x4f => Some(Opcode::AputByte),
+            0x50 => Some(Opcode::AputChar),
+            0x51 => Some(Opcode::AputShort),
+            0x52 => Some(Opcode::Iget),
+            0x53 => Some(Opcode::IgetWide),
+            0x54 => Some(Opcode::IgetObject),
+            0x55 => Some(Opcode::IgetBoolean),
+            0x56 => Some(Opcode::IgetByte),
+            0x57 => Some(Opcode::IgetChar),
+            0x58 => Some(Opcode::IgetShort),
+            0x59 => Some(Opcode::Iput),
+            0x5a => Some(Opcode::IputWide),
+            0x5b => Some(Opcode::IputObject),
+            0x5c => Some(Opcode::IputBoolean),
+            0x5d => Some(Opcode::IputByte),
+            0x5e => Some(Opcode::IputChar),
+            0x5f => Some(Opcode::IputShort),
+            0x60 => Some(Opcode::Sget),
+            0x61 => Some(Opcode::SgetWide),
+            0x62 => Some(Opcode::SgetObject),
+            0x63 => Some(Opcode::SgetBoolean),
+            0x64 => Some(Opcode::SgetByte),
+            0x65 => Some(Opcode::SgetChar),
+            0x66 => Some(Opcode::SgetShort),
+            0x67 => Some(Opcode::Sput),
+            0x68 => Some(Opcode::SputWide),
+            0x69 => Some(Opcode::SputObject),
+            0x6a => Some(Opcode::SputBoolean),
+            0x6b => Some(Opcode::SputByte),
+            0x6c => Some(Opcode::SputChar),
+            0x6d => Some(Opcode::SputShort),
+            0x6e => Some(Opcode::InvokeVirtual),
+            0x6f => Some(Opcode::InvokeSuper),
+            0x70 => Some(Opcode::InvokeDirect),
+            0x71 => Some(Opcode::InvokeStatic),
+            0x72 => Some(Opcode::InvokeInterface),
+            0x74 => Some(Opcode::InvokeVirtualRange),
+            0x75 => Some(Opcode::InvokeSuperRange),
+            0x76 => Some(Opcode::InvokeDirectRange),
+            0x77 => Some(Opcode::InvokeStaticRange),
+            0x78 => Some(Opcode::InvokeInterfaceRange),
+            0x7b => Some(Opcode::NegInt),
+            0x7c => Some(Opcode::NotInt),
+            0x7d => Some(Opcode::NegLong),
+            0x7e => Some(Opcode::NotLong),
+            0x7f => Some(Opcode::NegFloat),
+            0x80 => Some(Opcode::NegDouble),
+            0x81 => Some(Opcode::IntToLong),
+            0x82 => Some(Opcode::IntToFloat),
+            0x83 => Some(Opcode::IntToDouble),
+            0x84 => Some(Opcode::LongToInt),
+            0x85 => Some(Opcode::LongToFloat),
+            0x86 => Some(Opcode::LongToDouble),
+            0x87 => Some(Opcode::FloatToInt),
+            0x88 => Some(Opcode::FloatToLong),
+            0x89 => Some(Opcode::FloatToDouble),
+            0x8a => Some(Opcode::DoubleToInt),
+            0x8b => Some(Opcode::DoubleToLong),
+            0x8c => Some(Opcode::DoubleToFloat),
+            0x8d => Some(Opcode::IntToByte),
+            0x8e => Some(Opcode::IntToChar),
+            0x8f => Some(Opcode::IntToShort),
+            0x90 => Some(Opcode::AddInt),
+            0x91 => Some(Opcode::SubInt),
+            0x92 => Some(Opcode::MulInt),
+            0x93 => Some(Opcode::DivInt),
+            0x94 => Some(Opcode::RemInt),
+            0x95 => Some(Opcode::AndInt),
+            0x96 => Some(Opcode::OrInt),
+            0x97 => Some(Opcode::XorInt),
+            0x98 => Some(Opcode::ShlInt),
+            0x99 => Some(Opcode::ShrInt),
+            0x9a => Some(Opcode::UshrInt),
+            0x9b => Some(Opcode::AddLong),
+            0x9c => Some(Opcode::SubLong),
+            0x9d => Some(Opcode::MulLong),
+            0x9e => Some(Opcode::DivLong),
+            0x9f => Some(Opcode::RemLong),
+            0xa0 => Some(Opcode::AndLong),
+            0xa1 => Some(Opcode::OrLong),
+            0xa2 => Some(Opcode::XorLong),
+            0xa3 => Some(Opcode::ShlLong),
+            0xa4 => Some(Opcode::ShrLong),
+            0xa5 => Some(Opcode::UshrLong),
+            0xa6 => Some(Opcode::AddFloat),
+            0xa7 => Some(Opcode::SubFloat),
+            0xa8 => Some(Opcode::MulFloat),
+            0xa9 => Some(Opcode::DivFloat),
+            0xaa => Some(Opcode::RemFloat),
+            0xab => Some(Opcode::AddDouble),
+            0xac => Some(Opcode::SubDouble),
+            0xad => Some(Opcode::MulDouble),
+            0xae => Some(Opcode::DivDouble),
+            0xaf => Some(Opcode::RemDouble),
+            0xb0 => Some(Opcode::AddInt2Addr),
+            0xb1 => Some(Opcode::SubInt2Addr),
+            0xb2 => Some(Opcode::MulInt2Addr),
+            0xb3 => Some(Opcode::DivInt2Addr),
+            0xb4 => Some(Opcode::RemInt2Addr),
+            0xb5 => Some(Opcode::AndInt2Addr),
+            0xb6 => Some(Opcode::OrInt2Addr),
+            0xb7 => Some(Opcode::XorInt2Addr),
+            0xb8 => Some(Opcode::ShlInt2Addr),
+            0xb9 => Some(Opcode::ShrInt2Addr),
+            0xba => Some(Opcode::UshrInt2Addr),
+            0xbb => Some(Opcode::AddLong2Addr),
+            0xbc => Some(Opcode::SubLong2Addr),
+            0xbd => Some(Opcode::MulLong2Addr),
+            0xbe => Some(Opcode::DivLong2Addr),
+            0xbf => Some(Opcode::RemLong2Addr),
+            0xc0 => Some(Opcode::AndLong2Addr),
+            0xc1 => Some(Opcode::OrLong2Addr),
+            0xc2 => Some(Opcode::XorLong2Addr),
+            0xc3 => Some(Opcode::ShlLong2Addr),
+            0xc4 => Some(Opcode::ShrLong2Addr),
+            0xc5 => Some(Opcode::UshrLong2Addr),
+            0xc6 => Some(Opcode::AddFloat2Addr),
+            0xc7 => Some(Opcode::SubFloat2Addr),
+            0xc8 => Some(Opcode::MulFloat2Addr),
+            0xc9 => Some(Opcode::DivFloat2Addr),
+            0xca => Some(Opcode::RemFloat2Addr),
+            0xcb => Some(Opcode::AddDouble2Addr),
+            0xcc => Some(Opcode::SubDouble2Addr),
+            0xcd => Some(Opcode::MulDouble2Addr),
+            0xce => Some(Opcode::DivDouble2Addr),
+            0xcf => Some(Opcode::RemDouble2Addr),
+            0xd0 => Some(Opcode::AddIntLit16),
+            0xd1 => Some(Opcode::RsubInt),
+            0xd2 => Some(Opcode::MulIntLit16),
+            0xd3 => Some(Opcode::DivIntLit16),
+            0xd4 => Some(Opcode::RemIntLit16),
+            0xd5 => Some(Opcode::AndIntLit16),
+            0xd6 => Some(Opcode::OrIntLit16),
+            0xd7 => Some(Opcode::XorIntLit16),
+            0xd8 => Some(Opcode::AddIntLit8),
+            0xd9 => Some(Opcode::RsubIntLit8),
+            0xda => Some(Opcode::MulIntLit8),
+            0xdb => Some(Opcode::DivIntLit8),
+            0xdc => Some(Opcode::RemIntLit8),
+            0xdd => Some(Opcode::AndIntLit8),
+            0xde => Some(Opcode::OrIntLit8),
+            0xdf => Some(Opcode::XorIntLit8),
+            0xe0 => Some(Opcode::ShlIntLit8),
+            0xe1 => Some(Opcode::ShrIntLit8),
+            0xe2 => Some(Opcode::UshrIntLit8),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DecodedInsn {
+    pub opcode: Opcode,
+    pub length: usize,
+    pub va: u32,
+    pub vb: u32,
+    pub vc: u32,
+    pub literal: i64,
+    pub index: u32,
+    pub args: Vec<u32>,
+}
+
+pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
+    if pc >= insns.len() {
+        return Err("PC out of bounds".to_string());
+    }
+
+    let unit0 = insns[pc];
+    let op_byte = (unit0 & 0xff) as u8;
+    let opcode = Opcode::from_u8(op_byte)
+        .ok_or_else(|| format!("Unknown opcode: 0x{:02x} at pc {}", op_byte, pc))?;
+
+    let aa = ((unit0 >> 8) & 0xff) as u32;
+    let a = ((unit0 >> 8) & 0x0f) as u32;
+    let b = ((unit0 >> 12) & 0x0f) as u32;
+
+    match opcode {
+        Opcode::Nop => Ok(DecodedInsn {
+            opcode,
+            length: 1,
+            va: 0,
+            vb: 0,
+            vc: 0,
+            literal: 0,
+            index: 0,
+            args: Vec::new(),
+        }),
+
+        Opcode::Move
+        | Opcode::MoveWide
+        | Opcode::MoveObject
+        | Opcode::ArrayLength
+        | Opcode::NegInt
+        | Opcode::NotInt
+        | Opcode::NegLong
+        | Opcode::NotLong
+        | Opcode::NegFloat
+        | Opcode::NegDouble
+        | Opcode::IntToLong
+        | Opcode::IntToFloat
+        | Opcode::IntToDouble
+        | Opcode::LongToInt
+        | Opcode::LongToFloat
+        | Opcode::LongToDouble
+        | Opcode::FloatToInt
+        | Opcode::FloatToLong
+        | Opcode::FloatToDouble
+        | Opcode::DoubleToInt
+        | Opcode::DoubleToLong
+        | Opcode::DoubleToFloat
+        | Opcode::IntToByte
+        | Opcode::IntToChar
+        | Opcode::IntToShort
+        | Opcode::AddInt2Addr
+        | Opcode::SubInt2Addr
+        | Opcode::MulInt2Addr
+        | Opcode::DivInt2Addr
+        | Opcode::RemInt2Addr
+        | Opcode::AndInt2Addr
+        | Opcode::OrInt2Addr
+        | Opcode::XorInt2Addr
+        | Opcode::ShlInt2Addr
+        | Opcode::ShrInt2Addr
+        | Opcode::UshrInt2Addr
+        | Opcode::AddLong2Addr
+        | Opcode::SubLong2Addr
+        | Opcode::MulLong2Addr
+        | Opcode::DivLong2Addr
+        | Opcode::RemLong2Addr
+        | Opcode::AndLong2Addr
+        | Opcode::OrLong2Addr
+        | Opcode::XorLong2Addr
+        | Opcode::ShlLong2Addr
+        | Opcode::ShrLong2Addr
+        | Opcode::UshrLong2Addr
+        | Opcode::AddFloat2Addr
+        | Opcode::SubFloat2Addr
+        | Opcode::MulFloat2Addr
+        | Opcode::DivFloat2Addr
+        | Opcode::RemFloat2Addr
+        | Opcode::AddDouble2Addr
+        | Opcode::SubDouble2Addr
+        | Opcode::MulDouble2Addr
+        | Opcode::DivDouble2Addr
+        | Opcode::RemDouble2Addr => Ok(DecodedInsn {
+            opcode,
+            length: 1,
+            va: a,
+            vb: b,
+            vc: 0,
+            literal: 0,
+            index: 0,
+            args: Vec::new(),
+        }),
+
+        Opcode::MoveFrom16
+        | Opcode::MoveWideFrom16
+        | Opcode::MoveObjectFrom16 => {
+            let unit1 = insns.get(pc + 1).ok_or("Incomplete instruction")?;
+            Ok(DecodedInsn {
+                opcode,
+                length: 2,
+                va: aa,
+                vb: *unit1 as u32,
+                vc: 0,
+                literal: 0,
+                index: 0,
+                args: Vec::new(),
+            })
+        }
+
+        Opcode::Move16 | Opcode::MoveWide16 | Opcode::MoveObject16 => {
+            let unit1 = insns.get(pc + 1).ok_or("Incomplete instruction")?;
+            let unit2 = insns.get(pc + 2).ok_or("Incomplete instruction")?;
+            Ok(DecodedInsn {
+                opcode,
+                length: 3,
+                va: *unit1 as u32,
+                vb: *unit2 as u32,
+                vc: 0,
+                literal: 0,
+                index: 0,
+                args: Vec::new(),
+            })
+        }
+
+        Opcode::MoveResult
+        | Opcode::MoveResultWide
+        | Opcode::MoveResultObject
+        | Opcode::MoveException
+        | Opcode::Return
+        | Opcode::ReturnWide
+        | Opcode::ReturnObject
+        | Opcode::MonitorEnter
+        | Opcode::MonitorExit
+        | Opcode::Throw => Ok(DecodedInsn {
+            opcode,
+            length: 1,
+            va: aa,
+            vb: 0,
+            vc: 0,
+            literal: 0,
+            index: 0,
+            args: Vec::new(),
+        }),
+
+        Opcode::ReturnVoid => Ok(DecodedInsn {
+            opcode,
+            length: 1,
+            va: 0,
+            vb: 0,
+            vc: 0,
+            literal: 0,
+            index: 0,
+            args: Vec::new(),
+        }),
+
+        Opcode::Const4 => {
+            let mut lit = b as i32;
+            if (lit & 0x8) != 0 {
+                lit |= !0xf;
+            }
+            Ok(DecodedInsn {
+                opcode,
+                length: 1,
+                va: a,
+                vb: 0,
+                vc: 0,
+                literal: lit as i64,
+                index: 0,
+                args: Vec::new(),
+            })
+        }
+
+        Opcode::Const16 | Opcode::ConstWide16 => {
+            let unit1 = insns.get(pc + 1).ok_or("Incomplete instruction")?;
+            let lit = (*unit1 as i16) as i64;
+            Ok(DecodedInsn {
+                opcode,
+                length: 2,
+                va: aa,
+                vb: 0,
+                vc: 0,
+                literal: lit,
+                index: 0,
+                args: Vec::new(),
+            })
+        }
+
+        Opcode::Const | Opcode::ConstWide32 => {
+            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
+            let unit2 = *insns.get(pc + 2).ok_or("Incomplete instruction")? as u32;
+            let lit = (unit1 | (unit2 << 16)) as i32 as i64;
+            Ok(DecodedInsn {
+                opcode,
+                length: 3,
+                va: aa,
+                vb: 0,
+                vc: 0,
+                literal: lit,
+                index: 0,
+                args: Vec::new(),
+            })
+        }
+
+        Opcode::ConstHigh16 => {
+            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
+            let lit = (unit1 << 16) as i32 as i64;
+            Ok(DecodedInsn {
+                opcode,
+                length: 2,
+                va: aa,
+                vb: 0,
+                vc: 0,
+                literal: lit,
+                index: 0,
+                args: Vec::new(),
+            })
+        }
+
+        Opcode::ConstWide => {
+            let u1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u64;
+            let u2 = *insns.get(pc + 2).ok_or("Incomplete instruction")? as u64;
+            let u3 = *insns.get(pc + 3).ok_or("Incomplete instruction")? as u64;
+            let u4 = *insns.get(pc + 4).ok_or("Incomplete instruction")? as u64;
+            let lit = (u1 | (u2 << 16) | (u3 << 32) | (u4 << 48)) as i64;
+            Ok(DecodedInsn {
+                opcode,
+                length: 5,
+                va: aa,
+                vb: 0,
+                vc: 0,
+                literal: lit,
+                index: 0,
+                args: Vec::new(),
+            })
+        }
+
+        Opcode::ConstWideHigh16 => {
+            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u64;
+            let lit = (unit1 << 48) as i64;
+            Ok(DecodedInsn {
+                opcode,
+                length: 2,
+                va: aa,
+                vb: 0,
+                vc: 0,
+                literal: lit,
+                index: 0,
+                args: Vec::new(),
+            })
+        }
+
+        Opcode::ConstString
+        | Opcode::ConstClass
+        | Opcode::CheckCast
+        | Opcode::NewInstance
+        | Opcode::Sget
+        | Opcode::SgetWide
+        | Opcode::SgetObject
+        | Opcode::SgetBoolean
+        | Opcode::SgetByte
+        | Opcode::SgetChar
+        | Opcode::SgetShort
+        | Opcode::Sput
+        | Opcode::SputWide
+        | Opcode::SputObject
+        | Opcode::SputBoolean
+        | Opcode::SputByte
+        | Opcode::SputChar
+        | Opcode::SputShort => {
+            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
+            Ok(DecodedInsn {
+                opcode,
+                length: 2,
+                va: aa,
+                vb: 0,
+                vc: 0,
+                literal: 0,
+                index: unit1,
+                args: Vec::new(),
+            })
+        }
+
+        Opcode::ConstStringJumbo => {
+            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
+            let unit2 = *insns.get(pc + 2).ok_or("Incomplete instruction")? as u32;
+            let index = unit1 | (unit2 << 16);
+            Ok(DecodedInsn {
+                opcode,
+                length: 3,
+                va: aa,
+                vb: 0,
+                vc: 0,
+                literal: 0,
+                index,
+                args: Vec::new(),
+            })
+        }
+
+        Opcode::InstanceOf
+        | Opcode::NewArray
+        | Opcode::Iget
+        | Opcode::IgetWide
+        | Opcode::IgetObject
+        | Opcode::IgetBoolean
+        | Opcode::IgetByte
+        | Opcode::IgetChar
+        | Opcode::IgetShort
+        | Opcode::Iput
+        | Opcode::IputWide
+        | Opcode::IputObject
+        | Opcode::IputBoolean
+        | Opcode::IputByte
+        | Opcode::IputChar
+        | Opcode::IputShort => {
+            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
+            Ok(DecodedInsn {
+                opcode,
+                length: 2,
+                va: a,
+                vb: b,
+                vc: 0,
+                literal: 0,
+                index: unit1,
+                args: Vec::new(),
+            })
+        }
+
+        Opcode::Goto => {
+            let offset = (aa as u8 as i8) as i64;
+            Ok(DecodedInsn {
+                opcode,
+                length: 1,
+                va: 0,
+                vb: 0,
+                vc: 0,
+                literal: offset,
+                index: 0,
+                args: Vec::new(),
+            })
+        }
+
+        Opcode::Goto16 => {
+            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as i16;
+            Ok(DecodedInsn {
+                opcode,
+                length: 2,
+                va: 0,
+                vb: 0,
+                vc: 0,
+                literal: unit1 as i64,
+                index: 0,
+                args: Vec::new(),
+            })
+        }
+
+        Opcode::Goto32 => {
+            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
+            let unit2 = *insns.get(pc + 2).ok_or("Incomplete instruction")? as u32;
+            let offset = (unit1 | (unit2 << 16)) as i32 as i64;
+            Ok(DecodedInsn {
+                opcode,
+                length: 3,
+                va: 0,
+                vb: 0,
+                vc: 0,
+                literal: offset,
+                index: 0,
+                args: Vec::new(),
+            })
+        }
+
+        Opcode::PackedSwitch
+        | Opcode::SparseSwitch
+        | Opcode::FillArrayData => {
+            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
+            let unit2 = *insns.get(pc + 2).ok_or("Incomplete instruction")? as u32;
+            let offset = (unit1 | (unit2 << 16)) as i32 as i64;
+            Ok(DecodedInsn {
+                opcode,
+                length: 3,
+                va: aa,
+                vb: 0,
+                vc: 0,
+                literal: offset,
+                index: 0,
+                args: Vec::new(),
+            })
+        }
+
+        Opcode::IfEq
+        | Opcode::IfNe
+        | Opcode::IfLt
+        | Opcode::IfGe
+        | Opcode::IfGt
+        | Opcode::IfLe => {
+            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as i16;
+            Ok(DecodedInsn {
+                opcode,
+                length: 2,
+                va: a,
+                vb: b,
+                vc: 0,
+                literal: unit1 as i64,
+                index: 0,
+                args: Vec::new(),
+            })
+        }
+
+        Opcode::IfEqz
+        | Opcode::IfNez
+        | Opcode::IfLtz
+        | Opcode::IfGez
+        | Opcode::IfGtz
+        | Opcode::IfLez => {
+            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as i16;
+            Ok(DecodedInsn {
+                opcode,
+                length: 2,
+                va: aa,
+                vb: 0,
+                vc: 0,
+                literal: unit1 as i64,
+                index: 0,
+                args: Vec::new(),
+            })
+        }
+
+        Opcode::CmplFloat
+        | Opcode::CmpgFloat
+        | Opcode::CmplDouble
+        | Opcode::CmpgDouble
+        | Opcode::CmpLong
+        | Opcode::Aget
+        | Opcode::AgetWide
+        | Opcode::AgetObject
+        | Opcode::AgetBoolean
+        | Opcode::AgetByte
+        | Opcode::AgetChar
+        | Opcode::AgetShort
+        | Opcode::Aput
+        | Opcode::AputWide
+        | Opcode::AputObject
+        | Opcode::AputBoolean
+        | Opcode::AputByte
+        | Opcode::AputChar
+        | Opcode::AputShort
+        | Opcode::AddInt
+        | Opcode::SubInt
+        | Opcode::MulInt
+        | Opcode::DivInt
+        | Opcode::RemInt
+        | Opcode::AndInt
+        | Opcode::OrInt
+        | Opcode::XorInt
+        | Opcode::ShlInt
+        | Opcode::ShrInt
+        | Opcode::UshrInt
+        | Opcode::AddLong
+        | Opcode::SubLong
+        | Opcode::MulLong
+        | Opcode::DivLong
+        | Opcode::RemLong
+        | Opcode::AndLong
+        | Opcode::OrLong
+        | Opcode::XorLong
+        | Opcode::ShlLong
+        | Opcode::ShrLong
+        | Opcode::UshrLong
+        | Opcode::AddFloat
+        | Opcode::SubFloat
+        | Opcode::MulFloat
+        | Opcode::DivFloat
+        | Opcode::RemFloat
+        | Opcode::AddDouble
+        | Opcode::SubDouble
+        | Opcode::MulDouble
+        | Opcode::DivDouble
+        | Opcode::RemDouble => {
+            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")?;
+            let vb = (unit1 & 0xff) as u32;
+            let vc = ((unit1 >> 8) & 0xff) as u32;
+            Ok(DecodedInsn {
+                opcode,
+                length: 2,
+                va: aa,
+                vb,
+                vc,
+                literal: 0,
+                index: 0,
+                args: Vec::new(),
+            })
+        }
+
+        Opcode::AddIntLit16
+        | Opcode::RsubInt
+        | Opcode::MulIntLit16
+        | Opcode::DivIntLit16
+        | Opcode::RemIntLit16
+        | Opcode::AndIntLit16
+        | Opcode::OrIntLit16
+        | Opcode::XorIntLit16 => {
+            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as i16;
+            Ok(DecodedInsn {
+                opcode,
+                length: 2,
+                va: a,
+                vb: b,
+                vc: 0,
+                literal: unit1 as i64,
+                index: 0,
+                args: Vec::new(),
+            })
+        }
+
+        Opcode::AddIntLit8
+        | Opcode::RsubIntLit8
+        | Opcode::MulIntLit8
+        | Opcode::DivIntLit8
+        | Opcode::RemIntLit8
+        | Opcode::AndIntLit8
+        | Opcode::OrIntLit8
+        | Opcode::XorIntLit8
+        | Opcode::ShlIntLit8
+        | Opcode::ShrIntLit8
+        | Opcode::UshrIntLit8 => {
+            let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")?;
+            let vb = (unit1 & 0xff) as u32;
+            let lit = ((unit1 >> 8) as u8 as i8) as i64;
+            Ok(DecodedInsn {
+                opcode,
+                length: 2,
+                va: aa,
+                vb,
+                vc: 0,
+                literal: lit,
+                index: 0,
+                args: Vec::new(),
+            })
+        }
+
+        Opcode::InvokeVirtual
+        | Opcode::InvokeSuper
+        | Opcode::InvokeDirect
+        | Opcode::InvokeStatic
+        | Opcode::InvokeInterface
+        | Opcode::FilledNewArray => {
+            let meth_idx = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
+            let unit2 = *insns.get(pc + 2).ok_or("Incomplete instruction")?;
+            let count = ((unit0 >> 12) & 0x0f) as usize;
+
+            let c = (unit2 & 0x0f) as u32;
+            let d = ((unit2 >> 4) & 0x0f) as u32;
+            let e = ((unit2 >> 8) & 0x0f) as u32;
+            let f = ((unit2 >> 12) & 0x0f) as u32;
+            let g = a;
+
+            let all_regs = [c, d, e, f, g];
+            let mut args = Vec::with_capacity(count);
+            for reg in all_regs.iter().take(count) {
+                args.push(*reg);
+            }
+
+            Ok(DecodedInsn {
+                opcode,
+                length: 3,
+                va: count as u32,
+                vb: 0,
+                vc: 0,
+                literal: 0,
+                index: meth_idx,
+                args,
+            })
+        }
+
+        Opcode::InvokeVirtualRange
+        | Opcode::InvokeSuperRange
+        | Opcode::InvokeDirectRange
+        | Opcode::InvokeStaticRange
+        | Opcode::InvokeInterfaceRange
+        | Opcode::FilledNewArrayRange => {
+            let meth_idx = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
+            let start_reg = *insns.get(pc + 2).ok_or("Incomplete instruction")? as u32;
+            let count = aa as usize;
+
+            let mut args = Vec::with_capacity(count);
+            for i in 0..count {
+                args.push(start_reg + i as u32);
+            }
+
+            Ok(DecodedInsn {
+                opcode,
+                length: 3,
+                va: count as u32,
+                vb: start_reg,
+                vc: 0,
+                literal: 0,
+                index: meth_idx,
+                args,
+            })
+        }
+    }
+}

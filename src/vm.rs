@@ -1,0 +1,480 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+use crate::dex::{CodeItem, DexFile, ProtoId};
+
+pub type ObjectId = u32;
+
+#[derive(Debug, Clone)]
+pub enum ArrayData {
+    Boolean(Vec<u8>),
+    Byte(Vec<i8>),
+    Char(Vec<u16>),
+    Short(Vec<i16>),
+    Int(Vec<i32>),
+    Long(Vec<i64>),
+    Float(Vec<f32>),
+    Double(Vec<f64>),
+    Object(Vec<ObjectId>),
+}
+
+impl ArrayData {
+    pub fn len(&self) -> usize {
+        match self {
+            ArrayData::Boolean(v) => v.len(),
+            ArrayData::Byte(v) => v.len(),
+            ArrayData::Char(v) => v.len(),
+            ArrayData::Short(v) => v.len(),
+            ArrayData::Int(v) => v.len(),
+            ArrayData::Long(v) => v.len(),
+            ArrayData::Float(v) => v.len(),
+            ArrayData::Double(v) => v.len(),
+            ArrayData::Object(v) => v.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum NativeResource {
+    Hasher(String, Vec<u8>),
+    Buffer(Vec<u8>),
+}
+
+#[derive(Debug, Clone)]
+pub enum DalvikObject {
+    Instance {
+        class_name: String,
+        fields: HashMap<String, u32>,
+    },
+    Array {
+        element_type: String,
+        data: ArrayData,
+    },
+    String(String),
+    Class(String),
+    Native(NativeResource),
+}
+
+pub struct Heap {
+    objects: Vec<Option<DalvikObject>>,
+}
+
+impl Heap {
+    pub fn new() -> Self {
+        Self {
+            objects: vec![None],
+        }
+    }
+
+    pub fn alloc(&mut self, obj: DalvikObject) -> ObjectId {
+        let id = self.objects.len() as u32;
+        self.objects.push(Some(obj));
+        id
+    }
+
+    pub fn alloc_string(&mut self, s: &str) -> ObjectId {
+        self.alloc(DalvikObject::String(s.to_string()))
+    }
+
+    pub fn get(&self, id: ObjectId) -> Option<&DalvikObject> {
+        if id == 0 || id as usize >= self.objects.len() {
+            None
+        } else {
+            self.objects[id as usize].as_ref()
+        }
+    }
+
+    pub fn get_mut(&mut self, id: ObjectId) -> Option<&mut DalvikObject> {
+        if id == 0 || id as usize >= self.objects.len() {
+            None
+        } else {
+            self.objects[id as usize].as_mut()
+        }
+    }
+
+    pub fn get_string(&self, id: ObjectId) -> Option<&str> {
+        match self.get(id) {
+            Some(DalvikObject::String(s)) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+}
+
+pub struct CallFrame {
+    pub registers: Vec<u32>,
+    pub pc: usize,
+    pub class_name: String,
+    pub method_name: String,
+    pub proto: ProtoId,
+    pub code: CodeItem,
+}
+
+impl CallFrame {
+    pub fn new(
+        class_name: String,
+        method_name: String,
+        proto: ProtoId,
+        code: CodeItem,
+    ) -> Self {
+        let registers = vec![0; code.registers_size as usize];
+        Self {
+            registers,
+            pc: 0,
+            class_name,
+            method_name,
+            proto,
+            code,
+        }
+    }
+
+    pub fn get_reg(&self, reg: u32) -> u32 {
+        self.registers.get(reg as usize).copied().unwrap_or(0)
+    }
+
+    pub fn set_reg(&mut self, reg: u32, val: u32) {
+        if (reg as usize) < self.registers.len() {
+            self.registers[reg as usize] = val;
+        }
+    }
+
+    pub fn get_wide(&self, reg: u32) -> u64 {
+        let r = reg as usize;
+        let low = self.registers.get(r).copied().unwrap_or(0) as u64;
+        let high = self.registers.get(r + 1).copied().unwrap_or(0) as u64;
+        low | (high << 32)
+    }
+
+    pub fn set_wide(&mut self, reg: u32, val: u64) {
+        let r = reg as usize;
+        if r + 1 < self.registers.len() {
+            self.registers[r] = (val & 0xffffffff) as u32;
+            self.registers[r + 1] = ((val >> 32) & 0xffffffff) as u32;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct VerboseFlags {
+    pub class: bool,
+    pub jni: bool,
+    pub gc: bool,
+    pub jit: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct StackFrameInfo {
+    pub class_name: String,
+    pub method_name: String,
+    pub signature: Option<String>,
+    pub pc: usize,
+}
+
+pub struct Vm {
+    pub dex_files: Vec<Arc<DexFile>>,
+    pub heap: Heap,
+    pub static_fields: HashMap<(String, String), u64>,
+    pub return_val: u64,
+    pub caught_exception: Option<ObjectId>,
+    pub stdout_buffer: Option<String>,
+    pub call_depth: usize,
+    pub max_stack_depth: usize,
+    pub max_heap_bytes: usize,
+    pub verbose: VerboseFlags,
+    pub properties: HashMap<String, String>,
+    pub initialized_classes: std::collections::HashSet<String>,
+    pub call_stack: Vec<StackFrameInfo>,
+    pub exception_traces: HashMap<ObjectId, Vec<StackFrameInfo>>,
+}
+
+impl Vm {
+    pub fn new() -> Self {
+        let mut props = HashMap::new();
+        props.insert("java.vm.name".to_string(), "Dalvik".to_string());
+        props.insert("java.vm.version".to_string(), "2.1.0".to_string());
+        props.insert("java.vm.vendor".to_string(), "The Android Open Source Project".to_string());
+        props.insert("java.specification.name".to_string(), "Dalvik Virtual Machine Specification".to_string());
+        props.insert("java.specification.version".to_string(), "0.9".to_string());
+        props.insert("java.specification.vendor".to_string(), "The Android Open Source Project".to_string());
+        props.insert("os.name".to_string(), std::env::consts::OS.to_string());
+        props.insert("os.arch".to_string(), std::env::consts::ARCH.to_string());
+        props.insert("file.separator".to_string(), std::path::MAIN_SEPARATOR.to_string());
+        props.insert("line.separator".to_string(), if cfg!(windows) { "\r\n".to_string() } else { "\n".to_string() });
+        props.insert("path.separator".to_string(), if cfg!(windows) { ";".to_string() } else { ":".to_string() });
+
+        props.insert("file.encoding".to_string(), "UTF-8".to_string());
+        props.insert("java.version".to_string(), "1.8.0".to_string());
+        props.insert("java.specification.version".to_string(), "1.8".to_string());
+        props.insert("java.vendor".to_string(), "The Android Open Source Project".to_string());
+        props.insert("java.home".to_string(), ".".to_string());
+        props.insert("java.io.tmpdir".to_string(), std::env::temp_dir().to_string_lossy().to_string());
+        props.insert("user.home".to_string(), std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_else(|_| ".".to_string()));
+        props.insert("user.name".to_string(), std::env::var("USERNAME").unwrap_or_else(|_| "user".to_string()));
+
+        if let Ok(cwd) = std::env::current_dir() {
+            props.insert("user.dir".to_string(), cwd.to_string_lossy().to_string());
+        }
+
+        let mut heap = Heap::new();
+        let mut static_fields = HashMap::new();
+
+        let out_id = heap.alloc(DalvikObject::Instance {
+            class_name: "Ljava/io/PrintStream;".to_string(),
+            fields: HashMap::new(),
+        });
+        let mut err_fields = HashMap::new();
+        err_fields.insert("is_err".to_string(), 1);
+        let err_id = heap.alloc(DalvikObject::Instance {
+            class_name: "Ljava/io/PrintStream;".to_string(),
+            fields: err_fields,
+        });
+        let in_id = heap.alloc(DalvikObject::Instance {
+            class_name: "Ljava/io/InputStream;".to_string(),
+            fields: HashMap::new(),
+        });
+
+        for cls in &["Ljava/lang/System;", "java/lang/System"] {
+            static_fields.insert((cls.to_string(), "out".to_string()), out_id as u64);
+            static_fields.insert((cls.to_string(), "err".to_string()), err_id as u64);
+            static_fields.insert((cls.to_string(), "in".to_string()), in_id as u64);
+        }
+
+        let mut bool_true_fields = HashMap::new();
+        bool_true_fields.insert("value".to_string(), 1);
+        let bool_true_id = heap.alloc(DalvikObject::Instance {
+            class_name: "Ljava/lang/Boolean;".to_string(),
+            fields: bool_true_fields,
+        });
+
+        let mut bool_false_fields = HashMap::new();
+        bool_false_fields.insert("value".to_string(), 0);
+        let bool_false_id = heap.alloc(DalvikObject::Instance {
+            class_name: "Ljava/lang/Boolean;".to_string(),
+            fields: bool_false_fields,
+        });
+
+        for cls in &["Ljava/lang/Boolean;", "java/lang/Boolean"] {
+            static_fields.insert((cls.to_string(), "TRUE".to_string()), bool_true_id as u64);
+            static_fields.insert((cls.to_string(), "FALSE".to_string()), bool_false_id as u64);
+        }
+
+        let types = [
+            ("Boolean", "Z"),
+            ("Byte", "B"),
+            ("Character", "C"),
+            ("Short", "S"),
+            ("Integer", "I"),
+            ("Long", "J"),
+            ("Float", "F"),
+            ("Double", "D"),
+            ("Void", "V"),
+        ];
+        for (wrapper, prim) in types {
+            let type_id = heap.alloc(DalvikObject::Class(prim.to_string()));
+            static_fields.insert((format!("Ljava/lang/{};", wrapper), "TYPE".to_string()), type_id as u64);
+            static_fields.insert((format!("java/lang/{}", wrapper), "TYPE".to_string()), type_id as u64);
+        }
+
+        Self {
+            dex_files: Vec::new(),
+            heap,
+            static_fields,
+            return_val: 0,
+            caught_exception: None,
+            stdout_buffer: None,
+            call_depth: 0,
+            max_stack_depth: 1000,
+            max_heap_bytes: 256 * 1024 * 1024,
+            verbose: VerboseFlags::default(),
+            properties: props,
+            initialized_classes: std::collections::HashSet::new(),
+            call_stack: Vec::new(),
+            exception_traces: HashMap::new(),
+        }
+    }
+
+    pub fn push_frame(&mut self, class_name: &str, method_name: &str, signature: Option<&str>) {
+        self.call_stack.push(StackFrameInfo {
+            class_name: class_name.to_string(),
+            method_name: method_name.to_string(),
+            signature: signature.map(|s| s.to_string()),
+            pc: 0,
+        });
+        self.call_depth = self.call_stack.len();
+    }
+
+    pub fn update_top_pc(&mut self, pc: usize) {
+        if let Some(top) = self.call_stack.last_mut() {
+            top.pc = pc;
+        }
+    }
+
+    pub fn pop_frame(&mut self) {
+        self.call_stack.pop();
+        self.call_depth = self.call_stack.len();
+    }
+
+    pub fn record_exception_trace(&mut self, ex_id: ObjectId) {
+        if !self.exception_traces.contains_key(&ex_id) {
+            self.exception_traces.insert(ex_id, self.call_stack.clone());
+        }
+    }
+
+    pub fn format_stack_trace(&self) -> String {
+        let mut s = String::new();
+        for frame in self.call_stack.iter().rev() {
+            let clean_cls = frame.class_name.trim_matches(['L', ';']).replace('/', ".");
+            s.push_str(&format!("\tat {}.{}(pc {})\n", clean_cls, frame.method_name, frame.pc));
+        }
+        s
+    }
+
+    pub fn format_exception(&self, ex_id: ObjectId) -> String {
+        let mut out = String::new();
+        let mut curr_id = ex_id;
+        let mut depth = 0;
+        let mut visited = std::collections::HashSet::new();
+        while curr_id != 0 && depth < 10 && visited.insert(curr_id) {
+            if let Some(DalvikObject::Instance { class_name, fields }) = self.heap.get(curr_id) {
+                let clean_cls = class_name.trim_matches(['L', ';']).replace('/', ".");
+                let msg = fields.get("detailMessage")
+                    .or_else(|| fields.get("message"))
+                    .and_then(|&mid| self.heap.get_string(mid))
+                    .unwrap_or("");
+                if depth == 0 {
+                    if msg.is_empty() {
+                        out.push_str(&format!("{}\n", clean_cls));
+                    } else {
+                        out.push_str(&format!("{}: {}\n", clean_cls, msg));
+                    }
+                    if let Some(frames) = self.exception_traces.get(&curr_id) {
+                        for frame in frames.iter().rev() {
+                            let fcls = frame.class_name.trim_matches(['L', ';']).replace('/', ".");
+                            out.push_str(&format!("\tat {}.{}(pc {})\n", fcls, frame.method_name, frame.pc));
+                        }
+                    } else {
+                        out.push_str(&self.format_stack_trace());
+                    }
+                } else {
+                    if msg.is_empty() {
+                        out.push_str(&format!("Caused by: {}\n", clean_cls));
+                    } else {
+                        out.push_str(&format!("Caused by: {}: {}\n", clean_cls, msg));
+                    }
+                    if let Some(frames) = self.exception_traces.get(&curr_id) {
+                        for frame in frames.iter().rev() {
+                            let fcls = frame.class_name.trim_matches(['L', ';']).replace('/', ".");
+                            out.push_str(&format!("\tat {}.{}(pc {})\n", fcls, frame.method_name, frame.pc));
+                        }
+                    }
+                }
+                curr_id = fields.get("cause")
+                    .or_else(|| fields.get("exception"))
+                    .or_else(|| fields.get("target"))
+                    .copied()
+                    .unwrap_or(0);
+                depth += 1;
+            } else {
+                break;
+            }
+        }
+        if out.is_empty() {
+            out = self.format_stack_trace();
+        }
+        out
+    }
+
+    pub fn add_dex(&mut self, dex: Arc<DexFile>) {
+        if self.verbose.class {
+            eprintln!("[Loaded DEX: {} classes]", dex.class_defs.len());
+        }
+        self.dex_files.push(dex);
+    }
+
+    pub fn find_method(
+        &self,
+        class_name: &str,
+        method_name: &str,
+        signature: Option<&str>,
+    ) -> Option<(Arc<DexFile>, crate::dex::ClassDef, crate::dex::EncodedMethod, ProtoId)> {
+        let curr_desc = if class_name.starts_with('L') && class_name.ends_with(';') {
+            class_name.to_string()
+        } else {
+            format!("L{};", class_name.replace('.', "/"))
+        };
+
+        let mut queue = std::collections::VecDeque::new();
+        queue.push_back(curr_desc);
+
+        let mut visited = std::collections::HashSet::new();
+        let mut fallback = None;
+
+        while let Some(desc) = queue.pop_front() {
+            if !visited.insert(desc.clone()) {
+                continue;
+            }
+            for dex in &self.dex_files {
+                if let Some(def) = dex.find_class(&desc) {
+                    for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
+                        if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
+                            if name == method_name {
+                                if let Some(target_sig) = signature {
+                                    if let Some(cand_sig) = dex.get_proto_signature(proto) {
+                                        if cand_sig != target_sig {
+                                            continue;
+                                        }
+                                    }
+                                }
+                                if m.code.is_some() {
+                                    return Some((Arc::clone(dex), def.clone(), m.clone(), proto.clone()));
+                                } else if fallback.is_none() {
+                                    fallback = Some((Arc::clone(dex), def.clone(), m.clone(), proto.clone()));
+                                }
+                            }
+                        }
+                    }
+
+                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
+                        if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                            if super_name != "Ljava/lang/Object;" {
+                                queue.push_back(super_name.to_string());
+                            }
+                        }
+                    }
+
+                    for &iface_idx in &def.interfaces {
+                        if let Some(iface_name) = dex.get_type_name(iface_idx as u32) {
+                            queue.push_back(iface_name.to_string());
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        fallback
+    }
+
+    pub fn get_static_field(&self, class_name: &str, field_name: &str) -> u64 {
+        let clean = class_name.trim_matches(['L', ';']);
+        let desc = format!("L{};", clean);
+        if let Some(&val) = self.static_fields.get(&(desc.clone(), field_name.to_string())) {
+            return val;
+        }
+        if let Some(&val) = self.static_fields.get(&(clean.to_string(), field_name.to_string())) {
+            return val;
+        }
+        self.static_fields
+            .get(&(class_name.to_string(), field_name.to_string()))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn set_static_field(&mut self, class_name: &str, field_name: &str, val: u64) {
+        let clean = class_name.trim_matches(['L', ';']);
+        let desc = format!("L{};", clean);
+        self.static_fields.insert((desc, field_name.to_string()), val);
+        self.static_fields.insert((clean.to_string(), field_name.to_string()), val);
+    }
+}

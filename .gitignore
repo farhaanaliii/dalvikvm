@@ -1,0 +1,11 @@
+/target
+/scratch
+*.class
+*.dex
+*.apk
+
+!tests/fixtures/*.dex
+!tests/fixtures/*.jar
+!apksigner.dex
+
+tmp
