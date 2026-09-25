@@ -235,7 +235,7 @@ impl Vm {
             fields: HashMap::new(),
         });
 
-        for cls in &["Ljava/lang/System;", "java/lang/System"] {
+        for cls in &["Ljava/lang/System;"] {
             static_fields.insert((cls.to_string(), "out".to_string()), out_id as u64);
             static_fields.insert((cls.to_string(), "err".to_string()), err_id as u64);
             static_fields.insert((cls.to_string(), "in".to_string()), in_id as u64);
@@ -255,7 +255,7 @@ impl Vm {
             fields: bool_false_fields,
         });
 
-        for cls in &["Ljava/lang/Boolean;", "java/lang/Boolean"] {
+        for cls in &["Ljava/lang/Boolean;"] {
             static_fields.insert((cls.to_string(), "TRUE".to_string()), bool_true_id as u64);
             static_fields.insert((cls.to_string(), "FALSE".to_string()), bool_false_id as u64);
         }
@@ -274,7 +274,6 @@ impl Vm {
         for (wrapper, prim) in types {
             let type_id = heap.alloc(DalvikObject::Class(prim.to_string()));
             static_fields.insert((format!("Ljava/lang/{};", wrapper), "TYPE".to_string()), type_id as u64);
-            static_fields.insert((format!("java/lang/{}", wrapper), "TYPE".to_string()), type_id as u64);
         }
 
         Self {
@@ -457,24 +456,25 @@ impl Vm {
     }
 
     pub fn get_static_field(&self, class_name: &str, field_name: &str) -> u64 {
-        let clean = class_name.trim_matches(['L', ';']);
-        let desc = format!("L{};", clean);
-        if let Some(&val) = self.static_fields.get(&(desc.clone(), field_name.to_string())) {
-            return val;
-        }
-        if let Some(&val) = self.static_fields.get(&(clean.to_string(), field_name.to_string())) {
-            return val;
-        }
+        let canonical = if class_name.starts_with('L') && class_name.ends_with(';') {
+            class_name.to_string()
+        } else {
+            let clean = class_name.trim_matches(['L', ';']);
+            format!("L{};", clean)
+        };
         self.static_fields
-            .get(&(class_name.to_string(), field_name.to_string()))
+            .get(&(canonical, field_name.to_string()))
             .copied()
             .unwrap_or(0)
     }
 
     pub fn set_static_field(&mut self, class_name: &str, field_name: &str, val: u64) {
-        let clean = class_name.trim_matches(['L', ';']);
-        let desc = format!("L{};", clean);
-        self.static_fields.insert((desc, field_name.to_string()), val);
-        self.static_fields.insert((clean.to_string(), field_name.to_string()), val);
+        let canonical = if class_name.starts_with('L') && class_name.ends_with(';') {
+            class_name.to_string()
+        } else {
+            let clean = class_name.trim_matches(['L', ';']);
+            format!("L{};", clean)
+        };
+        self.static_fields.insert((canonical, field_name.to_string()), val);
     }
 }
