@@ -398,10 +398,11 @@ impl Vm {
         method_name: &str,
         signature: Option<&str>,
     ) -> Option<(Arc<DexFile>, crate::dex::ClassDef, crate::dex::EncodedMethod, ProtoId)> {
+        use std::borrow::Cow;
         let curr_desc = if class_name.starts_with('L') && class_name.ends_with(';') {
-            class_name.to_string()
+            Cow::Borrowed(class_name)
         } else {
-            format!("L{};", class_name.replace('.', "/"))
+            Cow::Owned(format!("L{};", class_name.replace('.', "/")))
         };
 
         let mut queue = std::collections::VecDeque::new();
@@ -415,7 +416,7 @@ impl Vm {
                 continue;
             }
             for dex in &self.dex_files {
-                if let Some(def) = dex.find_class(&desc) {
+                if let Some(def) = dex.find_class(desc.as_ref()) {
                     for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
                         if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
                             if name == method_name {
@@ -438,14 +439,14 @@ impl Vm {
                     if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
                         if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
                             if super_name != "Ljava/lang/Object;" {
-                                queue.push_back(super_name.to_string());
+                                queue.push_back(Cow::Borrowed(super_name));
                             }
                         }
                     }
 
                     for &iface_idx in &def.interfaces {
                         if let Some(iface_name) = dex.get_type_name(iface_idx as u32) {
-                            queue.push_back(iface_name.to_string());
+                            queue.push_back(Cow::Borrowed(iface_name));
                         }
                     }
                     break;
