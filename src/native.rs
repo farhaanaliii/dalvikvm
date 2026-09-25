@@ -706,13 +706,17 @@ pub fn invoke_native(
             let this_id = args.first().copied().unwrap_or(0);
             let from_id = args.get(1).copied().unwrap_or(0);
             let to_id = args.get(2).copied().unwrap_or(0);
-            let from_str = vm.heap.get_string(from_id).map(|s| s.to_string()).unwrap_or_else(|| {
-                char::from_u32(from_id).map(|c| c.to_string()).unwrap_or_default()
-            });
-            let to_str = vm.heap.get_string(to_id).map(|s| s.to_string()).unwrap_or_else(|| {
-                char::from_u32(to_id).map(|c| c.to_string()).unwrap_or_default()
-            });
-            let res = vm.heap.get_string(this_id).map(|s| s.replace(&from_str, &to_str)).unwrap_or_default();
+            let res = if let Some(s) = vm.heap.get_string(this_id) {
+                let from_str = vm.heap.get_string(from_id).map(std::borrow::Cow::Borrowed).unwrap_or_else(|| {
+                    std::borrow::Cow::Owned(char::from_u32(from_id).map(|c| c.to_string()).unwrap_or_default())
+                });
+                let to_str = vm.heap.get_string(to_id).map(std::borrow::Cow::Borrowed).unwrap_or_else(|| {
+                    std::borrow::Cow::Owned(char::from_u32(to_id).map(|c| c.to_string()).unwrap_or_default())
+                });
+                s.replace(from_str.as_ref(), to_str.as_ref())
+            } else {
+                String::new()
+            };
             let id = vm.heap.alloc_string(&res);
             Ok(Some(id as u64))
         }
@@ -721,11 +725,11 @@ pub fn invoke_native(
             let target_id = args.get(1).copied().unwrap_or(0);
             let start_pos = args.get(2).copied().unwrap_or(0) as usize;
             let s = vm.heap.get_string(this_id).unwrap_or("");
-            let sub = vm.heap.get_string(target_id).map(|s| s.to_string()).unwrap_or_else(|| {
-                char::from_u32(target_id).map(|c| c.to_string()).unwrap_or_default()
+            let sub = vm.heap.get_string(target_id).map(std::borrow::Cow::Borrowed).unwrap_or_else(|| {
+                std::borrow::Cow::Owned(char::from_u32(target_id).map(|c| c.to_string()).unwrap_or_default())
             });
             let idx = if start_pos <= s.len() {
-                s[start_pos..].find(&sub).map(|i| (i + start_pos) as i32).unwrap_or(-1)
+                s[start_pos..].find(sub.as_ref()).map(|i| (i + start_pos) as i32).unwrap_or(-1)
             } else {
                 -1
             };
@@ -735,10 +739,10 @@ pub fn invoke_native(
             let this_id = args.first().copied().unwrap_or(0);
             let target_id = args.get(1).copied().unwrap_or(0);
             let s = vm.heap.get_string(this_id).unwrap_or("");
-            let sub = vm.heap.get_string(target_id).map(|s| s.to_string()).unwrap_or_else(|| {
-                char::from_u32(target_id).map(|c| c.to_string()).unwrap_or_default()
+            let sub = vm.heap.get_string(target_id).map(std::borrow::Cow::Borrowed).unwrap_or_else(|| {
+                std::borrow::Cow::Owned(char::from_u32(target_id).map(|c| c.to_string()).unwrap_or_default())
             });
-            let idx = s.rfind(&sub).map(|i| i as i32).unwrap_or(-1);
+            let idx = s.rfind(sub.as_ref()).map(|i| i as i32).unwrap_or(-1);
             Ok(Some(idx as u32 as u64))
         }
         ("java/lang/String", "contains") => {
