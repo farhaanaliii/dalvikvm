@@ -122,7 +122,6 @@ fn execute_method_internal(
         }
 
         let pc_before = frame.pc;
-        vm.update_top_pc(pc_before);
         let insn = decode_insn(&frame.code.insns, frame.pc)?;
         frame.pc += insn.length;
 
@@ -216,6 +215,7 @@ fn execute_method_internal(
             }
 
             Opcode::NewInstance => {
+                vm.update_top_pc(pc_before);
                 let type_name = dex.get_type_name(insn.index)
                     .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
                 let _ = ensure_class_initialized(vm, type_name);
@@ -295,6 +295,7 @@ fn execute_method_internal(
             }
 
             Opcode::Throw => {
+                vm.update_top_pc(pc_before);
                 let ex_id = frame.get_reg(insn.va);
                 vm.caught_exception = Some(ex_id);
                 vm.record_exception_trace(ex_id);
@@ -613,6 +614,7 @@ fn execute_method_internal(
             | Opcode::SgetByte
             | Opcode::SgetChar
             | Opcode::SgetShort => {
+                vm.update_top_pc(pc_before);
                 let (cls, _, field_name) = dex.get_field(insn.index)
                     .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
                 let _ = ensure_class_initialized(vm, cls);
@@ -621,6 +623,7 @@ fn execute_method_internal(
             }
 
             Opcode::SgetWide => {
+                vm.update_top_pc(pc_before);
                 let (cls, _, field_name) = dex.get_field(insn.index)
                     .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
                 let _ = ensure_class_initialized(vm, cls);
@@ -634,6 +637,7 @@ fn execute_method_internal(
             | Opcode::SputByte
             | Opcode::SputChar
             | Opcode::SputShort => {
+                vm.update_top_pc(pc_before);
                 let val = frame.get_reg(insn.va) as u64;
                 let (cls, _, field_name) = dex.get_field(insn.index)
                     .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
@@ -642,6 +646,7 @@ fn execute_method_internal(
             }
 
             Opcode::SputWide => {
+                vm.update_top_pc(pc_before);
                 let val = frame.get_wide(insn.va);
                 let (cls, _, field_name) = dex.get_field(insn.index)
                     .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
@@ -659,6 +664,7 @@ fn execute_method_internal(
             | Opcode::InvokeDirectRange
             | Opcode::InvokeStaticRange
             | Opcode::InvokeInterfaceRange => {
+                vm.update_top_pc(pc_before);
                 dispatch_invoke(vm, dex, &mut frame, &insn)?;
             }
 
