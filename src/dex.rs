@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 pub fn adler32(data: &[u8]) -> u32 {
     let mut a: u32 = 1;
@@ -206,7 +207,7 @@ pub struct EncodedMethod {
     pub method_idx: u32,
     pub access_flags: u32,
     pub code_off: u32,
-    pub code: Option<CodeItem>,
+    pub code: Option<Arc<CodeItem>>,
 }
 
 #[derive(Debug, Clone)]
@@ -234,6 +235,7 @@ pub struct CodeItem {
     pub insns: Vec<u16>,
     pub tries: Vec<TryItem>,
     pub handlers: Vec<CatchHandler>,
+    pub predecoded: OnceLock<crate::opcode::PredecodedCode>,
 }
 
 #[derive(Debug, Clone)]
@@ -465,7 +467,7 @@ impl DexFile {
                     let flags = data_reader.read_uleb128()?;
                     let code_off = data_reader.read_uleb128()?;
                     let code = if code_off != 0 {
-                        Some(Self::parse_code_item(bytes, code_off as usize)?)
+                        Some(Arc::new(Self::parse_code_item(bytes, code_off as usize)?))
                     } else {
                         None
                     };
@@ -484,7 +486,7 @@ impl DexFile {
                     let flags = data_reader.read_uleb128()?;
                     let code_off = data_reader.read_uleb128()?;
                     let code = if code_off != 0 {
-                        Some(Self::parse_code_item(bytes, code_off as usize)?)
+                        Some(Arc::new(Self::parse_code_item(bytes, code_off as usize)?))
                     } else {
                         None
                     };
@@ -598,6 +600,7 @@ impl DexFile {
             insns,
             tries,
             handlers,
+            predecoded: OnceLock::new(),
         })
     }
 

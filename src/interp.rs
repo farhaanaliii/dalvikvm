@@ -1,10 +1,14 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 use crate::dex::{CodeItem, DexFile, ProtoId};
 use crate::native::{invoke_native, is_native_class};
-use crate::opcode::{decode_insn, DecodedInsn, Opcode};
-use crate::vm::{ArrayData, CallFrame, DalvikObject, Vm};
+use crate::opcode::{DecodedInsn, Opcode};
+use crate::vm::{ArrayData, CallFrame, DalvikObject, InlineCacheEntry, Vm, FAULT_REPORT_MARKER};
 
 pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), String> {
+    if vm.initialized_classes.contains(class_name) {
+        return Ok(());
+    }
     let desc = if class_name.starts_with('L') && class_name.ends_with(';') {
         class_name.to_string()
     } else {
@@ -45,13 +49,15 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
     }
 
     if let Some((clinit_dex, proto, code)) = found_clinit {
-        if let Err(_) = execute_method(vm, &clinit_dex, &desc, "<clinit>", &proto, &code, &[]) {
+        if let Err(inner) = execute_method(vm, &clinit_dex, &desc, "<clinit>", &proto, code, &[]) {
             let cause_id = vm.caught_exception.unwrap_or(0);
             let mut fields = std::collections::HashMap::new();
             if cause_id != 0 {
                 fields.insert("cause".to_string(), cause_id);
                 fields.insert("exception".to_string(), cause_id);
             }
+            let msg_id = vm.heap.alloc_string(&inner);
+            fields.insert("detailMessage".to_string(), msg_id);
             let ex_id = vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/ExceptionInInitializerError;".to_string(),
                 fields,
@@ -65,23 +71,88 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
     Ok(())
 }
 
+pub fn invoke_instance_method(
+    vm: &mut Vm,
+    this_id: u32,
+    method_name: &str,
+    args: &[u32],
+) -> Result<u64, String> {
+    let class_name = match vm.heap.get(this_id) {
+        Some(crate::vm::DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+        _ => return Err(format!("invoke_instance_method: object {} not an instance", this_id)),
+    };
+    if class_name == "Ljava/util/function/Function$Identity;" && method_name == "apply" {
+        return Ok(args.first().copied().unwrap_or(0) as u64);
+    }
+    let expected_arity = args.len() + 1;
+    let mut found: Option<(usize, String, crate::dex::ProtoId, Arc<crate::dex::CodeItem>)> = None;
+    let mut name_matches = 0;
+    let mut curr_class = Some(class_name.clone());
+    while let Some(cname) = curr_class {
+        let mut next_super = None;
+        for (di, dex) in vm.dex_files.iter().enumerate() {
+            if let Some(def) = dex.find_class(&cname) {
+                for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
+                    if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
+                        if name == method_name {
+                            name_matches += 1;
+                            if proto.parameters.len() + 1 == expected_arity {
+                                if let Some(code) = m.code.clone() {
+                                    found = Some((di, cname.clone(), proto.clone(), code));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if found.is_some() { break; }
+                if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
+                    if let Some(sname) = dex.get_type_name(def.superclass_idx) {
+                        if sname != "Ljava/lang/Object;" {
+                            next_super = Some(sname.to_string());
+                        }
+                    }
+                }
+                break;
+            }
+        }
+        if found.is_some() { break; }
+        curr_class = next_super;
+    }
+    if found.is_none() && name_matches > 0 {
+        return Err(format!(
+            "invoke_instance_method: {}.{} found {} overload(s) but none with arity {}",
+            class_name, method_name, name_matches, expected_arity
+        ));
+    }
+    match found {
+        Some((di, target_class, proto, code)) => {
+            let dex = vm.dex_files[di].clone();
+            let mut full_args = vec![this_id];
+            full_args.extend_from_slice(args);
+            execute_method(vm, &dex, &target_class, method_name, &proto, code, &full_args)
+        }
+        None => Err(format!("invoke_instance_method: {}.{} not found", class_name, method_name)),
+    }
+}
+
 pub fn execute_method(
     vm: &mut Vm,
     dex: &DexFile,
     class_name: &str,
     method_name: &str,
     proto: &ProtoId,
-    code: &CodeItem,
+    code: Arc<CodeItem>,
     args: &[u32],
 ) -> Result<u64, String> {
+
     if method_name != "<clinit>" {
         ensure_class_initialized(vm, class_name)?;
     }
     if vm.call_depth > vm.max_stack_depth {
         return Err(format!("StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name));
     }
-    let sig = dex.get_proto_signature(proto);
-    vm.push_frame(class_name, method_name, sig.as_deref());
+    vm.push_frame(class_name, method_name);
     if vm.verbose.class {
         eprintln!("[Invoke {} {}.{}]", vm.call_depth, class_name, method_name);
     }
@@ -96,18 +167,18 @@ fn execute_method_internal(
     class_name: &str,
     method_name: &str,
     proto: &ProtoId,
-    code: &CodeItem,
+    code: Arc<CodeItem>,
     args: &[u32],
 ) -> Result<u64, String> {
     let mut frame = CallFrame::new(
         class_name.to_string(),
         method_name.to_string(),
         proto.clone(),
-        code.clone(),
+        code,
     );
 
-    let reg_count = code.registers_size as usize;
-    let ins_count = code.ins_size as usize;
+    let reg_count = frame.code.registers_size as usize;
+    let ins_count = frame.code.ins_size as usize;
     let start_reg = reg_count.saturating_sub(ins_count);
 
     for (i, &arg) in args.iter().enumerate() {
@@ -116,1030 +187,1054 @@ fn execute_method_internal(
         }
     }
 
-    loop {
-        if frame.pc >= frame.code.insns.len() {
-            break;
-        }
-
-        let pc_before = frame.pc;
-        let insn = decode_insn(&frame.code.insns, frame.pc)?;
-        frame.pc += insn.length;
-
-        match insn.opcode {
-            Opcode::Nop => {}
-
-            Opcode::Move | Opcode::MoveObject => {
-                let val = frame.get_reg(insn.vb);
-                frame.set_reg(insn.va, val);
-            }
-            Opcode::MoveFrom16 | Opcode::MoveObjectFrom16 | Opcode::Move16 | Opcode::MoveObject16 => {
-                let val = frame.get_reg(insn.vb);
-                frame.set_reg(insn.va, val);
-            }
-            Opcode::MoveWide | Opcode::MoveWideFrom16 | Opcode::MoveWide16 => {
-                let val = frame.get_wide(insn.vb);
-                frame.set_wide(insn.va, val);
+    let mut fault_pc = 0usize;
+    let code = Arc::clone(&frame.code);
+    let pre = code
+        .predecoded
+        .get_or_init(|| crate::opcode::predecode_code(&code.insns));
+    let result = (|| -> Result<u64, String> {
+        loop {
+            if frame.pc >= frame.code.insns.len() {
+                break;
             }
 
-            Opcode::MoveResult | Opcode::MoveResultObject => {
-                frame.set_reg(insn.va, vm.return_val as u32);
+            let pc_before = frame.pc;
+            fault_pc = pc_before;
+            let insn_idx = pre.pc_to_idx[frame.pc] as usize;
+            if insn_idx >= pre.insns.len() {
+                return Err(format!("PC out of bounds or invalid: {}", frame.pc));
             }
-            Opcode::MoveResultWide => {
-                frame.set_wide(insn.va, vm.return_val);
-            }
-            Opcode::MoveException => {
-                let ex = vm.caught_exception.take().unwrap_or(0);
-                frame.set_reg(insn.va, ex);
-            }
+            let insn = &pre.insns[insn_idx];
+            frame.pc += insn.length;
+            vm.update_top_pc(pc_before);
 
-            Opcode::ReturnVoid => {
-                vm.return_val = 0;
-                return Ok(0);
-            }
-            Opcode::Return | Opcode::ReturnObject => {
-                let val = frame.get_reg(insn.va) as u64;
-                vm.return_val = val;
-                return Ok(val);
-            }
-            Opcode::ReturnWide => {
-                let val = frame.get_wide(insn.va);
-                vm.return_val = val;
-                return Ok(val);
-            }
+            match insn.opcode {
+                Opcode::Nop => {}
 
-            Opcode::Const4
-            | Opcode::Const16
-            | Opcode::Const
-            | Opcode::ConstHigh16 => {
-                frame.set_reg(insn.va, insn.literal as u32);
-            }
-            Opcode::ConstWide16
-            | Opcode::ConstWide32
-            | Opcode::ConstWide
-            | Opcode::ConstWideHigh16 => {
-                frame.set_wide(insn.va, insn.literal as u64);
-            }
-
-            Opcode::ConstString | Opcode::ConstStringJumbo => {
-                let text = dex.get_string(insn.index)
-                    .ok_or_else(|| format!("Invalid string index {}", insn.index))?;
-                let obj_id = vm.heap.alloc_string(text);
-                frame.set_reg(insn.va, obj_id);
-            }
-
-            Opcode::ConstClass => {
-                let class_str = dex.get_type_name(insn.index)
-                    .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
-                let obj_id = vm.heap.alloc(DalvikObject::Class(class_str.to_string()));
-                frame.set_reg(insn.va, obj_id);
-            }
-
-            Opcode::MonitorEnter | Opcode::MonitorExit => {}
-
-            Opcode::CheckCast => {}
-            Opcode::InstanceOf => {
-                let obj_id = frame.get_reg(insn.vb);
-                let target_type = dex.get_type_name(insn.index)
-                    .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
-                let is_inst = is_instance_of(vm, obj_id, target_type);
-                frame.set_reg(insn.va, if is_inst { 1 } else { 0 });
-            }
-
-            Opcode::ArrayLength => {
-                let arr_id = frame.get_reg(insn.vb);
-                let len = match vm.heap.get(arr_id) {
-                    Some(DalvikObject::Array { data, .. }) => data.len(),
-                    _ => 0,
-                };
-                frame.set_reg(insn.va, len as u32);
-            }
-
-            Opcode::NewInstance => {
-                vm.update_top_pc(pc_before);
-                let type_name = dex.get_type_name(insn.index)
-                    .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
-                let _ = ensure_class_initialized(vm, type_name);
-                let id = vm.heap.alloc(DalvikObject::Instance {
-                    class_name: type_name.to_string(),
-                    fields: std::collections::HashMap::new(),
-                });
-                frame.set_reg(insn.va, id);
-            }
-
-            Opcode::NewArray => {
-                let type_name = dex.get_type_name(insn.index)
-                    .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
-                let len = frame.get_reg(insn.vb) as usize;
-                let data = match type_name {
-                    "[Z" => ArrayData::Boolean(vec![0; len]),
-                    "[B" => ArrayData::Byte(vec![0; len]),
-                    "[C" => ArrayData::Char(vec![0; len]),
-                    "[S" => ArrayData::Short(vec![0; len]),
-                    "[I" => ArrayData::Int(vec![0; len]),
-                    "[J" => ArrayData::Long(vec![0; len]),
-                    "[F" => ArrayData::Float(vec![0.0; len]),
-                    "[D" => ArrayData::Double(vec![0.0; len]),
-                    _ => ArrayData::Object(vec![0; len]),
-                };
-                let id = vm.heap.alloc(DalvikObject::Array {
-                    element_type: type_name.to_string(),
-                    data,
-                });
-                frame.set_reg(insn.va, id);
-            }
-
-            Opcode::FilledNewArray | Opcode::FilledNewArrayRange => {
-                let type_name = dex.get_type_name(insn.index)
-                    .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
-                let mut objs = Vec::with_capacity(insn.args.len());
-                for &reg in &insn.args {
-                    objs.push(frame.get_reg(reg));
+                Opcode::Move | Opcode::MoveObject => {
+                    let val = frame.get_reg(insn.vb);
+                    frame.set_reg(insn.va, val);
                 }
-                let id = vm.heap.alloc(DalvikObject::Array {
-                    element_type: type_name.to_string(),
-                    data: ArrayData::Object(objs),
-                });
-                vm.return_val = id as u64;
-            }
+                Opcode::MoveFrom16 | Opcode::MoveObjectFrom16 | Opcode::Move16 | Opcode::MoveObject16 => {
+                    let val = frame.get_reg(insn.vb);
+                    frame.set_reg(insn.va, val);
+                }
+                Opcode::MoveWide | Opcode::MoveWideFrom16 | Opcode::MoveWide16 => {
+                    let val = frame.get_wide(insn.vb);
+                    frame.set_wide(insn.va, val);
+                }
 
-            Opcode::FillArrayData => {
-                let arr_id = frame.get_reg(insn.va);
-                let table_pc = (pc_before as i64 + insn.literal) as usize;
-                if table_pc + 4 <= frame.code.insns.len() {
-                    let _elem_width = frame.code.insns[table_pc + 1] as usize;
-                    let size = (frame.code.insns[table_pc + 2] as u32
-                        | ((frame.code.insns[table_pc + 3] as u32) << 16)) as usize;
-                    let data_start = table_pc + 4;
-                    if let Some(DalvikObject::Array { data, .. }) = vm.heap.get_mut(arr_id) {
-                        match data {
-                            ArrayData::Int(v) => {
-                                for (i, item) in v.iter_mut().enumerate().take(size) {
-                                    let low = frame.code.insns[data_start + i * 2] as u32;
-                                    let high = frame.code.insns[data_start + i * 2 + 1] as u32;
-                                    *item = (low | (high << 16)) as i32;
-                                }
+                Opcode::MoveResult | Opcode::MoveResultObject => {
+                    frame.set_reg(insn.va, vm.return_val as u32);
+                }
+                Opcode::MoveResultWide => {
+                    frame.set_wide(insn.va, vm.return_val);
+                }
+                Opcode::MoveException => {
+                    let ex = vm.caught_exception.take().unwrap_or(0);
+                    if std::env::var("DALVIKVM_PRINT_EX").is_ok() && ex != 0 {
+                        if let Some(crate::vm::DalvikObject::Instance { class_name, fields }) = vm.heap.get(ex) {
+                            let msg = fields.get("detailMessage")
+                                .and_then(|&mid| vm.heap.get_string(mid))
+                                .unwrap_or("");
+                            eprintln!("[ex] {}: {}", class_name, msg);
+                            for frame in vm.exception_traces.get(&ex).iter().flat_map(|v| v.iter()).rev().take(10) {
+                                eprintln!("[ex]   at {}.{}(pc {})", frame.class_name, frame.method_name, frame.pc);
                             }
-                            ArrayData::Byte(v) => {
-                                for i in 0..size {
-                                    let unit = frame.code.insns[data_start + i / 2];
-                                    let byte = if i % 2 == 0 { unit & 0xff } else { unit >> 8 };
-                                    if i < v.len() {
-                                        v[i] = byte as u8 as i8;
+                        }
+                    }
+                    frame.set_reg(insn.va, ex);
+                }
+
+                Opcode::ReturnVoid => {
+                    vm.return_val = 0;
+                    return Ok(0);
+                }
+                Opcode::Return | Opcode::ReturnObject => {
+                    let val = frame.get_reg(insn.va) as u64;
+                    vm.return_val = val;
+                    return Ok(val);
+                }
+                Opcode::ReturnWide => {
+                    let val = frame.get_wide(insn.va);
+                    vm.return_val = val;
+                    return Ok(val);
+                }
+
+                Opcode::Const4
+                | Opcode::Const16
+                | Opcode::Const
+                | Opcode::ConstHigh16 => {
+                    frame.set_reg(insn.va, insn.literal as u32);
+                }
+                Opcode::ConstWide16
+                | Opcode::ConstWide32
+                | Opcode::ConstWide
+                | Opcode::ConstWideHigh16 => {
+                    frame.set_wide(insn.va, insn.literal as u64);
+                }
+
+                Opcode::ConstString | Opcode::ConstStringJumbo => {
+                    let text = dex.get_string(insn.index)
+                        .ok_or_else(|| format!("Invalid string index {}", insn.index))?;
+                    let obj_id = vm.heap.alloc_string(text);
+                    frame.set_reg(insn.va, obj_id);
+                }
+
+                Opcode::ConstClass => {
+                    let class_str = dex.get_type_name(insn.index)
+                        .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
+                    let obj_id = vm.heap.alloc(DalvikObject::Class(class_str.to_string()));
+                    frame.set_reg(insn.va, obj_id);
+                }
+
+                Opcode::MonitorEnter | Opcode::MonitorExit => {}
+
+                Opcode::CheckCast => {}
+                Opcode::InstanceOf => {
+                    let obj_id = frame.get_reg(insn.vb);
+                    let target_type = dex.get_type_name(insn.index)
+                        .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
+                    let is_inst = is_instance_of(vm, obj_id, target_type);
+                    frame.set_reg(insn.va, if is_inst { 1 } else { 0 });
+                }
+
+                Opcode::ArrayLength => {
+                    let arr_id = frame.get_reg(insn.vb);
+                    let len = match vm.heap.get(arr_id) {
+                        Some(DalvikObject::Array { data, .. }) => data.len(),
+                        _ => 0,
+                    };
+                    frame.set_reg(insn.va, len as u32);
+                }
+
+                Opcode::NewInstance => {
+                    let type_name = dex.get_type_name(insn.index)
+                        .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
+                    let _ = ensure_class_initialized(vm, type_name);
+                    let id = vm.heap.alloc(DalvikObject::Instance {
+                        class_name: type_name.to_string(),
+                        fields: std::collections::HashMap::new(),
+                    });
+                    frame.set_reg(insn.va, id);
+                }
+
+                Opcode::NewArray => {
+                    let type_name = dex.get_type_name(insn.index)
+                        .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
+                    let len = frame.get_reg(insn.vb) as usize;
+                    let data = match type_name {
+                        "[Z" => ArrayData::Boolean(vec![0; len]),
+                        "[B" => ArrayData::Byte(vec![0; len]),
+                        "[C" => ArrayData::Char(vec![0; len]),
+                        "[S" => ArrayData::Short(vec![0; len]),
+                        "[I" => ArrayData::Int(vec![0; len]),
+                        "[J" => ArrayData::Long(vec![0; len]),
+                        "[F" => ArrayData::Float(vec![0.0; len]),
+                        "[D" => ArrayData::Double(vec![0.0; len]),
+                        _ => ArrayData::Object(vec![0; len]),
+                    };
+                    let id = vm.heap.alloc(DalvikObject::Array {
+                        element_type: type_name.to_string(),
+                        data,
+                    });
+                    frame.set_reg(insn.va, id);
+                }
+
+                Opcode::FilledNewArray | Opcode::FilledNewArrayRange => {
+                    let type_name = dex.get_type_name(insn.index)
+                        .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
+                    let mut objs = Vec::with_capacity(insn.args.len());
+                    for &reg in &insn.args {
+                        objs.push(frame.get_reg(reg));
+                    }
+                    let id = vm.heap.alloc(DalvikObject::Array {
+                        element_type: type_name.to_string(),
+                        data: ArrayData::Object(objs),
+                    });
+                    vm.return_val = id as u64;
+                }
+
+                Opcode::FillArrayData => {
+                    let arr_id = frame.get_reg(insn.va);
+                    let table_pc = (pc_before as i64 + insn.literal) as usize;
+                    if table_pc + 4 <= frame.code.insns.len() {
+                        let _elem_width = frame.code.insns[table_pc + 1] as usize;
+                        let size = (frame.code.insns[table_pc + 2] as u32
+                            | ((frame.code.insns[table_pc + 3] as u32) << 16)) as usize;
+                        let data_start = table_pc + 4;
+                        if let Some(DalvikObject::Array { data, .. }) = vm.heap.get_mut(arr_id) {
+                            match data {
+                                ArrayData::Int(v) => {
+                                    for (i, item) in v.iter_mut().enumerate().take(size) {
+                                        let low = frame.code.insns[data_start + i * 2] as u32;
+                                        let high = frame.code.insns[data_start + i * 2 + 1] as u32;
+                                        *item = (low | (high << 16)) as i32;
                                     }
                                 }
+                                ArrayData::Byte(v) => {
+                                    for i in 0..size {
+                                        let unit = frame.code.insns[data_start + i / 2];
+                                        let byte = if i % 2 == 0 { unit & 0xff } else { unit >> 8 };
+                                        if i < v.len() {
+                                            v[i] = byte as u8 as i8;
+                                        }
+                                    }
+                                }
+                                _ => {}
                             }
+                        }
+                    }
+                }
+
+                Opcode::Throw => {
+                    let ex_id = frame.get_reg(insn.va);
+                    vm.caught_exception = Some(ex_id);
+                    vm.record_exception_trace(ex_id);
+                    let (ex_class, msg) = match vm.heap.get(ex_id) {
+                        Some(DalvikObject::Instance { class_name, fields }) => {
+                            let m = fields.get("detailMessage")
+                                .or_else(|| fields.get("message"))
+                                .and_then(|&mid| vm.heap.get_string(mid))
+                                .unwrap_or("")
+                                .to_string();
+                            (class_name.clone(), m)
+                        }
+                        _ => ("Ljava/lang/Throwable;".to_string(), String::new()),
+                    };
+
+                    if let Some(target_pc) = find_catch_handler(dex, &frame.code, pc_before, &ex_class) {
+                        frame.pc = target_pc;
+                        continue;
+                    }
+
+                    let formatted = vm.format_exception(ex_id);
+                    return Err(if !formatted.is_empty() {
+                        formatted
+                    } else {
+                        format!("{}: {} at {}.{} (pc {})", ex_class.trim_matches(['L', ';']).replace('/', "."), msg, frame.class_name, frame.method_name, pc_before)
+                    });
+                }
+
+                Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 => {
+                    frame.pc = (pc_before as i64 + insn.literal) as usize;
+                }
+
+                Opcode::PackedSwitch => {
+                    let test_val = frame.get_reg(insn.va) as i32;
+                    let table_pc = (pc_before as i64 + insn.literal) as usize;
+                    let size = frame.code.insns[table_pc + 1] as usize;
+                    let low = (frame.code.insns[table_pc + 2] as u32
+                        | ((frame.code.insns[table_pc + 3] as u32) << 16)) as i32;
+                    let target_offset = if test_val >= low && test_val < low + (size as i32) {
+                        let idx = (test_val - low) as usize;
+                        let t_low = frame.code.insns[table_pc + 4 + idx * 2] as u32;
+                        let t_high = frame.code.insns[table_pc + 4 + idx * 2 + 1] as u32;
+                        (t_low | (t_high << 16)) as i32
+                    } else {
+                        0
+                    };
+                    if target_offset != 0 {
+                        frame.pc = (pc_before as i64 + target_offset as i64) as usize;
+                    }
+                }
+
+                Opcode::SparseSwitch => {
+                    let test_val = frame.get_reg(insn.va) as i32;
+                    let table_pc = (pc_before as i64 + insn.literal) as usize;
+                    let size = frame.code.insns[table_pc + 1] as usize;
+                    let keys_start = table_pc + 2;
+                    let targets_start = keys_start + size * 2;
+                    let mut matched_target = None;
+                    for i in 0..size {
+                        let k_low = frame.code.insns[keys_start + i * 2] as u32;
+                        let k_high = frame.code.insns[keys_start + i * 2 + 1] as u32;
+                        let key = (k_low | (k_high << 16)) as i32;
+                        if key == test_val {
+                            let t_low = frame.code.insns[targets_start + i * 2] as u32;
+                            let t_high = frame.code.insns[targets_start + i * 2 + 1] as u32;
+                            matched_target = Some((t_low | (t_high << 16)) as i32);
+                            break;
+                        }
+                    }
+                    if let Some(target_offset) = matched_target {
+                        frame.pc = (pc_before as i64 + target_offset as i64) as usize;
+                    }
+                }
+
+                Opcode::CmplFloat | Opcode::CmpgFloat => {
+                    let fa = f32::from_bits(frame.get_reg(insn.vb));
+                    let fb = f32::from_bits(frame.get_reg(insn.vc));
+                    let res = if fa.is_nan() || fb.is_nan() {
+                        if insn.opcode == Opcode::CmplFloat { -1 } else { 1 }
+                    } else if fa > fb {
+                        1
+                    } else if fa < fb {
+                        -1
+                    } else {
+                        0
+                    };
+                    frame.set_reg(insn.va, res as u32);
+                }
+
+                Opcode::CmplDouble | Opcode::CmpgDouble => {
+                    let fa = f64::from_bits(frame.get_wide(insn.vb));
+                    let fb = f64::from_bits(frame.get_wide(insn.vc));
+                    let res = if fa.is_nan() || fb.is_nan() {
+                        if insn.opcode == Opcode::CmplDouble { -1 } else { 1 }
+                    } else if fa > fb {
+                        1
+                    } else if fa < fb {
+                        -1
+                    } else {
+                        0
+                    };
+                    frame.set_reg(insn.va, res as u32);
+                }
+
+                Opcode::CmpLong => {
+                    let la = frame.get_wide(insn.vb) as i64;
+                    let lb = frame.get_wide(insn.vc) as i64;
+                    let res = match la.cmp(&lb) {
+                        std::cmp::Ordering::Greater => 1,
+                        std::cmp::Ordering::Less => -1,
+                        std::cmp::Ordering::Equal => 0,
+                    };
+                    frame.set_reg(insn.va, res as u32);
+                }
+
+                Opcode::IfEq => {
+                    if frame.get_reg(insn.va) == frame.get_reg(insn.vb) {
+                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                    }
+                }
+                Opcode::IfNe => {
+                    if frame.get_reg(insn.va) != frame.get_reg(insn.vb) {
+                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                    }
+                }
+                Opcode::IfLt => {
+                    if (frame.get_reg(insn.va) as i32) < (frame.get_reg(insn.vb) as i32) {
+                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                    }
+                }
+                Opcode::IfGe => {
+                    if (frame.get_reg(insn.va) as i32) >= (frame.get_reg(insn.vb) as i32) {
+                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                    }
+                }
+                Opcode::IfGt => {
+                    if (frame.get_reg(insn.va) as i32) > (frame.get_reg(insn.vb) as i32) {
+                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                    }
+                }
+                Opcode::IfLe => {
+                    if (frame.get_reg(insn.va) as i32) <= (frame.get_reg(insn.vb) as i32) {
+                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                    }
+                }
+
+                Opcode::IfEqz => {
+                    if frame.get_reg(insn.va) == 0 {
+                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                    }
+                }
+                Opcode::IfNez => {
+                    if frame.get_reg(insn.va) != 0 {
+                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                    }
+                }
+                Opcode::IfLtz => {
+                    if (frame.get_reg(insn.va) as i32) < 0 {
+                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                    }
+                }
+                Opcode::IfGez => {
+                    if (frame.get_reg(insn.va) as i32) >= 0 {
+                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                    }
+                }
+                Opcode::IfGtz => {
+                    if (frame.get_reg(insn.va) as i32) > 0 {
+                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                    }
+                }
+                Opcode::IfLez => {
+                    if (frame.get_reg(insn.va) as i32) <= 0 {
+                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                    }
+                }
+
+                Opcode::Aget
+                | Opcode::AgetObject
+                | Opcode::AgetBoolean
+                | Opcode::AgetByte
+                | Opcode::AgetChar
+                | Opcode::AgetShort => {
+                    let arr_id = frame.get_reg(insn.vb);
+                    let idx = frame.get_reg(insn.vc) as usize;
+                    let val = match vm.heap.get(arr_id) {
+                        Some(DalvikObject::Array { data, .. }) => match data {
+                            ArrayData::Int(v) => v.get(idx).copied().unwrap_or(0) as u32,
+                            ArrayData::Boolean(v) => v.get(idx).copied().unwrap_or(0) as u32,
+                            ArrayData::Byte(v) => (v.get(idx).copied().unwrap_or(0) as i32) as u32,
+                            ArrayData::Char(v) => v.get(idx).copied().unwrap_or(0) as u32,
+                            ArrayData::Short(v) => (v.get(idx).copied().unwrap_or(0) as i32) as u32,
+                            ArrayData::Object(v) => v.get(idx).copied().unwrap_or(0),
+                            _ => 0,
+                        },
+                        _ => 0,
+                    };
+                    frame.set_reg(insn.va, val);
+                }
+
+                Opcode::AgetWide => {
+                    let arr_id = frame.get_reg(insn.vb);
+                    let idx = frame.get_reg(insn.vc) as usize;
+                    let val = match vm.heap.get(arr_id) {
+                        Some(DalvikObject::Array { data, .. }) => match data {
+                            ArrayData::Long(v) => v.get(idx).copied().unwrap_or(0) as u64,
+                            ArrayData::Double(v) => v.get(idx).copied().unwrap_or(0.0).to_bits(),
+                            _ => 0,
+                        },
+                        _ => 0,
+                    };
+                    frame.set_wide(insn.va, val);
+                }
+
+                Opcode::Aput
+                | Opcode::AputObject
+                | Opcode::AputBoolean
+                | Opcode::AputByte
+                | Opcode::AputChar
+                | Opcode::AputShort => {
+                    let val = frame.get_reg(insn.va);
+                    let arr_id = frame.get_reg(insn.vb);
+                    let idx = frame.get_reg(insn.vc) as usize;
+                    if let Some(DalvikObject::Array { data, .. }) = vm.heap.get_mut(arr_id) {
+                        match data {
+                            ArrayData::Int(v) => if idx < v.len() { v[idx] = val as i32; },
+                            ArrayData::Boolean(v) => if idx < v.len() { v[idx] = val as u8; },
+                            ArrayData::Byte(v) => if idx < v.len() { v[idx] = val as i8; },
+                            ArrayData::Char(v) => if idx < v.len() { v[idx] = val as u16; },
+                            ArrayData::Short(v) => if idx < v.len() { v[idx] = val as i16; },
+                            ArrayData::Object(v) => if idx < v.len() { v[idx] = val; },
                             _ => {}
                         }
                     }
                 }
-            }
 
-            Opcode::Throw => {
-                vm.update_top_pc(pc_before);
-                let ex_id = frame.get_reg(insn.va);
-                vm.caught_exception = Some(ex_id);
-                vm.record_exception_trace(ex_id);
-                let (ex_class, msg) = match vm.heap.get(ex_id) {
-                    Some(DalvikObject::Instance { class_name, fields }) => {
-                        let m = fields.get("detailMessage")
-                            .or_else(|| fields.get("message"))
-                            .and_then(|&mid| vm.heap.get_string(mid))
-                            .unwrap_or("")
-                            .to_string();
-                        (class_name.clone(), m)
-                    }
-                    _ => ("Ljava/lang/Throwable;".to_string(), String::new()),
-                };
-
-                if let Some(target_pc) = find_catch_handler(dex, &frame.code, pc_before, &ex_class) {
-                    frame.pc = target_pc;
-                    continue;
-                }
-
-                let formatted = vm.format_exception(ex_id);
-                return Err(if !formatted.is_empty() {
-                    formatted
-                } else {
-                    format!("{}: {} at {}.{} (pc {})", ex_class.trim_matches(['L', ';']).replace('/', "."), msg, frame.class_name, frame.method_name, pc_before)
-                });
-            }
-
-            Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 => {
-                frame.pc = (pc_before as i64 + insn.literal) as usize;
-            }
-
-            Opcode::PackedSwitch => {
-                let test_val = frame.get_reg(insn.va) as i32;
-                let table_pc = (pc_before as i64 + insn.literal) as usize;
-                let size = frame.code.insns[table_pc + 1] as usize;
-                let low = (frame.code.insns[table_pc + 2] as u32
-                    | ((frame.code.insns[table_pc + 3] as u32) << 16)) as i32;
-                let target_offset = if test_val >= low && test_val < low + (size as i32) {
-                    let idx = (test_val - low) as usize;
-                    let t_low = frame.code.insns[table_pc + 4 + idx * 2] as u32;
-                    let t_high = frame.code.insns[table_pc + 4 + idx * 2 + 1] as u32;
-                    (t_low | (t_high << 16)) as i32
-                } else {
-                    0
-                };
-                if target_offset != 0 {
-                    frame.pc = (pc_before as i64 + target_offset as i64) as usize;
-                }
-            }
-
-            Opcode::SparseSwitch => {
-                let test_val = frame.get_reg(insn.va) as i32;
-                let table_pc = (pc_before as i64 + insn.literal) as usize;
-                let size = frame.code.insns[table_pc + 1] as usize;
-                let keys_start = table_pc + 2;
-                let targets_start = keys_start + size * 2;
-                let mut matched_target = None;
-                for i in 0..size {
-                    let k_low = frame.code.insns[keys_start + i * 2] as u32;
-                    let k_high = frame.code.insns[keys_start + i * 2 + 1] as u32;
-                    let key = (k_low | (k_high << 16)) as i32;
-                    if key == test_val {
-                        let t_low = frame.code.insns[targets_start + i * 2] as u32;
-                        let t_high = frame.code.insns[targets_start + i * 2 + 1] as u32;
-                        matched_target = Some((t_low | (t_high << 16)) as i32);
-                        break;
+                Opcode::AputWide => {
+                    let val = frame.get_wide(insn.va);
+                    let arr_id = frame.get_reg(insn.vb);
+                    let idx = frame.get_reg(insn.vc) as usize;
+                    if let Some(DalvikObject::Array { data, .. }) = vm.heap.get_mut(arr_id) {
+                        match data {
+                            ArrayData::Long(v) => if idx < v.len() { v[idx] = val as i64; },
+                            ArrayData::Double(v) => if idx < v.len() { v[idx] = f64::from_bits(val); },
+                            _ => {}
+                        }
                     }
                 }
-                if let Some(target_offset) = matched_target {
-                    frame.pc = (pc_before as i64 + target_offset as i64) as usize;
-                }
-            }
 
-            Opcode::CmplFloat | Opcode::CmpgFloat => {
-                let fa = f32::from_bits(frame.get_reg(insn.vb));
-                let fb = f32::from_bits(frame.get_reg(insn.vc));
-                let res = if fa.is_nan() || fb.is_nan() {
-                    if insn.opcode == Opcode::CmplFloat { -1 } else { 1 }
-                } else if fa > fb {
-                    1
-                } else if fa < fb {
-                    -1
-                } else {
-                    0
-                };
-                frame.set_reg(insn.va, res as u32);
-            }
-
-            Opcode::CmplDouble | Opcode::CmpgDouble => {
-                let fa = f64::from_bits(frame.get_wide(insn.vb));
-                let fb = f64::from_bits(frame.get_wide(insn.vc));
-                let res = if fa.is_nan() || fb.is_nan() {
-                    if insn.opcode == Opcode::CmplDouble { -1 } else { 1 }
-                } else if fa > fb {
-                    1
-                } else if fa < fb {
-                    -1
-                } else {
-                    0
-                };
-                frame.set_reg(insn.va, res as u32);
-            }
-
-            Opcode::CmpLong => {
-                let la = frame.get_wide(insn.vb) as i64;
-                let lb = frame.get_wide(insn.vc) as i64;
-                let res = match la.cmp(&lb) {
-                    std::cmp::Ordering::Greater => 1,
-                    std::cmp::Ordering::Less => -1,
-                    std::cmp::Ordering::Equal => 0,
-                };
-                frame.set_reg(insn.va, res as u32);
-            }
-
-            Opcode::IfEq => {
-                if frame.get_reg(insn.va) == frame.get_reg(insn.vb) {
-                    frame.pc = (pc_before as i64 + insn.literal) as usize;
-                }
-            }
-            Opcode::IfNe => {
-                if frame.get_reg(insn.va) != frame.get_reg(insn.vb) {
-                    frame.pc = (pc_before as i64 + insn.literal) as usize;
-                }
-            }
-            Opcode::IfLt => {
-                if (frame.get_reg(insn.va) as i32) < (frame.get_reg(insn.vb) as i32) {
-                    frame.pc = (pc_before as i64 + insn.literal) as usize;
-                }
-            }
-            Opcode::IfGe => {
-                if (frame.get_reg(insn.va) as i32) >= (frame.get_reg(insn.vb) as i32) {
-                    frame.pc = (pc_before as i64 + insn.literal) as usize;
-                }
-            }
-            Opcode::IfGt => {
-                if (frame.get_reg(insn.va) as i32) > (frame.get_reg(insn.vb) as i32) {
-                    frame.pc = (pc_before as i64 + insn.literal) as usize;
-                }
-            }
-            Opcode::IfLe => {
-                if (frame.get_reg(insn.va) as i32) <= (frame.get_reg(insn.vb) as i32) {
-                    frame.pc = (pc_before as i64 + insn.literal) as usize;
-                }
-            }
-
-            Opcode::IfEqz => {
-                if frame.get_reg(insn.va) == 0 {
-                    frame.pc = (pc_before as i64 + insn.literal) as usize;
-                }
-            }
-            Opcode::IfNez => {
-                if frame.get_reg(insn.va) != 0 {
-                    frame.pc = (pc_before as i64 + insn.literal) as usize;
-                }
-            }
-            Opcode::IfLtz => {
-                if (frame.get_reg(insn.va) as i32) < 0 {
-                    frame.pc = (pc_before as i64 + insn.literal) as usize;
-                }
-            }
-            Opcode::IfGez => {
-                if (frame.get_reg(insn.va) as i32) >= 0 {
-                    frame.pc = (pc_before as i64 + insn.literal) as usize;
-                }
-            }
-            Opcode::IfGtz => {
-                if (frame.get_reg(insn.va) as i32) > 0 {
-                    frame.pc = (pc_before as i64 + insn.literal) as usize;
-                }
-            }
-            Opcode::IfLez => {
-                if (frame.get_reg(insn.va) as i32) <= 0 {
-                    frame.pc = (pc_before as i64 + insn.literal) as usize;
-                }
-            }
-
-            Opcode::Aget
-            | Opcode::AgetObject
-            | Opcode::AgetBoolean
-            | Opcode::AgetByte
-            | Opcode::AgetChar
-            | Opcode::AgetShort => {
-                let arr_id = frame.get_reg(insn.vb);
-                let idx = frame.get_reg(insn.vc) as usize;
-                let val = match vm.heap.get(arr_id) {
-                    Some(DalvikObject::Array { data, .. }) => match data {
-                        ArrayData::Int(v) => v.get(idx).copied().unwrap_or(0) as u32,
-                        ArrayData::Boolean(v) => v.get(idx).copied().unwrap_or(0) as u32,
-                        ArrayData::Byte(v) => (v.get(idx).copied().unwrap_or(0) as i32) as u32,
-                        ArrayData::Char(v) => v.get(idx).copied().unwrap_or(0) as u32,
-                        ArrayData::Short(v) => (v.get(idx).copied().unwrap_or(0) as i32) as u32,
-                        ArrayData::Object(v) => v.get(idx).copied().unwrap_or(0),
+                Opcode::Iget
+                | Opcode::IgetObject
+                | Opcode::IgetBoolean
+                | Opcode::IgetByte
+                | Opcode::IgetChar
+                | Opcode::IgetShort => {
+                    let obj_id = frame.get_reg(insn.vb);
+                    let (_, _, field_name) = dex.get_field(insn.index)
+                        .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
+                    let val = match vm.heap.get(obj_id) {
+                        Some(DalvikObject::Instance { fields, .. }) => {
+                            fields.get(field_name).copied().unwrap_or(0)
+                        }
                         _ => 0,
-                    },
-                    _ => 0,
-                };
-                frame.set_reg(insn.va, val);
-            }
+                    };
+                    frame.set_reg(insn.va, val);
+                }
 
-            Opcode::AgetWide => {
-                let arr_id = frame.get_reg(insn.vb);
-                let idx = frame.get_reg(insn.vc) as usize;
-                let val = match vm.heap.get(arr_id) {
-                    Some(DalvikObject::Array { data, .. }) => match data {
-                        ArrayData::Long(v) => v.get(idx).copied().unwrap_or(0) as u64,
-                        ArrayData::Double(v) => v.get(idx).copied().unwrap_or(0.0).to_bits(),
+                Opcode::IgetWide => {
+                    let obj_id = frame.get_reg(insn.vb);
+                    let (_, _, field_name) = dex.get_field(insn.index)
+                        .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
+                    let low = match vm.heap.get(obj_id) {
+                        Some(DalvikObject::Instance { fields, .. }) => {
+                            fields.get(field_name).copied().unwrap_or(0) as u64
+                        }
                         _ => 0,
-                    },
-                    _ => 0,
-                };
-                frame.set_wide(insn.va, val);
-            }
+                    };
+                    let high = match vm.heap.get(obj_id) {
+                        Some(DalvikObject::Instance { fields, .. }) => {
+                            fields.get(&format!("{}_high", field_name)).copied().unwrap_or(0) as u64
+                        }
+                        _ => 0,
+                    };
+                    frame.set_wide(insn.va, low | (high << 32));
+                }
 
-            Opcode::Aput
-            | Opcode::AputObject
-            | Opcode::AputBoolean
-            | Opcode::AputByte
-            | Opcode::AputChar
-            | Opcode::AputShort => {
-                let val = frame.get_reg(insn.va);
-                let arr_id = frame.get_reg(insn.vb);
-                let idx = frame.get_reg(insn.vc) as usize;
-                if let Some(DalvikObject::Array { data, .. }) = vm.heap.get_mut(arr_id) {
-                    match data {
-                        ArrayData::Int(v) => if idx < v.len() { v[idx] = val as i32; },
-                        ArrayData::Boolean(v) => if idx < v.len() { v[idx] = val as u8; },
-                        ArrayData::Byte(v) => if idx < v.len() { v[idx] = val as i8; },
-                        ArrayData::Char(v) => if idx < v.len() { v[idx] = val as u16; },
-                        ArrayData::Short(v) => if idx < v.len() { v[idx] = val as i16; },
-                        ArrayData::Object(v) => if idx < v.len() { v[idx] = val; },
-                        _ => {}
+                Opcode::Iput
+                | Opcode::IputObject
+                | Opcode::IputBoolean
+                | Opcode::IputByte
+                | Opcode::IputChar
+                | Opcode::IputShort => {
+                    let val = frame.get_reg(insn.va);
+                    let obj_id = frame.get_reg(insn.vb);
+                    let (_, _, field_name) = dex.get_field(insn.index)
+                        .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
+                    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
+                        fields.insert(field_name.to_string(), val);
                     }
                 }
-            }
 
-            Opcode::AputWide => {
-                let val = frame.get_wide(insn.va);
-                let arr_id = frame.get_reg(insn.vb);
-                let idx = frame.get_reg(insn.vc) as usize;
-                if let Some(DalvikObject::Array { data, .. }) = vm.heap.get_mut(arr_id) {
-                    match data {
-                        ArrayData::Long(v) => if idx < v.len() { v[idx] = val as i64; },
-                        ArrayData::Double(v) => if idx < v.len() { v[idx] = f64::from_bits(val); },
-                        _ => {}
+                Opcode::IputWide => {
+                    let val = frame.get_wide(insn.va);
+                    let obj_id = frame.get_reg(insn.vb);
+                    let (_, _, field_name) = dex.get_field(insn.index)
+                        .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
+                    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
+                        fields.insert(field_name.to_string(), (val & 0xffffffff) as u32);
+                        fields.insert(format!("{}_high", field_name), ((val >> 32) & 0xffffffff) as u32);
                     }
                 }
-            }
 
-            Opcode::Iget
-            | Opcode::IgetObject
-            | Opcode::IgetBoolean
-            | Opcode::IgetByte
-            | Opcode::IgetChar
-            | Opcode::IgetShort => {
-                let obj_id = frame.get_reg(insn.vb);
-                let (_, _, field_name) = dex.get_field(insn.index)
-                    .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
-                let val = match vm.heap.get(obj_id) {
-                    Some(DalvikObject::Instance { fields, .. }) => {
-                        fields.get(field_name).copied().unwrap_or(0)
-                    }
-                    _ => 0,
-                };
-                frame.set_reg(insn.va, val);
-            }
-
-            Opcode::IgetWide => {
-                let obj_id = frame.get_reg(insn.vb);
-                let (_, _, field_name) = dex.get_field(insn.index)
-                    .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
-                let low = match vm.heap.get(obj_id) {
-                    Some(DalvikObject::Instance { fields, .. }) => {
-                        fields.get(field_name).copied().unwrap_or(0) as u64
-                    }
-                    _ => 0,
-                };
-                let high = match vm.heap.get(obj_id) {
-                    Some(DalvikObject::Instance { fields, .. }) => {
-                        fields.get(&format!("{}_high", field_name)).copied().unwrap_or(0) as u64
-                    }
-                    _ => 0,
-                };
-                frame.set_wide(insn.va, low | (high << 32));
-            }
-
-            Opcode::Iput
-            | Opcode::IputObject
-            | Opcode::IputBoolean
-            | Opcode::IputByte
-            | Opcode::IputChar
-            | Opcode::IputShort => {
-                let val = frame.get_reg(insn.va);
-                let obj_id = frame.get_reg(insn.vb);
-                let (_, _, field_name) = dex.get_field(insn.index)
-                    .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
-                if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
-                    fields.insert(field_name.to_string(), val);
+                Opcode::Sget
+                | Opcode::SgetObject
+                | Opcode::SgetBoolean
+                | Opcode::SgetByte
+                | Opcode::SgetChar
+                | Opcode::SgetShort => {
+                    let (cls, _, field_name) = dex.get_field(insn.index)
+                        .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
+                    let _ = ensure_class_initialized(vm, cls);
+                    let val = vm.get_static_field(cls, field_name);
+                    frame.set_reg(insn.va, val as u32);
                 }
-            }
 
-            Opcode::IputWide => {
-                let val = frame.get_wide(insn.va);
-                let obj_id = frame.get_reg(insn.vb);
-                let (_, _, field_name) = dex.get_field(insn.index)
-                    .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
-                if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
-                    fields.insert(field_name.to_string(), (val & 0xffffffff) as u32);
-                    fields.insert(format!("{}_high", field_name), ((val >> 32) & 0xffffffff) as u32);
+                Opcode::SgetWide => {
+                    let (cls, _, field_name) = dex.get_field(insn.index)
+                        .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
+                    let _ = ensure_class_initialized(vm, cls);
+                    let val = vm.get_static_field(cls, field_name);
+                    frame.set_wide(insn.va, val);
                 }
-            }
 
-            Opcode::Sget
-            | Opcode::SgetObject
-            | Opcode::SgetBoolean
-            | Opcode::SgetByte
-            | Opcode::SgetChar
-            | Opcode::SgetShort => {
-                vm.update_top_pc(pc_before);
-                let (cls, _, field_name) = dex.get_field(insn.index)
-                    .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
-                let _ = ensure_class_initialized(vm, cls);
-                let val = vm.get_static_field(cls, field_name);
-                frame.set_reg(insn.va, val as u32);
-            }
+                Opcode::Sput
+                | Opcode::SputObject
+                | Opcode::SputBoolean
+                | Opcode::SputByte
+                | Opcode::SputChar
+                | Opcode::SputShort => {
+                    let val = frame.get_reg(insn.va) as u64;
+                    let (cls, _, field_name) = dex.get_field(insn.index)
+                        .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
+                    let _ = ensure_class_initialized(vm, cls);
+                    vm.set_static_field(cls, field_name, val);
+                }
 
-            Opcode::SgetWide => {
-                vm.update_top_pc(pc_before);
-                let (cls, _, field_name) = dex.get_field(insn.index)
-                    .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
-                let _ = ensure_class_initialized(vm, cls);
-                let val = vm.get_static_field(cls, field_name);
-                frame.set_wide(insn.va, val);
-            }
+                Opcode::SputWide => {
+                    let val = frame.get_wide(insn.va);
+                    let (cls, _, field_name) = dex.get_field(insn.index)
+                        .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
+                    let _ = ensure_class_initialized(vm, cls);
+                    vm.set_static_field(cls, field_name, val);
+                }
 
-            Opcode::Sput
-            | Opcode::SputObject
-            | Opcode::SputBoolean
-            | Opcode::SputByte
-            | Opcode::SputChar
-            | Opcode::SputShort => {
-                vm.update_top_pc(pc_before);
-                let val = frame.get_reg(insn.va) as u64;
-                let (cls, _, field_name) = dex.get_field(insn.index)
-                    .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
-                let _ = ensure_class_initialized(vm, cls);
-                vm.set_static_field(cls, field_name, val);
-            }
+                Opcode::InvokeVirtual
+                | Opcode::InvokeSuper
+                | Opcode::InvokeDirect
+                | Opcode::InvokeStatic
+                | Opcode::InvokeInterface
+                | Opcode::InvokeVirtualRange
+                | Opcode::InvokeSuperRange
+                | Opcode::InvokeDirectRange
+                | Opcode::InvokeStaticRange
+                | Opcode::InvokeInterfaceRange => {
+                    dispatch_invoke(vm, dex, &mut frame, &insn)?;
+                }
 
-            Opcode::SputWide => {
-                vm.update_top_pc(pc_before);
-                let val = frame.get_wide(insn.va);
-                let (cls, _, field_name) = dex.get_field(insn.index)
-                    .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
-                let _ = ensure_class_initialized(vm, cls);
-                vm.set_static_field(cls, field_name, val);
-            }
+                Opcode::NegInt => {
+                    let a = -(frame.get_reg(insn.vb) as i32);
+                    frame.set_reg(insn.va, a as u32);
+                }
+                Opcode::NotInt => {
+                    let a = !frame.get_reg(insn.vb);
+                    frame.set_reg(insn.va, a);
+                }
+                Opcode::NegLong => {
+                    let a = -(frame.get_wide(insn.vb) as i64);
+                    frame.set_wide(insn.va, a as u64);
+                }
+                Opcode::NotLong => {
+                    let a = !frame.get_wide(insn.vb);
+                    frame.set_wide(insn.va, a);
+                }
+                Opcode::NegFloat => {
+                    let f = -f32::from_bits(frame.get_reg(insn.vb));
+                    frame.set_reg(insn.va, f.to_bits());
+                }
+                Opcode::NegDouble => {
+                    let d = -f64::from_bits(frame.get_wide(insn.vb));
+                    frame.set_wide(insn.va, d.to_bits());
+                }
 
-            Opcode::InvokeVirtual
-            | Opcode::InvokeSuper
-            | Opcode::InvokeDirect
-            | Opcode::InvokeStatic
-            | Opcode::InvokeInterface
-            | Opcode::InvokeVirtualRange
-            | Opcode::InvokeSuperRange
-            | Opcode::InvokeDirectRange
-            | Opcode::InvokeStaticRange
-            | Opcode::InvokeInterfaceRange => {
-                vm.update_top_pc(pc_before);
-                dispatch_invoke(vm, dex, &mut frame, &insn)?;
-            }
+                Opcode::IntToLong => {
+                    let val = (frame.get_reg(insn.vb) as i32) as i64;
+                    frame.set_wide(insn.va, val as u64);
+                }
+                Opcode::IntToFloat => {
+                    let val = (frame.get_reg(insn.vb) as i32) as f32;
+                    frame.set_reg(insn.va, val.to_bits());
+                }
+                Opcode::IntToDouble => {
+                    let val = (frame.get_reg(insn.vb) as i32) as f64;
+                    frame.set_wide(insn.va, val.to_bits());
+                }
+                Opcode::LongToInt => {
+                    let val = (frame.get_wide(insn.vb) as i64) as i32;
+                    frame.set_reg(insn.va, val as u32);
+                }
+                Opcode::LongToFloat => {
+                    let val = (frame.get_wide(insn.vb) as i64) as f32;
+                    frame.set_reg(insn.va, val.to_bits());
+                }
+                Opcode::LongToDouble => {
+                    let val = (frame.get_wide(insn.vb) as i64) as f64;
+                    frame.set_wide(insn.va, val.to_bits());
+                }
+                Opcode::FloatToInt => {
+                    let val = f32::from_bits(frame.get_reg(insn.vb)) as i32;
+                    frame.set_reg(insn.va, val as u32);
+                }
+                Opcode::FloatToLong => {
+                    let val = f32::from_bits(frame.get_reg(insn.vb)) as i64;
+                    frame.set_wide(insn.va, val as u64);
+                }
+                Opcode::FloatToDouble => {
+                    let val = f32::from_bits(frame.get_reg(insn.vb)) as f64;
+                    frame.set_wide(insn.va, val.to_bits());
+                }
+                Opcode::DoubleToInt => {
+                    let val = f64::from_bits(frame.get_wide(insn.vb)) as i32;
+                    frame.set_reg(insn.va, val as u32);
+                }
+                Opcode::DoubleToLong => {
+                    let val = f64::from_bits(frame.get_wide(insn.vb)) as i64;
+                    frame.set_wide(insn.va, val as u64);
+                }
+                Opcode::DoubleToFloat => {
+                    let val = f64::from_bits(frame.get_wide(insn.vb)) as f32;
+                    frame.set_reg(insn.va, val.to_bits());
+                }
+                Opcode::IntToByte => {
+                    let val = (frame.get_reg(insn.vb) as i32) as i8 as i32;
+                    frame.set_reg(insn.va, val as u32);
+                }
+                Opcode::IntToChar => {
+                    let val = frame.get_reg(insn.vb) as u16 as u32;
+                    frame.set_reg(insn.va, val);
+                }
+                Opcode::IntToShort => {
+                    let val = (frame.get_reg(insn.vb) as i32) as i16 as i32;
+                    frame.set_reg(insn.va, val as u32);
+                }
 
-            Opcode::NegInt => {
-                let a = -(frame.get_reg(insn.vb) as i32);
-                frame.set_reg(insn.va, a as u32);
-            }
-            Opcode::NotInt => {
-                let a = !frame.get_reg(insn.vb);
-                frame.set_reg(insn.va, a);
-            }
-            Opcode::NegLong => {
-                let a = -(frame.get_wide(insn.vb) as i64);
-                frame.set_wide(insn.va, a as u64);
-            }
-            Opcode::NotLong => {
-                let a = !frame.get_wide(insn.vb);
-                frame.set_wide(insn.va, a);
-            }
-            Opcode::NegFloat => {
-                let f = -f32::from_bits(frame.get_reg(insn.vb));
-                frame.set_reg(insn.va, f.to_bits());
-            }
-            Opcode::NegDouble => {
-                let d = -f64::from_bits(frame.get_wide(insn.vb));
-                frame.set_wide(insn.va, d.to_bits());
-            }
+                Opcode::AddInt => {
+                    let a = frame.get_reg(insn.vb) as i32;
+                    let b = frame.get_reg(insn.vc) as i32;
+                    frame.set_reg(insn.va, a.wrapping_add(b) as u32);
+                }
+                Opcode::SubInt => {
+                    let a = frame.get_reg(insn.vb) as i32;
+                    let b = frame.get_reg(insn.vc) as i32;
+                    frame.set_reg(insn.va, a.wrapping_sub(b) as u32);
+                }
+                Opcode::MulInt => {
+                    let a = frame.get_reg(insn.vb) as i32;
+                    let b = frame.get_reg(insn.vc) as i32;
+                    frame.set_reg(insn.va, a.wrapping_mul(b) as u32);
+                }
+                Opcode::DivInt => {
+                    let a = frame.get_reg(insn.vb) as i32;
+                    let b = frame.get_reg(insn.vc) as i32;
+                    frame.set_reg(insn.va, if b != 0 { a.wrapping_div(b) as u32 } else { 0 });
+                }
+                Opcode::RemInt => {
+                    let a = frame.get_reg(insn.vb) as i32;
+                    let b = frame.get_reg(insn.vc) as i32;
+                    frame.set_reg(insn.va, if b != 0 { a.wrapping_rem(b) as u32 } else { 0 });
+                }
+                Opcode::AndInt => {
+                    frame.set_reg(insn.va, frame.get_reg(insn.vb) & frame.get_reg(insn.vc));
+                }
+                Opcode::OrInt => {
+                    frame.set_reg(insn.va, frame.get_reg(insn.vb) | frame.get_reg(insn.vc));
+                }
+                Opcode::XorInt => {
+                    frame.set_reg(insn.va, frame.get_reg(insn.vb) ^ frame.get_reg(insn.vc));
+                }
+                Opcode::ShlInt => {
+                    let a = frame.get_reg(insn.vb);
+                    let shift = frame.get_reg(insn.vc) & 0x1f;
+                    frame.set_reg(insn.va, a << shift);
+                }
+                Opcode::ShrInt => {
+                    let a = frame.get_reg(insn.vb) as i32;
+                    let shift = frame.get_reg(insn.vc) & 0x1f;
+                    frame.set_reg(insn.va, (a >> shift) as u32);
+                }
+                Opcode::UshrInt => {
+                    let a = frame.get_reg(insn.vb);
+                    let shift = frame.get_reg(insn.vc) & 0x1f;
+                    frame.set_reg(insn.va, a >> shift);
+                }
 
-            Opcode::IntToLong => {
-                let val = (frame.get_reg(insn.vb) as i32) as i64;
-                frame.set_wide(insn.va, val as u64);
-            }
-            Opcode::IntToFloat => {
-                let val = (frame.get_reg(insn.vb) as i32) as f32;
-                frame.set_reg(insn.va, val.to_bits());
-            }
-            Opcode::IntToDouble => {
-                let val = (frame.get_reg(insn.vb) as i32) as f64;
-                frame.set_wide(insn.va, val.to_bits());
-            }
-            Opcode::LongToInt => {
-                let val = (frame.get_wide(insn.vb) as i64) as i32;
-                frame.set_reg(insn.va, val as u32);
-            }
-            Opcode::LongToFloat => {
-                let val = (frame.get_wide(insn.vb) as i64) as f32;
-                frame.set_reg(insn.va, val.to_bits());
-            }
-            Opcode::LongToDouble => {
-                let val = (frame.get_wide(insn.vb) as i64) as f64;
-                frame.set_wide(insn.va, val.to_bits());
-            }
-            Opcode::FloatToInt => {
-                let val = f32::from_bits(frame.get_reg(insn.vb)) as i32;
-                frame.set_reg(insn.va, val as u32);
-            }
-            Opcode::FloatToLong => {
-                let val = f32::from_bits(frame.get_reg(insn.vb)) as i64;
-                frame.set_wide(insn.va, val as u64);
-            }
-            Opcode::FloatToDouble => {
-                let val = f32::from_bits(frame.get_reg(insn.vb)) as f64;
-                frame.set_wide(insn.va, val.to_bits());
-            }
-            Opcode::DoubleToInt => {
-                let val = f64::from_bits(frame.get_wide(insn.vb)) as i32;
-                frame.set_reg(insn.va, val as u32);
-            }
-            Opcode::DoubleToLong => {
-                let val = f64::from_bits(frame.get_wide(insn.vb)) as i64;
-                frame.set_wide(insn.va, val as u64);
-            }
-            Opcode::DoubleToFloat => {
-                let val = f64::from_bits(frame.get_wide(insn.vb)) as f32;
-                frame.set_reg(insn.va, val.to_bits());
-            }
-            Opcode::IntToByte => {
-                let val = (frame.get_reg(insn.vb) as i32) as i8 as i32;
-                frame.set_reg(insn.va, val as u32);
-            }
-            Opcode::IntToChar => {
-                let val = frame.get_reg(insn.vb) as u16 as u32;
-                frame.set_reg(insn.va, val);
-            }
-            Opcode::IntToShort => {
-                let val = (frame.get_reg(insn.vb) as i32) as i16 as i32;
-                frame.set_reg(insn.va, val as u32);
-            }
+                Opcode::AddLong => {
+                    let a = frame.get_wide(insn.vb) as i64;
+                    let b = frame.get_wide(insn.vc) as i64;
+                    frame.set_wide(insn.va, a.wrapping_add(b) as u64);
+                }
+                Opcode::SubLong => {
+                    let a = frame.get_wide(insn.vb) as i64;
+                    let b = frame.get_wide(insn.vc) as i64;
+                    frame.set_wide(insn.va, a.wrapping_sub(b) as u64);
+                }
+                Opcode::MulLong => {
+                    let a = frame.get_wide(insn.vb) as i64;
+                    let b = frame.get_wide(insn.vc) as i64;
+                    frame.set_wide(insn.va, a.wrapping_mul(b) as u64);
+                }
+                Opcode::DivLong => {
+                    let a = frame.get_wide(insn.vb) as i64;
+                    let b = frame.get_wide(insn.vc) as i64;
+                    frame.set_wide(insn.va, if b != 0 { a.wrapping_div(b) as u64 } else { 0 });
+                }
+                Opcode::RemLong => {
+                    let a = frame.get_wide(insn.vb) as i64;
+                    let b = frame.get_wide(insn.vc) as i64;
+                    frame.set_wide(insn.va, if b != 0 { a.wrapping_rem(b) as u64 } else { 0 });
+                }
+                Opcode::AndLong => {
+                    frame.set_wide(insn.va, frame.get_wide(insn.vb) & frame.get_wide(insn.vc));
+                }
+                Opcode::OrLong => {
+                    frame.set_wide(insn.va, frame.get_wide(insn.vb) | frame.get_wide(insn.vc));
+                }
+                Opcode::XorLong => {
+                    frame.set_wide(insn.va, frame.get_wide(insn.vb) ^ frame.get_wide(insn.vc));
+                }
+                Opcode::ShlLong => {
+                    let a = frame.get_wide(insn.vb);
+                    let shift = frame.get_reg(insn.vc) & 0x3f;
+                    frame.set_wide(insn.va, a << shift);
+                }
+                Opcode::ShrLong => {
+                    let a = frame.get_wide(insn.vb) as i64;
+                    let shift = frame.get_reg(insn.vc) & 0x3f;
+                    frame.set_wide(insn.va, (a >> shift) as u64);
+                }
+                Opcode::UshrLong => {
+                    let a = frame.get_wide(insn.vb);
+                    let shift = frame.get_reg(insn.vc) & 0x3f;
+                    frame.set_wide(insn.va, a >> shift);
+                }
 
-            Opcode::AddInt => {
-                let a = frame.get_reg(insn.vb) as i32;
-                let b = frame.get_reg(insn.vc) as i32;
-                frame.set_reg(insn.va, a.wrapping_add(b) as u32);
-            }
-            Opcode::SubInt => {
-                let a = frame.get_reg(insn.vb) as i32;
-                let b = frame.get_reg(insn.vc) as i32;
-                frame.set_reg(insn.va, a.wrapping_sub(b) as u32);
-            }
-            Opcode::MulInt => {
-                let a = frame.get_reg(insn.vb) as i32;
-                let b = frame.get_reg(insn.vc) as i32;
-                frame.set_reg(insn.va, a.wrapping_mul(b) as u32);
-            }
-            Opcode::DivInt => {
-                let a = frame.get_reg(insn.vb) as i32;
-                let b = frame.get_reg(insn.vc) as i32;
-                frame.set_reg(insn.va, if b != 0 { a.wrapping_div(b) as u32 } else { 0 });
-            }
-            Opcode::RemInt => {
-                let a = frame.get_reg(insn.vb) as i32;
-                let b = frame.get_reg(insn.vc) as i32;
-                frame.set_reg(insn.va, if b != 0 { a.wrapping_rem(b) as u32 } else { 0 });
-            }
-            Opcode::AndInt => {
-                frame.set_reg(insn.va, frame.get_reg(insn.vb) & frame.get_reg(insn.vc));
-            }
-            Opcode::OrInt => {
-                frame.set_reg(insn.va, frame.get_reg(insn.vb) | frame.get_reg(insn.vc));
-            }
-            Opcode::XorInt => {
-                frame.set_reg(insn.va, frame.get_reg(insn.vb) ^ frame.get_reg(insn.vc));
-            }
-            Opcode::ShlInt => {
-                let a = frame.get_reg(insn.vb);
-                let shift = frame.get_reg(insn.vc) & 0x1f;
-                frame.set_reg(insn.va, a << shift);
-            }
-            Opcode::ShrInt => {
-                let a = frame.get_reg(insn.vb) as i32;
-                let shift = frame.get_reg(insn.vc) & 0x1f;
-                frame.set_reg(insn.va, (a >> shift) as u32);
-            }
-            Opcode::UshrInt => {
-                let a = frame.get_reg(insn.vb);
-                let shift = frame.get_reg(insn.vc) & 0x1f;
-                frame.set_reg(insn.va, a >> shift);
-            }
+                Opcode::AddFloat => {
+                    let a = f32::from_bits(frame.get_reg(insn.vb));
+                    let b = f32::from_bits(frame.get_reg(insn.vc));
+                    frame.set_reg(insn.va, (a + b).to_bits());
+                }
+                Opcode::SubFloat => {
+                    let a = f32::from_bits(frame.get_reg(insn.vb));
+                    let b = f32::from_bits(frame.get_reg(insn.vc));
+                    frame.set_reg(insn.va, (a - b).to_bits());
+                }
+                Opcode::MulFloat => {
+                    let a = f32::from_bits(frame.get_reg(insn.vb));
+                    let b = f32::from_bits(frame.get_reg(insn.vc));
+                    frame.set_reg(insn.va, (a * b).to_bits());
+                }
+                Opcode::DivFloat => {
+                    let a = f32::from_bits(frame.get_reg(insn.vb));
+                    let b = f32::from_bits(frame.get_reg(insn.vc));
+                    frame.set_reg(insn.va, (a / b).to_bits());
+                }
+                Opcode::RemFloat => {
+                    let a = f32::from_bits(frame.get_reg(insn.vb));
+                    let b = f32::from_bits(frame.get_reg(insn.vc));
+                    frame.set_reg(insn.va, (a % b).to_bits());
+                }
 
-            Opcode::AddLong => {
-                let a = frame.get_wide(insn.vb) as i64;
-                let b = frame.get_wide(insn.vc) as i64;
-                frame.set_wide(insn.va, a.wrapping_add(b) as u64);
-            }
-            Opcode::SubLong => {
-                let a = frame.get_wide(insn.vb) as i64;
-                let b = frame.get_wide(insn.vc) as i64;
-                frame.set_wide(insn.va, a.wrapping_sub(b) as u64);
-            }
-            Opcode::MulLong => {
-                let a = frame.get_wide(insn.vb) as i64;
-                let b = frame.get_wide(insn.vc) as i64;
-                frame.set_wide(insn.va, a.wrapping_mul(b) as u64);
-            }
-            Opcode::DivLong => {
-                let a = frame.get_wide(insn.vb) as i64;
-                let b = frame.get_wide(insn.vc) as i64;
-                frame.set_wide(insn.va, if b != 0 { a.wrapping_div(b) as u64 } else { 0 });
-            }
-            Opcode::RemLong => {
-                let a = frame.get_wide(insn.vb) as i64;
-                let b = frame.get_wide(insn.vc) as i64;
-                frame.set_wide(insn.va, if b != 0 { a.wrapping_rem(b) as u64 } else { 0 });
-            }
-            Opcode::AndLong => {
-                frame.set_wide(insn.va, frame.get_wide(insn.vb) & frame.get_wide(insn.vc));
-            }
-            Opcode::OrLong => {
-                frame.set_wide(insn.va, frame.get_wide(insn.vb) | frame.get_wide(insn.vc));
-            }
-            Opcode::XorLong => {
-                frame.set_wide(insn.va, frame.get_wide(insn.vb) ^ frame.get_wide(insn.vc));
-            }
-            Opcode::ShlLong => {
-                let a = frame.get_wide(insn.vb);
-                let shift = frame.get_reg(insn.vc) & 0x3f;
-                frame.set_wide(insn.va, a << shift);
-            }
-            Opcode::ShrLong => {
-                let a = frame.get_wide(insn.vb) as i64;
-                let shift = frame.get_reg(insn.vc) & 0x3f;
-                frame.set_wide(insn.va, (a >> shift) as u64);
-            }
-            Opcode::UshrLong => {
-                let a = frame.get_wide(insn.vb);
-                let shift = frame.get_reg(insn.vc) & 0x3f;
-                frame.set_wide(insn.va, a >> shift);
-            }
+                Opcode::AddDouble => {
+                    let a = f64::from_bits(frame.get_wide(insn.vb));
+                    let b = f64::from_bits(frame.get_wide(insn.vc));
+                    frame.set_wide(insn.va, (a + b).to_bits());
+                }
+                Opcode::SubDouble => {
+                    let a = f64::from_bits(frame.get_wide(insn.vb));
+                    let b = f64::from_bits(frame.get_wide(insn.vc));
+                    frame.set_wide(insn.va, (a - b).to_bits());
+                }
+                Opcode::MulDouble => {
+                    let a = f64::from_bits(frame.get_wide(insn.vb));
+                    let b = f64::from_bits(frame.get_wide(insn.vc));
+                    frame.set_wide(insn.va, (a * b).to_bits());
+                }
+                Opcode::DivDouble => {
+                    let a = f64::from_bits(frame.get_wide(insn.vb));
+                    let b = f64::from_bits(frame.get_wide(insn.vc));
+                    frame.set_wide(insn.va, (a / b).to_bits());
+                }
+                Opcode::RemDouble => {
+                    let a = f64::from_bits(frame.get_wide(insn.vb));
+                    let b = f64::from_bits(frame.get_wide(insn.vc));
+                    frame.set_wide(insn.va, (a % b).to_bits());
+                }
 
-            Opcode::AddFloat => {
-                let a = f32::from_bits(frame.get_reg(insn.vb));
-                let b = f32::from_bits(frame.get_reg(insn.vc));
-                frame.set_reg(insn.va, (a + b).to_bits());
-            }
-            Opcode::SubFloat => {
-                let a = f32::from_bits(frame.get_reg(insn.vb));
-                let b = f32::from_bits(frame.get_reg(insn.vc));
-                frame.set_reg(insn.va, (a - b).to_bits());
-            }
-            Opcode::MulFloat => {
-                let a = f32::from_bits(frame.get_reg(insn.vb));
-                let b = f32::from_bits(frame.get_reg(insn.vc));
-                frame.set_reg(insn.va, (a * b).to_bits());
-            }
-            Opcode::DivFloat => {
-                let a = f32::from_bits(frame.get_reg(insn.vb));
-                let b = f32::from_bits(frame.get_reg(insn.vc));
-                frame.set_reg(insn.va, (a / b).to_bits());
-            }
-            Opcode::RemFloat => {
-                let a = f32::from_bits(frame.get_reg(insn.vb));
-                let b = f32::from_bits(frame.get_reg(insn.vc));
-                frame.set_reg(insn.va, (a % b).to_bits());
-            }
+                Opcode::AddInt2Addr => {
+                    let a = frame.get_reg(insn.va) as i32;
+                    let b = frame.get_reg(insn.vb) as i32;
+                    frame.set_reg(insn.va, a.wrapping_add(b) as u32);
+                }
+                Opcode::SubInt2Addr => {
+                    let a = frame.get_reg(insn.va) as i32;
+                    let b = frame.get_reg(insn.vb) as i32;
+                    frame.set_reg(insn.va, a.wrapping_sub(b) as u32);
+                }
+                Opcode::MulInt2Addr => {
+                    let a = frame.get_reg(insn.va) as i32;
+                    let b = frame.get_reg(insn.vb) as i32;
+                    frame.set_reg(insn.va, a.wrapping_mul(b) as u32);
+                }
+                Opcode::DivInt2Addr => {
+                    let a = frame.get_reg(insn.va) as i32;
+                    let b = frame.get_reg(insn.vb) as i32;
+                    frame.set_reg(insn.va, if b != 0 { a.wrapping_div(b) as u32 } else { 0 });
+                }
+                Opcode::RemInt2Addr => {
+                    let a = frame.get_reg(insn.va) as i32;
+                    let b = frame.get_reg(insn.vb) as i32;
+                    frame.set_reg(insn.va, if b != 0 { a.wrapping_rem(b) as u32 } else { 0 });
+                }
+                Opcode::AndInt2Addr => {
+                    frame.set_reg(insn.va, frame.get_reg(insn.va) & frame.get_reg(insn.vb));
+                }
+                Opcode::OrInt2Addr => {
+                    frame.set_reg(insn.va, frame.get_reg(insn.va) | frame.get_reg(insn.vb));
+                }
+                Opcode::XorInt2Addr => {
+                    frame.set_reg(insn.va, frame.get_reg(insn.va) ^ frame.get_reg(insn.vb));
+                }
+                Opcode::ShlInt2Addr => {
+                    let a = frame.get_reg(insn.va);
+                    let shift = frame.get_reg(insn.vb) & 0x1f;
+                    frame.set_reg(insn.va, a << shift);
+                }
+                Opcode::ShrInt2Addr => {
+                    let a = frame.get_reg(insn.va) as i32;
+                    let shift = frame.get_reg(insn.vb) & 0x1f;
+                    frame.set_reg(insn.va, (a >> shift) as u32);
+                }
+                Opcode::UshrInt2Addr => {
+                    let a = frame.get_reg(insn.va);
+                    let shift = frame.get_reg(insn.vb) & 0x1f;
+                    frame.set_reg(insn.va, a >> shift);
+                }
 
-            Opcode::AddDouble => {
-                let a = f64::from_bits(frame.get_wide(insn.vb));
-                let b = f64::from_bits(frame.get_wide(insn.vc));
-                frame.set_wide(insn.va, (a + b).to_bits());
-            }
-            Opcode::SubDouble => {
-                let a = f64::from_bits(frame.get_wide(insn.vb));
-                let b = f64::from_bits(frame.get_wide(insn.vc));
-                frame.set_wide(insn.va, (a - b).to_bits());
-            }
-            Opcode::MulDouble => {
-                let a = f64::from_bits(frame.get_wide(insn.vb));
-                let b = f64::from_bits(frame.get_wide(insn.vc));
-                frame.set_wide(insn.va, (a * b).to_bits());
-            }
-            Opcode::DivDouble => {
-                let a = f64::from_bits(frame.get_wide(insn.vb));
-                let b = f64::from_bits(frame.get_wide(insn.vc));
-                frame.set_wide(insn.va, (a / b).to_bits());
-            }
-            Opcode::RemDouble => {
-                let a = f64::from_bits(frame.get_wide(insn.vb));
-                let b = f64::from_bits(frame.get_wide(insn.vc));
-                frame.set_wide(insn.va, (a % b).to_bits());
-            }
+                Opcode::AddLong2Addr => {
+                    let a = frame.get_wide(insn.va) as i64;
+                    let b = frame.get_wide(insn.vb) as i64;
+                    frame.set_wide(insn.va, a.wrapping_add(b) as u64);
+                }
+                Opcode::SubLong2Addr => {
+                    let a = frame.get_wide(insn.va) as i64;
+                    let b = frame.get_wide(insn.vb) as i64;
+                    frame.set_wide(insn.va, a.wrapping_sub(b) as u64);
+                }
+                Opcode::MulLong2Addr => {
+                    let a = frame.get_wide(insn.va) as i64;
+                    let b = frame.get_wide(insn.vb) as i64;
+                    frame.set_wide(insn.va, a.wrapping_mul(b) as u64);
+                }
+                Opcode::DivLong2Addr => {
+                    let a = frame.get_wide(insn.va) as i64;
+                    let b = frame.get_wide(insn.vb) as i64;
+                    frame.set_wide(insn.va, if b != 0 { a.wrapping_div(b) as u64 } else { 0 });
+                }
+                Opcode::RemLong2Addr => {
+                    let a = frame.get_wide(insn.va) as i64;
+                    let b = frame.get_wide(insn.vb) as i64;
+                    frame.set_wide(insn.va, if b != 0 { a.wrapping_rem(b) as u64 } else { 0 });
+                }
+                Opcode::AndLong2Addr => {
+                    frame.set_wide(insn.va, frame.get_wide(insn.va) & frame.get_wide(insn.vb));
+                }
+                Opcode::OrLong2Addr => {
+                    frame.set_wide(insn.va, frame.get_wide(insn.va) | frame.get_wide(insn.vb));
+                }
+                Opcode::XorLong2Addr => {
+                    frame.set_wide(insn.va, frame.get_wide(insn.va) ^ frame.get_wide(insn.vb));
+                }
+                Opcode::ShlLong2Addr => {
+                    let a = frame.get_wide(insn.va);
+                    let shift = frame.get_reg(insn.vb) & 0x3f;
+                    frame.set_wide(insn.va, a << shift);
+                }
+                Opcode::ShrLong2Addr => {
+                    let a = frame.get_wide(insn.va) as i64;
+                    let shift = frame.get_reg(insn.vb) & 0x3f;
+                    frame.set_wide(insn.va, (a >> shift) as u64);
+                }
+                Opcode::UshrLong2Addr => {
+                    let a = frame.get_wide(insn.va);
+                    let shift = frame.get_reg(insn.vb) & 0x3f;
+                    frame.set_wide(insn.va, a >> shift);
+                }
 
-            Opcode::AddInt2Addr => {
-                let a = frame.get_reg(insn.va) as i32;
-                let b = frame.get_reg(insn.vb) as i32;
-                frame.set_reg(insn.va, a.wrapping_add(b) as u32);
-            }
-            Opcode::SubInt2Addr => {
-                let a = frame.get_reg(insn.va) as i32;
-                let b = frame.get_reg(insn.vb) as i32;
-                frame.set_reg(insn.va, a.wrapping_sub(b) as u32);
-            }
-            Opcode::MulInt2Addr => {
-                let a = frame.get_reg(insn.va) as i32;
-                let b = frame.get_reg(insn.vb) as i32;
-                frame.set_reg(insn.va, a.wrapping_mul(b) as u32);
-            }
-            Opcode::DivInt2Addr => {
-                let a = frame.get_reg(insn.va) as i32;
-                let b = frame.get_reg(insn.vb) as i32;
-                frame.set_reg(insn.va, if b != 0 { a.wrapping_div(b) as u32 } else { 0 });
-            }
-            Opcode::RemInt2Addr => {
-                let a = frame.get_reg(insn.va) as i32;
-                let b = frame.get_reg(insn.vb) as i32;
-                frame.set_reg(insn.va, if b != 0 { a.wrapping_rem(b) as u32 } else { 0 });
-            }
-            Opcode::AndInt2Addr => {
-                frame.set_reg(insn.va, frame.get_reg(insn.va) & frame.get_reg(insn.vb));
-            }
-            Opcode::OrInt2Addr => {
-                frame.set_reg(insn.va, frame.get_reg(insn.va) | frame.get_reg(insn.vb));
-            }
-            Opcode::XorInt2Addr => {
-                frame.set_reg(insn.va, frame.get_reg(insn.va) ^ frame.get_reg(insn.vb));
-            }
-            Opcode::ShlInt2Addr => {
-                let a = frame.get_reg(insn.va);
-                let shift = frame.get_reg(insn.vb) & 0x1f;
-                frame.set_reg(insn.va, a << shift);
-            }
-            Opcode::ShrInt2Addr => {
-                let a = frame.get_reg(insn.va) as i32;
-                let shift = frame.get_reg(insn.vb) & 0x1f;
-                frame.set_reg(insn.va, (a >> shift) as u32);
-            }
-            Opcode::UshrInt2Addr => {
-                let a = frame.get_reg(insn.va);
-                let shift = frame.get_reg(insn.vb) & 0x1f;
-                frame.set_reg(insn.va, a >> shift);
-            }
+                Opcode::AddFloat2Addr => {
+                    let a = f32::from_bits(frame.get_reg(insn.va));
+                    let b = f32::from_bits(frame.get_reg(insn.vb));
+                    frame.set_reg(insn.va, (a + b).to_bits());
+                }
+                Opcode::SubFloat2Addr => {
+                    let a = f32::from_bits(frame.get_reg(insn.va));
+                    let b = f32::from_bits(frame.get_reg(insn.vb));
+                    frame.set_reg(insn.va, (a - b).to_bits());
+                }
+                Opcode::MulFloat2Addr => {
+                    let a = f32::from_bits(frame.get_reg(insn.va));
+                    let b = f32::from_bits(frame.get_reg(insn.vb));
+                    frame.set_reg(insn.va, (a * b).to_bits());
+                }
+                Opcode::DivFloat2Addr => {
+                    let a = f32::from_bits(frame.get_reg(insn.va));
+                    let b = f32::from_bits(frame.get_reg(insn.vb));
+                    frame.set_reg(insn.va, (a / b).to_bits());
+                }
+                Opcode::RemFloat2Addr => {
+                    let a = f32::from_bits(frame.get_reg(insn.va));
+                    let b = f32::from_bits(frame.get_reg(insn.vb));
+                    frame.set_reg(insn.va, (a % b).to_bits());
+                }
 
-            Opcode::AddLong2Addr => {
-                let a = frame.get_wide(insn.va) as i64;
-                let b = frame.get_wide(insn.vb) as i64;
-                frame.set_wide(insn.va, a.wrapping_add(b) as u64);
-            }
-            Opcode::SubLong2Addr => {
-                let a = frame.get_wide(insn.va) as i64;
-                let b = frame.get_wide(insn.vb) as i64;
-                frame.set_wide(insn.va, a.wrapping_sub(b) as u64);
-            }
-            Opcode::MulLong2Addr => {
-                let a = frame.get_wide(insn.va) as i64;
-                let b = frame.get_wide(insn.vb) as i64;
-                frame.set_wide(insn.va, a.wrapping_mul(b) as u64);
-            }
-            Opcode::DivLong2Addr => {
-                let a = frame.get_wide(insn.va) as i64;
-                let b = frame.get_wide(insn.vb) as i64;
-                frame.set_wide(insn.va, if b != 0 { a.wrapping_div(b) as u64 } else { 0 });
-            }
-            Opcode::RemLong2Addr => {
-                let a = frame.get_wide(insn.va) as i64;
-                let b = frame.get_wide(insn.vb) as i64;
-                frame.set_wide(insn.va, if b != 0 { a.wrapping_rem(b) as u64 } else { 0 });
-            }
-            Opcode::AndLong2Addr => {
-                frame.set_wide(insn.va, frame.get_wide(insn.va) & frame.get_wide(insn.vb));
-            }
-            Opcode::OrLong2Addr => {
-                frame.set_wide(insn.va, frame.get_wide(insn.va) | frame.get_wide(insn.vb));
-            }
-            Opcode::XorLong2Addr => {
-                frame.set_wide(insn.va, frame.get_wide(insn.va) ^ frame.get_wide(insn.vb));
-            }
-            Opcode::ShlLong2Addr => {
-                let a = frame.get_wide(insn.va);
-                let shift = frame.get_reg(insn.vb) & 0x3f;
-                frame.set_wide(insn.va, a << shift);
-            }
-            Opcode::ShrLong2Addr => {
-                let a = frame.get_wide(insn.va) as i64;
-                let shift = frame.get_reg(insn.vb) & 0x3f;
-                frame.set_wide(insn.va, (a >> shift) as u64);
-            }
-            Opcode::UshrLong2Addr => {
-                let a = frame.get_wide(insn.va);
-                let shift = frame.get_reg(insn.vb) & 0x3f;
-                frame.set_wide(insn.va, a >> shift);
-            }
+                Opcode::AddDouble2Addr => {
+                    let a = f64::from_bits(frame.get_wide(insn.va));
+                    let b = f64::from_bits(frame.get_wide(insn.vb));
+                    frame.set_wide(insn.va, (a + b).to_bits());
+                }
+                Opcode::SubDouble2Addr => {
+                    let a = f64::from_bits(frame.get_wide(insn.va));
+                    let b = f64::from_bits(frame.get_wide(insn.vb));
+                    frame.set_wide(insn.va, (a - b).to_bits());
+                }
+                Opcode::MulDouble2Addr => {
+                    let a = f64::from_bits(frame.get_wide(insn.va));
+                    let b = f64::from_bits(frame.get_wide(insn.vb));
+                    frame.set_wide(insn.va, (a * b).to_bits());
+                }
+                Opcode::DivDouble2Addr => {
+                    let a = f64::from_bits(frame.get_wide(insn.va));
+                    let b = f64::from_bits(frame.get_wide(insn.vb));
+                    frame.set_wide(insn.va, (a / b).to_bits());
+                }
+                Opcode::RemDouble2Addr => {
+                    let a = f64::from_bits(frame.get_wide(insn.va));
+                    let b = f64::from_bits(frame.get_wide(insn.vb));
+                    frame.set_wide(insn.va, (a % b).to_bits());
+                }
 
-            Opcode::AddFloat2Addr => {
-                let a = f32::from_bits(frame.get_reg(insn.va));
-                let b = f32::from_bits(frame.get_reg(insn.vb));
-                frame.set_reg(insn.va, (a + b).to_bits());
-            }
-            Opcode::SubFloat2Addr => {
-                let a = f32::from_bits(frame.get_reg(insn.va));
-                let b = f32::from_bits(frame.get_reg(insn.vb));
-                frame.set_reg(insn.va, (a - b).to_bits());
-            }
-            Opcode::MulFloat2Addr => {
-                let a = f32::from_bits(frame.get_reg(insn.va));
-                let b = f32::from_bits(frame.get_reg(insn.vb));
-                frame.set_reg(insn.va, (a * b).to_bits());
-            }
-            Opcode::DivFloat2Addr => {
-                let a = f32::from_bits(frame.get_reg(insn.va));
-                let b = f32::from_bits(frame.get_reg(insn.vb));
-                frame.set_reg(insn.va, (a / b).to_bits());
-            }
-            Opcode::RemFloat2Addr => {
-                let a = f32::from_bits(frame.get_reg(insn.va));
-                let b = f32::from_bits(frame.get_reg(insn.vb));
-                frame.set_reg(insn.va, (a % b).to_bits());
-            }
+                Opcode::AddIntLit16 => {
+                    let a = frame.get_reg(insn.vb) as i32;
+                    frame.set_reg(insn.va, a.wrapping_add(insn.literal as i32) as u32);
+                }
+                Opcode::RsubInt => {
+                    let a = frame.get_reg(insn.vb) as i32;
+                    frame.set_reg(insn.va, (insn.literal as i32).wrapping_sub(a) as u32);
+                }
+                Opcode::MulIntLit16 => {
+                    let a = frame.get_reg(insn.vb) as i32;
+                    frame.set_reg(insn.va, a.wrapping_mul(insn.literal as i32) as u32);
+                }
+                Opcode::DivIntLit16 => {
+                    let a = frame.get_reg(insn.vb) as i32;
+                    let b = insn.literal as i32;
+                    frame.set_reg(insn.va, if b != 0 { a.wrapping_div(b) as u32 } else { 0 });
+                }
+                Opcode::RemIntLit16 => {
+                    let a = frame.get_reg(insn.vb) as i32;
+                    let b = insn.literal as i32;
+                    frame.set_reg(insn.va, if b != 0 { a.wrapping_rem(b) as u32 } else { 0 });
+                }
+                Opcode::AndIntLit16 => {
+                    frame.set_reg(insn.va, frame.get_reg(insn.vb) & (insn.literal as u32));
+                }
+                Opcode::OrIntLit16 => {
+                    frame.set_reg(insn.va, frame.get_reg(insn.vb) | (insn.literal as u32));
+                }
+                Opcode::XorIntLit16 => {
+                    frame.set_reg(insn.va, frame.get_reg(insn.vb) ^ (insn.literal as u32));
+                }
 
-            Opcode::AddDouble2Addr => {
-                let a = f64::from_bits(frame.get_wide(insn.va));
-                let b = f64::from_bits(frame.get_wide(insn.vb));
-                frame.set_wide(insn.va, (a + b).to_bits());
-            }
-            Opcode::SubDouble2Addr => {
-                let a = f64::from_bits(frame.get_wide(insn.va));
-                let b = f64::from_bits(frame.get_wide(insn.vb));
-                frame.set_wide(insn.va, (a - b).to_bits());
-            }
-            Opcode::MulDouble2Addr => {
-                let a = f64::from_bits(frame.get_wide(insn.va));
-                let b = f64::from_bits(frame.get_wide(insn.vb));
-                frame.set_wide(insn.va, (a * b).to_bits());
-            }
-            Opcode::DivDouble2Addr => {
-                let a = f64::from_bits(frame.get_wide(insn.va));
-                let b = f64::from_bits(frame.get_wide(insn.vb));
-                frame.set_wide(insn.va, (a / b).to_bits());
-            }
-            Opcode::RemDouble2Addr => {
-                let a = f64::from_bits(frame.get_wide(insn.va));
-                let b = f64::from_bits(frame.get_wide(insn.vb));
-                frame.set_wide(insn.va, (a % b).to_bits());
-            }
-
-            Opcode::AddIntLit16 => {
-                let a = frame.get_reg(insn.vb) as i32;
-                frame.set_reg(insn.va, a.wrapping_add(insn.literal as i32) as u32);
-            }
-            Opcode::RsubInt => {
-                let a = frame.get_reg(insn.vb) as i32;
-                frame.set_reg(insn.va, (insn.literal as i32).wrapping_sub(a) as u32);
-            }
-            Opcode::MulIntLit16 => {
-                let a = frame.get_reg(insn.vb) as i32;
-                frame.set_reg(insn.va, a.wrapping_mul(insn.literal as i32) as u32);
-            }
-            Opcode::DivIntLit16 => {
-                let a = frame.get_reg(insn.vb) as i32;
-                let b = insn.literal as i32;
-                frame.set_reg(insn.va, if b != 0 { a.wrapping_div(b) as u32 } else { 0 });
-            }
-            Opcode::RemIntLit16 => {
-                let a = frame.get_reg(insn.vb) as i32;
-                let b = insn.literal as i32;
-                frame.set_reg(insn.va, if b != 0 { a.wrapping_rem(b) as u32 } else { 0 });
-            }
-            Opcode::AndIntLit16 => {
-                frame.set_reg(insn.va, frame.get_reg(insn.vb) & (insn.literal as u32));
-            }
-            Opcode::OrIntLit16 => {
-                frame.set_reg(insn.va, frame.get_reg(insn.vb) | (insn.literal as u32));
-            }
-            Opcode::XorIntLit16 => {
-                frame.set_reg(insn.va, frame.get_reg(insn.vb) ^ (insn.literal as u32));
-            }
-
-            Opcode::AddIntLit8 => {
-                let a = frame.get_reg(insn.vb) as i32;
-                frame.set_reg(insn.va, a.wrapping_add(insn.literal as i32) as u32);
-            }
-            Opcode::RsubIntLit8 => {
-                let a = frame.get_reg(insn.vb) as i32;
-                frame.set_reg(insn.va, (insn.literal as i32).wrapping_sub(a) as u32);
-            }
-            Opcode::MulIntLit8 => {
-                let a = frame.get_reg(insn.vb) as i32;
-                frame.set_reg(insn.va, a.wrapping_mul(insn.literal as i32) as u32);
-            }
-            Opcode::DivIntLit8 => {
-                let a = frame.get_reg(insn.vb) as i32;
-                let b = insn.literal as i32;
-                frame.set_reg(insn.va, if b != 0 { a.wrapping_div(b) as u32 } else { 0 });
-            }
-            Opcode::RemIntLit8 => {
-                let a = frame.get_reg(insn.vb) as i32;
-                let b = insn.literal as i32;
-                frame.set_reg(insn.va, if b != 0 { a.wrapping_rem(b) as u32 } else { 0 });
-            }
-            Opcode::AndIntLit8 => {
-                frame.set_reg(insn.va, frame.get_reg(insn.vb) & (insn.literal as u32));
-            }
-            Opcode::OrIntLit8 => {
-                frame.set_reg(insn.va, frame.get_reg(insn.vb) | (insn.literal as u32));
-            }
-            Opcode::XorIntLit8 => {
-                frame.set_reg(insn.va, frame.get_reg(insn.vb) ^ (insn.literal as u32));
-            }
-            Opcode::ShlIntLit8 => {
-                let a = frame.get_reg(insn.vb);
-                let shift = (insn.literal as u32) & 0x1f;
-                frame.set_reg(insn.va, a << shift);
-            }
-            Opcode::ShrIntLit8 => {
-                let a = frame.get_reg(insn.vb) as i32;
-                let shift = (insn.literal as u32) & 0x1f;
-                frame.set_reg(insn.va, (a >> shift) as u32);
-            }
-            Opcode::UshrIntLit8 => {
-                let a = frame.get_reg(insn.vb);
-                let shift = (insn.literal as u32) & 0x1f;
-                frame.set_reg(insn.va, a >> shift);
+                Opcode::AddIntLit8 => {
+                    let a = frame.get_reg(insn.vb) as i32;
+                    frame.set_reg(insn.va, a.wrapping_add(insn.literal as i32) as u32);
+                }
+                Opcode::RsubIntLit8 => {
+                    let a = frame.get_reg(insn.vb) as i32;
+                    frame.set_reg(insn.va, (insn.literal as i32).wrapping_sub(a) as u32);
+                }
+                Opcode::MulIntLit8 => {
+                    let a = frame.get_reg(insn.vb) as i32;
+                    frame.set_reg(insn.va, a.wrapping_mul(insn.literal as i32) as u32);
+                }
+                Opcode::DivIntLit8 => {
+                    let a = frame.get_reg(insn.vb) as i32;
+                    let b = insn.literal as i32;
+                    frame.set_reg(insn.va, if b != 0 { a.wrapping_div(b) as u32 } else { 0 });
+                }
+                Opcode::RemIntLit8 => {
+                    let a = frame.get_reg(insn.vb) as i32;
+                    let b = insn.literal as i32;
+                    frame.set_reg(insn.va, if b != 0 { a.wrapping_rem(b) as u32 } else { 0 });
+                }
+                Opcode::AndIntLit8 => {
+                    frame.set_reg(insn.va, frame.get_reg(insn.vb) & (insn.literal as u32));
+                }
+                Opcode::OrIntLit8 => {
+                    frame.set_reg(insn.va, frame.get_reg(insn.vb) | (insn.literal as u32));
+                }
+                Opcode::XorIntLit8 => {
+                    frame.set_reg(insn.va, frame.get_reg(insn.vb) ^ (insn.literal as u32));
+                }
+                Opcode::ShlIntLit8 => {
+                    let a = frame.get_reg(insn.vb);
+                    let shift = (insn.literal as u32) & 0x1f;
+                    frame.set_reg(insn.va, a << shift);
+                }
+                Opcode::ShrIntLit8 => {
+                    let a = frame.get_reg(insn.vb) as i32;
+                    let shift = (insn.literal as u32) & 0x1f;
+                    frame.set_reg(insn.va, (a >> shift) as u32);
+                }
+                Opcode::UshrIntLit8 => {
+                    let a = frame.get_reg(insn.vb);
+                    let shift = (insn.literal as u32) & 0x1f;
+                    frame.set_reg(insn.va, a >> shift);
+                }
             }
         }
-    }
 
-    Ok(vm.return_val)
+        Ok(vm.return_val)
+    })();
+
+    match result {
+        Err(msg) if !msg.contains(FAULT_REPORT_MARKER) => {
+            Err(format!("{}\n{}", msg, vm.fault_report(dex, &frame, fault_pc)))
+        }
+        result => result,
+    }
 }
 
 fn dispatch_invoke(
@@ -1152,8 +1247,7 @@ fn dispatch_invoke(
         .ok_or_else(|| format!("Invalid method index {}", insn.index))?;
 
     let shorty = dex.get_string(proto.shorty_idx)
-        .ok_or_else(|| "Missing shorty in proto".to_string())?
-        .to_string();
+        .ok_or_else(|| "Missing shorty in proto".to_string())?;
 
     let mut call_args = Vec::with_capacity(insn.args.len());
     for &reg in &insn.args {
@@ -1161,7 +1255,6 @@ fn dispatch_invoke(
     }
 
     let is_static = insn.opcode == Opcode::InvokeStatic || insn.opcode == Opcode::InvokeStaticRange;
-    let target_sig = dex.get_proto_signature(proto);
 
     let is_polymorphic = matches!(
         insn.opcode,
@@ -1174,6 +1267,10 @@ fn dispatch_invoke(
     if is_polymorphic && !call_args.is_empty() && call_args[0] == 0 {
         let invoke_pc = frame.pc.saturating_sub(insn.length);
         let msg = format!("calling {}.{} at {}.{} (pc {})", target_class, target_method, frame.class_name, frame.method_name, invoke_pc);
+        if std::env::var("DALVIKVM_DEBUG_NPE").is_ok() {
+            eprintln!("[NPE] {}", msg);
+            eprintln!("{}", vm.format_stack_trace());
+        }
         let msg_id = vm.heap.alloc_string(&msg);
         let mut fields = std::collections::HashMap::new();
         fields.insert("detailMessage".to_string(), msg_id);
@@ -1186,6 +1283,7 @@ fn dispatch_invoke(
             frame.pc = target_pc;
             return Ok(());
         }
+        vm.record_exception_trace(ex_id);
         let formatted = vm.format_exception(ex_id);
         return Err(if !formatted.is_empty() {
             formatted
@@ -1194,20 +1292,45 @@ fn dispatch_invoke(
         });
     }
 
-    let mut actual_class = target_class.to_string();
+    let mut actual_class: Cow<str> = Cow::Borrowed(target_class);
     if is_polymorphic && !call_args.is_empty() {
         let this_id = call_args[0];
         if let Some(DalvikObject::Instance { class_name, .. }) = vm.heap.get(this_id) {
-            actual_class = class_name.clone();
+            actual_class = Cow::Owned(class_name.clone());
         }
     }
 
+
     if !is_static || !is_native_class(target_class) {
-        if let Some((target_dex, _, enc_method, target_proto)) =
-            vm.find_method(&actual_class, target_method, target_sig.as_deref())
-                .or_else(|| vm.find_method(target_class, target_method, target_sig.as_deref()))
-        {
-            if let Some(target_code) = &enc_method.code {
+        let cache_key = (
+            Arc::as_ptr(&frame.code) as usize,
+            frame.pc.saturating_sub(insn.length),
+        );
+        let hit = match vm.inline_cache.get(&cache_key) {
+            Some(entry) if entry.class_name == actual_class.as_ref() => Some(entry.target.clone()),
+            _ => None,
+        };
+        let target = match hit {
+            Some(t) => t,
+            None => {
+                let target_sig = dex.get_proto_signature(proto);
+                let resolved = vm
+                    .find_method(&actual_class, target_method, target_sig.as_deref())
+                    .or_else(|| vm.find_method(target_class, target_method, target_sig.as_deref()))
+                    .and_then(|(d, _, m, p)| m.code.clone().map(|c| (d, c, p)));
+                if resolved.is_some() {
+                    vm.inline_cache.insert(
+                        cache_key,
+                        InlineCacheEntry {
+                            class_name: actual_class.to_string(),
+                            target: resolved.clone(),
+                        },
+                    );
+                }
+                resolved
+            }
+        };
+        if let Some((target_dex, target_code, target_proto)) = target {
                 match execute_method(
                     vm,
                     &target_dex,
@@ -1230,48 +1353,77 @@ fn dispatch_invoke(
                             let invoke_pc = frame.pc.saturating_sub(insn.length);
                             if let Some(target_pc) = find_catch_handler(dex, &frame.code, invoke_pc, &ex_class) {
                                 frame.pc = target_pc;
-                                return Ok(());
+                                        return Ok(());
                             }
                         }
                         return Err(err);
                     }
                 }
-            }
         }
     }
 
+    let target_sig = dex.get_proto_signature(proto);
     if is_native_class(target_class) || is_native_class(&actual_class) {
-        let nat_class = if is_native_class(&actual_class) { &actual_class } else { target_class };
-        let res = invoke_native(vm, nat_class, target_method, &shorty, target_sig.as_deref(), is_static, &call_args)?;
-        if let Some(val) = res {
-            vm.return_val = val;
+        let nat_class = if is_native_class(&actual_class) { actual_class.as_ref() } else { target_class };
+        match invoke_native(vm, nat_class, target_method, shorty, target_sig.as_deref(), is_static, &call_args) {
+            Ok(res) => {
+                if let Some(val) = res {
+                    vm.return_val = val;
+                }
+                return Ok(());
+            }
+            Err(err) => {
+                let (class_name, msg) = match err.split_once(':') {
+                    Some((c, m)) => (c.trim(), m.trim()),
+                    None => (err.as_str(), ""),
+                };
+                let dex_name = format!("L{};", class_name.replace('.', "/"));
+                let msg_id = vm.heap.alloc_string(msg);
+                let mut fields = std::collections::HashMap::new();
+                fields.insert("detailMessage".to_string(), msg_id);
+                let ex_id = vm.heap.alloc(DalvikObject::Instance {
+                    class_name: dex_name.clone(),
+                    fields,
+                });
+                vm.caught_exception = Some(ex_id);
+                let invoke_pc = frame.pc.saturating_sub(insn.length);
+                if let Some(target_pc) = find_catch_handler(dex, &frame.code, invoke_pc, &dex_name) {
+                    frame.pc = target_pc;
+                    return Ok(());
+                }
+                vm.record_exception_trace(ex_id);
+                return Err(err);
+            }
         }
-        return Ok(());
     }
 
     let mut curr_check = actual_class.clone();
     let mut visited_check = std::collections::HashSet::new();
     while visited_check.insert(curr_check.clone()) {
         if is_native_class(&curr_check) {
-            let res = invoke_native(vm, &curr_check, target_method, &shorty, target_sig.as_deref(), is_static, &call_args)?;
+            let res = invoke_native(vm, &curr_check, target_method, shorty, target_sig.as_deref(), is_static, &call_args)?;
             if let Some(val) = res {
                 vm.return_val = val;
             }
             return Ok(());
         }
         let mut next = None;
-        for d in &vm.dex_files {
-            if let Some(def) = d.find_class(&curr_check) {
-                if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
-                    if let Some(super_name) = d.get_type_name(def.superclass_idx) {
-                        next = Some(super_name.to_string());
+        if curr_check.starts_with('[') {
+            next = Some("Ljava/lang/Object;".to_string());
+        } else {
+            for d in &vm.dex_files {
+                if let Some(def) = d.find_class(&curr_check) {
+                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
+                        if let Some(super_name) = d.get_type_name(def.superclass_idx) {
+                            next = Some(super_name.to_string());
+                        }
                     }
+                    break;
                 }
-                break;
             }
         }
         match next {
-            Some(s) => curr_check = s,
+            Some(s) => curr_check = Cow::Owned(s),
             None => break,
         }
     }
@@ -1422,6 +1574,19 @@ fn is_type_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
     }
     if a_clean.ends_with("Map") || a_clean.contains("HashMap") {
         if t_clean == "java.util.Map" {
+            return true;
+        }
+    }
+    // Crypto interface hierarchy
+    if a_clean.contains("RSAPrivateKey") || a_clean.contains("PrivateKey") {
+        if matches!(t_clean.as_str(),
+            "java.security.PrivateKey" | "java.security.Key" | "java.security.interfaces.RSAPrivateKey") {
+            return true;
+        }
+    }
+    if a_clean.contains("X509Certificate") || a_clean.contains("Certificate") {
+        if matches!(t_clean.as_str(),
+            "java.security.cert.Certificate" | "java.security.cert.X509Certificate") {
             return true;
         }
     }

@@ -1,3 +1,5 @@
+use crate::dex::DexFile;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Opcode {
@@ -1059,5 +1061,328 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
                 args,
             })
         }
+    }
+}
+
+fn dot_class(desc: &str) -> String {
+    desc.trim_matches(['L', ';']).replace('/', ".")
+}
+
+fn mnemonic(opcode: Opcode) -> String {
+    let name = format!("{:?}", opcode);
+    let mut out = String::with_capacity(name.len() + 4);
+    for (i, c) in name.chars().enumerate() {
+        if c.is_ascii_uppercase() && i > 0 {
+            out.push('-');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
+
+fn reg_list(args: &[u32]) -> String {
+    args.iter()
+        .map(|r| format!("v{}", r))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Human-readable disassembly of one decoded instruction, e.g.
+/// `invoke-virtual {v3}, java.lang.Enum.ordinal()I`.
+pub fn describe_insn(dex: &DexFile, insn: &DecodedInsn) -> String {
+    let head = mnemonic(insn.opcode);
+    let method_target = || {
+        dex.get_method(insn.index)
+            .map(|(c, n, p)| {
+                format!(
+                    "{}.{}{}",
+                    dot_class(c),
+                    n,
+                    dex.get_proto_signature(p).unwrap_or_default()
+                )
+            })
+            .unwrap_or_else(|| format!("method#{}", insn.index))
+    };
+    let field_target = || {
+        dex.get_field(insn.index)
+            .map(|(c, t, n)| format!("{}.{}:{}", dot_class(c), n, t))
+            .unwrap_or_else(|| format!("field#{}", insn.index))
+    };
+    let type_target = || {
+        dex.get_type_name(insn.index)
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("type#{}", insn.index))
+    };
+
+    let tail = match insn.opcode {
+        Opcode::InvokeVirtual
+        | Opcode::InvokeSuper
+        | Opcode::InvokeDirect
+        | Opcode::InvokeStatic
+        | Opcode::InvokeInterface => format!("{{{}}}, {}", reg_list(&insn.args), method_target()),
+        Opcode::InvokeVirtualRange
+        | Opcode::InvokeSuperRange
+        | Opcode::InvokeDirectRange
+        | Opcode::InvokeStaticRange
+        | Opcode::InvokeInterfaceRange => {
+            let last = insn.vb + insn.va.saturating_sub(1);
+            let range = if insn.va == 1 {
+                format!("v{}", insn.vb)
+            } else {
+                format!("v{}..v{}", insn.vb, last)
+            };
+            format!("{{{}}}, {}", range, method_target())
+        }
+        Opcode::Iget
+        | Opcode::IgetWide
+        | Opcode::IgetObject
+        | Opcode::IgetBoolean
+        | Opcode::IgetByte
+        | Opcode::IgetChar
+        | Opcode::IgetShort
+        | Opcode::Iput
+        | Opcode::IputWide
+        | Opcode::IputObject
+        | Opcode::IputBoolean
+        | Opcode::IputByte
+        | Opcode::IputChar
+        | Opcode::IputShort => format!("v{}, v{}, {}", insn.va, insn.vb, field_target()),
+        Opcode::Sget
+        | Opcode::SgetWide
+        | Opcode::SgetObject
+        | Opcode::SgetBoolean
+        | Opcode::SgetByte
+        | Opcode::SgetChar
+        | Opcode::SgetShort
+        | Opcode::Sput
+        | Opcode::SputWide
+        | Opcode::SputObject
+        | Opcode::SputBoolean
+        | Opcode::SputByte
+        | Opcode::SputChar
+        | Opcode::SputShort => format!("v{}, {}", insn.va, field_target()),
+        Opcode::ConstString | Opcode::ConstStringJumbo => {
+            let text = dex
+                .get_string(insn.index)
+                .map(|t| {
+                    let mut e = format!("{:?}", t);
+                    if e.len() > 62 {
+                        e.truncate(59);
+                        e.push_str("...\"");
+                    }
+                    e
+                })
+                .unwrap_or_else(|| format!("string#{}", insn.index));
+            format!("v{}, {}", insn.va, text)
+        }
+        Opcode::ConstClass | Opcode::NewInstance | Opcode::CheckCast => {
+            format!("v{}, {}", insn.va, type_target())
+        }
+        Opcode::InstanceOf | Opcode::NewArray => {
+            format!("v{}, v{}, {}", insn.va, insn.vb, type_target())
+        }
+        Opcode::FilledNewArray => format!("{{{}}}, {}", reg_list(&insn.args), type_target()),
+        Opcode::FilledNewArrayRange => {
+            let last = insn.vb + insn.va.saturating_sub(1);
+            format!("{{v{}..v{}}}, {}", insn.vb, last, type_target())
+        }
+        Opcode::Const4 | Opcode::Const16 | Opcode::Const | Opcode::ConstHigh16 => {
+            format!("v{}, #{}", insn.va, insn.literal)
+        }
+        Opcode::ConstWide16
+        | Opcode::ConstWide32
+        | Opcode::ConstWide
+        | Opcode::ConstWideHigh16 => format!("v{}, #{}", insn.va, insn.literal),
+        Opcode::Move
+        | Opcode::MoveFrom16
+        | Opcode::Move16
+        | Opcode::MoveWide
+        | Opcode::MoveWideFrom16
+        | Opcode::MoveWide16
+        | Opcode::MoveObject
+        | Opcode::MoveObjectFrom16
+        | Opcode::MoveObject16 => format!("v{}, v{}", insn.va, insn.vb),
+        Opcode::MoveResult | Opcode::MoveResultWide | Opcode::MoveResultObject | Opcode::MoveException => {
+            format!("v{}", insn.va)
+        }
+        Opcode::Return | Opcode::ReturnWide | Opcode::ReturnObject => format!("v{}", insn.va),
+        Opcode::ReturnVoid | Opcode::Nop => String::new(),
+        Opcode::MonitorEnter | Opcode::MonitorExit | Opcode::Throw => {
+            format!("v{}", insn.va)
+        }
+        Opcode::ArrayLength => format!("v{}, v{}", insn.va, insn.vb),
+        Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 => format!("{:+}", insn.literal),
+        Opcode::PackedSwitch | Opcode::SparseSwitch | Opcode::FillArrayData => {
+            format!("v{}, {:+}", insn.va, insn.literal)
+        }
+        Opcode::IfEq
+        | Opcode::IfNe
+        | Opcode::IfLt
+        | Opcode::IfGe
+        | Opcode::IfGt
+        | Opcode::IfLe => format!("v{}, v{}, {:+}", insn.va, insn.vb, insn.literal),
+        Opcode::IfEqz
+        | Opcode::IfNez
+        | Opcode::IfLtz
+        | Opcode::IfGez
+        | Opcode::IfGtz
+        | Opcode::IfLez => format!("v{}, {:+}", insn.va, insn.literal),
+        Opcode::Aget
+        | Opcode::AgetWide
+        | Opcode::AgetObject
+        | Opcode::AgetBoolean
+        | Opcode::AgetByte
+        | Opcode::AgetChar
+        | Opcode::AgetShort
+        | Opcode::Aput
+        | Opcode::AputWide
+        | Opcode::AputObject
+        | Opcode::AputBoolean
+        | Opcode::AputByte
+        | Opcode::AputChar
+        | Opcode::AputShort => format!("v{}, v{}, v{}", insn.va, insn.vb, insn.vc),
+        Opcode::NegInt
+        | Opcode::NotInt
+        | Opcode::NegLong
+        | Opcode::NotLong
+        | Opcode::NegFloat
+        | Opcode::NegDouble
+        | Opcode::IntToLong
+        | Opcode::IntToFloat
+        | Opcode::IntToDouble
+        | Opcode::LongToInt
+        | Opcode::LongToFloat
+        | Opcode::LongToDouble
+        | Opcode::FloatToInt
+        | Opcode::FloatToLong
+        | Opcode::FloatToDouble
+        | Opcode::DoubleToInt
+        | Opcode::DoubleToLong
+        | Opcode::DoubleToFloat
+        | Opcode::IntToByte
+        | Opcode::IntToChar
+        | Opcode::IntToShort => format!("v{}, v{}", insn.va, insn.vb),
+        Opcode::CmplFloat
+        | Opcode::CmpgFloat
+        | Opcode::CmplDouble
+        | Opcode::CmpgDouble
+        | Opcode::CmpLong
+        | Opcode::AddInt
+        | Opcode::SubInt
+        | Opcode::MulInt
+        | Opcode::DivInt
+        | Opcode::RemInt
+        | Opcode::AndInt
+        | Opcode::OrInt
+        | Opcode::XorInt
+        | Opcode::ShlInt
+        | Opcode::ShrInt
+        | Opcode::UshrInt
+        | Opcode::AddLong
+        | Opcode::SubLong
+        | Opcode::MulLong
+        | Opcode::DivLong
+        | Opcode::RemLong
+        | Opcode::AndLong
+        | Opcode::OrLong
+        | Opcode::XorLong
+        | Opcode::ShlLong
+        | Opcode::ShrLong
+        | Opcode::UshrLong
+        | Opcode::AddFloat
+        | Opcode::SubFloat
+        | Opcode::MulFloat
+        | Opcode::DivFloat
+        | Opcode::RemFloat
+        | Opcode::AddDouble
+        | Opcode::SubDouble
+        | Opcode::MulDouble
+        | Opcode::DivDouble
+        | Opcode::RemDouble => format!("v{}, v{}, v{}", insn.va, insn.vb, insn.vc),
+        Opcode::AddInt2Addr
+        | Opcode::SubInt2Addr
+        | Opcode::MulInt2Addr
+        | Opcode::DivInt2Addr
+        | Opcode::RemInt2Addr
+        | Opcode::AndInt2Addr
+        | Opcode::OrInt2Addr
+        | Opcode::XorInt2Addr
+        | Opcode::ShlInt2Addr
+        | Opcode::ShrInt2Addr
+        | Opcode::UshrInt2Addr
+        | Opcode::AddLong2Addr
+        | Opcode::SubLong2Addr
+        | Opcode::MulLong2Addr
+        | Opcode::DivLong2Addr
+        | Opcode::RemLong2Addr
+        | Opcode::AndLong2Addr
+        | Opcode::OrLong2Addr
+        | Opcode::XorLong2Addr
+        | Opcode::ShlLong2Addr
+        | Opcode::ShrLong2Addr
+        | Opcode::UshrLong2Addr
+        | Opcode::AddFloat2Addr
+        | Opcode::SubFloat2Addr
+        | Opcode::MulFloat2Addr
+        | Opcode::DivFloat2Addr
+        | Opcode::RemFloat2Addr
+        | Opcode::AddDouble2Addr
+        | Opcode::SubDouble2Addr
+        | Opcode::MulDouble2Addr
+        | Opcode::DivDouble2Addr
+        | Opcode::RemDouble2Addr => format!("v{}, v{}", insn.va, insn.vb),
+        Opcode::AddIntLit16
+        | Opcode::RsubInt
+        | Opcode::MulIntLit16
+        | Opcode::DivIntLit16
+        | Opcode::RemIntLit16
+        | Opcode::AndIntLit16
+        | Opcode::OrIntLit16
+        | Opcode::XorIntLit16
+        | Opcode::AddIntLit8
+        | Opcode::RsubIntLit8
+        | Opcode::MulIntLit8
+        | Opcode::DivIntLit8
+        | Opcode::RemIntLit8
+        | Opcode::AndIntLit8
+        | Opcode::OrIntLit8
+        | Opcode::XorIntLit8
+        | Opcode::ShlIntLit8
+        | Opcode::ShrIntLit8
+        | Opcode::UshrIntLit8 => {
+            format!("v{}, v{}, #{}", insn.va, insn.vb, insn.literal)
+        }
+    };
+    if tail.is_empty() {
+        head
+    } else {
+        format!("{} {}", head, tail)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PredecodedCode {
+    pub insns: Vec<DecodedInsn>,
+    pub pc_to_idx: Vec<u32>,
+}
+
+pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
+    let mut decoded = Vec::new();
+    let mut pc_to_idx = vec![u32::MAX; insns.len()];
+    let mut pc = 0usize;
+    while pc < insns.len() {
+        match decode_insn(insns, pc) {
+            Ok(insn) => {
+                pc_to_idx[pc] = decoded.len() as u32;
+                let len = insn.length;
+                decoded.push(insn);
+                pc += len.max(1);
+            }
+            Err(_) => break,
+        }
+    }
+    PredecodedCode {
+        insns: decoded,
+        pc_to_idx,
     }
 }

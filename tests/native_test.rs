@@ -14,7 +14,7 @@ fn test_native_string_operations() {
     assert_eq!(vm.heap.get_string(res as u32), Some("Hello Dalvik"));
 
     // indexOf
-    let res = invoke_native(&mut vm, "java/lang/String", "indexOf", "II", None, false, &[hello_id as u32, target_id as u32, 0]).unwrap().unwrap();
+    let res = invoke_native(&mut vm, "java/lang/String", "indexOf", "ILI", None, false, &[hello_id as u32, target_id as u32, 0]).unwrap().unwrap();
     assert_eq!(res, 6);
 
     // length

@@ -1,8 +1,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use crate::dex::{CodeItem, DexFile, ProtoId};
+use crate::opcode::{decode_insn, describe_insn};
 
 pub type ObjectId = u32;
+
+/// Marker embedded in an error string once a fault report has been attached,
+/// so nested interpreter frames don't append it twice.
+pub const FAULT_REPORT_MARKER: &str = "--- dalvikvm fault report ---";
 
 #[derive(Debug, Clone)]
 pub enum ArrayData {
@@ -41,6 +46,8 @@ impl ArrayData {
 pub enum NativeResource {
     Hasher(String, Vec<u8>),
     Buffer(Vec<u8>),
+    Stream(Vec<u32>),
+    IntStream(Vec<u32>),
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +86,17 @@ impl Heap {
         self.alloc(DalvikObject::String(s.to_string()))
     }
 
+    pub fn alloc_enum(&mut self, class_name: &str, name: &str, ordinal: u32) -> ObjectId {
+        let name_id = self.alloc_string(name);
+        let mut fields = HashMap::new();
+        fields.insert("name".to_string(), name_id);
+        fields.insert("ordinal".to_string(), ordinal);
+        self.alloc(DalvikObject::Instance {
+            class_name: class_name.to_string(),
+            fields,
+        })
+    }
+
     pub fn get(&self, id: ObjectId) -> Option<&DalvikObject> {
         if id == 0 || id as usize >= self.objects.len() {
             None
@@ -98,6 +116,9 @@ impl Heap {
     pub fn get_string(&self, id: ObjectId) -> Option<&str> {
         match self.get(id) {
             Some(DalvikObject::String(s)) => Some(s.as_str()),
+            Some(DalvikObject::Instance { class_name, fields }) if class_name == "Ljava/lang/String;" => {
+                fields.get("value").and_then(|&vid| self.get_string(vid))
+            }
             _ => None,
         }
     }
@@ -109,7 +130,7 @@ pub struct CallFrame {
     pub class_name: String,
     pub method_name: String,
     pub proto: ProtoId,
-    pub code: CodeItem,
+    pub code: Arc<CodeItem>,
 }
 
 impl CallFrame {
@@ -117,7 +138,7 @@ impl CallFrame {
         class_name: String,
         method_name: String,
         proto: ProtoId,
-        code: CodeItem,
+        code: Arc<CodeItem>,
     ) -> Self {
         let registers = vec![0; code.registers_size as usize];
         Self {
@@ -168,7 +189,6 @@ pub struct VerboseFlags {
 pub struct StackFrameInfo {
     pub class_name: String,
     pub method_name: String,
-    pub signature: Option<String>,
     pub pc: usize,
 }
 
@@ -185,8 +205,16 @@ pub struct Vm {
     pub verbose: VerboseFlags,
     pub properties: HashMap<String, String>,
     pub initialized_classes: std::collections::HashSet<String>,
+    pub enum_values: HashMap<String, Vec<ObjectId>>,
     pub call_stack: Vec<StackFrameInfo>,
     pub exception_traces: HashMap<ObjectId, Vec<StackFrameInfo>>,
+    pub inline_cache: HashMap<(usize, usize), InlineCacheEntry>,
+}
+
+#[derive(Clone)]
+pub struct InlineCacheEntry {
+    pub class_name: String,
+    pub target: Option<(Arc<DexFile>, Arc<CodeItem>, ProtoId)>,
 }
 
 impl Vm {
@@ -219,6 +247,37 @@ impl Vm {
 
         let mut heap = Heap::new();
         let mut static_fields = HashMap::new();
+        let mut enum_values: HashMap<String, Vec<ObjectId>> = HashMap::new();
+
+        let empty_list_id = heap.alloc(DalvikObject::Instance {
+            class_name: "Ljava/util/ArrayList;".to_string(),
+            fields: {
+                let mut f = HashMap::new();
+                f.insert("_size".to_string(), 0);
+                f
+            },
+        });
+        static_fields.insert(("Ljava/util/Collections;".to_string(), "EMPTY_LIST".to_string()), empty_list_id as u64);
+
+        let empty_set_id = heap.alloc(DalvikObject::Instance {
+            class_name: "Ljava/util/HashSet;".to_string(),
+            fields: {
+                let mut f = HashMap::new();
+                f.insert("_size".to_string(), 0);
+                f
+            },
+        });
+        static_fields.insert(("Ljava/util/Collections;".to_string(), "EMPTY_SET".to_string()), empty_set_id as u64);
+
+        let empty_map_id = heap.alloc(DalvikObject::Instance {
+            class_name: "Ljava/util/HashMap;".to_string(),
+            fields: {
+                let mut f = HashMap::new();
+                f.insert("_size".to_string(), 0);
+                f
+            },
+        });
+        static_fields.insert(("Ljava/util/Collections;".to_string(), "EMPTY_MAP".to_string()), empty_map_id as u64);
 
         let out_id = heap.alloc(DalvikObject::Instance {
             class_name: "Ljava/io/PrintStream;".to_string(),
@@ -260,6 +319,89 @@ impl Vm {
             static_fields.insert((cls.to_string(), "FALSE".to_string()), bool_false_id as u64);
         }
 
+        // Well-known JDK enums referenced by real-world dexes but absent from
+        // them (on Android these come from the bootclasspath). Ordinal is the
+        // declaration order, matching the JDK.
+        let jdk_enums: &[(&str, &[&str])] = &[
+            ("Ljava/math/RoundingMode;", &["UP", "DOWN", "CEILING", "FLOOR", "HALF_UP", "HALF_DOWN", "HALF_EVEN", "UNNECESSARY"]),
+            ("Ljava/nio/ByteOrder;", &["BIG_ENDIAN", "LITTLE_ENDIAN"]),
+            ("Ljava/nio/channels/FileChannel$MapMode;", &["READ_ONLY", "READ_WRITE", "PRIVATE"]),
+            ("Ljava/nio/file/FileVisitResult;", &["CONTINUE", "TERMINATE", "SKIP_SUBTREE", "SKIP_SIBLINGS"]),
+            ("Ljava/nio/file/StandardOpenOption;", &["READ", "WRITE", "APPEND", "TRUNCATE_EXISTING", "CREATE", "CREATE_NEW", "DELETE_ON_CLOSE", "SPARSE", "SYNC", "DSYNC"]),
+            ("Ljava/nio/file/StandardCopyOption;", &["REPLACE_EXISTING", "COPY_ATTRIBUTES", "ATOMIC_MOVE"]),
+            ("Ljava/nio/file/attribute/PosixFilePermission;", &["OWNER_READ", "OWNER_WRITE", "OWNER_EXECUTE", "GROUP_READ", "GROUP_WRITE", "GROUP_EXECUTE", "OTHERS_READ", "OTHERS_WRITE", "OTHERS_EXECUTE"]),
+            ("Ljava/nio/charset/CodingErrorAction;", &["IGNORE", "REPLACE", "REPORT"]),
+            ("Ljava/lang/annotation/RetentionPolicy;", &["SOURCE", "CLASS", "RUNTIME"]),
+            ("Ljava/lang/annotation/ElementType;", &["TYPE", "FIELD", "METHOD", "PARAMETER", "CONSTRUCTOR", "LOCAL_VARIABLE", "ANNOTATION_TYPE", "PACKAGE", "TYPE_PARAMETER", "TYPE_USE", "MODULE", "RECORD_COMPONENT"]),
+            ("Ljava/security/cert/PKIXRevocationChecker$Option;", &["ONLY_END_ENTITY", "PREFER_CRLS", "NO_FALLBACK", "SOFT_FAIL"]),
+            ("Ljava/util/concurrent/TimeUnit;", &["NANOSECONDS", "MICROSECONDS", "MILLISECONDS", "SECONDS", "MINUTES", "HOURS", "DAYS"]),
+            ("Ljava/util/logging/Level;", &["OFF", "SEVERE", "WARNING", "INFO", "CONFIG", "FINE", "FINER", "FINEST", "ALL"]),
+        ];
+        for (class, names) in jdk_enums {
+            let mut ids = Vec::with_capacity(names.len());
+            for (ordinal, name) in names.iter().enumerate() {
+                let id = heap.alloc_enum(class, name, ordinal as u32);
+                static_fields.insert((class.to_string(), name.to_string()), id as u64);
+                ids.push(id);
+            }
+            enum_values.insert(class.to_string(), ids);
+        }
+
+        let sep_id = heap.alloc_string("/");
+        static_fields.insert(("Ljava/io/File;".to_string(), "separator".to_string()), sep_id as u64);
+        static_fields.insert(("Ljava/io/File;".to_string(), "separatorChar".to_string()), '/' as u64);
+        static_fields.insert(("Ljava/io/File;".to_string(), "pathSeparatorChar".to_string()), ':' as u64);
+        let path_sep_id = heap.alloc_string(":");
+        static_fields.insert(("Ljava/io/File;".to_string(), "pathSeparator".to_string()), path_sep_id as u64);
+
+        for (field, charset) in [("UTF_8", "UTF-8"), ("US_ASCII", "US-ASCII")] {
+            let name_id = heap.alloc_string(charset);
+            let mut fields = HashMap::new();
+            fields.insert("name".to_string(), name_id);
+            let id = heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/nio/charset/Charset;".to_string(),
+                fields,
+            });
+            static_fields.insert(("Ljava/nio/charset/StandardCharsets;".to_string(), field.to_string()), id as u64);
+        }
+
+        for (field, language, country) in [("US", "en", "US"), ("ROOT", "", "")] {
+            let mut fields = HashMap::new();
+            fields.insert("language".to_string(), heap.alloc_string(language));
+            fields.insert("country".to_string(), heap.alloc_string(country));
+            let id = heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/Locale;".to_string(),
+                fields,
+            });
+            static_fields.insert(("Ljava/util/Locale;".to_string(), field.to_string()), id as u64);
+        }
+
+        for (class, field, name) in [
+            ("Ljava/util/jar/Attributes$Name;", "MANIFEST_VERSION", "Manifest-Version"),
+            ("Ljava/util/jar/Attributes$Name;", "SIGNATURE_VERSION", "Signature-Version"),
+        ] {
+            let mut fields = HashMap::new();
+            fields.insert("name".to_string(), heap.alloc_string(name));
+            let id = heap.alloc(DalvikObject::Instance {
+                class_name: class.to_string(),
+                fields,
+            });
+            static_fields.insert((class.to_string(), field.to_string()), id as u64);
+        }
+
+        for (class, field) in [
+            ("Ljava/math/BigInteger;", "ZERO"),
+            ("Ljava/security/spec/MGF1ParameterSpec;", "SHA256"),
+            ("Ljava/security/spec/MGF1ParameterSpec;", "SHA512"),
+            ("Ljava/security/spec/PSSParameterSpec;", "DEFAULT"),
+        ] {
+            let id = heap.alloc(DalvikObject::Instance {
+                class_name: class.to_string(),
+                fields: HashMap::new(),
+            });
+            static_fields.insert((class.to_string(), field.to_string()), id as u64);
+        }
+
         let types = [
             ("Boolean", "Z"),
             ("Byte", "B"),
@@ -289,16 +431,17 @@ impl Vm {
             verbose: VerboseFlags::default(),
             properties: props,
             initialized_classes: std::collections::HashSet::new(),
+            enum_values,
             call_stack: Vec::new(),
             exception_traces: HashMap::new(),
+            inline_cache: HashMap::new(),
         }
     }
 
-    pub fn push_frame(&mut self, class_name: &str, method_name: &str, signature: Option<&str>) {
+    pub fn push_frame(&mut self, class_name: &str, method_name: &str) {
         self.call_stack.push(StackFrameInfo {
             class_name: class_name.to_string(),
             method_name: method_name.to_string(),
-            signature: signature.map(|s| s.to_string()),
             pc: 0,
         });
         self.call_depth = self.call_stack.len();
@@ -390,6 +533,45 @@ impl Vm {
             eprintln!("[Loaded DEX: {} classes]", dex.class_defs.len());
         }
         self.dex_files.push(dex);
+    }
+
+    /// Rich diagnostic for a fault at `pc` in `frame`: the faulting method,
+    /// the disassembled instruction, a register dump, and the Dalvik call
+    /// stack. The caller is expected to still hold `frame` on `call_stack`.
+    pub fn fault_report(&self, dex: &DexFile, frame: &CallFrame, pc: usize) -> String {
+        let sig = dex
+            .get_proto_signature(&frame.proto)
+            .unwrap_or_default();
+        let at = format!(
+            "{}.{}{}",
+            frame.class_name.trim_matches(['L', ';']).replace('/', "."),
+            frame.method_name,
+            sig
+        );
+        let insn_line = match decode_insn(&frame.code.insns, pc) {
+            Ok(insn) => describe_insn(dex, &insn),
+            Err(_) => "<could not decode instruction>".to_string(),
+        };
+        let mut out = String::new();
+        out.push_str(FAULT_REPORT_MARKER);
+        out.push('\n');
+        out.push_str(&format!("fault at {} (pc {})\n", at, pc));
+        out.push_str(&format!("    {}\n", insn_line));
+        out.push_str("  registers:");
+        if frame.registers.is_empty() {
+            out.push_str(" (none)");
+        } else {
+            for (i, r) in frame.registers.iter().enumerate() {
+                out.push_str(&format!(" v{}=0x{:08x}", i, r));
+            }
+        }
+        out.push('\n');
+        out.push_str("  dalvik stack:\n");
+        for f in self.call_stack.iter().rev() {
+            let cls = f.class_name.trim_matches(['L', ';']).replace('/', ".");
+            out.push_str(&format!("    at {}.{}(pc {})\n", cls, f.method_name, f.pc));
+        }
+        out
     }
 
     pub fn find_method(

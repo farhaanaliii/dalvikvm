@@ -4,6 +4,7 @@ use base64::prelude::*;
 use sha2::Digest as Sha2Digest;
 
 use crate::vm::{ArrayData, DalvikObject, NativeResource, Vm};
+use crate::interp::invoke_instance_method;
 
 pub fn is_native_class(class_name: &str) -> bool {
     let clean = class_name.trim_matches(['L', ';']);
@@ -18,7 +19,7 @@ pub fn invoke_native(
     class_name: &str,
     method_name: &str,
     shorty: &str,
-    _sig: Option<&str>,
+    sig: Option<&str>,
     _is_static: bool,
     args: &[u32],
 ) -> Result<Option<u64>, String> {
@@ -26,6 +27,27 @@ pub fn invoke_native(
 
     match (clean_class, method_name) {
         ("java/lang/Object", "<init>") => Ok(None),
+        ("java/lang/Package", "getName") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let name_id = match vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("name").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Ok(Some(name_id as u64))
+        }
+        ("java/lang/Package", "getPackage") => {
+            let mut fields = std::collections::HashMap::new();
+            if let Some(&name_id) = args.first() {
+                fields.insert("name".to_string(), name_id);
+            }
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/lang/Package;".to_string(),
+                fields,
+            });
+            Ok(Some(id as u64))
+        }
         ("java/lang/Object", "hashCode") => {
             let this_id = args.first().copied().unwrap_or(0);
             Ok(Some(this_id as u64))
@@ -136,6 +158,342 @@ pub fn invoke_native(
             let id = vm.heap.alloc_string(&name);
             Ok(Some(id as u64))
         }
+        ("java/lang/Class", "getPackage") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let pkg_name = match vm.heap.get(this_id) {
+                Some(DalvikObject::Class(desc)) => {
+                    let binary = desc.trim_matches(['L', ';']).replace('/', ".");
+                    match binary.rfind('.') {
+                        Some(i) => binary[..i].to_string(),
+                        None => String::new(),
+                    }
+                }
+                _ => String::new(),
+            };
+            let name_id = vm.heap.alloc_string(&pkg_name);
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("name".to_string(), name_id);
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/lang/Package;".to_string(),
+                fields,
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/lang/reflect/Method", "setAccessible") => Ok(None),
+        ("java/lang/reflect/Method", "invoke") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let target_obj = args.get(1).copied().unwrap_or(0);
+            let args_arr_id = args.get(2).copied().unwrap_or(0);
+            let (method_name, declaring_class_id) = match vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let mname = fields.get("name").and_then(|&id| vm.heap.get_string(id)).unwrap_or("").to_string();
+                    let dclass = fields.get("declaringClass").copied().unwrap_or(0);
+                    (mname, dclass)
+                }
+                _ => (String::new(), 0),
+            };
+            if method_name.is_empty() {
+                return Ok(Some(0));
+            }
+            let call_args: Vec<u32> = match vm.heap.get(args_arr_id) {
+                Some(DalvikObject::Array { data: ArrayData::Object(elems), .. }) => elems.clone(),
+                _ => Vec::new(),
+            };
+            if target_obj != 0 {
+                let res = invoke_instance_method(vm, target_obj, &method_name, &call_args)?;
+                Ok(Some(res))
+            } else if declaring_class_id != 0 {
+                let class_desc = match vm.heap.get(declaring_class_id) {
+                    Some(DalvikObject::Class(desc)) => desc.clone(),
+                    _ => String::new(),
+                };
+                if !class_desc.is_empty() {
+                    if let Some((target_dex, _, enc_method, proto)) = vm.find_method(&class_desc, &method_name, None) {
+                        if let Some(code) = enc_method.code.clone() {
+                            let res = crate::interp::execute_method(vm, &target_dex, &class_desc, &method_name, &proto, code, &call_args)?;
+                            return Ok(Some(res));
+                        }
+                    }
+                }
+                Ok(Some(0))
+            } else {
+                Ok(Some(0))
+            }
+        },
+        ("java/util/function/BiPredicate", "test") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if this_id == 0 {
+                return Err("java.lang.NullPointerException".to_string());
+            }
+            let a = args.get(1).copied().unwrap_or(0);
+            let b = args.get(2).copied().unwrap_or(0);
+            let res = invoke_instance_method(vm, this_id, "test", &[a, b])?;
+            Ok(Some(res))
+        }
+        ("java/util/function/Predicate", "test") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if this_id == 0 {
+                return Err("java.lang.NullPointerException".to_string());
+            }
+            let arg = args.get(1).copied().unwrap_or(0);
+            let res = invoke_instance_method(vm, this_id, "test", &[arg])?;
+            Ok(Some(res))
+        }
+        ("java/security/KeyFactory", "getInstance") => {
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/security/KeyFactory;".to_string(),
+                fields: std::collections::HashMap::new(),
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/security/spec/PKCS8EncodedKeySpec", "<init>") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let key_id = args.get(1).copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                fields.insert("keyBytes".to_string(), key_id);
+            }
+            Ok(None)
+        }
+        ("java/security/interfaces/RSAPrivateKey", "getAlgorithm") => {
+            let id = vm.heap.alloc_string("RSA");
+            Ok(Some(id as u64))
+        }
+        ("java/security/interfaces/RSAPrivateKey", "getFormat") => {
+            let id = vm.heap.alloc_string("PKCS#8");
+            Ok(Some(id as u64))
+        }
+        ("java/security/interfaces/RSAPrivateKey", "getEncoded") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let key_bytes_id = match vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("keyBytes").copied().unwrap_or(0),
+                _ => 0,
+            };
+            Ok(Some(key_bytes_id as u64))
+        }
+        ("java/security/KeyFactory", "generatePrivate") => {
+            let spec_id = args.get(1).copied().unwrap_or(0);
+            let key_bytes_id = match vm.heap.get(spec_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("keyBytes").copied().unwrap_or(0),
+                _ => 0,
+            };
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("keyBytes".to_string(), key_bytes_id);
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/security/interfaces/RSAPrivateKey;".to_string(),
+                fields,
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/security/Signature", "getInstance") => {
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/security/Signature;".to_string(),
+                fields: std::collections::HashMap::new(),
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/security/Signature", "initSign") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let key_id = args.get(1).copied().unwrap_or(0);
+            // Allocate buffer first (before mutable borrow)
+            let buf_id = vm.heap.alloc(DalvikObject::Array {
+                element_type: "B".to_string(),
+                data: ArrayData::Byte(Vec::new()),
+            });
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                fields.insert("privateKey".to_string(), key_id);
+                fields.insert("data".to_string(), buf_id);
+            }
+            Ok(None)
+        }
+        ("java/security/Signature", "update") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let data_id = args.get(1).copied().unwrap_or(0);
+            let new_bytes: Vec<i8> = match vm.heap.get(data_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+                    if args.len() >= 4 {
+                        let off = args[2] as usize;
+                        let len = args[3] as usize;
+                        b.iter().skip(off).take(len).copied().collect()
+                    } else {
+                        b.clone()
+                    }
+                }
+                _ => Vec::new(),
+            };
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                let buf_id = fields.get("data").copied().unwrap_or(0);
+                if let Some(DalvikObject::Array { data: ArrayData::Byte(buf), .. }) = vm.heap.get_mut(buf_id) {
+                    buf.extend(new_bytes);
+                }
+            }
+            Ok(None)
+        }
+        ("java/security/Signature", "sign") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let (key_bytes_id, data_buf_id) = match vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("privateKey").copied().unwrap_or(0),
+                    fields.get("data").copied().unwrap_or(0),
+                ),
+                _ => (0, 0),
+            };
+            let key_der: Vec<u8> = match vm.heap.get(key_bytes_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let kb_id = fields.get("keyBytes").copied().unwrap_or(0);
+                    match vm.heap.get(kb_id) {
+                        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.iter().map(|&x| x as u8).collect::<Vec<u8>>(),
+                        _ => Vec::new(),
+                    }
+                }
+                _ => Vec::new(),
+            };
+            let data: Vec<u8> = match vm.heap.get(data_buf_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.iter().map(|&x| x as u8).collect::<Vec<u8>>(),
+                _ => Vec::new(),
+            };
+            let sig_bytes = crate::crypto::sign_rsa_pkcs1v15_sha256(&key_der, &data)?;
+            let sig_i8: Vec<i8> = sig_bytes.iter().map(|&b| b as i8).collect();
+            let arr_id = vm.heap.alloc(DalvikObject::Array {
+                element_type: "B".to_string(),
+                data: ArrayData::Byte(sig_i8),
+            });
+            Ok(Some(arr_id as u64))
+        }
+        ("java/security/cert/CertificateFactory", "getInstance") => {
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/security/cert/CertificateFactory;".to_string(),
+                fields: std::collections::HashMap::new(),
+            });
+            Ok(Some(id as u64))
+        }
+        ("javax/crypto/EncryptedPrivateKeyInfo", "<init>") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let bytes_id = args.get(1).copied().unwrap_or(0);
+            let bytes = match vm.heap.get(bytes_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+                    b.iter().map(|&x| x as u8).collect::<Vec<u8>>()
+                }
+                _ => Vec::new(),
+            };
+            if bytes.len() >= 4 && bytes[0] == 0x30 {
+                let mut idx = 1;
+                if bytes[idx] & 0x80 != 0 {
+                    let len_bytes = (bytes[idx] & 0x7f) as usize;
+                    idx += 1 + len_bytes;
+                } else {
+                    idx += 1;
+                }
+                if idx + 3 <= bytes.len() && bytes[idx] == 0x02 && bytes[idx + 1] == 0x01 && bytes[idx + 2] == 0x00 {
+                    return Err("java.io.IOException: Not an encrypted PKCS#8".to_string());
+                }
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                fields.insert("encoded".to_string(), bytes_id);
+            }
+            Ok(None)
+        }
+        ("java/security/cert/CertificateFactory", "generateCertificate") => {
+            let in_id = args.get(1).copied().unwrap_or(0);
+            let cert_id = crate::crypto::alloc_x509_from_stream(vm, in_id);
+            Ok(Some(cert_id as u64))
+        }
+        ("java/security/cert/CertificateFactory", "generateCertificates") => {
+            let in_id = args.get(1).copied().unwrap_or(0);
+            let cert_id = crate::crypto::alloc_x509_from_stream(vm, in_id);
+            let list_id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/ArrayList;".to_string(),
+                fields: std::collections::HashMap::new(),
+            });
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(list_id) {
+                fields.insert("_size".to_string(), 1);
+                fields.insert("elem_0".to_string(), cert_id);
+            }
+            Ok(Some(list_id as u64))
+        }
+        ("java/security/cert/Certificate", "getEncoded") | ("java/security/cert/X509Certificate", "getEncoded") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let enc_id = match vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("encoded").copied().unwrap_or(0),
+                _ => 0,
+            };
+            Ok(Some(enc_id as u64))
+        }
+        ("java/security/cert/Certificate", "getType") | ("java/security/cert/X509Certificate", "getType") => {
+            let s = vm.heap.alloc_string("X.509");
+            Ok(Some(s as u64))
+        }
+        ("java/security/cert/Certificate", "getPublicKey") | ("java/security/cert/X509Certificate", "getPublicKey") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let pk_id = match vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("publicKey").copied().unwrap_or(0),
+                _ => 0,
+            };
+            Ok(Some(pk_id as u64))
+        }
+        ("java/security/cert/X509Certificate", "getSubjectDN")
+        | ("java/security/cert/X509Certificate", "getSubjectX500Principal") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let sdn = match vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("subjectDN").copied().unwrap_or(0),
+                _ => 0,
+            };
+            Ok(Some(sdn as u64))
+        }
+        ("java/security/cert/X509Certificate", "getIssuerDN")
+        | ("java/security/cert/X509Certificate", "getIssuerX500Principal") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let idn = match vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("issuerDN").copied().unwrap_or(0),
+                _ => 0,
+            };
+            Ok(Some(idn as u64))
+        }
+        ("java/security/cert/X509Certificate", "getSigAlgName") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let alg_id = match vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("sigAlgName").copied().unwrap_or(0),
+                _ => 0,
+            };
+            let id = if alg_id != 0 { alg_id } else { vm.heap.alloc_string("SHA256withRSA") };
+            Ok(Some(id as u64))
+        }
+        ("java/security/Principal", "getName")
+        | ("javax/security/auth/x500/X500Principal", "getName") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let name_id = match vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("name").copied().unwrap_or(0),
+                _ => 0,
+            };
+            Ok(Some(name_id as u64))
+        }
+        ("java/security/interfaces/RSAPublicKey", "getAlgorithm") | ("java/security/PublicKey", "getAlgorithm") => {
+            let s = vm.heap.alloc_string("RSA");
+            Ok(Some(s as u64))
+        }
+        ("java/security/interfaces/RSAPublicKey", "getFormat") | ("java/security/PublicKey", "getFormat") => {
+            let s = vm.heap.alloc_string("X.509");
+            Ok(Some(s as u64))
+        }
+        ("java/security/interfaces/RSAPublicKey", "getEncoded") | ("java/security/PublicKey", "getEncoded") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let enc_id = match vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("encoded").copied().unwrap_or(0),
+                _ => 0,
+            };
+            Ok(Some(enc_id as u64))
+        }
+        ("java/lang/Class", "getMethod") | ("java/lang/Class", "getDeclaredMethod") => {
+            let class_id = args.first().copied().unwrap_or(0);
+            let name_id = args.get(1).copied().unwrap_or(0);
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("name".to_string(), name_id);
+            fields.insert("declaringClass".to_string(), class_id);
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/lang/reflect/Method;".to_string(),
+                fields,
+            });
+            Ok(Some(id as u64))
+        }
         ("java/lang/Class", "getSimpleName") => {
             let this_id = args.first().copied().unwrap_or(0);
             let name = match vm.heap.get(this_id) {
@@ -148,7 +506,13 @@ pub fn invoke_native(
             let id = vm.heap.alloc_string(&name);
             Ok(Some(id as u64))
         }
-        ("java/lang/Class", "getClassLoader") => Ok(Some(0)),
+        ("java/lang/Class", "getClassLoader") => {
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/lang/ClassLoader;".to_string(),
+                fields: std::collections::HashMap::new(),
+            });
+            Ok(Some(id as u64))
+        }
         ("java/lang/Class", "getResourceAsStream") | ("java/lang/ClassLoader", "getResourceAsStream") => {
             let this_id = args.first().copied().unwrap_or(0);
             let name_id = args.get(1).copied().unwrap_or(0);
@@ -331,7 +695,24 @@ pub fn invoke_native(
             } else {
                 vm.format_stack_trace()
             };
-            if !trace.is_empty() {
+            if args.len() > 1 && args[1] != 0 {
+                let mut writer_id = args[1];
+                if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(writer_id) {
+                    if let Some(&out_id) = fields.get("out") {
+                        writer_id = out_id;
+                    }
+                }
+                if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(writer_id) {
+                    if let Some(&buf_id) = fields.get("buf") {
+                        let mut prev = vm.heap.get_string(buf_id).unwrap_or("").to_string();
+                        prev.push_str(&trace);
+                        let new_id = vm.heap.alloc_string(&prev);
+                        if let Some(DalvikObject::Instance { fields: f2, .. }) = vm.heap.get_mut(writer_id) {
+                            f2.insert("buf".to_string(), new_id);
+                        }
+                    }
+                }
+            } else if !trace.is_empty() {
                 eprintln!("{}", trace);
             }
             Ok(None)
@@ -410,6 +791,8 @@ pub fn invoke_native(
             if let Some(val) = vm.properties.get(&key) {
                 let id = vm.heap.alloc_string(val);
                 Ok(Some(id as u64))
+            } else if args.len() > 1 {
+                Ok(Some(args[1] as u64))
             } else {
                 Ok(Some(0))
             }
@@ -422,6 +805,21 @@ pub fn invoke_native(
             vm.properties.insert(key, val);
             Ok(Some(val_id as u64))
         }
+        ("java/lang/System", "getProperties") => {
+            let mut fields = std::collections::HashMap::new();
+            let mut size = 0u32;
+            for (k, v) in vm.properties.iter() {
+                fields.insert(format!("key_{}", size), vm.heap.alloc_string(k));
+                fields.insert(format!("val_{}", size), vm.heap.alloc_string(v));
+                size += 1;
+            }
+            fields.insert("_size".to_string(), size);
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/Properties;".to_string(),
+                fields,
+            });
+            Ok(Some(id as u64))
+        }
         ("java/lang/System", "exit") => {
             use std::io::Write;
             let _ = std::io::stdout().flush();
@@ -429,8 +827,7 @@ pub fn invoke_native(
             let code = args.first().copied().unwrap_or(0) as i32;
             if code != 0 {
                 eprintln!("[dalvikvm] System.exit({}) called from:", code);
-                eprint!("{}", vm.format_stack_trace());
-                if let Some(ex_id) = vm.caught_exception {
+                    if let Some(ex_id) = vm.caught_exception {
                     eprintln!("[dalvikvm] Last caught exception:");
                     eprint!("{}", vm.format_exception(ex_id));
                 }
@@ -588,6 +985,27 @@ pub fn invoke_native(
             Ok(Some(result_id as u64))
         }
 
+        ("java/lang/String", "<init>") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let init_str = match args.len() {
+                1 => String::new(),
+                2 => string_arg(vm, args[1]),
+                4 => {
+                    let chars = char_array_arg(vm, args[1]);
+                    let offset = args[2] as usize;
+                    let count = args[3] as usize;
+                    chars.into_iter().skip(offset).take(count)
+                        .map(|c| char::from_u32(c as u32).unwrap_or('\u{FFFD}'))
+                        .collect()
+                }
+                _ => String::new(),
+            };
+            let str_id = vm.heap.alloc_string(&init_str);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                fields.insert("value".to_string(), str_id);
+            }
+            Ok(None)
+        }
         ("java/lang/String", "valueOf") => {
             let text = format_arg(vm, shorty, args);
             let id = vm.heap.alloc_string(&text);
@@ -605,6 +1023,15 @@ pub fn invoke_native(
                 .and_then(|s| s.chars().nth(idx))
                 .unwrap_or('\0') as u32;
             Ok(Some(ch as u64))
+        }
+        ("java/lang/String", "codePointAt") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let idx = args.get(1).copied().unwrap_or(0) as usize;
+            let cp = vm.heap.get_string(this_id)
+                .and_then(|s| s.chars().nth(idx))
+                .map(|c| c as u32)
+                .unwrap_or(0);
+            Ok(Some(cp as u64))
         }
         ("java/lang/String", "equals") => {
             let a_id = args.first().copied().unwrap_or(0);
@@ -707,15 +1134,39 @@ pub fn invoke_native(
             let from_id = args.get(1).copied().unwrap_or(0);
             let to_id = args.get(2).copied().unwrap_or(0);
             let res = if let Some(s) = vm.heap.get_string(this_id) {
-                let from_str = vm.heap.get_string(from_id).map(std::borrow::Cow::Borrowed).unwrap_or_else(|| {
-                    std::borrow::Cow::Owned(char::from_u32(from_id).map(|c| c.to_string()).unwrap_or_default())
-                });
-                let to_str = vm.heap.get_string(to_id).map(std::borrow::Cow::Borrowed).unwrap_or_else(|| {
-                    std::borrow::Cow::Owned(char::from_u32(to_id).map(|c| c.to_string()).unwrap_or_default())
-                });
-                s.replace(from_str.as_ref(), to_str.as_ref())
+                // shorty "LCCC": replace(char, char); otherwise replace(CharSequence, CharSequence).
+                // Char args are raw values, never heap ids: do not probe the heap with them.
+                let is_char_overload = shorty.chars().nth(2) == Some('C');
+                let from_str = if is_char_overload {
+                    char::from_u32(from_id).map(|c| c.to_string()).unwrap_or_default()
+                } else {
+                    vm.heap.get_string(from_id).unwrap_or("").to_string()
+                };
+                let to_str = if is_char_overload {
+                    char::from_u32(to_id).map(|c| c.to_string()).unwrap_or_default()
+                } else {
+                    vm.heap.get_string(to_id).unwrap_or("").to_string()
+                };
+                s.replace(from_str.as_str(), to_str.as_str())
             } else {
                 String::new()
+            };
+            let id = vm.heap.alloc_string(&res);
+            Ok(Some(id as u64))
+        }
+        ("java/lang/String", "replaceAll") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let pattern_id = args.get(1).copied().unwrap_or(0);
+            let replacement_id = args.get(2).copied().unwrap_or(0);
+            let res = match (vm.heap.get_string(this_id), vm.heap.get_string(pattern_id)) {
+                (Some(s), Some(pattern)) => {
+                    let replacement = vm.heap.get_string(replacement_id).unwrap_or("");
+                    match regex::Regex::new(pattern) {
+                        Ok(re) => re.replace_all(s, replacement).into_owned(),
+                        Err(_) => s.to_string(),
+                    }
+                }
+                _ => String::new(),
             };
             let id = vm.heap.alloc_string(&res);
             Ok(Some(id as u64))
@@ -725,9 +1176,12 @@ pub fn invoke_native(
             let target_id = args.get(1).copied().unwrap_or(0);
             let start_pos = args.get(2).copied().unwrap_or(0) as usize;
             let s = vm.heap.get_string(this_id).unwrap_or("");
-            let sub = vm.heap.get_string(target_id).map(std::borrow::Cow::Borrowed).unwrap_or_else(|| {
+            let is_string_arg = shorty.as_bytes().get(1).copied() == Some(b'L');
+            let sub: std::borrow::Cow<str> = if is_string_arg {
+                vm.heap.get_string(target_id).map(std::borrow::Cow::Borrowed).unwrap_or(std::borrow::Cow::Borrowed(""))
+            } else {
                 std::borrow::Cow::Owned(char::from_u32(target_id).map(|c| c.to_string()).unwrap_or_default())
-            });
+            };
             let idx = if start_pos <= s.len() {
                 s[start_pos..].find(sub.as_ref()).map(|i| (i + start_pos) as i32).unwrap_or(-1)
             } else {
@@ -739,9 +1193,12 @@ pub fn invoke_native(
             let this_id = args.first().copied().unwrap_or(0);
             let target_id = args.get(1).copied().unwrap_or(0);
             let s = vm.heap.get_string(this_id).unwrap_or("");
-            let sub = vm.heap.get_string(target_id).map(std::borrow::Cow::Borrowed).unwrap_or_else(|| {
+            let is_string_arg = shorty.as_bytes().get(1).copied() == Some(b'L');
+            let sub: std::borrow::Cow<str> = if is_string_arg {
+                vm.heap.get_string(target_id).map(std::borrow::Cow::Borrowed).unwrap_or(std::borrow::Cow::Borrowed(""))
+            } else {
                 std::borrow::Cow::Owned(char::from_u32(target_id).map(|c| c.to_string()).unwrap_or_default())
-            });
+            };
             let idx = s.rfind(sub.as_ref()).map(|i| i as i32).unwrap_or(-1);
             Ok(Some(idx as u32 as u64))
         }
@@ -1135,6 +1592,10 @@ pub fn invoke_native(
             let val = s.eq_ignore_ascii_case("true");
             Ok(Some(if val { 1 } else { 0 }))
         }
+        ("java/lang/Character", "charCount") => {
+            let cp = args.first().copied().unwrap_or(0);
+            Ok(Some(if cp >= 0x10000 { 2 } else { 1 }))
+        }
 
         ("java/security/MessageDigest", "getInstance") => {
             let algo_id = args.first().copied().unwrap_or(0);
@@ -1212,6 +1673,28 @@ pub fn invoke_native(
             });
             Ok(Some(id as u64))
         }
+        ("java/util/logging/Logger", "getLogger") => {
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("name".to_string(), args.first().copied().unwrap_or(0));
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/logging/Logger;".to_string(),
+                fields,
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/util/logging/Logger", "log") => {
+            let name = match vm.heap.get(args.first().copied().unwrap_or(0)) {
+                Some(DalvikObject::Instance { fields, .. }) => fields
+                    .get("name")
+                    .and_then(|&id| vm.heap.get_string(id))
+                    .unwrap_or("?"),
+                _ => "?",
+            };
+            if let Some(msg) = args.iter().skip(1).find_map(|&id| vm.heap.get_string(id)) {
+                eprintln!("[{}] {}", name, msg);
+            }
+            Ok(None)
+        }
         ("java/util/Base64$Encoder", "encodeToString") => {
             let arr_id = args.get(1).copied().unwrap_or(0);
             let b64_str = if let Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) = vm.heap.get(arr_id) {
@@ -1255,6 +1738,89 @@ pub fn invoke_native(
         }
 
         ("java/security/Provider", "<init>") => Ok(None),
+        ("java/util/StringTokenizer", "<init>") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let text = args.get(1).map(|&id| vm.heap.get_string(id).unwrap_or("").to_string()).unwrap_or_default();
+            let delimiters = args.get(2).map(|&id| vm.heap.get_string(id).unwrap_or("").to_string()).unwrap_or_default();
+            let return_delims = args.get(3).copied().unwrap_or(0) != 0;
+            let mut tokens = Vec::new();
+            let mut current = String::new();
+            for ch in text.chars() {
+                if delimiters.contains(ch) {
+                    if !current.is_empty() {
+                        tokens.push(current.clone());
+                        current.clear();
+                    }
+                    if return_delims {
+                        tokens.push(ch.to_string());
+                    }
+                } else {
+                    current.push(ch);
+                }
+            }
+            if !current.is_empty() {
+                tokens.push(current);
+            }
+            let token_ids: Vec<u32> = tokens.iter().map(|t| vm.heap.alloc_string(t)).collect();
+            let arr_id = vm.heap.alloc(DalvikObject::Array {
+                element_type: "[Ljava/lang/String;".to_string(),
+                data: ArrayData::Object(token_ids),
+            });
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                fields.insert("tokens".to_string(), arr_id);
+                fields.insert("pos".to_string(), 0);
+            }
+            Ok(None)
+        }
+        ("java/util/StringTokenizer", "hasMoreTokens") | ("java/util/StringTokenizer", "hasMoreElements") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let has_more = if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                let pos = fields.get("pos").copied().unwrap_or(0) as usize;
+                let arr_id = fields.get("tokens").copied().unwrap_or(0);
+                if let Some(DalvikObject::Array { data: ArrayData::Object(ids), .. }) = vm.heap.get(arr_id) {
+                    pos < ids.len()
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            Ok(Some(if has_more { 1 } else { 0 }))
+        }
+        ("java/util/StringTokenizer", "nextToken") | ("java/util/StringTokenizer", "nextElement") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let (pos, arr_id) = if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                (fields.get("pos").copied().unwrap_or(0) as usize, fields.get("tokens").copied().unwrap_or(0))
+            } else {
+                (0, 0)
+            };
+            let token_id = if let Some(DalvikObject::Array { data: ArrayData::Object(ids), .. }) = vm.heap.get(arr_id) {
+                if pos < ids.len() { ids[pos] } else { 0 }
+            } else {
+                0
+            };
+            if token_id != 0 {
+                if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                    fields.insert("pos".to_string(), (pos + 1) as u32);
+                }
+            }
+            Ok(Some(token_id as u64))
+        }
+        ("java/util/StringTokenizer", "countTokens") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let count = if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                let pos = fields.get("pos").copied().unwrap_or(0) as usize;
+                let arr_id = fields.get("tokens").copied().unwrap_or(0);
+                if let Some(DalvikObject::Array { data: ArrayData::Object(ids), .. }) = vm.heap.get(arr_id) {
+                    ids.len().saturating_sub(pos)
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            Ok(Some(count as u64))
+        }
         ("java/io/InputStream", "<init>") | ("java/io/ByteArrayInputStream", "<init>") => {
             let this_id = args.first().copied().unwrap_or(0);
             if args.len() > 1 {
@@ -1274,6 +1840,8 @@ pub fn invoke_native(
         }
         (c, "read") if c.ends_with("InputStream") => {
             let this_id = args.first().copied().unwrap_or(0);
+            if args.len() == 4 {
+            }
             let mut stream_id = this_id;
             while let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(stream_id) {
                 if !fields.contains_key("buf") {
@@ -1399,6 +1967,72 @@ pub fn invoke_native(
             Ok(Some(0))
         }
         (c, "close") if c.ends_with("InputStream") || c.ends_with("OutputStream") || c.ends_with("Reader") || c.ends_with("Writer") || c == "java/util/zip/ZipFile" => Ok(None),
+        ("java/io/RandomAccessFile", "<init>") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let path_str = if args.len() > 1 {
+                let arg = args[1];
+                vm.heap.get_string(arg).map(|s| s.to_string())
+                    .or_else(|| get_file_path(vm, arg))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let mode = if args.len() > 2 {
+                vm.heap.get_string(args[2]).unwrap_or("r").to_string()
+            } else {
+                "r".to_string()
+            };
+            let path_id = vm.heap.alloc_string(&path_str);
+            let mode_id = vm.heap.alloc_string(&mode);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                fields.insert("path".to_string(), path_id);
+                fields.insert("mode".to_string(), mode_id);
+                fields.insert("pos".to_string(), 0);
+            }
+            Ok(None)
+        }
+        ("java/io/RandomAccessFile", "length") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let len = match vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("path")
+                        .and_then(|&pid| vm.heap.get_string(pid))
+                        .and_then(|p| std::fs::metadata(p).ok())
+                        .map(|m| m.len() as u64)
+                        .unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Ok(Some(len))
+        }
+        ("java/io/RandomAccessFile", "seek") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let pos = args.get(1).copied().unwrap_or(0) as u32;
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                fields.insert("pos".to_string(), pos);
+            }
+            Ok(None)
+        }
+        ("java/io/RandomAccessFile", "getFilePointer") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let pos = match vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("pos").copied().unwrap_or(0),
+                _ => 0,
+            };
+            Ok(Some(pos as u64))
+        }
+        ("java/io/RandomAccessFile", "close") => Ok(None),
+        ("java/io/RandomAccessFile", "setLength") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let new_len = args.get(1).copied().unwrap_or(0) as u64;
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                if let Some(path) = fields.get("path").and_then(|&pid| vm.heap.get_string(pid)) {
+                    let _ = std::fs::File::options().write(true).open(path)
+                        .and_then(|f| f.set_len(new_len));
+                }
+            }
+            Ok(None)
+        }
         ("java/io/FileInputStream", "<init>") => {
             let this_id = args.first().copied().unwrap_or(0);
             let path_str = if args.len() > 1 {
@@ -1449,6 +2083,48 @@ pub fn invoke_native(
             }
             Ok(None)
         }
+        ("java/io/FileOutputStream", "write") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let path = get_file_path(vm, this_id).unwrap_or_default();
+            if path.is_empty() {
+                return Ok(None);
+            }
+            let mut data: Vec<u8> = Vec::new();
+            if args.len() == 2 {
+                if let Some(arg) = args.get(1) {
+                    if let Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) = vm.heap.get(*arg) {
+                        data.extend(bytes.iter().map(|&b| b as u8));
+                    } else if let Some(DalvikObject::Array { data: ArrayData::Int(ints), .. }) = vm.heap.get(*arg) {
+                        data.extend(ints.iter().map(|&i| i as u8));
+                    } else {
+                        data.push(*arg as u8);
+                    }
+                }
+            } else if args.len() >= 4 {
+                let arr_id = args[1];
+                let off = args[2] as usize;
+                let len = args[3] as usize;
+                if let Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) = vm.heap.get(arr_id) {
+                    let end = (off + len).min(bytes.len());
+                    if off < bytes.len() {
+                        data.extend(bytes[off..end].iter().map(|&b| b as u8));
+                    }
+                } else if let Some(DalvikObject::Array { data: ArrayData::Int(ints), .. }) = vm.heap.get(arr_id) {
+                    let end = (off + len).min(ints.len());
+                    if off < ints.len() {
+                        data.extend(ints[off..end].iter().map(|&i| i as u8));
+                    }
+                }
+            }
+            if !data.is_empty() {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(&path) {
+                    let _ = f.write_all(&data);
+                }
+            }
+            Ok(None)
+        }
+        ("java/io/FileOutputStream", "close") | ("java/io/FileOutputStream", "flush") => Ok(None),
         (c, "<init>") if c.ends_with("BufferedInputStream") || c.ends_with("FilterInputStream") => {
             let this_id = args.first().copied().unwrap_or(0);
             if args.len() > 1 {
@@ -1469,7 +2145,7 @@ pub fn invoke_native(
             }
             Ok(None)
         }
-        (c, "write") if c.ends_with("OutputStream") => {
+        (c, "write") if c.ends_with("OutputStream") && c != "java/io/ByteArrayOutputStream" => {
             let this_id = args.first().copied().unwrap_or(0);
             let mut target_id = this_id;
             while let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(target_id) {
@@ -2093,16 +2769,29 @@ pub fn invoke_native(
         | ("java/util/Map", "put")
         | ("java/util/HashMap", "put")
         | ("java/util/LinkedHashMap", "put")
-        | ("java/util/TreeMap", "put") => {
+        | ("java/util/TreeMap", "put")
+        | ("java/util/IdentityHashMap", "put")
+        | ("java/util/concurrent/ConcurrentHashMap", "put") => {
             let this_id = args.first().copied().unwrap_or(0);
             let key_id = args.get(1).copied().unwrap_or(0);
             let val_id = args.get(2).copied().unwrap_or(0);
-            let key_str = vm.heap.get_string(key_id).map(|s| s.to_string()).unwrap_or_else(|| format!("key_{}", key_id));
+            let found = map_key_index(vm, this_id, key_id);
             if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-                fields.insert(key_str, val_id);
-                return Ok(Some(val_id as u64));
+                match found {
+                    Some(i) => {
+                        let old = fields.get(&format!("val_{}", i)).copied().unwrap_or(0);
+                        fields.insert(format!("val_{}", i), val_id);
+                        return Ok(Some(old as u64));
+                    }
+                    None => {
+                        let size = fields.get("_size").copied().unwrap_or(0);
+                        fields.insert(format!("key_{}", size), key_id);
+                        fields.insert(format!("val_{}", size), val_id);
+                        fields.insert("_size".to_string(), size + 1);
+                    }
+                }
             }
-            Ok(Some(val_id as u64))
+            Ok(Some(0))
         }
         ("java/security/Provider", "get")
         | ("java/util/Properties", "get")
@@ -2110,13 +2799,15 @@ pub fn invoke_native(
         | ("java/util/Map", "get")
         | ("java/util/HashMap", "get")
         | ("java/util/LinkedHashMap", "get")
-        | ("java/util/TreeMap", "get") => {
+        | ("java/util/TreeMap", "get")
+        | ("java/util/IdentityHashMap", "get")
+        | ("java/util/concurrent/ConcurrentHashMap", "get") => {
             let this_id = args.first().copied().unwrap_or(0);
             let key_id = args.get(1).copied().unwrap_or(0);
-            let key_str = vm.heap.get_string(key_id).map(|s| s.to_string()).unwrap_or_else(|| format!("key_{}", key_id));
-            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-                let val = fields.get(&key_str).copied().unwrap_or(0);
-                return Ok(Some(val as u64));
+            if let Some(i) = map_key_index(vm, this_id, key_id) {
+                if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                    return Ok(Some(fields.get(&format!("val_{}", i)).copied().unwrap_or(0) as u64));
+                }
             }
             Ok(Some(0))
         }
@@ -2126,14 +2817,12 @@ pub fn invoke_native(
         | ("java/util/Map", "containsKey")
         | ("java/util/HashMap", "containsKey")
         | ("java/util/LinkedHashMap", "containsKey")
-        | ("java/util/TreeMap", "containsKey") => {
+        | ("java/util/TreeMap", "containsKey")
+        | ("java/util/IdentityHashMap", "containsKey")
+        | ("java/util/concurrent/ConcurrentHashMap", "containsKey") => {
             let this_id = args.first().copied().unwrap_or(0);
             let key_id = args.get(1).copied().unwrap_or(0);
-            let key_str = vm.heap.get_string(key_id).map(|s| s.to_string()).unwrap_or_else(|| format!("key_{}", key_id));
-            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-                return Ok(Some(if fields.contains_key(&key_str) { 1 } else { 0 }));
-            }
-            Ok(Some(0))
+            Ok(Some(if map_key_index(vm, this_id, key_id).is_some() { 1 } else { 0 }))
         }
         ("java/security/Provider", "remove")
         | ("java/util/Properties", "remove")
@@ -2141,13 +2830,26 @@ pub fn invoke_native(
         | ("java/util/Map", "remove")
         | ("java/util/HashMap", "remove")
         | ("java/util/LinkedHashMap", "remove")
-        | ("java/util/TreeMap", "remove") => {
+        | ("java/util/TreeMap", "remove")
+        | ("java/util/IdentityHashMap", "remove")
+        | ("java/util/concurrent/ConcurrentHashMap", "remove") => {
             let this_id = args.first().copied().unwrap_or(0);
             let key_id = args.get(1).copied().unwrap_or(0);
-            let key_str = vm.heap.get_string(key_id).map(|s| s.to_string()).unwrap_or_else(|| format!("key_{}", key_id));
-            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-                let prev = fields.remove(&key_str).unwrap_or(0);
-                return Ok(Some(prev as u64));
+            if let Some(i) = map_key_index(vm, this_id, key_id) {
+                if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                    let old = fields.get(&format!("val_{}", i)).copied().unwrap_or(0);
+                    let last = fields.get("_size").copied().unwrap_or(1) - 1;
+                    if i != last {
+                        let lk = fields.get(&format!("key_{}", last)).copied().unwrap_or(0);
+                        let lv = fields.get(&format!("val_{}", last)).copied().unwrap_or(0);
+                        fields.insert(format!("key_{}", i), lk);
+                        fields.insert(format!("val_{}", i), lv);
+                    }
+                    fields.remove(&format!("key_{}", last));
+                    fields.remove(&format!("val_{}", last));
+                    fields.insert("_size".to_string(), last);
+                    return Ok(Some(old as u64));
+                }
             }
             Ok(Some(0))
         }
@@ -2157,10 +2859,453 @@ pub fn invoke_native(
         | ("java/util/Map", "size")
         | ("java/util/HashMap", "size")
         | ("java/util/LinkedHashMap", "size")
-        | ("java/util/TreeMap", "size") => {
+        | ("java/util/TreeMap", "size")
+        | ("java/util/IdentityHashMap", "size")
+        | ("java/util/concurrent/ConcurrentHashMap", "size") => {
             let this_id = args.first().copied().unwrap_or(0);
             if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-                return Ok(Some(fields.len() as u64));
+                return Ok(Some(fields.get("_size").copied().unwrap_or(0) as u64));
+            }
+            Ok(Some(0))
+        }
+        ("java/util/Map", "entrySet")
+        | ("java/util/HashMap", "entrySet")
+        | ("java/util/LinkedHashMap", "entrySet")
+        | ("java/util/IdentityHashMap", "entrySet")
+        | ("java/util/concurrent/ConcurrentHashMap", "entrySet") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let pairs: Vec<(u32, u32)> = match vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let size = fields.get("_size").copied().unwrap_or(0);
+                    (0..size).map(|i| {
+                        let k = fields.get(&format!("key_{}", i)).copied().unwrap_or(0);
+                        let v = fields.get(&format!("val_{}", i)).copied().unwrap_or(0);
+                        (k, v)
+                    }).collect()
+                }
+                _ => Vec::new(),
+            };
+            let mut entry_ids = Vec::new();
+            for (k, v) in pairs {
+                let mut efields = std::collections::HashMap::new();
+                efields.insert("key".to_string(), k);
+                efields.insert("value".to_string(), v);
+                let eid = vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "Ljava/util/AbstractMap$SimpleEntry;".to_string(),
+                    fields: efields,
+                });
+                entry_ids.push(eid);
+            }
+            let mut sfields = std::collections::HashMap::new();
+            for (i, eid) in entry_ids.iter().enumerate() {
+                sfields.insert(format!("elem_{}", i), *eid);
+            }
+            sfields.insert("_size".to_string(), entry_ids.len() as u32);
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/HashSet;".to_string(),
+                fields: sfields,
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/security/Provider", "keySet")
+        | ("java/util/Properties", "keySet")
+        | ("java/util/Hashtable", "keySet")
+        | ("java/util/Map", "keySet")
+        | ("java/util/HashMap", "keySet")
+        | ("java/util/LinkedHashMap", "keySet")
+        | ("java/util/TreeMap", "keySet")
+        | ("java/util/IdentityHashMap", "keySet")
+        | ("java/util/concurrent/ConcurrentHashMap", "keySet")
+        | ("java/util/Properties", "stringPropertyNames") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let mut sfields = std::collections::HashMap::new();
+            let mut n = 0u32;
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                for i in 0..size {
+                    if let Some(&k) = fields.get(&format!("key_{}", i)) {
+                        sfields.insert(format!("elem_{}", n), k);
+                        n += 1;
+                    }
+                }
+            }
+            sfields.insert("_size".to_string(), n);
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/HashSet;".to_string(),
+                fields: sfields,
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/util/concurrent/ConcurrentHashMap", "computeIfAbsent")
+        | ("java/util/HashMap", "computeIfAbsent")
+        | ("java/util/Map", "computeIfAbsent") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let key_id = args.get(1).copied().unwrap_or(0);
+            let func_id = args.get(2).copied().unwrap_or(0);
+            if let Some(i) = map_key_index(vm, this_id, key_id) {
+                if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                    return Ok(Some(fields.get(&format!("val_{}", i)).copied().unwrap_or(0) as u64));
+                }
+            }
+            let new_val = invoke_instance_method(vm, func_id, "apply", &[key_id])? as u32;
+            if new_val != 0 {
+                if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                    let size = fields.get("_size").copied().unwrap_or(0);
+                    fields.insert(format!("key_{}", size), key_id);
+                    fields.insert(format!("val_{}", size), new_val);
+                    fields.insert("_size".to_string(), size + 1);
+                }
+            }
+            Ok(Some(new_val as u64))
+        }
+        ("java/util/concurrent/ConcurrentHashMap", "forEach")
+        | ("java/util/HashMap", "forEach")
+        | ("java/util/Map", "forEach") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let consumer_id = args.get(1).copied().unwrap_or(0);
+            let mut pairs = Vec::new();
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                for i in 0..size {
+                    if let (Some(&k), Some(&v)) = (fields.get(&format!("key_{}", i)), fields.get(&format!("val_{}", i))) {
+                        pairs.push((k, v));
+                    }
+                }
+            }
+            for (k, v) in pairs {
+                invoke_instance_method(vm, consumer_id, "accept", &[k, v])?;
+            }
+            Ok(None)
+        }
+        ("java/util/concurrent/ConcurrentHashMap", "putIfAbsent")
+        | ("java/util/HashMap", "putIfAbsent")
+        | ("java/util/Map", "putIfAbsent") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let key_id = args.get(1).copied().unwrap_or(0);
+            let val_id = args.get(2).copied().unwrap_or(0);
+            if let Some(i) = map_key_index(vm, this_id, key_id) {
+                if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                    return Ok(Some(fields.get(&format!("val_{}", i)).copied().unwrap_or(0) as u64));
+                }
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                fields.insert(format!("key_{}", size), key_id);
+                fields.insert(format!("val_{}", size), val_id);
+                fields.insert("_size".to_string(), size + 1);
+            }
+            Ok(Some(0))
+        }
+        ("java/util/concurrent/atomic/AtomicReference", "get") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                return Ok(Some(fields.get("value").copied().unwrap_or(0) as u64));
+            }
+            Ok(Some(0))
+        }
+        ("java/util/concurrent/atomic/AtomicReference", "set")
+        | ("java/util/concurrent/atomic/AtomicReference", "lazySet") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let val_id = args.get(1).copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                fields.insert("value".to_string(), val_id);
+            }
+            Ok(None)
+        }
+        ("java/util/concurrent/atomic/AtomicReference", "compareAndSet") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let expect_id = args.get(1).copied().unwrap_or(0);
+            let update_id = args.get(2).copied().unwrap_or(0);
+            let mut swapped = false;
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                let cur = fields.get("value").copied().unwrap_or(0);
+                if cur == expect_id {
+                    fields.insert("value".to_string(), update_id);
+                    swapped = true;
+                }
+            }
+            Ok(Some(swapped as u64))
+        }
+        ("java/util/Optional", "empty") => {
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/Optional;".to_string(),
+                fields: std::collections::HashMap::new(),
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/util/Optional", "of") | ("java/util/Optional", "ofNullable") => {
+            let val_id = args.first().copied().unwrap_or(0);
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("present".to_string(), 1);
+            fields.insert("value".to_string(), val_id);
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/Optional;".to_string(),
+                fields,
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/util/Optional", "isPresent") | ("java/util/Optional", "isEmpty") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let present = if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                fields.get("present").copied().unwrap_or(0)
+            } else { 0 };
+            let result = if method_name == "isPresent" { present } else { 1 - present };
+            Ok(Some(result as u64))
+        }
+        ("java/util/Optional", "get") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                return Ok(Some(fields.get("value").copied().unwrap_or(0) as u64));
+            }
+            Ok(Some(0))
+        }
+        ("java/util/Optional", "orElse") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let other_id = args.get(1).copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                if fields.get("present").copied().unwrap_or(0) != 0 {
+                    return Ok(Some(fields.get("value").copied().unwrap_or(0) as u64));
+                }
+            }
+            Ok(Some(other_id as u64))
+        }
+        ("java/util/Arrays", "copyOfRange") => {
+            let arr_id = args.first().copied().unwrap_or(0);
+            let from = args.get(1).copied().unwrap_or(0) as usize;
+            let to = args.get(2).copied().unwrap_or(0) as usize;
+            if let Some(DalvikObject::Array { element_type, data }) = vm.heap.get(arr_id).cloned() {
+                let len = to.saturating_sub(from);
+                let new_data = match data {
+                    ArrayData::Object(mut v) => {
+                        v.resize(from.max(v.len()), 0);
+                        let mut nv = vec![0u32; len];
+                        for i in 0..len {
+                            if from + i < v.len() { nv[i] = v[from + i]; }
+                        }
+                        ArrayData::Object(nv)
+                    }
+                    ArrayData::Int(v) => {
+                        let mut nv = vec![0i32; len];
+                        for i in 0..len {
+                            if from + i < v.len() { nv[i] = v[from + i]; }
+                        }
+                        ArrayData::Int(nv)
+                    }
+                    other => other,
+                };
+                let id = vm.heap.alloc(DalvikObject::Array { element_type, data: new_data });
+                return Ok(Some(id as u64));
+            }
+            Ok(Some(0))
+        }
+        ("java/lang/Math", "ceil") => {
+            let bits = args.first().copied().unwrap_or(0) as u64 | ((args.get(1).copied().unwrap_or(0) as u64) << 32);
+            let v = f64::from_bits(bits);
+            Ok(Some(v.ceil().to_bits()))
+        }
+        ("java/lang/Math", "floor") => {
+            let bits = args.first().copied().unwrap_or(0) as u64 | ((args.get(1).copied().unwrap_or(0) as u64) << 32);
+            let v = f64::from_bits(bits);
+            Ok(Some(v.floor().to_bits()))
+        }
+        ("java/util/Collections", "emptyList") => {
+            let id = vm.get_static_field("Ljava/util/Collections;", "EMPTY_LIST");
+            Ok(Some(id))
+        }
+        ("java/util/Collections", "emptySet") => {
+            let id = vm.get_static_field("Ljava/util/Collections;", "EMPTY_SET");
+            Ok(Some(id))
+        }
+        ("java/util/Collections", "emptyMap") => {
+            let id = vm.get_static_field("Ljava/util/Collections;", "EMPTY_MAP");
+            Ok(Some(id))
+        }
+        ("java/util/Collections", "unmodifiableList")
+        | ("java/util/Collections", "unmodifiableSet")
+        | ("java/util/Collections", "unmodifiableMap")
+        | ("java/util/Collections", "unmodifiableCollection")
+        | ("java/util/Collections", "synchronizedList")
+        | ("java/util/Collections", "synchronizedSet")
+        | ("java/util/Collections", "synchronizedMap") => {
+            Ok(Some(args.first().copied().unwrap_or(0) as u64))
+        }
+        ("java/util/Collections", "singletonList") => {
+            let item = args.first().copied().unwrap_or(0);
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("_size".to_string(), 1);
+            fields.insert("elem_0".to_string(), item);
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/ArrayList;".to_string(),
+                fields,
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/util/Collections", "singleton") => {
+            let item = args.first().copied().unwrap_or(0);
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("_size".to_string(), 1);
+            fields.insert("elem_0".to_string(), item);
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/HashSet;".to_string(),
+                fields,
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/util/HashSet", "forEach") | ("java/util/TreeSet", "forEach") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let consumer_id = args.get(1).copied().unwrap_or(0);
+            let mut elems = Vec::new();
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                for i in 0..size {
+                    if let Some(&e) = fields.get(&format!("elem_{}", i)) {
+                        elems.push(e);
+                    }
+                }
+            }
+            for e in elems {
+                invoke_instance_method(vm, consumer_id, "accept", &[e])?;
+            }
+            Ok(None)
+        }
+        ("java/util/TreeMap", "forEach") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let consumer_id = args.get(1).copied().unwrap_or(0);
+            let mut pairs = Vec::new();
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                for i in 0..size {
+                    if let (Some(&k), Some(&v)) = (fields.get(&format!("key_{}", i)), fields.get(&format!("val_{}", i))) {
+                        pairs.push((k, v));
+                    }
+                }
+            }
+            for (k, v) in pairs {
+                invoke_instance_method(vm, consumer_id, "accept", &[k, v])?;
+            }
+            Ok(None)
+        }
+        ("java/util/HashSet", "toArray") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let mut elems = Vec::new();
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                for i in 0..size {
+                    if let Some(&e) = fields.get(&format!("elem_{}", i)) {
+                        elems.push(e);
+                    }
+                }
+            }
+            let id = vm.heap.alloc(DalvikObject::Array {
+                element_type: "[Ljava/lang/Object;".to_string(),
+                data: ArrayData::Object(elems),
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/util/ArrayDeque", "push") | ("java/util/ArrayDeque", "addFirst") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let val_id = args.get(1).copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                for i in (0..size).rev() {
+                    if let Some(&e) = fields.get(&format!("elem_{}", i)) {
+                        fields.insert(format!("elem_{}", i + 1), e);
+                    }
+                }
+                fields.insert("elem_0".to_string(), val_id);
+                fields.insert("_size".to_string(), size + 1);
+            }
+            Ok(None)
+        }
+        ("java/util/Deque", "isEmpty") | ("java/util/ArrayDeque", "isEmpty") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let empty = if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                fields.get("_size").copied().unwrap_or(0) == 0
+            } else { true };
+            Ok(Some(empty as u64))
+        }
+        ("java/util/AbstractMap", "putAll") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let other_id = args.get(1).copied().unwrap_or(0);
+            let mut pairs = Vec::new();
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(other_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                for i in 0..size {
+                    if let (Some(&k), Some(&v)) = (fields.get(&format!("key_{}", i)), fields.get(&format!("val_{}", i))) {
+                        pairs.push((k, v));
+                    }
+                }
+            }
+            for (k, v) in pairs {
+                if map_key_index(vm, this_id, k).is_none() {
+                    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                        let size = fields.get("_size").copied().unwrap_or(0);
+                        fields.insert(format!("key_{}", size), k);
+                        fields.insert(format!("val_{}", size), v);
+                        fields.insert("_size".to_string(), size + 1);
+                    }
+                } else if let Some(i) = map_key_index(vm, this_id, k) {
+                    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                        fields.insert(format!("val_{}", i), v);
+                    }
+                }
+            }
+            Ok(None)
+        }
+        ("java/security/Provider", "values")
+        | ("java/util/Properties", "values")
+        | ("java/util/Hashtable", "values")
+        | ("java/util/Map", "values")
+        | ("java/util/HashMap", "values")
+        | ("java/util/LinkedHashMap", "values")
+        | ("java/util/TreeMap", "values")
+        | ("java/util/IdentityHashMap", "values")
+        | ("java/util/concurrent/ConcurrentHashMap", "values") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let mut sfields = std::collections::HashMap::new();
+            let mut n = 0u32;
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                for i in 0..size {
+                    if let Some(&v) = fields.get(&format!("val_{}", i)) {
+                        sfields.insert(format!("elem_{}", n), v);
+                        n += 1;
+                    }
+                }
+            }
+            sfields.insert("_size".to_string(), n);
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/ArrayList;".to_string(),
+                fields: sfields,
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/util/AbstractMap$SimpleImmutableEntry", "<init>")
+        | ("java/util/AbstractMap$SimpleEntry", "<init>") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let key_id = args.get(1).copied().unwrap_or(0);
+            let val_id = args.get(2).copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                fields.insert("key".to_string(), key_id);
+                fields.insert("value".to_string(), val_id);
+            }
+            Ok(None)
+        }
+        ("java/util/AbstractMap$SimpleImmutableEntry", "getKey")
+        | ("java/util/AbstractMap$SimpleEntry", "getKey")
+        | ("java/util/Map$Entry", "getKey") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                return Ok(Some(fields.get("key").copied().unwrap_or(0) as u64));
+            }
+            Ok(Some(0))
+        }
+        ("java/util/AbstractMap$SimpleImmutableEntry", "getValue")
+        | ("java/util/AbstractMap$SimpleEntry", "getValue")
+        | ("java/util/Map$Entry", "getValue") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                return Ok(Some(fields.get("value").copied().unwrap_or(0) as u64));
             }
             Ok(Some(0))
         }
@@ -2170,10 +3315,12 @@ pub fn invoke_native(
         | ("java/util/Map", "isEmpty")
         | ("java/util/HashMap", "isEmpty")
         | ("java/util/LinkedHashMap", "isEmpty")
-        | ("java/util/TreeMap", "isEmpty") => {
+        | ("java/util/TreeMap", "isEmpty")
+        | ("java/util/IdentityHashMap", "isEmpty")
+        | ("java/util/concurrent/ConcurrentHashMap", "isEmpty") => {
             let this_id = args.first().copied().unwrap_or(0);
             if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-                return Ok(Some(if fields.is_empty() { 1 } else { 0 }));
+                return Ok(Some(if fields.get("_size").copied().unwrap_or(0) == 0 { 1 } else { 0 }));
             }
             Ok(Some(1))
         }
@@ -2183,7 +3330,9 @@ pub fn invoke_native(
         | ("java/util/Map", "clear")
         | ("java/util/HashMap", "clear")
         | ("java/util/LinkedHashMap", "clear")
-        | ("java/util/TreeMap", "clear") => {
+        | ("java/util/TreeMap", "clear")
+        | ("java/util/IdentityHashMap", "clear")
+        | ("java/util/concurrent/ConcurrentHashMap", "clear") => {
             let this_id = args.first().copied().unwrap_or(0);
             if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
                 fields.clear();
@@ -2196,7 +3345,8 @@ pub fn invoke_native(
         | ("java/util/Vector", "add")
         | ("java/util/Set", "add")
         | ("java/util/HashSet", "add")
-        | ("java/util/Collection", "add") => {
+        | ("java/util/Collection", "add")
+        | ("java/util/concurrent/ConcurrentLinkedQueue", "add") => {
             let this_id = args.first().copied().unwrap_or(0);
             let item_id = args.get(1).copied().unwrap_or(0);
             if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
@@ -2205,6 +3355,104 @@ pub fn invoke_native(
                 fields.insert("_size".to_string(), size + 1);
             }
             Ok(Some(1))
+        }
+        ("java/util/ArrayDeque", "<init>") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                fields.insert("_size".to_string(), 0);
+            }
+            Ok(None)
+        }
+        ("java/util/ArrayDeque", "add")
+        | ("java/util/ArrayDeque", "addLast")
+        | ("java/util/ArrayDeque", "offer")
+        | ("java/util/ArrayDeque", "offerLast") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let item_id = args.get(1).copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                fields.insert(format!("elem_{}", size), item_id);
+                fields.insert("_size".to_string(), size + 1);
+            }
+            Ok(Some(1))
+        }
+        ("java/util/ArrayDeque", "offerFirst") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let val_id = args.get(1).copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                for i in (0..size).rev() {
+                    if let Some(&e) = fields.get(&format!("elem_{}", i)) {
+                        fields.insert(format!("elem_{}", i + 1), e);
+                    }
+                }
+                fields.insert("elem_0".to_string(), val_id);
+                fields.insert("_size".to_string(), size + 1);
+            }
+            Ok(Some(1))
+        }
+        ("java/util/ArrayDeque", "remove")
+        | ("java/util/ArrayDeque", "removeFirst")
+        | ("java/util/ArrayDeque", "poll")
+        | ("java/util/ArrayDeque", "pollFirst")
+        | ("java/util/ArrayDeque", "pop") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                if size > 0 {
+                    let val = fields.remove("elem_0").unwrap_or(0);
+                    for i in 1..size {
+                        if let Some(&e) = fields.get(&format!("elem_{}", i)) {
+                            fields.insert(format!("elem_{}", i - 1), e);
+                        }
+                    }
+                    fields.remove(&format!("elem_{}", size - 1));
+                    fields.insert("_size".to_string(), size - 1);
+                    return Ok(Some(val as u64));
+                }
+            }
+            Ok(Some(0))
+        }
+        ("java/util/ArrayDeque", "removeLast") | ("java/util/ArrayDeque", "pollLast") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                if size > 0 {
+                    let val = fields.remove(&format!("elem_{}", size - 1)).unwrap_or(0);
+                    fields.insert("_size".to_string(), size - 1);
+                    return Ok(Some(val as u64));
+                }
+            }
+            Ok(Some(0))
+        }
+        ("java/util/ArrayDeque", "peek")
+        | ("java/util/ArrayDeque", "peekFirst")
+        | ("java/util/ArrayDeque", "getFirst")
+        | ("java/util/ArrayDeque", "element") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                if fields.get("_size").copied().unwrap_or(0) > 0 {
+                    return Ok(Some(fields.get("elem_0").copied().unwrap_or(0) as u64));
+                }
+            }
+            Ok(Some(0))
+        }
+        ("java/util/ArrayDeque", "peekLast") | ("java/util/ArrayDeque", "getLast") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                if size > 0 {
+                    return Ok(Some(fields.get(&format!("elem_{}", size - 1)).copied().unwrap_or(0) as u64));
+                }
+            }
+            Ok(Some(0))
+        }
+        ("java/util/ArrayDeque", "size") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                return Ok(Some(fields.get("_size").copied().unwrap_or(0) as u64));
+            }
+            Ok(Some(0))
         }
         ("java/util/List", "addAll")
         | ("java/util/ArrayList", "addAll")
@@ -2215,15 +3463,55 @@ pub fn invoke_native(
             let this_id = args.first().copied().unwrap_or(0);
             let coll_id = args.get(1).copied().unwrap_or(0);
             let mut items_to_add = Vec::new();
+            let mut use_iterator = coll_id != 0;
             if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(coll_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
-                for i in 0..size {
-                    if let Some(&val) = fields.get(&format!("elem_{}", i)) {
-                        items_to_add.push(val);
+                if fields.contains_key("_size") {
+                    let size = fields.get("_size").copied().unwrap_or(0);
+                    for i in 0..size {
+                        if let Some(&val) = fields.get(&format!("elem_{}", i)) {
+                            items_to_add.push(val);
+                        }
                     }
+                    use_iterator = false;
                 }
-            } else if let Some(DalvikObject::Array { data: ArrayData::Object(obj_ids), .. }) = vm.heap.get(coll_id) {
+            } else if let Some(DalvikObject::Array { data: ArrayData::Object(obj_ids), .. }) =
+                vm.heap.get(coll_id)
+            {
                 items_to_add.extend(obj_ids.iter().copied());
+                use_iterator = false;
+            }
+            if use_iterator {
+                let coll_class = match vm.heap.get(coll_id) {
+                    Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+                    _ => String::new(),
+                };
+                let clean_class = coll_class.trim_matches(['L', ';']).to_string();
+                let iter_id = match invoke_instance_method(vm, coll_id, "iterator", &[]) {
+                    Ok(id) => id as u32,
+                    Err(_) => invoke_native(vm, &clean_class, "iterator", "L", None, false, &[coll_id])?
+                        .unwrap_or(0) as u32,
+                };
+                let iter_class = match vm.heap.get(iter_id) {
+                    Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+                    _ => String::new(),
+                };
+                let iter_clean = iter_class.trim_matches(['L', ';']).to_string();
+                loop {
+                    let has_next = match invoke_instance_method(vm, iter_id, "hasNext", &[]) {
+                        Ok(v) => v,
+                        Err(_) => invoke_native(vm, &iter_clean, "hasNext", "Z", None, false, &[iter_id])?
+                            .unwrap_or(0),
+                    };
+                    if has_next == 0 {
+                        break;
+                    }
+                    let next_val = match invoke_instance_method(vm, iter_id, "next", &[]) {
+                        Ok(v) => v,
+                        Err(_) => invoke_native(vm, &iter_clean, "next", "L", None, false, &[iter_id])?
+                            .unwrap_or(0),
+                    };
+                    items_to_add.push(next_val as u32);
+                }
             }
             if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
                 let mut size = fields.get("_size").copied().unwrap_or(0);
@@ -2266,16 +3554,55 @@ pub fn invoke_native(
             }
             Ok(Some(0))
         }
+
         ("java/util/List", "size")
         | ("java/util/ArrayList", "size")
         | ("java/util/Vector", "size")
         | ("java/util/Set", "size")
         | ("java/util/HashSet", "size")
-        | ("java/util/Collection", "size") => {
+        | ("java/util/Collection", "size")
+        | ("java/util/concurrent/ConcurrentLinkedQueue", "size") => {
             let this_id = args.first().copied().unwrap_or(0);
             if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
                 let size = fields.get("_size").copied().unwrap_or(0);
                 return Ok(Some(size as u64));
+            }
+            Ok(Some(0))
+        }
+        ("java/util/concurrent/ConcurrentLinkedQueue", "poll") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                if size > 0 {
+                    let val = fields.get("elem_0").copied().unwrap_or(0);
+                    // Shift remaining elements down
+                    for i in 1..size {
+                        if let Some(&v) = fields.get(&format!("elem_{}", i)) {
+                            fields.insert(format!("elem_{}", i - 1), v);
+                        }
+                    }
+                    fields.remove(&format!("elem_{}", size - 1));
+                    fields.insert("_size".to_string(), size - 1);
+                    return Ok(Some(val as u64));
+                }
+            }
+            Ok(Some(0))
+        }
+        ("java/util/ArrayList", "remove") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let index = args.get(1).copied().unwrap_or(0) as usize;
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0) as usize;
+                if index < size {
+                    let removed = fields.get(&format!("elem_{}", index)).copied().unwrap_or(0);
+                    for i in index..size - 1 {
+                        let next = fields.get(&format!("elem_{}", i + 1)).copied().unwrap_or(0);
+                        fields.insert(format!("elem_{}", i), next);
+                    }
+                    fields.remove(&format!("elem_{}", size - 1));
+                    fields.insert("_size".to_string(), (size - 1) as u32);
+                    return Ok(Some(removed as u64));
+                }
             }
             Ok(Some(0))
         }
@@ -2284,7 +3611,8 @@ pub fn invoke_native(
         | ("java/util/Vector", "isEmpty")
         | ("java/util/Set", "isEmpty")
         | ("java/util/HashSet", "isEmpty")
-        | ("java/util/Collection", "isEmpty") => {
+        | ("java/util/Collection", "isEmpty")
+        | ("java/util/concurrent/ConcurrentLinkedQueue", "isEmpty") => {
             let this_id = args.first().copied().unwrap_or(0);
             if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
                 let size = fields.get("_size").copied().unwrap_or(0);
@@ -2316,18 +3644,48 @@ pub fn invoke_native(
                     items.push(val);
                 }
             }
-            let arr_id = vm.heap.alloc(DalvikObject::Array {
-                element_type: "Ljava/lang/Object;".to_string(),
-                data: ArrayData::Object(items),
-            });
-            Ok(Some(arr_id as u64))
+            if args.len() > 1 && args[1] != 0 {
+                let arr_id = args[1];
+                let (arr_len, elem_type) = match vm.heap.get(arr_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Object(obj_ids), element_type }) => {
+                        (obj_ids.len(), element_type.clone())
+                    }
+                    _ => (0, "Ljava/lang/Object;".to_string()),
+                };
+                if arr_len < items.len() {
+                    let new_id = vm.heap.alloc(DalvikObject::Array {
+                        element_type: elem_type,
+                        data: ArrayData::Object(items),
+                    });
+                    Ok(Some(new_id as u64))
+                } else {
+                    for (i, &val) in items.iter().enumerate() {
+                        if let Some(DalvikObject::Array { data: ArrayData::Object(obj_ids), .. }) = vm.heap.get_mut(arr_id) {
+                            obj_ids[i] = val;
+                        }
+                    }
+                    if items.len() < arr_len {
+                        if let Some(DalvikObject::Array { data: ArrayData::Object(obj_ids), .. }) = vm.heap.get_mut(arr_id) {
+                            obj_ids[items.len()] = 0;
+                        }
+                    }
+                    Ok(Some(arr_id as u64))
+                }
+            } else {
+                let arr_id = vm.heap.alloc(DalvikObject::Array {
+                    element_type: "Ljava/lang/Object;".to_string(),
+                    data: ArrayData::Object(items),
+                });
+                Ok(Some(arr_id as u64))
+            }
         }
 
         ("java/util/List", "iterator")
         | ("java/util/ArrayList", "iterator")
         | ("java/util/Set", "iterator")
         | ("java/util/HashSet", "iterator")
-        | ("java/util/Collection", "iterator") => {
+        | ("java/util/Collection", "iterator")
+        | ("java/util/concurrent/ConcurrentLinkedQueue", "iterator") => {
             let this_id = args.first().copied().unwrap_or(0);
             let mut iter_fields = std::collections::HashMap::new();
             iter_fields.insert("target".to_string(), this_id);
@@ -2337,6 +3695,27 @@ pub fn invoke_native(
                 fields: iter_fields,
             });
             Ok(Some(id as u64))
+        }
+        ("java/util/List", "forEach")
+        | ("java/util/ArrayList", "forEach")
+        | ("java/util/Set", "forEach")
+        | ("java/util/Collection", "forEach")
+        | ("java/lang/Iterable", "forEach") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let consumer_id = args.get(1).copied().unwrap_or(0);
+            let mut items = Vec::new();
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                for i in 0..size {
+                    if let Some(&val) = fields.get(&format!("elem_{}", i)) {
+                        items.push(val);
+                    }
+                }
+            }
+            for item in items {
+                invoke_instance_method(vm, consumer_id, "accept", &[item])?;
+            }
+            Ok(None)
         }
         ("java/util/Iterator", "hasNext") => {
             let this_id = args.first().copied().unwrap_or(0);
@@ -2363,56 +3742,183 @@ pub fn invoke_native(
             }
             Ok(Some(0))
         }
+        ("java/util/Collection", "stream")
+        | ("java/util/List", "stream")
+        | ("java/util/Set", "stream")
+        | ("java/util/ArrayList", "stream")
+        | ("java/util/HashSet", "stream") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let mut elems = Vec::new();
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                for i in 0..size {
+                    if let Some(&eid) = fields.get(&format!("elem_{}", i)) {
+                        elems.push(eid);
+                    }
+                }
+            }
+            let id = vm.heap.alloc(DalvikObject::Native(NativeResource::Stream(elems)));
+            Ok(Some(id as u64))
+        }
+        ("java/util/stream/Stream", "map") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let func_id = args.get(1).copied().unwrap_or(0);
+            let elems = match vm.heap.get(this_id) {
+                Some(DalvikObject::Native(NativeResource::Stream(e))) => e.clone(),
+                _ => Vec::new(),
+            };
+            let mut mapped = Vec::with_capacity(elems.len());
+            for eid in elems {
+                let res = invoke_instance_method(vm, func_id, "apply", &[eid])?;
+                mapped.push(res as u32);
+            }
+            let id = vm.heap.alloc(DalvikObject::Native(NativeResource::Stream(mapped)));
+            Ok(Some(id as u64))
+        }
+        ("java/util/stream/Collectors", "toList") => {
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/stream/Collectors$ToList;".to_string(),
+                fields: std::collections::HashMap::new(),
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/util/stream/Collectors", "toSet") => {
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/stream/Collectors$ToSet;".to_string(),
+                fields: std::collections::HashMap::new(),
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/util/stream/Collectors", "toMap") => {
+            let key_fn = args.first().copied().unwrap_or(0);
+            let val_fn = args.get(1).copied().unwrap_or(0);
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("keyFn".to_string(), key_fn);
+            fields.insert("valFn".to_string(), val_fn);
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/stream/Collectors$ToMap;".to_string(),
+                fields,
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/util/function/Function", "identity") => {
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/function/Function$Identity;".to_string(),
+                fields: std::collections::HashMap::new(),
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/util/stream/Stream", "collect") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let collector_id = args.get(1).copied().unwrap_or(0);
+            let elems = match vm.heap.get(this_id) {
+                Some(DalvikObject::Native(NativeResource::Stream(e))) => e.clone(),
+                _ => Vec::new(),
+            };
+            let collector_class = match vm.heap.get(collector_id) {
+                Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+                _ => String::new(),
+            };
+            if collector_class == "Ljava/util/stream/Collectors$ToList;" {
+                let mut fields = std::collections::HashMap::new();
+                for (i, eid) in elems.iter().enumerate() {
+                    fields.insert(format!("elem_{}", i), *eid);
+                }
+                fields.insert("_size".to_string(), elems.len() as u32);
+                let id = vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "Ljava/util/ArrayList;".to_string(),
+                    fields,
+                });
+                return Ok(Some(id as u64));
+            }
+            if collector_class == "Ljava/util/stream/Collectors$ToMap;" {
+                let (key_fn, val_fn) = match vm.heap.get(collector_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => (
+                        fields.get("keyFn").copied().unwrap_or(0),
+                        fields.get("valFn").copied().unwrap_or(0),
+                    ),
+                    _ => (0, 0),
+                };
+                let mut fields = std::collections::HashMap::new();
+                let mut size = 0u32;
+                for eid in elems {
+                    let k = invoke_instance_method(vm, key_fn, "apply", &[eid])? as u32;
+                    let v = invoke_instance_method(vm, val_fn, "apply", &[eid])? as u32;
+                    fields.insert(format!("key_{}", size), k);
+                    fields.insert(format!("val_{}", size), v);
+                    size += 1;
+                }
+                fields.insert("_size".to_string(), size);
+                let id = vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "Ljava/util/HashMap;".to_string(),
+                    fields,
+                });
+                return Ok(Some(id as u64));
+            }
+            let mut fields = std::collections::HashMap::new();
+            for (i, eid) in elems.iter().enumerate() {
+                fields.insert(format!("elem_{}", i), *eid);
+            }
+            fields.insert("_size".to_string(), elems.len() as u32);
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/HashSet;".to_string(),
+                fields,
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/util/stream/IntStream", "range") | ("java/util/stream/IntStream", "rangeClosed") => {
+            let start = args.first().copied().unwrap_or(0) as i32;
+            let end = args.get(1).copied().unwrap_or(0) as i32;
+            let inclusive = method_name == "rangeClosed";
+            let mut vals = Vec::new();
+            let mut i = start;
+            while if inclusive { i <= end } else { i < end } {
+                vals.push(i as u32);
+                i += 1;
+            }
+            let id = vm.heap.alloc(DalvikObject::Native(NativeResource::IntStream(vals)));
+            Ok(Some(id as u64))
+        }
+        ("java/util/stream/IntStream", "boxed") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let vals = match vm.heap.get(this_id) {
+                Some(DalvikObject::Native(NativeResource::IntStream(v))) => v.clone(),
+                _ => Vec::new(),
+            };
+            let mut elems = Vec::with_capacity(vals.len());
+            for val in vals {
+                let mut fields = std::collections::HashMap::new();
+                fields.insert("value".to_string(), val);
+                let id = vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "Ljava/lang/Integer;".to_string(),
+                    fields,
+                });
+                elems.push(id);
+            }
+            let id = vm.heap.alloc(DalvikObject::Native(NativeResource::Stream(elems)));
+            Ok(Some(id as u64))
+        }
 
-        ("java/util/Collections", "emptyList") => {
-            let id = vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/util/ArrayList;".to_string(),
-                fields: std::collections::HashMap::new(),
-            });
-            Ok(Some(id as u64))
-        }
-        ("java/util/Collections", "emptySet") => {
-            let id = vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/util/HashSet;".to_string(),
-                fields: std::collections::HashMap::new(),
-            });
-            Ok(Some(id as u64))
-        }
-        ("java/util/Collections", "emptyMap") => {
-            let id = vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/util/HashMap;".to_string(),
-                fields: std::collections::HashMap::new(),
-            });
-            Ok(Some(id as u64))
-        }
-        ("java/util/Collections", "singletonList") => {
-            let item_id = args.first().copied().unwrap_or(0);
+        ("java/util/Collections", "nCopies") => {
+            let n = args.first().copied().unwrap_or(0) as usize;
+            let obj_id = args.get(1).copied().unwrap_or(0);
             let mut fields = std::collections::HashMap::new();
-            fields.insert("elem_0".to_string(), item_id);
-            fields.insert("_size".to_string(), 1);
+            for i in 0..n {
+                fields.insert(format!("elem_{}", i), obj_id);
+            }
+            fields.insert("_size".to_string(), n as u32);
             let id = vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/ArrayList;".to_string(),
                 fields,
             });
             Ok(Some(id as u64))
         }
-        ("java/util/Collections", "singleton") => {
-            let item_id = args.first().copied().unwrap_or(0);
-            let mut fields = std::collections::HashMap::new();
-            fields.insert("elem_0".to_string(), item_id);
-            fields.insert("_size".to_string(), 1);
+        ("java/util/Collections", "newSetFromMap") => {
             let id = vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/HashSet;".to_string(),
-                fields,
+                fields: std::collections::HashMap::new(),
             });
             Ok(Some(id as u64))
-        }
-        ("java/util/Collections", "unmodifiableList")
-        | ("java/util/Collections", "unmodifiableCollection")
-        | ("java/util/Collections", "unmodifiableSet")
-        | ("java/util/Collections", "unmodifiableMap") => {
-            let arg_id = args.first().copied().unwrap_or(0);
-            Ok(Some(arg_id as u64))
         }
         ("java/util/Collections", "sort") => Ok(None),
 
@@ -2532,7 +4038,8 @@ pub fn invoke_native(
         }
         ("java/io/File", "exists") => {
             let this_id = args.first().copied().unwrap_or(0);
-            let exists = get_file_path(vm, this_id).map(|p| Path::new(&p).exists()).unwrap_or(false);
+            let path_opt = get_file_path(vm, this_id);
+            let exists = path_opt.as_ref().map(|p| Path::new(&p).exists()).unwrap_or(false);
             Ok(Some(if exists { 1 } else { 0 }))
         }
         ("java/io/File", "canRead") => {
@@ -2731,6 +4238,301 @@ pub fn invoke_native(
             Ok(Some(0))
         }
 
+        ("java/nio/ByteBuffer", "wrap") => {
+            let arr_id = args.first().copied().unwrap_or(0);
+            let len = match vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len() as u32,
+                _ => 0,
+            };
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("_array".to_string(), arr_id);
+            fields.insert("_offset".to_string(), 0);
+            fields.insert("_position".to_string(), 0);
+            fields.insert("_limit".to_string(), len);
+            fields.insert("_capacity".to_string(), len);
+            fields.insert("_le".to_string(), 0);
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/nio/ByteBuffer;".to_string(),
+                fields,
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/nio/ByteBuffer", "get")
+        | ("java/nio/ByteBuffer", "getShort")
+        | ("java/nio/ByteBuffer", "getInt") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let width: u32 = match method_name {
+                "getShort" => 2,
+                "getInt" => 4,
+                _ => 1,
+            };
+            let abs_idx = match shorty {
+                "BI" | "SI" | "II" => args.get(1).copied(),
+                _ => None,
+            };
+            if shorty.starts_with('L') {
+                let dst_id = args.get(1).copied().unwrap_or(0);
+                let (arr_id, offset, position) = match vm.heap.get(this_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => (
+                        fields.get("_array").copied().unwrap_or(0),
+                        fields.get("_offset").copied().unwrap_or(0),
+                        fields.get("_position").copied().unwrap_or(0),
+                    ),
+                    _ => return Ok(Some(this_id as u64)),
+                };
+                let src_bytes: Vec<i8> = match vm.heap.get(arr_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.clone(),
+                    _ => Vec::new(),
+                };
+                if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = vm.heap.get_mut(dst_id) {
+                    let n = dst.len().min(src_bytes.len().saturating_sub((offset + position) as usize));
+                    for i in 0..n {
+                        dst[i] = src_bytes[(offset + position) as usize + i];
+                    }
+                    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                        fields.insert("_position".to_string(), position + n as u32);
+                    }
+                }
+                return Ok(Some(this_id as u64));
+            }
+            let (arr_id, offset, position, le) = match vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("_array").copied().unwrap_or(0),
+                    fields.get("_offset").copied().unwrap_or(0),
+                    fields.get("_position").copied().unwrap_or(0),
+                    fields.get("_le").copied().unwrap_or(0),
+                ),
+                _ => return Ok(Some(0)),
+            };
+            let idx = abs_idx.unwrap_or(position);
+            let bytes: Vec<i8> = match vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+                    let s = (offset + idx) as usize;
+                    b.get(s..s + width as usize).unwrap_or(&[]).to_vec()
+                }
+                _ => Vec::new(),
+            };
+            if abs_idx.is_none() {
+                if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                    fields.insert("_position".to_string(), position + width);
+                }
+            }
+            let mut val: u32 = 0;
+            if le == 1 {
+                for (i, &b) in bytes.iter().enumerate() {
+                    val |= ((b as u32) & 0xff) << (8 * i);
+                }
+            } else {
+                for &b in bytes.iter() {
+                    val = (val << 8) | ((b as u32) & 0xff);
+                }
+            }
+            // Sign-extend for byte/short returns (Dalvik B/S types are signed)
+            let ret = if method_name == "get" && width == 1 {
+                (val as i8) as i32 as u64
+            } else if method_name == "getShort" && width == 2 {
+                (val as i16) as i32 as u64
+            } else {
+                val as u64
+            };
+            Ok(Some(ret))
+        }
+        ("java/nio/ShortBuffer", "wrap") => {
+            let arr_id = args.first().copied().unwrap_or(0);
+            let len = match vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data: ArrayData::Short(s), .. }) => s.len() as u32,
+                _ => 0,
+            };
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("_array".to_string(), arr_id);
+            fields.insert("_short_backed".to_string(), 1);
+            fields.insert("_offset".to_string(), 0);
+            fields.insert("_position".to_string(), 0);
+            fields.insert("_limit".to_string(), len);
+            fields.insert("_capacity".to_string(), len);
+            fields.insert("_le".to_string(), 0);
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/nio/ShortBuffer;".to_string(),
+                fields,
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/nio/ByteBuffer", "asShortBuffer") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let (arr_id, offset, position, limit, le) = match vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("_array").copied().unwrap_or(0),
+                    fields.get("_offset").copied().unwrap_or(0),
+                    fields.get("_position").copied().unwrap_or(0),
+                    fields.get("_limit").copied().unwrap_or(0),
+                    fields.get("_le").copied().unwrap_or(0),
+                ),
+                _ => return Ok(Some(0)),
+            };
+            let short_cap = limit.saturating_sub(position) / 2;
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("_array".to_string(), arr_id);
+            fields.insert("_short_backed".to_string(), 0);
+            fields.insert("_offset".to_string(), offset + position);
+            fields.insert("_position".to_string(), 0);
+            fields.insert("_limit".to_string(), short_cap);
+            fields.insert("_capacity".to_string(), short_cap);
+            fields.insert("_le".to_string(), le);
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/nio/ShortBuffer;".to_string(),
+                fields,
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/nio/ShortBuffer", "get") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let abs_idx = match shorty {
+                "SI" => args.get(1).copied(),
+                _ => None,
+            };
+            let (arr_id, short_backed, offset, position, limit, le) = match vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("_array").copied().unwrap_or(0),
+                    fields.get("_short_backed").copied().unwrap_or(0),
+                    fields.get("_offset").copied().unwrap_or(0),
+                    fields.get("_position").copied().unwrap_or(0),
+                    fields.get("_limit").copied().unwrap_or(0),
+                    fields.get("_le").copied().unwrap_or(0),
+                ),
+                _ => return Ok(Some(0)),
+            };
+            let idx = abs_idx.unwrap_or(position);
+            if idx >= limit {
+                return Err("java.lang.IndexOutOfBoundsException: ShortBuffer.get".to_string());
+            }
+            if short_backed == 1 {
+                let val = match vm.heap.get(arr_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Short(s), .. }) => {
+                        s.get((offset + idx) as usize).copied().unwrap_or(0)
+                    }
+                    _ => 0,
+                };
+                if abs_idx.is_none() {
+                    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                        fields.insert("_position".to_string(), position + 1);
+                    }
+                }
+                return Ok(Some(((val as i32) as u32) as u64));
+            }
+            let bytes: [u8; 2] = match vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+                    let s = (offset + idx * 2) as usize;
+                    [(b.get(s).copied().unwrap_or(0) as u8), (b.get(s + 1).copied().unwrap_or(0) as u8)]
+                }
+                _ => [0, 0],
+            };
+            if abs_idx.is_none() {
+                if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                    fields.insert("_position".to_string(), position + 1);
+                }
+            }
+            let raw = if le == 1 {
+                u16::from_le_bytes(bytes)
+            } else {
+                u16::from_be_bytes(bytes)
+            };
+            Ok(Some(((raw as i16) as i32) as u32 as u64))
+        }
+        ("java/nio/ByteBuffer", "order") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let order_id = args.get(1).copied().unwrap_or(0);
+            let is_le = match vm.heap.get(order_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(0) == 1,
+                _ => false,
+            };
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                fields.insert("_le".to_string(), if is_le { 1 } else { 0 });
+            }
+            Ok(Some(this_id as u64))
+        }
+        ("java/nio/ByteBuffer", "array") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                return Ok(Some(fields.get("_array").copied().unwrap_or(0) as u64));
+            }
+            Ok(Some(0))
+        }
+        ("java/nio/ByteBuffer", "arrayOffset") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                return Ok(Some(fields.get("_offset").copied().unwrap_or(0) as u64));
+            }
+            Ok(Some(0))
+        }
+        ("java/nio/ByteBuffer", "hasArray") => Ok(Some(1)),
+        ("java/nio/Buffer", "position") | ("java/nio/ByteBuffer", "position") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if shorty.starts_with("LI") || shorty == "VI" {
+                let pos = args.get(1).copied().unwrap_or(0);
+                if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                    fields.insert("_position".to_string(), pos);
+                }
+                Ok(Some(this_id as u64))
+            } else if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                Ok(Some(fields.get("_position").copied().unwrap_or(0) as u64))
+            } else {
+                Ok(Some(0))
+            }
+        }
+        ("java/nio/Buffer", "limit") | ("java/nio/ByteBuffer", "limit") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if shorty.starts_with("LI") || shorty == "VI" {
+                let lim = args.get(1).copied().unwrap_or(0);
+                if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                    fields.insert("_limit".to_string(), lim);
+                }
+                Ok(Some(this_id as u64))
+            } else if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                Ok(Some(fields.get("_limit").copied().unwrap_or(0) as u64))
+            } else {
+                Ok(Some(0))
+            }
+        }
+        ("java/nio/Buffer", "capacity") | ("java/nio/ByteBuffer", "capacity") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                Ok(Some(fields.get("_capacity").copied().unwrap_or(0) as u64))
+            } else {
+                Ok(Some(0))
+            }
+        }
+        ("java/nio/Buffer", "remaining") | ("java/nio/ByteBuffer", "remaining") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                let pos = fields.get("_position").copied().unwrap_or(0);
+                let lim = fields.get("_limit").copied().unwrap_or(0);
+                Ok(Some(lim.saturating_sub(pos) as u64))
+            } else {
+                Ok(Some(0))
+            }
+        }
+        ("java/nio/Buffer", "hasRemaining") | ("java/nio/ByteBuffer", "hasRemaining") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                let pos = fields.get("_position").copied().unwrap_or(0);
+                let lim = fields.get("_limit").copied().unwrap_or(0);
+                Ok(Some(if pos < lim { 1 } else { 0 }))
+            } else {
+                Ok(Some(0))
+            }
+        }
+        ("java/nio/Buffer", "rewind") | ("java/nio/Buffer", "flip")
+        | ("java/nio/ByteBuffer", "rewind") | ("java/nio/ByteBuffer", "flip") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                if method_name == "flip" {
+                    let pos = fields.get("_position").copied().unwrap_or(0);
+                    fields.insert("_limit".to_string(), pos);
+                }
+                fields.insert("_position".to_string(), 0);
+            }
+            Ok(Some(this_id as u64))
+        }
         ("java/nio/file/Paths", "get") => {
             let first_id = args.first().copied().unwrap_or(0);
             let mut path_str = vm.heap.get_string(first_id).unwrap_or("").to_string();
@@ -2778,6 +4580,10 @@ pub fn invoke_native(
             let this_id = args.first().copied().unwrap_or(0);
             Ok(Some(this_id as u64))
         }
+        ("java/nio/file/Path", "toRealPath") | ("java/nio/file/Path", "normalize") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            Ok(Some(this_id as u64))
+        }
         ("java/nio/file/Path", "getFileName") => {
             let this_id = args.first().copied().unwrap_or(0);
             let p = get_file_path(vm, this_id).unwrap_or_default();
@@ -2806,6 +4612,39 @@ pub fn invoke_native(
             } else {
                 Ok(Some(0))
             }
+        }
+        ("java/nio/file/Path", "resolve") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let other_id = args.get(1).copied().unwrap_or(0);
+            let base = get_file_path(vm, this_id).unwrap_or_default();
+            let other = vm
+                .heap
+                .get_string(other_id)
+                .map(|s| s.to_string())
+                .or_else(|| get_file_path(vm, other_id))
+                .unwrap_or_default();
+            let resolved = if other.is_empty() {
+                base.clone()
+            } else if other.starts_with('/') {
+                other.clone()
+            } else if base.is_empty() {
+                other.clone()
+            } else if base.ends_with('/') {
+                format!("{}{}", base, other)
+            } else {
+                format!("{}/{}", base, other)
+            };
+            if resolved == base {
+                return Ok(Some(this_id as u64));
+            }
+            let path_id = vm.heap.alloc_string(&resolved);
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("path".to_string(), path_id);
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/nio/file/Path;".to_string(),
+                fields,
+            });
+            Ok(Some(id as u64))
         }
         ("java/nio/file/Files", "exists") => {
             let path_id = args.first().copied().unwrap_or(0);
@@ -2840,6 +4679,42 @@ pub fn invoke_native(
                 data: ArrayData::Byte(to_i8_vec(&bytes)),
             });
             Ok(Some(arr_id as u64))
+        }
+        ("java/nio/file/Files", "newInputStream") => {
+            let path_id = args.first().copied().unwrap_or(0);
+            let p = get_file_path(vm, path_id).unwrap_or_default();
+            let bytes = std::fs::read(&p).unwrap_or_default();
+            let arr_id = vm.heap.alloc(DalvikObject::Array {
+                element_type: "B".to_string(),
+                data: ArrayData::Byte(to_i8_vec(&bytes)),
+            });
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("buf".to_string(), arr_id);
+            fields.insert("pos".to_string(), 0);
+            fields.insert("count".to_string(), bytes.len() as u32);
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/io/ByteArrayInputStream;".to_string(),
+                fields,
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/nio/file/Files", "write") => {
+            let path_id = args.first().copied().unwrap_or(0);
+            let bytes_id = args.get(1).copied().unwrap_or(0);
+            let p = get_file_path(vm, path_id).unwrap_or_default();
+            if !p.is_empty() {
+                if let Some(parent) = Path::new(&p).parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let mut data: Vec<u8> = Vec::new();
+                if let Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) = vm.heap.get(bytes_id) {
+                    data.extend(bytes.iter().map(|&b| b as u8));
+                } else if let Some(DalvikObject::Array { data: ArrayData::Int(ints), .. }) = vm.heap.get(bytes_id) {
+                    data.extend(ints.iter().map(|&i| i as u8));
+                }
+                let _ = std::fs::write(&p, &data);
+            }
+            Ok(Some(path_id as u64))
         }
 
         ("java/nio/file/FileSystemException", "<init>")
@@ -3115,6 +4990,12 @@ pub fn invoke_native(
 
         ("java/nio/charset/Charset", "defaultCharset") => {
             let cs_name = vm.properties.get("file.encoding").map(|s| s.as_str()).unwrap_or("UTF-8");
+            if cs_name.eq_ignore_ascii_case("UTF-8") || cs_name.eq_ignore_ascii_case("UTF8") {
+                let utf8 = vm.get_static_field("Ljava/nio/charset/StandardCharsets;", "UTF_8");
+                if utf8 != 0 {
+                    return Ok(Some(utf8));
+                }
+            }
             let name_id = vm.heap.alloc_string(cs_name);
             let mut f = std::collections::HashMap::new();
             f.insert("name".to_string(), name_id);
@@ -3139,6 +5020,57 @@ pub fn invoke_native(
             if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
                 let name_id = fields.get("name").copied().unwrap_or(0);
                 return Ok(Some(name_id as u64));
+            }
+            Ok(Some(0))
+        }
+        ("java/nio/charset/Charset", "decode") => {
+            let buf_id = args.get(1).copied().unwrap_or(0);
+            let (arr_id, pos, lim) = if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(buf_id) {
+                let arr = fields.get("_array").copied().unwrap_or(0);
+                let p = fields.get("_position").copied().unwrap_or(0) as usize;
+                let l = fields.get("_limit").copied().unwrap_or(0) as usize;
+                (arr, p, l)
+            } else {
+                (0, 0, 0)
+            };
+            let bytes: Vec<u8> = match vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data: crate::vm::ArrayData::Byte(b), .. }) => {
+                    b.get(pos..lim.min(b.len())).unwrap_or(&[]).iter().map(|&x| x as u8).collect()
+                }
+                _ => vec![],
+            };
+            let s = String::from_utf8_lossy(&bytes);
+            let chars: Vec<u16> = s.encode_utf16().collect();
+            let char_arr_id = vm.heap.alloc(DalvikObject::Array {
+                element_type: "C".to_string(),
+                data: crate::vm::ArrayData::Char(chars.clone()),
+            });
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("hb".to_string(), char_arr_id);
+            fields.insert("offset".to_string(), 0);
+            fields.insert("position".to_string(), 0);
+            fields.insert("limit".to_string(), chars.len() as u32);
+            fields.insert("capacity".to_string(), chars.len() as u32);
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/nio/CharBuffer;".to_string(),
+                fields,
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/nio/CharBuffer", "array") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                let hb = fields.get("hb").copied().unwrap_or(0);
+                return Ok(Some(hb as u64));
+            }
+            Ok(Some(0))
+        }
+        ("java/nio/CharBuffer", "remaining") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                let lim = fields.get("limit").copied().unwrap_or(0);
+                let pos = fields.get("position").copied().unwrap_or(0);
+                return Ok(Some(lim.saturating_sub(pos) as u64));
             }
             Ok(Some(0))
         }
@@ -3243,6 +5175,27 @@ pub fn invoke_native(
                 val_id = vm.heap.alloc_string(&key);
             }
             Ok(Some(val_id as u64))
+        }
+        ("java/util/ResourceBundle", "getKeys") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            let mut keys: Vec<String> = match vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.keys().cloned().collect(),
+                _ => Vec::new(),
+            };
+            keys.sort();
+            let key_ids: Vec<u32> = keys.iter().map(|k| vm.heap.alloc_string(k)).collect();
+            let arr_id = vm.heap.alloc(DalvikObject::Array {
+                element_type: "Ljava/lang/String;".to_string(),
+                data: ArrayData::Object(key_ids),
+            });
+            let mut enum_fields = std::collections::HashMap::new();
+            enum_fields.insert("elements".to_string(), arr_id);
+            enum_fields.insert("cursor".to_string(), 0);
+            let enum_id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/ResourceBundle$KeyEnumeration;".to_string(),
+                fields: enum_fields,
+            });
+            Ok(Some(enum_id as u64))
         }
 
         ("java/lang/Class", "getComponentType") => {
@@ -3349,10 +5302,72 @@ pub fn invoke_native(
             let id = vm.heap.alloc(DalvikObject::Class(class_str));
             Ok(Some(id as u64))
         }
+        ("java/util/concurrent/Executors", "newWorkStealingPool")
+        | ("java/util/concurrent/Executors", "newFixedThreadPool")
+        | ("java/util/concurrent/Executors", "newCachedThreadPool")
+        | ("java/util/concurrent/Executors", "newSingleThreadExecutor") => {
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/concurrent/ExecutorService;".to_string(),
+                fields: std::collections::HashMap::new(),
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/util/concurrent/ExecutorService", "submit") => {
+            let task_id = args.get(1).copied().unwrap_or(0);
+            let is_callable = sig.map_or(false, |s| s.contains("Callable"));
+            let result = if is_callable {
+                invoke_instance_method(vm, task_id, "call", &[])? as u32
+            } else {
+                invoke_instance_method(vm, task_id, "run", &[])?;
+                0
+            };
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("result".to_string(), result);
+            fields.insert("done".to_string(), 1);
+            let id = vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/concurrent/FutureTask;".to_string(),
+                fields,
+            });
+            Ok(Some(id as u64))
+        }
+        ("java/util/concurrent/ExecutorService", "execute") => {
+            let task_id = args.get(1).copied().unwrap_or(0);
+            invoke_instance_method(vm, task_id, "run", &[])?;
+            Ok(None)
+        }
+        ("java/util/concurrent/ExecutorService", "shutdown")
+        | ("java/util/concurrent/ExecutorService", "shutdownNow") => Ok(None),
+        ("java/util/concurrent/Future", "get")
+        | ("java/util/concurrent/FutureTask", "get") => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                return Ok(Some(fields.get("result").copied().unwrap_or(0) as u64));
+            }
+            Ok(Some(0))
+        }
+        ("java/util/concurrent/Future", "isDone")
+        | ("java/util/concurrent/FutureTask", "isDone") => Ok(Some(1)),
 
         _ => {
+            if method_name == "ordinal" {
+                let this_id = args.first().copied().unwrap_or(0);
+                if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                    if let Some(&ord) = fields.get("ordinal") {
+                        return Ok(Some(ord as u64));
+                    }
+                }
+            }
+            if method_name == "values" {
+                let key = format!("L{};", clean_class);
+                if let Some(ids) = vm.enum_values.get(&key).cloned() {
+                    let id = vm.heap.alloc(DalvikObject::Array {
+                        element_type: key,
+                        data: ArrayData::Object(ids),
+                    });
+                    return Ok(Some(id as u64));
+                }
+            }
             if vm.verbose.jni {
-                eprintln!("[native] unhandled method: {}.{} shorty={}", clean_class, method_name, shorty);
             }
             let ret = shorty.chars().next().unwrap_or('V');
             if ret == 'V' {
@@ -3377,6 +5392,18 @@ fn get_file_path_id(vm: &Vm, this_id: u32) -> Option<u32> {
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
         if let Some(&path_id) = fields.get("path") {
             return Some(path_id);
+        }
+    }
+    None
+}
+
+fn map_key_index(vm: &Vm, this_id: u32, key_id: u32) -> Option<u32> {
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+        let size = fields.get("_size").copied().unwrap_or(0);
+        for i in 0..size {
+            if fields.get(&format!("key_{}", i)).map_or(false, |&k| objects_equal(vm, k, key_id)) {
+                return Some(i);
+            }
         }
     }
     None
@@ -3415,10 +5442,18 @@ fn format_arg(vm: &Vm, shorty: &str, args: &[u32]) -> String {
                 match vm.heap.get(id) {
                     Some(DalvikObject::String(s)) => s.clone(),
                     Some(DalvikObject::Instance { class_name, .. }) => format!("{}@{:x}", class_name, id),
+                    Some(DalvikObject::Array { element_type, data }) if element_type == "C" => {
+                        match data {
+                            crate::vm::ArrayData::Char(chars) => chars.iter().map(|&c| char::from_u32(c as u32).unwrap_or('?')).collect(),
+                            _ => "".to_string(),
+                        }
+                    }
                     Some(DalvikObject::Array { element_type, data }) => format!("[{}@{:x} (len={})", element_type, id, data.len()),
                     Some(DalvikObject::Class(name)) => format!("class {}", name),
                     Some(DalvikObject::Native(NativeResource::Hasher(algo, _))) => format!("MessageDigest<{}>@{:x}", algo, id),
                     Some(DalvikObject::Native(NativeResource::Buffer(b))) => format!("NativeBuffer(len={})@{:x}", b.len(), id),
+                    Some(DalvikObject::Native(NativeResource::Stream(s))) => format!("Stream(len={})@{:x}", s.len(), id),
+                    Some(DalvikObject::Native(NativeResource::IntStream(s))) => format!("IntStream(len={})@{:x}", s.len(), id),
                     None => "null".to_string(),
                 }
             }
@@ -3452,6 +5487,28 @@ pub fn objects_equal(vm: &Vm, a: u32, b: u32) -> bool {
             }
         }
         _ => false,
+    }
+}
+
+fn string_arg(vm: &Vm, id: u32) -> String {
+    match vm.heap.get(id) {
+        Some(DalvikObject::String(s)) => s.clone(),
+        Some(DalvikObject::Instance { fields, .. }) => {
+            fields.get("value").and_then(|&vid| vm.heap.get_string(vid)).unwrap_or("").to_string()
+        }
+        Some(DalvikObject::Array { data, .. }) => match data {
+            crate::vm::ArrayData::Char(chars) => chars.iter().map(|&c| char::from_u32(c as u32).unwrap_or('\u{FFFD}')).collect(),
+            crate::vm::ArrayData::Byte(bytes) => String::from_utf8_lossy(&to_u8_vec(bytes)).into_owned(),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
+fn char_array_arg(vm: &Vm, id: u32) -> Vec<u16> {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Array { data: crate::vm::ArrayData::Char(chars), .. }) => chars.clone(),
+        _ => Vec::new(),
     }
 }
 

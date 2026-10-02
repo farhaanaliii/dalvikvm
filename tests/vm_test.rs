@@ -43,9 +43,9 @@ fn test_vm_call_stack_management() {
     let mut vm = Vm::new();
     
     // Push some frames
-    vm.push_frame("Ljava/lang/Thread;", "run", Some("()V"));
+    vm.push_frame("Ljava/lang/Thread;", "run");
     vm.update_top_pc(42);
-    vm.push_frame("Lcom/example/App;", "main", Some("([Ljava/lang/String;)V"));
+    vm.push_frame("Lcom/example/App;", "main");
     vm.update_top_pc(105);
     
     assert_eq!(vm.call_depth, 2);
