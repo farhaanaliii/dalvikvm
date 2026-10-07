@@ -4,9 +4,40 @@ pub mod zip;
 
 use crate::interp::invoke_instance_method;
 use crate::native::invoke_native;
-use crate::vm::{ArrayData, DalvikObject, NativeResource};
+use crate::vm::{ArrayData, DalvikObject, NativeResource, Vm};
 use super::common::{map_key_index, objects_equal};
 use super::context::NativeContext;
+
+fn get_matcher_regex_and_text(
+    vm: &Vm,
+    matcher_id: u32,
+) -> Result<(regex::Regex, String), String> {
+    let (pattern_id, text_id) = match vm.heap.get(matcher_id) {
+        Some(DalvikObject::Instance { fields, .. }) => (
+            fields.get("pattern").copied().unwrap_or(0),
+            fields.get("text").copied().unwrap_or(0),
+        ),
+        _ => return Err("java.lang.NullPointerException".to_string()),
+    };
+    let (pattern_str, flags) = match vm.heap.get(pattern_id) {
+        Some(DalvikObject::Instance { fields, .. }) => {
+            let p_id = fields.get("pattern").copied().unwrap_or(0);
+            let s = vm.heap.get_string(p_id).unwrap_or("").to_string();
+            let f = fields.get("flags").copied().unwrap_or(0);
+            (s, f)
+        }
+        _ => ("".to_string(), 0),
+    };
+    let text = super::common::string_arg(vm, text_id);
+    let mut builder = regex::RegexBuilder::new(&pattern_str);
+    builder.case_insensitive((flags & 0x02) != 0);
+    builder.multi_line((flags & 0x08) != 0);
+    builder.dot_matches_new_line((flags & 0x20) != 0);
+    let re = builder
+        .build()
+        .map_err(|e| format!("java.util.regex.PatternSyntaxException: {}", e))?;
+    Ok((re, text))
+}
 
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     if let Some(res) = base64::invoke(ctx) {
@@ -19,7 +50,437 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         return Some(res);
     }
 
-    match (ctx.class, ctx.method) {
+    let clean = ctx.class.trim_matches(['L', ';']);
+    match (clean, ctx.method) {
+        ("java/util/regex/Pattern", "compile") => {
+            let regex_id = ctx.arg(0);
+            if regex_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let regex_str = ctx.string_arg(0);
+            let flags = ctx.args.get(1).copied().unwrap_or(0);
+            let mut builder = regex::RegexBuilder::new(&regex_str);
+            builder.case_insensitive((flags & 0x02) != 0);
+            builder.multi_line((flags & 0x08) != 0);
+            builder.dot_matches_new_line((flags & 0x20) != 0);
+            if let Err(e) = builder.build() {
+                return Some(Err(format!("java.util.regex.PatternSyntaxException: {}", e)));
+            }
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("pattern".to_string(), regex_id);
+            fields.insert("flags".to_string(), flags);
+            let pid = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/regex/Pattern;".to_string(),
+                fields,
+            });
+            Some(ctx.ok_val(pid as u64))
+        }
+        ("java/util/regex/Pattern", "matcher") => {
+            let this_id = ctx.this();
+            let input_id = ctx.arg(1);
+            if input_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let mut m_fields = std::collections::HashMap::new();
+            m_fields.insert("pattern".to_string(), this_id);
+            m_fields.insert("text".to_string(), input_id);
+            m_fields.insert("cursor".to_string(), 0);
+            m_fields.insert("matched".to_string(), 0);
+            m_fields.insert("group_count".to_string(), 0);
+            let mid = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/regex/Matcher;".to_string(),
+                fields: m_fields,
+            });
+            Some(ctx.ok_val(mid as u64))
+        }
+        ("java/util/regex/Pattern", "pattern") => {
+            let this_id = ctx.this();
+            let pid = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("pattern").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_val(pid as u64))
+        }
+        ("java/util/regex/Pattern", "flags") => {
+            let this_id = ctx.this();
+            let f = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("flags").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_val(f as u64))
+        }
+        ("java/util/regex/Pattern", "matches") => {
+            let regex_str = ctx.string_arg(0);
+            let text = ctx.string_arg(1);
+            let anchored = format!("^(?:{})$", regex_str);
+            let is_match = regex::Regex::new(&anchored)
+                .map(|re| re.is_match(&text))
+                .unwrap_or(false);
+            Some(ctx.ok_bool(is_match))
+        }
+        ("java/util/regex/Pattern", "split") => {
+            let this_id = ctx.this();
+            let input_str = ctx.string_arg(1);
+            let limit = ctx.args.get(2).copied().unwrap_or(0) as i32;
+            let (pattern_str, flags) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let p_id = fields.get("pattern").copied().unwrap_or(0);
+                    let s = ctx.vm.heap.get_string(p_id).unwrap_or("").to_string();
+                    let f = fields.get("flags").copied().unwrap_or(0);
+                    (s, f)
+                }
+                _ => ("".to_string(), 0),
+            };
+            let mut builder = regex::RegexBuilder::new(&pattern_str);
+            builder.case_insensitive((flags & 0x02) != 0);
+            let re = match builder.build() {
+                Ok(r) => r,
+                Err(e) => return Some(Err(format!("java.util.regex.PatternSyntaxException: {}", e))),
+            };
+            let mut parts: Vec<String> = if limit > 0 {
+                re.splitn(&input_str, limit as usize)
+                    .map(|s| s.to_string())
+                    .collect()
+            } else {
+                re.split(&input_str).map(|s| s.to_string()).collect()
+            };
+            if limit == 0 {
+                while parts.last().map_or(false, |s| s.is_empty()) {
+                    parts.pop();
+                }
+            }
+            let ids: Vec<u32> = parts
+                .iter()
+                .map(|p| ctx.vm.heap.alloc_string(p))
+                .collect();
+            let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: "Ljava/lang/String;".to_string(),
+                data: ArrayData::Object(ids),
+            });
+            Some(ctx.ok_val(arr_id as u64))
+        }
+
+        ("java/util/regex/Matcher", "find") => {
+            let this_id = ctx.this();
+            if this_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let cursor = if ctx.args.len() > 1 {
+                let start = ctx.arg_i32(1);
+                if start < 0 {
+                    return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+                }
+                start as usize
+            } else {
+                match ctx.vm.heap.get(this_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => {
+                        fields.get("cursor").copied().unwrap_or(0) as usize
+                    }
+                    _ => 0,
+                }
+            };
+            let (re, text) = match get_matcher_regex_and_text(ctx.vm, this_id) {
+                Ok(pair) => pair,
+                Err(e) => return Some(Err(e)),
+            };
+            if cursor > text.len() {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    fields.insert("matched".to_string(), 0);
+                }
+                return Some(ctx.ok_bool(false));
+            }
+            let search_slice = &text[cursor..];
+            if let Some(caps) = re.captures(search_slice) {
+                let full = caps.get(0).unwrap();
+                let match_start = cursor + full.start();
+                let match_end = cursor + full.end();
+                let next_cursor = if match_end == match_start {
+                    match_end + 1
+                } else {
+                    match_end
+                };
+                let group_count = caps.len().saturating_sub(1);
+                let mut group_ids = Vec::new();
+                let mut start_indices = Vec::new();
+                let mut end_indices = Vec::new();
+                for i in 0..caps.len() {
+                    if let Some(m) = caps.get(i) {
+                        let s_id = ctx.vm.heap.alloc_string(m.as_str());
+                        group_ids.push(s_id);
+                        start_indices.push((cursor + m.start()) as u32);
+                        end_indices.push((cursor + m.end()) as u32);
+                    } else {
+                        group_ids.push(0);
+                        start_indices.push(u32::MAX);
+                        end_indices.push(u32::MAX);
+                    }
+                }
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    fields.insert("matched".to_string(), 1);
+                    fields.insert("start".to_string(), match_start as u32);
+                    fields.insert("end".to_string(), match_end as u32);
+                    fields.insert("cursor".to_string(), next_cursor as u32);
+                    fields.insert("group_count".to_string(), group_count as u32);
+                    for (i, (&gid, (&st, &en))) in group_ids
+                        .iter()
+                        .zip(start_indices.iter().zip(end_indices.iter()))
+                        .enumerate()
+                    {
+                        fields.insert(format!("group_{}", i), gid);
+                        fields.insert(format!("start_{}", i), st);
+                        fields.insert(format!("end_{}", i), en);
+                    }
+                }
+                Some(ctx.ok_bool(true))
+            } else {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    fields.insert("matched".to_string(), 0);
+                    fields.insert("cursor".to_string(), text.len() as u32 + 1);
+                }
+                Some(ctx.ok_bool(false))
+            }
+        }
+        ("java/util/regex/Matcher", "matches") => {
+            let this_id = ctx.this();
+            if this_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let (re, text) = match get_matcher_regex_and_text(ctx.vm, this_id) {
+                Ok(pair) => pair,
+                Err(e) => return Some(Err(e)),
+            };
+            if let Some(caps) = re.captures(&text) {
+                let full = caps.get(0).unwrap();
+                if full.start() == 0 && full.end() == text.len() {
+                    let group_count = caps.len().saturating_sub(1);
+                    let mut group_ids = Vec::new();
+                    let mut start_indices = Vec::new();
+                    let mut end_indices = Vec::new();
+                    for i in 0..caps.len() {
+                        if let Some(m) = caps.get(i) {
+                            let s_id = ctx.vm.heap.alloc_string(m.as_str());
+                            group_ids.push(s_id);
+                            start_indices.push(m.start() as u32);
+                            end_indices.push(m.end() as u32);
+                        } else {
+                            group_ids.push(0);
+                            start_indices.push(u32::MAX);
+                            end_indices.push(u32::MAX);
+                        }
+                    }
+                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                        fields.insert("matched".to_string(), 1);
+                        fields.insert("start".to_string(), 0);
+                        fields.insert("end".to_string(), text.len() as u32);
+                        fields.insert("group_count".to_string(), group_count as u32);
+                        for (i, (&gid, (&st, &en))) in group_ids
+                            .iter()
+                            .zip(start_indices.iter().zip(end_indices.iter()))
+                            .enumerate()
+                        {
+                            fields.insert(format!("group_{}", i), gid);
+                            fields.insert(format!("start_{}", i), st);
+                            fields.insert(format!("end_{}", i), en);
+                        }
+                    }
+                    return Some(ctx.ok_bool(true));
+                }
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("matched".to_string(), 0);
+            }
+            Some(ctx.ok_bool(false))
+        }
+        ("java/util/regex/Matcher", "lookingAt") => {
+            let this_id = ctx.this();
+            if this_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let (re, text) = match get_matcher_regex_and_text(ctx.vm, this_id) {
+                Ok(pair) => pair,
+                Err(e) => return Some(Err(e)),
+            };
+            if let Some(caps) = re.captures(&text) {
+                let full = caps.get(0).unwrap();
+                if full.start() == 0 {
+                    let group_count = caps.len().saturating_sub(1);
+                    let mut group_ids = Vec::new();
+                    let mut start_indices = Vec::new();
+                    let mut end_indices = Vec::new();
+                    for i in 0..caps.len() {
+                        if let Some(m) = caps.get(i) {
+                            let s_id = ctx.vm.heap.alloc_string(m.as_str());
+                            group_ids.push(s_id);
+                            start_indices.push(m.start() as u32);
+                            end_indices.push(m.end() as u32);
+                        } else {
+                            group_ids.push(0);
+                            start_indices.push(u32::MAX);
+                            end_indices.push(u32::MAX);
+                        }
+                    }
+                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                        fields.insert("matched".to_string(), 1);
+                        fields.insert("start".to_string(), 0);
+                        fields.insert("end".to_string(), full.end() as u32);
+                        fields.insert("group_count".to_string(), group_count as u32);
+                        for (i, (&gid, (&st, &en))) in group_ids
+                            .iter()
+                            .zip(start_indices.iter().zip(end_indices.iter()))
+                            .enumerate()
+                        {
+                            fields.insert(format!("group_{}", i), gid);
+                            fields.insert(format!("start_{}", i), st);
+                            fields.insert(format!("end_{}", i), en);
+                        }
+                    }
+                    return Some(ctx.ok_bool(true));
+                }
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("matched".to_string(), 0);
+            }
+            Some(ctx.ok_bool(false))
+        }
+        ("java/util/regex/Matcher", "group") => {
+            let this_id = ctx.this();
+            let group_idx = ctx.args.get(1).copied().unwrap_or(0);
+            let (is_matched, count) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("matched").copied().unwrap_or(0) != 0,
+                    fields.get("group_count").copied().unwrap_or(0),
+                ),
+                _ => (false, 0),
+            };
+            if !is_matched {
+                return Some(Err("java.lang.IllegalStateException: No match found".to_string()));
+            }
+            if group_idx > count {
+                return Some(Err(format!(
+                    "java.lang.IndexOutOfBoundsException: No group {}",
+                    group_idx
+                )));
+            }
+            let gid = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get(&format!("group_{}", group_idx)).copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_val(gid as u64))
+        }
+        ("java/util/regex/Matcher", "groupCount") => {
+            let this_id = ctx.this();
+            let count = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("group_count").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_val(count as u64))
+        }
+        ("java/util/regex/Matcher", "start") => {
+            let this_id = ctx.this();
+            let group_idx = ctx.args.get(1).copied().unwrap_or(0);
+            let (is_matched, count) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("matched").copied().unwrap_or(0) != 0,
+                    fields.get("group_count").copied().unwrap_or(0),
+                ),
+                _ => (false, 0),
+            };
+            if !is_matched {
+                return Some(Err("java.lang.IllegalStateException: No match found".to_string()));
+            }
+            if group_idx > count {
+                return Some(Err(format!(
+                    "java.lang.IndexOutOfBoundsException: No group {}",
+                    group_idx
+                )));
+            }
+            let st = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get(&format!("start_{}", group_idx)).copied().unwrap_or(u32::MAX)
+                }
+                _ => u32::MAX,
+            };
+            Some(ctx.ok_val(st as i32 as u32 as u64))
+        }
+        ("java/util/regex/Matcher", "end") => {
+            let this_id = ctx.this();
+            let group_idx = ctx.args.get(1).copied().unwrap_or(0);
+            let (is_matched, count) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("matched").copied().unwrap_or(0) != 0,
+                    fields.get("group_count").copied().unwrap_or(0),
+                ),
+                _ => (false, 0),
+            };
+            if !is_matched {
+                return Some(Err("java.lang.IllegalStateException: No match found".to_string()));
+            }
+            if group_idx > count {
+                return Some(Err(format!(
+                    "java.lang.IndexOutOfBoundsException: No group {}",
+                    group_idx
+                )));
+            }
+            let en = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get(&format!("end_{}", group_idx)).copied().unwrap_or(u32::MAX)
+                }
+                _ => u32::MAX,
+            };
+            Some(ctx.ok_val(en as i32 as u32 as u64))
+        }
+        ("java/util/regex/Matcher", "replaceAll") => {
+            let this_id = ctx.this();
+            let repl = ctx.string_arg(1);
+            let (re, text) = match get_matcher_regex_and_text(ctx.vm, this_id) {
+                Ok(pair) => pair,
+                Err(e) => return Some(Err(e)),
+            };
+            let res = re.replace_all(&text, repl.as_str());
+            let id = ctx.vm.heap.alloc_string(&res);
+            Some(ctx.ok_val(id as u64))
+        }
+        ("java/util/regex/Matcher", "replaceFirst") => {
+            let this_id = ctx.this();
+            let repl = ctx.string_arg(1);
+            let (re, text) = match get_matcher_regex_and_text(ctx.vm, this_id) {
+                Ok(pair) => pair,
+                Err(e) => return Some(Err(e)),
+            };
+            let res = re.replace(&text, repl.as_str());
+            let id = ctx.vm.heap.alloc_string(&res);
+            Some(ctx.ok_val(id as u64))
+        }
+        ("java/util/regex/Matcher", "reset") => {
+            let this_id = ctx.this();
+            let new_input = ctx.args.get(1).copied();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                if let Some(input_id) = new_input {
+                    fields.insert("text".to_string(), input_id);
+                }
+                fields.insert("cursor".to_string(), 0);
+                fields.insert("matched".to_string(), 0);
+            }
+            Some(ctx.ok_val(this_id as u64))
+        }
+        ("java/util/regex/Matcher", "pattern") => {
+            let this_id = ctx.this();
+            let pid = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("pattern").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_val(pid as u64))
+        }
         ("java/util/function/BiPredicate", "test") => {
             let this_id = ctx.this();
             if this_id == 0 {

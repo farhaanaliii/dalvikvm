@@ -449,3 +449,64 @@ fn test_native_math_advanced() {
     assert!((0.0..1.0).contains(&rand_f));
 }
 
+#[test]
+fn test_native_regex_pattern_and_matcher() {
+    let mut vm = Vm::new();
+
+    // Pattern.compile("(\\w+):(\\d+)")
+    let regex_str = vm.heap.alloc_string("(\\w+):(\\d+)");
+    let pat_id = invoke_native(&mut vm, "java/util/regex/Pattern", "compile", "L", None, true, &[regex_str as u32]).unwrap().unwrap() as u32;
+
+    // Pattern.matcher("foo:123 bar:456")
+    let input_str = vm.heap.alloc_string("foo:123 bar:456");
+    let mat_id = invoke_native(&mut vm, "java/util/regex/Pattern", "matcher", "L", None, false, &[pat_id, input_str as u32]).unwrap().unwrap() as u32;
+
+    // Matcher.matches() -> false (whole string is not matched)
+    let is_full_match = invoke_native(&mut vm, "java/util/regex/Matcher", "matches", "Z", None, false, &[mat_id]).unwrap().unwrap();
+    assert_eq!(is_full_match, 0);
+
+    // Matcher.find() -> true (first match "foo:123")
+    let found1 = invoke_native(&mut vm, "java/util/regex/Matcher", "find", "Z", None, false, &[mat_id]).unwrap().unwrap();
+    assert_eq!(found1, 1);
+
+    // group(0) -> "foo:123"
+    let g0 = invoke_native(&mut vm, "java/util/regex/Matcher", "group", "L", None, false, &[mat_id, 0]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(g0), Some("foo:123"));
+
+    // group(1) -> "foo"
+    let g1 = invoke_native(&mut vm, "java/util/regex/Matcher", "group", "L", None, false, &[mat_id, 1]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(g1), Some("foo"));
+
+    // group(2) -> "123"
+    let g2 = invoke_native(&mut vm, "java/util/regex/Matcher", "group", "L", None, false, &[mat_id, 2]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(g2), Some("123"));
+
+    // Matcher.find() -> true (second match "bar:456")
+    let found2 = invoke_native(&mut vm, "java/util/regex/Matcher", "find", "Z", None, false, &[mat_id]).unwrap().unwrap();
+    assert_eq!(found2, 1);
+
+    let g0_2 = invoke_native(&mut vm, "java/util/regex/Matcher", "group", "L", None, false, &[mat_id, 0]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(g0_2), Some("bar:456"));
+
+    // Matcher.find() -> false (no third match)
+    let found3 = invoke_native(&mut vm, "java/util/regex/Matcher", "find", "Z", None, false, &[mat_id]).unwrap().unwrap();
+    assert_eq!(found3, 0);
+
+    // Matcher.replaceAll
+    let repl_str = vm.heap.alloc_string("[$1->$2]");
+    let rep_res = invoke_native(&mut vm, "java/util/regex/Matcher", "replaceAll", "L", None, false, &[mat_id, repl_str as u32]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(rep_res), Some("[foo->123] [bar->456]"));
+
+    // Pattern.matches("a.*b", "axxxb") -> true
+    let p_full = vm.heap.alloc_string("a.*b");
+    let s_full = vm.heap.alloc_string("axxxb");
+    let matches_res = invoke_native(&mut vm, "java/util/regex/Pattern", "matches", "Z", None, true, &[p_full as u32, s_full as u32]).unwrap().unwrap();
+    assert_eq!(matches_res, 1);
+
+    // Pattern.compile with invalid regex throws PatternSyntaxException
+    let inv_str = vm.heap.alloc_string("(unclosed");
+    let err = invoke_native(&mut vm, "java/util/regex/Pattern", "compile", "L", None, true, &[inv_str as u32]);
+    assert!(err.is_err());
+    assert!(err.unwrap_err().contains("PatternSyntaxException"));
+}
+
