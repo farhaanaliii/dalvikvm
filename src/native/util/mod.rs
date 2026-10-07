@@ -39,6 +39,98 @@ fn get_matcher_regex_and_text(
     Ok((re, text))
 }
 
+fn lcg_next(seed: &mut u64, bits: u32) -> u32 {
+    *seed = seed.wrapping_mul(0x5DEECE66Du64).wrapping_add(0xBu64) & ((1u64 << 48) - 1);
+    (*seed >> (48 - bits)) as u32
+}
+
+fn get_random_seed(vm: &Vm, this_id: u32) -> u64 {
+    match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => {
+            let low = fields.get("seed_low").copied().unwrap_or(0) as u64;
+            let high = fields.get("seed_high").copied().unwrap_or(0) as u64;
+            low | (high << 32)
+        }
+        _ => 0,
+    }
+}
+
+fn set_random_seed(vm: &mut Vm, this_id: u32, seed: u64) {
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        fields.insert("seed_low".to_string(), seed as u32);
+        fields.insert("seed_high".to_string(), (seed >> 32) as u32);
+    }
+}
+
+fn generate_random_uuid(vm: &mut Vm) -> (u64, u64) {
+    let mut seed = vm.get_static_field("java/util/UUID", "__uuidSeed");
+    if seed == 0 {
+        seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0xCAFEBABEDEADBEEF);
+    }
+    seed ^= seed << 13;
+    seed ^= seed >> 7;
+    seed ^= seed << 17;
+    let mut msb = seed;
+    seed ^= seed << 13;
+    seed ^= seed >> 7;
+    seed ^= seed << 17;
+    let mut lsb = seed;
+    vm.set_static_field("java/util/UUID", "__uuidSeed", seed);
+
+    msb = (msb & 0xFFFFFFFFFFFF0FFFu64) | 0x0000000000004000u64;
+    lsb = (lsb & 0x3FFFFFFFFFFFFFFFu64) | 0x8000000000000000u64;
+    (msb, lsb)
+}
+
+fn parse_uuid_string(s: &str) -> Result<(u64, u64), String> {
+    let parts: Vec<&str> = s.split('-').collect();
+    if parts.len() != 5 {
+        return Err(format!("java.lang.IllegalArgumentException: Invalid UUID string: {}", s));
+    }
+    if parts[0].len() != 8 || parts[1].len() != 4 || parts[2].len() != 4 || parts[3].len() != 4 || parts[4].len() != 12 {
+        return Err(format!("java.lang.IllegalArgumentException: Invalid UUID string: {}", s));
+    }
+    let p0 = u64::from_str_radix(parts[0], 16)
+        .map_err(|_| format!("java.lang.IllegalArgumentException: Invalid UUID string: {}", s))?;
+    let p1 = u64::from_str_radix(parts[1], 16)
+        .map_err(|_| format!("java.lang.IllegalArgumentException: Invalid UUID string: {}", s))?;
+    let p2 = u64::from_str_radix(parts[2], 16)
+        .map_err(|_| format!("java.lang.IllegalArgumentException: Invalid UUID string: {}", s))?;
+    let p3 = u64::from_str_radix(parts[3], 16)
+        .map_err(|_| format!("java.lang.IllegalArgumentException: Invalid UUID string: {}", s))?;
+    let p4 = u64::from_str_radix(parts[4], 16)
+        .map_err(|_| format!("java.lang.IllegalArgumentException: Invalid UUID string: {}", s))?;
+    let msb = (p0 << 32) | (p1 << 16) | p2;
+    let lsb = (p3 << 48) | p4;
+    Ok((msb, lsb))
+}
+
+fn format_uuid(msb: u64, lsb: u64) -> String {
+    let p0 = (msb >> 32) as u32;
+    let p1 = ((msb >> 16) & 0xFFFF) as u16;
+    let p2 = (msb & 0xFFFF) as u16;
+    let p3 = (lsb >> 48) as u16;
+    let p4 = lsb & 0xFFFFFFFFFFFFu64;
+    format!("{:08x}-{:04x}-{:04x}-{:04x}-{:012x}", p0, p1, p2, p3, p4)
+}
+
+fn civil_from_days(days: i64) -> (i32, u32, u32) {
+    let z = days + 719468;
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097;
+    let doe = (z - era * 146097) as u32;
+    let yoe = (doe - doe / 1024 + doe / 1461 - doe / 146096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y as i32, m - 1, d)
+}
+
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     if let Some(res) = base64::invoke(ctx) {
         return Some(res);
@@ -480,6 +572,439 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => 0,
             };
             Some(ctx.ok_val(pid as u64))
+        }
+
+        ("java/util/Random", "<init>") => {
+            let this_id = ctx.this();
+            let seed_val = if ctx.args.len() > 1 {
+                ctx.arg_u64(1)
+            } else {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0x123456789ABCDEF0)
+            };
+            let initial_seed = (seed_val ^ 0x5DEECE66Du64) & ((1u64 << 48) - 1);
+            set_random_seed(ctx.vm, this_id, initial_seed);
+            Some(ctx.ok_void())
+        }
+        ("java/util/Random", "setSeed") => {
+            let this_id = ctx.this();
+            let seed_val = ctx.arg_u64(1);
+            let initial_seed = (seed_val ^ 0x5DEECE66Du64) & ((1u64 << 48) - 1);
+            set_random_seed(ctx.vm, this_id, initial_seed);
+            Some(ctx.ok_void())
+        }
+        ("java/util/Random", "nextInt") => {
+            let this_id = ctx.this();
+            let mut seed = get_random_seed(ctx.vm, this_id);
+            let val = if ctx.args.len() > 1 {
+                let bound = ctx.arg_i32(1);
+                if bound <= 0 {
+                    return Some(Err("java.lang.IllegalArgumentException: bound must be positive".to_string()));
+                }
+                let r = (lcg_next(&mut seed, 31) as i32).rem_euclid(bound);
+                r as u32
+            } else {
+                lcg_next(&mut seed, 32)
+            };
+            set_random_seed(ctx.vm, this_id, seed);
+            Some(ctx.ok_val(val as u64))
+        }
+        ("java/util/Random", "nextLong") => {
+            let this_id = ctx.this();
+            let mut seed = get_random_seed(ctx.vm, this_id);
+            let high = lcg_next(&mut seed, 32) as u64;
+            let low = lcg_next(&mut seed, 32) as u64;
+            set_random_seed(ctx.vm, this_id, seed);
+            Some(ctx.ok_val(low | (high << 32)))
+        }
+        ("java/util/Random", "nextDouble") => {
+            let this_id = ctx.this();
+            let mut seed = get_random_seed(ctx.vm, this_id);
+            let high = lcg_next(&mut seed, 26) as u64;
+            let low = lcg_next(&mut seed, 27) as u64;
+            let d = ((high << 27) + low) as f64 / ((1u64 << 53) as f64);
+            set_random_seed(ctx.vm, this_id, seed);
+            Some(ctx.ok_val(d.to_bits()))
+        }
+        ("java/util/Random", "nextFloat") => {
+            let this_id = ctx.this();
+            let mut seed = get_random_seed(ctx.vm, this_id);
+            let n = lcg_next(&mut seed, 24);
+            let f = n as f32 / ((1u32 << 24) as f32);
+            set_random_seed(ctx.vm, this_id, seed);
+            Some(ctx.ok_val(f.to_bits() as u64))
+        }
+        ("java/util/Random", "nextBoolean") => {
+            let this_id = ctx.this();
+            let mut seed = get_random_seed(ctx.vm, this_id);
+            let b = lcg_next(&mut seed, 1) != 0;
+            set_random_seed(ctx.vm, this_id, seed);
+            Some(ctx.ok_bool(b))
+        }
+        ("java/util/Random", "nextBytes") => {
+            let this_id = ctx.this();
+            let arr_id = ctx.arg(1);
+            if arr_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let mut seed = get_random_seed(ctx.vm, this_id);
+            if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get_mut(arr_id) {
+                match data {
+                    ArrayData::Byte(b) => {
+                        for byte in b.iter_mut() {
+                            *byte = lcg_next(&mut seed, 8) as i8;
+                        }
+                    }
+                    ArrayData::Boolean(b) => {
+                        for byte in b.iter_mut() {
+                            *byte = lcg_next(&mut seed, 8) as u8;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            set_random_seed(ctx.vm, this_id, seed);
+            Some(ctx.ok_void())
+        }
+
+        ("java/util/UUID", "<init>") => {
+            let this_id = ctx.this();
+            let msb = ctx.arg_u64(1);
+            let lsb = ctx.arg_u64(3);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("mostSigBits_low".to_string(), msb as u32);
+                fields.insert("mostSigBits_high".to_string(), (msb >> 32) as u32);
+                fields.insert("leastSigBits_low".to_string(), lsb as u32);
+                fields.insert("leastSigBits_high".to_string(), (lsb >> 32) as u32);
+            }
+            Some(ctx.ok_void())
+        }
+        ("java/util/UUID", "randomUUID") => {
+            let (msb, lsb) = generate_random_uuid(ctx.vm);
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("mostSigBits_low".to_string(), msb as u32);
+            fields.insert("mostSigBits_high".to_string(), (msb >> 32) as u32);
+            fields.insert("leastSigBits_low".to_string(), lsb as u32);
+            fields.insert("leastSigBits_high".to_string(), (lsb >> 32) as u32);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/UUID;".to_string(),
+                fields,
+            });
+            Some(ctx.ok_val(id as u64))
+        }
+        ("java/util/UUID", "fromString") => {
+            let name_id = ctx.arg(0);
+            if name_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let s = ctx.string_arg(0);
+            let (msb, lsb) = match parse_uuid_string(&s) {
+                Ok(pair) => pair,
+                Err(e) => return Some(Err(e)),
+            };
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("mostSigBits_low".to_string(), msb as u32);
+            fields.insert("mostSigBits_high".to_string(), (msb >> 32) as u32);
+            fields.insert("leastSigBits_low".to_string(), lsb as u32);
+            fields.insert("leastSigBits_high".to_string(), (lsb >> 32) as u32);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/UUID;".to_string(),
+                fields,
+            });
+            Some(ctx.ok_val(id as u64))
+        }
+        ("java/util/UUID", "toString") => {
+            let this_id = ctx.this();
+            let (msb, lsb) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let m_low = fields.get("mostSigBits_low").copied().unwrap_or(0) as u64;
+                    let m_high = fields.get("mostSigBits_high").copied().unwrap_or(0) as u64;
+                    let l_low = fields.get("leastSigBits_low").copied().unwrap_or(0) as u64;
+                    let l_high = fields.get("leastSigBits_high").copied().unwrap_or(0) as u64;
+                    (m_low | (m_high << 32), l_low | (l_high << 32))
+                }
+                _ => (0, 0),
+            };
+            let s = format_uuid(msb, lsb);
+            let id = ctx.vm.heap.alloc_string(&s);
+            Some(ctx.ok_val(id as u64))
+        }
+        ("java/util/UUID", "getMostSignificantBits") => {
+            let this_id = ctx.this();
+            let msb = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let low = fields.get("mostSigBits_low").copied().unwrap_or(0) as u64;
+                    let high = fields.get("mostSigBits_high").copied().unwrap_or(0) as u64;
+                    low | (high << 32)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_val(msb))
+        }
+        ("java/util/UUID", "getLeastSignificantBits") => {
+            let this_id = ctx.this();
+            let lsb = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let low = fields.get("leastSigBits_low").copied().unwrap_or(0) as u64;
+                    let high = fields.get("leastSigBits_high").copied().unwrap_or(0) as u64;
+                    low | (high << 32)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_val(lsb))
+        }
+        ("java/util/UUID", "equals") => {
+            let this_id = ctx.this();
+            let other_id = ctx.arg(1);
+            if other_id == 0 {
+                return Some(ctx.ok_bool(false));
+            }
+            let get_bits = |id: u32| match ctx.vm.heap.get(id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let m_low = fields.get("mostSigBits_low").copied().unwrap_or(0) as u64;
+                    let m_high = fields.get("mostSigBits_high").copied().unwrap_or(0) as u64;
+                    let l_low = fields.get("leastSigBits_low").copied().unwrap_or(0) as u64;
+                    let l_high = fields.get("leastSigBits_high").copied().unwrap_or(0) as u64;
+                    (m_low | (m_high << 32), l_low | (l_high << 32))
+                }
+                _ => (0, 0),
+            };
+            let (m1, l1) = get_bits(this_id);
+            let (m2, l2) = get_bits(other_id);
+            Some(ctx.ok_bool(m1 == m2 && l1 == l2))
+        }
+        ("java/util/UUID", "hashCode") => {
+            let this_id = ctx.this();
+            let (msb, lsb) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let m_low = fields.get("mostSigBits_low").copied().unwrap_or(0) as u64;
+                    let m_high = fields.get("mostSigBits_high").copied().unwrap_or(0) as u64;
+                    let l_low = fields.get("leastSigBits_low").copied().unwrap_or(0) as u64;
+                    let l_high = fields.get("leastSigBits_high").copied().unwrap_or(0) as u64;
+                    (m_low | (m_high << 32), l_low | (l_high << 32))
+                }
+                _ => (0, 0),
+            };
+            let hilo = msb ^ lsb;
+            let h = ((hilo >> 32) ^ hilo) as i32;
+            Some(ctx.ok_val(h as u32 as u64))
+        }
+
+        ("java/util/Date", "<init>") => {
+            let this_id = ctx.this();
+            let ms = if ctx.args.len() > 1 {
+                ctx.arg_u64(1)
+            } else {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0)
+            };
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("time_low".to_string(), ms as u32);
+                fields.insert("time_high".to_string(), (ms >> 32) as u32);
+            }
+            Some(ctx.ok_void())
+        }
+        ("java/util/Date", "getTime") => {
+            let this_id = ctx.this();
+            let ms = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let low = fields.get("time_low").copied().unwrap_or(0) as u64;
+                    let high = fields.get("time_high").copied().unwrap_or(0) as u64;
+                    low | (high << 32)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_val(ms))
+        }
+        ("java/util/Date", "setTime") => {
+            let this_id = ctx.this();
+            let ms = ctx.arg_u64(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("time_low".to_string(), ms as u32);
+                fields.insert("time_high".to_string(), (ms >> 32) as u32);
+            }
+            Some(ctx.ok_void())
+        }
+        ("java/util/Date", "before") => {
+            let this_id = ctx.this();
+            let other_id = ctx.arg(1);
+            let get_ms = |id: u32| match ctx.vm.heap.get(id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let low = fields.get("time_low").copied().unwrap_or(0) as u64;
+                    let high = fields.get("time_high").copied().unwrap_or(0) as u64;
+                    low | (high << 32)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_bool(get_ms(this_id) < get_ms(other_id)))
+        }
+        ("java/util/Date", "after") => {
+            let this_id = ctx.this();
+            let other_id = ctx.arg(1);
+            let get_ms = |id: u32| match ctx.vm.heap.get(id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let low = fields.get("time_low").copied().unwrap_or(0) as u64;
+                    let high = fields.get("time_high").copied().unwrap_or(0) as u64;
+                    low | (high << 32)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_bool(get_ms(this_id) > get_ms(other_id)))
+        }
+        ("java/util/Date", "compareTo") => {
+            let this_id = ctx.this();
+            let other_id = ctx.arg(1);
+            let get_ms = |id: u32| match ctx.vm.heap.get(id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let low = fields.get("time_low").copied().unwrap_or(0) as u64;
+                    let high = fields.get("time_high").copied().unwrap_or(0) as u64;
+                    low | (high << 32)
+                }
+                _ => 0,
+            };
+            let t1 = get_ms(this_id);
+            let t2 = get_ms(other_id);
+            let cmp = if t1 < t2 { -1i32 } else if t1 > t2 { 1i32 } else { 0i32 };
+            Some(ctx.ok_val(cmp as u32 as u64))
+        }
+        ("java/util/Date", "equals") => {
+            let this_id = ctx.this();
+            let other_id = ctx.arg(1);
+            let get_ms = |id: u32| match ctx.vm.heap.get(id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let low = fields.get("time_low").copied().unwrap_or(0) as u64;
+                    let high = fields.get("time_high").copied().unwrap_or(0) as u64;
+                    low | (high << 32)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_bool(get_ms(this_id) == get_ms(other_id)))
+        }
+
+        ("java/util/Calendar", "getInstance") | ("java/util/GregorianCalendar", "getInstance") => {
+            let ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("time_low".to_string(), ms as u32);
+            fields.insert("time_high".to_string(), (ms >> 32) as u32);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/GregorianCalendar;".to_string(),
+                fields,
+            });
+            Some(ctx.ok_val(id as u64))
+        }
+        ("java/util/Calendar", "getTimeInMillis") | ("java/util/GregorianCalendar", "getTimeInMillis") => {
+            let this_id = ctx.this();
+            let ms = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let low = fields.get("time_low").copied().unwrap_or(0) as u64;
+                    let high = fields.get("time_high").copied().unwrap_or(0) as u64;
+                    low | (high << 32)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_val(ms))
+        }
+        ("java/util/Calendar", "setTimeInMillis") | ("java/util/GregorianCalendar", "setTimeInMillis") => {
+            let this_id = ctx.this();
+            let ms = ctx.arg_u64(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("time_low".to_string(), ms as u32);
+                fields.insert("time_high".to_string(), (ms >> 32) as u32);
+            }
+            Some(ctx.ok_void())
+        }
+        ("java/util/Calendar", "getTime") | ("java/util/GregorianCalendar", "getTime") => {
+            let this_id = ctx.this();
+            let ms = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let low = fields.get("time_low").copied().unwrap_or(0) as u64;
+                    let high = fields.get("time_high").copied().unwrap_or(0) as u64;
+                    low | (high << 32)
+                }
+                _ => 0,
+            };
+            let mut d_fields = std::collections::HashMap::new();
+            d_fields.insert("time_low".to_string(), ms as u32);
+            d_fields.insert("time_high".to_string(), (ms >> 32) as u32);
+            let d_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/Date;".to_string(),
+                fields: d_fields,
+            });
+            Some(ctx.ok_val(d_id as u64))
+        }
+        ("java/util/Calendar", "setTime") | ("java/util/GregorianCalendar", "setTime") => {
+            let this_id = ctx.this();
+            let date_id = ctx.arg(1);
+            let ms = match ctx.vm.heap.get(date_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let low = fields.get("time_low").copied().unwrap_or(0) as u64;
+                    let high = fields.get("time_high").copied().unwrap_or(0) as u64;
+                    low | (high << 32)
+                }
+                _ => 0,
+            };
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("time_low".to_string(), ms as u32);
+                fields.insert("time_high".to_string(), (ms >> 32) as u32);
+            }
+            Some(ctx.ok_void())
+        }
+        ("java/util/Calendar", "get") | ("java/util/GregorianCalendar", "get") => {
+            let this_id = ctx.this();
+            let field = ctx.arg(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                if let Some(&val) = fields.get(&format!("field_{}", field)) {
+                    return Some(ctx.ok_val(val as u64));
+                }
+            }
+            let ms = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let low = fields.get("time_low").copied().unwrap_or(0) as u64;
+                    let high = fields.get("time_high").copied().unwrap_or(0) as u64;
+                    low | (high << 32)
+                }
+                _ => 0,
+            };
+            let sec = (ms / 1000) as i64;
+            let millis = (ms % 1000) as u32;
+            let days = sec.div_euclid(86400);
+            let rem_sec = sec.rem_euclid(86400) as u32;
+            let hour = rem_sec / 3600;
+            let min = (rem_sec % 3600) / 60;
+            let s = rem_sec % 60;
+            let (year, month, day) = civil_from_days(days);
+            let dow = (((days + 4).rem_euclid(7)) + 1) as u32;
+            let val: u32 = match field {
+                0 => 1,
+                1 => year as u32,
+                2 => month,
+                5 => day,
+                7 => dow,
+                9 => if hour < 12 { 0 } else { 1 },
+                10 => hour % 12,
+                11 => hour,
+                12 => min,
+                13 => s,
+                14 => millis,
+                _ => 0,
+            };
+            Some(ctx.ok_val(val as u64))
+        }
+        ("java/util/Calendar", "set") | ("java/util/GregorianCalendar", "set") => {
+            let this_id = ctx.this();
+            let field = ctx.arg(1);
+            let value = ctx.arg(2);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert(format!("field_{}", field), value);
+            }
+            Some(ctx.ok_void())
         }
         ("java/util/function/BiPredicate", "test") => {
             let this_id = ctx.this();

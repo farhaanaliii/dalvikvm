@@ -510,3 +510,144 @@ fn test_native_regex_pattern_and_matcher() {
     assert!(err.unwrap_err().contains("PatternSyntaxException"));
 }
 
+#[test]
+fn test_native_random() {
+    let mut vm = Vm::new();
+
+    let rand_obj = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/Random;".to_string(),
+        fields: HashMap::new(),
+    });
+    // Random(seed = 42)
+    invoke_native(&mut vm, "java/util/Random", "<init>", "V", None, false, &[rand_obj as u32, 42, 0]).unwrap();
+
+    let n1 = invoke_native(&mut vm, "java/util/Random", "nextInt", "I", None, false, &[rand_obj as u32]).unwrap().unwrap();
+    let n2 = invoke_native(&mut vm, "java/util/Random", "nextInt", "I", None, false, &[rand_obj as u32]).unwrap().unwrap();
+    assert_ne!(n1, n2);
+
+    let bounded = invoke_native(&mut vm, "java/util/Random", "nextInt", "I", None, false, &[rand_obj as u32, 10]).unwrap().unwrap() as i32;
+    assert!(bounded >= 0 && bounded < 10);
+
+    let l = invoke_native(&mut vm, "java/util/Random", "nextLong", "J", None, false, &[rand_obj as u32]).unwrap().unwrap();
+    assert_ne!(l, 0);
+
+    let d_bits = invoke_native(&mut vm, "java/util/Random", "nextDouble", "D", None, false, &[rand_obj as u32]).unwrap().unwrap();
+    let d = f64::from_bits(d_bits);
+    assert!(d >= 0.0 && d < 1.0);
+
+    let f_bits = invoke_native(&mut vm, "java/util/Random", "nextFloat", "F", None, false, &[rand_obj as u32]).unwrap().unwrap();
+    let f = f32::from_bits(f_bits as u32);
+    assert!(f >= 0.0 && f < 1.0);
+
+    let _b = invoke_native(&mut vm, "java/util/Random", "nextBoolean", "Z", None, false, &[rand_obj as u32]).unwrap().unwrap();
+
+    let byte_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: "B".to_string(),
+        data: ArrayData::Byte(vec![0; 8]),
+    });
+    invoke_native(&mut vm, "java/util/Random", "nextBytes", "V", None, false, &[rand_obj as u32, byte_arr as u32]).unwrap();
+    if let Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) = vm.heap.get(byte_arr as u32) {
+        assert_eq!(bytes.len(), 8);
+        assert!(bytes.iter().any(|&b| b != 0));
+    } else {
+        panic!("expected byte array");
+    }
+
+    // Invalid bound throws IllegalArgumentException
+    let inv = invoke_native(&mut vm, "java/util/Random", "nextInt", "I", None, false, &[rand_obj as u32, (-5i32) as u32]);
+    assert!(inv.is_err());
+    assert!(inv.unwrap_err().contains("IllegalArgumentException"));
+}
+
+#[test]
+fn test_native_uuid() {
+    let mut vm = Vm::new();
+
+    // UUID.randomUUID()
+    let uuid_id = invoke_native(&mut vm, "java/util/UUID", "randomUUID", "L", None, true, &[]).unwrap().unwrap() as u32;
+
+    // UUID.toString()
+    let str_id = invoke_native(&mut vm, "java/util/UUID", "toString", "L", None, false, &[uuid_id]).unwrap().unwrap() as u32;
+    let uuid_str = vm.heap.get_string(str_id).unwrap().to_string();
+    assert_eq!(uuid_str.len(), 36);
+    assert_eq!(&uuid_str[14..15], "4"); // UUID v4 version bit
+
+    // UUID.fromString()
+    let parsed_id = invoke_native(&mut vm, "java/util/UUID", "fromString", "L", None, true, &[str_id]).unwrap().unwrap() as u32;
+
+    // UUID.equals()
+    let eq = invoke_native(&mut vm, "java/util/UUID", "equals", "Z", None, false, &[uuid_id, parsed_id]).unwrap().unwrap();
+    assert_eq!(eq, 1);
+
+    let msb = invoke_native(&mut vm, "java/util/UUID", "getMostSignificantBits", "J", None, false, &[uuid_id]).unwrap().unwrap();
+    let lsb = invoke_native(&mut vm, "java/util/UUID", "getLeastSignificantBits", "J", None, false, &[uuid_id]).unwrap().unwrap();
+    let msb_parsed = invoke_native(&mut vm, "java/util/UUID", "getMostSignificantBits", "J", None, false, &[parsed_id]).unwrap().unwrap();
+    let lsb_parsed = invoke_native(&mut vm, "java/util/UUID", "getLeastSignificantBits", "J", None, false, &[parsed_id]).unwrap().unwrap();
+    assert_eq!(msb, msb_parsed);
+    assert_eq!(lsb, lsb_parsed);
+
+    // UUID.hashCode()
+    let _hash = invoke_native(&mut vm, "java/util/UUID", "hashCode", "I", None, false, &[uuid_id]).unwrap().unwrap();
+
+    // Invalid fromString throws IllegalArgumentException
+    let bad_str = vm.heap.alloc_string("invalid-uuid-string");
+    let err = invoke_native(&mut vm, "java/util/UUID", "fromString", "L", None, true, &[bad_str as u32]);
+    assert!(err.is_err());
+    assert!(err.unwrap_err().contains("IllegalArgumentException"));
+}
+
+#[test]
+fn test_native_date_and_calendar() {
+    let mut vm = Vm::new();
+
+    let d1_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/Date;".to_string(),
+        fields: HashMap::new(),
+    });
+    // Date(1000L)
+    invoke_native(&mut vm, "java/util/Date", "<init>", "V", None, false, &[d1_id as u32, 1000, 0]).unwrap();
+    let t1 = invoke_native(&mut vm, "java/util/Date", "getTime", "J", None, false, &[d1_id as u32]).unwrap().unwrap();
+    assert_eq!(t1, 1000);
+
+    let d2_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/Date;".to_string(),
+        fields: HashMap::new(),
+    });
+    // Date(2000L)
+    invoke_native(&mut vm, "java/util/Date", "<init>", "V", None, false, &[d2_id as u32, 2000, 0]).unwrap();
+
+    let before = invoke_native(&mut vm, "java/util/Date", "before", "Z", None, false, &[d1_id as u32, d2_id as u32]).unwrap().unwrap();
+    assert_eq!(before, 1);
+
+    let after = invoke_native(&mut vm, "java/util/Date", "after", "Z", None, false, &[d1_id as u32, d2_id as u32]).unwrap().unwrap();
+    assert_eq!(after, 0);
+
+    let eq = invoke_native(&mut vm, "java/util/Date", "equals", "Z", None, false, &[d1_id as u32, d2_id as u32]).unwrap().unwrap();
+    assert_eq!(eq, 0);
+
+    // Calendar.getInstance()
+    let cal_id = invoke_native(&mut vm, "java/util/Calendar", "getInstance", "L", None, true, &[]).unwrap().unwrap() as u32;
+
+    // setTimeInMillis(1700000000000L)
+    let ms_1700b: u64 = 1700000000000;
+    invoke_native(&mut vm, "java/util/Calendar", "setTimeInMillis", "V", None, false, &[cal_id, (ms_1700b & 0xFFFFFFFF) as u32, (ms_1700b >> 32) as u32]).unwrap();
+
+    let cal_time = invoke_native(&mut vm, "java/util/Calendar", "getTimeInMillis", "J", None, false, &[cal_id]).unwrap().unwrap();
+    assert_eq!(cal_time, ms_1700b);
+
+    // getTime() -> Date
+    let date_from_cal = invoke_native(&mut vm, "java/util/Calendar", "getTime", "L", None, false, &[cal_id]).unwrap().unwrap() as u32;
+    let d_time = invoke_native(&mut vm, "java/util/Date", "getTime", "J", None, false, &[date_from_cal]).unwrap().unwrap();
+    assert_eq!(d_time, ms_1700b);
+
+    // get(Calendar.YEAR = 1) -> 2023 for 1700000000000ms (Wed Nov 15 2023 22:13:20 UTC)
+    let year = invoke_native(&mut vm, "java/util/Calendar", "get", "I", None, false, &[cal_id, 1]).unwrap().unwrap();
+    assert_eq!(year, 2023);
+
+    // set(Calendar.YEAR = 1, 2025)
+    invoke_native(&mut vm, "java/util/Calendar", "set", "V", None, false, &[cal_id, 1, 2025]).unwrap();
+    let year_new = invoke_native(&mut vm, "java/util/Calendar", "get", "I", None, false, &[cal_id, 1]).unwrap().unwrap();
+    assert_eq!(year_new, 2025);
+}
+
+
