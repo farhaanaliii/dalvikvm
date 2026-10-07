@@ -1,0 +1,422 @@
+use std::path::Path;
+
+use crate::vm::{ArrayData, DalvikObject};
+use super::super::common::{get_file_path, to_i8_vec};
+use super::super::context::NativeContext;
+
+pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+    match (ctx.class, ctx.method) {
+        ("java/io/RandomAccessFile", "<init>") => {
+            let this_id = ctx.this();
+            let path_str = if ctx.args.len() > 1 {
+                let arg = ctx.args[1];
+                ctx.vm
+                    .heap
+                    .get_string(arg)
+                    .map(|s| s.to_string())
+                    .or_else(|| get_file_path(ctx.vm, arg))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let mode = if ctx.args.len() > 2 {
+                ctx.vm.heap.get_string(ctx.args[2]).unwrap_or("r").to_string()
+            } else {
+                "r".to_string()
+            };
+            let path_id = ctx.vm.heap.alloc_string(&path_str);
+            let mode_id = ctx.vm.heap.alloc_string(&mode);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("path".to_string(), path_id);
+                fields.insert("mode".to_string(), mode_id);
+                fields.insert("pos".to_string(), 0);
+            }
+            Some(Ok(None))
+        }
+        ("java/io/RandomAccessFile", "length") => {
+            let this_id = ctx.this();
+            let len = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields
+                    .get("path")
+                    .and_then(|&pid| ctx.vm.heap.get_string(pid))
+                    .and_then(|p| std::fs::metadata(p).ok())
+                    .map(|m| m.len())
+                    .unwrap_or(0),
+                _ => 0,
+            };
+            Some(Ok(Some(len)))
+        }
+        ("java/io/RandomAccessFile", "seek") => {
+            let this_id = ctx.this();
+            let pos = ctx.arg(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("pos".to_string(), pos);
+            }
+            Some(Ok(None))
+        }
+        ("java/io/RandomAccessFile", "getFilePointer") => {
+            let this_id = ctx.this();
+            let pos = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("pos").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Some(Ok(Some(pos as u64)))
+        }
+        ("java/io/RandomAccessFile", "close") => Some(Ok(None)),
+        ("java/io/RandomAccessFile", "setLength") => {
+            let this_id = ctx.this();
+            let new_len = ctx.arg_u64(1);
+            let path_opt = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("path").and_then(|&pid| ctx.vm.heap.get_string(pid)).map(|s| s.to_string())
+            } else {
+                None
+            };
+            if let Some(path) = path_opt {
+                let _ = std::fs::File::options()
+                    .write(true)
+                    .open(path)
+                    .and_then(|f| f.set_len(new_len));
+            }
+            Some(Ok(None))
+        }
+        ("java/io/FileInputStream", "<init>") => {
+            let this_id = ctx.this();
+            let path_str = if ctx.args.len() > 1 {
+                let arg = ctx.args[1];
+                ctx.vm
+                    .heap
+                    .get_string(arg)
+                    .map(|s| s.to_string())
+                    .or_else(|| get_file_path(ctx.vm, arg))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            if let Ok(bytes) = std::fs::read(&path_str) {
+                let len = bytes.len();
+                let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                    element_type: "[B".to_string(),
+                    data: ArrayData::Byte(to_i8_vec(&bytes)),
+                });
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    fields.insert("buf".to_string(), arr_id);
+                    fields.insert("pos".to_string(), 0);
+                    fields.insert("count".to_string(), len as u32);
+                }
+            } else {
+                return Some(Err(format!("java.io.FileNotFoundException: {}", path_str)));
+            }
+            Some(Ok(None))
+        }
+        ("java/io/FileOutputStream", "<init>") => {
+            let this_id = ctx.this();
+            let path_str = if ctx.args.len() > 1 {
+                let arg = ctx.args[1];
+                ctx.vm
+                    .heap
+                    .get_string(arg)
+                    .map(|s| s.to_string())
+                    .or_else(|| get_file_path(ctx.vm, arg))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let append = ctx.arg(2) != 0;
+            let path_id = ctx.vm.heap.alloc_string(&path_str);
+            if let Some(p) = Path::new(&path_str).parent() {
+                let _ = std::fs::create_dir_all(p);
+            }
+            if !append {
+                let _ = std::fs::File::create(&path_str);
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("path".to_string(), path_id);
+                fields.insert("append".to_string(), if append { 1 } else { 0 });
+            }
+            Some(Ok(None))
+        }
+        ("java/io/FileOutputStream", "write") => {
+            let this_id = ctx.this();
+            let path = get_file_path(ctx.vm, this_id).unwrap_or_default();
+            if path.is_empty() {
+                return Some(Ok(None));
+            }
+            let mut data: Vec<u8> = Vec::new();
+            if ctx.args.len() == 2 {
+                if let Some(arg) = ctx.args.get(1) {
+                    if let Some(DalvikObject::Array {
+                        data: ArrayData::Byte(bytes),
+                        ..
+                    }) = ctx.vm.heap.get(*arg)
+                    {
+                        data.extend(bytes.iter().map(|&b| b as u8));
+                    } else if let Some(DalvikObject::Array {
+                        data: ArrayData::Int(ints),
+                        ..
+                    }) = ctx.vm.heap.get(*arg)
+                    {
+                        data.extend(ints.iter().map(|&i| i as u8));
+                    } else {
+                        data.push(*arg as u8);
+                    }
+                }
+            } else if ctx.args.len() >= 4 {
+                let arr_id = ctx.args[1];
+                let off = ctx.args[2] as usize;
+                let len = ctx.args[3] as usize;
+                if let Some(DalvikObject::Array {
+                    data: ArrayData::Byte(bytes),
+                    ..
+                }) = ctx.vm.heap.get(arr_id)
+                {
+                    let end = (off + len).min(bytes.len());
+                    if off < bytes.len() {
+                        data.extend(bytes[off..end].iter().map(|&b| b as u8));
+                    }
+                } else if let Some(DalvikObject::Array {
+                    data: ArrayData::Int(ints),
+                    ..
+                }) = ctx.vm.heap.get(arr_id)
+                {
+                    let end = (off + len).min(ints.len());
+                    if off < ints.len() {
+                        data.extend(ints[off..end].iter().map(|&i| i as u8));
+                    }
+                }
+            }
+            if !data.is_empty() {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(&path)
+                {
+                    let _ = f.write_all(&data);
+                }
+            }
+            Some(Ok(None))
+        }
+        ("java/io/FileOutputStream", "close") | ("java/io/FileOutputStream", "flush") => {
+            Some(Ok(None))
+        }
+        ("java/io/File", "<init>") => {
+            let this_id = ctx.this();
+            let path_str = if ctx.args.len() > 2 {
+                let p1 = ctx
+                    .vm
+                    .heap
+                    .get_string(ctx.args[1])
+                    .map(|s| s.to_string())
+                    .or_else(|| get_file_path(ctx.vm, ctx.args[1]))
+                    .unwrap_or_default();
+                let p2 = ctx.vm.heap.get_string(ctx.args[2]).unwrap_or("");
+                if p1.is_empty() {
+                    p2.to_string()
+                } else {
+                    format!("{}/{}", p1, p2)
+                }
+            } else if ctx.args.len() > 1 {
+                ctx.vm
+                    .heap
+                    .get_string(ctx.args[1])
+                    .map(|s| s.to_string())
+                    .or_else(|| get_file_path(ctx.vm, ctx.args[1]))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let path_id = ctx.vm.heap.alloc_string(&path_str);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("path".to_string(), path_id);
+            }
+            Some(Ok(None))
+        }
+        ("java/io/File", "exists") => {
+            let this_id = ctx.this();
+            let path_opt = get_file_path(ctx.vm, this_id);
+            let exists = path_opt.as_ref().map(|p| Path::new(&p).exists()).unwrap_or(false);
+            Some(Ok(Some(if exists { 1 } else { 0 })))
+        }
+        ("java/io/File", "canRead") => {
+            let this_id = ctx.this();
+            let can = get_file_path(ctx.vm, this_id)
+                .map(|p| Path::new(&p).exists())
+                .unwrap_or(false);
+            Some(Ok(Some(if can { 1 } else { 0 })))
+        }
+        ("java/io/File", "canWrite") => Some(Ok(Some(1))),
+        ("java/io/File", "isFile") => {
+            let this_id = ctx.this();
+            let is_file = get_file_path(ctx.vm, this_id)
+                .map(|p| Path::new(&p).is_file())
+                .unwrap_or(false);
+            Some(Ok(Some(if is_file { 1 } else { 0 })))
+        }
+        ("java/io/File", "isDirectory") => {
+            let this_id = ctx.this();
+            let is_dir = get_file_path(ctx.vm, this_id)
+                .map(|p| Path::new(&p).is_dir())
+                .unwrap_or(false);
+            Some(Ok(Some(if is_dir { 1 } else { 0 })))
+        }
+        ("java/io/File", "length") => {
+            let this_id = ctx.this();
+            let len = get_file_path(ctx.vm, this_id)
+                .and_then(|p| std::fs::metadata(&p).ok())
+                .map(|m| m.len())
+                .unwrap_or(0);
+            Some(Ok(Some(len)))
+        }
+        ("java/io/File", "lastModified") => {
+            let this_id = ctx.this();
+            let time = get_file_path(ctx.vm, this_id)
+                .and_then(|p| std::fs::metadata(&p).ok())
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            Some(Ok(Some(time)))
+        }
+        ("java/io/File", "getAbsolutePath") | ("java/io/File", "getPath") => {
+            let this_id = ctx.this();
+            let path = get_file_path(ctx.vm, this_id).unwrap_or_default();
+            let id = ctx.vm.heap.alloc_string(&path);
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/io/File", "getCanonicalPath") | ("java/io/File", "getCanonicalFile") => {
+            let this_id = ctx.this();
+            let path = get_file_path(ctx.vm, this_id).unwrap_or_default();
+            let canonical = std::fs::canonicalize(&path)
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or(path);
+            let clean = canonical.strip_prefix(r"\\?\").unwrap_or(&canonical).to_string();
+            let id = ctx.vm.heap.alloc_string(&clean);
+            if ctx.method == "getCanonicalFile" {
+                let mut f = std::collections::HashMap::new();
+                f.insert("path".to_string(), id);
+                let f_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "Ljava/io/File;".to_string(),
+                    fields: f,
+                });
+                Some(Ok(Some(f_id as u64)))
+            } else {
+                Some(Ok(Some(id as u64)))
+            }
+        }
+        ("java/io/File", "getParent") => {
+            let this_id = ctx.this();
+            let path = get_file_path(ctx.vm, this_id).unwrap_or_default();
+            let parent = Path::new(&path).parent().and_then(|p| p.to_str()).unwrap_or("");
+            if parent.is_empty() {
+                Some(Ok(Some(0)))
+            } else {
+                let id = ctx.vm.heap.alloc_string(parent);
+                Some(Ok(Some(id as u64)))
+            }
+        }
+        ("java/io/File", "getParentFile") => {
+            let this_id = ctx.this();
+            let path = get_file_path(ctx.vm, this_id).unwrap_or_default();
+            let parent = Path::new(&path).parent().and_then(|p| p.to_str()).unwrap_or("");
+            if parent.is_empty() {
+                Some(Ok(Some(0)))
+            } else {
+                let id = ctx.vm.heap.alloc_string(parent);
+                let mut f = std::collections::HashMap::new();
+                f.insert("path".to_string(), id);
+                let f_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "Ljava/io/File;".to_string(),
+                    fields: f,
+                });
+                Some(Ok(Some(f_id as u64)))
+            }
+        }
+        ("java/io/File", "mkdir") | ("java/io/File", "mkdirs") => {
+            let this_id = ctx.this();
+            if let Some(p) = get_file_path(ctx.vm, this_id) {
+                let ok = std::fs::create_dir_all(&p).is_ok();
+                Some(Ok(Some(if ok { 1 } else { 0 })))
+            } else {
+                Some(Ok(Some(0)))
+            }
+        }
+        ("java/io/File", "getName") => {
+            let this_id = ctx.this();
+            let path = get_file_path(ctx.vm, this_id).unwrap_or_default();
+            let name = Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let id = ctx.vm.heap.alloc_string(name);
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/io/File", "list") => {
+            let this_id = ctx.this();
+            let path = get_file_path(ctx.vm, this_id).unwrap_or_default();
+            if let Ok(entries) = std::fs::read_dir(&path) {
+                let mut name_ids = Vec::new();
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    name_ids.push(ctx.vm.heap.alloc_string(&name));
+                }
+                let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                    element_type: "Ljava/lang/String;".to_string(),
+                    data: ArrayData::Object(name_ids),
+                });
+                return Some(Ok(Some(arr_id as u64)));
+            }
+            Some(Ok(Some(0)))
+        }
+        ("java/io/File", "listFiles") => {
+            let this_id = ctx.this();
+            let path = get_file_path(ctx.vm, this_id).unwrap_or_default();
+            if let Ok(entries) = std::fs::read_dir(&path) {
+                let mut file_ids = Vec::new();
+                for entry in entries.flatten() {
+                    let p = entry.path().to_string_lossy().to_string();
+                    let pid = ctx.vm.heap.alloc_string(&p);
+                    let mut f = std::collections::HashMap::new();
+                    f.insert("path".to_string(), pid);
+                    let fid = ctx.vm.heap.alloc(DalvikObject::Instance {
+                        class_name: "Ljava/io/File;".to_string(),
+                        fields: f,
+                    });
+                    file_ids.push(fid);
+                }
+                let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                    element_type: "Ljava/io/File;".to_string(),
+                    data: ArrayData::Object(file_ids),
+                });
+                return Some(Ok(Some(arr_id as u64)));
+            }
+            Some(Ok(Some(0)))
+        }
+        ("java/io/File", "createNewFile") => {
+            let this_id = ctx.this();
+            let path = get_file_path(ctx.vm, this_id).unwrap_or_default();
+            let ok = std::fs::File::create(&path).is_ok();
+            Some(Ok(Some(if ok { 1 } else { 0 })))
+        }
+        ("java/io/File", "delete") => {
+            let this_id = ctx.this();
+            let path = get_file_path(ctx.vm, this_id).unwrap_or_default();
+            let ok = std::fs::remove_file(&path)
+                .or_else(|_| std::fs::remove_dir_all(&path))
+                .is_ok();
+            Some(Ok(Some(if ok { 1 } else { 0 })))
+        }
+        ("java/io/File", "toURI") => {
+            let this_id = ctx.this();
+            let path = get_file_path(ctx.vm, this_id).unwrap_or_default();
+            let uri_str = format!("file:///{}", path.replace('\\', "/").trim_start_matches('/'));
+            let uri_str_id = ctx.vm.heap.alloc_string(&uri_str);
+            let mut f = std::collections::HashMap::new();
+            f.insert("string".to_string(), uri_str_id);
+            let uri_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/net/URI;".to_string(),
+                fields: f,
+            });
+            Some(Ok(Some(uri_id as u64)))
+        }
+        _ => None,
+    }
+}

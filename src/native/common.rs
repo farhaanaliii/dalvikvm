@@ -1,0 +1,166 @@
+use crate::vm::{ArrayData, DalvikObject, NativeResource, Vm};
+
+pub fn get_file_path(vm: &Vm, this_id: u32) -> Option<String> {
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+        if let Some(&path_id) = fields.get("path") {
+            return vm.heap.get_string(path_id).map(|s| s.to_string());
+        }
+    }
+    None
+}
+
+pub fn get_file_path_id(vm: &Vm, this_id: u32) -> Option<u32> {
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+        if let Some(&path_id) = fields.get("path") {
+            return Some(path_id);
+        }
+    }
+    None
+}
+
+pub fn map_key_index(vm: &Vm, this_id: u32, key_id: u32) -> Option<u32> {
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+        let size = fields.get("_size").copied().unwrap_or(0);
+        for i in 0..size {
+            if fields.get(&format!("key_{}", i)).map_or(false, |&k| objects_equal(vm, k, key_id)) {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+pub fn format_arg(vm: &Vm, shorty: &str, args: &[u32]) -> String {
+    let param_type = shorty.chars().nth(1).unwrap_or('L');
+    match param_type {
+        'Z' => {
+            if args.first().copied().unwrap_or(0) != 0 {
+                "true".to_string()
+            } else {
+                "false".to_string()
+            }
+        }
+        'B' | 'S' | 'I' => (args.first().copied().unwrap_or(0) as i32).to_string(),
+        'J' => {
+            let low = args.first().copied().unwrap_or(0) as u64;
+            let high = args.get(1).copied().unwrap_or(0) as u64;
+            let val = (low | (high << 32)) as i64;
+            val.to_string()
+        }
+        'F' => {
+            let bits = args.first().copied().unwrap_or(0);
+            f32::from_bits(bits).to_string()
+        }
+        'D' => {
+            let low = args.first().copied().unwrap_or(0) as u64;
+            let high = args.get(1).copied().unwrap_or(0) as u64;
+            let val = f64::from_bits(low | (high << 32));
+            val.to_string()
+        }
+        'C' => {
+            let code = args.first().copied().unwrap_or(0);
+            char::from_u32(code).unwrap_or('?').to_string()
+        }
+        'L' => {
+            let id = args.first().copied().unwrap_or(0);
+            if id == 0 {
+                "null".to_string()
+            } else {
+                match vm.heap.get(id) {
+                    Some(DalvikObject::String(s)) => s.clone(),
+                    Some(DalvikObject::Instance { class_name, .. }) => {
+                        format!("{}@{:x}", class_name, id)
+                    }
+                    Some(DalvikObject::Array { element_type, data }) if element_type == "C" => {
+                        match data {
+                            ArrayData::Char(chars) => chars
+                                .iter()
+                                .map(|&c| char::from_u32(c as u32).unwrap_or('?'))
+                                .collect(),
+                            _ => "".to_string(),
+                        }
+                    }
+                    Some(DalvikObject::Array { element_type, data }) => {
+                        format!("[{}@{:x} (len={})", element_type, id, data.len())
+                    }
+                    Some(DalvikObject::Class(name)) => format!("class {}", name),
+                    Some(DalvikObject::Native(NativeResource::Hasher(algo, _))) => {
+                        format!("MessageDigest<{}>@{:x}", algo, id)
+                    }
+                    Some(DalvikObject::Native(NativeResource::Buffer(b))) => {
+                        format!("NativeBuffer(len={})@{:x}", b.len(), id)
+                    }
+                    Some(DalvikObject::Native(NativeResource::Stream(s))) => {
+                        format!("Stream(len={})@{:x}", s.len(), id)
+                    }
+                    Some(DalvikObject::Native(NativeResource::IntStream(s))) => {
+                        format!("IntStream(len={})@{:x}", s.len(), id)
+                    }
+                    None => "null".to_string(),
+                }
+            }
+        }
+        _ => "".to_string(),
+    }
+}
+
+pub fn to_i8_vec(u: &[u8]) -> Vec<i8> {
+    u.iter().map(|&b| b as i8).collect()
+}
+
+pub fn to_u8_vec(i: &[i8]) -> Vec<u8> {
+    i.iter().map(|&b| b as u8).collect()
+}
+
+pub fn objects_equal(vm: &Vm, a: u32, b: u32) -> bool {
+    if a == b {
+        return true;
+    }
+    if a == 0 || b == 0 {
+        return false;
+    }
+    match (vm.heap.get(a), vm.heap.get(b)) {
+        (Some(DalvikObject::String(s1)), Some(DalvikObject::String(s2))) => s1 == s2,
+        (
+            Some(DalvikObject::Instance { fields: f1, .. }),
+            Some(DalvikObject::Instance { fields: f2, .. }),
+        ) => {
+            if let (Some(&v1), Some(&v2)) = (f1.get("value"), f2.get("value")) {
+                v1 == v2
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
+pub fn string_arg(vm: &Vm, id: u32) -> String {
+    match vm.heap.get(id) {
+        Some(DalvikObject::String(s)) => s.clone(),
+        Some(DalvikObject::Instance { fields, .. }) => fields
+            .get("value")
+            .and_then(|&vid| vm.heap.get_string(vid))
+            .unwrap_or("")
+            .to_string(),
+        Some(DalvikObject::Array { data, .. }) => match data {
+            ArrayData::Char(chars) => chars
+                .iter()
+                .map(|&c| char::from_u32(c as u32).unwrap_or('\u{FFFD}'))
+                .collect(),
+            ArrayData::Byte(bytes) => String::from_utf8_lossy(&to_u8_vec(bytes)).into_owned(),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
+pub fn char_array_arg(vm: &Vm, id: u32) -> Vec<u16> {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Array {
+            data: ArrayData::Char(chars),
+            ..
+        }) => chars.clone(),
+        _ => Vec::new(),
+    }
+}
