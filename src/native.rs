@@ -66,6 +66,46 @@ pub fn invoke_native(
             let b = args.get(1).copied().unwrap_or(0);
             Ok(Some(if a == b { 1 } else { 0 }))
         }
+        "wait" => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if this_id == 0 {
+                return Err("java.lang.NullPointerException".to_string());
+            }
+            let timeout = if args.len() >= 3 {
+                let low = args.get(1).copied().unwrap_or(0) as u64;
+                let high = args.get(2).copied().unwrap_or(0) as u64;
+                (low | (high << 32)) as i64
+            } else if args.len() == 2 {
+                args.get(1).copied().unwrap_or(0) as i32 as i64
+            } else {
+                0
+            };
+            if timeout < 0 {
+                return Err("java.lang.IllegalArgumentException: timeout value is negative".to_string());
+            }
+            let cur_thread = vm.get_static_field("java/lang/Thread", "__currentThread") as u32;
+            if cur_thread != 0 {
+                if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(cur_thread) {
+                    if fields.get("interrupted") == Some(&1) {
+                        fields.insert("interrupted".to_string(), 0);
+                        return Err("java.lang.InterruptedException".to_string());
+                    }
+                }
+            }
+            if timeout > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(timeout as u64));
+            } else {
+                std::thread::yield_now();
+            }
+            Ok(None)
+        }
+        "notify" | "notifyAll" => {
+            let this_id = args.first().copied().unwrap_or(0);
+            if this_id == 0 {
+                return Err("java.lang.NullPointerException".to_string());
+            }
+            Ok(None)
+        }
         "toString" => {
             let this_id = args.first().copied().unwrap_or(0);
             let s = format!("{}@{:x}", clean_class.replace('/', "."), this_id);

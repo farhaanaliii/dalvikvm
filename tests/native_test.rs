@@ -273,3 +273,88 @@ fn test_native_reflect_constructor() {
         _ => panic!("Expected Instance of StringBuilder"),
     }
 }
+
+#[test]
+fn test_native_object_wait_notify() {
+    let mut vm = Vm::new();
+    let obj_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/lang/Object;".to_string(),
+        fields: HashMap::new(),
+    });
+
+    // notify and notifyAll
+    invoke_native(&mut vm, "java/lang/Object", "notify", "V", None, false, &[obj_id as u32]).unwrap();
+    invoke_native(&mut vm, "java/lang/Object", "notifyAll", "V", None, false, &[obj_id as u32]).unwrap();
+
+    // wait(1) with 1ms timeout
+    invoke_native(&mut vm, "java/lang/Object", "wait", "V", None, false, &[obj_id as u32, 1, 0]).unwrap();
+
+    // wait on null throws NPE
+    let npe = invoke_native(&mut vm, "java/lang/Object", "wait", "V", None, false, &[0]);
+    assert!(npe.is_err());
+    assert!(npe.unwrap_err().contains("NullPointerException"));
+
+    // wait with negative timeout throws IllegalArgumentException
+    let iae = invoke_native(&mut vm, "java/lang/Object", "wait", "V", None, false, &[obj_id as u32, (-5i32) as u32, 0xffffffff]);
+    assert!(iae.is_err());
+    assert!(iae.unwrap_err().contains("IllegalArgumentException"));
+}
+
+#[test]
+fn test_native_thread_concurrency() {
+    let mut vm = Vm::new();
+
+    // Thread.currentThread()
+    let cur_id = invoke_native(&mut vm, "java/lang/Thread", "currentThread", "L", None, true, &[]).unwrap().unwrap() as u32;
+    assert!(cur_id > 0);
+
+    // Thread.getName() -> "main"
+    let name_res = invoke_native(&mut vm, "java/lang/Thread", "getName", "L", None, false, &[cur_id]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(name_res), Some("main"));
+
+    // Thread.setName("custom-main")
+    let new_name_id = vm.heap.alloc_string("custom-main");
+    invoke_native(&mut vm, "java/lang/Thread", "setName", "V", None, false, &[cur_id, new_name_id as u32]).unwrap();
+    let name_after = invoke_native(&mut vm, "java/lang/Thread", "getName", "L", None, false, &[cur_id]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(name_after), Some("custom-main"));
+
+    // Thread.sleep(1)
+    invoke_native(&mut vm, "java/lang/Thread", "sleep", "V", None, true, &[1, 0]).unwrap();
+
+    // Thread.sleep with negative millis throws IllegalArgumentException
+    let iae = invoke_native(&mut vm, "java/lang/Thread", "sleep", "V", None, true, &[(-10i32) as u32, 0xffffffff]);
+    assert!(iae.is_err());
+    assert!(iae.unwrap_err().contains("IllegalArgumentException"));
+
+    // New thread instance
+    let thread_obj = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/lang/Thread;".to_string(),
+        fields: HashMap::new(),
+    });
+    invoke_native(&mut vm, "java/lang/Thread", "<init>", "V", None, false, &[thread_obj as u32]).unwrap();
+
+    // Before start: isAlive should be false
+    let alive = invoke_native(&mut vm, "java/lang/Thread", "isAlive", "Z", None, false, &[thread_obj as u32]).unwrap().unwrap();
+    assert_eq!(alive, 0);
+
+    // start()
+    invoke_native(&mut vm, "java/lang/Thread", "start", "V", None, false, &[thread_obj as u32]).unwrap();
+
+    // join()
+    invoke_native(&mut vm, "java/lang/Thread", "join", "V", None, false, &[thread_obj as u32]).unwrap();
+
+    // After finish: isAlive should be false
+    let alive_after = invoke_native(&mut vm, "java/lang/Thread", "isAlive", "Z", None, false, &[thread_obj as u32]).unwrap().unwrap();
+    assert_eq!(alive_after, 0);
+
+    // Starting again throws IllegalThreadStateException
+    let err = invoke_native(&mut vm, "java/lang/Thread", "start", "V", None, false, &[thread_obj as u32]);
+    assert!(err.is_err());
+    assert!(err.unwrap_err().contains("IllegalThreadStateException"));
+
+    // Interrupt
+    invoke_native(&mut vm, "java/lang/Thread", "interrupt", "V", None, false, &[thread_obj as u32]).unwrap();
+    let is_inter = invoke_native(&mut vm, "java/lang/Thread", "isInterrupted", "Z", None, false, &[thread_obj as u32]).unwrap().unwrap();
+    assert_eq!(is_inter, 1);
+}
+

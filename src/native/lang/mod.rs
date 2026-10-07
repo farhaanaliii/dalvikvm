@@ -88,6 +88,52 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let new_id = ctx.vm.heap.alloc(cloned);
             Some(ctx.ok_val(new_id as u64))
         }
+        ("java/lang/Object", "wait") => {
+            let this_id = ctx.this();
+            if this_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let (timeout, nanos) = if ctx.args.len() <= 1 {
+                (0i64, 0u32)
+            } else if ctx.args.len() == 2 {
+                (ctx.arg_i32(1) as i64, 0u32)
+            } else if ctx.args.len() == 3 {
+                (ctx.arg_u64(1) as i64, 0u32)
+            } else {
+                (ctx.arg_u64(1) as i64, ctx.arg(3))
+            };
+            if timeout < 0 {
+                return Some(Err("java.lang.IllegalArgumentException: timeout value is negative".to_string()));
+            }
+            if nanos > 999999 {
+                return Some(Err("java.lang.IllegalArgumentException: nanosecond timeout value out of range".to_string()));
+            }
+            let cur_thread = ctx.vm.get_static_field("java/lang/Thread", "__currentThread") as u32;
+            if cur_thread != 0 {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(cur_thread) {
+                    if fields.get("interrupted") == Some(&1) {
+                        fields.insert("interrupted".to_string(), 0);
+                        return Some(Err("java.lang.InterruptedException".to_string()));
+                    }
+                }
+            }
+            if timeout > 0 || nanos > 0 {
+                std::thread::sleep(
+                    std::time::Duration::from_millis(timeout as u64)
+                        + std::time::Duration::from_nanos(nanos as u64),
+                );
+            } else {
+                std::thread::yield_now();
+            }
+            Some(ctx.ok_void())
+        }
+        ("java/lang/Object", "notify") | ("java/lang/Object", "notifyAll") => {
+            let this_id = ctx.this();
+            if this_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            Some(ctx.ok_void())
+        }
 
         ("java/lang/Class", "getName") => {
             let this_id = ctx.arg(0);
@@ -1020,16 +1066,124 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/lang/Runtime", "gc") => Some(ctx.ok_void()),
 
+        ("java/lang/Thread", "<init>") => {
+            let this_id = ctx.this();
+            let mut target_id = 0;
+            let mut name_id = 0;
+            for &arg in &ctx.args[1..] {
+                if arg != 0 {
+                    match ctx.vm.heap.get(arg) {
+                        Some(DalvikObject::String(_)) => {
+                            name_id = arg;
+                        }
+                        Some(DalvikObject::Instance { class_name, .. }) => {
+                            if class_name != "Ljava/lang/ThreadGroup;" {
+                                target_id = arg;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if name_id == 0 {
+                let count = ctx.vm.get_static_field("java/lang/Thread", "__threadCount") + 1;
+                ctx.vm.set_static_field("java/lang/Thread", "__threadCount", count);
+                name_id = ctx.vm.heap.alloc_string(&format!("Thread-{}", count));
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("name".to_string(), name_id);
+                if target_id != 0 {
+                    fields.insert("target".to_string(), target_id);
+                }
+                fields.insert("started".to_string(), 0);
+                fields.insert("alive".to_string(), 0);
+                fields.insert("interrupted".to_string(), 0);
+                fields.insert("priority".to_string(), 5);
+                fields.insert("daemon".to_string(), 0);
+            }
+            Some(ctx.ok_void())
+        }
         ("java/lang/Thread", "currentThread") => {
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/lang/Thread;".to_string(),
-                fields: HashMap::new(),
-            });
+            let mut id = ctx.vm.get_static_field("java/lang/Thread", "__currentThread") as u32;
+            if id == 0 || ctx.vm.heap.get(id).is_none() {
+                let name_id = ctx.vm.heap.alloc_string("main");
+                let mut fields = HashMap::new();
+                fields.insert("name".to_string(), name_id);
+                fields.insert("started".to_string(), 1);
+                fields.insert("alive".to_string(), 1);
+                fields.insert("interrupted".to_string(), 0);
+                fields.insert("priority".to_string(), 5);
+                fields.insert("daemon".to_string(), 0);
+                id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "Ljava/lang/Thread;".to_string(),
+                    fields,
+                });
+                ctx.vm.set_static_field("java/lang/Thread", "__currentThread", id as u64);
+            }
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/Thread", "getName") => {
-            let id = ctx.vm.heap.alloc_string("main");
-            Some(ctx.ok_val(id as u64))
+            let this_id = ctx.this();
+            let name_id = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("name").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            let res_id = if name_id != 0 {
+                name_id
+            } else {
+                ctx.vm.heap.alloc_string("main")
+            };
+            Some(ctx.ok_val(res_id as u64))
+        }
+        ("java/lang/Thread", "setName") => {
+            let this_id = ctx.this();
+            let name_id = ctx.arg(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("name".to_string(), name_id);
+            }
+            Some(ctx.ok_void())
+        }
+        ("java/lang/Thread", "getId") => {
+            let this_id = ctx.this();
+            Some(ctx.ok_val(this_id as u64))
+        }
+        ("java/lang/Thread", "getPriority") => {
+            let this_id = ctx.this();
+            let p = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("priority").copied().unwrap_or(5)
+                }
+                _ => 5,
+            };
+            Some(ctx.ok_val(p as u64))
+        }
+        ("java/lang/Thread", "setPriority") => {
+            let this_id = ctx.this();
+            let p = ctx.arg(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("priority".to_string(), p.clamp(1, 10));
+            }
+            Some(ctx.ok_void())
+        }
+        ("java/lang/Thread", "isDaemon") => {
+            let this_id = ctx.this();
+            let d = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("daemon").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_bool(d != 0))
+        }
+        ("java/lang/Thread", "setDaemon") => {
+            let this_id = ctx.this();
+            let d = ctx.arg(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("daemon".to_string(), d);
+            }
+            Some(ctx.ok_void())
         }
         ("java/lang/Thread", "getContextClassLoader") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -1039,6 +1193,164 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/Thread", "setContextClassLoader") => Some(ctx.ok_void()),
+        ("java/lang/Thread", "sleep") => {
+            let (millis, nanos) = if ctx.args.len() <= 1 {
+                (ctx.arg_i32(0) as i64, 0u32)
+            } else if ctx.args.len() == 2 {
+                (ctx.arg_u64(0) as i64, 0u32)
+            } else {
+                (ctx.arg_u64(0) as i64, ctx.arg(2))
+            };
+            if millis < 0 {
+                return Some(Err("java.lang.IllegalArgumentException: timeout value is negative".to_string()));
+            }
+            if nanos > 999999 {
+                return Some(Err("java.lang.IllegalArgumentException: nanosecond timeout value out of range".to_string()));
+            }
+            let cur_thread = ctx.vm.get_static_field("java/lang/Thread", "__currentThread") as u32;
+            if cur_thread != 0 {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(cur_thread) {
+                    if fields.get("interrupted") == Some(&1) {
+                        fields.insert("interrupted".to_string(), 0);
+                        return Some(Err("java.lang.InterruptedException".to_string()));
+                    }
+                }
+            }
+            if millis > 0 || nanos > 0 {
+                std::thread::sleep(
+                    std::time::Duration::from_millis(millis as u64)
+                        + std::time::Duration::from_nanos(nanos as u64),
+                );
+            }
+            Some(ctx.ok_void())
+        }
+        ("java/lang/Thread", "start") => {
+            let this_id = ctx.this();
+            if this_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let (is_started, target_id) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("started").copied().unwrap_or(0) != 0,
+                    fields.get("target").copied().unwrap_or(0),
+                ),
+                _ => (false, 0),
+            };
+            if is_started {
+                return Some(Err("java.lang.IllegalThreadStateException: Thread already started".to_string()));
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("started".to_string(), 1);
+                fields.insert("alive".to_string(), 1);
+            }
+            let prev_thread = ctx.vm.get_static_field("java/lang/Thread", "__currentThread");
+            ctx.vm.set_static_field("java/lang/Thread", "__currentThread", this_id as u64);
+
+            let run_res = match invoke_instance_method(ctx.vm, this_id, "run", &[]) {
+                Ok(_) => Ok(()),
+                Err(e) if target_id != 0 => {
+                    if e.contains("not found") {
+                        invoke_instance_method(ctx.vm, target_id, "run", &[]).map(|_| ())
+                    } else {
+                        Err(e)
+                    }
+                }
+                Err(e) if e.contains("not found") => Ok(()),
+                Err(e) => Err(e),
+            };
+
+            ctx.vm.set_static_field("java/lang/Thread", "__currentThread", prev_thread);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("alive".to_string(), 0);
+                fields.insert("done".to_string(), 1);
+            }
+            match run_res {
+                Ok(_) => Some(ctx.ok_void()),
+                Err(e) => Some(Err(e)),
+            }
+        }
+        ("java/lang/Thread", "run") => {
+            let this_id = ctx.this();
+            let target_id = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("target").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            if target_id != 0 {
+                if let Err(e) = invoke_instance_method(ctx.vm, target_id, "run", &[]) {
+                    return Some(Err(e));
+                }
+            }
+            Some(ctx.ok_void())
+        }
+        ("java/lang/Thread", "isAlive") => {
+            let this_id = ctx.this();
+            let alive = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("alive").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_bool(alive != 0))
+        }
+        ("java/lang/Thread", "join") => {
+            let millis = if ctx.args.len() >= 3 {
+                ctx.arg_u64(1) as i64
+            } else if ctx.args.len() == 2 {
+                ctx.arg_i32(1) as i64
+            } else {
+                0
+            };
+            if millis < 0 {
+                return Some(Err("java.lang.IllegalArgumentException: timeout value is negative".to_string()));
+            }
+            let cur_thread = ctx.vm.get_static_field("java/lang/Thread", "__currentThread") as u32;
+            if cur_thread != 0 {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(cur_thread) {
+                    if fields.get("interrupted") == Some(&1) {
+                        fields.insert("interrupted".to_string(), 0);
+                        return Some(Err("java.lang.InterruptedException".to_string()));
+                    }
+                }
+            }
+            Some(ctx.ok_void())
+        }
+        ("java/lang/Thread", "interrupt") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("interrupted".to_string(), 1);
+            }
+            Some(ctx.ok_void())
+        }
+        ("java/lang/Thread", "isInterrupted") => {
+            let this_id = ctx.this();
+            let interrupted = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("interrupted").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_bool(interrupted != 0))
+        }
+        ("java/lang/Thread", "interrupted") => {
+            let cur_thread = ctx.vm.get_static_field("java/lang/Thread", "__currentThread") as u32;
+            let mut was_interrupted = false;
+            if cur_thread != 0 {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(cur_thread) {
+                    if fields.get("interrupted") == Some(&1) {
+                        was_interrupted = true;
+                        fields.insert("interrupted".to_string(), 0);
+                    }
+                }
+            }
+            Some(ctx.ok_bool(was_interrupted))
+        }
+        ("java/lang/Thread", "yield") => {
+            std::thread::yield_now();
+            Some(ctx.ok_void())
+        }
+        ("java/lang/Thread", "holdsLock") => Some(ctx.ok_bool(true)),
 
         ("java/lang/Math", "min") => {
             if ctx.shorty.starts_with("III") {
