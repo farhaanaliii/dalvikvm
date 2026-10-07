@@ -358,3 +358,94 @@ fn test_native_thread_concurrency() {
     assert_eq!(is_inter, 1);
 }
 
+#[test]
+fn test_native_byte_and_short() {
+    let mut vm = Vm::new();
+
+    // Byte.valueOf(42)
+    let b_obj = invoke_native(&mut vm, "java/lang/Byte", "valueOf", "L", None, true, &[42]).unwrap().unwrap() as u32;
+    let b_val = invoke_native(&mut vm, "java/lang/Byte", "byteValue", "B", None, false, &[b_obj]).unwrap().unwrap();
+    assert_eq!(b_val, 42);
+
+    // Byte.parseByte("123")
+    let str_123 = vm.heap.alloc_string("123");
+    let parsed_b = invoke_native(&mut vm, "java/lang/Byte", "parseByte", "B", None, true, &[str_123 as u32]).unwrap().unwrap();
+    assert_eq!(parsed_b, 123);
+
+    // Short.valueOf(32000)
+    let s_obj = invoke_native(&mut vm, "java/lang/Short", "valueOf", "L", None, true, &[32000]).unwrap().unwrap() as u32;
+    let s_val = invoke_native(&mut vm, "java/lang/Short", "shortValue", "S", None, false, &[s_obj]).unwrap().unwrap();
+    assert_eq!(s_val, 32000);
+
+    // Short.parseShort("-1500")
+    let str_neg = vm.heap.alloc_string("-1500");
+    let parsed_s = invoke_native(&mut vm, "java/lang/Short", "parseShort", "S", None, true, &[str_neg as u32]).unwrap().unwrap();
+    assert_eq!(parsed_s as i16, -1500);
+
+    // Short.reverseBytes
+    let rev = invoke_native(&mut vm, "java/lang/Short", "reverseBytes", "S", None, true, &[0x1234]).unwrap().unwrap();
+    assert_eq!(rev, 0x3412);
+}
+
+#[test]
+fn test_native_character() {
+    let mut vm = Vm::new();
+
+    // Character.isDigit
+    assert_eq!(invoke_native(&mut vm, "java/lang/Character", "isDigit", "Z", None, true, &['5' as u32]).unwrap().unwrap(), 1);
+    assert_eq!(invoke_native(&mut vm, "java/lang/Character", "isDigit", "Z", None, true, &['a' as u32]).unwrap().unwrap(), 0);
+
+    // Character.isLetter
+    assert_eq!(invoke_native(&mut vm, "java/lang/Character", "isLetter", "Z", None, true, &['X' as u32]).unwrap().unwrap(), 1);
+    assert_eq!(invoke_native(&mut vm, "java/lang/Character", "isLetter", "Z", None, true, &['9' as u32]).unwrap().unwrap(), 0);
+
+    // Character.isWhitespace
+    assert_eq!(invoke_native(&mut vm, "java/lang/Character", "isWhitespace", "Z", None, true, &[' ' as u32]).unwrap().unwrap(), 1);
+    assert_eq!(invoke_native(&mut vm, "java/lang/Character", "isWhitespace", "Z", None, true, &['\n' as u32]).unwrap().unwrap(), 1);
+    assert_eq!(invoke_native(&mut vm, "java/lang/Character", "isWhitespace", "Z", None, true, &['A' as u32]).unwrap().unwrap(), 0);
+
+    // Character.toUpperCase / toLowerCase
+    assert_eq!(invoke_native(&mut vm, "java/lang/Character", "toUpperCase", "C", None, true, &['g' as u32]).unwrap().unwrap(), 'G' as u64);
+    assert_eq!(invoke_native(&mut vm, "java/lang/Character", "toLowerCase", "C", None, true, &['Z' as u32]).unwrap().unwrap(), 'z' as u64);
+
+    // Character.digit('f', 16) -> 15
+    assert_eq!(invoke_native(&mut vm, "java/lang/Character", "digit", "I", None, true, &['f' as u32, 16]).unwrap().unwrap(), 15);
+    // Character.digit('9', 8) -> -1
+    assert_eq!(invoke_native(&mut vm, "java/lang/Character", "digit", "I", None, true, &['9' as u32, 8]).unwrap().unwrap() as i32, -1);
+}
+
+#[test]
+fn test_native_math_advanced() {
+    let mut vm = Vm::new();
+
+    // Math.pow(2.0, 10.0) -> 1024.0
+    let two = 2.0f64.to_bits();
+    let ten = 10.0f64.to_bits();
+    let pow_res = invoke_native(&mut vm, "java/lang/Math", "pow", "D", None, true, &[two as u32, (two >> 32) as u32, ten as u32, (ten >> 32) as u32]).unwrap().unwrap();
+    assert_eq!(f64::from_bits(pow_res), 1024.0);
+
+    // Math.round(5.7) -> 6
+    let d_val = 5.7f64.to_bits();
+    let round_res = invoke_native(&mut vm, "java/lang/Math", "round", "J", None, true, &[d_val as u32, (d_val >> 32) as u32]).unwrap().unwrap();
+    assert_eq!(round_res, 6);
+
+    // Math.sin(0.0) -> 0.0
+    let zero = 0.0f64.to_bits();
+    let sin_res = invoke_native(&mut vm, "java/lang/Math", "sin", "D", None, true, &[zero as u32, (zero >> 32) as u32]).unwrap().unwrap();
+    assert_eq!(f64::from_bits(sin_res), 0.0);
+
+    // Math.cos(0.0) -> 1.0
+    let cos_res = invoke_native(&mut vm, "java/lang/Math", "cos", "D", None, true, &[zero as u32, (zero >> 32) as u32]).unwrap().unwrap();
+    assert_eq!(f64::from_bits(cos_res), 1.0);
+
+    // Math.log(1.0) -> 0.0
+    let one = 1.0f64.to_bits();
+    let log_res = invoke_native(&mut vm, "java/lang/Math", "log", "D", None, true, &[one as u32, (one >> 32) as u32]).unwrap().unwrap();
+    assert_eq!(f64::from_bits(log_res), 0.0);
+
+    // Math.random() in [0.0, 1.0)
+    let rand_res = invoke_native(&mut vm, "java/lang/Math", "random", "D", None, true, &[]).unwrap().unwrap();
+    let rand_f = f64::from_bits(rand_res);
+    assert!((0.0..1.0).contains(&rand_f));
+}
+

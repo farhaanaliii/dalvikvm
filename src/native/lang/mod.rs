@@ -1393,10 +1393,90 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let v = f64::from_bits(bits);
             Some(ctx.ok_val(v.ceil().to_bits()))
         }
-        ("java/lang/Math", "floor") => {
+        ("java/lang/Math", "floor") | ("java/lang/StrictMath", "floor") => {
             let bits = (ctx.arg(0) as u64) | ((ctx.arg(1) as u64) << 32);
             let v = f64::from_bits(bits);
             Some(ctx.ok_val(v.floor().to_bits()))
+        }
+        ("java/lang/Math", "pow") | ("java/lang/StrictMath", "pow") => {
+            let a = f64::from_bits(ctx.arg_u64(0));
+            let b = f64::from_bits(ctx.arg_u64(2));
+            Some(ctx.ok_val(a.powf(b).to_bits()))
+        }
+        ("java/lang/Math", "round") | ("java/lang/StrictMath", "round") => {
+            if ctx.shorty.starts_with("IF") || ctx.args.len() == 1 {
+                let a = f32::from_bits(ctx.arg(0));
+                let res = if a.is_nan() {
+                    0i32
+                } else {
+                    (a + 0.5f32).floor() as i32
+                };
+                Some(ctx.ok_val(res as u32 as u64))
+            } else {
+                let a = f64::from_bits(ctx.arg_u64(0));
+                let res = if a.is_nan() {
+                    0i64
+                } else {
+                    (a + 0.5f64).floor() as i64
+                };
+                Some(ctx.ok_val(res as u64))
+            }
+        }
+        ("java/lang/Math", "sin") | ("java/lang/StrictMath", "sin") => {
+            let a = f64::from_bits(ctx.arg_u64(0));
+            Some(ctx.ok_val(a.sin().to_bits()))
+        }
+        ("java/lang/Math", "cos") | ("java/lang/StrictMath", "cos") => {
+            let a = f64::from_bits(ctx.arg_u64(0));
+            Some(ctx.ok_val(a.cos().to_bits()))
+        }
+        ("java/lang/Math", "tan") | ("java/lang/StrictMath", "tan") => {
+            let a = f64::from_bits(ctx.arg_u64(0));
+            Some(ctx.ok_val(a.tan().to_bits()))
+        }
+        ("java/lang/Math", "asin") | ("java/lang/StrictMath", "asin") => {
+            let a = f64::from_bits(ctx.arg_u64(0));
+            Some(ctx.ok_val(a.asin().to_bits()))
+        }
+        ("java/lang/Math", "acos") | ("java/lang/StrictMath", "acos") => {
+            let a = f64::from_bits(ctx.arg_u64(0));
+            Some(ctx.ok_val(a.acos().to_bits()))
+        }
+        ("java/lang/Math", "atan") | ("java/lang/StrictMath", "atan") => {
+            let a = f64::from_bits(ctx.arg_u64(0));
+            Some(ctx.ok_val(a.atan().to_bits()))
+        }
+        ("java/lang/Math", "atan2") | ("java/lang/StrictMath", "atan2") => {
+            let y = f64::from_bits(ctx.arg_u64(0));
+            let x = f64::from_bits(ctx.arg_u64(2));
+            Some(ctx.ok_val(y.atan2(x).to_bits()))
+        }
+        ("java/lang/Math", "log") | ("java/lang/StrictMath", "log") => {
+            let a = f64::from_bits(ctx.arg_u64(0));
+            Some(ctx.ok_val(a.ln().to_bits()))
+        }
+        ("java/lang/Math", "log10") | ("java/lang/StrictMath", "log10") => {
+            let a = f64::from_bits(ctx.arg_u64(0));
+            Some(ctx.ok_val(a.log10().to_bits()))
+        }
+        ("java/lang/Math", "exp") | ("java/lang/StrictMath", "exp") => {
+            let a = f64::from_bits(ctx.arg_u64(0));
+            Some(ctx.ok_val(a.exp().to_bits()))
+        }
+        ("java/lang/Math", "random") | ("java/lang/StrictMath", "random") => {
+            let mut seed = ctx.vm.get_static_field("java/lang/Math", "__randomSeed");
+            if seed == 0 {
+                seed = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0x123456789ABCDEF0);
+            }
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            ctx.vm.set_static_field("java/lang/Math", "__randomSeed", seed);
+            let val = ((seed >> 11) as f64) / ((1u64 << 53) as f64);
+            Some(ctx.ok_val(val.to_bits()))
         }
 
         _ => None,

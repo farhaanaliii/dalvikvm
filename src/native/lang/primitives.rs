@@ -275,9 +275,191 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(val))
         }
 
+        ("java/lang/Byte", "valueOf") => {
+            let arg0 = ctx.arg(0);
+            let b = match ctx.vm.heap.get(arg0) {
+                Some(DalvikObject::String(s)) => {
+                    let radix = ctx.args.get(1).copied().unwrap_or(10);
+                    i8::from_str_radix(s.trim(), radix).unwrap_or(0) as u8 as u32
+                }
+                _ => (arg0 as i8 as u8) as u32,
+            };
+            let mut fields = HashMap::new();
+            fields.insert("value".to_string(), b);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/lang/Byte;".to_string(),
+                fields,
+            });
+            Some(ctx.ok_val(id as u64))
+        }
+        ("java/lang/Byte", "byteValue") => {
+            let this_id = ctx.arg(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let val = fields.get("value").copied().unwrap_or(0);
+                return Some(ctx.ok_val((val as i8 as u8) as u64));
+            }
+            Some(ctx.ok_val(0))
+        }
+        ("java/lang/Byte", "parseByte") => {
+            let s_id = ctx.arg(0);
+            let radix = ctx.args.get(1).copied().unwrap_or(10);
+            let s = ctx.vm.heap.get_string(s_id).unwrap_or("0");
+            let val = match i8::from_str_radix(s.trim(), radix) {
+                Ok(v) => v,
+                Err(_) => {
+                    return Some(Err(format!(
+                        "java.lang.NumberFormatException: For input string: \"{}\"",
+                        s
+                    )))
+                }
+            };
+            Some(ctx.ok_val((val as u8) as u64))
+        }
+        ("java/lang/Byte", "toString") => {
+            let val = ctx.arg_i32(0) as i8;
+            Some(ctx.ok_string(&val.to_string()))
+        }
+
+        ("java/lang/Short", "valueOf") => {
+            let arg0 = ctx.arg(0);
+            let s_val = match ctx.vm.heap.get(arg0) {
+                Some(DalvikObject::String(s)) => {
+                    let radix = ctx.args.get(1).copied().unwrap_or(10);
+                    i16::from_str_radix(s.trim(), radix).unwrap_or(0) as u16 as u32
+                }
+                _ => (arg0 as i16 as u16) as u32,
+            };
+            let mut fields = HashMap::new();
+            fields.insert("value".to_string(), s_val);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/lang/Short;".to_string(),
+                fields,
+            });
+            Some(ctx.ok_val(id as u64))
+        }
+        ("java/lang/Short", "shortValue") => {
+            let this_id = ctx.arg(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let val = fields.get("value").copied().unwrap_or(0);
+                return Some(ctx.ok_val((val as i16 as u16) as u64));
+            }
+            Some(ctx.ok_val(0))
+        }
+        ("java/lang/Short", "parseShort") => {
+            let s_id = ctx.arg(0);
+            let radix = ctx.args.get(1).copied().unwrap_or(10);
+            let s = ctx.vm.heap.get_string(s_id).unwrap_or("0");
+            let val = match i16::from_str_radix(s.trim(), radix) {
+                Ok(v) => v,
+                Err(_) => {
+                    return Some(Err(format!(
+                        "java.lang.NumberFormatException: For input string: \"{}\"",
+                        s
+                    )))
+                }
+            };
+            Some(ctx.ok_val((val as u16) as u64))
+        }
+        ("java/lang/Short", "reverseBytes") => {
+            let val = ctx.arg(0) as u16;
+            Some(ctx.ok_val(val.swap_bytes() as u64))
+        }
+        ("java/lang/Short", "toString") => {
+            let val = ctx.arg_i32(0) as i16;
+            Some(ctx.ok_string(&val.to_string()))
+        }
+
         ("java/lang/Character", "charCount") => {
             let cp = ctx.arg(0);
             Some(ctx.ok_val(if cp >= 0x10000 { 2 } else { 1 }))
+        }
+        ("java/lang/Character", "isDigit") => {
+            let cp = ctx.arg(0);
+            let b = if cp <= 127 {
+                (cp as u8).is_ascii_digit()
+            } else {
+                char::from_u32(cp).map_or(false, |c| c.is_numeric())
+            };
+            Some(ctx.ok_bool(b))
+        }
+        ("java/lang/Character", "isLetter") => {
+            let cp = ctx.arg(0);
+            let b = char::from_u32(cp).map_or(false, |c| c.is_alphabetic());
+            Some(ctx.ok_bool(b))
+        }
+        ("java/lang/Character", "isLetterOrDigit") => {
+            let cp = ctx.arg(0);
+            let b = char::from_u32(cp).map_or(false, |c| c.is_alphanumeric());
+            Some(ctx.ok_bool(b))
+        }
+        ("java/lang/Character", "isWhitespace") => {
+            let cp = ctx.arg(0);
+            let b = char::from_u32(cp).map_or(false, |c| {
+                c.is_whitespace() || (c >= '\u{001C}' && c <= '\u{001F}')
+            });
+            Some(ctx.ok_bool(b))
+        }
+        ("java/lang/Character", "toUpperCase") => {
+            let cp = ctx.arg(0);
+            let res = char::from_u32(cp)
+                .and_then(|c| c.to_uppercase().next())
+                .map(|c| c as u32)
+                .unwrap_or(cp);
+            Some(ctx.ok_val(res as u64))
+        }
+        ("java/lang/Character", "toLowerCase") => {
+            let cp = ctx.arg(0);
+            let res = char::from_u32(cp)
+                .and_then(|c| c.to_lowercase().next())
+                .map(|c| c as u32)
+                .unwrap_or(cp);
+            Some(ctx.ok_val(res as u64))
+        }
+        ("java/lang/Character", "isUpperCase") => {
+            let cp = ctx.arg(0);
+            let b = char::from_u32(cp).map_or(false, |c| c.is_uppercase());
+            Some(ctx.ok_bool(b))
+        }
+        ("java/lang/Character", "isLowerCase") => {
+            let cp = ctx.arg(0);
+            let b = char::from_u32(cp).map_or(false, |c| c.is_lowercase());
+            Some(ctx.ok_bool(b))
+        }
+        ("java/lang/Character", "digit") => {
+            let cp = ctx.arg(0);
+            let radix = ctx.arg(1);
+            let res = if (2..=36).contains(&radix) {
+                char::from_u32(cp)
+                    .and_then(|c| c.to_digit(radix))
+                    .map(|d| d as i32)
+                    .unwrap_or(-1)
+            } else {
+                -1
+            };
+            Some(ctx.ok_val(res as u32 as u64))
+        }
+        ("java/lang/Character", "valueOf") => {
+            let val = ctx.arg(0);
+            let mut fields = HashMap::new();
+            fields.insert("value".to_string(), val);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/lang/Character;".to_string(),
+                fields,
+            });
+            Some(ctx.ok_val(id as u64))
+        }
+        ("java/lang/Character", "charValue") => {
+            let this_id = ctx.arg(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let val = fields.get("value").copied().unwrap_or(0);
+                return Some(ctx.ok_val((val as u16) as u64));
+            }
+            Some(ctx.ok_val(0))
+        }
+        ("java/lang/Character", "toString") => {
+            let cp = ctx.arg(0);
+            let s = char::from_u32(cp).map(|c| c.to_string()).unwrap_or_default();
+            Some(ctx.ok_string(&s))
         }
         _ => None,
     }
