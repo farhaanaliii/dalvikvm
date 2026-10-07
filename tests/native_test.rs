@@ -186,3 +186,90 @@ fn test_native_enum() {
     let res = invoke_native(&mut vm, "java/lang/Enum", "ordinal", "I", None, false, &[enum_id as u32]).unwrap().unwrap() as u32;
     assert_eq!(res, 5);
 }
+
+#[test]
+fn test_native_reflect_modifier() {
+    let mut vm = Vm::new();
+    let mods = 0x0001 | 0x0008 | 0x0010; // public static final
+
+    let is_pub = invoke_native(&mut vm, "java/lang/reflect/Modifier", "isPublic", "Z", None, true, &[mods]).unwrap().unwrap();
+    assert_eq!(is_pub, 1);
+
+    let is_priv = invoke_native(&mut vm, "java/lang/reflect/Modifier", "isPrivate", "Z", None, true, &[mods]).unwrap().unwrap();
+    assert_eq!(is_priv, 0);
+
+    let is_stat = invoke_native(&mut vm, "java/lang/reflect/Modifier", "isStatic", "Z", None, true, &[mods]).unwrap().unwrap();
+    assert_eq!(is_stat, 1);
+
+    let is_fin = invoke_native(&mut vm, "java/lang/reflect/Modifier", "isFinal", "Z", None, true, &[mods]).unwrap().unwrap();
+    assert_eq!(is_fin, 1);
+}
+
+#[test]
+fn test_native_reflect_field() {
+    let mut vm = Vm::new();
+    let name_id = vm.heap.alloc_string("counter");
+    let class_id = vm.heap.alloc(DalvikObject::Class("Lcom/example/MyClass;".to_string()));
+    let int_type_id = vm.heap.alloc(DalvikObject::Class("I".to_string()));
+
+    let mut field_map = HashMap::new();
+    field_map.insert("name".to_string(), name_id as u32);
+    field_map.insert("declaringClass".to_string(), class_id as u32);
+    field_map.insert("type".to_string(), int_type_id as u32);
+    field_map.insert("modifiers".to_string(), 0x0001); // public
+
+    let field_obj = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/lang/reflect/Field;".to_string(),
+        fields: field_map,
+    });
+
+    let mut target_fields = HashMap::new();
+    target_fields.insert("counter".to_string(), 42);
+    let target_obj = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Lcom/example/MyClass;".to_string(),
+        fields: target_fields,
+    });
+
+    // Field.getInt(target)
+    let val = invoke_native(&mut vm, "java/lang/reflect/Field", "getInt", "I", None, false, &[field_obj as u32, target_obj as u32]).unwrap().unwrap();
+    assert_eq!(val, 42);
+
+    // Field.setInt(target, 100)
+    invoke_native(&mut vm, "java/lang/reflect/Field", "setInt", "V", None, false, &[field_obj as u32, target_obj as u32, 100]).unwrap();
+    let val_after = invoke_native(&mut vm, "java/lang/reflect/Field", "getInt", "I", None, false, &[field_obj as u32, target_obj as u32]).unwrap().unwrap();
+    assert_eq!(val_after, 100);
+
+    // Field.setAccessible(true)
+    invoke_native(&mut vm, "java/lang/reflect/Field", "setAccessible", "V", None, false, &[field_obj as u32, 1]).unwrap();
+    let is_acc = invoke_native(&mut vm, "java/lang/reflect/Field", "isAccessible", "Z", None, false, &[field_obj as u32]).unwrap().unwrap();
+    assert_eq!(is_acc, 1);
+}
+
+#[test]
+fn test_native_reflect_constructor() {
+    let mut vm = Vm::new();
+    let class_id = vm.heap.alloc(DalvikObject::Class("Ljava/lang/StringBuilder;".to_string()));
+
+    let mut ctor_map = HashMap::new();
+    ctor_map.insert("declaringClass".to_string(), class_id as u32);
+    ctor_map.insert("modifiers".to_string(), 0x0001); // public
+
+    let ctor_obj = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/lang/reflect/Constructor;".to_string(),
+        fields: ctor_map,
+    });
+
+    let empty_args = vm.heap.alloc(DalvikObject::Array {
+        element_type: "Ljava/lang/Object;".to_string(),
+        data: ArrayData::Object(vec![]),
+    });
+
+    // Constructor.newInstance(new Object[0])
+    let inst_id = invoke_native(&mut vm, "java/lang/reflect/Constructor", "newInstance", "L", None, false, &[ctor_obj as u32, empty_args as u32]).unwrap().unwrap() as u32;
+    match vm.heap.get(inst_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => {
+            assert_eq!(class_name, "Ljava/lang/StringBuilder;");
+        }
+        _ => panic!("Expected Instance of StringBuilder"),
+    }
+}

@@ -1,6 +1,72 @@
+use std::collections::HashMap;
+
 use crate::interp::{execute_method, invoke_instance_method};
 use crate::native::context::NativeContext;
-use crate::vm::{ArrayData, DalvikObject};
+use crate::vm::{ArrayData, DalvikObject, Vm};
+
+fn field_info(vm: &Vm, field_id: u32) -> (String, String, String, u32) {
+    match vm.heap.get(field_id) {
+        Some(DalvikObject::Instance { fields, .. }) => {
+            let name = fields
+                .get("name")
+                .and_then(|&id| vm.heap.get_string(id))
+                .unwrap_or("")
+                .to_string();
+            let dclass_id = fields.get("declaringClass").copied().unwrap_or(0);
+            let dclass = match vm.heap.get(dclass_id) {
+                Some(DalvikObject::Class(d)) => d.clone(),
+                _ => String::new(),
+            };
+            let type_id = fields.get("type").copied().unwrap_or(0);
+            let type_desc = match vm.heap.get(type_id) {
+                Some(DalvikObject::Class(d)) => d.clone(),
+                _ => String::new(),
+            };
+            let mods = fields.get("modifiers").copied().unwrap_or(0);
+            (name, dclass, type_desc, mods)
+        }
+        _ => (String::new(), String::new(), String::new(), 0),
+    }
+}
+
+fn read_field_val(vm: &Vm, obj_id: u32, fname: &str, dclass: &str, mods: u32) -> (u32, u32) {
+    let is_static = (mods & 0x0008) != 0 || obj_id == 0;
+    if is_static {
+        let val = vm.get_static_field(dclass, fname);
+        (val as u32, (val >> 32) as u32)
+    } else {
+        match vm.heap.get(obj_id) {
+            Some(DalvikObject::Instance { fields, .. }) => {
+                let low = fields.get(fname).copied().unwrap_or(0);
+                let high = fields.get(&format!("{}_high", fname)).copied().unwrap_or(0);
+                (low, high)
+            }
+            _ => (0, 0),
+        }
+    }
+}
+
+fn write_field_val(
+    vm: &mut Vm,
+    obj_id: u32,
+    fname: &str,
+    dclass: &str,
+    mods: u32,
+    low: u32,
+    high: u32,
+    is_wide: bool,
+) {
+    let is_static = (mods & 0x0008) != 0 || obj_id == 0;
+    if is_static {
+        let val = (low as u64) | ((high as u64) << 32);
+        vm.set_static_field(dclass, fname, val);
+    } else if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
+        fields.insert(fname.to_string(), low);
+        if is_wide {
+            fields.insert(format!("{}_high", fname), high);
+        }
+    }
+}
 
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     let clean = ctx.class.trim_matches(['L', ';']);
@@ -71,6 +137,422 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(ctx.ok_void())
         }
+
+        ("java/lang/reflect/Modifier", "isPublic") => {
+            let m = ctx.arg(0);
+            Some(ctx.ok_bool((m & 0x0001) != 0))
+        }
+        ("java/lang/reflect/Modifier", "isPrivate") => {
+            let m = ctx.arg(0);
+            Some(ctx.ok_bool((m & 0x0002) != 0))
+        }
+        ("java/lang/reflect/Modifier", "isProtected") => {
+            let m = ctx.arg(0);
+            Some(ctx.ok_bool((m & 0x0004) != 0))
+        }
+        ("java/lang/reflect/Modifier", "isStatic") => {
+            let m = ctx.arg(0);
+            Some(ctx.ok_bool((m & 0x0008) != 0))
+        }
+        ("java/lang/reflect/Modifier", "isFinal") => {
+            let m = ctx.arg(0);
+            Some(ctx.ok_bool((m & 0x0010) != 0))
+        }
+        ("java/lang/reflect/Modifier", "isSynchronized") => {
+            let m = ctx.arg(0);
+            Some(ctx.ok_bool((m & 0x0020) != 0))
+        }
+        ("java/lang/reflect/Modifier", "isVolatile") => {
+            let m = ctx.arg(0);
+            Some(ctx.ok_bool((m & 0x0040) != 0))
+        }
+        ("java/lang/reflect/Modifier", "isTransient") => {
+            let m = ctx.arg(0);
+            Some(ctx.ok_bool((m & 0x0080) != 0))
+        }
+        ("java/lang/reflect/Modifier", "isNative") => {
+            let m = ctx.arg(0);
+            Some(ctx.ok_bool((m & 0x0100) != 0))
+        }
+        ("java/lang/reflect/Modifier", "isInterface") => {
+            let m = ctx.arg(0);
+            Some(ctx.ok_bool((m & 0x0200) != 0))
+        }
+        ("java/lang/reflect/Modifier", "isAbstract") => {
+            let m = ctx.arg(0);
+            Some(ctx.ok_bool((m & 0x0400) != 0))
+        }
+        ("java/lang/reflect/Modifier", "isStrict") => {
+            let m = ctx.arg(0);
+            Some(ctx.ok_bool((m & 0x0800) != 0))
+        }
+        ("java/lang/reflect/Modifier", "toString") => {
+            let m = ctx.arg(0);
+            let mut parts = Vec::new();
+            if (m & 0x0001) != 0 { parts.push("public"); }
+            if (m & 0x0004) != 0 { parts.push("protected"); }
+            if (m & 0x0002) != 0 { parts.push("private"); }
+            if (m & 0x0400) != 0 { parts.push("abstract"); }
+            if (m & 0x0008) != 0 { parts.push("static"); }
+            if (m & 0x0010) != 0 { parts.push("final"); }
+            if (m & 0x0080) != 0 { parts.push("transient"); }
+            if (m & 0x0040) != 0 { parts.push("volatile"); }
+            if (m & 0x0020) != 0 { parts.push("synchronized"); }
+            if (m & 0x0100) != 0 { parts.push("native"); }
+            if (m & 0x0800) != 0 { parts.push("strictfp"); }
+            if (m & 0x0200) != 0 { parts.push("interface"); }
+            let s = parts.join(" ");
+            let id = ctx.vm.heap.alloc_string(&s);
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("java/lang/reflect/Field", "getName") => {
+            let this_id = ctx.this();
+            let nid = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("name").copied().unwrap_or(0),
+                _ => 0,
+            };
+            Some(ctx.ok_val(nid as u64))
+        }
+        ("java/lang/reflect/Field", "getType") => {
+            let this_id = ctx.this();
+            let tid = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("type").copied().unwrap_or(0),
+                _ => 0,
+            };
+            Some(ctx.ok_val(tid as u64))
+        }
+        ("java/lang/reflect/Field", "getDeclaringClass") => {
+            let this_id = ctx.this();
+            let cid = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("declaringClass").copied().unwrap_or(0),
+                _ => 0,
+            };
+            Some(ctx.ok_val(cid as u64))
+        }
+        ("java/lang/reflect/Field", "getModifiers") => {
+            let this_id = ctx.this();
+            let m = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("modifiers").copied().unwrap_or(0),
+                _ => 0,
+            };
+            Some(ctx.ok_val(m as u64))
+        }
+        ("java/lang/reflect/Field", "setAccessible") => Some(ctx.ok_void()),
+        ("java/lang/reflect/Field", "isAccessible") => Some(ctx.ok_val(1)),
+        ("java/lang/reflect/Field", "get") => {
+            let this_id = ctx.this();
+            let obj_id = ctx.arg(1);
+            let (fname, dclass, type_desc, mods) = field_info(ctx.vm, this_id);
+            let (low, high) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
+            let res_id = match type_desc.as_str() {
+                "Z" | "boolean" => {
+                    let mut f = HashMap::new();
+                    f.insert("value".to_string(), low);
+                    ctx.vm.heap.alloc(DalvikObject::Instance {
+                        class_name: "Ljava/lang/Boolean;".to_string(),
+                        fields: f,
+                    }) as u64
+                }
+                "I" | "int" => {
+                    let mut f = HashMap::new();
+                    f.insert("value".to_string(), low);
+                    ctx.vm.heap.alloc(DalvikObject::Instance {
+                        class_name: "Ljava/lang/Integer;".to_string(),
+                        fields: f,
+                    }) as u64
+                }
+                "J" | "long" => {
+                    let mut f = HashMap::new();
+                    f.insert("value".to_string(), low);
+                    f.insert("value_high".to_string(), high);
+                    ctx.vm.heap.alloc(DalvikObject::Instance {
+                        class_name: "Ljava/lang/Long;".to_string(),
+                        fields: f,
+                    }) as u64
+                }
+                "F" | "float" => {
+                    let mut f = HashMap::new();
+                    f.insert("value".to_string(), low);
+                    ctx.vm.heap.alloc(DalvikObject::Instance {
+                        class_name: "Ljava/lang/Float;".to_string(),
+                        fields: f,
+                    }) as u64
+                }
+                "D" | "double" => {
+                    let mut f = HashMap::new();
+                    f.insert("value".to_string(), low);
+                    f.insert("value_high".to_string(), high);
+                    ctx.vm.heap.alloc(DalvikObject::Instance {
+                        class_name: "Ljava/lang/Double;".to_string(),
+                        fields: f,
+                    }) as u64
+                }
+                _ => low as u64,
+            };
+            Some(ctx.ok_val(res_id))
+        }
+        ("java/lang/reflect/Field", "getInt") => {
+            let this_id = ctx.this();
+            let obj_id = ctx.arg(1);
+            let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
+            let (low, _) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
+            Some(ctx.ok_val(low as i32 as u32 as u64))
+        }
+        ("java/lang/reflect/Field", "getBoolean") => {
+            let this_id = ctx.this();
+            let obj_id = ctx.arg(1);
+            let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
+            let (low, _) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
+            Some(ctx.ok_bool(low != 0))
+        }
+        ("java/lang/reflect/Field", "getLong") => {
+            let this_id = ctx.this();
+            let obj_id = ctx.arg(1);
+            let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
+            let (low, high) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
+            Some(ctx.ok_val((low as u64) | ((high as u64) << 32)))
+        }
+        ("java/lang/reflect/Field", "getByte") => {
+            let this_id = ctx.this();
+            let obj_id = ctx.arg(1);
+            let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
+            let (low, _) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
+            Some(ctx.ok_val((low as i8 as u8) as u64))
+        }
+        ("java/lang/reflect/Field", "getChar") => {
+            let this_id = ctx.this();
+            let obj_id = ctx.arg(1);
+            let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
+            let (low, _) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
+            Some(ctx.ok_val(low as u16 as u64))
+        }
+        ("java/lang/reflect/Field", "getShort") => {
+            let this_id = ctx.this();
+            let obj_id = ctx.arg(1);
+            let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
+            let (low, _) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
+            Some(ctx.ok_val(low as i16 as u16 as u64))
+        }
+        ("java/lang/reflect/Field", "getFloat") => {
+            let this_id = ctx.this();
+            let obj_id = ctx.arg(1);
+            let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
+            let (low, _) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
+            Some(ctx.ok_val(low as u64))
+        }
+        ("java/lang/reflect/Field", "getDouble") => {
+            let this_id = ctx.this();
+            let obj_id = ctx.arg(1);
+            let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
+            let (low, high) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
+            Some(ctx.ok_val((low as u64) | ((high as u64) << 32)))
+        }
+        ("java/lang/reflect/Field", "set") => {
+            let this_id = ctx.this();
+            let obj_id = ctx.arg(1);
+            let val_id = ctx.arg(2);
+            let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
+            let (low, high, is_wide) = match ctx.vm.heap.get(val_id) {
+                Some(DalvikObject::Instance { class_name, fields }) => match class_name.as_str() {
+                    "Ljava/lang/Boolean;" | "Ljava/lang/Integer;" | "Ljava/lang/Float;" => {
+                        (fields.get("value").copied().unwrap_or(0), 0, false)
+                    }
+                    "Ljava/lang/Long;" | "Ljava/lang/Double;" => {
+                        let l = fields.get("value").copied().unwrap_or(0);
+                        let h = fields.get("value_high").copied().unwrap_or(0);
+                        (l, h, true)
+                    }
+                    _ => (val_id, 0, false),
+                },
+                _ => (val_id, 0, false),
+            };
+            write_field_val(ctx.vm, obj_id, &fname, &dclass, mods, low, high, is_wide);
+            Some(ctx.ok_void())
+        }
+        ("java/lang/reflect/Field", "setInt")
+        | ("java/lang/reflect/Field", "setBoolean")
+        | ("java/lang/reflect/Field", "setByte")
+        | ("java/lang/reflect/Field", "setChar")
+        | ("java/lang/reflect/Field", "setShort")
+        | ("java/lang/reflect/Field", "setFloat") => {
+            let this_id = ctx.this();
+            let obj_id = ctx.arg(1);
+            let val = ctx.arg(2);
+            let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
+            write_field_val(ctx.vm, obj_id, &fname, &dclass, mods, val, 0, false);
+            Some(ctx.ok_void())
+        }
+        ("java/lang/reflect/Field", "setLong") | ("java/lang/reflect/Field", "setDouble") => {
+            let this_id = ctx.this();
+            let obj_id = ctx.arg(1);
+            let val = ctx.arg_u64(2);
+            let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
+            write_field_val(
+                ctx.vm,
+                obj_id,
+                &fname,
+                &dclass,
+                mods,
+                val as u32,
+                (val >> 32) as u32,
+                true,
+            );
+            Some(ctx.ok_void())
+        }
+
+        ("java/lang/reflect/Constructor", "getName") => {
+            let this_id = ctx.this();
+            let dclass_id = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("declaringClass").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            let name = match ctx.vm.heap.get(dclass_id) {
+                Some(DalvikObject::Class(desc)) => desc.trim_matches(['L', ';']).replace('/', "."),
+                _ => "java.lang.Object".to_string(),
+            };
+            let id = ctx.vm.heap.alloc_string(&name);
+            Some(ctx.ok_val(id as u64))
+        }
+        ("java/lang/reflect/Constructor", "getDeclaringClass") => {
+            let this_id = ctx.this();
+            let cid = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("declaringClass").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_val(cid as u64))
+        }
+        ("java/lang/reflect/Constructor", "getModifiers") => {
+            let this_id = ctx.this();
+            let m = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("modifiers").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_val(m as u64))
+        }
+        ("java/lang/reflect/Constructor", "getParameterTypes") => {
+            let this_id = ctx.this();
+            let pid = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("parameterTypes").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_val(pid as u64))
+        }
+        ("java/lang/reflect/Constructor", "setAccessible") => Some(ctx.ok_void()),
+        ("java/lang/reflect/Constructor", "isAccessible") => Some(ctx.ok_val(1)),
+        ("java/lang/reflect/Constructor", "newInstance") => {
+            let this_id = ctx.this();
+            let args_arr_id = ctx.arg(1);
+            let declaring_class_id = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("declaringClass").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            let class_desc = match ctx.vm.heap.get(declaring_class_id) {
+                Some(DalvikObject::Class(desc)) => desc.clone(),
+                _ => "Ljava/lang/Object;".to_string(),
+            };
+            let call_args: Vec<u32> = match ctx.vm.heap.get(args_arr_id) {
+                Some(DalvikObject::Array {
+                    data: ArrayData::Object(elems),
+                    ..
+                }) => elems.clone(),
+                _ => Vec::new(),
+            };
+            let new_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: class_desc.clone(),
+                fields: HashMap::new(),
+            });
+            if invoke_instance_method(ctx.vm, new_id, "<init>", &call_args).is_err() {
+                let mut native_args = Vec::with_capacity(call_args.len() + 1);
+                native_args.push(new_id);
+                native_args.extend_from_slice(&call_args);
+                let _ = crate::native::invoke_native(
+                    ctx.vm,
+                    &class_desc,
+                    "<init>",
+                    "V",
+                    None,
+                    false,
+                    &native_args,
+                );
+            }
+            Some(ctx.ok_val(new_id as u64))
+        }
+
+        ("java/lang/reflect/Method", "getName") => {
+            let this_id = ctx.this();
+            let nid = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("name").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_val(nid as u64))
+        }
+        ("java/lang/reflect/Method", "getDeclaringClass") => {
+            let this_id = ctx.this();
+            let cid = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("declaringClass").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_val(cid as u64))
+        }
+        ("java/lang/reflect/Method", "getReturnType") => {
+            let this_id = ctx.this();
+            let rid = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("returnType").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            if rid != 0 {
+                Some(ctx.ok_val(rid as u64))
+            } else {
+                let void_id = ctx.vm.heap.alloc(DalvikObject::Class("V".to_string()));
+                Some(ctx.ok_val(void_id as u64))
+            }
+        }
+        ("java/lang/reflect/Method", "getParameterTypes") => {
+            let this_id = ctx.this();
+            let pid = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("parameterTypes").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            if pid != 0 {
+                Some(ctx.ok_val(pid as u64))
+            } else {
+                let empty = ctx.vm.heap.alloc(DalvikObject::Array {
+                    element_type: "Ljava/lang/Class;".to_string(),
+                    data: ArrayData::Object(Vec::new()),
+                });
+                Some(ctx.ok_val(empty as u64))
+            }
+        }
+        ("java/lang/reflect/Method", "getModifiers") => {
+            let this_id = ctx.this();
+            let m = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("modifiers").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_val(m as u64))
+        }
+        ("java/lang/reflect/Method", "isAccessible") => Some(ctx.ok_val(1)),
         ("java/lang/reflect/Method", "setAccessible") => Some(ctx.ok_void()),
         ("java/lang/reflect/Method", "invoke") => {
             let this_id = ctx.arg(0);

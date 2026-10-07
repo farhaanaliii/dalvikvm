@@ -5,6 +5,7 @@ pub mod string;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::interp::invoke_instance_method;
 use crate::native::common::to_i8_vec;
 use crate::native::context::NativeContext;
 use crate::vm::{ArrayData, DalvikObject};
@@ -123,9 +124,50 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/lang/Class", "getMethod") | ("java/lang/Class", "getDeclaredMethod") => {
             let class_id = ctx.arg(0);
             let name_id = ctx.arg(1);
+            let method_name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
+            let class_desc = match ctx.vm.heap.get(class_id) {
+                Some(DalvikObject::Class(d)) => d.clone(),
+                _ => String::new(),
+            };
+            let mut ret_desc = "V".to_string();
+            let mut param_types = Vec::new();
+            let mut access_flags = 0x0001;
+            for dex in &ctx.vm.dex_files {
+                if let Some(def) = dex.find_class(&class_desc) {
+                    for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
+                        if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
+                            if name == method_name {
+                                access_flags = m.access_flags;
+                                if let Some(rtype) = dex.get_type_name(proto.return_type_idx) {
+                                    ret_desc = rtype.to_string();
+                                }
+                                for &pidx in &proto.parameters {
+                                    if let Some(ptype) = dex.get_type_name(pidx as u32) {
+                                        param_types.push(
+                                            ctx.vm
+                                                .heap
+                                                .alloc(DalvikObject::Class(ptype.to_string())),
+                                        );
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+            let ret_id = ctx.vm.heap.alloc(DalvikObject::Class(ret_desc));
+            let param_arr = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: "Ljava/lang/Class;".to_string(),
+                data: ArrayData::Object(param_types),
+            });
             let mut fields = HashMap::new();
             fields.insert("name".to_string(), name_id);
             fields.insert("declaringClass".to_string(), class_id);
+            fields.insert("returnType".to_string(), ret_id);
+            fields.insert("parameterTypes".to_string(), param_arr);
+            fields.insert("modifiers".to_string(), access_flags);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/reflect/Method;".to_string(),
                 fields,
@@ -267,6 +309,334 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/lang/Class", "isInstance") | ("java/lang/Class", "isAssignableFrom") => {
             Some(ctx.ok_val(1))
+        }
+        ("java/lang/Class", "getField") | ("java/lang/Class", "getDeclaredField") => {
+            let class_id = ctx.this();
+            let name_id = ctx.arg(1);
+            let field_name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
+            let class_desc = match ctx.vm.heap.get(class_id) {
+                Some(DalvikObject::Class(d)) => d.clone(),
+                _ => String::new(),
+            };
+            let mut access_flags = 0x0001;
+            let mut type_desc = "Ljava/lang/Object;".to_string();
+            for dex in &ctx.vm.dex_files {
+                if let Some(def) = dex.find_class(&class_desc) {
+                    for f in def.instance_fields.iter().chain(def.static_fields.iter()) {
+                        if let Some((_, type_name, fname)) = dex.get_field(f.field_idx) {
+                            if fname == field_name {
+                                access_flags = f.access_flags;
+                                type_desc = type_name.to_string();
+                                break;
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+            let type_id = ctx.vm.heap.alloc(DalvikObject::Class(type_desc));
+            let mut f_fields = HashMap::new();
+            f_fields.insert("name".to_string(), name_id);
+            f_fields.insert("declaringClass".to_string(), class_id);
+            f_fields.insert("type".to_string(), type_id);
+            f_fields.insert("modifiers".to_string(), access_flags);
+            let fid = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/lang/reflect/Field;".to_string(),
+                fields: f_fields,
+            });
+            Some(ctx.ok_val(fid as u64))
+        }
+        ("java/lang/Class", "getFields") | ("java/lang/Class", "getDeclaredFields") => {
+            let class_id = ctx.this();
+            let is_declared = ctx.method == "getDeclaredFields";
+            let class_desc = match ctx.vm.heap.get(class_id) {
+                Some(DalvikObject::Class(d)) => d.clone(),
+                _ => String::new(),
+            };
+            let mut field_ids = Vec::new();
+            for dex in &ctx.vm.dex_files {
+                if let Some(def) = dex.find_class(&class_desc) {
+                    for f in def.instance_fields.iter().chain(def.static_fields.iter()) {
+                        if !is_declared && (f.access_flags & 0x0001 == 0) {
+                            continue;
+                        }
+                        if let Some((_, type_name, fname)) = dex.get_field(f.field_idx) {
+                            let name_id = ctx.vm.heap.alloc_string(fname);
+                            let type_id =
+                                ctx.vm.heap.alloc(DalvikObject::Class(type_name.to_string()));
+                            let mut f_fields = HashMap::new();
+                            f_fields.insert("name".to_string(), name_id);
+                            f_fields.insert("declaringClass".to_string(), class_id);
+                            f_fields.insert("type".to_string(), type_id);
+                            f_fields.insert("modifiers".to_string(), f.access_flags);
+                            let fid = ctx.vm.heap.alloc(DalvikObject::Instance {
+                                class_name: "Ljava/lang/reflect/Field;".to_string(),
+                                fields: f_fields,
+                            });
+                            field_ids.push(fid);
+                        }
+                    }
+                    break;
+                }
+            }
+            let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: "Ljava/lang/reflect/Field;".to_string(),
+                data: ArrayData::Object(field_ids),
+            });
+            Some(ctx.ok_val(arr_id as u64))
+        }
+        ("java/lang/Class", "getConstructor") | ("java/lang/Class", "getDeclaredConstructor") => {
+            let class_id = ctx.this();
+            let mut c_fields = HashMap::new();
+            c_fields.insert("declaringClass".to_string(), class_id);
+            c_fields.insert("modifiers".to_string(), 0x0001);
+            if let Some(&param_arr_id) = ctx.args.get(1) {
+                c_fields.insert("parameterTypes".to_string(), param_arr_id);
+            } else {
+                let empty_arr = ctx.vm.heap.alloc(DalvikObject::Array {
+                    element_type: "Ljava/lang/Class;".to_string(),
+                    data: ArrayData::Object(Vec::new()),
+                });
+                c_fields.insert("parameterTypes".to_string(), empty_arr);
+            }
+            let cid = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/lang/reflect/Constructor;".to_string(),
+                fields: c_fields,
+            });
+            Some(ctx.ok_val(cid as u64))
+        }
+        ("java/lang/Class", "getConstructors")
+        | ("java/lang/Class", "getDeclaredConstructors") => {
+            let class_id = ctx.this();
+            let class_desc = match ctx.vm.heap.get(class_id) {
+                Some(DalvikObject::Class(d)) => d.clone(),
+                _ => String::new(),
+            };
+            let mut ctor_ids = Vec::new();
+            let mut found_any = false;
+            for dex in &ctx.vm.dex_files {
+                if let Some(def) = dex.find_class(&class_desc) {
+                    for m in def.direct_methods.iter() {
+                        if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
+                            if name == "<init>" {
+                                found_any = true;
+                                let mut param_class_ids = Vec::new();
+                                for &pidx in &proto.parameters {
+                                    if let Some(ptype) = dex.get_type_name(pidx as u32) {
+                                        param_class_ids.push(
+                                            ctx.vm
+                                                .heap
+                                                .alloc(DalvikObject::Class(ptype.to_string())),
+                                        );
+                                    }
+                                }
+                                let param_arr = ctx.vm.heap.alloc(DalvikObject::Array {
+                                    element_type: "Ljava/lang/Class;".to_string(),
+                                    data: ArrayData::Object(param_class_ids),
+                                });
+                                let mut c_fields = HashMap::new();
+                                c_fields.insert("declaringClass".to_string(), class_id);
+                                c_fields.insert("modifiers".to_string(), m.access_flags);
+                                c_fields.insert("parameterTypes".to_string(), param_arr);
+                                let cid = ctx.vm.heap.alloc(DalvikObject::Instance {
+                                    class_name: "Ljava/lang/reflect/Constructor;".to_string(),
+                                    fields: c_fields,
+                                });
+                                ctor_ids.push(cid);
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+            if !found_any {
+                let empty_arr = ctx.vm.heap.alloc(DalvikObject::Array {
+                    element_type: "Ljava/lang/Class;".to_string(),
+                    data: ArrayData::Object(Vec::new()),
+                });
+                let mut c_fields = HashMap::new();
+                c_fields.insert("declaringClass".to_string(), class_id);
+                c_fields.insert("modifiers".to_string(), 0x0001);
+                c_fields.insert("parameterTypes".to_string(), empty_arr);
+                let cid = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "Ljava/lang/reflect/Constructor;".to_string(),
+                    fields: c_fields,
+                });
+                ctor_ids.push(cid);
+            }
+            let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: "Ljava/lang/reflect/Constructor;".to_string(),
+                data: ArrayData::Object(ctor_ids),
+            });
+            Some(ctx.ok_val(arr_id as u64))
+        }
+        ("java/lang/Class", "getMethods") | ("java/lang/Class", "getDeclaredMethods") => {
+            let class_id = ctx.this();
+            let is_declared = ctx.method == "getDeclaredMethods";
+            let class_desc = match ctx.vm.heap.get(class_id) {
+                Some(DalvikObject::Class(d)) => d.clone(),
+                _ => String::new(),
+            };
+            let mut method_ids = Vec::new();
+            for dex in &ctx.vm.dex_files {
+                if let Some(def) = dex.find_class(&class_desc) {
+                    for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
+                        if !is_declared && (m.access_flags & 0x0001 == 0) {
+                            continue;
+                        }
+                        if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
+                            if name == "<init>" || name == "<clinit>" {
+                                continue;
+                            }
+                            let name_id = ctx.vm.heap.alloc_string(name);
+                            let ret_type =
+                                dex.get_type_name(proto.return_type_idx).unwrap_or("V");
+                            let ret_id =
+                                ctx.vm.heap.alloc(DalvikObject::Class(ret_type.to_string()));
+                            let mut param_class_ids = Vec::new();
+                            for &pidx in &proto.parameters {
+                                if let Some(ptype) = dex.get_type_name(pidx as u32) {
+                                    param_class_ids.push(
+                                        ctx.vm
+                                            .heap
+                                            .alloc(DalvikObject::Class(ptype.to_string())),
+                                    );
+                                }
+                            }
+                            let param_arr = ctx.vm.heap.alloc(DalvikObject::Array {
+                                element_type: "Ljava/lang/Class;".to_string(),
+                                data: ArrayData::Object(param_class_ids),
+                            });
+                            let mut m_fields = HashMap::new();
+                            m_fields.insert("name".to_string(), name_id);
+                            m_fields.insert("declaringClass".to_string(), class_id);
+                            m_fields.insert("returnType".to_string(), ret_id);
+                            m_fields.insert("parameterTypes".to_string(), param_arr);
+                            m_fields.insert("modifiers".to_string(), m.access_flags);
+                            let mid = ctx.vm.heap.alloc(DalvikObject::Instance {
+                                class_name: "Ljava/lang/reflect/Method;".to_string(),
+                                fields: m_fields,
+                            });
+                            method_ids.push(mid);
+                        }
+                    }
+                    break;
+                }
+            }
+            let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: "Ljava/lang/reflect/Method;".to_string(),
+                data: ArrayData::Object(method_ids),
+            });
+            Some(ctx.ok_val(arr_id as u64))
+        }
+        ("java/lang/Class", "newInstance") => {
+            let this_id = ctx.this();
+            let class_desc = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Class(d)) => d.clone(),
+                _ => "Ljava/lang/Object;".to_string(),
+            };
+            let new_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: class_desc.clone(),
+                fields: HashMap::new(),
+            });
+            if invoke_instance_method(ctx.vm, new_id, "<init>", &[]).is_err() {
+                let _ = crate::native::invoke_native(
+                    ctx.vm,
+                    &class_desc,
+                    "<init>",
+                    "V",
+                    None,
+                    false,
+                    &[new_id],
+                );
+            }
+            Some(ctx.ok_val(new_id as u64))
+        }
+        ("java/lang/Class", "getSuperclass") => {
+            let this_id = ctx.this();
+            let class_desc = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Class(d)) => d.clone(),
+                _ => String::new(),
+            };
+            for dex in &ctx.vm.dex_files {
+                if let Some(def) = dex.find_class(&class_desc) {
+                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
+                        if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                            let id = ctx
+                                .vm
+                                .heap
+                                .alloc(DalvikObject::Class(super_name.to_string()));
+                            return Some(ctx.ok_val(id as u64));
+                        }
+                    }
+                }
+            }
+            if class_desc != "Ljava/lang/Object;"
+                && !class_desc.is_empty()
+                && !class_desc.starts_with('[')
+            {
+                let id = ctx
+                    .vm
+                    .heap
+                    .alloc(DalvikObject::Class("Ljava/lang/Object;".to_string()));
+                return Some(ctx.ok_val(id as u64));
+            }
+            Some(ctx.ok_val(0))
+        }
+        ("java/lang/Class", "getInterfaces") => {
+            let this_id = ctx.this();
+            let class_desc = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Class(d)) => d.clone(),
+                _ => String::new(),
+            };
+            let mut iface_ids = Vec::new();
+            for dex in &ctx.vm.dex_files {
+                if let Some(def) = dex.find_class(&class_desc) {
+                    for &iface_idx in &def.interfaces {
+                        if let Some(iname) = dex.get_type_name(iface_idx as u32) {
+                            iface_ids.push(
+                                ctx.vm
+                                    .heap
+                                    .alloc(DalvikObject::Class(iname.to_string())),
+                            );
+                        }
+                    }
+                    break;
+                }
+            }
+            let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: "Ljava/lang/Class;".to_string(),
+                data: ArrayData::Object(iface_ids),
+            });
+            Some(ctx.ok_val(arr_id as u64))
+        }
+        ("java/lang/Class", "isPrimitive") => {
+            let this_id = ctx.this();
+            let is_prim = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Class(d)) => {
+                    matches!(
+                        d.as_str(),
+                        "Z" | "B" | "C" | "S" | "I" | "J" | "F" | "D" | "V"
+                    )
+                }
+                _ => false,
+            };
+            Some(ctx.ok_bool(is_prim))
+        }
+        ("java/lang/Class", "getModifiers") => {
+            let this_id = ctx.this();
+            let class_desc = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Class(d)) => d.clone(),
+                _ => String::new(),
+            };
+            let mut flags = 0x0001;
+            for dex in &ctx.vm.dex_files {
+                if let Some(def) = dex.find_class(&class_desc) {
+                    flags = def.access_flags;
+                    break;
+                }
+            }
+            Some(ctx.ok_val(flags as u64))
         }
 
         ("java/lang/ClassLoader", "getSystemClassLoader") => {
