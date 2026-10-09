@@ -418,6 +418,13 @@ impl Vm {
             static_fields.insert((format!("Ljava/lang/{};", wrapper), "TYPE".to_string()), type_id as u64);
         }
 
+        static_fields.insert(("Landroid/util/Log;".to_string(), "VERBOSE".to_string()), 2);
+        static_fields.insert(("Landroid/util/Log;".to_string(), "DEBUG".to_string()), 3);
+        static_fields.insert(("Landroid/util/Log;".to_string(), "INFO".to_string()), 4);
+        static_fields.insert(("Landroid/util/Log;".to_string(), "WARN".to_string()), 5);
+        static_fields.insert(("Landroid/util/Log;".to_string(), "ERROR".to_string()), 6);
+        static_fields.insert(("Landroid/util/Log;".to_string(), "ASSERT".to_string()), 7);
+
         Self {
             dex_files: Vec::new(),
             heap,

@@ -1003,6 +1003,66 @@ fn test_native_crypto_specs_and_keygen() {
     }
 }
 
+#[test]
+fn test_native_android_log() {
+    let mut vm = Vm::new();
+
+    let tag = vm.heap.alloc_string("MyApp");
+    let msg = vm.heap.alloc_string("Hello Android Log!");
+
+    let v_res = invoke_native(&mut vm, "android/util/Log", "v", "I", None, true, &[tag as u32, msg as u32]).unwrap().unwrap();
+    assert!(v_res > 0);
+
+    let d_res = invoke_native(&mut vm, "android/util/Log", "d", "I", None, true, &[tag as u32, msg as u32]).unwrap().unwrap();
+    assert!(d_res > 0);
+
+    let i_res = invoke_native(&mut vm, "android/util/Log", "i", "I", None, true, &[tag as u32, msg as u32]).unwrap().unwrap();
+    assert!(i_res > 0);
+
+    let w_res = invoke_native(&mut vm, "android/util/Log", "w", "I", None, true, &[tag as u32, msg as u32]).unwrap().unwrap();
+    assert!(w_res > 0);
+
+    let e_res = invoke_native(&mut vm, "android/util/Log", "e", "I", None, true, &[tag as u32, msg as u32]).unwrap().unwrap();
+    assert!(e_res > 0);
+
+    let wtf_res = invoke_native(&mut vm, "android/util/Log", "wtf", "I", None, true, &[tag as u32, msg as u32]).unwrap().unwrap();
+    assert!(wtf_res > 0);
+
+    let p_res = invoke_native(&mut vm, "android/util/Log", "println", "I", None, true, &[4, tag as u32, msg as u32]).unwrap().unwrap();
+    assert!(p_res > 0);
+
+    let ex_msg = vm.heap.alloc_string("Something went wrong");
+    let ex_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/lang/RuntimeException;".to_string(),
+        fields: {
+            let mut f = HashMap::new();
+            f.insert("detailMessage".to_string(), ex_msg as u32);
+            f
+        },
+    });
+
+    let e_ex_res = invoke_native(&mut vm, "android/util/Log", "e", "I", None, true, &[tag as u32, msg as u32, ex_id as u32]).unwrap().unwrap();
+    assert!(e_ex_res > 0);
+
+    let w_tr_res = invoke_native(&mut vm, "android/util/Log", "w", "I", None, true, &[tag as u32, ex_id as u32]).unwrap().unwrap();
+    assert!(w_tr_res > 0);
+
+    let is_loggable = invoke_native(&mut vm, "android/util/Log", "isLoggable", "Z", None, true, &[tag as u32, 3]).unwrap().unwrap();
+    assert_eq!(is_loggable, 1);
+
+    let trace_str_id = invoke_native(&mut vm, "android/util/Log", "getStackTraceString", "L", None, true, &[ex_id as u32]).unwrap().unwrap() as u32;
+    let trace_str = vm.heap.get_string(trace_str_id).unwrap();
+    assert!(trace_str.contains("RuntimeException: Something went wrong"));
+
+    assert_eq!(vm.get_static_field("android/util/Log", "VERBOSE"), 2);
+    assert_eq!(vm.get_static_field("android/util/Log", "DEBUG"), 3);
+    assert_eq!(vm.get_static_field("android/util/Log", "INFO"), 4);
+    assert_eq!(vm.get_static_field("android/util/Log", "WARN"), 5);
+    assert_eq!(vm.get_static_field("android/util/Log", "ERROR"), 6);
+    assert_eq!(vm.get_static_field("android/util/Log", "ASSERT"), 7);
+}
+
+
 
 
 

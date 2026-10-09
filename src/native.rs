@@ -17,6 +17,7 @@ pub fn is_native_class(class_name: &str) -> bool {
     let clean = common::clean_class_name(class_name);
     clean.starts_with("java/")
         || clean.starts_with("javax/")
+        || clean.starts_with("android/")
         || clean.starts_with("sun/")
         || clean.starts_with("com/sun/")
 }
@@ -35,7 +36,7 @@ pub fn invoke_native(
 
     let result = if clean_class.starts_with("java/lang/") {
         lang::invoke(&mut ctx)
-    } else if clean_class.starts_with("java/util/") {
+    } else if clean_class.starts_with("java/util/") || clean_class.starts_with("android/") {
         util::invoke(&mut ctx)
     } else if clean_class.starts_with("java/io/") {
         io::invoke(&mut ctx)

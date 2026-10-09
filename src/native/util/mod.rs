@@ -131,6 +131,52 @@ fn civil_from_days(days: i64) -> (i32, u32, u32) {
     (y as i32, m - 1, d)
 }
 
+fn format_throwable(vm: &Vm, tr_id: u32) -> String {
+    if tr_id == 0 {
+        return String::new();
+    }
+    match vm.heap.get(tr_id) {
+        Some(DalvikObject::Instance { class_name, fields }) => {
+            let clean_name = crate::native::common::clean_class_name(class_name).replace('/', ".");
+            let msg = fields
+                .get("detailMessage")
+                .and_then(|&id| vm.heap.get_string(id))
+                .unwrap_or("");
+            if msg.is_empty() {
+                clean_name
+            } else {
+                format!("{}: {}", clean_name, msg)
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+fn log_print(vm: &Vm, level: char, tag_id: u32, arg2: u32, arg3: Option<u32>) -> usize {
+    let tag = vm.heap.get_string(tag_id).unwrap_or("?");
+    let (msg, tr_id) = match vm.heap.get(arg2) {
+        Some(DalvikObject::String(s)) => (s.clone(), arg3),
+        Some(DalvikObject::Instance { .. }) => (format_throwable(vm, arg2), None),
+        _ => (String::new(), arg3),
+    };
+
+    let mut full_msg = msg;
+    if let Some(t_id) = tr_id {
+        if t_id != 0 {
+            let tr_str = format_throwable(vm, t_id);
+            if !tr_str.is_empty() {
+                if !full_msg.is_empty() {
+                    full_msg.push('\n');
+                }
+                full_msg.push_str(&tr_str);
+            }
+        }
+    }
+
+    eprintln!("{}/{}: {}", level, tag, full_msg);
+    full_msg.len() + 10
+}
+
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     if let Some(res) = base64::invoke(ctx) {
         return Some(res);
@@ -142,8 +188,59 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         return Some(res);
     }
 
-    let clean = ctx.class.trim_matches(['L', ';']);
+    let clean = crate::native::common::clean_class_name(ctx.class);
     match (clean, ctx.method) {
+        ("android/util/Log", "v") => {
+            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
+            let written = log_print(ctx.vm, 'V', ctx.arg(0), ctx.arg(1), tr_id);
+            Some(Ok(Some(written as u64)))
+        }
+        ("android/util/Log", "d") => {
+            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
+            let written = log_print(ctx.vm, 'D', ctx.arg(0), ctx.arg(1), tr_id);
+            Some(Ok(Some(written as u64)))
+        }
+        ("android/util/Log", "i") => {
+            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
+            let written = log_print(ctx.vm, 'I', ctx.arg(0), ctx.arg(1), tr_id);
+            Some(Ok(Some(written as u64)))
+        }
+        ("android/util/Log", "w") => {
+            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
+            let written = log_print(ctx.vm, 'W', ctx.arg(0), ctx.arg(1), tr_id);
+            Some(Ok(Some(written as u64)))
+        }
+        ("android/util/Log", "e") => {
+            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
+            let written = log_print(ctx.vm, 'E', ctx.arg(0), ctx.arg(1), tr_id);
+            Some(Ok(Some(written as u64)))
+        }
+        ("android/util/Log", "wtf") => {
+            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
+            let written = log_print(ctx.vm, 'A', ctx.arg(0), ctx.arg(1), tr_id);
+            Some(Ok(Some(written as u64)))
+        }
+        ("android/util/Log", "println") => {
+            let priority = ctx.arg_i32(0);
+            let level = match priority {
+                2 => 'V',
+                3 => 'D',
+                4 => 'I',
+                5 => 'W',
+                6 => 'E',
+                7 => 'A',
+                _ => 'I',
+            };
+            let written = log_print(ctx.vm, level, ctx.arg(1), ctx.arg(2), None);
+            Some(Ok(Some(written as u64)))
+        }
+        ("android/util/Log", "isLoggable") => Some(Ok(Some(1))),
+        ("android/util/Log", "getStackTraceString") => {
+            let s = format_throwable(ctx.vm, ctx.arg(0));
+            let id = ctx.vm.heap.alloc_string(&s);
+            Some(Ok(Some(id as u64)))
+        }
+        ("android/util/Log", "<init>") => Some(Ok(None)),
         ("java/util/regex/Pattern", "compile") => {
             let regex_id = ctx.arg(0);
             if regex_id == 0 {
