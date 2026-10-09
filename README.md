@@ -16,7 +16,7 @@ An independent, high-performance Dalvik Virtual Machine runtime implemented from
 
 dalvikvm is a lightweight, standalone execution engine for Dalvik executable files (`classes.dex`), Android application packages (`.apk`), and Java archives (`.jar`). It operates directly on bare metal without requiring an Android system image or a local Java Virtual Machine installation.
 
-The engine parses DEX structures, executes Dalvik 16-bit register bytecode, manages an internal object and array heap, and resolves virtual and static method hierarchies. Core standard library functionality is backed by a high-performance native kernel written entirely in Rust.
+The engine parses DEX structures, executes Dalvik 16-bit register bytecode, manages an internal object and array heap, and resolves virtual, direct, and static method hierarchies. Core standard library functionality and framework APIs are backed by a comprehensive, high-performance native kernel written entirely in Rust.
 
 The command-line interface provides drop-in argument compatibility with Android's native `dalvikvm` binary.
 
@@ -28,11 +28,15 @@ The command-line interface provides drop-in argument compatibility with Android'
 - Dalvik 16-bit register execution model supporting 32-bit registers and 64-bit paired registers.
 - Full opcode coverage including arithmetic, bitwise shifts, control flow, array manipulation, object instantiation, field mutations, and polymorphic invocations.
 - Pure Rust native runtime kernel:
-  - Cryptography: Hardware-accelerated SHA-256, SHA-1, and MD5 (`java.security.MessageDigest`).
-  - Base64: Standard and URL encoding and decoding (`java.util.Base64`).
-  - Archive I/O: On-the-fly extraction and execution from ZIP/JAR/APK archives.
-  - File System: Native file system bindings (`java.io.File`, `FileInputStream`, `FileOutputStream`).
-  - Core Language: Full support for `java.lang.System`, `java.io.PrintStream`, `java.lang.String`, `java.lang.StringBuilder`, and `java.lang.Math`.
+  - Reflection (`java.lang.reflect.*`): Runtime inspection and dynamic invocation of `Class`, `Method`, `Field`, `Constructor`, `Modifier`, and dynamic `Array`.
+  - Concurrency & Threading (`java.lang.*`, `java.util.concurrent.*`): Native thread lifecycle management (`Thread.start`, `sleep`, `join`, `interrupt`, `isAlive`), monitor synchronization (`Object.wait`, `notify`, `notifyAll`), lock-free atomic primitives (`AtomicInteger`, `AtomicLong`, `AtomicBoolean`, `AtomicReference`), and thread-safe collections (`ConcurrentLinkedQueue`).
+  - Cryptography & Symmetric Ciphers (`javax.crypto.*`, `java.security.*`): Hardware-accelerated AES block ciphers in ECB and CBC modes with PKCS#5, PKCS#7, and NoPadding via `Cipher`, HMAC message authentication (`Mac`), `SecretKeySpec`, `IvParameterSpec`, `KeyGenerator`, RSA PKCS#1 v1.5 signatures (`Signature`), and X.509 certificate decoding (`CertificateFactory`).
+  - Networking (`java.net.*`): HTTP clients via `URL` and `HttpURLConnection`, TCP stream networking with `Socket` and `ServerSocket`, `InetAddress` domain resolution, and URL encoding/decoding (`URLEncoder`, `URLDecoder`).
+  - Regular Expressions (`java.util.regex.*`): Regular expression engine powered by `Pattern` and `Matcher` supporting capture groups, incremental finding, and replacement.
+  - Identity & Utilities (`java.util.*`): Pseudo-random number generators (`Random`), RFC 4122 UUID generation and parsing (`UUID`), calendar and date calculations (`Date`, `Calendar`, `TimeZone`), and collections (`ArrayList`, `HashMap`, `HashSet`, `Collections`, `Arrays`, `Objects`).
+  - Archive & File I/O (`java.io.*`, `java.nio.*`): On-the-fly extraction and execution from ZIP/JAR/APK archives, native file and directory bindings (`File`, `FileInputStream`, `FileOutputStream`, `BufferedReader`), and byte buffer manipulation (`ByteBuffer`).
+  - Core Language & Primitives (`java.lang.*`): Boxed primitive wrappers (`Byte`, `Short`, `Character`, `Integer`, `Long`, `Float`, `Double`, `Boolean`), `String`, `StringBuilder`, `System`, and extended trigonometric and exponential `Math` functions.
+  - Android Runtime Compatibility (`android.util.*`): Native logging via `android.util.Log` (`Log.v`, `Log.d`, `Log.i`, `Log.w`, `Log.e`, `Log.wtf`, `println`, `isLoggable`, `getStackTraceString`, and priority constants).
 - Complete drop-in Android CLI compatibility (`-cp`, `-classpath`, `-Xbootclasspath`, `-Dproperty=value`, `-verbose:class,jni`, `-showversion`, `-Xms`, `-Xmx`, `-Xss`).
 
 ## Usage
