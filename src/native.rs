@@ -32,7 +32,7 @@ pub fn invoke_native(
     args: &[u32],
 ) -> Result<Option<u64>, String> {
     let clean_class = common::clean_class_name(class_name);
-    let mut ctx = NativeContext::new(vm, class_name, method_name, shorty, sig, is_static, args);
+    let mut ctx = NativeContext::new(vm, clean_class, method_name, shorty, sig, is_static, args);
 
     let result = if clean_class.starts_with("java/lang/") {
         lang::invoke(&mut ctx)

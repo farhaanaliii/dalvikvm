@@ -23,7 +23,7 @@ impl<'a, 'b> NativeContext<'a, 'b> {
     ) -> Self {
         Self {
             vm,
-            class,
+            class: common::clean_class_name(class),
             method,
             shorty,
             sig,

@@ -42,6 +42,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(None))
         }
+        ("java/util/logging/Logger", "isLoggable") => Some(Ok(Some(0))),
+        ("java/util/logging/Logger", "info")
+        | ("java/util/logging/Logger", "warning")
+        | ("java/util/logging/Logger", "severe")
+        | ("java/util/logging/Logger", "fine")
+        | ("java/util/logging/Logger", "finer")
+        | ("java/util/logging/Logger", "finest")
+        | ("java/util/logging/Logger", "config") => Some(Ok(None)),
         ("java/util/Base64$Encoder", "encodeToString") => {
             let arr_id = ctx.arg(1);
             let b64_str = if let Some(DalvikObject::Array {

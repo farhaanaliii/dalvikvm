@@ -404,6 +404,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 .is_ok();
             Some(Ok(Some(if ok { 1 } else { 0 })))
         }
+        ("java/io/File", "toPath") => {
+            let this_id = ctx.this();
+            let path = get_file_path(ctx.vm, this_id).unwrap_or_default();
+            let path_id = ctx.vm.heap.alloc_string(&path);
+            let mut f = std::collections::HashMap::new();
+            f.insert("path".to_string(), path_id);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/nio/file/Path;".to_string(),
+                fields: f,
+            });
+            Some(Ok(Some(id as u64)))
+        }
         ("java/io/File", "toURI") => {
             let this_id = ctx.this();
             let path = get_file_path(ctx.vm, this_id).unwrap_or_default();

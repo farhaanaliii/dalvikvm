@@ -338,7 +338,24 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/nio/file/Paths", "get") => {
             let first_id = ctx.this();
-            let mut path_str = ctx.vm.heap.get_string(first_id).unwrap_or("").to_string();
+            let mut path_str = ctx.vm.heap.get_string(first_id)
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(first_id) {
+                        fields.get("string")
+                            .and_then(|&id| ctx.vm.heap.get_string(id))
+                            .map(|u| {
+                                u.strip_prefix("file:///")
+                                    .or_else(|| u.strip_prefix("file://"))
+                                    .or_else(|| u.strip_prefix("file:"))
+                                    .unwrap_or(u)
+                                    .to_string()
+                            })
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_default();
             if ctx.args.len() > 1 {
                 let more_id = ctx.args[1];
                 if let Some(DalvikObject::Array {
