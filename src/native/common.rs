@@ -1,5 +1,11 @@
 use crate::vm::{ArrayData, DalvikObject, NativeResource, Vm};
 
+#[inline]
+pub fn clean_class_name(s: &str) -> &str {
+    let s = s.strip_prefix('L').unwrap_or(s);
+    s.strip_suffix(';').unwrap_or(s)
+}
+
 pub fn get_file_path(vm: &Vm, this_id: u32) -> Option<String> {
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
         if let Some(&path_id) = fields.get("path") {

@@ -78,6 +78,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let mut stream_id = this_id;
             while let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
+                if let Some(&handle) = fields.get("socket_handle") {
+                    let args = ctx.args.to_vec();
+                    return Some(crate::native::net::read_socket_stream(ctx.vm, handle, &args));
+                }
                 if !fields.contains_key("buf") {
                     if let Some(&in_id) = fields.get("in") {
                         if in_id != 0 && in_id != stream_id {
@@ -229,6 +233,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 || c.ends_with("Reader")
                 || c.ends_with("Writer") =>
         {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                if let Some(&handle) = fields.get("socket_handle") {
+                    crate::native::net::close_socket_handle(handle);
+                }
+            }
             Some(Ok(None))
         }
         (c, "<init>")
@@ -263,6 +273,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let mut target_id = this_id;
             while let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(target_id) {
+                if let Some(&handle) = fields.get("socket_handle") {
+                    let args = ctx.args.to_vec();
+                    return Some(crate::native::net::write_socket_stream(ctx.vm, handle, &args));
+                }
                 if !fields.contains_key("path") {
                     if let Some(&out_id) = fields.get("out") {
                         if out_id != 0 && out_id != target_id {
@@ -315,6 +329,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         (c, "flush") if c.ends_with("OutputStream") || c.ends_with("Writer") => {
             use std::io::Write;
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                if let Some(&handle) = fields.get("socket_handle") {
+                    let _ = crate::native::net::flush_socket_stream(handle);
+                }
+            }
             let _ = std::io::stdout().flush();
             let _ = std::io::stderr().flush();
             Some(Ok(None))

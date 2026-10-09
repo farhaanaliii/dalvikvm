@@ -650,4 +650,185 @@ fn test_native_date_and_calendar() {
     assert_eq!(year_new, 2025);
 }
 
+#[test]
+fn test_native_inet_address() {
+    let mut vm = Vm::new();
+
+    let loopback_str = vm.heap.alloc_string("127.0.0.1");
+    let addr_id = invoke_native(&mut vm, "java/net/InetAddress", "getByName", "L", None, true, &[loopback_str as u32]).unwrap().unwrap() as u32;
+
+    let ip_id = invoke_native(&mut vm, "java/net/InetAddress", "getHostAddress", "L", None, false, &[addr_id]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(ip_id), Some("127.0.0.1"));
+
+    let is_lb = invoke_native(&mut vm, "java/net/InetAddress", "isLoopbackAddress", "Z", None, false, &[addr_id]).unwrap().unwrap();
+    assert_eq!(is_lb, 1);
+
+    // getByAddress with 4 bytes [192, 168, 1, 100]
+    let bytes_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: "B".to_string(),
+        data: ArrayData::Byte(vec![-64, -88, 1, 100]), // 192 as i8 is -64, 168 is -88
+    });
+    let by_addr_id = invoke_native(&mut vm, "java/net/InetAddress", "getByAddress", "L", None, true, &[bytes_arr as u32]).unwrap().unwrap() as u32;
+    let ip2_id = invoke_native(&mut vm, "java/net/InetAddress", "getHostAddress", "L", None, false, &[by_addr_id]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(ip2_id), Some("192.168.1.100"));
+
+    // UnknownHostException for invalid domain
+    let bad_host = vm.heap.alloc_string("nonexistent.invalid.domain.test123456");
+    let err = invoke_native(&mut vm, "java/net/InetAddress", "getByName", "L", None, true, &[bad_host as u32]);
+    assert!(err.is_err());
+    assert!(err.unwrap_err().contains("UnknownHostException"));
+}
+
+#[test]
+fn test_native_url_and_http_connection() {
+    let mut vm = Vm::new();
+
+    let spec_str = vm.heap.alloc_string("http://example.com:8080/api/v1?user=123#top");
+    let url_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/net/URL;".to_string(),
+        fields: HashMap::new(),
+    });
+    invoke_native(&mut vm, "java/net/URL", "<init>", "V", None, false, &[url_id as u32, spec_str as u32]).unwrap();
+
+    let proto_id = invoke_native(&mut vm, "java/net/URL", "getProtocol", "L", None, false, &[url_id as u32]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(proto_id), Some("http"));
+
+    let host_id = invoke_native(&mut vm, "java/net/URL", "getHost", "L", None, false, &[url_id as u32]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(host_id), Some("example.com"));
+
+    let port = invoke_native(&mut vm, "java/net/URL", "getPort", "I", None, false, &[url_id as u32]).unwrap().unwrap();
+    assert_eq!(port, 8080);
+
+    let path_id = invoke_native(&mut vm, "java/net/URL", "getPath", "L", None, false, &[url_id as u32]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(path_id), Some("/api/v1"));
+
+    let query_id = invoke_native(&mut vm, "java/net/URL", "getQuery", "L", None, false, &[url_id as u32]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(query_id), Some("user=123"));
+
+    let ref_id = invoke_native(&mut vm, "java/net/URL", "getRef", "L", None, false, &[url_id as u32]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(ref_id), Some("top"));
+
+    // toURI
+    let uri_id = invoke_native(&mut vm, "java/net/URL", "toURI", "L", None, false, &[url_id as u32]).unwrap().unwrap() as u32;
+    let uri_str_id = invoke_native(&mut vm, "java/net/URI", "toString", "L", None, false, &[uri_id]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(uri_str_id), Some("http://example.com:8080/api/v1?user=123#top"));
+
+    // openConnection
+    let conn_id = invoke_native(&mut vm, "java/net/URL", "openConnection", "L", None, false, &[url_id as u32]).unwrap().unwrap() as u32;
+
+    // setRequestMethod("POST")
+    let post_str = vm.heap.alloc_string("POST");
+    invoke_native(&mut vm, "java/net/HttpURLConnection", "setRequestMethod", "V", None, false, &[conn_id, post_str as u32]).unwrap();
+    let m_id = invoke_native(&mut vm, "java/net/HttpURLConnection", "getRequestMethod", "L", None, false, &[conn_id]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(m_id), Some("POST"));
+
+    // setRequestProperty / getRequestProperty
+    let k_id = vm.heap.alloc_string("Content-Type");
+    let v_id = vm.heap.alloc_string("application/json");
+    invoke_native(&mut vm, "java/net/HttpURLConnection", "setRequestProperty", "V", None, false, &[conn_id, k_id as u32, v_id as u32]).unwrap();
+    let got_v_id = invoke_native(&mut vm, "java/net/HttpURLConnection", "getRequestProperty", "L", None, false, &[conn_id, k_id as u32]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(got_v_id), Some("application/json"));
+
+    // setDoOutput / getDoOutput
+    invoke_native(&mut vm, "java/net/HttpURLConnection", "setDoOutput", "V", None, false, &[conn_id, 1]).unwrap();
+    let do_out = invoke_native(&mut vm, "java/net/HttpURLConnection", "getDoOutput", "Z", None, false, &[conn_id]).unwrap().unwrap();
+    assert_eq!(do_out, 1);
+
+    // setConnectTimeout / getConnectTimeout
+    invoke_native(&mut vm, "java/net/HttpURLConnection", "setConnectTimeout", "V", None, false, &[conn_id, 3000]).unwrap();
+    let to = invoke_native(&mut vm, "java/net/HttpURLConnection", "getConnectTimeout", "I", None, false, &[conn_id]).unwrap().unwrap();
+    assert_eq!(to, 3000);
+
+    // MalformedURLException
+    let bad_spec = vm.heap.alloc_string("no_protocol_here");
+    let bad_url = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/net/URL;".to_string(),
+        fields: HashMap::new(),
+    });
+    let err = invoke_native(&mut vm, "java/net/URL", "<init>", "V", None, false, &[bad_url as u32, bad_spec as u32]);
+    assert!(err.is_err());
+    assert!(err.unwrap_err().contains("MalformedURLException"));
+}
+
+#[test]
+fn test_native_socket_and_server_socket() {
+    let mut vm = Vm::new();
+
+    // ServerSocket(0) -> bind to ephemeral port
+    let ss_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/net/ServerSocket;".to_string(),
+        fields: HashMap::new(),
+    });
+    invoke_native(&mut vm, "java/net/ServerSocket", "<init>", "V", None, false, &[ss_id as u32, 0]).unwrap();
+
+    let bound = invoke_native(&mut vm, "java/net/ServerSocket", "isBound", "Z", None, false, &[ss_id as u32]).unwrap().unwrap();
+    assert_eq!(bound, 1);
+
+    let port = invoke_native(&mut vm, "java/net/ServerSocket", "getLocalPort", "I", None, false, &[ss_id as u32]).unwrap().unwrap();
+    assert!(port > 0);
+
+    // Socket("127.0.0.1", port)
+    let host_id = vm.heap.alloc_string("127.0.0.1");
+    let client_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/net/Socket;".to_string(),
+        fields: HashMap::new(),
+    });
+    invoke_native(&mut vm, "java/net/Socket", "<init>", "V", None, false, &[client_id as u32, host_id as u32, port as u32]).unwrap();
+
+    let client_conn = invoke_native(&mut vm, "java/net/Socket", "isConnected", "Z", None, false, &[client_id as u32]).unwrap().unwrap();
+    assert_eq!(client_conn, 1);
+
+    // ServerSocket.accept()
+    let server_sock_id = invoke_native(&mut vm, "java/net/ServerSocket", "accept", "L", None, false, &[ss_id as u32]).unwrap().unwrap() as u32;
+    let srv_conn = invoke_native(&mut vm, "java/net/Socket", "isConnected", "Z", None, false, &[server_sock_id]).unwrap().unwrap();
+    assert_eq!(srv_conn, 1);
+
+    // Write on client socket output stream
+    let client_out = invoke_native(&mut vm, "java/net/Socket", "getOutputStream", "L", None, false, &[client_id as u32]).unwrap().unwrap() as u32;
+    let send_bytes = vec![72, 101, 108, 108, 111]; // "Hello"
+    let send_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: "B".to_string(),
+        data: ArrayData::Byte(send_bytes.clone()),
+    });
+    invoke_native(&mut vm, "java/io/OutputStream", "write", "V", None, false, &[client_out, send_arr as u32]).unwrap();
+    invoke_native(&mut vm, "java/io/OutputStream", "flush", "V", None, false, &[client_out]).unwrap();
+
+    // Read on server socket input stream
+    let server_in = invoke_native(&mut vm, "java/net/Socket", "getInputStream", "L", None, false, &[server_sock_id]).unwrap().unwrap() as u32;
+    let recv_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: "B".to_string(),
+        data: ArrayData::Byte(vec![0; 5]),
+    });
+    let read_count = invoke_native(&mut vm, "java/io/InputStream", "read", "I", None, false, &[server_in, recv_arr as u32]).unwrap().unwrap();
+    assert_eq!(read_count, 5);
+
+    if let Some(DalvikObject::Array { data: ArrayData::Byte(recv_bytes), .. }) = vm.heap.get(recv_arr as u32) {
+        assert_eq!(recv_bytes, &send_bytes);
+    } else {
+        panic!("expected byte array");
+    }
+
+    // Close sockets
+    invoke_native(&mut vm, "java/net/Socket", "close", "V", None, false, &[client_id as u32]).unwrap();
+    invoke_native(&mut vm, "java/net/Socket", "close", "V", None, false, &[server_sock_id]).unwrap();
+    invoke_native(&mut vm, "java/net/ServerSocket", "close", "V", None, false, &[ss_id as u32]).unwrap();
+
+    let closed = invoke_native(&mut vm, "java/net/ServerSocket", "isClosed", "Z", None, false, &[ss_id as u32]).unwrap().unwrap();
+    assert_eq!(closed, 1);
+}
+
+#[test]
+fn test_native_url_encoder_decoder() {
+    let mut vm = Vm::new();
+
+    let raw_str = vm.heap.alloc_string("hello world!");
+    let enc_str = vm.heap.alloc_string("UTF-8");
+    let enc_id = invoke_native(&mut vm, "java/net/URLEncoder", "encode", "L", None, true, &[raw_str as u32, enc_str as u32]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(enc_id), Some("hello+world%21"));
+
+    let dec_id = invoke_native(&mut vm, "java/net/URLDecoder", "decode", "L", None, true, &[enc_id, enc_str as u32]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(dec_id), Some("hello world!"));
+}
+
+
 

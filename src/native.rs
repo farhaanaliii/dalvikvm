@@ -14,7 +14,7 @@ use context::NativeContext;
 use crate::vm::{ArrayData, DalvikObject, Vm};
 
 pub fn is_native_class(class_name: &str) -> bool {
-    let clean = class_name.trim_matches(['L', ';']);
+    let clean = common::clean_class_name(class_name);
     clean.starts_with("java/")
         || clean.starts_with("javax/")
         || clean.starts_with("sun/")
@@ -30,7 +30,7 @@ pub fn invoke_native(
     is_static: bool,
     args: &[u32],
 ) -> Result<Option<u64>, String> {
-    let clean_class = class_name.trim_matches(['L', ';']);
+    let clean_class = common::clean_class_name(class_name);
     let mut ctx = NativeContext::new(vm, class_name, method_name, shorty, sig, is_static, args);
 
     let result = if clean_class.starts_with("java/lang/") {
@@ -43,7 +43,7 @@ pub fn invoke_native(
         nio::invoke(&mut ctx)
     } else if clean_class.starts_with("java/security/") || clean_class.starts_with("javax/") {
         security::invoke(&mut ctx)
-    } else if clean_class.starts_with("java/net/") {
+    } else if clean_class.starts_with("java/net/") || clean_class.starts_with("sun/net/") {
         net::invoke(&mut ctx)
     } else if clean_class.starts_with("java/text/") {
         text::invoke(&mut ctx)
