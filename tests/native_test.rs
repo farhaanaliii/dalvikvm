@@ -830,5 +830,179 @@ fn test_native_url_encoder_decoder() {
     assert_eq!(vm.heap.get_string(dec_id), Some("hello world!"));
 }
 
+#[test]
+fn test_native_aes_cipher() {
+    let mut vm = Vm::new();
+
+    let key_bytes: Vec<i8> = vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+    let iv_bytes: Vec<i8> = vec![16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
+    let key_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: "B".to_string(),
+        data: ArrayData::Byte(key_bytes),
+    });
+    let iv_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: "B".to_string(),
+        data: ArrayData::Byte(iv_bytes),
+    });
+
+    let algo_str = vm.heap.alloc_string("AES");
+    let key_spec = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljavax/crypto/spec/SecretKeySpec;".to_string(),
+        fields: HashMap::new(),
+    });
+    invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "<init>", "V", None, false, &[key_spec as u32, key_arr as u32, algo_str as u32]).unwrap();
+
+    let iv_spec = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljavax/crypto/spec/IvParameterSpec;".to_string(),
+        fields: HashMap::new(),
+    });
+    invoke_native(&mut vm, "javax/crypto/spec/IvParameterSpec", "<init>", "V", None, false, &[iv_spec as u32, iv_arr as u32]).unwrap();
+
+    let trans_str = vm.heap.alloc_string("AES/CBC/PKCS5Padding");
+    let cipher_id = invoke_native(&mut vm, "javax/crypto/Cipher", "getInstance", "L", None, true, &[trans_str as u32]).unwrap().unwrap() as u32;
+
+    assert_eq!(invoke_native(&mut vm, "javax/crypto/Cipher", "getBlockSize", "I", None, false, &[cipher_id]).unwrap().unwrap(), 16);
+
+    invoke_native(&mut vm, "javax/crypto/Cipher", "init", "V", None, false, &[cipher_id, 1, key_spec as u32, iv_spec as u32]).unwrap();
+
+    let iv_out = invoke_native(&mut vm, "javax/crypto/Cipher", "getIV", "L", None, false, &[cipher_id]).unwrap().unwrap() as u32;
+    assert_ne!(iv_out, 0);
+
+    let plain_bytes: Vec<i8> = b"Secret Dalvik Payload".iter().map(|&b| b as i8).collect();
+    let plain_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: "B".to_string(),
+        data: ArrayData::Byte(plain_bytes.clone()),
+    });
+
+    let enc_arr = invoke_native(&mut vm, "javax/crypto/Cipher", "doFinal", "L", None, false, &[cipher_id, plain_arr as u32]).unwrap().unwrap() as u32;
+    let enc_len = match vm.heap.get(enc_arr) {
+        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+            assert_eq!(b.len() % 16, 0);
+            assert_ne!(b, &plain_bytes);
+            b.len()
+        }
+        _ => panic!("expected encrypted byte array"),
+    };
+    assert!(enc_len >= 32);
+
+    invoke_native(&mut vm, "javax/crypto/Cipher", "init", "V", None, false, &[cipher_id, 2, key_spec as u32, iv_spec as u32]).unwrap();
+
+    let dec_arr = invoke_native(&mut vm, "javax/crypto/Cipher", "doFinal", "L", None, false, &[cipher_id, enc_arr as u32]).unwrap().unwrap() as u32;
+    if let Some(DalvikObject::Array { data: ArrayData::Byte(dec_bytes), .. }) = vm.heap.get(dec_arr) {
+        assert_eq!(dec_bytes, &plain_bytes);
+    } else {
+        panic!("expected decrypted byte array");
+    }
+
+    invoke_native(&mut vm, "javax/crypto/Cipher", "init", "V", None, false, &[cipher_id, 1, key_spec as u32, iv_spec as u32]).unwrap();
+    invoke_native(&mut vm, "javax/crypto/Cipher", "update", "L", None, false, &[cipher_id, plain_arr as u32]).unwrap();
+    let enc_stream_arr = invoke_native(&mut vm, "javax/crypto/Cipher", "doFinal", "L", None, false, &[cipher_id]).unwrap().unwrap() as u32;
+
+    invoke_native(&mut vm, "javax/crypto/Cipher", "init", "V", None, false, &[cipher_id, 2, key_spec as u32, iv_spec as u32]).unwrap();
+    let dec_stream_arr = invoke_native(&mut vm, "javax/crypto/Cipher", "doFinal", "L", None, false, &[cipher_id, enc_stream_arr as u32]).unwrap().unwrap() as u32;
+    if let Some(DalvikObject::Array { data: ArrayData::Byte(dec_bytes), .. }) = vm.heap.get(dec_stream_arr) {
+        assert_eq!(dec_bytes, &plain_bytes);
+    } else {
+        panic!("expected decrypted byte array");
+    }
+}
+
+#[test]
+fn test_native_hmac() {
+    let mut vm = Vm::new();
+
+    let key_bytes: Vec<i8> = b"Jefe".iter().map(|&b| b as i8).collect();
+    let key_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: "B".to_string(),
+        data: ArrayData::Byte(key_bytes),
+    });
+    let algo_str = vm.heap.alloc_string("HmacSHA256");
+
+    let key_spec = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljavax/crypto/spec/SecretKeySpec;".to_string(),
+        fields: HashMap::new(),
+    });
+    invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "<init>", "V", None, false, &[key_spec as u32, key_arr as u32, algo_str as u32]).unwrap();
+
+    let mac_id = invoke_native(&mut vm, "javax/crypto/Mac", "getInstance", "L", None, true, &[algo_str as u32]).unwrap().unwrap() as u32;
+
+    let mac_len = invoke_native(&mut vm, "javax/crypto/Mac", "getMacLength", "I", None, false, &[mac_id]).unwrap().unwrap();
+    assert_eq!(mac_len, 32);
+
+    invoke_native(&mut vm, "javax/crypto/Mac", "init", "V", None, false, &[mac_id, key_spec as u32]).unwrap();
+
+    let data_bytes: Vec<i8> = b"what do ya want for nothing?".iter().map(|&b| b as i8).collect();
+    let data_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: "B".to_string(),
+        data: ArrayData::Byte(data_bytes),
+    });
+
+    let hmac_arr = invoke_native(&mut vm, "javax/crypto/Mac", "doFinal", "L", None, false, &[mac_id, data_arr as u32]).unwrap().unwrap() as u32;
+
+    if let Some(DalvikObject::Array { data: ArrayData::Byte(res), .. }) = vm.heap.get(hmac_arr) {
+        let hex_str: String = res.iter().map(|&b| format!("{:02x}", b as u8)).collect();
+        assert_eq!(hex_str, "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+    } else {
+        panic!("expected hmac byte array");
+    }
+}
+
+#[test]
+fn test_native_crypto_specs_and_keygen() {
+    let mut vm = Vm::new();
+
+    let key_bytes: Vec<i8> = vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+    let key_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: "B".to_string(),
+        data: ArrayData::Byte(key_bytes.clone()),
+    });
+    let algo_str = vm.heap.alloc_string("AES");
+
+    let spec_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljavax/crypto/spec/SecretKeySpec;".to_string(),
+        fields: HashMap::new(),
+    });
+    invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "<init>", "V", None, false, &[spec_id as u32, key_arr as u32, algo_str as u32]).unwrap();
+
+    let fmt_id = invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "getFormat", "L", None, false, &[spec_id as u32]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(fmt_id), Some("RAW"));
+
+    let enc_id = invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "getEncoded", "L", None, false, &[spec_id as u32]).unwrap().unwrap() as u32;
+    if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get(enc_id) {
+        assert_eq!(b, &key_bytes);
+    } else {
+        panic!("expected encoded byte array");
+    }
+
+    let iv_bytes: Vec<i8> = vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4, 5, 6];
+    let iv_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: "B".to_string(),
+        data: ArrayData::Byte(iv_bytes.clone()),
+    });
+    let iv_spec = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljavax/crypto/spec/IvParameterSpec;".to_string(),
+        fields: HashMap::new(),
+    });
+    invoke_native(&mut vm, "javax/crypto/spec/IvParameterSpec", "<init>", "V", None, false, &[iv_spec as u32, iv_arr as u32]).unwrap();
+
+    let iv_ret = invoke_native(&mut vm, "javax/crypto/spec/IvParameterSpec", "getIV", "L", None, false, &[iv_spec as u32]).unwrap().unwrap() as u32;
+    if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get(iv_ret) {
+        assert_eq!(b, &iv_bytes);
+    } else {
+        panic!("expected iv byte array");
+    }
+
+    let kg_id = invoke_native(&mut vm, "javax/crypto/KeyGenerator", "getInstance", "L", None, true, &[algo_str as u32]).unwrap().unwrap() as u32;
+    invoke_native(&mut vm, "javax/crypto/KeyGenerator", "init", "V", None, false, &[kg_id, 256]).unwrap();
+    let gen_key = invoke_native(&mut vm, "javax/crypto/KeyGenerator", "generateKey", "L", None, false, &[kg_id]).unwrap().unwrap() as u32;
+    let gen_enc = invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "getEncoded", "L", None, false, &[gen_key]).unwrap().unwrap() as u32;
+    if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get(gen_enc) {
+        assert_eq!(b.len(), 32);
+    } else {
+        panic!("expected generated key bytes");
+    }
+}
+
+
 
 
