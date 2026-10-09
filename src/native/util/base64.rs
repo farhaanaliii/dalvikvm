@@ -30,15 +30,36 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
         ("java/util/logging/Logger", "log") => {
-            let name = match ctx.vm.heap.get(ctx.this()) {
-                Some(DalvikObject::Instance { fields, .. }) => fields
-                    .get("name")
-                    .and_then(|&id| ctx.vm.heap.get_string(id))
-                    .unwrap_or("?"),
-                _ => "?",
+            let level_id = ctx.arg(1);
+            let level_val = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(level_id) {
+                fields.get("value").copied().unwrap_or(0)
+            } else {
+                0
             };
-            if let Some(msg) = ctx.args.iter().skip(1).find_map(|&id| ctx.vm.heap.get_string(id)) {
-                eprintln!("[{}] {}", name, msg);
+            if level_val >= 900 {
+                let name = match ctx.vm.heap.get(ctx.this()) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields
+                        .get("name")
+                        .and_then(|&id| ctx.vm.heap.get_string(id))
+                        .unwrap_or("?"),
+                    _ => "?",
+                };
+                let msg_id = ctx.arg(2);
+                if let Some(mut msg) = ctx.vm.heap.get_string(msg_id).map(|s| s.to_string()) {
+                    for i in 3..ctx.args.len() {
+                        let param_id = ctx.arg(i);
+                        let placeholder = format!("{{{}}}", i - 3);
+                        let rep = if param_id == 0 {
+                            "null".to_string()
+                        } else if let Some(s) = ctx.vm.heap.get_string(param_id) {
+                            s.to_string()
+                        } else {
+                            crate::native::common::format_arg(ctx.vm, "LL", &[param_id])
+                        };
+                        msg = msg.replace(&placeholder, &rep);
+                    }
+                    eprintln!("[{}] {}", name, msg);
+                }
             }
             Some(Ok(None))
         }

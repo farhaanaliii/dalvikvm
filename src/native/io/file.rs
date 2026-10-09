@@ -429,6 +429,42 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             });
             Some(Ok(Some(uri_id as u64)))
         }
+        ("java/io/File", "createTempFile") => {
+            let prefix_id = ctx.arg(0);
+            let suffix_id = ctx.arg(1);
+            let dir_id = if ctx.args.len() > 2 { ctx.arg(2) } else { 0 };
+
+            let prefix = ctx.vm.heap.get_string(prefix_id).unwrap_or("tmp");
+            let suffix_str = if suffix_id != 0 {
+                ctx.vm.heap.get_string(suffix_id).unwrap_or(".tmp")
+            } else {
+                ".tmp"
+            };
+            let suffix = if suffix_str.is_empty() { ".tmp" } else { suffix_str };
+            let dir = if dir_id != 0 {
+                get_file_path(ctx.vm, dir_id).unwrap_or_else(|| std::env::temp_dir().to_string_lossy().to_string())
+            } else {
+                std::env::temp_dir().to_string_lossy().to_string()
+            };
+
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let filename = format!("{}{:x}{}", prefix, now, suffix);
+            let full_path = std::path::Path::new(&dir).join(filename);
+            let _ = std::fs::File::create(&full_path);
+
+            let path_str = full_path.to_string_lossy().to_string();
+            let path_str_id = ctx.vm.heap.alloc_string(&path_str);
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("path".to_string(), path_str_id);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/io/File;".to_string(),
+                fields,
+            });
+            Some(Ok(Some(id as u64)))
+        }
         _ => None,
     }
 }
