@@ -2500,7 +2500,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut prop_fields = std::collections::HashMap::new();
 
             if let Some(cp) = ctx.vm.properties.get("java.class.path").cloned() {
-                for entry in cp.split([';', ':']).filter(|s| !s.is_empty()) {
+                for entry in crate::vm::split_paths(&cp) {
                     if let Ok(file) = std::fs::File::open(entry) {
                         if let Ok(mut archive) = ::zip::ZipArchive::new(file) {
                             if let Ok(mut zf) = archive.by_name(&rel_path) {

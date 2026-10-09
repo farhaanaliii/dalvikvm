@@ -273,7 +273,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let mut found_bytes = None;
             if let Some(cp) = ctx.vm.properties.get("java.class.path").cloned() {
-                for entry in cp.split([';', ':']).filter(|s| !s.is_empty()) {
+                for entry in crate::vm::split_paths(&cp) {
                     if let Ok(file) = std::fs::File::open(entry) {
                         let reader = std::io::BufReader::new(file);
                         if let Ok(mut archive) = zip::ZipArchive::new(reader) {

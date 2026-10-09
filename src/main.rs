@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use dalvikvm::dex::DexFile;
 use dalvikvm::interp::execute_method;
-use dalvikvm::vm::{ArrayData, DalvikObject, Vm};
+use dalvikvm::vm::{split_paths, ArrayData, DalvikObject, Vm};
 
 const HELP_TEXT: &str = r#"dalvikvm: [options] class [argument ...]
 
@@ -304,7 +304,7 @@ fn main() {
     vm.properties.insert("java.class.path".to_string(), classpath.clone());
 
     if !bootclasspath.is_empty() {
-        for entry in bootclasspath.split([';', ':']).filter(|s| !s.is_empty()) {
+        for entry in split_paths(&bootclasspath) {
             match load_dex_from_path(entry, vm.verbose.class) {
                 Ok(dex_list) => {
                     for dex in dex_list {
@@ -319,7 +319,7 @@ fn main() {
         }
     }
 
-    for entry in classpath.split([';', ':']).filter(|s| !s.is_empty()) {
+    for entry in split_paths(&classpath) {
         match load_dex_from_path(entry, vm.verbose.class) {
             Ok(dex_list) => {
                 for dex in dex_list {

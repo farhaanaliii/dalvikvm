@@ -57,3 +57,24 @@ fn test_vm_call_stack_management() {
     vm.pop_frame();
     assert_eq!(vm.call_depth, 1);
 }
+
+#[test]
+fn test_split_paths_windows_and_unix() {
+    assert_eq!(
+        dalvikvm::vm::split_paths("g:\\path\\to\\d8.dex"),
+        vec!["g:\\path\\to\\d8.dex"]
+    );
+    assert_eq!(
+        dalvikvm::vm::split_paths("C:/foo/bar.jar;D:/baz.dex"),
+        vec!["C:/foo/bar.jar", "D:/baz.dex"]
+    );
+    assert_eq!(
+        dalvikvm::vm::split_paths("/system/core.jar:/system/ext.jar"),
+        vec!["/system/core.jar", "/system/ext.jar"]
+    );
+    assert_eq!(
+        dalvikvm::vm::split_paths("C:\\a.jar:D:\\b.jar"),
+        vec!["C:\\a.jar", "D:\\b.jar"]
+    );
+}
+

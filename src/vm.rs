@@ -668,3 +668,41 @@ impl Vm {
         self.static_fields.insert((canonical, field_name.to_string()), val);
     }
 }
+
+pub fn split_paths(s: &str) -> Vec<&str> {
+    let mut result = Vec::new();
+    let mut start = 0;
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        let b = bytes[i];
+        if b == b';' {
+            let part = s[start..i].trim();
+            if !part.is_empty() {
+                result.push(part);
+            }
+            start = i + 1;
+        } else if b == b':' {
+            let segment_len = i - start;
+            let is_drive_letter = segment_len == 1 && bytes[start].is_ascii_alphabetic();
+            if !is_drive_letter {
+                let part = s[start..i].trim();
+                if !part.is_empty() {
+                    result.push(part);
+                }
+                start = i + 1;
+            }
+        }
+        i += 1;
+    }
+    if start < len {
+        let part = s[start..len].trim();
+        if !part.is_empty() {
+            result.push(part);
+        }
+    }
+    result
+}
+
