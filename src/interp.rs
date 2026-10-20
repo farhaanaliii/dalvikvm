@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 use crate::dex::{CodeItem, DexFile, ProtoId};
-use crate::native::{invoke_native, is_native_class};
+use crate::native::invoke_native;
 use crate::opcode::{DecodedInsn, Opcode};
 use crate::vm::{ArrayData, CallFrame, DalvikObject, InlineCacheEntry, Vm, FAULT_REPORT_MARKER};
 
@@ -1359,73 +1359,68 @@ fn dispatch_invoke(
     }
 
 
-    if !is_static || !is_native_class(target_class) {
-        let cache_key = (
-            Arc::as_ptr(&frame.code) as usize,
-            frame.pc.saturating_sub(insn.length),
-        );
-        let hit = match vm.inline_cache.get(&cache_key) {
-            Some(entry) if entry.class_name == actual_class.as_ref() => Some(entry.target.clone()),
-            _ => None,
-        };
-        let target = match hit {
-            Some(t) => t,
-            None => {
-                let target_sig = dex.get_proto_signature(proto);
-                let resolved = vm
-                    .find_method(&actual_class, target_method, target_sig.as_deref())
-                    .or_else(|| vm.find_method(target_class, target_method, target_sig.as_deref()))
-                    .and_then(|(d, _, m, p)| m.code.clone().map(|c| (d, c, p)));
-                if resolved.is_some() {
+    let target_sig = dex.get_proto_signature(proto);
+    let cache_key = (
+        Arc::as_ptr(&frame.code) as usize,
+        frame.pc.saturating_sub(insn.length),
+    );
+    let target = match vm.inline_cache.get(&cache_key) {
+        Some(entry) if entry.class_name == actual_class.as_ref() => entry.target.clone(),
+        _ => {
+            let resolved = vm.resolve_method_target(actual_class.as_ref(), target_class, target_method, target_sig);
+            match resolved {
+                crate::vm::ResolvedMethodTarget::Dex { dex: d, code: c, proto: p } => {
+                    let t = Some((d, c, p));
                     vm.inline_cache.insert(
                         cache_key,
                         InlineCacheEntry {
                             class_name: actual_class.to_string(),
-                            target: resolved.clone(),
+                            target: t.clone(),
                         },
                     );
+                    t
                 }
-                resolved
+                _ => None,
             }
-        };
-        if let Some((target_dex, target_code, target_proto)) = target {
-            vm.update_top_pc(frame.pc.saturating_sub(insn.length));
-            match execute_method(
-                vm,
-                &target_dex,
-                &actual_class,
-                target_method,
-                &target_proto,
-                target_code,
-                &call_args,
-            ) {
-                    Ok(res) => {
-                        vm.return_val = res;
+        }
+    };
+
+    if let Some((target_dex, target_code, target_proto)) = target {
+        vm.update_top_pc(frame.pc.saturating_sub(insn.length));
+        match execute_method(
+            vm,
+            &target_dex,
+            &actual_class,
+            target_method,
+            &target_proto,
+            target_code,
+            call_args,
+        ) {
+            Ok(res) => {
+                vm.return_val = res;
+                return Ok(());
+            }
+            Err(err) => {
+                if let Some(ex_id) = vm.caught_exception {
+                    let ex_class = match vm.heap.get(ex_id) {
+                        Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+                        _ => "Ljava/lang/Throwable;".to_string(),
+                    };
+                    let invoke_pc = frame.pc.saturating_sub(insn.length);
+                    if let Some(target_pc) = find_catch_handler(dex, &frame.code, invoke_pc, &ex_class) {
+                        frame.pc = target_pc;
                         return Ok(());
                     }
-                    Err(err) => {
-                        if let Some(ex_id) = vm.caught_exception {
-                            let ex_class = match vm.heap.get(ex_id) {
-                                Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
-                                _ => "Ljava/lang/Throwable;".to_string(),
-                            };
-                            let invoke_pc = frame.pc.saturating_sub(insn.length);
-                            if let Some(target_pc) = find_catch_handler(dex, &frame.code, invoke_pc, &ex_class) {
-                                frame.pc = target_pc;
-                                        return Ok(());
-                            }
-                        }
-                        return Err(err);
-                    }
                 }
+                return Err(err);
+            }
         }
     }
 
-    let target_sig = dex.get_proto_signature(proto);
-    vm.update_top_pc(frame.pc.saturating_sub(insn.length));
-    if is_native_class(target_class) || is_native_class(&actual_class) {
-        let nat_class = if is_native_class(&actual_class) { actual_class.as_ref() } else { target_class };
-        match invoke_native(vm, nat_class, target_method, shorty, target_sig.as_deref(), is_static, &call_args) {
+    let resolved = vm.resolve_method_target(actual_class.as_ref(), target_class, target_method, target_sig);
+    if let crate::vm::ResolvedMethodTarget::Native(nat_class) = resolved {
+        vm.update_top_pc(frame.pc.saturating_sub(insn.length));
+        match invoke_native(vm, &nat_class, target_method, shorty, target_sig, is_static, call_args) {
             Ok(res) => {
                 if let Some(val) = res {
                     vm.return_val = val;
@@ -1454,37 +1449,6 @@ fn dispatch_invoke(
                 vm.record_exception_trace(ex_id);
                 return Err(err);
             }
-        }
-    }
-
-    let mut curr_check = actual_class.clone();
-    let mut visited_check = std::collections::HashSet::new();
-    while visited_check.insert(curr_check.clone()) {
-        if is_native_class(&curr_check) {
-            let res = invoke_native(vm, &curr_check, target_method, shorty, target_sig.as_deref(), is_static, &call_args)?;
-            if let Some(val) = res {
-                vm.return_val = val;
-            }
-            return Ok(());
-        }
-        let mut next = None;
-        if curr_check.starts_with('[') {
-            next = Some("Ljava/lang/Object;".to_string());
-        } else {
-            for d in &vm.dex_files {
-                if let Some(def) = d.find_class(&curr_check) {
-                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
-                        if let Some(super_name) = d.get_type_name(def.superclass_idx) {
-                            next = Some(super_name.to_string());
-                        }
-                    }
-                    break;
-                }
-            }
-        }
-        match next {
-            Some(s) => curr_check = Cow::Owned(s),
-            None => break,
         }
     }
 

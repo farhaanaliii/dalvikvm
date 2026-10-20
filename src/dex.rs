@@ -180,6 +180,7 @@ pub struct ProtoId {
     pub shorty_idx: u32,
     pub return_type_idx: u32,
     pub parameters: Vec<u16>,
+    pub signature: String,
 }
 
 #[derive(Debug, Clone)]
@@ -404,10 +405,25 @@ impl DexFile {
                 }
             }
 
+            let get_type = |idx: u32| -> &str {
+                types.get(idx as usize)
+                    .and_then(|&s_idx| strings.get(s_idx as usize))
+                    .map(|s| s.as_str())
+                    .unwrap_or("")
+            };
+            let ret = get_type(return_type_idx);
+            let mut signature = String::from("(");
+            for &p_idx in &parameters {
+                signature.push_str(get_type(p_idx as u32));
+            }
+            signature.push(')');
+            signature.push_str(ret);
+
             protos.push(ProtoId {
                 shorty_idx,
                 return_type_idx,
                 parameters,
+                signature,
             });
         }
 
@@ -680,16 +696,8 @@ impl DexFile {
         self.class_defs.get(*idx)
     }
 
-    pub fn get_proto_signature(&self, proto: &ProtoId) -> Option<String> {
-        let ret = self.get_type_name(proto.return_type_idx)?;
-        let mut sig = String::from("(");
-        for &param_idx in &proto.parameters {
-            let param_type = self.get_type_name(param_idx as u32)?;
-            sig.push_str(param_type);
-        }
-        sig.push(')');
-        sig.push_str(ret);
-        Some(sig)
+    pub fn get_proto_signature<'a>(&self, proto: &'a ProtoId) -> Option<&'a str> {
+        Some(proto.signature.as_str())
     }
 }
 

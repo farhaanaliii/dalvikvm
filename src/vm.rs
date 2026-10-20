@@ -219,6 +219,18 @@ pub struct Vm {
     pub exception_traces: HashMap<ObjectId, Vec<StackFrameInfo>>,
     pub inline_cache: HashMap<(usize, usize), InlineCacheEntry>,
     pub register_pool: Vec<Vec<u32>>,
+    pub method_cache: HashMap<(String, String, Option<String>), ResolvedMethodTarget>,
+}
+
+#[derive(Clone)]
+pub enum ResolvedMethodTarget {
+    Dex {
+        dex: Arc<DexFile>,
+        code: Arc<CodeItem>,
+        proto: ProtoId,
+    },
+    Native(String),
+    NotFound,
 }
 
 #[derive(Clone)]
@@ -458,6 +470,7 @@ impl Vm {
             exception_traces: HashMap::new(),
             inline_cache: HashMap::new(),
             register_pool: Vec::with_capacity(64),
+            method_cache: HashMap::with_capacity(512),
         }
     }
 
@@ -674,6 +687,90 @@ impl Vm {
             }
         }
         fallback
+    }
+
+    pub fn resolve_method_target(
+        &mut self,
+        class_name: &str,
+        target_class: &str,
+        method_name: &str,
+        signature: Option<&str>,
+    ) -> ResolvedMethodTarget {
+        let key = (
+            class_name.to_string(),
+            method_name.to_string(),
+            signature.map(|s| s.to_string()),
+        );
+        if let Some(target) = self.method_cache.get(&key) {
+            return target.clone();
+        }
+
+        let dex_res = self
+            .find_method(class_name, method_name, signature)
+            .or_else(|| {
+                if target_class != class_name {
+                    self.find_method(target_class, method_name, signature)
+                } else {
+                    None
+                }
+            });
+
+        if let Some((dex, _, m, proto)) = dex_res {
+            if let Some(code) = m.code {
+                let res = ResolvedMethodTarget::Dex {
+                    dex,
+                    code,
+                    proto,
+                };
+                self.method_cache.insert(key, res.clone());
+                return res;
+            }
+        }
+
+        if crate::native::is_native_class(target_class) {
+            let res = ResolvedMethodTarget::Native(target_class.to_string());
+            self.method_cache.insert(key, res.clone());
+            return res;
+        }
+        if crate::native::is_native_class(class_name) {
+            let res = ResolvedMethodTarget::Native(class_name.to_string());
+            self.method_cache.insert(key, res.clone());
+            return res;
+        }
+
+        use std::borrow::Cow;
+        let mut curr_check = Cow::Borrowed(class_name);
+        let mut visited = std::collections::HashSet::new();
+        while visited.insert(curr_check.to_string()) {
+            if crate::native::is_native_class(curr_check.as_ref()) {
+                let res = ResolvedMethodTarget::Native(curr_check.to_string());
+                self.method_cache.insert(key, res.clone());
+                return res;
+            }
+            let mut next_super = None;
+            if curr_check.starts_with('[') {
+                next_super = Some(Cow::Borrowed("Ljava/lang/Object;"));
+            } else {
+                for dex_check in &self.dex_files {
+                    if let Some(def_check) = dex_check.find_class(curr_check.as_ref()) {
+                        if def_check.superclass_idx != 0 && def_check.superclass_idx != 0xffffffff {
+                            if let Some(sname) = dex_check.get_type_name(def_check.superclass_idx) {
+                                next_super = Some(Cow::Borrowed(sname));
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            match next_super {
+                Some(s) => curr_check = s,
+                None => break,
+            }
+        }
+
+        let res = ResolvedMethodTarget::NotFound;
+        self.method_cache.insert(key, res.clone());
+        res
     }
 
     #[inline]
