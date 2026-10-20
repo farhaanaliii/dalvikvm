@@ -101,22 +101,25 @@ impl Heap {
         })
     }
 
+    #[inline(always)]
     pub fn get(&self, id: ObjectId) -> Option<&DalvikObject> {
-        if id == 0 || id as usize >= self.objects.len() {
+        if id == 0 {
             None
         } else {
-            self.objects[id as usize].as_ref()
+            self.objects.get(id as usize).and_then(|o| o.as_ref())
         }
     }
 
+    #[inline(always)]
     pub fn get_mut(&mut self, id: ObjectId) -> Option<&mut DalvikObject> {
-        if id == 0 || id as usize >= self.objects.len() {
+        if id == 0 {
             None
         } else {
-            self.objects[id as usize].as_mut()
+            self.objects.get_mut(id as usize).and_then(|o| o.as_mut())
         }
     }
 
+    #[inline(always)]
     pub fn get_string(&self, id: ObjectId) -> Option<&str> {
         match self.get(id) {
             Some(DalvikObject::String(s)) => Some(s.as_str()),
@@ -220,6 +223,8 @@ pub struct Vm {
     pub inline_cache: HashMap<(usize, usize), InlineCacheEntry>,
     pub register_pool: Vec<Vec<u32>>,
     pub method_cache: HashMap<(String, String, Option<String>), ResolvedMethodTarget>,
+    pub open_files: HashMap<u32, std::fs::File>,
+    pub interned_strings: HashMap<String, ObjectId>,
 }
 
 #[derive(Clone)]
@@ -471,7 +476,19 @@ impl Vm {
             inline_cache: HashMap::new(),
             register_pool: Vec::with_capacity(64),
             method_cache: HashMap::with_capacity(512),
+            open_files: HashMap::new(),
+            interned_strings: HashMap::new(),
         }
+    }
+
+    #[inline]
+    pub fn get_or_create_interned_string(&mut self, s: &str) -> ObjectId {
+        if let Some(&id) = self.interned_strings.get(s) {
+            return id;
+        }
+        let id = self.heap.alloc_string(s);
+        self.interned_strings.insert(s.to_string(), id);
+        id
     }
 
     pub fn get_or_create_class_object(&mut self, desc: &str) -> ObjectId {

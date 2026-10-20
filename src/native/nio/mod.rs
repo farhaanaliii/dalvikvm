@@ -736,35 +736,51 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if rem == 0 {
                 return Some(Ok(Some(0)));
             }
-            if let Some(path) = path_opt {
-                use std::io::{Seek, Read};
-                if let Ok(mut file) = std::fs::File::open(&path) {
+            use std::io::{Seek, Read};
+            let mut read_buf = vec![0u8; rem];
+            let read_ok = if let Some(file) = ctx.vm.open_files.get_mut(&raf_id) {
+                if file.seek(std::io::SeekFrom::Start(pos)).is_ok() {
+                    file.read(&mut read_buf).ok()
+                } else {
+                    None
+                }
+            } else if let Some(ref path) = path_opt {
+                if let Ok(mut file) = std::fs::File::open(path) {
                     if file.seek(std::io::SeekFrom::Start(pos)).is_ok() {
-                        let mut read_buf = vec![0u8; rem];
-                        if let Ok(n) = file.read(&mut read_buf) {
-                            if n == 0 {
-                                return Some(Ok(Some(0xffffffff)));
-                            }
-                            if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(arr_id) {
-                                let start = (offset + position) as usize;
-                                for i in 0..n {
-                                    if start + i < b.len() {
-                                        b[start + i] = read_buf[i] as i8;
-                                    }
-                                }
-                            }
-                            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(buf_id) {
-                                fields.insert("_position".to_string(), position + n as u32);
-                            }
-                            let new_pos = pos + n as u64;
-                            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(raf_id) {
-                                fields.insert("pos".to_string(), (new_pos & 0xffffffff) as u32);
-                                fields.insert("pos_hi".to_string(), (new_pos >> 32) as u32);
-                            }
-                            return Some(Ok(Some(n as u64)));
+                        let r = file.read(&mut read_buf).ok();
+                        ctx.vm.open_files.insert(raf_id, file);
+                        r
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            if let Some(n) = read_ok {
+                if n == 0 {
+                    return Some(Ok(Some(0xffffffff)));
+                }
+                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(arr_id) {
+                    let start = (offset + position) as usize;
+                    for i in 0..n {
+                        if start + i < b.len() {
+                            b[start + i] = read_buf[i] as i8;
                         }
                     }
                 }
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(buf_id) {
+                    fields.insert("_position".to_string(), position + n as u32);
+                }
+                let new_pos = pos + n as u64;
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(raf_id) {
+                    fields.insert("pos".to_string(), (new_pos & 0xffffffff) as u32);
+                    fields.insert("pos_hi".to_string(), (new_pos >> 32) as u32);
+                }
+                return Some(Ok(Some(n as u64)));
             }
             Some(Ok(Some(0xffffffff)))
         }
@@ -808,26 +824,44 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
                 _ => Vec::new(),
             };
-            if let Some(path) = path_opt {
-                use std::io::{Seek, Write};
-                if let Ok(mut file) = std::fs::OpenOptions::new().write(true).open(&path) {
-                    if file.seek(std::io::SeekFrom::Start(pos)).is_ok() {
-                        let _ = file.write_all(&slice);
-                        if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(buf_id) {
-                            fields.insert("_position".to_string(), position + rem as u32);
-                        }
-                        let new_pos = pos + rem as u64;
-                        if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(raf_id) {
-                            fields.insert("pos".to_string(), (new_pos & 0xffffffff) as u32);
-                            fields.insert("pos_hi".to_string(), (new_pos >> 32) as u32);
-                        }
-                        return Some(Ok(Some(rem as u64)));
-                    }
+            use std::io::{Seek, Write};
+            let written = if let Some(file) = ctx.vm.open_files.get_mut(&raf_id) {
+                let _ = file.seek(std::io::SeekFrom::Start(pos));
+                file.write_all(&slice).is_ok()
+            } else if let Some(ref path) = path_opt {
+                if let Ok(mut file) = std::fs::OpenOptions::new().write(true).open(path) {
+                    let _ = file.seek(std::io::SeekFrom::Start(pos));
+                    let ok = file.write_all(&slice).is_ok();
+                    ctx.vm.open_files.insert(raf_id, file);
+                    ok
+                } else {
+                    false
                 }
+            } else {
+                false
+            };
+            if written {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(buf_id) {
+                    fields.insert("_position".to_string(), position + rem as u32);
+                }
+                let new_pos = pos + rem as u64;
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(raf_id) {
+                    fields.insert("pos".to_string(), (new_pos & 0xffffffff) as u32);
+                    fields.insert("pos_hi".to_string(), (new_pos >> 32) as u32);
+                }
+                return Some(Ok(Some(rem as u64)));
             }
             Some(Ok(Some(0)))
         }
-        ("java/nio/channels/FileChannel", "close") => Some(Ok(None)),
+        ("java/nio/channels/FileChannel", "close") => {
+            let this_id = ctx.this();
+            let raf_id = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("raf").copied().unwrap_or(0),
+                _ => 0,
+            };
+            ctx.vm.open_files.remove(&raf_id);
+            Some(Ok(None))
+        }
         ("java/nio/file/Paths", "get") => {
             let first_id = ctx.this();
             let mut path_str = ctx.vm.heap.get_string(first_id)

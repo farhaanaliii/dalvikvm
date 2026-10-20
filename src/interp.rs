@@ -299,7 +299,7 @@ fn execute_method_internal(
                 Opcode::ConstString | Opcode::ConstStringJumbo => {
                     let text = dex.get_string(insn.index)
                         .ok_or_else(|| format!("Invalid string index {}", insn.index))?;
-                    let obj_id = vm.heap.alloc_string(text);
+                    let obj_id = vm.get_or_create_interned_string(text);
                     frame.set_reg(insn.va, obj_id);
                 }
 
