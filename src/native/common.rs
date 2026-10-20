@@ -102,6 +102,18 @@ pub fn format_arg(vm: &Vm, shorty: &str, args: &[u32]) -> String {
                     Some(DalvikObject::Native(NativeResource::IntStream(s))) => {
                         format!("IntStream(len={})@{:x}", s.len(), id)
                     }
+                    Some(DalvikObject::Native(NativeResource::LongStream(s))) => {
+                        format!("LongStream(len={})@{:x}", s.len(), id)
+                    }
+                    Some(DalvikObject::Native(NativeResource::Crc32(_))) => {
+                        format!("CRC32@{:x}", id)
+                    }
+                    Some(DalvikObject::Native(NativeResource::Deflater(_))) => {
+                        format!("Deflater@{:x}", id)
+                    }
+                    Some(DalvikObject::Native(NativeResource::Inflater(_))) => {
+                        format!("Inflater@{:x}", id)
+                    }
                     None => "null".to_string(),
                 }
             }
@@ -126,13 +138,37 @@ pub fn objects_equal(vm: &Vm, a: u32, b: u32) -> bool {
         return false;
     }
     match (vm.heap.get(a), vm.heap.get(b)) {
+        (Some(DalvikObject::Class(s1)), Some(DalvikObject::Class(s2))) => {
+            s1.trim_matches(['L', ';']).replace('.', "/") == s2.trim_matches(['L', ';']).replace('.', "/")
+        }
         (Some(DalvikObject::String(s1)), Some(DalvikObject::String(s2))) => s1 == s2,
+        (Some(DalvikObject::String(s1)), Some(DalvikObject::Instance { fields: f2, .. })) => {
+            if let Some(&n2) = f2.get("name") {
+                if let Some(s2) = vm.heap.get_string(n2) {
+                    return s1.eq_ignore_ascii_case(s2);
+                }
+            }
+            false
+        }
+        (Some(DalvikObject::Instance { fields: f1, .. }), Some(DalvikObject::String(s2))) => {
+            if let Some(&n1) = f1.get("name") {
+                if let Some(s1) = vm.heap.get_string(n1) {
+                    return s1.eq_ignore_ascii_case(s2);
+                }
+            }
+            false
+        }
         (
             Some(DalvikObject::Instance { fields: f1, .. }),
             Some(DalvikObject::Instance { fields: f2, .. }),
         ) => {
             if let (Some(&v1), Some(&v2)) = (f1.get("value"), f2.get("value")) {
                 v1 == v2
+            } else if let (Some(&n1), Some(&n2)) = (f1.get("name"), f2.get("name")) {
+                match (vm.heap.get_string(n1), vm.heap.get_string(n2)) {
+                    (Some(s1), Some(s2)) => s1.eq_ignore_ascii_case(s2),
+                    _ => n1 == n2,
+                }
             } else {
                 false
             }
@@ -144,11 +180,15 @@ pub fn objects_equal(vm: &Vm, a: u32, b: u32) -> bool {
 pub fn string_arg(vm: &Vm, id: u32) -> String {
     match vm.heap.get(id) {
         Some(DalvikObject::String(s)) => s.clone(),
-        Some(DalvikObject::Instance { fields, .. }) => fields
-            .get("value")
-            .and_then(|&vid| vm.heap.get_string(vid))
-            .unwrap_or("")
-            .to_string(),
+        Some(DalvikObject::Instance { fields, .. }) => {
+            if let Some(&vid) = fields.get("value") {
+                vm.heap.get_string(vid).unwrap_or("").to_string()
+            } else if let Some(&nid) = fields.get("name") {
+                vm.heap.get_string(nid).unwrap_or("").to_string()
+            } else {
+                String::new()
+            }
+        }
         Some(DalvikObject::Array { data, .. }) => match data {
             ArrayData::Char(chars) => chars
                 .iter()

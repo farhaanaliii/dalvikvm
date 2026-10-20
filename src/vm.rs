@@ -48,6 +48,10 @@ pub enum NativeResource {
     Buffer(Vec<u8>),
     Stream(Vec<u32>),
     IntStream(Vec<u32>),
+    LongStream(Vec<u64>),
+    Crc32(crc32fast::Hasher),
+    Deflater(std::sync::Arc<std::sync::Mutex<flate2::Compress>>),
+    Inflater(std::sync::Arc<std::sync::Mutex<flate2::Decompress>>),
 }
 
 #[derive(Debug, Clone)]
@@ -206,6 +210,7 @@ pub struct Vm {
     pub properties: HashMap<String, String>,
     pub initialized_classes: std::collections::HashSet<String>,
     pub enum_values: HashMap<String, Vec<ObjectId>>,
+    pub class_objects: HashMap<String, ObjectId>,
     pub call_stack: Vec<StackFrameInfo>,
     pub exception_traces: HashMap<ObjectId, Vec<StackFrameInfo>>,
     pub inline_cache: HashMap<(usize, usize), InlineCacheEntry>,
@@ -439,10 +444,26 @@ impl Vm {
             properties: props,
             initialized_classes: std::collections::HashSet::new(),
             enum_values,
+            class_objects: HashMap::new(),
             call_stack: Vec::new(),
             exception_traces: HashMap::new(),
             inline_cache: HashMap::new(),
         }
+    }
+
+    pub fn get_or_create_class_object(&mut self, desc: &str) -> ObjectId {
+        let norm = desc.trim_matches(['L', ';']).replace('.', "/");
+        if let Some(&id) = self.class_objects.get(&norm) {
+            return id;
+        }
+        let formatted = if desc.starts_with('[') {
+            desc.to_string()
+        } else {
+            format!("L{};", norm)
+        };
+        let id = self.heap.alloc(DalvikObject::Class(formatted));
+        self.class_objects.insert(norm, id);
+        id
     }
 
     pub fn push_frame(&mut self, class_name: &str, method_name: &str) {
