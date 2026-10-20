@@ -2,6 +2,7 @@ pub mod common;
 pub mod context;
 pub mod io;
 pub mod lang;
+pub mod math;
 pub mod net;
 pub mod nio;
 pub mod security;
@@ -48,6 +49,8 @@ pub fn invoke_native(
         net::invoke(&mut ctx)
     } else if clean_class.starts_with("java/text/") {
         text::invoke(&mut ctx)
+    } else if clean_class.starts_with("java/math/") {
+        math::invoke(&mut ctx)
     } else {
         None
     };
@@ -109,6 +112,13 @@ pub fn invoke_native(
         }
         "toString" => {
             let this_id = args.first().copied().unwrap_or(0);
+            if clean_class == "java/util/jar/Attributes$Name" {
+                if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+                    if let Some(&name_id) = fields.get("name") {
+                        return Ok(Some(name_id as u64));
+                    }
+                }
+            }
             let s = format!("{}@{:x}", clean_class.replace('/', "."), this_id);
             let id = vm.heap.alloc_string(&s);
             Ok(Some(id as u64))
