@@ -19,6 +19,19 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             let text = if ctx.args.len() <= 1 {
                 "".to_string()
+            } else if ctx.shorty.starts_with("VL") || ctx.shorty == "L" {
+                let obj_id = ctx.args[1];
+                if obj_id == 0 {
+                    "null".to_string()
+                } else if let Some(DalvikObject::String(s)) = ctx.vm.heap.get(obj_id) {
+                    s.clone()
+                } else if let Some(s) = ctx.vm.heap.get_string(obj_id) {
+                    s.to_string()
+                } else if let Ok(s_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, "toString", &[]) {
+                    ctx.vm.heap.get_string(s_id as u32).unwrap_or("").to_string()
+                } else {
+                    format_arg(ctx.vm, ctx.shorty, &ctx.args[1..])
+                }
             } else {
                 format_arg(ctx.vm, ctx.shorty, &ctx.args[1..])
             };
@@ -41,6 +54,19 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             let text = if ctx.args.len() <= 1 {
                 "".to_string()
+            } else if ctx.shorty.starts_with("VL") || ctx.shorty == "L" {
+                let obj_id = ctx.args[1];
+                if obj_id == 0 {
+                    "null".to_string()
+                } else if let Some(DalvikObject::String(s)) = ctx.vm.heap.get(obj_id) {
+                    s.clone()
+                } else if let Some(s) = ctx.vm.heap.get_string(obj_id) {
+                    s.to_string()
+                } else if let Ok(s_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, "toString", &[]) {
+                    ctx.vm.heap.get_string(s_id as u32).unwrap_or("").to_string()
+                } else {
+                    format_arg(ctx.vm, ctx.shorty, &ctx.args[1..])
+                }
             } else {
                 format_arg(ctx.vm, ctx.shorty, &ctx.args[1..])
             };
