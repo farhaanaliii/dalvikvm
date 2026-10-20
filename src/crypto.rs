@@ -1,24 +1,56 @@
 use base64::prelude::*;
-use rsa::pkcs1::DecodeRsaPrivateKey;
-use rsa::pkcs8::DecodePrivateKey;
-use rsa::pkcs1v15::SigningKey;
-use rsa::signature::{SignatureEncoding, Signer};
-use rsa::RsaPrivateKey;
-use sha2::Sha256;
+use rsa::pkcs1::{DecodeRsaPrivateKey, DecodeRsaPublicKey};
+use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey};
+use rsa::pkcs1v15::{SigningKey, VerifyingKey};
+use rsa::signature::{SignatureEncoding, Signer, Verifier};
+use rsa::{RsaPrivateKey, RsaPublicKey};
+use sha2::{Sha256, Sha512};
 
 use crate::vm::{ArrayData, DalvikObject, Vm};
 
-pub fn sign_rsa_pkcs1v15_sha256(key_der: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
+pub fn sign_rsa_pkcs1v15(key_der: &[u8], data: &[u8], alg: &str) -> Result<Vec<u8>, String> {
     let key = RsaPrivateKey::from_pkcs8_der(key_der)
         .or_else(|_| RsaPrivateKey::from_pkcs1_der(key_der))
         .map_err(|e| format!("Failed to parse RSA private key: {e}"))?;
-    let signing_key = SigningKey::<Sha256>::new(key);
-    let signature = signing_key.sign(data);
-    Ok(signature.to_vec())
+    let alg_lower = alg.to_ascii_lowercase();
+    if alg_lower.contains("sha1") {
+        let signing_key = SigningKey::<sha1::Sha1>::new(key);
+        Ok(signing_key.sign(data).to_vec())
+    } else if alg_lower.contains("sha512") {
+        let signing_key = SigningKey::<Sha512>::new(key);
+        Ok(signing_key.sign(data).to_vec())
+    } else {
+        let signing_key = SigningKey::<Sha256>::new(key);
+        Ok(signing_key.sign(data).to_vec())
+    }
+}
+
+pub fn verify_rsa_pkcs1v15(pubkey_der: &[u8], data: &[u8], signature: &[u8], alg: &str) -> Result<bool, String> {
+    let key = RsaPublicKey::from_public_key_der(pubkey_der)
+        .or_else(|_| RsaPublicKey::from_pkcs1_der(pubkey_der))
+        .map_err(|e| format!("Failed to parse RSA public key: {e}"))?;
+    let rsa_sig = rsa::pkcs1v15::Signature::try_from(signature)
+        .map_err(|e| format!("Invalid signature format: {e}"))?;
+    let alg_lower = alg.to_ascii_lowercase();
+    if alg_lower.contains("sha1") {
+        let verifying_key = VerifyingKey::<sha1::Sha1>::new(key);
+        Ok(verifying_key.verify(data, &rsa_sig).is_ok())
+    } else if alg_lower.contains("sha512") {
+        let verifying_key = VerifyingKey::<Sha512>::new(key);
+        Ok(verifying_key.verify(data, &rsa_sig).is_ok())
+    } else {
+        let verifying_key = VerifyingKey::<Sha256>::new(key);
+        Ok(verifying_key.verify(data, &rsa_sig).is_ok())
+    }
+}
+
+pub fn sign_rsa_pkcs1v15_sha256(key_der: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
+    sign_rsa_pkcs1v15(key_der, data, "SHA256withRSA")
 }
 
 pub struct X509CertInfo {
     pub raw_der: Vec<u8>,
+    pub serial_number: Vec<u8>,
     pub subject_public_key_info: Vec<u8>,
     pub subject_dn: String,
     pub issuer_dn: String,
@@ -101,6 +133,21 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
 
         let sig_alg_id = vm.heap.alloc_string(&ci.sig_alg_name);
         fields.insert("sigAlgName".to_string(), sig_alg_id);
+
+        let serial_i8: Vec<i8> = ci.serial_number.iter().map(|&b| b as i8).collect();
+        let serial_arr_id = vm.heap.alloc(DalvikObject::Array {
+            element_type: "B".to_string(),
+            data: ArrayData::Byte(serial_i8),
+        });
+        let serial_obj = vm.heap.alloc(DalvikObject::Instance {
+            class_name: "Ljava/math/BigInteger;".to_string(),
+            fields: {
+                let mut f = std::collections::HashMap::new();
+                f.insert("bytes".to_string(), serial_arr_id);
+                f
+            },
+        });
+        fields.insert("serialNumber".to_string(), serial_obj);
     }
     vm.heap.alloc(DalvikObject::Instance {
         class_name: "Ljava/security/cert/X509Certificate;".to_string(),
@@ -157,9 +204,13 @@ pub fn parse_x509_cert(input: &[u8]) -> Option<X509CertInfo> {
         off += vlen;
     }
 
+    let mut serial_number = Vec::new();
     if off < tbs_end && der_bytes[off] == 0x02 {
         off += 1;
         let slen = parse_der_len(&der_bytes, &mut off)?;
+        if off + slen <= der_bytes.len() {
+            serial_number = der_bytes[off..off + slen].to_vec();
+        }
         off += slen;
     }
 
@@ -211,6 +262,7 @@ pub fn parse_x509_cert(input: &[u8]) -> Option<X509CertInfo> {
 
     Some(X509CertInfo {
         raw_der: der_bytes,
+        serial_number,
         subject_public_key_info: spki,
         subject_dn,
         issuer_dn,

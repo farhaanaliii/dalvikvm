@@ -1,4 +1,7 @@
 use sha2::Digest;
+use rsa::pkcs1::DecodeRsaPublicKey;
+use rsa::pkcs8::DecodePublicKey;
+use rsa::traits::PublicKeyParts;
 
 use crate::vm::{ArrayData, DalvikObject, NativeResource};
 use super::common::{to_i8_vec, to_u8_vec};
@@ -56,10 +59,42 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             });
             Some(Ok(Some(id as u64)))
         }
+        ("java/security/KeyFactory", "generatePublic") => {
+            let spec_id = ctx.arg(1);
+            let key_bytes_id = match ctx.vm.heap.get(spec_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields
+                        .get("keyBytes")
+                        .or_else(|| fields.get("encoded"))
+                        .copied()
+                        .unwrap_or(0)
+                }
+                _ => 0,
+            };
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("encoded".to_string(), key_bytes_id);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/security/interfaces/RSAPublicKey;".to_string(),
+                fields,
+            });
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/security/spec/X509EncodedKeySpec", "<init>") => {
+            let this_id = ctx.this();
+            let key_id = ctx.arg(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("keyBytes".to_string(), key_id);
+                fields.insert("encoded".to_string(), key_id);
+            }
+            Some(Ok(None))
+        }
         ("java/security/Signature", "getInstance") => {
+            let alg_id = ctx.arg(1);
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("algorithm".to_string(), alg_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/security/Signature;".to_string(),
-                fields: std::collections::HashMap::new(),
+                fields,
             });
             Some(Ok(Some(id as u64)))
         }
@@ -76,6 +111,28 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(None))
         }
+        ("java/security/Signature", "initVerify") => {
+            let this_id = ctx.this();
+            let arg1 = ctx.arg(1);
+            let pubkey_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(arg1) {
+                if let Some(&pk) = fields.get("publicKey") {
+                    pk
+                } else {
+                    arg1
+                }
+            } else {
+                arg1
+            };
+            let buf_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: "B".to_string(),
+                data: ArrayData::Byte(Vec::new()),
+            });
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("publicKey".to_string(), pubkey_id);
+                fields.insert("data".to_string(), buf_id);
+            }
+            Some(Ok(None))
+        }
         ("java/security/Signature", "update") => {
             let this_id = ctx.this();
             let data_id = ctx.arg(1);
@@ -87,12 +144,46 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     if ctx.args.len() >= 4 {
                         let off = ctx.arg(2) as usize;
                         let len = ctx.arg(3) as usize;
-                        b.iter().skip(off).take(len).copied().collect()
+                        let end = (off + len).min(b.len());
+                        if off < b.len() {
+                            b[off..end].to_vec()
+                        } else {
+                            Vec::new()
+                        }
                     } else {
                         b.clone()
                     }
                 }
-                _ => Vec::new(),
+                Some(DalvikObject::Instance { class_name, fields }) if class_name == "Ljava/nio/ByteBuffer;" => {
+                    let arr_id = fields.get("_array").copied().unwrap_or(0);
+                    let offset = fields.get("_offset").copied().unwrap_or(0) as usize;
+                    let position = fields.get("_position").copied().unwrap_or(0) as usize;
+                    let limit = fields.get("_limit").copied().unwrap_or(0) as usize;
+                    let rem = limit.saturating_sub(position);
+                    let bytes = match ctx.vm.heap.get(arr_id) {
+                        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+                            let start = offset + position;
+                            let end = (start + rem).min(b.len());
+                            if start < b.len() {
+                                b[start..end].to_vec()
+                            } else {
+                                Vec::new()
+                            }
+                        }
+                        _ => Vec::new(),
+                    };
+                    if let Some(DalvikObject::Instance { fields: buf_fields, .. }) = ctx.vm.heap.get_mut(data_id) {
+                        buf_fields.insert("_position".to_string(), limit as u32);
+                    }
+                    bytes
+                }
+                _ => {
+                    if ctx.shorty == "VB" || ctx.shorty.starts_with("VB") {
+                        vec![data_id as i8]
+                    } else {
+                        Vec::new()
+                    }
+                }
             };
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 let buf_id = fields.get("data").copied().unwrap_or(0);
@@ -108,13 +199,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/security/Signature", "sign") => {
             let this_id = ctx.this();
-            let (key_bytes_id, data_buf_id) = match ctx.vm.heap.get(this_id) {
+            let (key_bytes_id, data_buf_id, alg_id) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => (
                     fields.get("privateKey").copied().unwrap_or(0),
                     fields.get("data").copied().unwrap_or(0),
+                    fields.get("algorithm").copied().unwrap_or(0),
                 ),
-                _ => (0, 0),
+                _ => (0, 0, 0),
             };
+            let alg = ctx.vm.heap.get_string(alg_id).unwrap_or("SHA256withRSA");
             let key_der: Vec<u8> = match ctx.vm.heap.get(key_bytes_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     let kb_id = fields.get("keyBytes").copied().unwrap_or(0);
@@ -135,16 +228,95 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }) => b.iter().map(|&x| x as u8).collect(),
                 _ => Vec::new(),
             };
-            let sig_bytes = match crate::crypto::sign_rsa_pkcs1v15_sha256(&key_der, &data) {
+            let sig_bytes = match crate::crypto::sign_rsa_pkcs1v15(&key_der, &data, alg) {
                 Ok(b) => b,
                 Err(e) => return Some(Err(e)),
             };
+            if ctx.args.len() >= 4 {
+                let out_id = ctx.arg(1);
+                let off = ctx.arg(2) as usize;
+                let len = ctx.arg(3) as usize;
+                if let Some(DalvikObject::Array {
+                    data: ArrayData::Byte(dst),
+                    ..
+                }) = ctx.vm.heap.get_mut(out_id)
+                {
+                    let to_copy = len.min(sig_bytes.len());
+                    for i in 0..to_copy {
+                        if off + i < dst.len() {
+                            dst[off + i] = sig_bytes[i] as i8;
+                        }
+                    }
+                    return Some(Ok(Some(to_copy as u64)));
+                }
+                return Some(Ok(Some(0)));
+            }
             let sig_i8: Vec<i8> = sig_bytes.iter().map(|&b| b as i8).collect();
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: "B".to_string(),
                 data: ArrayData::Byte(sig_i8),
             });
             Some(Ok(Some(arr_id as u64)))
+        }
+        ("java/security/Signature", "verify") => {
+            let this_id = ctx.this();
+            let sig_arr_id = ctx.arg(1);
+            let (pubkey_id, data_buf_id, alg_id) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("publicKey").copied().unwrap_or(0),
+                    fields.get("data").copied().unwrap_or(0),
+                    fields.get("algorithm").copied().unwrap_or(0),
+                ),
+                _ => (0, 0, 0),
+            };
+            let alg = ctx.vm.heap.get_string(alg_id).unwrap_or("SHA256withRSA");
+            let pubkey_der: Vec<u8> = match ctx.vm.heap.get(pubkey_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let enc_id = fields
+                        .get("encoded")
+                        .or_else(|| fields.get("keyBytes"))
+                        .copied()
+                        .unwrap_or(0);
+                    match ctx.vm.heap.get(enc_id) {
+                        Some(DalvikObject::Array {
+                            data: ArrayData::Byte(b),
+                            ..
+                        }) => b.iter().map(|&x| x as u8).collect(),
+                        _ => Vec::new(),
+                    }
+                }
+                Some(DalvikObject::Array {
+                    data: ArrayData::Byte(b),
+                    ..
+                }) => b.iter().map(|&x| x as u8).collect(),
+                _ => Vec::new(),
+            };
+            let data: Vec<u8> = match ctx.vm.heap.get(data_buf_id) {
+                Some(DalvikObject::Array {
+                    data: ArrayData::Byte(b),
+                    ..
+                }) => b.iter().map(|&x| x as u8).collect(),
+                _ => Vec::new(),
+            };
+            let sig_bytes: Vec<u8> = match ctx.vm.heap.get(sig_arr_id) {
+                Some(DalvikObject::Array {
+                    data: ArrayData::Byte(b),
+                    ..
+                }) => b.iter().map(|&x| x as u8).collect(),
+                _ => Vec::new(),
+            };
+            let (off, len) = if ctx.args.len() >= 4 {
+                (ctx.arg(2) as usize, ctx.arg(3) as usize)
+            } else {
+                (0, sig_bytes.len())
+            };
+            let sig_slice = if off + len <= sig_bytes.len() {
+                &sig_bytes[off..off + len]
+            } else {
+                &sig_bytes[..]
+            };
+            let verified = crate::crypto::verify_rsa_pkcs1v15(&pubkey_der, &data, sig_slice, alg).unwrap_or(false);
+            Some(Ok(Some(if verified { 1 } else { 0 })))
         }
         ("java/security/cert/CertificateFactory", "getInstance") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -266,6 +438,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             Some(Ok(Some(id as u64)))
         }
+        ("java/security/cert/X509Certificate", "getSerialNumber") => {
+            let this_id = ctx.this();
+            let sn = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("serialNumber").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Some(Ok(Some(sn as u64)))
+        }
         ("java/security/Principal", "getName")
         | ("javax/security/auth/x500/X500Principal", "getName") => {
             let this_id = ctx.this();
@@ -298,6 +480,83 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             Some(Ok(Some(enc_id as u64)))
         }
+        ("java/security/interfaces/RSAPublicKey", "getModulus")
+        | ("java/security/interfaces/RSAKey", "getModulus")
+        | ("java/security/PublicKey", "getModulus") => {
+            let this_id = ctx.this();
+            let enc_id = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    if let Some(&mod_id) = fields.get("modulus") {
+                        if mod_id != 0 {
+                            return Some(Ok(Some(mod_id as u64)));
+                        }
+                    }
+                    fields.get("encoded").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            let enc_bytes = match ctx.vm.heap.get(enc_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+                    b.iter().map(|&x| x as u8).collect::<Vec<u8>>()
+                }
+                _ => Vec::new(),
+            };
+            if let Ok(key) = rsa::RsaPublicKey::from_public_key_der(&enc_bytes)
+                .or_else(|_| rsa::RsaPublicKey::from_pkcs1_der(&enc_bytes))
+            {
+                let n_bytes = key.n().to_bytes_be();
+                let i8_vec: Vec<i8> = n_bytes.into_iter().map(|b| b as i8).collect();
+                let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                    element_type: "B".to_string(),
+                    data: ArrayData::Byte(i8_vec),
+                });
+                let mut fields = std::collections::HashMap::new();
+                fields.insert("bytes".to_string(), arr_id);
+                let bi_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "Ljava/math/BigInteger;".to_string(),
+                    fields,
+                });
+                if let Some(DalvikObject::Instance { fields: this_fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    this_fields.insert("modulus".to_string(), bi_id);
+                }
+                return Some(Ok(Some(bi_id as u64)));
+            }
+            Some(Ok(Some(0)))
+        }
+        ("java/security/interfaces/RSAPublicKey", "getPublicExponent")
+        | ("java/security/PublicKey", "getPublicExponent") => {
+            let this_id = ctx.this();
+            let enc_id = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("encoded").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            let enc_bytes = match ctx.vm.heap.get(enc_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+                    b.iter().map(|&x| x as u8).collect::<Vec<u8>>()
+                }
+                _ => Vec::new(),
+            };
+            if let Ok(key) = rsa::RsaPublicKey::from_public_key_der(&enc_bytes)
+                .or_else(|_| rsa::RsaPublicKey::from_pkcs1_der(&enc_bytes))
+            {
+                let e_bytes = key.e().to_bytes_be();
+                let i8_vec: Vec<i8> = e_bytes.into_iter().map(|b| b as i8).collect();
+                let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                    element_type: "B".to_string(),
+                    data: ArrayData::Byte(i8_vec),
+                });
+                let mut fields = std::collections::HashMap::new();
+                fields.insert("bytes".to_string(), arr_id);
+                let bi_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "Ljava/math/BigInteger;".to_string(),
+                    fields,
+                });
+                return Some(Ok(Some(bi_id as u64)));
+            }
+            Some(Ok(Some(0)))
+        }
         ("java/security/MessageDigest", "getInstance") => {
             let algo_id = ctx.this();
             let algo = ctx.vm.heap.get_string(algo_id).unwrap_or("SHA-256").to_string();
@@ -309,24 +568,61 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/security/MessageDigest", "update") => {
             let this_id = ctx.this();
-            let arr_id = ctx.arg(1);
-            if let Some(DalvikObject::Array {
-                data: ArrayData::Byte(bytes),
-                ..
-            }) = ctx.vm.heap.get(arr_id)
-            {
-                let u8_bytes = to_u8_vec(bytes);
-                if let Some(DalvikObject::Native(NativeResource::Hasher(_, buffer))) =
-                    ctx.vm.heap.get_mut(this_id)
-                {
-                    buffer.extend_from_slice(&u8_bytes);
+            let arg1 = ctx.arg(1);
+            let bytes_to_add: Vec<u8> = match ctx.vm.heap.get(arg1) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) => {
+                    if ctx.args.len() >= 4 {
+                        let off = ctx.arg(2) as usize;
+                        let len = ctx.arg(3) as usize;
+                        let end = (off + len).min(bytes.len());
+                        if off < bytes.len() {
+                            bytes[off..end].iter().map(|&x| x as u8).collect()
+                        } else {
+                            Vec::new()
+                        }
+                    } else {
+                        to_u8_vec(bytes)
+                    }
                 }
+                Some(DalvikObject::Instance { class_name, fields }) if class_name == "Ljava/nio/ByteBuffer;" => {
+                    let arr_id = fields.get("_array").copied().unwrap_or(0);
+                    let offset = fields.get("_offset").copied().unwrap_or(0) as usize;
+                    let position = fields.get("_position").copied().unwrap_or(0) as usize;
+                    let limit = fields.get("_limit").copied().unwrap_or(0) as usize;
+                    let rem = limit.saturating_sub(position);
+                    let bytes = match ctx.vm.heap.get(arr_id) {
+                        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+                            let start = offset + position;
+                            let end = (start + rem).min(b.len());
+                            if start < b.len() {
+                                b[start..end].iter().map(|&x| x as u8).collect()
+                            } else {
+                                Vec::new()
+                            }
+                        }
+                        _ => Vec::new(),
+                    };
+                    if let Some(DalvikObject::Instance { fields: buf_fields, .. }) = ctx.vm.heap.get_mut(arg1) {
+                        buf_fields.insert("_position".to_string(), limit as u32);
+                    }
+                    bytes
+                }
+                _ => {
+                    if ctx.shorty == "VB" || ctx.shorty.starts_with("VB") {
+                        vec![arg1 as u8]
+                    } else {
+                        Vec::new()
+                    }
+                }
+            };
+            if let Some(DalvikObject::Native(NativeResource::Hasher(_, buffer))) = ctx.vm.heap.get_mut(this_id) {
+                buffer.extend_from_slice(&bytes_to_add);
             }
             Some(Ok(None))
         }
         ("java/security/MessageDigest", "digest") => {
             let this_id = ctx.this();
-            if ctx.args.len() > 1 {
+            if ctx.args.len() == 2 {
                 let arr_id = ctx.args[1];
                 if let Some(DalvikObject::Array {
                     data: ArrayData::Byte(bytes),
@@ -350,6 +646,26 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
                 _ => Vec::new(),
             };
+
+            if ctx.args.len() >= 4 {
+                let out_id = ctx.arg(1);
+                let off = ctx.arg(2) as usize;
+                let len = ctx.arg(3) as usize;
+                if let Some(DalvikObject::Array {
+                    data: ArrayData::Byte(dst),
+                    ..
+                }) = ctx.vm.heap.get_mut(out_id)
+                {
+                    let to_copy = len.min(result_bytes.len());
+                    for i in 0..to_copy {
+                        if off + i < dst.len() {
+                            dst[off + i] = result_bytes[i] as i8;
+                        }
+                    }
+                    return Some(Ok(Some(to_copy as u64)));
+                }
+                return Some(Ok(Some(0)));
+            }
 
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: "B".to_string(),
