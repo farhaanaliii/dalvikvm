@@ -5,6 +5,7 @@ use crate::native::invoke_native;
 use crate::opcode::{DecodedInsn, Opcode};
 use crate::vm::{ArrayData, CallFrame, DalvikObject, InlineCacheEntry, Vm, FAULT_REPORT_MARKER};
 
+#[inline]
 pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), String> {
     if vm.initialized_classes.contains(class_name) {
         return Ok(());
@@ -680,19 +681,18 @@ fn execute_method_internal(
                     let obj_id = frame.get_reg(insn.vb);
                     let (_, _, field_name) = dex.get_field(insn.index)
                         .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
-                    let low = match vm.heap.get(obj_id) {
+                    let val = match vm.heap.get(obj_id) {
                         Some(DalvikObject::Instance { fields, .. }) => {
-                            fields.get(field_name).copied().unwrap_or(0) as u64
+                            let low = fields.get(field_name).copied().unwrap_or(0) as u64;
+                            let mut high_key = String::with_capacity(field_name.len() + 5);
+                            high_key.push_str(field_name);
+                            high_key.push_str("_high");
+                            let high = fields.get(&high_key).copied().unwrap_or(0) as u64;
+                            low | (high << 32)
                         }
                         _ => 0,
                     };
-                    let high = match vm.heap.get(obj_id) {
-                        Some(DalvikObject::Instance { fields, .. }) => {
-                            fields.get(&format!("{}_high", field_name)).copied().unwrap_or(0) as u64
-                        }
-                        _ => 0,
-                    };
-                    frame.set_wide(insn.va, low | (high << 32));
+                    frame.set_wide(insn.va, val);
                 }
 
                 Opcode::Iput
@@ -706,7 +706,11 @@ fn execute_method_internal(
                     let (_, _, field_name) = dex.get_field(insn.index)
                         .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
                     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
-                        fields.insert(field_name.to_string(), val);
+                        if let Some(entry) = fields.get_mut(field_name) {
+                            *entry = val;
+                        } else {
+                            fields.insert(field_name.to_string(), val);
+                        }
                     }
                 }
 
@@ -716,8 +720,21 @@ fn execute_method_internal(
                     let (_, _, field_name) = dex.get_field(insn.index)
                         .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
                     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
-                        fields.insert(field_name.to_string(), (val & 0xffffffff) as u32);
-                        fields.insert(format!("{}_high", field_name), ((val >> 32) & 0xffffffff) as u32);
+                        let low = (val & 0xffffffff) as u32;
+                        let high = ((val >> 32) & 0xffffffff) as u32;
+                        if let Some(entry) = fields.get_mut(field_name) {
+                            *entry = low;
+                        } else {
+                            fields.insert(field_name.to_string(), low);
+                        }
+                        let mut high_key = String::with_capacity(field_name.len() + 5);
+                        high_key.push_str(field_name);
+                        high_key.push_str("_high");
+                        if let Some(entry) = fields.get_mut(&high_key) {
+                            *entry = high;
+                        } else {
+                            fields.insert(high_key, high);
+                        }
                     }
                 }
 
