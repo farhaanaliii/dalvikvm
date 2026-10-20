@@ -201,6 +201,7 @@ pub struct StackFrameInfo {
     pub class_name: String,
     pub method_name: String,
     pub pc: usize,
+    pub debug_info_off: u32,
 }
 
 pub struct Vm {
@@ -506,11 +507,12 @@ impl Vm {
         id
     }
 
-    pub fn push_frame(&mut self, class_name: &str, method_name: &str) {
+    pub fn push_frame(&mut self, class_name: &str, method_name: &str, debug_info_off: u32) {
         self.call_stack.push(StackFrameInfo {
             class_name: class_name.to_string(),
             method_name: method_name.to_string(),
             pc: 0,
+            debug_info_off,
         });
         self.call_depth = self.call_stack.len();
     }
@@ -528,15 +530,53 @@ impl Vm {
 
     pub fn record_exception_trace(&mut self, ex_id: ObjectId) {
         if !self.exception_traces.contains_key(&ex_id) {
-            self.exception_traces.insert(ex_id, self.call_stack.clone());
+            let mut frames = self.call_stack.clone();
+            while let Some(top) = frames.last() {
+                if top.method_name == "<init>" {
+                    frames.pop();
+                } else {
+                    break;
+                }
+            }
+            if frames.is_empty() {
+                frames = self.call_stack.clone();
+            }
+            self.exception_traces.insert(ex_id, frames);
         }
+    }
+
+    pub fn resolve_frame_location(&self, frame: &StackFrameInfo) -> (String, Option<u32>) {
+        let clean_cls = frame.class_name.trim_matches(['L', ';']).replace('/', ".");
+        for dex in &self.dex_files {
+            if let Some(src) = dex.get_source_file(&frame.class_name) {
+                let line = if frame.debug_info_off != 0 {
+                    dex.get_line_number(frame.debug_info_off, frame.pc)
+                } else {
+                    None
+                };
+                return (src.to_string(), line);
+            }
+        }
+        let simple_name = clean_cls.rsplit('.').next().unwrap_or(&clean_cls);
+        let default_source = format!("{}.java", simple_name.split('$').next().unwrap_or(simple_name));
+        (default_source, None)
+    }
+
+    pub fn format_frame(&self, frame: &StackFrameInfo) -> String {
+        let clean_cls = frame.class_name.trim_matches(['L', ';']).replace('/', ".");
+        let (source_file, line_num) = self.resolve_frame_location(frame);
+        let loc = match line_num {
+            Some(line) => format!("{}:{}", source_file, line),
+            None if !source_file.is_empty() => source_file,
+            None => "Unknown Source".to_string(),
+        };
+        format!("\tat {}.{}({}) [pc {}]\n", clean_cls, frame.method_name, loc, frame.pc)
     }
 
     pub fn format_stack_trace(&self) -> String {
         let mut s = String::new();
         for frame in self.call_stack.iter().rev() {
-            let clean_cls = frame.class_name.trim_matches(['L', ';']).replace('/', ".");
-            s.push_str(&format!("\tat {}.{}(pc {})\n", clean_cls, frame.method_name, frame.pc));
+            s.push_str(&self.format_frame(frame));
         }
         s
     }
@@ -546,45 +586,34 @@ impl Vm {
         let mut curr_id = ex_id;
         let mut depth = 0;
         let mut visited = std::collections::HashSet::new();
-        while curr_id != 0 && depth < 10 && visited.insert(curr_id) {
+        while curr_id != 0 && depth < 20 && visited.insert(curr_id) {
             if let Some(DalvikObject::Instance { class_name, fields }) = self.heap.get(curr_id) {
                 let clean_cls = class_name.trim_matches(['L', ';']).replace('/', ".");
                 let msg = fields.get("detailMessage")
                     .or_else(|| fields.get("message"))
                     .and_then(|&mid| self.heap.get_string(mid))
                     .unwrap_or("");
-                if depth == 0 {
-                    if msg.is_empty() {
-                        out.push_str(&format!("{}\n", clean_cls));
-                    } else {
-                        out.push_str(&format!("{}: {}\n", clean_cls, msg));
-                    }
-                    if let Some(frames) = self.exception_traces.get(&curr_id) {
-                        for frame in frames.iter().rev() {
-                            let fcls = frame.class_name.trim_matches(['L', ';']).replace('/', ".");
-                            out.push_str(&format!("\tat {}.{}(pc {})\n", fcls, frame.method_name, frame.pc));
-                        }
-                    } else {
-                        out.push_str(&self.format_stack_trace());
-                    }
+                let prefix = if depth == 0 { "" } else { "Caused by: " };
+                if msg.is_empty() {
+                    out.push_str(&format!("{}{}\n", prefix, clean_cls));
                 } else {
-                    if msg.is_empty() {
-                        out.push_str(&format!("Caused by: {}\n", clean_cls));
-                    } else {
-                        out.push_str(&format!("Caused by: {}: {}\n", clean_cls, msg));
-                    }
-                    if let Some(frames) = self.exception_traces.get(&curr_id) {
-                        for frame in frames.iter().rev() {
-                            let fcls = frame.class_name.trim_matches(['L', ';']).replace('/', ".");
-                            out.push_str(&format!("\tat {}.{}(pc {})\n", fcls, frame.method_name, frame.pc));
-                        }
-                    }
+                    out.push_str(&format!("{}{}: {}\n", prefix, clean_cls, msg));
                 }
-                curr_id = fields.get("cause")
+
+                if let Some(frames) = self.exception_traces.get(&curr_id) {
+                    for frame in frames.iter().rev() {
+                        out.push_str(&self.format_frame(frame));
+                    }
+                } else if depth == 0 {
+                    out.push_str(&self.format_stack_trace());
+                }
+
+                let next_id = fields.get("cause")
                     .or_else(|| fields.get("exception"))
                     .or_else(|| fields.get("target"))
                     .copied()
                     .unwrap_or(0);
+                curr_id = if next_id == curr_id { 0 } else { next_id };
                 depth += 1;
             } else {
                 break;
@@ -603,9 +632,41 @@ impl Vm {
         self.dex_files.push(dex);
     }
 
-    /// Rich diagnostic for a fault at `pc` in `frame`: the faulting method,
-    /// the disassembled instruction, a register dump, and the Dalvik call
-    /// stack. The caller is expected to still hold `frame` on `call_stack`.
+    pub fn describe_register_val(&self, r: u32) -> String {
+        if r == 0 {
+            return "0x00000000 (null / 0)".to_string();
+        }
+        if let Some(obj) = self.heap.get(r) {
+            match obj {
+                DalvikObject::String(s) => {
+                    let preview = if s.len() > 40 {
+                        format!("{}...", &s[..37])
+                    } else {
+                        s.clone()
+                    };
+                    format!("0x{:08x} [String: \"{}\"]", r, preview.replace('\n', "\\n"))
+                }
+                DalvikObject::Instance { class_name, .. } => {
+                    let clean = class_name.trim_matches(['L', ';']).replace('/', ".");
+                    format!("0x{:08x} [Instance: {}]", r, clean)
+                }
+                DalvikObject::Array { element_type, data } => {
+                    let clean = element_type.trim_matches(['L', ';']).replace('/', ".");
+                    format!("0x{:08x} [Array<{}> len={}]", r, clean, data.len())
+                }
+                DalvikObject::Class(c) => {
+                    let clean = c.trim_matches(['L', ';']).replace('/', ".");
+                    format!("0x{:08x} [Class: {}]", r, clean)
+                }
+                DalvikObject::Native(res) => {
+                    format!("0x{:08x} [Native: {:?}]", r, std::mem::discriminant(res))
+                }
+            }
+        } else {
+            format!("0x{:08x} ({})", r, r as i32)
+        }
+    }
+
     pub fn fault_report(&self, dex: &DexFile, frame: &CallFrame, pc: usize) -> String {
         let sig = dex
             .get_proto_signature(&frame.proto)
@@ -625,19 +686,17 @@ impl Vm {
         out.push('\n');
         out.push_str(&format!("fault at {} (pc {})\n", at, pc));
         out.push_str(&format!("    {}\n", insn_line));
-        out.push_str("  registers:");
+        out.push_str("  registers:\n");
         if frame.registers.is_empty() {
-            out.push_str(" (none)");
+            out.push_str("    (none)\n");
         } else {
-            for (i, r) in frame.registers.iter().enumerate() {
-                out.push_str(&format!(" v{}=0x{:08x}", i, r));
+            for (i, &r) in frame.registers.iter().enumerate() {
+                out.push_str(&format!("    v{:2} = {}\n", i, self.describe_register_val(r)));
             }
         }
-        out.push('\n');
         out.push_str("  dalvik stack:\n");
         for f in self.call_stack.iter().rev() {
-            let cls = f.class_name.trim_matches(['L', ';']).replace('/', ".");
-            out.push_str(&format!("    at {}.{}(pc {})\n", cls, f.method_name, f.pc));
+            out.push_str(&self.format_frame(f));
         }
         out
     }

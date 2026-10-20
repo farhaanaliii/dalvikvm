@@ -173,7 +173,8 @@ pub fn execute_method(
     if vm.call_depth > vm.max_stack_depth {
         return Err(format!("StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name));
     }
-    vm.push_frame(class_name, method_name);
+    let debug_info_off = code.debug_info_off;
+    vm.push_frame(class_name, method_name, debug_info_off);
     if vm.verbose.class {
         eprintln!("[Invoke {} {}.{}]", vm.call_depth, class_name, method_name);
     }
@@ -253,15 +254,8 @@ fn execute_method_internal(
                 Opcode::MoveException => {
                     let ex = vm.caught_exception.take().unwrap_or(0);
                     if std::env::var("DALVIKVM_PRINT_EX").is_ok() && ex != 0 {
-                        if let Some(crate::vm::DalvikObject::Instance { class_name, fields }) = vm.heap.get(ex) {
-                            let msg = fields.get("detailMessage")
-                                .and_then(|&mid| vm.heap.get_string(mid))
-                                .unwrap_or("");
-                            eprintln!("[ex] {}: {}", class_name, msg);
-                            for frame in vm.exception_traces.get(&ex).iter().flat_map(|v| v.iter()).rev().take(10) {
-                                eprintln!("[ex]   at {}.{}(pc {})", frame.class_name, frame.method_name, frame.pc);
-                            }
-                        }
+                        let formatted = vm.format_exception(ex);
+                        eprintln!("[ex] {}", formatted.trim_end());
                     }
                     frame.set_reg(insn.va, ex);
                 }
@@ -410,6 +404,7 @@ fn execute_method_internal(
 
                 Opcode::Throw => {
                     let ex_id = frame.get_reg(insn.va);
+                    vm.update_top_pc(pc_before);
                     vm.caught_exception = Some(ex_id);
                     vm.record_exception_trace(ex_id);
                     let (ex_class, msg) = match vm.heap.get(ex_id) {
@@ -433,7 +428,7 @@ fn execute_method_internal(
                     return Err(if !formatted.is_empty() {
                         formatted
                     } else {
-                        format!("{}: {} at {}.{} (pc {})", ex_class.trim_matches(['L', ';']).replace('/', "."), msg, frame.class_name, frame.method_name, pc_before)
+                        format!("{}: {} at {}.{} (pc {})\n{}", ex_class.trim_matches(['L', ';']).replace('/', "."), msg, frame.class_name, frame.method_name, pc_before, vm.format_stack_trace())
                     });
                 }
 
@@ -1330,7 +1325,23 @@ fn dispatch_invoke(
 
     if is_polymorphic && !call_args.is_empty() && call_args[0] == 0 {
         let invoke_pc = frame.pc.saturating_sub(insn.length);
-        let msg = format!("calling {}.{} at {}.{} (pc {})", target_class, target_method, frame.class_name, frame.method_name, invoke_pc);
+        vm.update_top_pc(invoke_pc);
+        let clean_target_class = target_class.trim_matches(['L', ';']).replace('/', ".");
+        let clean_caller_class = frame.class_name.trim_matches(['L', ';']).replace('/', ".");
+        let invoke_type = match insn.opcode {
+            Opcode::InvokeInterface | Opcode::InvokeInterfaceRange => "interface",
+            _ => "virtual",
+        };
+        let msg = format!(
+            "Attempt to invoke {} method '{}.{}{}' on a null object reference in '{}.{}' (pc {})",
+            invoke_type,
+            clean_target_class,
+            target_method,
+            proto.signature,
+            clean_caller_class,
+            frame.method_name,
+            invoke_pc,
+        );
         if std::env::var("DALVIKVM_DEBUG_NPE").is_ok() {
             eprintln!("[NPE] {}", msg);
             eprintln!("{}", vm.format_stack_trace());
@@ -1352,7 +1363,7 @@ fn dispatch_invoke(
         return Err(if !formatted.is_empty() {
             formatted
         } else {
-            format!("java.lang.NullPointerException: {} at {}.{} (pc {})", msg, frame.class_name, frame.method_name, invoke_pc)
+            format!("java.lang.NullPointerException: {}\n{}", msg, vm.format_stack_trace())
         });
     }
 
@@ -1476,7 +1487,12 @@ fn dispatch_invoke(
                     return Ok(());
                 }
                 vm.record_exception_trace(ex_id);
-                return Err(err);
+                let formatted = vm.format_exception(ex_id);
+                return Err(if !formatted.is_empty() {
+                    formatted
+                } else {
+                    format!("{}: {}\n{}", class_name, msg, vm.format_stack_trace())
+                });
             }
         }
     }

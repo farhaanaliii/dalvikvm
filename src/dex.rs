@@ -310,6 +310,7 @@ pub struct DexFile {
     pub type_names: Vec<String>,
     pub resolved_fields: Vec<ResolvedField>,
     pub resolved_methods: Vec<ResolvedMethod>,
+    pub raw_bytes: Arc<Vec<u8>>,
 }
 
 impl DexFile {
@@ -634,6 +635,7 @@ impl DexFile {
             type_names,
             resolved_fields,
             resolved_methods,
+            raw_bytes: Arc::new(bytes.to_vec()),
         })
     }
 
@@ -735,6 +737,93 @@ impl DexFile {
 
     pub fn get_proto_signature<'a>(&self, proto: &'a ProtoId) -> Option<&'a str> {
         Some(proto.signature.as_str())
+    }
+
+    pub fn get_source_file(&self, class_name: &str) -> Option<&str> {
+        let desc = if class_name.starts_with('L') && class_name.ends_with(';') {
+            std::borrow::Cow::Borrowed(class_name)
+        } else {
+            std::borrow::Cow::Owned(format!("L{};", class_name.replace('.', "/").trim_matches(['L', ';'])))
+        };
+        let def = self.find_class(desc.as_ref())?;
+        if def.source_file_idx != 0xffff_ffff {
+            self.get_string(def.source_file_idx)
+        } else {
+            None
+        }
+    }
+
+    pub fn get_line_number(&self, debug_info_off: u32, target_pc: usize) -> Option<u32> {
+        if debug_info_off == 0 || (debug_info_off as usize) >= self.raw_bytes.len() {
+            return None;
+        }
+        let mut reader = BinaryReader::at(&self.raw_bytes, debug_info_off as usize);
+        let line_start = reader.read_uleb128().ok()?;
+        let parameters_size = reader.read_uleb128().ok()?;
+        for _ in 0..parameters_size {
+            let _ = reader.read_uleb128().ok()?;
+        }
+
+        let mut current_pc: usize = 0;
+        let mut current_line = line_start;
+        let mut best_line = line_start;
+
+        loop {
+            let opcode = match reader.read_u8() {
+                Ok(op) => op,
+                Err(_) => break,
+            };
+            match opcode {
+                0x00 => break,
+                0x01 => {
+                    let addr_diff = reader.read_uleb128().ok()? as usize;
+                    current_pc += addr_diff;
+                    if current_pc <= target_pc {
+                        best_line = current_line;
+                    } else {
+                        break;
+                    }
+                }
+                0x02 => {
+                    let line_diff = reader.read_sleb128().ok()?;
+                    current_line = (current_line as i32 + line_diff) as u32;
+                    if current_pc <= target_pc {
+                        best_line = current_line;
+                    }
+                }
+                0x03 => {
+                    let _ = reader.read_uleb128().ok()?;
+                    let _ = reader.read_uleb128().ok()?;
+                    let _ = reader.read_uleb128().ok()?;
+                }
+                0x04 => {
+                    let _ = reader.read_uleb128().ok()?;
+                    let _ = reader.read_uleb128().ok()?;
+                    let _ = reader.read_uleb128().ok()?;
+                    let _ = reader.read_uleb128().ok()?;
+                }
+                0x05 | 0x06 => {
+                    let _ = reader.read_uleb128().ok()?;
+                }
+                0x07 | 0x08 => {}
+                0x09 => {
+                    let _ = reader.read_uleb128().ok()?;
+                }
+                special => {
+                    let adjusted = (special - 0x0a) as u32;
+                    let pc_diff = (adjusted / 15) as usize;
+                    let line_diff = (adjusted % 15) as i32 - 4;
+                    current_pc += pc_diff;
+                    current_line = (current_line as i32 + line_diff) as u32;
+                    if current_pc <= target_pc {
+                        best_line = current_line;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        Some(best_line)
     }
 }
 

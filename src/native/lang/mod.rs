@@ -829,9 +829,30 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(this_id as u64))
         }
         ("java/lang/Throwable", "getStackTrace") => {
+            let this_id = ctx.arg(0);
+            let frames = ctx.vm.exception_traces.get(&this_id).cloned().unwrap_or_else(|| ctx.vm.call_stack.clone());
+            let mut elem_ids = Vec::with_capacity(frames.len());
+            for f in frames.iter().rev() {
+                let clean_cls = f.class_name.trim_matches(['L', ';']).replace('/', ".");
+                let cls_str_id = ctx.vm.heap.alloc_string(&clean_cls);
+                let meth_str_id = ctx.vm.heap.alloc_string(&f.method_name);
+                let (source_file, line_num) = ctx.vm.resolve_frame_location(f);
+                let file_str_id = ctx.vm.heap.alloc_string(&source_file);
+                let line_val = line_num.unwrap_or(0);
+                let mut fields = HashMap::new();
+                fields.insert("declaringClass".to_string(), cls_str_id);
+                fields.insert("methodName".to_string(), meth_str_id);
+                fields.insert("fileName".to_string(), file_str_id);
+                fields.insert("lineNumber".to_string(), line_val);
+                let elem_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "Ljava/lang/StackTraceElement;".to_string(),
+                    fields,
+                });
+                elem_ids.push(elem_id);
+            }
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: "Ljava/lang/StackTraceElement;".to_string(),
-                data: ArrayData::Object(Vec::new()),
+                data: ArrayData::Object(elem_ids),
             });
             Some(ctx.ok_val(arr_id as u64))
         }
