@@ -1,4 +1,6 @@
-use crate::vm::{ArrayData, DalvikObject};
+use std::sync::{Arc, Mutex};
+use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
+use crate::vm::{ArrayData, DalvikObject, NativeResource};
 use super::super::common::{get_file_path, get_file_path_id, to_i8_vec};
 use super::super::context::NativeContext;
 
@@ -226,6 +228,487 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             }
             Some(Ok(Some(0)))
+        }
+        ("java/util/zip/CRC32", "<init>") => {
+            let this_id = ctx.this();
+            let native_res = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Crc32(crc32fast::Hasher::new())));
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("native".to_string(), native_res);
+            }
+            Some(Ok(None))
+        }
+        ("java/util/zip/CRC32", "update") => {
+            let this_id = ctx.this();
+            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("native").copied().unwrap_or(0)
+            } else { 0 };
+            let bytes_to_add: Vec<u8> = if ctx.args.len() == 2 {
+                let arg = ctx.args[1];
+                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(arg) {
+                    b.iter().map(|&x| x as u8).collect()
+                } else {
+                    vec![(arg & 0xff) as u8]
+                }
+            } else if ctx.args.len() >= 4 {
+                let arr_id = ctx.args[1];
+                let off = ctx.args[2] as usize;
+                let len = ctx.args[3] as usize;
+                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(arr_id) {
+                    let end = (off + len).min(b.len());
+                    if off < b.len() {
+                        b[off..end].iter().map(|&x| x as u8).collect()
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
+            if let Some(DalvikObject::Native(NativeResource::Crc32(hasher))) = ctx.vm.heap.get_mut(native_id) {
+                hasher.update(&bytes_to_add);
+            }
+            Some(Ok(None))
+        }
+        ("java/util/zip/CRC32", "getValue") => {
+            let this_id = ctx.this();
+            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("native").copied().unwrap_or(0)
+            } else { 0 };
+            let val = if let Some(DalvikObject::Native(NativeResource::Crc32(hasher))) = ctx.vm.heap.get(native_id) {
+                hasher.clone().finalize() as u64
+            } else { 0 };
+            Some(Ok(Some(val)))
+        }
+        ("java/util/zip/CRC32", "reset") => {
+            let this_id = ctx.this();
+            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("native").copied().unwrap_or(0)
+            } else { 0 };
+            if let Some(DalvikObject::Native(NativeResource::Crc32(hasher))) = ctx.vm.heap.get_mut(native_id) {
+                *hasher = crc32fast::Hasher::new();
+            }
+            Some(Ok(None))
+        }
+        ("java/util/zip/Deflater", "<init>") => {
+            let this_id = ctx.this();
+            let level = if ctx.args.len() >= 2 { ctx.arg_i32(1) } else { -1 };
+            let nowrap = if ctx.args.len() >= 3 { ctx.args[2] != 0 } else { false };
+            let zlib_header = !nowrap;
+            let compression = if level < 0 {
+                Compression::default()
+            } else {
+                Compression::new((level.clamp(0, 9)) as u32)
+            };
+            let comp = Compress::new(compression, zlib_header);
+            let native_id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Deflater(Arc::new(Mutex::new(comp)))));
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("native".to_string(), native_id);
+                fields.insert("finished".to_string(), 0);
+                fields.insert("finish".to_string(), 0);
+                fields.insert("in_off".to_string(), 0);
+                fields.insert("in_len".to_string(), 0);
+                fields.insert("input".to_string(), 0);
+            }
+            Some(Ok(None))
+        }
+        ("java/util/zip/Deflater", "setInput") => {
+            let this_id = ctx.this();
+            let arr_id = ctx.arg(1);
+            let (off, len) = if ctx.args.len() >= 4 {
+                (ctx.args[2], ctx.args[3])
+            } else {
+                let l = ctx.vm.heap.get(arr_id).map(|o| match o {
+                    DalvikObject::Array { data, .. } => data.len() as u32,
+                    _ => 0,
+                }).unwrap_or(0);
+                (0, l)
+            };
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("input".to_string(), arr_id);
+                fields.insert("in_off".to_string(), off);
+                fields.insert("in_len".to_string(), off + len);
+            }
+            Some(Ok(None))
+        }
+        ("java/util/zip/Deflater", "finish") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("finish".to_string(), 1);
+            }
+            Some(Ok(None))
+        }
+        ("java/util/zip/Deflater", "finished") => {
+            let this_id = ctx.this();
+            let finished = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("finished").copied().unwrap_or(0)
+            } else { 0 };
+            Some(Ok(Some(finished as u64)))
+        }
+        ("java/util/zip/Deflater", "needsInput") => {
+            let this_id = ctx.this();
+            let needs = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let in_off = fields.get("in_off").copied().unwrap_or(0);
+                let in_len = fields.get("in_len").copied().unwrap_or(0);
+                let finished = fields.get("finished").copied().unwrap_or(0);
+                if in_off >= in_len && finished == 0 { 1 } else { 0 }
+            } else { 1 };
+            Some(Ok(Some(needs as u64)))
+        }
+        ("java/util/zip/Deflater", "deflate") => {
+            let this_id = ctx.this();
+            let out_arr_id = ctx.arg(1);
+            let (out_off, out_len) = if ctx.args.len() >= 4 {
+                (ctx.args[2] as usize, ctx.args[3] as usize)
+            } else {
+                let l = ctx.vm.heap.get(out_arr_id).map(|o| match o {
+                    DalvikObject::Array { data, .. } => data.len(),
+                    _ => 0,
+                }).unwrap_or(0);
+                (0, l)
+            };
+            let (native_id, in_arr_id, in_off, in_len, finish, finished) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                (
+                    fields.get("native").copied().unwrap_or(0),
+                    fields.get("input").copied().unwrap_or(0),
+                    fields.get("in_off").copied().unwrap_or(0) as usize,
+                    fields.get("in_len").copied().unwrap_or(0) as usize,
+                    fields.get("finish").copied().unwrap_or(0) != 0,
+                    fields.get("finished").copied().unwrap_or(0) != 0,
+                )
+            } else {
+                return Some(Ok(Some(0)));
+            };
+            if finished {
+                return Some(Ok(Some(0)));
+            }
+
+            let compressor_arc = if let Some(DalvikObject::Native(NativeResource::Deflater(arc))) = ctx.vm.heap.get(native_id) {
+                Arc::clone(arc)
+            } else {
+                return Some(Ok(Some(0)));
+            };
+
+            let input_bytes = if in_arr_id != 0 && in_off < in_len {
+                match ctx.vm.heap.get(in_arr_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+                        let end = in_len.min(b.len());
+                        b[in_off..end].iter().map(|&x| x as u8).collect::<Vec<u8>>()
+                    }
+                    _ => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
+
+            let flush_mode = if finish {
+                FlushCompress::Finish
+            } else if ctx.args.len() >= 5 && (ctx.args[4] == 2 || ctx.args[4] == 3) {
+                FlushCompress::Sync
+            } else {
+                FlushCompress::None
+            };
+
+            let mut comp = compressor_arc.lock().unwrap();
+            let in_before = comp.total_in();
+            let out_before = comp.total_out();
+
+            let is_stream_end;
+            if let Some(DalvikObject::Array { data: ArrayData::Byte(out_vec), .. }) = ctx.vm.heap.get_mut(out_arr_id) {
+                let out_end = (out_off + out_len).min(out_vec.len());
+                if out_off < out_vec.len() {
+                    let out_u8: &mut [u8] = unsafe {
+                        std::slice::from_raw_parts_mut(out_vec.as_mut_ptr() as *mut u8, out_vec.len())
+                    };
+                    let dest = &mut out_u8[out_off..out_end];
+                    let status = comp.compress(&input_bytes, dest, flush_mode);
+                    is_stream_end = matches!(status, Ok(Status::StreamEnd));
+                } else {
+                    is_stream_end = false;
+                }
+            } else {
+                is_stream_end = false;
+            }
+
+            let bytes_consumed = (comp.total_in() - in_before) as usize;
+            let bytes_written = (comp.total_out() - out_before) as usize;
+
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("in_off".to_string(), (in_off + bytes_consumed) as u32);
+                if is_stream_end {
+                    fields.insert("finished".to_string(), 1);
+                }
+            }
+
+            Some(Ok(Some(bytes_written as u64)))
+        }
+        ("java/util/zip/Deflater", "reset") => {
+            let this_id = ctx.this();
+            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("native").copied().unwrap_or(0)
+            } else { 0 };
+            if let Some(DalvikObject::Native(NativeResource::Deflater(arc))) = ctx.vm.heap.get(native_id) {
+                arc.lock().unwrap().reset();
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("in_off".to_string(), 0);
+                fields.insert("in_len".to_string(), 0);
+                fields.insert("finish".to_string(), 0);
+                fields.insert("finished".to_string(), 0);
+            }
+            Some(Ok(None))
+        }
+        ("java/util/zip/Deflater", "end") => {
+            let this_id = ctx.this();
+            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("native").copied().unwrap_or(0)
+            } else { 0 };
+            if let Some(DalvikObject::Native(NativeResource::Deflater(arc))) = ctx.vm.heap.get(native_id) {
+                arc.lock().unwrap().reset();
+            }
+            Some(Ok(None))
+        }
+        ("java/util/zip/Deflater", "getBytesRead") => {
+            let this_id = ctx.this();
+            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("native").copied().unwrap_or(0)
+            } else { 0 };
+            let r = if let Some(DalvikObject::Native(NativeResource::Deflater(arc))) = ctx.vm.heap.get(native_id) {
+                arc.lock().unwrap().total_in()
+            } else { 0 };
+            Some(Ok(Some(r)))
+        }
+        ("java/util/zip/Deflater", "getBytesWritten") => {
+            let this_id = ctx.this();
+            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("native").copied().unwrap_or(0)
+            } else { 0 };
+            let w = if let Some(DalvikObject::Native(NativeResource::Deflater(arc))) = ctx.vm.heap.get(native_id) {
+                arc.lock().unwrap().total_out()
+            } else { 0 };
+            Some(Ok(Some(w)))
+        }
+        ("java/util/zip/Deflater", "getTotalIn") => {
+            let this_id = ctx.this();
+            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("native").copied().unwrap_or(0)
+            } else { 0 };
+            let r = if let Some(DalvikObject::Native(NativeResource::Deflater(arc))) = ctx.vm.heap.get(native_id) {
+                (arc.lock().unwrap().total_in() & 0xffffffff) as u32
+            } else { 0 };
+            Some(Ok(Some(r as u64)))
+        }
+        ("java/util/zip/Deflater", "getTotalOut") => {
+            let this_id = ctx.this();
+            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("native").copied().unwrap_or(0)
+            } else { 0 };
+            let w = if let Some(DalvikObject::Native(NativeResource::Deflater(arc))) = ctx.vm.heap.get(native_id) {
+                (arc.lock().unwrap().total_out() & 0xffffffff) as u32
+            } else { 0 };
+            Some(Ok(Some(w as u64)))
+        }
+        ("java/util/zip/Inflater", "<init>") => {
+            let this_id = ctx.this();
+            let nowrap = if ctx.args.len() >= 2 { ctx.args[1] != 0 } else { false };
+            let zlib_header = !nowrap;
+            let decomp = Decompress::new(zlib_header);
+            let native_id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Inflater(Arc::new(Mutex::new(decomp)))));
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("native".to_string(), native_id);
+                fields.insert("finished".to_string(), 0);
+                fields.insert("in_off".to_string(), 0);
+                fields.insert("in_len".to_string(), 0);
+                fields.insert("input".to_string(), 0);
+                fields.insert("nowrap".to_string(), if nowrap { 1 } else { 0 });
+            }
+            Some(Ok(None))
+        }
+        ("java/util/zip/Inflater", "setInput") => {
+            let this_id = ctx.this();
+            let arr_id = ctx.arg(1);
+            let (off, len) = if ctx.args.len() >= 4 {
+                (ctx.args[2], ctx.args[3])
+            } else {
+                let l = ctx.vm.heap.get(arr_id).map(|o| match o {
+                    DalvikObject::Array { data, .. } => data.len() as u32,
+                    _ => 0,
+                }).unwrap_or(0);
+                (0, l)
+            };
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("input".to_string(), arr_id);
+                fields.insert("in_off".to_string(), off);
+                fields.insert("in_len".to_string(), off + len);
+            }
+            Some(Ok(None))
+        }
+        ("java/util/zip/Inflater", "finished") => {
+            let this_id = ctx.this();
+            let finished = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("finished").copied().unwrap_or(0)
+            } else { 0 };
+            Some(Ok(Some(finished as u64)))
+        }
+        ("java/util/zip/Inflater", "needsInput") => {
+            let this_id = ctx.this();
+            let needs = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let in_off = fields.get("in_off").copied().unwrap_or(0);
+                let in_len = fields.get("in_len").copied().unwrap_or(0);
+                let finished = fields.get("finished").copied().unwrap_or(0);
+                if in_off >= in_len && finished == 0 { 1 } else { 0 }
+            } else { 1 };
+            Some(Ok(Some(needs as u64)))
+        }
+        ("java/util/zip/Inflater", "inflate") => {
+            let this_id = ctx.this();
+            let out_arr_id = ctx.arg(1);
+            let (out_off, out_len) = if ctx.args.len() >= 4 {
+                (ctx.args[2] as usize, ctx.args[3] as usize)
+            } else {
+                let l = ctx.vm.heap.get(out_arr_id).map(|o| match o {
+                    DalvikObject::Array { data, .. } => data.len(),
+                    _ => 0,
+                }).unwrap_or(0);
+                (0, l)
+            };
+            let (native_id, in_arr_id, in_off, in_len, finished) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                (
+                    fields.get("native").copied().unwrap_or(0),
+                    fields.get("input").copied().unwrap_or(0),
+                    fields.get("in_off").copied().unwrap_or(0) as usize,
+                    fields.get("in_len").copied().unwrap_or(0) as usize,
+                    fields.get("finished").copied().unwrap_or(0) != 0,
+                )
+            } else {
+                return Some(Ok(Some(0)));
+            };
+            if finished {
+                return Some(Ok(Some(0)));
+            }
+
+            let decompressor_arc = if let Some(DalvikObject::Native(NativeResource::Inflater(arc))) = ctx.vm.heap.get(native_id) {
+                Arc::clone(arc)
+            } else {
+                return Some(Ok(Some(0)));
+            };
+
+            let input_bytes = if in_arr_id != 0 && in_off < in_len {
+                match ctx.vm.heap.get(in_arr_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+                        let end = in_len.min(b.len());
+                        b[in_off..end].iter().map(|&x| x as u8).collect::<Vec<u8>>()
+                    }
+                    _ => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
+
+            let mut decomp = decompressor_arc.lock().unwrap();
+            let in_before = decomp.total_in();
+            let out_before = decomp.total_out();
+
+            let is_stream_end;
+            if let Some(DalvikObject::Array { data: ArrayData::Byte(out_vec), .. }) = ctx.vm.heap.get_mut(out_arr_id) {
+                let out_end = (out_off + out_len).min(out_vec.len());
+                if out_off < out_vec.len() {
+                    let out_u8: &mut [u8] = unsafe {
+                        std::slice::from_raw_parts_mut(out_vec.as_mut_ptr() as *mut u8, out_vec.len())
+                    };
+                    let dest = &mut out_u8[out_off..out_end];
+                    let status = decomp.decompress(&input_bytes, dest, FlushDecompress::None);
+                    is_stream_end = matches!(status, Ok(Status::StreamEnd));
+                } else {
+                    is_stream_end = false;
+                }
+            } else {
+                is_stream_end = false;
+            }
+
+            let bytes_consumed = (decomp.total_in() - in_before) as usize;
+            let bytes_written = (decomp.total_out() - out_before) as usize;
+
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("in_off".to_string(), (in_off + bytes_consumed) as u32);
+                if is_stream_end {
+                    fields.insert("finished".to_string(), 1);
+                }
+            }
+
+            Some(Ok(Some(bytes_written as u64)))
+        }
+        ("java/util/zip/Inflater", "reset") => {
+            let this_id = ctx.this();
+            let (native_id, nowrap) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                (
+                    fields.get("native").copied().unwrap_or(0),
+                    fields.get("nowrap").copied().unwrap_or(0) != 0,
+                )
+            } else { (0, false) };
+            if let Some(DalvikObject::Native(NativeResource::Inflater(arc))) = ctx.vm.heap.get(native_id) {
+                arc.lock().unwrap().reset(!nowrap);
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("in_off".to_string(), 0);
+                fields.insert("in_len".to_string(), 0);
+                fields.insert("finished".to_string(), 0);
+            }
+            Some(Ok(None))
+        }
+        ("java/util/zip/Inflater", "end") => {
+            let this_id = ctx.this();
+            let (native_id, nowrap) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                (
+                    fields.get("native").copied().unwrap_or(0),
+                    fields.get("nowrap").copied().unwrap_or(0) != 0,
+                )
+            } else { (0, false) };
+            if let Some(DalvikObject::Native(NativeResource::Inflater(arc))) = ctx.vm.heap.get(native_id) {
+                arc.lock().unwrap().reset(!nowrap);
+            }
+            Some(Ok(None))
+        }
+        ("java/util/zip/Inflater", "getBytesRead") => {
+            let this_id = ctx.this();
+            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("native").copied().unwrap_or(0)
+            } else { 0 };
+            let r = if let Some(DalvikObject::Native(NativeResource::Inflater(arc))) = ctx.vm.heap.get(native_id) {
+                arc.lock().unwrap().total_in()
+            } else { 0 };
+            Some(Ok(Some(r)))
+        }
+        ("java/util/zip/Inflater", "getBytesWritten") => {
+            let this_id = ctx.this();
+            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("native").copied().unwrap_or(0)
+            } else { 0 };
+            let w = if let Some(DalvikObject::Native(NativeResource::Inflater(arc))) = ctx.vm.heap.get(native_id) {
+                arc.lock().unwrap().total_out()
+            } else { 0 };
+            Some(Ok(Some(w)))
+        }
+        ("java/util/zip/Inflater", "getTotalIn") => {
+            let this_id = ctx.this();
+            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("native").copied().unwrap_or(0)
+            } else { 0 };
+            let r = if let Some(DalvikObject::Native(NativeResource::Inflater(arc))) = ctx.vm.heap.get(native_id) {
+                (arc.lock().unwrap().total_in() & 0xffffffff) as u32
+            } else { 0 };
+            Some(Ok(Some(r as u64)))
+        }
+        ("java/util/zip/Inflater", "getTotalOut") => {
+            let this_id = ctx.this();
+            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("native").copied().unwrap_or(0)
+            } else { 0 };
+            let w = if let Some(DalvikObject::Native(NativeResource::Inflater(arc))) = ctx.vm.heap.get(native_id) {
+                (arc.lock().unwrap().total_out() & 0xffffffff) as u32
+            } else { 0 };
+            Some(Ok(Some(w as u64)))
         }
         _ => None,
     }

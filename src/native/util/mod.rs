@@ -5,7 +5,7 @@ pub mod zip;
 use crate::interp::invoke_instance_method;
 use crate::native::invoke_native;
 use crate::vm::{ArrayData, DalvikObject, NativeResource, Vm};
-use super::common::{map_key_index, objects_equal};
+use super::common::{get_file_path, map_key_index, objects_equal};
 use super::context::NativeContext;
 
 fn get_matcher_regex_and_text(
@@ -175,6 +175,165 @@ fn log_print(vm: &Vm, level: char, tag_id: u32, arg2: u32, arg3: Option<u32>) ->
 
     eprintln!("{}/{}: {}", level, tag, full_msg);
     full_msg.len() + 10
+}
+
+fn read_all_stream_bytes(vm: &Vm, in_id: u32) -> Vec<u8> {
+    let mut target_id = in_id;
+    while let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(target_id) {
+        if !fields.contains_key("buf") && !fields.contains_key("path") {
+            if let Some(&nested) = fields.get("in") {
+                if nested != 0 && nested != target_id {
+                    target_id = nested;
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(target_id) {
+        if let Some(&buf_id) = fields.get("buf") {
+            let pos = fields.get("pos").copied().unwrap_or(0) as usize;
+            let count = fields.get("count").copied().unwrap_or(0) as usize;
+            if let Some(DalvikObject::Array {
+                data: ArrayData::Byte(b),
+                ..
+            }) = vm.heap.get(buf_id)
+            {
+                let end = count.min(b.len());
+                let start = pos.min(end);
+                return b[start..end].iter().map(|&x| x as u8).collect();
+            }
+        }
+    }
+    let path = get_file_path(vm, target_id).unwrap_or_default();
+    if !path.is_empty() {
+        if let Ok(bytes) = std::fs::read(&path) {
+            return bytes;
+        }
+    }
+    Vec::new()
+}
+
+fn write_to_stream(vm: &mut Vm, out_id: u32, data: &[u8]) {
+    let mut target_id = out_id;
+    while let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(target_id) {
+        if !fields.contains_key("buf") && !fields.contains_key("path") {
+            if let Some(&nested) = fields.get("out") {
+                if nested != 0 && nested != target_id {
+                    target_id = nested;
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(target_id) {
+        if let Some(&buf_id) = fields.get("buf") {
+            let count = fields.get("count").copied().unwrap_or(0) as usize;
+            if let Some(DalvikObject::Array {
+                data: ArrayData::Byte(buf),
+                ..
+            }) = vm.heap.get_mut(buf_id)
+            {
+                let required = count + data.len();
+                if required > buf.len() {
+                    let new_cap = (buf.len() * 2).max(required).max(32);
+                    buf.resize(new_cap, 0);
+                }
+                for (i, &b) in data.iter().enumerate() {
+                    buf[count + i] = b as i8;
+                }
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(target_id) {
+                fields.insert("count".to_string(), (count + data.len()) as u32);
+            }
+            return;
+        }
+    }
+    let path = get_file_path(vm, target_id).unwrap_or_default();
+    if !path.is_empty() {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let _ = f.write_all(data);
+        }
+    }
+}
+
+fn parse_manifest(bytes: &[u8]) -> (Vec<(String, String)>, Vec<(String, Vec<(String, String)>)>) {
+    let s = String::from_utf8_lossy(bytes);
+    let mut lines: Vec<String> = Vec::new();
+    for raw_line in s.lines() {
+        let trimmed_end = raw_line.trim_end_matches('\r');
+        if trimmed_end.starts_with(' ') {
+            if let Some(last) = lines.last_mut() {
+                last.push_str(&trimmed_end[1..]);
+                continue;
+            }
+        }
+        lines.push(trimmed_end.to_string());
+    }
+
+    let mut main_attrs = Vec::new();
+    let mut entries = Vec::new();
+    let mut current_entry: Option<(String, Vec<(String, String)>)> = None;
+    let mut in_main = true;
+
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if in_main {
+                in_main = false;
+            } else if let Some(e) = current_entry.take() {
+                entries.push(e);
+            }
+            continue;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            let k = k.trim().to_string();
+            let v = v.trim_start().to_string();
+            if in_main {
+                main_attrs.push((k, v));
+            } else if k.eq_ignore_ascii_case("Name") {
+                if let Some(e) = current_entry.take() {
+                    entries.push(e);
+                }
+                current_entry = Some((v, Vec::new()));
+            } else if let Some((_, ref mut attrs)) = current_entry {
+                attrs.push((k, v));
+            }
+        }
+    }
+    if let Some(e) = current_entry.take() {
+        entries.push(e);
+    }
+    (main_attrs, entries)
+}
+
+fn write_manifest_line(out: &mut Vec<u8>, line: &str) {
+    let bytes = line.as_bytes();
+    if bytes.len() <= 72 {
+        out.extend_from_slice(bytes);
+        out.extend_from_slice(b"\r\n");
+    } else {
+        out.extend_from_slice(&bytes[..72]);
+        out.extend_from_slice(b"\r\n");
+        let mut rem = &bytes[72..];
+        while rem.len() > 71 {
+            out.push(b' ');
+            out.extend_from_slice(&rem[..71]);
+            out.extend_from_slice(b"\r\n");
+            rem = &rem[71..];
+        }
+        if !rem.is_empty() {
+            out.push(b' ');
+            out.extend_from_slice(rem);
+            out.extend_from_slice(b"\r\n");
+        }
+    }
 }
 
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
@@ -1132,11 +1291,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Properties", "put")
         | ("java/util/Hashtable", "put")
         | ("java/util/Map", "put")
+        | ("java/util/SortedMap", "put")
+        | ("java/util/NavigableMap", "put")
         | ("java/util/HashMap", "put")
         | ("java/util/LinkedHashMap", "put")
         | ("java/util/TreeMap", "put")
         | ("java/util/IdentityHashMap", "put")
-        | ("java/util/concurrent/ConcurrentHashMap", "put") => {
+        | ("java/util/concurrent/ConcurrentHashMap", "put")
+        | ("java/util/jar/Attributes", "put")
+        | ("java/util/jar/Attributes", "putValue") => {
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
             let val_id = ctx.arg(2);
@@ -1162,11 +1325,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Properties", "get")
         | ("java/util/Hashtable", "get")
         | ("java/util/Map", "get")
+        | ("java/util/SortedMap", "get")
+        | ("java/util/NavigableMap", "get")
         | ("java/util/HashMap", "get")
         | ("java/util/LinkedHashMap", "get")
         | ("java/util/TreeMap", "get")
         | ("java/util/IdentityHashMap", "get")
-        | ("java/util/concurrent/ConcurrentHashMap", "get") => {
+        | ("java/util/concurrent/ConcurrentHashMap", "get")
+        | ("java/util/jar/Attributes", "get")
+        | ("java/util/jar/Attributes", "getValue") => {
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
             if let Some(i) = map_key_index(ctx.vm, this_id, key_id) {
@@ -1182,11 +1349,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Properties", "containsKey")
         | ("java/util/Hashtable", "containsKey")
         | ("java/util/Map", "containsKey")
+        | ("java/util/SortedMap", "containsKey")
+        | ("java/util/NavigableMap", "containsKey")
         | ("java/util/HashMap", "containsKey")
         | ("java/util/LinkedHashMap", "containsKey")
         | ("java/util/TreeMap", "containsKey")
         | ("java/util/IdentityHashMap", "containsKey")
-        | ("java/util/concurrent/ConcurrentHashMap", "containsKey") => {
+        | ("java/util/concurrent/ConcurrentHashMap", "containsKey")
+        | ("java/util/jar/Attributes", "containsKey") => {
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
             Some(Ok(Some(
@@ -1201,11 +1371,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Properties", "remove")
         | ("java/util/Hashtable", "remove")
         | ("java/util/Map", "remove")
+        | ("java/util/SortedMap", "remove")
+        | ("java/util/NavigableMap", "remove")
         | ("java/util/HashMap", "remove")
         | ("java/util/LinkedHashMap", "remove")
         | ("java/util/TreeMap", "remove")
         | ("java/util/IdentityHashMap", "remove")
-        | ("java/util/concurrent/ConcurrentHashMap", "remove") => {
+        | ("java/util/concurrent/ConcurrentHashMap", "remove")
+        | ("java/util/jar/Attributes", "remove") => {
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
             if let Some(i) = map_key_index(ctx.vm, this_id, key_id) {
@@ -1230,11 +1403,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Properties", "size")
         | ("java/util/Hashtable", "size")
         | ("java/util/Map", "size")
+        | ("java/util/SortedMap", "size")
+        | ("java/util/NavigableMap", "size")
         | ("java/util/HashMap", "size")
         | ("java/util/LinkedHashMap", "size")
         | ("java/util/TreeMap", "size")
         | ("java/util/IdentityHashMap", "size")
-        | ("java/util/concurrent/ConcurrentHashMap", "size") => {
+        | ("java/util/concurrent/ConcurrentHashMap", "size")
+        | ("java/util/jar/Attributes", "size") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 return Some(Ok(Some(fields.get("_size").copied().unwrap_or(0) as u64)));
@@ -1242,10 +1418,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(0)))
         }
         ("java/util/Map", "entrySet")
+        | ("java/util/SortedMap", "entrySet")
+        | ("java/util/NavigableMap", "entrySet")
         | ("java/util/HashMap", "entrySet")
         | ("java/util/LinkedHashMap", "entrySet")
+        | ("java/util/TreeMap", "entrySet")
         | ("java/util/IdentityHashMap", "entrySet")
-        | ("java/util/concurrent/ConcurrentHashMap", "entrySet") => {
+        | ("java/util/concurrent/ConcurrentHashMap", "entrySet")
+        | ("java/util/jar/Attributes", "entrySet") => {
             let this_id = ctx.this();
             let pairs: Vec<(u32, u32)> = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -1286,11 +1466,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Properties", "keySet")
         | ("java/util/Hashtable", "keySet")
         | ("java/util/Map", "keySet")
+        | ("java/util/SortedMap", "keySet")
+        | ("java/util/NavigableMap", "keySet")
         | ("java/util/HashMap", "keySet")
         | ("java/util/LinkedHashMap", "keySet")
         | ("java/util/TreeMap", "keySet")
         | ("java/util/IdentityHashMap", "keySet")
         | ("java/util/concurrent/ConcurrentHashMap", "keySet")
+        | ("java/util/jar/Attributes", "keySet")
         | ("java/util/Properties", "stringPropertyNames") => {
             let this_id = ctx.this();
             let mut sfields = std::collections::HashMap::new();
@@ -1431,6 +1614,48 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             }
             Some(Ok(Some(other_id as u64)))
+        }
+        ("java/util/OptionalInt", "empty") => {
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/OptionalInt;".to_string(),
+                fields: std::collections::HashMap::new(),
+            });
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/util/OptionalInt", "of") => {
+            let val = ctx.this();
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("present".to_string(), 1);
+            fields.insert("value".to_string(), val);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/OptionalInt;".to_string(),
+                fields,
+            });
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/util/OptionalInt", "isPresent") => {
+            let this_id = ctx.this();
+            let present = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("present").copied().unwrap_or(0)
+            } else { 0 };
+            Some(Ok(Some(present as u64)))
+        }
+        ("java/util/OptionalInt", "getAsInt") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                return Some(Ok(Some(fields.get("value").copied().unwrap_or(0) as u64)));
+            }
+            Some(Ok(Some(0)))
+        }
+        ("java/util/OptionalInt", "orElse") => {
+            let this_id = ctx.this();
+            let other = ctx.arg(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                if fields.get("present").copied().unwrap_or(0) != 0 {
+                    return Some(Ok(Some(fields.get("value").copied().unwrap_or(0) as u64)));
+                }
+            }
+            Some(Ok(Some(other as u64)))
         }
         ("java/util/Arrays", "copyOfRange") => {
             let arr_id = ctx.this();
@@ -1601,7 +1826,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             Some(Ok(Some(empty as u64)))
         }
-        ("java/util/AbstractMap", "putAll") => {
+        ("java/util/AbstractMap", "putAll")
+        | ("java/util/Map", "putAll")
+        | ("java/util/HashMap", "putAll")
+        | ("java/util/jar/Attributes", "putAll") => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
             let mut pairs = Vec::new();
@@ -1636,11 +1864,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Properties", "values")
         | ("java/util/Hashtable", "values")
         | ("java/util/Map", "values")
+        | ("java/util/SortedMap", "values")
+        | ("java/util/NavigableMap", "values")
         | ("java/util/HashMap", "values")
         | ("java/util/LinkedHashMap", "values")
         | ("java/util/TreeMap", "values")
         | ("java/util/IdentityHashMap", "values")
-        | ("java/util/concurrent/ConcurrentHashMap", "values") => {
+        | ("java/util/concurrent/ConcurrentHashMap", "values")
+        | ("java/util/jar/Attributes", "values") => {
             let this_id = ctx.this();
             let mut sfields = std::collections::HashMap::new();
             let mut n = 0u32;
@@ -1693,11 +1924,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Properties", "isEmpty")
         | ("java/util/Hashtable", "isEmpty")
         | ("java/util/Map", "isEmpty")
+        | ("java/util/SortedMap", "isEmpty")
+        | ("java/util/NavigableMap", "isEmpty")
         | ("java/util/HashMap", "isEmpty")
         | ("java/util/LinkedHashMap", "isEmpty")
         | ("java/util/TreeMap", "isEmpty")
         | ("java/util/IdentityHashMap", "isEmpty")
-        | ("java/util/concurrent/ConcurrentHashMap", "isEmpty") => {
+        | ("java/util/concurrent/ConcurrentHashMap", "isEmpty")
+        | ("java/util/jar/Attributes", "isEmpty") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 return Some(Ok(Some(
@@ -1714,15 +1948,266 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Properties", "clear")
         | ("java/util/Hashtable", "clear")
         | ("java/util/Map", "clear")
+        | ("java/util/SortedMap", "clear")
+        | ("java/util/NavigableMap", "clear")
         | ("java/util/HashMap", "clear")
         | ("java/util/LinkedHashMap", "clear")
         | ("java/util/TreeMap", "clear")
         | ("java/util/IdentityHashMap", "clear")
-        | ("java/util/concurrent/ConcurrentHashMap", "clear") => {
+        | ("java/util/concurrent/ConcurrentHashMap", "clear")
+        | ("java/util/jar/Attributes", "clear") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.clear();
             }
+            Some(Ok(None))
+        }
+        ("java/util/jar/Attributes", "<init>") => {
+            let this_id = ctx.this();
+            let other_id = ctx.arg(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("_size".to_string(), 0);
+            }
+            if other_id != 0 {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(other_id) {
+                    let fields_clone = fields.clone();
+                    if let Some(DalvikObject::Instance { fields: dst, .. }) = ctx.vm.heap.get_mut(this_id) {
+                        for (k, v) in fields_clone {
+                            dst.insert(k, v);
+                        }
+                    }
+                }
+            }
+            Some(Ok(None))
+        }
+        ("java/util/jar/Attributes", "clone") => {
+            let this_id = ctx.this();
+            let new_fields = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.clone()
+            } else {
+                std::collections::HashMap::new()
+            };
+            let new_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "java/util/jar/Attributes".to_string(),
+                fields: new_fields,
+            });
+            Some(Ok(Some(new_id as u64)))
+        }
+        ("java/util/jar/Attributes$Name", "<init>") => {
+            let this_id = ctx.this();
+            let name_id = ctx.arg(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("name".to_string(), name_id);
+            }
+            Some(Ok(None))
+        }
+        ("java/util/jar/Manifest", "<init>") => {
+            let this_id = ctx.this();
+            let in_stream = ctx.arg(1);
+            let attr_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "java/util/jar/Attributes".to_string(),
+                fields: {
+                    let mut f = std::collections::HashMap::new();
+                    f.insert("_size".to_string(), 0);
+                    f
+                },
+            });
+            let entries_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "java/util/HashMap".to_string(),
+                fields: {
+                    let mut f = std::collections::HashMap::new();
+                    f.insert("_size".to_string(), 0);
+                    f
+                },
+            });
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("mainAttributes".to_string(), attr_id);
+                fields.insert("entries".to_string(), entries_id);
+            }
+            if in_stream != 0 {
+                let bytes = read_all_stream_bytes(ctx.vm, in_stream);
+                if !bytes.is_empty() {
+                    let (main_attrs, entries) = parse_manifest(&bytes);
+                    let mut main_ids = Vec::new();
+                    for (k, v) in main_attrs {
+                        let kid = ctx.vm.heap.alloc_string(&k);
+                        let vid = ctx.vm.heap.alloc_string(&v);
+                        main_ids.push((kid, vid));
+                    }
+                    let main_len = main_ids.len() as u32;
+                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(attr_id) {
+                        for (i, (kid, vid)) in main_ids.into_iter().enumerate() {
+                            fields.insert(format!("key_{}", i), kid);
+                            fields.insert(format!("val_{}", i), vid);
+                        }
+                        fields.insert("_size".to_string(), main_len);
+                    }
+                    let mut entry_objs = Vec::new();
+                    for (entry_name, entry_attrs) in entries {
+                        let name_id = ctx.vm.heap.alloc_string(&entry_name);
+                        let mut sub_ids = Vec::new();
+                        for (k, v) in entry_attrs {
+                            let kid = ctx.vm.heap.alloc_string(&k);
+                            let vid = ctx.vm.heap.alloc_string(&v);
+                            sub_ids.push((kid, vid));
+                        }
+                        let mut f = std::collections::HashMap::new();
+                        f.insert("_size".to_string(), sub_ids.len() as u32);
+                        for (i, (kid, vid)) in sub_ids.into_iter().enumerate() {
+                            f.insert(format!("key_{}", i), kid);
+                            f.insert(format!("val_{}", i), vid);
+                        }
+                        let sub_attr_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                            class_name: "java/util/jar/Attributes".to_string(),
+                            fields: f,
+                        });
+                        entry_objs.push((name_id, sub_attr_id));
+                    }
+                    let entry_len = entry_objs.len() as u32;
+                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(entries_id) {
+                        for (i, (name_id, sub_attr_id)) in entry_objs.into_iter().enumerate() {
+                            fields.insert(format!("key_{}", i), name_id);
+                            fields.insert(format!("val_{}", i), sub_attr_id);
+                        }
+                        fields.insert("_size".to_string(), entry_len);
+                    }
+                }
+            }
+            Some(Ok(None))
+        }
+        ("java/util/jar/Manifest", "getMainAttributes") => {
+            let this_id = ctx.this();
+            let attr_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("mainAttributes").copied().unwrap_or(0)
+            } else {
+                0
+            };
+            Some(Ok(Some(attr_id as u64)))
+        }
+        ("java/util/jar/Manifest", "getEntries") => {
+            let this_id = ctx.this();
+            let entries_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("entries").copied().unwrap_or(0)
+            } else {
+                0
+            };
+            Some(Ok(Some(entries_id as u64)))
+        }
+        ("java/util/jar/Manifest", "clear") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let main_attrs = fields.get("mainAttributes").copied().unwrap_or(0);
+                let entries = fields.get("entries").copied().unwrap_or(0);
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(main_attrs) {
+                    fields.clear();
+                    fields.insert("_size".to_string(), 0);
+                }
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(entries) {
+                    fields.clear();
+                    fields.insert("_size".to_string(), 0);
+                }
+            }
+            Some(Ok(None))
+        }
+        ("java/util/jar/Manifest", "clone") => {
+            let this_id = ctx.this();
+            let (main_attrs, entries) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                (
+                    fields.get("mainAttributes").copied().unwrap_or(0),
+                    fields.get("entries").copied().unwrap_or(0),
+                )
+            } else {
+                (0, 0)
+            };
+            let new_main = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(main_attrs) {
+                ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "java/util/jar/Attributes".to_string(),
+                    fields: fields.clone(),
+                })
+            } else {
+                0
+            };
+            let new_entries = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(entries) {
+                ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "java/util/HashMap".to_string(),
+                    fields: fields.clone(),
+                })
+            } else {
+                0
+            };
+            let new_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "java/util/jar/Manifest".to_string(),
+                fields: {
+                    let mut f = std::collections::HashMap::new();
+                    f.insert("mainAttributes".to_string(), new_main);
+                    f.insert("entries".to_string(), new_entries);
+                    f
+                },
+            });
+            Some(Ok(Some(new_id as u64)))
+        }
+        ("java/util/jar/Manifest", "write") => {
+            let this_id = ctx.this();
+            let out_id = ctx.arg(1);
+            let (main_attrs, entries) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                (
+                    fields.get("mainAttributes").copied().unwrap_or(0),
+                    fields.get("entries").copied().unwrap_or(0),
+                )
+            } else {
+                (0, 0)
+            };
+            let mut out_bytes = Vec::new();
+            if main_attrs != 0 {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(main_attrs) {
+                    let size = fields.get("_size").copied().unwrap_or(0);
+                    let mut main_list = Vec::new();
+                    for i in 0..size {
+                        let k_id = fields.get(&format!("key_{}", i)).copied().unwrap_or(0);
+                        let v_id = fields.get(&format!("val_{}", i)).copied().unwrap_or(0);
+                        let k = super::common::string_arg(ctx.vm, k_id);
+                        let v = super::common::string_arg(ctx.vm, v_id);
+                        if !k.is_empty() {
+                            main_list.push((k, v));
+                        }
+                    }
+                    if let Some(pos) = main_list.iter().position(|(k, _)| k.eq_ignore_ascii_case("Manifest-Version")) {
+                        let (k, v) = main_list.remove(pos);
+                        write_manifest_line(&mut out_bytes, &format!("{}: {}", k, v));
+                    }
+                    for (k, v) in main_list {
+                        write_manifest_line(&mut out_bytes, &format!("{}: {}", k, v));
+                    }
+                }
+            }
+            out_bytes.extend_from_slice(b"\r\n");
+            if entries != 0 {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(entries) {
+                    let size = fields.get("_size").copied().unwrap_or(0);
+                    for i in 0..size {
+                        let name_id = fields.get(&format!("key_{}", i)).copied().unwrap_or(0);
+                        let entry_attr_id = fields.get(&format!("val_{}", i)).copied().unwrap_or(0);
+                        let name = super::common::string_arg(ctx.vm, name_id);
+                        if !name.is_empty() {
+                            write_manifest_line(&mut out_bytes, &format!("Name: {}", name));
+                            if let Some(DalvikObject::Instance { fields: ef, .. }) = ctx.vm.heap.get(entry_attr_id) {
+                                let esize = ef.get("_size").copied().unwrap_or(0);
+                                for j in 0..esize {
+                                    let ek_id = ef.get(&format!("key_{}", j)).copied().unwrap_or(0);
+                                    let ev_id = ef.get(&format!("val_{}", j)).copied().unwrap_or(0);
+                                    let ek = super::common::string_arg(ctx.vm, ek_id);
+                                    let ev = super::common::string_arg(ctx.vm, ev_id);
+                                    if !ek.is_empty() {
+                                        write_manifest_line(&mut out_bytes, &format!("{}: {}", ek, ev));
+                                    }
+                                }
+                            }
+                            out_bytes.extend_from_slice(b"\r\n");
+                        }
+                    }
+                }
+            }
+            write_to_stream(ctx.vm, out_id, &out_bytes);
             Some(Ok(None))
         }
         ("java/util/List", "add")
@@ -1740,6 +2225,113 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields.insert("_size".to_string(), size + 1);
             }
             Some(Ok(Some(1)))
+        }
+        ("java/util/ArrayList", "<init>")
+        | ("java/util/Vector", "<init>")
+        | ("java/util/HashSet", "<init>")
+        | ("java/util/LinkedHashSet", "<init>")
+        | ("java/util/LinkedList", "<init>") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("_size".to_string(), 0);
+            }
+            if ctx.shorty.starts_with("VL") && ctx.args.len() > 1 {
+                let coll_id = ctx.arg(1);
+                if coll_id != 0 {
+                    let mut items_to_add = Vec::new();
+                    let mut use_iterator = true;
+                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(coll_id) {
+                        if fields.contains_key("_size") {
+                            let size = fields.get("_size").copied().unwrap_or(0);
+                            for i in 0..size {
+                                if let Some(&val) = fields.get(&format!("elem_{}", i)) {
+                                    items_to_add.push(val);
+                                }
+                            }
+                            use_iterator = false;
+                        }
+                    } else if let Some(DalvikObject::Array {
+                        data: ArrayData::Object(obj_ids),
+                        ..
+                    }) = ctx.vm.heap.get(coll_id)
+                    {
+                        items_to_add.extend(obj_ids.iter().copied());
+                        use_iterator = false;
+                    }
+                    if use_iterator {
+                        let coll_class = match ctx.vm.heap.get(coll_id) {
+                            Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+                            _ => String::new(),
+                        };
+                        let clean_class = coll_class.trim_matches(['L', ';']).to_string();
+                        let iter_id = match invoke_instance_method(ctx.vm, coll_id, "iterator", &[]) {
+                            Ok(id) => id as u32,
+                            Err(_) => match invoke_native(
+                                ctx.vm,
+                                &clean_class,
+                                "iterator",
+                                "L",
+                                None,
+                                false,
+                                &[coll_id],
+                            ) {
+                                Ok(opt) => opt.unwrap_or(0) as u32,
+                                Err(e) => return Some(Err(e)),
+                            },
+                        };
+                        let iter_class = match ctx.vm.heap.get(iter_id) {
+                            Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+                            _ => String::new(),
+                        };
+                        let iter_clean = iter_class.trim_matches(['L', ';']).to_string();
+                        loop {
+                            let has_next = match invoke_instance_method(ctx.vm, iter_id, "hasNext", &[]) {
+                                Ok(v) => v,
+                                Err(_) => match invoke_native(
+                                    ctx.vm,
+                                    &iter_clean,
+                                    "hasNext",
+                                    "Z",
+                                    None,
+                                    false,
+                                    &[iter_id],
+                                ) {
+                                    Ok(opt) => opt.unwrap_or(0),
+                                    Err(e) => return Some(Err(e)),
+                                },
+                            };
+                            if has_next == 0 {
+                                break;
+                            }
+                            let next_val = match invoke_instance_method(ctx.vm, iter_id, "next", &[]) {
+                                Ok(v) => v,
+                                Err(_) => match invoke_native(
+                                    ctx.vm,
+                                    &iter_clean,
+                                    "next",
+                                    "L",
+                                    None,
+                                    false,
+                                    &[iter_id],
+                                ) {
+                                    Ok(opt) => opt.unwrap_or(0),
+                                    Err(e) => return Some(Err(e)),
+                                },
+                            };
+                            items_to_add.push(next_val as u32);
+                        }
+                    }
+                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                        let mut size = fields.get("_size").copied().unwrap_or(0);
+                        for val in items_to_add {
+                            fields.insert(format!("elem_{}", size), val);
+                            size += 1;
+                        }
+                        fields.insert("_size".to_string(), size);
+                    }
+                }
+            }
+            Some(Ok(None))
         }
         ("java/util/ArrayDeque", "<init>") => {
             let this_id = ctx.this();
@@ -1973,6 +2565,77 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(Some(0)))
         }
+        ("java/util/List", "equals")
+        | ("java/util/ArrayList", "equals")
+        | ("java/util/Vector", "equals")
+        | ("java/util/Collection", "equals") => {
+            let this_id = ctx.this();
+            let other_id = ctx.arg(1);
+            if this_id == other_id {
+                return Some(Ok(Some(1)));
+            }
+            if other_id == 0 {
+                return Some(Ok(Some(0)));
+            }
+            let (f1, f2) = match (ctx.vm.heap.get(this_id), ctx.vm.heap.get(other_id)) {
+                (
+                    Some(DalvikObject::Instance { fields: f1, .. }),
+                    Some(DalvikObject::Instance { fields: f2, .. }),
+                ) => (f1.clone(), f2.clone()),
+                _ => return Some(Ok(Some(0))),
+            };
+            let s1 = f1.get("_size").copied().unwrap_or(0);
+            let s2 = f2.get("_size").copied().unwrap_or(0);
+            if s1 != s2 {
+                return Some(Ok(Some(0)));
+            }
+            for i in 0..s1 {
+                let v1 = f1.get(&format!("elem_{}", i)).copied().unwrap_or(0);
+                let v2 = f2.get(&format!("elem_{}", i)).copied().unwrap_or(0);
+                if !objects_equal(ctx.vm, v1, v2) {
+                    return Some(Ok(Some(0)));
+                }
+            }
+            Some(Ok(Some(1)))
+        }
+        ("java/util/Set", "equals")
+        | ("java/util/HashSet", "equals") => {
+            let this_id = ctx.this();
+            let other_id = ctx.arg(1);
+            if this_id == other_id {
+                return Some(Ok(Some(1)));
+            }
+            if other_id == 0 {
+                return Some(Ok(Some(0)));
+            }
+            let (f1, f2) = match (ctx.vm.heap.get(this_id), ctx.vm.heap.get(other_id)) {
+                (
+                    Some(DalvikObject::Instance { fields: f1, .. }),
+                    Some(DalvikObject::Instance { fields: f2, .. }),
+                ) => (f1.clone(), f2.clone()),
+                _ => return Some(Ok(Some(0))),
+            };
+            let s1 = f1.get("_size").copied().unwrap_or(0);
+            let s2 = f2.get("_size").copied().unwrap_or(0);
+            if s1 != s2 {
+                return Some(Ok(Some(0)));
+            }
+            for i in 0..s1 {
+                let v1 = f1.get(&format!("elem_{}", i)).copied().unwrap_or(0);
+                let mut found = false;
+                for j in 0..s2 {
+                    let v2 = f2.get(&format!("elem_{}", j)).copied().unwrap_or(0);
+                    if objects_equal(ctx.vm, v1, v2) {
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    return Some(Ok(Some(0)));
+                }
+            }
+            Some(Ok(Some(1)))
+        }
         ("java/util/List", "size")
         | ("java/util/ArrayList", "size")
         | ("java/util/Vector", "size")
@@ -2204,6 +2867,66 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 .alloc(DalvikObject::Native(NativeResource::Stream(mapped)));
             Some(Ok(Some(id as u64)))
         }
+        ("java/util/stream/Stream", "mapToLong") => {
+            let this_id = ctx.this();
+            let func_id = ctx.arg(1);
+            let elems = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Native(NativeResource::Stream(e))) => e.clone(),
+                _ => Vec::new(),
+            };
+            let mut mapped = Vec::with_capacity(elems.len());
+            for eid in elems {
+                let res = match invoke_instance_method(ctx.vm, func_id, "applyAsLong", &[eid]) {
+                    Ok(r) => r,
+                    Err(e) => return Some(Err(e)),
+                };
+                mapped.push(res);
+            }
+            let id = ctx
+                .vm
+                .heap
+                .alloc(DalvikObject::Native(NativeResource::LongStream(mapped)));
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/util/stream/Stream", "mapToInt") => {
+            let this_id = ctx.this();
+            let func_id = ctx.arg(1);
+            let elems = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Native(NativeResource::Stream(e))) => e.clone(),
+                _ => Vec::new(),
+            };
+            let mut mapped = Vec::with_capacity(elems.len());
+            for eid in elems {
+                let res = match invoke_instance_method(ctx.vm, func_id, "applyAsInt", &[eid]) {
+                    Ok(r) => r,
+                    Err(e) => return Some(Err(e)),
+                };
+                mapped.push(res as u32);
+            }
+            let id = ctx
+                .vm
+                .heap
+                .alloc(DalvikObject::Native(NativeResource::IntStream(mapped)));
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/util/stream/Stream", "anyMatch") => {
+            let this_id = ctx.this();
+            let pred_id = ctx.arg(1);
+            let elems = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Native(NativeResource::Stream(e))) => e.clone(),
+                _ => Vec::new(),
+            };
+            for eid in elems {
+                let res = match invoke_instance_method(ctx.vm, pred_id, "test", &[eid]) {
+                    Ok(r) => r,
+                    Err(e) => return Some(Err(e)),
+                };
+                if res != 0 {
+                    return Some(Ok(Some(1)));
+                }
+            }
+            Some(Ok(Some(0)))
+        }
         ("java/util/stream/Collectors", "toList") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/stream/Collectors$ToList;".to_string(),
@@ -2340,6 +3063,65 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 .alloc(DalvikObject::Native(NativeResource::Stream(elems)));
             Some(Ok(Some(id as u64)))
         }
+        ("java/util/stream/IntStream", "anyMatch") => {
+            let this_id = ctx.this();
+            let pred_id = ctx.arg(1);
+            let vals = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Native(NativeResource::IntStream(v))) => v.clone(),
+                _ => Vec::new(),
+            };
+            for val in vals {
+                let res = match invoke_instance_method(ctx.vm, pred_id, "test", &[val]) {
+                    Ok(r) => r,
+                    Err(e) => return Some(Err(e)),
+                };
+                if res != 0 {
+                    return Some(Ok(Some(1)));
+                }
+            }
+            Some(Ok(Some(0)))
+        }
+        ("java/util/stream/IntStream", "sum") => {
+            let this_id = ctx.this();
+            let vals = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Native(NativeResource::IntStream(v))) => v.clone(),
+                _ => Vec::new(),
+            };
+            let sum: i32 = vals.into_iter().map(|v| v as i32).sum();
+            Some(Ok(Some(sum as u32 as u64)))
+        }
+        ("java/util/stream/IntStream", "min") => {
+            let this_id = ctx.this();
+            let vals = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Native(NativeResource::IntStream(v))) => v.clone(),
+                _ => Vec::new(),
+            };
+            if let Some(min_val) = vals.into_iter().map(|v| v as i32).min() {
+                let mut fields = std::collections::HashMap::new();
+                fields.insert("present".to_string(), 1);
+                fields.insert("value".to_string(), min_val as u32);
+                let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "Ljava/util/OptionalInt;".to_string(),
+                    fields,
+                });
+                Some(Ok(Some(id as u64)))
+            } else {
+                let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "Ljava/util/OptionalInt;".to_string(),
+                    fields: std::collections::HashMap::new(),
+                });
+                Some(Ok(Some(id as u64)))
+            }
+        }
+        ("java/util/stream/LongStream", "sum") => {
+            let this_id = ctx.this();
+            let vals = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Native(NativeResource::LongStream(v))) => v.clone(),
+                _ => Vec::new(),
+            };
+            let sum: i64 = vals.into_iter().map(|v| v as i64).sum();
+            Some(Ok(Some(sum as u64)))
+        }
         ("java/util/Collections", "nCopies") => {
             let n = ctx.this() as usize;
             let obj_id = ctx.arg(1);
@@ -2381,6 +3163,45 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields,
             });
             Some(Ok(Some(id as u64)))
+        }
+        ("java/util/Arrays", "stream") => {
+            let arr_id = ctx.this();
+            match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data: ArrayData::Object(obj_ids), .. }) => {
+                    let (from, to) = if ctx.args.len() >= 3 {
+                        (ctx.arg(1) as usize, ctx.arg(2) as usize)
+                    } else {
+                        (0, obj_ids.len())
+                    };
+                    let slice = obj_ids.get(from..to).unwrap_or(&[]).to_vec();
+                    let id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Stream(slice)));
+                    Some(Ok(Some(id as u64)))
+                }
+                Some(DalvikObject::Array { data: ArrayData::Int(ints), .. }) => {
+                    let (from, to) = if ctx.args.len() >= 3 {
+                        (ctx.arg(1) as usize, ctx.arg(2) as usize)
+                    } else {
+                        (0, ints.len())
+                    };
+                    let slice: Vec<u32> = ints.get(from..to).unwrap_or(&[]).iter().map(|&x| x as u32).collect();
+                    let id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::IntStream(slice)));
+                    Some(Ok(Some(id as u64)))
+                }
+                Some(DalvikObject::Array { data: ArrayData::Long(longs), .. }) => {
+                    let (from, to) = if ctx.args.len() >= 3 {
+                        (ctx.arg(1) as usize, ctx.arg(2) as usize)
+                    } else {
+                        (0, longs.len())
+                    };
+                    let slice: Vec<u64> = longs.get(from..to).unwrap_or(&[]).iter().map(|&x| x as u64).collect();
+                    let id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::LongStream(slice)));
+                    Some(Ok(Some(id as u64)))
+                }
+                _ => {
+                    let id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Stream(Vec::new())));
+                    Some(Ok(Some(id as u64)))
+                }
+            }
         }
         ("java/util/Arrays", "equals") => {
             let a_id = ctx.this();
