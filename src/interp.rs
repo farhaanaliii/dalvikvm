@@ -78,7 +78,27 @@ pub fn invoke_instance_method(
     args: &[u32],
 ) -> Result<u64, String> {
     let class_name = match vm.heap.get(this_id) {
-        Some(crate::vm::DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+        Some(crate::vm::DalvikObject::Instance { class_name, fields, .. }) => {
+            if fields.contains_key("_is_annotation") {
+                if method_name == "annotationType" {
+                    let ann_cls = fields.get("_ann_class").copied().unwrap_or(0);
+                    return Ok(ann_cls as u64);
+                } else if method_name == "toString" {
+                    let s = format!("@{}", class_name);
+                    let str_id = vm.heap.alloc_string(&s);
+                    return Ok(str_id as u64);
+                } else if method_name == "hashCode" {
+                    return Ok(this_id as u64);
+                } else if method_name == "equals" {
+                    let other_id = args.first().copied().unwrap_or(0);
+                    return Ok(if this_id == other_id { 1 } else { 0 });
+                } else if let Some(&val) = fields.get(method_name) {
+                    let high = fields.get(&format!("{}_high", method_name)).copied().unwrap_or(0);
+                    return Ok((val as u64) | ((high as u64) << 32));
+                }
+            }
+            class_name.clone()
+        }
         _ => return Err(format!("invoke_instance_method: object {} not an instance", this_id)),
     };
     if class_name == "Ljava/util/function/Function$Identity;" && method_name == "apply" {
@@ -284,7 +304,7 @@ fn execute_method_internal(
                 Opcode::ConstClass => {
                     let class_str = dex.get_type_name(insn.index)
                         .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
-                    let obj_id = vm.heap.alloc(DalvikObject::Class(class_str.to_string()));
+                    let obj_id = vm.get_or_create_class_object(class_str);
                     frame.set_reg(insn.va, obj_id);
                 }
 
@@ -1295,7 +1315,30 @@ fn dispatch_invoke(
     let mut actual_class: Cow<str> = Cow::Borrowed(target_class);
     if is_polymorphic && !call_args.is_empty() {
         let this_id = call_args[0];
-        if let Some(DalvikObject::Instance { class_name, .. }) = vm.heap.get(this_id) {
+        if let Some(DalvikObject::Instance { fields, class_name, .. }) = vm.heap.get(this_id) {
+            if fields.contains_key("_is_annotation") {
+                if target_method == "annotationType" {
+                    let ann_cls = fields.get("_ann_class").copied().unwrap_or(0);
+                    vm.return_val = ann_cls as u64;
+                    return Ok(());
+                } else if target_method == "toString" {
+                    let s = format!("@{}", class_name);
+                    let str_id = vm.heap.alloc_string(&s);
+                    vm.return_val = str_id as u64;
+                    return Ok(());
+                } else if target_method == "hashCode" {
+                    vm.return_val = this_id as u64;
+                    return Ok(());
+                } else if target_method == "equals" {
+                    let other_id = call_args.get(1).copied().unwrap_or(0);
+                    vm.return_val = if this_id == other_id { 1 } else { 0 };
+                    return Ok(());
+                } else if let Some(&val) = fields.get(target_method) {
+                    let high = fields.get(&format!("{}_high", target_method)).copied().unwrap_or(0);
+                    vm.return_val = (val as u64) | ((high as u64) << 32);
+                    return Ok(());
+                }
+            }
             actual_class = Cow::Owned(class_name.clone());
         }
     }

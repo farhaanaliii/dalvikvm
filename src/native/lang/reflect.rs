@@ -240,6 +240,25 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/lang/reflect/Field", "setAccessible") => Some(ctx.ok_void()),
         ("java/lang/reflect/Field", "isAccessible") => Some(ctx.ok_val(1)),
+        ("java/lang/reflect/Field", "getAnnotation")
+        | ("java/lang/reflect/Field", "getDeclaredAnnotation") => {
+            let this_id = ctx.this();
+            let ann_class_id = ctx.arg(1);
+            let ann_obj = super::annotation::get_field_annotation(ctx.vm, this_id, ann_class_id);
+            Some(ctx.ok_val(ann_obj as u64))
+        }
+        ("java/lang/reflect/Field", "isAnnotationPresent") => {
+            let this_id = ctx.this();
+            let ann_class_id = ctx.arg(1);
+            let ann_obj = super::annotation::get_field_annotation(ctx.vm, this_id, ann_class_id);
+            Some(ctx.ok_bool(ann_obj != 0))
+        }
+        ("java/lang/reflect/Field", "getAnnotations")
+        | ("java/lang/reflect/Field", "getDeclaredAnnotations") => {
+            let this_id = ctx.this();
+            let arr_id = super::annotation::get_field_annotations_array(ctx.vm, this_id);
+            Some(ctx.ok_val(arr_id as u64))
+        }
         ("java/lang/reflect/Field", "get") => {
             let this_id = ctx.this();
             let obj_id = ctx.arg(1);
@@ -554,6 +573,25 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/lang/reflect/Method", "isAccessible") => Some(ctx.ok_val(1)),
         ("java/lang/reflect/Method", "setAccessible") => Some(ctx.ok_void()),
+        ("java/lang/reflect/Method", "getAnnotation")
+        | ("java/lang/reflect/Method", "getDeclaredAnnotation") => {
+            let this_id = ctx.this();
+            let ann_class_id = ctx.arg(1);
+            let ann_obj = super::annotation::get_method_annotation(ctx.vm, this_id, ann_class_id);
+            Some(ctx.ok_val(ann_obj as u64))
+        }
+        ("java/lang/reflect/Method", "isAnnotationPresent") => {
+            let this_id = ctx.this();
+            let ann_class_id = ctx.arg(1);
+            let ann_obj = super::annotation::get_method_annotation(ctx.vm, this_id, ann_class_id);
+            Some(ctx.ok_bool(ann_obj != 0))
+        }
+        ("java/lang/reflect/Method", "getAnnotations")
+        | ("java/lang/reflect/Method", "getDeclaredAnnotations") => {
+            let this_id = ctx.this();
+            let arr_id = super::annotation::get_method_annotations_array(ctx.vm, this_id);
+            Some(ctx.ok_val(arr_id as u64))
+        }
         ("java/lang/reflect/Method", "invoke") => {
             let this_id = ctx.arg(0);
             let target_obj = ctx.arg(1);

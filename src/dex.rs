@@ -239,6 +239,32 @@ pub struct CodeItem {
 }
 
 #[derive(Debug, Clone)]
+pub struct EncodedAnnotation {
+    pub visibility: u8,
+    pub type_name: String,
+    pub elements: HashMap<String, AnnotationValue>,
+}
+
+#[derive(Debug, Clone)]
+pub enum AnnotationValue {
+    Byte(i8),
+    Short(i16),
+    Char(u16),
+    Int(i32),
+    Long(i64),
+    Float(f32),
+    Double(f64),
+    String(String),
+    Type(String),
+    Field(String, String),
+    Enum(String, String),
+    Array(Vec<AnnotationValue>),
+    Annotation(EncodedAnnotation),
+    Null,
+    Boolean(bool),
+}
+
+#[derive(Debug, Clone)]
 pub struct ClassDef {
     pub class_idx: u32,
     pub access_flags: u32,
@@ -252,6 +278,9 @@ pub struct ClassDef {
     pub instance_fields: Vec<EncodedField>,
     pub direct_methods: Vec<EncodedMethod>,
     pub virtual_methods: Vec<EncodedMethod>,
+    pub annotations: Vec<EncodedAnnotation>,
+    pub field_annotations: HashMap<String, Vec<EncodedAnnotation>>,
+    pub method_annotations: HashMap<u32, Vec<EncodedAnnotation>>,
 }
 
 pub struct DexFile {
@@ -499,6 +528,20 @@ impl DexFile {
                 }
             }
 
+            let (annotations, field_annotations, method_annotations) = if annotations_off != 0 {
+                parse_annotations_directory(
+                    bytes,
+                    annotations_off as usize,
+                    &strings,
+                    &types,
+                    &fields,
+                    &methods,
+                )
+                .unwrap_or_default()
+            } else {
+                (Vec::new(), HashMap::new(), HashMap::new())
+            };
+
             class_defs.push(ClassDef {
                 class_idx,
                 access_flags,
@@ -512,6 +555,9 @@ impl DexFile {
                 instance_fields,
                 direct_methods,
                 virtual_methods,
+                annotations,
+                field_annotations,
+                method_annotations,
             });
         }
 
@@ -644,5 +690,284 @@ impl DexFile {
         sig.push(')');
         sig.push_str(ret);
         Some(sig)
+    }
+}
+
+fn parse_annotations_directory(
+    bytes: &[u8],
+    offset: usize,
+    strings: &[String],
+    types: &[u32],
+    fields: &[FieldId],
+    methods: &[MethodId],
+) -> Result<
+    (
+        Vec<EncodedAnnotation>,
+        HashMap<String, Vec<EncodedAnnotation>>,
+        HashMap<u32, Vec<EncodedAnnotation>>,
+    ),
+    String,
+> {
+    let mut reader = BinaryReader::at(bytes, offset);
+    let class_ann_off = reader.read_u32()? as usize;
+    let fields_size = reader.read_u32()? as usize;
+    let methods_size = reader.read_u32()? as usize;
+    let _params_size = reader.read_u32()? as usize;
+
+    let mut class_annotations = Vec::new();
+    if class_ann_off != 0 {
+        let mut set_reader = BinaryReader::at(bytes, class_ann_off);
+        let count = set_reader.read_u32()? as usize;
+        for _ in 0..count {
+            let item_off = set_reader.read_u32()? as usize;
+            if let Ok(ann) = parse_annotation_item(bytes, item_off, strings, types, fields, methods)
+            {
+                class_annotations.push(ann);
+            }
+        }
+    }
+
+    let mut field_annotations = HashMap::new();
+    for _ in 0..fields_size {
+        let field_idx = reader.read_u32()? as usize;
+        let ann_off = reader.read_u32()? as usize;
+        let fname = if let Some(f) = fields.get(field_idx) {
+            strings.get(f.name_idx as usize).cloned().unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if ann_off != 0 && !fname.is_empty() {
+            let mut set_reader = BinaryReader::at(bytes, ann_off);
+            let count = set_reader.read_u32()? as usize;
+            let mut list = Vec::new();
+            for _ in 0..count {
+                let item_off = set_reader.read_u32()? as usize;
+                if let Ok(ann) =
+                    parse_annotation_item(bytes, item_off, strings, types, fields, methods)
+                {
+                    list.push(ann);
+                }
+            }
+            field_annotations.insert(fname, list);
+        }
+    }
+
+    let mut method_annotations = HashMap::new();
+    for _ in 0..methods_size {
+        let method_idx = reader.read_u32()?;
+        let ann_off = reader.read_u32()? as usize;
+        if ann_off != 0 {
+            let mut set_reader = BinaryReader::at(bytes, ann_off);
+            let count = set_reader.read_u32()? as usize;
+            let mut list = Vec::new();
+            for _ in 0..count {
+                let item_off = set_reader.read_u32()? as usize;
+                if let Ok(ann) =
+                    parse_annotation_item(bytes, item_off, strings, types, fields, methods)
+                {
+                    list.push(ann);
+                }
+            }
+            method_annotations.insert(method_idx, list);
+        }
+    }
+
+    Ok((class_annotations, field_annotations, method_annotations))
+}
+
+fn parse_annotation_item(
+    bytes: &[u8],
+    offset: usize,
+    strings: &[String],
+    types: &[u32],
+    fields: &[FieldId],
+    methods: &[MethodId],
+) -> Result<EncodedAnnotation, String> {
+    let mut reader = BinaryReader::at(bytes, offset);
+    let visibility = reader.read_u8()?;
+    let type_idx = reader.read_uleb128()? as usize;
+    let type_name = if type_idx < types.len() {
+        let str_idx = types[type_idx] as usize;
+        strings.get(str_idx).cloned().unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let num_elements = reader.read_uleb128()? as usize;
+    let mut elements = HashMap::new();
+    for _ in 0..num_elements {
+        let name_idx = reader.read_uleb128()? as usize;
+        let elem_name = strings.get(name_idx).cloned().unwrap_or_default();
+        let value = parse_encoded_value(&mut reader, bytes, strings, types, fields, methods)?;
+        elements.insert(elem_name, value);
+    }
+    Ok(EncodedAnnotation {
+        visibility,
+        type_name,
+        elements,
+    })
+}
+
+fn parse_encoded_value(
+    reader: &mut BinaryReader,
+    bytes: &[u8],
+    strings: &[String],
+    types: &[u32],
+    fields: &[FieldId],
+    methods: &[MethodId],
+) -> Result<AnnotationValue, String> {
+    let b0 = reader.read_u8()?;
+    let val_type = b0 & 0x1f;
+    let val_arg = (b0 >> 5) as usize;
+    let size = val_arg + 1;
+    match val_type {
+        0x00 => {
+            let b = reader.read_u8()? as i8;
+            Ok(AnnotationValue::Byte(b))
+        }
+        0x02 => {
+            let mut val: i32 = 0;
+            for i in 0..size {
+                let byte = reader.read_u8()? as i32;
+                val |= byte << (i * 8);
+            }
+            let shift = (4 - size) * 8;
+            val = (val << shift) >> shift;
+            Ok(AnnotationValue::Short(val as i16))
+        }
+        0x03 => {
+            let mut val: u32 = 0;
+            for i in 0..size {
+                let byte = reader.read_u8()? as u32;
+                val |= byte << (i * 8);
+            }
+            Ok(AnnotationValue::Char(val as u16))
+        }
+        0x04 => {
+            let mut val: i32 = 0;
+            for i in 0..size {
+                let byte = reader.read_u8()? as i32;
+                val |= byte << (i * 8);
+            }
+            let shift = (4 - size) * 8;
+            val = (val << shift) >> shift;
+            Ok(AnnotationValue::Int(val))
+        }
+        0x06 => {
+            let mut val: i64 = 0;
+            for i in 0..size {
+                let byte = reader.read_u8()? as i64;
+                val |= byte << (i * 8);
+            }
+            let shift = (8 - size) * 8;
+            val = (val << shift) >> shift;
+            Ok(AnnotationValue::Long(val))
+        }
+        0x10 => {
+            let mut bits: u32 = 0;
+            for i in 0..size {
+                let byte = reader.read_u8()? as u32;
+                bits |= byte << ((4 - size + i) * 8);
+            }
+            Ok(AnnotationValue::Float(f32::from_bits(bits)))
+        }
+        0x11 => {
+            let mut bits: u64 = 0;
+            for i in 0..size {
+                let byte = reader.read_u8()? as u64;
+                bits |= byte << ((8 - size + i) * 8);
+            }
+            Ok(AnnotationValue::Double(f64::from_bits(bits)))
+        }
+        0x17 => {
+            let mut idx: u32 = 0;
+            for i in 0..size {
+                let byte = reader.read_u8()? as u32;
+                idx |= byte << (i * 8);
+            }
+            let s = strings.get(idx as usize).cloned().unwrap_or_default();
+            Ok(AnnotationValue::String(s))
+        }
+        0x18 => {
+            let mut idx: u32 = 0;
+            for i in 0..size {
+                let byte = reader.read_u8()? as u32;
+                idx |= byte << (i * 8);
+            }
+            let t = if (idx as usize) < types.len() {
+                let str_idx = types[idx as usize] as usize;
+                strings.get(str_idx).cloned().unwrap_or_default()
+            } else {
+                String::new()
+            };
+            Ok(AnnotationValue::Type(t))
+        }
+        0x19 => {
+            let mut idx: u32 = 0;
+            for i in 0..size {
+                let byte = reader.read_u8()? as u32;
+                idx |= byte << (i * 8);
+            }
+            if let Some(f) = fields.get(idx as usize) {
+                let c_idx = types.get(f.class_idx as usize).copied().unwrap_or(0) as usize;
+                let cname = strings.get(c_idx).cloned().unwrap_or_default();
+                let fname = strings.get(f.name_idx as usize).cloned().unwrap_or_default();
+                Ok(AnnotationValue::Field(cname, fname))
+            } else {
+                Ok(AnnotationValue::Null)
+            }
+        }
+        0x1b => {
+            let mut idx: u32 = 0;
+            for i in 0..size {
+                let byte = reader.read_u8()? as u32;
+                idx |= byte << (i * 8);
+            }
+            if let Some(f) = fields.get(idx as usize) {
+                let c_idx = types.get(f.class_idx as usize).copied().unwrap_or(0) as usize;
+                let cname = strings.get(c_idx).cloned().unwrap_or_default();
+                let fname = strings.get(f.name_idx as usize).cloned().unwrap_or_default();
+                Ok(AnnotationValue::Enum(cname, fname))
+            } else {
+                Ok(AnnotationValue::Null)
+            }
+        }
+        0x1c => {
+            let count = reader.read_uleb128()? as usize;
+            let mut arr = Vec::with_capacity(count);
+            for _ in 0..count {
+                arr.push(parse_encoded_value(reader, bytes, strings, types, fields, methods)?);
+            }
+            Ok(AnnotationValue::Array(arr))
+        }
+        0x1d => {
+            let type_idx = reader.read_uleb128()? as usize;
+            let type_name = if type_idx < types.len() {
+                let str_idx = types[type_idx] as usize;
+                strings.get(str_idx).cloned().unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let num_elements = reader.read_uleb128()? as usize;
+            let mut elements = HashMap::new();
+            for _ in 0..num_elements {
+                let name_idx = reader.read_uleb128()? as usize;
+                let elem_name = strings.get(name_idx).cloned().unwrap_or_default();
+                let value = parse_encoded_value(reader, bytes, strings, types, fields, methods)?;
+                elements.insert(elem_name, value);
+            }
+            Ok(AnnotationValue::Annotation(EncodedAnnotation {
+                visibility: 0,
+                type_name,
+                elements,
+            }))
+        }
+        0x1e => Ok(AnnotationValue::Null),
+        0x1f => Ok(AnnotationValue::Boolean(val_arg != 0)),
+        _ => {
+            for _ in 0..size {
+                let _ = reader.read_u8()?;
+            }
+            Ok(AnnotationValue::Null)
+        }
     }
 }

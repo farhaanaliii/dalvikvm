@@ -1,3 +1,4 @@
+pub mod annotation;
 pub mod primitives;
 pub mod reflect;
 pub mod string;
@@ -54,10 +55,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.arg(0);
             Some(ctx.ok_val(this_id as u64))
         }
-        ("java/lang/Object", "equals") => {
+        ("java/lang/Object", "equals") | ("java/lang/Class", "equals") => {
             let a = ctx.arg(0);
             let b = ctx.arg(1);
-            Some(ctx.ok_bool(a == b))
+            Some(ctx.ok_bool(crate::native::common::objects_equal(ctx.vm, a, b)))
         }
         ("java/lang/Object", "getClass") => {
             let this_id = ctx.arg(0);
@@ -67,7 +68,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(DalvikObject::Array { element_type, .. }) => format!("[{}", element_type),
                 _ => "Ljava/lang/Object;".to_string(),
             };
-            let id = ctx.vm.heap.alloc(DalvikObject::Class(class_str));
+            let id = ctx.vm.get_or_create_class_object(&class_str);
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/Object", "toString") => {
@@ -329,7 +330,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let name_id = ctx.arg(0);
             let name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
             let desc = format!("L{};", name.replace('.', "/"));
-            let id = ctx.vm.heap.alloc(DalvikObject::Class(desc));
+            let id = ctx.vm.get_or_create_class_object(&desc);
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/Class", "getComponentType") => {
@@ -683,6 +684,25 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             }
             Some(ctx.ok_val(flags as u64))
+        }
+        ("java/lang/Class", "getAnnotation")
+        | ("java/lang/Class", "getDeclaredAnnotation") => {
+            let this_id = ctx.this();
+            let ann_class_id = ctx.arg(1);
+            let ann_obj = annotation::get_class_annotation(ctx.vm, this_id, ann_class_id);
+            Some(ctx.ok_val(ann_obj as u64))
+        }
+        ("java/lang/Class", "isAnnotationPresent") => {
+            let this_id = ctx.this();
+            let ann_class_id = ctx.arg(1);
+            let ann_obj = annotation::get_class_annotation(ctx.vm, this_id, ann_class_id);
+            Some(ctx.ok_bool(ann_obj != 0))
+        }
+        ("java/lang/Class", "getAnnotations")
+        | ("java/lang/Class", "getDeclaredAnnotations") => {
+            let this_id = ctx.this();
+            let arr_id = annotation::get_class_annotations_array(ctx.vm, this_id);
+            Some(ctx.ok_val(arr_id as u64))
         }
 
         ("java/lang/ClassLoader", "getSystemClassLoader") => {
