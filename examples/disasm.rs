@@ -38,7 +38,7 @@ fn main() {
                         Ok(insn) => {
                             let extra = describe(&dex, &insn);
                             println!("  pc {}: {:?} va={} vb={} vc={} args={:?} lit={} idx={} {}",
-                                pc, insn.opcode, insn.va, insn.vb, insn.vc, insn.args, insn.literal, insn.index, extra);
+                                pc, insn.opcode, insn.va, insn.vb, insn.vc, insn.arg_list(), insn.literal, insn.index, extra);
                             pc += insn.length;
                         }
                         Err(e) => { println!("  pc {}: decode error {}", pc, e); break; }

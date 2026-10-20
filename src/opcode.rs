@@ -449,16 +449,76 @@ impl Opcode {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct DecodedInsn {
     pub opcode: Opcode,
     pub length: usize,
+    pub arg_count: u8,
+    pub is_range: bool,
     pub va: u32,
     pub vb: u32,
     pub vc: u32,
     pub literal: i64,
     pub index: u32,
-    pub args: Vec<u32>,
+    pub arg_regs: [u16; 5],
+}
+
+impl DecodedInsn {
+    #[inline(always)]
+    pub fn new(opcode: Opcode, length: usize, va: u32, vb: u32, vc: u32) -> Self {
+        Self {
+            opcode,
+            length,
+            arg_count: 0,
+            is_range: false,
+            va,
+            vb,
+            vc,
+            literal: 0,
+            index: 0,
+            arg_regs: [0; 5],
+        }
+    }
+
+    #[inline(always)]
+    pub fn with_lit(mut self, literal: i64) -> Self {
+        self.literal = literal;
+        self
+    }
+
+    #[inline(always)]
+    pub fn with_idx(mut self, index: u32) -> Self {
+        self.index = index;
+        self
+    }
+
+    #[inline(always)]
+    pub fn with_args(mut self, count: u8, regs: [u16; 5]) -> Self {
+        self.arg_count = count;
+        self.arg_regs = regs;
+        self
+    }
+
+    #[inline(always)]
+    pub fn with_range(mut self, count: u8, start_reg: u16) -> Self {
+        self.is_range = true;
+        self.arg_count = count;
+        self.arg_regs[0] = start_reg;
+        self
+    }
+
+    #[inline(always)]
+    pub fn get_arg(&self, idx: usize) -> u32 {
+        if self.is_range {
+            (self.arg_regs[0] as u32) + (idx as u32)
+        } else {
+            self.arg_regs[idx] as u32
+        }
+    }
+
+    pub fn arg_list(&self) -> Vec<u32> {
+        (0..self.arg_count as usize).map(|i| self.get_arg(i)).collect()
+    }
 }
 
 pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
@@ -476,16 +536,7 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
     let b = ((unit0 >> 12) & 0x0f) as u32;
 
     match opcode {
-        Opcode::Nop => Ok(DecodedInsn {
-            opcode,
-            length: 1,
-            va: 0,
-            vb: 0,
-            vc: 0,
-            literal: 0,
-            index: 0,
-            args: Vec::new(),
-        }),
+        Opcode::Nop => Ok(DecodedInsn::new(opcode, 1, 0, 0, 0)),
 
         Opcode::Move
         | Opcode::MoveWide
@@ -543,46 +594,19 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
         | Opcode::SubDouble2Addr
         | Opcode::MulDouble2Addr
         | Opcode::DivDouble2Addr
-        | Opcode::RemDouble2Addr => Ok(DecodedInsn {
-            opcode,
-            length: 1,
-            va: a,
-            vb: b,
-            vc: 0,
-            literal: 0,
-            index: 0,
-            args: Vec::new(),
-        }),
+        | Opcode::RemDouble2Addr => Ok(DecodedInsn::new(opcode, 1, a, b, 0)),
 
         Opcode::MoveFrom16
         | Opcode::MoveWideFrom16
         | Opcode::MoveObjectFrom16 => {
             let unit1 = insns.get(pc + 1).ok_or("Incomplete instruction")?;
-            Ok(DecodedInsn {
-                opcode,
-                length: 2,
-                va: aa,
-                vb: *unit1 as u32,
-                vc: 0,
-                literal: 0,
-                index: 0,
-                args: Vec::new(),
-            })
+            Ok(DecodedInsn::new(opcode, 2, aa, *unit1 as u32, 0))
         }
 
         Opcode::Move16 | Opcode::MoveWide16 | Opcode::MoveObject16 => {
             let unit1 = insns.get(pc + 1).ok_or("Incomplete instruction")?;
             let unit2 = insns.get(pc + 2).ok_or("Incomplete instruction")?;
-            Ok(DecodedInsn {
-                opcode,
-                length: 3,
-                va: *unit1 as u32,
-                vb: *unit2 as u32,
-                vc: 0,
-                literal: 0,
-                index: 0,
-                args: Vec::new(),
-            })
+            Ok(DecodedInsn::new(opcode, 3, *unit1 as u32, *unit2 as u32, 0))
         }
 
         Opcode::MoveResult
@@ -594,89 +618,35 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
         | Opcode::ReturnObject
         | Opcode::MonitorEnter
         | Opcode::MonitorExit
-        | Opcode::Throw => Ok(DecodedInsn {
-            opcode,
-            length: 1,
-            va: aa,
-            vb: 0,
-            vc: 0,
-            literal: 0,
-            index: 0,
-            args: Vec::new(),
-        }),
+        | Opcode::Throw => Ok(DecodedInsn::new(opcode, 1, aa, 0, 0)),
 
-        Opcode::ReturnVoid => Ok(DecodedInsn {
-            opcode,
-            length: 1,
-            va: 0,
-            vb: 0,
-            vc: 0,
-            literal: 0,
-            index: 0,
-            args: Vec::new(),
-        }),
+        Opcode::ReturnVoid => Ok(DecodedInsn::new(opcode, 1, 0, 0, 0)),
 
         Opcode::Const4 => {
             let mut lit = b as i32;
             if (lit & 0x8) != 0 {
                 lit |= !0xf;
             }
-            Ok(DecodedInsn {
-                opcode,
-                length: 1,
-                va: a,
-                vb: 0,
-                vc: 0,
-                literal: lit as i64,
-                index: 0,
-                args: Vec::new(),
-            })
+            Ok(DecodedInsn::new(opcode, 1, a, 0, 0).with_lit(lit as i64))
         }
 
         Opcode::Const16 | Opcode::ConstWide16 => {
             let unit1 = insns.get(pc + 1).ok_or("Incomplete instruction")?;
             let lit = (*unit1 as i16) as i64;
-            Ok(DecodedInsn {
-                opcode,
-                length: 2,
-                va: aa,
-                vb: 0,
-                vc: 0,
-                literal: lit,
-                index: 0,
-                args: Vec::new(),
-            })
+            Ok(DecodedInsn::new(opcode, 2, aa, 0, 0).with_lit(lit))
         }
 
         Opcode::Const | Opcode::ConstWide32 => {
             let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
             let unit2 = *insns.get(pc + 2).ok_or("Incomplete instruction")? as u32;
             let lit = (unit1 | (unit2 << 16)) as i32 as i64;
-            Ok(DecodedInsn {
-                opcode,
-                length: 3,
-                va: aa,
-                vb: 0,
-                vc: 0,
-                literal: lit,
-                index: 0,
-                args: Vec::new(),
-            })
+            Ok(DecodedInsn::new(opcode, 3, aa, 0, 0).with_lit(lit))
         }
 
         Opcode::ConstHigh16 => {
             let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
             let lit = (unit1 << 16) as i32 as i64;
-            Ok(DecodedInsn {
-                opcode,
-                length: 2,
-                va: aa,
-                vb: 0,
-                vc: 0,
-                literal: lit,
-                index: 0,
-                args: Vec::new(),
-            })
+            Ok(DecodedInsn::new(opcode, 2, aa, 0, 0).with_lit(lit))
         }
 
         Opcode::ConstWide => {
@@ -685,31 +655,13 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
             let u3 = *insns.get(pc + 3).ok_or("Incomplete instruction")? as u64;
             let u4 = *insns.get(pc + 4).ok_or("Incomplete instruction")? as u64;
             let lit = (u1 | (u2 << 16) | (u3 << 32) | (u4 << 48)) as i64;
-            Ok(DecodedInsn {
-                opcode,
-                length: 5,
-                va: aa,
-                vb: 0,
-                vc: 0,
-                literal: lit,
-                index: 0,
-                args: Vec::new(),
-            })
+            Ok(DecodedInsn::new(opcode, 5, aa, 0, 0).with_lit(lit))
         }
 
         Opcode::ConstWideHigh16 => {
             let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u64;
             let lit = (unit1 << 48) as i64;
-            Ok(DecodedInsn {
-                opcode,
-                length: 2,
-                va: aa,
-                vb: 0,
-                vc: 0,
-                literal: lit,
-                index: 0,
-                args: Vec::new(),
-            })
+            Ok(DecodedInsn::new(opcode, 2, aa, 0, 0).with_lit(lit))
         }
 
         Opcode::ConstString
@@ -731,32 +683,14 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
         | Opcode::SputChar
         | Opcode::SputShort => {
             let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
-            Ok(DecodedInsn {
-                opcode,
-                length: 2,
-                va: aa,
-                vb: 0,
-                vc: 0,
-                literal: 0,
-                index: unit1,
-                args: Vec::new(),
-            })
+            Ok(DecodedInsn::new(opcode, 2, aa, 0, 0).with_idx(unit1))
         }
 
         Opcode::ConstStringJumbo => {
             let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
             let unit2 = *insns.get(pc + 2).ok_or("Incomplete instruction")? as u32;
             let index = unit1 | (unit2 << 16);
-            Ok(DecodedInsn {
-                opcode,
-                length: 3,
-                va: aa,
-                vb: 0,
-                vc: 0,
-                literal: 0,
-                index,
-                args: Vec::new(),
-            })
+            Ok(DecodedInsn::new(opcode, 3, aa, 0, 0).with_idx(index))
         }
 
         Opcode::InstanceOf
@@ -776,60 +710,24 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
         | Opcode::IputChar
         | Opcode::IputShort => {
             let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
-            Ok(DecodedInsn {
-                opcode,
-                length: 2,
-                va: a,
-                vb: b,
-                vc: 0,
-                literal: 0,
-                index: unit1,
-                args: Vec::new(),
-            })
+            Ok(DecodedInsn::new(opcode, 2, a, b, 0).with_idx(unit1))
         }
 
         Opcode::Goto => {
             let offset = (aa as u8 as i8) as i64;
-            Ok(DecodedInsn {
-                opcode,
-                length: 1,
-                va: 0,
-                vb: 0,
-                vc: 0,
-                literal: offset,
-                index: 0,
-                args: Vec::new(),
-            })
+            Ok(DecodedInsn::new(opcode, 1, 0, 0, 0).with_lit(offset))
         }
 
         Opcode::Goto16 => {
             let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as i16;
-            Ok(DecodedInsn {
-                opcode,
-                length: 2,
-                va: 0,
-                vb: 0,
-                vc: 0,
-                literal: unit1 as i64,
-                index: 0,
-                args: Vec::new(),
-            })
+            Ok(DecodedInsn::new(opcode, 2, 0, 0, 0).with_lit(unit1 as i64))
         }
 
         Opcode::Goto32 => {
             let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
             let unit2 = *insns.get(pc + 2).ok_or("Incomplete instruction")? as u32;
             let offset = (unit1 | (unit2 << 16)) as i32 as i64;
-            Ok(DecodedInsn {
-                opcode,
-                length: 3,
-                va: 0,
-                vb: 0,
-                vc: 0,
-                literal: offset,
-                index: 0,
-                args: Vec::new(),
-            })
+            Ok(DecodedInsn::new(opcode, 3, 0, 0, 0).with_lit(offset))
         }
 
         Opcode::PackedSwitch
@@ -838,16 +736,7 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
             let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
             let unit2 = *insns.get(pc + 2).ok_or("Incomplete instruction")? as u32;
             let offset = (unit1 | (unit2 << 16)) as i32 as i64;
-            Ok(DecodedInsn {
-                opcode,
-                length: 3,
-                va: aa,
-                vb: 0,
-                vc: 0,
-                literal: offset,
-                index: 0,
-                args: Vec::new(),
-            })
+            Ok(DecodedInsn::new(opcode, 3, aa, 0, 0).with_lit(offset))
         }
 
         Opcode::IfEq
@@ -857,16 +746,7 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
         | Opcode::IfGt
         | Opcode::IfLe => {
             let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as i16;
-            Ok(DecodedInsn {
-                opcode,
-                length: 2,
-                va: a,
-                vb: b,
-                vc: 0,
-                literal: unit1 as i64,
-                index: 0,
-                args: Vec::new(),
-            })
+            Ok(DecodedInsn::new(opcode, 2, a, b, 0).with_lit(unit1 as i64))
         }
 
         Opcode::IfEqz
@@ -876,16 +756,7 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
         | Opcode::IfGtz
         | Opcode::IfLez => {
             let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as i16;
-            Ok(DecodedInsn {
-                opcode,
-                length: 2,
-                va: aa,
-                vb: 0,
-                vc: 0,
-                literal: unit1 as i64,
-                index: 0,
-                args: Vec::new(),
-            })
+            Ok(DecodedInsn::new(opcode, 2, aa, 0, 0).with_lit(unit1 as i64))
         }
 
         Opcode::CmplFloat
@@ -942,16 +813,7 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
             let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")?;
             let vb = (unit1 & 0xff) as u32;
             let vc = ((unit1 >> 8) & 0xff) as u32;
-            Ok(DecodedInsn {
-                opcode,
-                length: 2,
-                va: aa,
-                vb,
-                vc,
-                literal: 0,
-                index: 0,
-                args: Vec::new(),
-            })
+            Ok(DecodedInsn::new(opcode, 2, aa, vb, vc))
         }
 
         Opcode::AddIntLit16
@@ -963,16 +825,7 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
         | Opcode::OrIntLit16
         | Opcode::XorIntLit16 => {
             let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")? as i16;
-            Ok(DecodedInsn {
-                opcode,
-                length: 2,
-                va: a,
-                vb: b,
-                vc: 0,
-                literal: unit1 as i64,
-                index: 0,
-                args: Vec::new(),
-            })
+            Ok(DecodedInsn::new(opcode, 2, a, b, 0).with_lit(unit1 as i64))
         }
 
         Opcode::AddIntLit8
@@ -989,16 +842,7 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
             let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")?;
             let vb = (unit1 & 0xff) as u32;
             let lit = ((unit1 >> 8) as u8 as i8) as i64;
-            Ok(DecodedInsn {
-                opcode,
-                length: 2,
-                va: aa,
-                vb,
-                vc: 0,
-                literal: lit,
-                index: 0,
-                args: Vec::new(),
-            })
+            Ok(DecodedInsn::new(opcode, 2, aa, vb, 0).with_lit(lit))
         }
 
         Opcode::InvokeVirtual
@@ -1009,30 +853,17 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
         | Opcode::FilledNewArray => {
             let meth_idx = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
             let unit2 = *insns.get(pc + 2).ok_or("Incomplete instruction")?;
-            let count = ((unit0 >> 12) & 0x0f) as usize;
+            let count = ((unit0 >> 12) & 0x0f) as u8;
 
-            let c = (unit2 & 0x0f) as u32;
-            let d = ((unit2 >> 4) & 0x0f) as u32;
-            let e = ((unit2 >> 8) & 0x0f) as u32;
-            let f = ((unit2 >> 12) & 0x0f) as u32;
-            let g = a;
+            let c = (unit2 & 0x0f) as u16;
+            let d = ((unit2 >> 4) & 0x0f) as u16;
+            let e = ((unit2 >> 8) & 0x0f) as u16;
+            let f = ((unit2 >> 12) & 0x0f) as u16;
+            let g = a as u16;
 
-            let all_regs = [c, d, e, f, g];
-            let mut args = Vec::with_capacity(count);
-            for reg in all_regs.iter().take(count) {
-                args.push(*reg);
-            }
-
-            Ok(DecodedInsn {
-                opcode,
-                length: 3,
-                va: count as u32,
-                vb: 0,
-                vc: 0,
-                literal: 0,
-                index: meth_idx,
-                args,
-            })
+            Ok(DecodedInsn::new(opcode, 3, count as u32, 0, 0)
+                .with_idx(meth_idx)
+                .with_args(count, [c, d, e, f, g]))
         }
 
         Opcode::InvokeVirtualRange
@@ -1043,23 +874,11 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
         | Opcode::FilledNewArrayRange => {
             let meth_idx = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
             let start_reg = *insns.get(pc + 2).ok_or("Incomplete instruction")? as u32;
-            let count = aa as usize;
+            let count = aa as u8;
 
-            let mut args = Vec::with_capacity(count);
-            for i in 0..count {
-                args.push(start_reg + i as u32);
-            }
-
-            Ok(DecodedInsn {
-                opcode,
-                length: 3,
-                va: count as u32,
-                vb: start_reg,
-                vc: 0,
-                literal: 0,
-                index: meth_idx,
-                args,
-            })
+            Ok(DecodedInsn::new(opcode, 3, count as u32, start_reg, 0)
+                .with_idx(meth_idx)
+                .with_range(count, start_reg as u16))
         }
     }
 }
@@ -1119,7 +938,7 @@ pub fn describe_insn(dex: &DexFile, insn: &DecodedInsn) -> String {
         | Opcode::InvokeSuper
         | Opcode::InvokeDirect
         | Opcode::InvokeStatic
-        | Opcode::InvokeInterface => format!("{{{}}}, {}", reg_list(&insn.args), method_target()),
+        | Opcode::InvokeInterface => format!("{{{}}}, {}", reg_list(&insn.arg_list()), method_target()),
         Opcode::InvokeVirtualRange
         | Opcode::InvokeSuperRange
         | Opcode::InvokeDirectRange
@@ -1181,7 +1000,7 @@ pub fn describe_insn(dex: &DexFile, insn: &DecodedInsn) -> String {
         Opcode::InstanceOf | Opcode::NewArray => {
             format!("v{}, v{}, {}", insn.va, insn.vb, type_target())
         }
-        Opcode::FilledNewArray => format!("{{{}}}, {}", reg_list(&insn.args), type_target()),
+        Opcode::FilledNewArray => format!("{{{}}}, {}", reg_list(&insn.arg_list()), type_target()),
         Opcode::FilledNewArrayRange => {
             let last = insn.vb + insn.va.saturating_sub(1);
             format!("{{v{}..v{}}}, {}", insn.vb, last, type_target())

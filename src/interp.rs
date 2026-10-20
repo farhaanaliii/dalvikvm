@@ -216,19 +216,17 @@ fn execute_method_internal(
         .predecoded
         .get_or_init(|| crate::opcode::predecode_code(&code.insns));
     let result = (|| -> Result<u64, String> {
-        loop {
-            if frame.pc >= frame.code.insns.len() {
-                break;
-            }
-
+        let mut insn_idx = if frame.pc < pre.pc_to_idx.len() {
+            pre.pc_to_idx[frame.pc] as usize
+        } else {
+            0
+        };
+        while insn_idx < pre.insns.len() {
+            let insn = &pre.insns[insn_idx];
             let pc_before = frame.pc;
             fault_pc = pc_before;
-            let insn_idx = pre.pc_to_idx[frame.pc] as usize;
-            if insn_idx >= pre.insns.len() {
-                return Err(format!("PC out of bounds or invalid: {}", frame.pc));
-            }
-            let insn = &pre.insns[insn_idx];
-            frame.pc += insn.length;
+            let next_pc = pc_before + insn.length;
+            frame.pc = next_pc;
 
             match insn.opcode {
                 Opcode::Nop => {}
@@ -366,9 +364,10 @@ fn execute_method_internal(
                 Opcode::FilledNewArray | Opcode::FilledNewArrayRange => {
                     let type_name = dex.get_type_name(insn.index)
                         .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
-                    let mut objs = Vec::with_capacity(insn.args.len());
-                    for &reg in &insn.args {
-                        objs.push(frame.get_reg(reg));
+                    let count = insn.arg_count as usize;
+                    let mut objs = Vec::with_capacity(count);
+                    for i in 0..count {
+                        objs.push(frame.get_reg(insn.get_arg(i)));
                     }
                     let id = vm.heap.alloc(DalvikObject::Array {
                         element_type: type_name.to_string(),
@@ -1262,6 +1261,18 @@ fn execute_method_internal(
                     frame.set_reg(insn.va, a >> shift);
                 }
             }
+
+            if frame.pc == next_pc {
+                insn_idx += 1;
+            } else {
+                if frame.pc >= frame.code.insns.len() {
+                    break;
+                }
+                insn_idx = pre.pc_to_idx.get(frame.pc).copied().unwrap_or(u32::MAX) as usize;
+                if insn_idx >= pre.insns.len() {
+                    return Err(format!("PC out of bounds or invalid: {}", frame.pc));
+                }
+            }
         }
 
         Ok(vm.return_val)
@@ -1291,17 +1302,18 @@ fn dispatch_invoke(
     let shorty = dex.get_string(proto.shorty_idx)
         .ok_or_else(|| "Missing shorty in proto".to_string())?;
 
+    let count = insn.arg_count as usize;
     let mut call_args_buf = [0u32; 16];
     let mut call_args_vec;
-    let call_args: &[u32] = if insn.args.len() <= 16 {
-        for (i, &reg) in insn.args.iter().enumerate() {
-            call_args_buf[i] = frame.get_reg(reg);
+    let call_args: &[u32] = if count <= 16 {
+        for i in 0..count {
+            call_args_buf[i] = frame.get_reg(insn.get_arg(i));
         }
-        &call_args_buf[..insn.args.len()]
+        &call_args_buf[..count]
     } else {
-        call_args_vec = Vec::with_capacity(insn.args.len());
-        for &reg in &insn.args {
-            call_args_vec.push(frame.get_reg(reg));
+        call_args_vec = Vec::with_capacity(count);
+        for i in 0..count {
+            call_args_vec.push(frame.get_reg(insn.get_arg(i)));
         }
         &call_args_vec
     };

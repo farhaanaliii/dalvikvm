@@ -198,6 +198,20 @@ pub struct MethodId {
 }
 
 #[derive(Debug, Clone)]
+pub struct ResolvedField {
+    pub class_name: String,
+    pub type_name: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedMethod {
+    pub class_name: String,
+    pub name: String,
+    pub proto_idx: usize,
+}
+
+#[derive(Debug, Clone)]
 pub struct EncodedField {
     pub field_idx: u32,
     pub access_flags: u32,
@@ -293,6 +307,9 @@ pub struct DexFile {
     pub methods: Vec<MethodId>,
     pub class_defs: Vec<ClassDef>,
     class_map: HashMap<String, usize>,
+    pub type_names: Vec<String>,
+    pub resolved_fields: Vec<ResolvedField>,
+    pub resolved_methods: Vec<ResolvedMethod>,
 }
 
 impl DexFile {
@@ -585,6 +602,26 @@ impl DexFile {
             }
         }
 
+        let mut type_names = Vec::with_capacity(types.len());
+        for &str_idx in &types {
+            type_names.push(strings.get(str_idx as usize).cloned().unwrap_or_default());
+        }
+
+        let mut resolved_fields = Vec::with_capacity(fields.len());
+        for f in &fields {
+            let class_name = type_names.get(f.class_idx as usize).cloned().unwrap_or_default();
+            let type_name = type_names.get(f.type_idx as usize).cloned().unwrap_or_default();
+            let name = strings.get(f.name_idx as usize).cloned().unwrap_or_default();
+            resolved_fields.push(ResolvedField { class_name, type_name, name });
+        }
+
+        let mut resolved_methods = Vec::with_capacity(methods.len());
+        for m in &methods {
+            let class_name = type_names.get(m.class_idx as usize).cloned().unwrap_or_default();
+            let name = strings.get(m.name_idx as usize).cloned().unwrap_or_default();
+            resolved_methods.push(ResolvedMethod { class_name, name, proto_idx: m.proto_idx as usize });
+        }
+
         Ok(Self {
             header,
             strings,
@@ -594,6 +631,9 @@ impl DexFile {
             methods,
             class_defs,
             class_map,
+            type_names,
+            resolved_fields,
+            resolved_methods,
         })
     }
 
@@ -670,25 +710,22 @@ impl DexFile {
         self.strings.get(idx as usize).map(|s| s.as_str())
     }
 
+    #[inline(always)]
     pub fn get_type_name(&self, type_idx: u32) -> Option<&str> {
-        let str_idx = *self.types.get(type_idx as usize)?;
-        self.get_string(str_idx)
+        self.type_names.get(type_idx as usize).map(|s| s.as_str())
     }
 
+    #[inline(always)]
     pub fn get_field(&self, field_idx: u32) -> Option<(&str, &str, &str)> {
-        let field = self.fields.get(field_idx as usize)?;
-        let class_name = self.get_type_name(field.class_idx as u32)?;
-        let type_name = self.get_type_name(field.type_idx as u32)?;
-        let name = self.get_string(field.name_idx)?;
-        Some((class_name, type_name, name))
+        let f = self.resolved_fields.get(field_idx as usize)?;
+        Some((&f.class_name, &f.type_name, &f.name))
     }
 
+    #[inline(always)]
     pub fn get_method(&self, method_idx: u32) -> Option<(&str, &str, &ProtoId)> {
-        let method = self.methods.get(method_idx as usize)?;
-        let class_name = self.get_type_name(method.class_idx as u32)?;
-        let name = self.get_string(method.name_idx)?;
-        let proto = self.protos.get(method.proto_idx as usize)?;
-        Some((class_name, name, proto))
+        let m = self.resolved_methods.get(method_idx as usize)?;
+        let proto = self.protos.get(m.proto_idx)?;
+        Some((&m.class_name, &m.name, proto))
     }
 
     pub fn find_class(&self, descriptor: &str) -> Option<&ClassDef> {
