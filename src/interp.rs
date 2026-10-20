@@ -190,14 +190,16 @@ fn execute_method_internal(
     code: Arc<CodeItem>,
     args: &[u32],
 ) -> Result<u64, String> {
+    let reg_count = code.registers_size as usize;
+    let registers = vm.acquire_registers(reg_count);
     let mut frame = CallFrame::new(
-        class_name.to_string(),
-        method_name.to_string(),
-        proto.clone(),
+        class_name,
+        method_name,
+        proto,
         code,
+        registers,
     );
 
-    let reg_count = frame.code.registers_size as usize;
     let ins_count = frame.code.ins_size as usize;
     let start_reg = reg_count.saturating_sub(ins_count);
 
@@ -226,7 +228,6 @@ fn execute_method_internal(
             }
             let insn = &pre.insns[insn_idx];
             frame.pc += insn.length;
-            vm.update_top_pc(pc_before);
 
             match insn.opcode {
                 Opcode::Nop => {}
@@ -1249,12 +1250,16 @@ fn execute_method_internal(
         Ok(vm.return_val)
     })();
 
-    match result {
+    let res = match result {
         Err(msg) if !msg.contains(FAULT_REPORT_MARKER) => {
+            vm.update_top_pc(fault_pc);
             Err(format!("{}\n{}", msg, vm.fault_report(dex, &frame, fault_pc)))
         }
-        result => result,
-    }
+        res => res,
+    };
+    let regs = std::mem::take(&mut frame.registers);
+    vm.release_registers(regs);
+    res
 }
 
 fn dispatch_invoke(
@@ -1269,10 +1274,20 @@ fn dispatch_invoke(
     let shorty = dex.get_string(proto.shorty_idx)
         .ok_or_else(|| "Missing shorty in proto".to_string())?;
 
-    let mut call_args = Vec::with_capacity(insn.args.len());
-    for &reg in &insn.args {
-        call_args.push(frame.get_reg(reg));
-    }
+    let mut call_args_buf = [0u32; 16];
+    let mut call_args_vec;
+    let call_args: &[u32] = if insn.args.len() <= 16 {
+        for (i, &reg) in insn.args.iter().enumerate() {
+            call_args_buf[i] = frame.get_reg(reg);
+        }
+        &call_args_buf[..insn.args.len()]
+    } else {
+        call_args_vec = Vec::with_capacity(insn.args.len());
+        for &reg in &insn.args {
+            call_args_vec.push(frame.get_reg(reg));
+        }
+        &call_args_vec
+    };
 
     let is_static = insn.opcode == Opcode::InvokeStatic || insn.opcode == Opcode::InvokeStaticRange;
 
@@ -1374,15 +1389,16 @@ fn dispatch_invoke(
             }
         };
         if let Some((target_dex, target_code, target_proto)) = target {
-                match execute_method(
-                    vm,
-                    &target_dex,
-                    &actual_class,
-                    target_method,
-                    &target_proto,
-                    target_code,
-                    &call_args,
-                ) {
+            vm.update_top_pc(frame.pc.saturating_sub(insn.length));
+            match execute_method(
+                vm,
+                &target_dex,
+                &actual_class,
+                target_method,
+                &target_proto,
+                target_code,
+                &call_args,
+            ) {
                     Ok(res) => {
                         vm.return_val = res;
                         return Ok(());
@@ -1406,6 +1422,7 @@ fn dispatch_invoke(
     }
 
     let target_sig = dex.get_proto_signature(proto);
+    vm.update_top_pc(frame.pc.saturating_sub(insn.length));
     if is_native_class(target_class) || is_native_class(&actual_class) {
         let nat_class = if is_native_class(&actual_class) { actual_class.as_ref() } else { target_class };
         match invoke_native(vm, nat_class, target_method, shorty, target_sig.as_deref(), is_static, &call_args) {

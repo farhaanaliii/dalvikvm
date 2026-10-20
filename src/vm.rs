@@ -128,23 +128,23 @@ impl Heap {
     }
 }
 
-pub struct CallFrame {
+pub struct CallFrame<'a> {
     pub registers: Vec<u32>,
     pub pc: usize,
-    pub class_name: String,
-    pub method_name: String,
-    pub proto: ProtoId,
+    pub class_name: &'a str,
+    pub method_name: &'a str,
+    pub proto: &'a ProtoId,
     pub code: Arc<CodeItem>,
 }
 
-impl CallFrame {
+impl<'a> CallFrame<'a> {
     pub fn new(
-        class_name: String,
-        method_name: String,
-        proto: ProtoId,
+        class_name: &'a str,
+        method_name: &'a str,
+        proto: &'a ProtoId,
         code: Arc<CodeItem>,
+        registers: Vec<u32>,
     ) -> Self {
-        let registers = vec![0; code.registers_size as usize];
         Self {
             registers,
             pc: 0,
@@ -155,16 +155,19 @@ impl CallFrame {
         }
     }
 
+    #[inline(always)]
     pub fn get_reg(&self, reg: u32) -> u32 {
         self.registers.get(reg as usize).copied().unwrap_or(0)
     }
 
+    #[inline(always)]
     pub fn set_reg(&mut self, reg: u32, val: u32) {
         if (reg as usize) < self.registers.len() {
             self.registers[reg as usize] = val;
         }
     }
 
+    #[inline(always)]
     pub fn get_wide(&self, reg: u32) -> u64 {
         let r = reg as usize;
         let low = self.registers.get(r).copied().unwrap_or(0) as u64;
@@ -172,6 +175,7 @@ impl CallFrame {
         low | (high << 32)
     }
 
+    #[inline(always)]
     pub fn set_wide(&mut self, reg: u32, val: u64) {
         let r = reg as usize;
         if r + 1 < self.registers.len() {
@@ -199,7 +203,7 @@ pub struct StackFrameInfo {
 pub struct Vm {
     pub dex_files: Vec<Arc<DexFile>>,
     pub heap: Heap,
-    pub static_fields: HashMap<(String, String), u64>,
+    pub static_fields: HashMap<String, HashMap<String, u64>>,
     pub return_val: u64,
     pub caught_exception: Option<ObjectId>,
     pub stdout_buffer: Option<String>,
@@ -214,6 +218,7 @@ pub struct Vm {
     pub call_stack: Vec<StackFrameInfo>,
     pub exception_traces: HashMap<ObjectId, Vec<StackFrameInfo>>,
     pub inline_cache: HashMap<(usize, usize), InlineCacheEntry>,
+    pub register_pool: Vec<Vec<u32>>,
 }
 
 #[derive(Clone)]
@@ -251,8 +256,12 @@ impl Vm {
         }
 
         let mut heap = Heap::new();
-        let mut static_fields = HashMap::new();
+        let mut static_fields: HashMap<String, HashMap<String, u64>> = HashMap::new();
         let mut enum_values: HashMap<String, Vec<ObjectId>> = HashMap::new();
+
+        let mut set_static = |class: &str, field: &str, val: u64| {
+            static_fields.entry(class.to_string()).or_default().insert(field.to_string(), val);
+        };
 
         let empty_list_id = heap.alloc(DalvikObject::Instance {
             class_name: "Ljava/util/ArrayList;".to_string(),
@@ -262,7 +271,7 @@ impl Vm {
                 f
             },
         });
-        static_fields.insert(("Ljava/util/Collections;".to_string(), "EMPTY_LIST".to_string()), empty_list_id as u64);
+        set_static("Ljava/util/Collections;", "EMPTY_LIST", empty_list_id as u64);
 
         let empty_set_id = heap.alloc(DalvikObject::Instance {
             class_name: "Ljava/util/HashSet;".to_string(),
@@ -272,7 +281,7 @@ impl Vm {
                 f
             },
         });
-        static_fields.insert(("Ljava/util/Collections;".to_string(), "EMPTY_SET".to_string()), empty_set_id as u64);
+        set_static("Ljava/util/Collections;", "EMPTY_SET", empty_set_id as u64);
 
         let empty_map_id = heap.alloc(DalvikObject::Instance {
             class_name: "Ljava/util/HashMap;".to_string(),
@@ -282,7 +291,7 @@ impl Vm {
                 f
             },
         });
-        static_fields.insert(("Ljava/util/Collections;".to_string(), "EMPTY_MAP".to_string()), empty_map_id as u64);
+        set_static("Ljava/util/Collections;", "EMPTY_MAP", empty_map_id as u64);
 
         let out_id = heap.alloc(DalvikObject::Instance {
             class_name: "Ljava/io/PrintStream;".to_string(),
@@ -300,9 +309,9 @@ impl Vm {
         });
 
         for cls in &["Ljava/lang/System;"] {
-            static_fields.insert((cls.to_string(), "out".to_string()), out_id as u64);
-            static_fields.insert((cls.to_string(), "err".to_string()), err_id as u64);
-            static_fields.insert((cls.to_string(), "in".to_string()), in_id as u64);
+            set_static(cls, "out", out_id as u64);
+            set_static(cls, "err", err_id as u64);
+            set_static(cls, "in", in_id as u64);
         }
 
         let mut bool_true_fields = HashMap::new();
@@ -320,8 +329,8 @@ impl Vm {
         });
 
         for cls in &["Ljava/lang/Boolean;"] {
-            static_fields.insert((cls.to_string(), "TRUE".to_string()), bool_true_id as u64);
-            static_fields.insert((cls.to_string(), "FALSE".to_string()), bool_false_id as u64);
+            set_static(cls, "TRUE", bool_true_id as u64);
+            set_static(cls, "FALSE", bool_false_id as u64);
         }
 
         // Well-known JDK enums referenced by real-world dexes but absent from
@@ -333,7 +342,7 @@ impl Vm {
             ("Ljava/nio/channels/FileChannel$MapMode;", &["READ_ONLY", "READ_WRITE", "PRIVATE"]),
             ("Ljava/nio/file/FileVisitResult;", &["CONTINUE", "TERMINATE", "SKIP_SUBTREE", "SKIP_SIBLINGS"]),
             ("Ljava/nio/file/StandardOpenOption;", &["READ", "WRITE", "APPEND", "TRUNCATE_EXISTING", "CREATE", "CREATE_NEW", "DELETE_ON_CLOSE", "SPARSE", "SYNC", "DSYNC"]),
-            ("Ljava/nio/file/StandardCopyOption;", &["REPLACE_EXISTING", "COPY_ATTRIBUTES", "ATOMIC_MOVE"]),
+            ("Ljava/nio/file/StandardCopyOption;", &["REPLACEEXISTING", "COPY_ATTRIBUTES", "ATOMIC_MOVE"]),
             ("Ljava/nio/file/attribute/PosixFilePermission;", &["OWNER_READ", "OWNER_WRITE", "OWNER_EXECUTE", "GROUP_READ", "GROUP_WRITE", "GROUP_EXECUTE", "OTHERS_READ", "OTHERS_WRITE", "OTHERS_EXECUTE"]),
             ("Ljava/nio/charset/CodingErrorAction;", &["IGNORE", "REPLACE", "REPORT"]),
             ("Ljava/lang/annotation/RetentionPolicy;", &["SOURCE", "CLASS", "RUNTIME"]),
@@ -346,18 +355,18 @@ impl Vm {
             let mut ids = Vec::with_capacity(names.len());
             for (ordinal, name) in names.iter().enumerate() {
                 let id = heap.alloc_enum(class, name, ordinal as u32);
-                static_fields.insert((class.to_string(), name.to_string()), id as u64);
+                set_static(class, name, id as u64);
                 ids.push(id);
             }
             enum_values.insert(class.to_string(), ids);
         }
 
         let sep_id = heap.alloc_string("/");
-        static_fields.insert(("Ljava/io/File;".to_string(), "separator".to_string()), sep_id as u64);
-        static_fields.insert(("Ljava/io/File;".to_string(), "separatorChar".to_string()), '/' as u64);
-        static_fields.insert(("Ljava/io/File;".to_string(), "pathSeparatorChar".to_string()), ':' as u64);
+        set_static("Ljava/io/File;", "separator", sep_id as u64);
+        set_static("Ljava/io/File;", "separatorChar", '/' as u64);
+        set_static("Ljava/io/File;", "pathSeparatorChar", ':' as u64);
         let path_sep_id = heap.alloc_string(":");
-        static_fields.insert(("Ljava/io/File;".to_string(), "pathSeparator".to_string()), path_sep_id as u64);
+        set_static("Ljava/io/File;", "pathSeparator", path_sep_id as u64);
 
         for (field, charset) in [("UTF_8", "UTF-8"), ("US_ASCII", "US-ASCII")] {
             let name_id = heap.alloc_string(charset);
@@ -367,7 +376,7 @@ impl Vm {
                 class_name: "Ljava/nio/charset/Charset;".to_string(),
                 fields,
             });
-            static_fields.insert(("Ljava/nio/charset/StandardCharsets;".to_string(), field.to_string()), id as u64);
+            set_static("Ljava/nio/charset/StandardCharsets;", field, id as u64);
         }
 
         for (field, language, country) in [("US", "en", "US"), ("ROOT", "", "")] {
@@ -378,7 +387,7 @@ impl Vm {
                 class_name: "Ljava/util/Locale;".to_string(),
                 fields,
             });
-            static_fields.insert(("Ljava/util/Locale;".to_string(), field.to_string()), id as u64);
+            set_static("Ljava/util/Locale;", field, id as u64);
         }
 
         for (class, field, name) in [
@@ -391,7 +400,7 @@ impl Vm {
                 class_name: class.to_string(),
                 fields,
             });
-            static_fields.insert((class.to_string(), field.to_string()), id as u64);
+            set_static(class, field, id as u64);
         }
 
         for (class, field) in [
@@ -404,7 +413,7 @@ impl Vm {
                 class_name: class.to_string(),
                 fields: HashMap::new(),
             });
-            static_fields.insert((class.to_string(), field.to_string()), id as u64);
+            set_static(class, field, id as u64);
         }
 
         let types = [
@@ -420,15 +429,15 @@ impl Vm {
         ];
         for (wrapper, prim) in types {
             let type_id = heap.alloc(DalvikObject::Class(prim.to_string()));
-            static_fields.insert((format!("Ljava/lang/{};", wrapper), "TYPE".to_string()), type_id as u64);
+            set_static(&format!("Ljava/lang/{};", wrapper), "TYPE", type_id as u64);
         }
 
-        static_fields.insert(("Landroid/util/Log;".to_string(), "VERBOSE".to_string()), 2);
-        static_fields.insert(("Landroid/util/Log;".to_string(), "DEBUG".to_string()), 3);
-        static_fields.insert(("Landroid/util/Log;".to_string(), "INFO".to_string()), 4);
-        static_fields.insert(("Landroid/util/Log;".to_string(), "WARN".to_string()), 5);
-        static_fields.insert(("Landroid/util/Log;".to_string(), "ERROR".to_string()), 6);
-        static_fields.insert(("Landroid/util/Log;".to_string(), "ASSERT".to_string()), 7);
+        set_static("Landroid/util/Log;", "VERBOSE", 2);
+        set_static("Landroid/util/Log;", "DEBUG", 3);
+        set_static("Landroid/util/Log;", "INFO", 4);
+        set_static("Landroid/util/Log;", "WARN", 5);
+        set_static("Landroid/util/Log;", "ERROR", 6);
+        set_static("Landroid/util/Log;", "ASSERT", 7);
 
         Self {
             dex_files: Vec::new(),
@@ -448,6 +457,7 @@ impl Vm {
             call_stack: Vec::new(),
             exception_traces: HashMap::new(),
             inline_cache: HashMap::new(),
+            register_pool: Vec::with_capacity(64),
         }
     }
 
@@ -666,15 +676,36 @@ impl Vm {
         fallback
     }
 
-    pub fn get_static_field(&self, class_name: &str, field_name: &str) -> u64 {
-        let canonical = if class_name.starts_with('L') && class_name.ends_with(';') {
-            class_name.to_string()
+    #[inline]
+    pub fn acquire_registers(&mut self, size: usize) -> Vec<u32> {
+        if let Some(mut regs) = self.register_pool.pop() {
+            regs.clear();
+            regs.resize(size, 0);
+            regs
         } else {
-            let clean = class_name.trim_matches(['L', ';']);
-            format!("L{};", clean)
-        };
+            vec![0; size]
+        }
+    }
+
+    #[inline]
+    pub fn release_registers(&mut self, regs: Vec<u32>) {
+        if self.register_pool.len() < 128 {
+            self.register_pool.push(regs);
+        }
+    }
+
+    pub fn get_static_field(&self, class_name: &str, field_name: &str) -> u64 {
+        let is_canonical = class_name.starts_with('L') && class_name.ends_with(';');
+        if is_canonical {
+            if let Some(map) = self.static_fields.get(class_name) {
+                return map.get(field_name).copied().unwrap_or(0);
+            }
+        }
+        let clean = class_name.trim_matches(['L', ';']);
+        let canonical = format!("L{};", clean);
         self.static_fields
-            .get(&(canonical, field_name.to_string()))
+            .get(&canonical)
+            .and_then(|map| map.get(field_name))
             .copied()
             .unwrap_or(0)
     }
@@ -686,7 +717,10 @@ impl Vm {
             let clean = class_name.trim_matches(['L', ';']);
             format!("L{};", clean)
         };
-        self.static_fields.insert((canonical, field_name.to_string()), val);
+        self.static_fields
+            .entry(canonical)
+            .or_default()
+            .insert(field_name.to_string(), val);
     }
 }
 
