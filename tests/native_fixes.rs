@@ -1301,3 +1301,147 @@ fn test_dexstring_equality_with_cached_hash() {
     assert_eq!(got, val as u64);
 }
 
+#[test]
+fn test_short_buffer_operations() {
+    let mut vm = Vm::new();
+    let short_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: "S".to_string(),
+        data: ArrayData::Short(vec![0i16; 4]),
+    });
+    let sbuf = invoke_native(
+        &mut vm,
+        "java/nio/ShortBuffer",
+        "wrap",
+        "L",
+        Some("([S)Ljava/nio/ShortBuffer;"),
+        true,
+        &[short_arr],
+    ).unwrap().unwrap() as u32;
+
+    let pos0 = invoke_native(
+        &mut vm,
+        "java/nio/ShortBuffer",
+        "position",
+        "I",
+        Some("()I"),
+        false,
+        &[sbuf],
+    ).unwrap().unwrap() as u32;
+    assert_eq!(pos0, 0);
+
+    let _ = invoke_native(
+        &mut vm,
+        "java/nio/ShortBuffer",
+        "put",
+        "LS",
+        Some("(S)Ljava/nio/ShortBuffer;"),
+        false,
+        &[sbuf, 42],
+    ).unwrap().unwrap();
+
+    let _ = invoke_native(
+        &mut vm,
+        "java/nio/ShortBuffer",
+        "put",
+        "LS",
+        Some("(S)Ljava/nio/ShortBuffer;"),
+        false,
+        &[sbuf, 100],
+    ).unwrap().unwrap();
+
+    let pos2 = invoke_native(
+        &mut vm,
+        "java/nio/ShortBuffer",
+        "position",
+        "I",
+        Some("()I"),
+        false,
+        &[sbuf],
+    ).unwrap().unwrap() as u32;
+    assert_eq!(pos2, 2);
+
+    let _ = invoke_native(
+        &mut vm,
+        "java/nio/ShortBuffer",
+        "position",
+        "LI",
+        Some("(I)Ljava/nio/Buffer;"),
+        false,
+        &[sbuf, 0],
+    ).unwrap().unwrap();
+
+    let v0 = invoke_native(
+        &mut vm,
+        "java/nio/ShortBuffer",
+        "get",
+        "S",
+        Some("()S"),
+        false,
+        &[sbuf],
+    ).unwrap().unwrap() as i16;
+    assert_eq!(v0, 42);
+
+    let v1 = invoke_native(
+        &mut vm,
+        "java/nio/ShortBuffer",
+        "get",
+        "S",
+        Some("()S"),
+        false,
+        &[sbuf],
+    ).unwrap().unwrap() as i16;
+    assert_eq!(v1, 100);
+
+    let bb = invoke_native(
+        &mut vm,
+        "java/nio/ByteBuffer",
+        "allocate",
+        "LI",
+        Some("(I)Ljava/nio/ByteBuffer;"),
+        true,
+        &[8],
+    ).unwrap().unwrap() as u32;
+
+    let bb_short = invoke_native(
+        &mut vm,
+        "java/nio/ByteBuffer",
+        "asShortBuffer",
+        "L",
+        Some("()Ljava/nio/ShortBuffer;"),
+        false,
+        &[bb],
+    ).unwrap().unwrap() as u32;
+
+    let _ = invoke_native(
+        &mut vm,
+        "java/nio/ShortBuffer",
+        "put",
+        "LS",
+        Some("(S)Ljava/nio/ShortBuffer;"),
+        false,
+        &[bb_short, 0x1234],
+    ).unwrap().unwrap();
+
+    let _ = invoke_native(
+        &mut vm,
+        "java/nio/ShortBuffer",
+        "position",
+        "LI",
+        Some("(I)Ljava/nio/Buffer;"),
+        false,
+        &[bb_short, 0],
+    ).unwrap().unwrap();
+
+    let read_back = invoke_native(
+        &mut vm,
+        "java/nio/ShortBuffer",
+        "get",
+        "S",
+        Some("()S"),
+        false,
+        &[bb_short],
+    ).unwrap().unwrap() as i16;
+    assert_eq!(read_back, 0x1234);
+}
+
+
