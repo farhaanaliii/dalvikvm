@@ -2624,16 +2624,33 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(Some(1)))
         }
-        ("java/util/ArrayDeque", "remove")
-        | ("java/util/ArrayDeque", "removeFirst")
+        ("java/util/ArrayDeque", "removeFirst")
         | ("java/util/ArrayDeque", "poll")
         | ("java/util/ArrayDeque", "pollFirst")
         | ("java/util/ArrayDeque", "pop")
-        | ("java/util/LinkedList", "remove")
         | ("java/util/LinkedList", "removeFirst")
         | ("java/util/LinkedList", "poll")
         | ("java/util/LinkedList", "pollFirst")
-        | ("java/util/LinkedList", "pop") => {
+        | ("java/util/LinkedList", "pop")
+        | ("java/util/ArrayDeque", "remove") if ctx.args.len() <= 1 => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                if size > 0 {
+                    let val = fields.remove("elem_0").unwrap_or(0);
+                    for i in 1..size {
+                        if let Some(&e) = fields.get(&format!("elem_{}", i)) {
+                            fields.insert(format!("elem_{}", i - 1), e);
+                        }
+                    }
+                    fields.remove(&format!("elem_{}", size - 1));
+                    fields.insert("_size".to_string(), size - 1);
+                    return Some(Ok(Some(val as u64)));
+                }
+            }
+            Some(Ok(Some(0)))
+        }
+        ("java/util/LinkedList", "remove") if ctx.args.len() <= 1 => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 let size = fields.get("_size").copied().unwrap_or(0);
@@ -2977,6 +2994,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/List", "remove")
         | ("java/util/ArrayList", "remove")
         | ("java/util/Vector", "remove")
+        | ("java/util/LinkedList", "remove")
+        | ("java/util/ArrayDeque", "remove")
+        | ("java/util/Deque", "remove")
+        | ("java/util/Queue", "remove")
         | ("java/util/PriorityQueue", "remove") => {
             let this_id = ctx.this();
             let arg1 = ctx.arg(1);
@@ -3018,6 +3039,143 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             }
             Some(Ok(Some(0)))
+        }
+        ("java/util/Set", "removeAll")
+        | ("java/util/HashSet", "removeAll")
+        | ("java/util/LinkedHashSet", "removeAll")
+        | ("java/util/TreeSet", "removeAll")
+        | ("java/util/Collection", "removeAll")
+        | ("java/util/AbstractCollection", "removeAll")
+        | ("java/util/AbstractList", "removeAll")
+        | ("java/util/AbstractSet", "removeAll")
+        | ("java/util/List", "removeAll")
+        | ("java/util/ArrayList", "removeAll")
+        | ("java/util/Vector", "removeAll")
+        | ("java/util/LinkedList", "removeAll")
+        | ("java/util/ArrayDeque", "removeAll")
+        | ("java/util/Deque", "removeAll")
+        | ("java/util/Queue", "removeAll")
+        | ("java/util/PriorityQueue", "removeAll") => {
+            let this_id = ctx.this();
+            let coll_id = ctx.arg(1);
+            let mut items_to_remove = Vec::new();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(coll_id) {
+                if fields.contains_key("_size") {
+                    let size = fields.get("_size").copied().unwrap_or(0);
+                    for i in 0..size {
+                        if let Some(&val) = fields.get(&format!("elem_{}", i)) {
+                            items_to_remove.push(val);
+                        }
+                    }
+                }
+            } else if let Some(DalvikObject::Array {
+                data: ArrayData::Object(obj_ids),
+                ..
+            }) = ctx.vm.heap.get(coll_id) {
+                items_to_remove.extend(obj_ids.iter().copied());
+            }
+            let mut kept = Vec::new();
+            let mut changed = false;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                for i in 0..size {
+                    if let Some(&val) = fields.get(&format!("elem_{}", i)) {
+                        let remove = items_to_remove.iter().any(|&item| objects_equal(ctx.vm, val, item));
+                        if remove {
+                            changed = true;
+                        } else {
+                            kept.push(val);
+                        }
+                    }
+                }
+            }
+            if changed {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    let old_size = fields.get("_size").copied().unwrap_or(0) as usize;
+                    for (i, &val) in kept.iter().enumerate() {
+                        fields.insert(format!("elem_{}", i), val);
+                    }
+                    for i in kept.len()..old_size {
+                        fields.remove(&format!("elem_{}", i));
+                    }
+                    fields.insert("_size".to_string(), kept.len() as u32);
+                }
+            }
+            Some(Ok(Some(if changed { 1 } else { 0 })))
+        }
+        ("java/util/Set", "removeIf")
+        | ("java/util/HashSet", "removeIf")
+        | ("java/util/LinkedHashSet", "removeIf")
+        | ("java/util/TreeSet", "removeIf")
+        | ("java/util/Collection", "removeIf")
+        | ("java/util/AbstractCollection", "removeIf")
+        | ("java/util/AbstractList", "removeIf")
+        | ("java/util/AbstractSet", "removeIf")
+        | ("java/util/List", "removeIf")
+        | ("java/util/ArrayList", "removeIf")
+        | ("java/util/Vector", "removeIf")
+        | ("java/util/LinkedList", "removeIf")
+        | ("java/util/ArrayDeque", "removeIf")
+        | ("java/util/Deque", "removeIf")
+        | ("java/util/Queue", "removeIf")
+        | ("java/util/PriorityQueue", "removeIf") => {
+            let this_id = ctx.this();
+            let pred_id = ctx.arg(1);
+            let mut cur_items = Vec::new();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                for i in 0..size {
+                    if let Some(&val) = fields.get(&format!("elem_{}", i)) {
+                        cur_items.push(val);
+                    }
+                }
+            }
+            let mut kept = Vec::new();
+            let mut changed = false;
+            for val in cur_items {
+                let matches = if pred_id != 0 {
+                    let pred_class = match ctx.vm.heap.get(pred_id) {
+                        Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+                        _ => String::new(),
+                    };
+                    let clean_class = pred_class.trim_matches(['L', ';']).to_string();
+                    match invoke_instance_method(ctx.vm, pred_id, "test", &[val]) {
+                        Ok(res) => res != 0,
+                        Err(_) => match invoke_native(
+                            ctx.vm,
+                            &clean_class,
+                            "test",
+                            "ZL",
+                            None,
+                            false,
+                            &[pred_id, val],
+                        ) {
+                            Ok(Some(res)) => res != 0,
+                            _ => false,
+                        },
+                    }
+                } else {
+                    false
+                };
+                if matches {
+                    changed = true;
+                } else {
+                    kept.push(val);
+                }
+            }
+            if changed {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    let old_size = fields.get("_size").copied().unwrap_or(0) as usize;
+                    for (i, &val) in kept.iter().enumerate() {
+                        fields.insert(format!("elem_{}", i), val);
+                    }
+                    for i in kept.len()..old_size {
+                        fields.remove(&format!("elem_{}", i));
+                    }
+                    fields.insert("_size".to_string(), kept.len() as u32);
+                }
+            }
+            Some(Ok(Some(if changed { 1 } else { 0 })))
         }
         ("java/util/List", "isEmpty")
         | ("java/util/ArrayList", "isEmpty")

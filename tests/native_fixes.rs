@@ -1058,3 +1058,87 @@ fn test_tree_set() {
     let remaining = invoke_native(&mut vm, "java/util/TreeSet", "first", "L", None, false, &[ts_id]).unwrap().unwrap() as u32;
     assert_eq!(vm.heap.get_string(remaining), Some("banana"));
 }
+
+#[test]
+fn test_collection_remove_all() {
+    let mut vm = Vm::new();
+
+    let list_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/LinkedList;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+    let to_remove_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/HashSet;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+
+    let s1 = vm.heap.alloc_string("alpha");
+    let s2 = vm.heap.alloc_string("beta");
+    let s3 = vm.heap.alloc_string("gamma");
+
+    let _ = invoke_native(&mut vm, "java/util/LinkedList", "add", "ZL", None, false, &[list_id, s1]);
+    let _ = invoke_native(&mut vm, "java/util/LinkedList", "add", "ZL", None, false, &[list_id, s2]);
+    let _ = invoke_native(&mut vm, "java/util/LinkedList", "add", "ZL", None, false, &[list_id, s3]);
+
+    let _ = invoke_native(&mut vm, "java/util/HashSet", "add", "ZL", None, false, &[to_remove_id, s2]);
+
+    let res = invoke_native(
+        &mut vm,
+        "java/util/LinkedList",
+        "removeAll",
+        "ZL",
+        None,
+        false,
+        &[list_id, to_remove_id],
+    );
+    assert_eq!(res, Ok(Some(1)));
+    assert_eq!(
+        invoke_native(&mut vm, "java/util/LinkedList", "size", "I", None, false, &[list_id]),
+        Ok(Some(2))
+    );
+
+    let e0 = invoke_native(&mut vm, "java/util/LinkedList", "get", "LI", None, false, &[list_id, 0]).unwrap().unwrap() as u32;
+    let e1 = invoke_native(&mut vm, "java/util/LinkedList", "get", "LI", None, false, &[list_id, 1]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(e0), Some("alpha"));
+    assert_eq!(vm.heap.get_string(e1), Some("gamma"));
+}
+
+#[test]
+fn test_collection_remove_if() {
+    let mut vm = Vm::new();
+
+    let set_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/HashSet;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+
+    let s1 = vm.heap.alloc_string("cat");
+    let s2 = vm.heap.alloc_string("dog");
+    let s3 = vm.heap.alloc_string("mouse");
+
+    let _ = invoke_native(&mut vm, "java/util/HashSet", "add", "ZL", None, false, &[set_id, s1]);
+    let _ = invoke_native(&mut vm, "java/util/HashSet", "add", "ZL", None, false, &[set_id, s2]);
+    let _ = invoke_native(&mut vm, "java/util/HashSet", "add", "ZL", None, false, &[set_id, s3]);
+
+    let mut pred_fields = std::collections::HashMap::new();
+    pred_fields.insert("test".to_string(), 0);
+    let pred_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "LMyPredicate;".to_string(),
+        fields: pred_fields,
+    });
+
+    let res = invoke_native(
+        &mut vm,
+        "java/util/HashSet",
+        "removeIf",
+        "ZL",
+        None,
+        false,
+        &[set_id, pred_id],
+    );
+    assert_eq!(res, Ok(Some(0)));
+    assert_eq!(
+        invoke_native(&mut vm, "java/util/HashSet", "size", "I", None, false, &[set_id]),
+        Ok(Some(3))
+    );
+}
