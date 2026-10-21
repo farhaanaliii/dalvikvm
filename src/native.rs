@@ -16,7 +16,7 @@ use crate::vm::{ArrayData, DalvikObject, Vm};
 
 pub fn is_native_class(class_name: &str) -> bool {
     let clean = common::clean_class_name(class_name);
-    clean.starts_with("java/")
+    (clean.starts_with("java/") && !clean.starts_with("java/text/"))
         || clean.starts_with("javax/")
         || clean.starts_with("android/")
         || clean.starts_with("sun/")

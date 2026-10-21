@@ -146,3 +146,22 @@ fn test_dex_source_file_and_line_number() {
     }
 }
 
+#[test]
+fn test_default_bootclasspath_preloading_and_message_format() {
+    let mut vm = Vm::new();
+    assert!(vm.dex_files.is_empty());
+    vm.load_default_bootclasspath().expect("Default bootclasspath should load");
+    assert!(!vm.dex_files.is_empty(), "Default bootclasspath should add DEX file");
+
+    let target = vm.resolve_method_target(
+        "Ljava/text/MessageFormat;",
+        "Ljava/text/MessageFormat;",
+        "format",
+        Some("(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;"),
+    );
+    assert!(
+        matches!(target, dalvikvm::vm::ResolvedMethodTarget::Dex { .. }),
+        "MessageFormat.format must resolve to DEX bytecode"
+    );
+}
+

@@ -632,6 +632,15 @@ impl Vm {
         self.dex_files.push(dex);
     }
 
+    pub fn load_default_bootclasspath(&mut self) -> Result<(), String> {
+        static DEFAULT_BOOT_DEX: &[u8] = include_bytes!("../assets/core.dex");
+        if !DEFAULT_BOOT_DEX.is_empty() {
+            let dex = DexFile::parse(DEFAULT_BOOT_DEX)?;
+            self.add_dex(Arc::new(dex));
+        }
+        Ok(())
+    }
+
     pub fn describe_register_val(&self, r: u32) -> String {
         if r == 0 {
             return "0x00000000 (null / 0)".to_string();

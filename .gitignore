@@ -7,5 +7,6 @@
 !tests/fixtures/*.dex
 !tests/fixtures/*.jar
 !apksigner.dex
+!assets/*.dex
 
 tmp
