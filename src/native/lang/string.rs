@@ -153,10 +153,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     _ => String::new(),
                 }
             } else if ctx.args.len() == 4 {
-                let arg1 = ctx.args[1];
-                let offset = ctx.args[2] as usize;
-                let count = ctx.args[3] as usize;
-                match ctx.vm.heap.get(arg1) {
+                let (arr_arg, offset, count) = if let Some(DalvikObject::Array { .. }) = ctx.vm.heap.get(ctx.args[1]) {
+                    (ctx.args[1], ctx.args[2] as usize, ctx.args[3] as usize)
+                } else {
+                    (ctx.args[3], ctx.args[1] as usize, ctx.args[2] as usize)
+                };
+                match ctx.vm.heap.get(arr_arg) {
                     Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) => {
                         chars
                             .iter()
@@ -198,6 +200,24 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let str_id = ctx.vm.heap.alloc_string(&init_str);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("value".to_string(), str_id);
+            }
+            Some(ctx.ok_void())
+        }
+        ("java/lang/String", "getChars") | ("java/lang/String", "_getChars") => {
+            let this_id = ctx.arg(0);
+            let src_begin = ctx.arg(1) as usize;
+            let src_end = ctx.arg(2) as usize;
+            let dst_id = ctx.arg(3);
+            let dst_begin = ctx.arg(4) as usize;
+            let s = ctx.vm.heap.get_string(this_id).unwrap_or("").to_string();
+            let chars: Vec<u16> = s.encode_utf16().collect();
+            if let Some(DalvikObject::Array { data: ArrayData::Char(dst), .. }) = ctx.vm.heap.get_mut(dst_id) {
+                let count = if src_end >= src_begin { src_end - src_begin } else { 0 };
+                for i in 0..count {
+                    if src_begin + i < chars.len() && dst_begin + i < dst.len() {
+                        dst[dst_begin + i] = chars[src_begin + i];
+                    }
+                }
             }
             Some(ctx.ok_void())
         }

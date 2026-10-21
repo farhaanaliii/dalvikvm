@@ -155,3 +155,57 @@ fn test_rsaprivatekey_instanceof_privatekey() {
         assert!(class_name.contains("RSAPrivateKey"));
     }
 }
+
+#[test]
+fn test_string_get_chars_and_alternate_constructor() {
+    use dalvikvm::native::invoke_native;
+
+    let mut vm = Vm::new();
+    let str_id = vm.heap.alloc_string("hello world");
+
+    let dst_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: "C".to_string(),
+        data: ArrayData::Char(vec![0; 11]),
+    });
+
+    let res = invoke_native(
+        &mut vm,
+        "java/lang/String",
+        "getChars",
+        "VII[CI",
+        None,
+        false,
+        &[str_id as u32, 0, 5, dst_arr as u32, 0],
+    );
+    assert!(res.is_ok());
+
+    if let Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) = vm.heap.get(dst_arr) {
+        let s: String = chars[..5].iter().map(|&c| char::from_u32(c as u32).unwrap()).collect();
+        assert_eq!(s, "hello");
+    } else {
+        panic!("dst_arr not found");
+    }
+
+    let raw_chars = vec!['f' as u16, 'o' as u16, 'o' as u16, 'b' as u16, 'a' as u16, 'r' as u16];
+    let src_char_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: "C".to_string(),
+        data: ArrayData::Char(raw_chars),
+    });
+
+    let new_str_inst = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/lang/String;".to_string(),
+        fields: HashMap::new(),
+    });
+
+    let res2 = invoke_native(
+        &mut vm,
+        "java/lang/String",
+        "<init>",
+        "VII[C",
+        Some("(II[C)V"),
+        false,
+        &[new_str_inst as u32, 0, 3, src_char_arr as u32],
+    );
+    assert!(res2.is_ok());
+    assert_eq!(vm.heap.get_string(new_str_inst), Some("foo"));
+}

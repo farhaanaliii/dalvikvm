@@ -1370,31 +1370,47 @@ fn dispatch_invoke(
     let mut actual_class: Cow<str> = Cow::Borrowed(target_class);
     if is_polymorphic && !call_args.is_empty() {
         let this_id = call_args[0];
-        if let Some(DalvikObject::Instance { fields, class_name, .. }) = vm.heap.get(this_id) {
-            if fields.contains_key("_is_annotation") {
-                if target_method == "annotationType" {
-                    let ann_cls = fields.get("_ann_class").copied().unwrap_or(0);
-                    vm.return_val = ann_cls as u64;
-                    return Ok(());
-                } else if target_method == "toString" {
-                    let s = format!("@{}", class_name);
-                    let str_id = vm.heap.alloc_string(&s);
-                    vm.return_val = str_id as u64;
-                    return Ok(());
-                } else if target_method == "hashCode" {
+        match vm.heap.get(this_id) {
+            Some(DalvikObject::Instance { fields, class_name, .. }) => {
+                if fields.contains_key("_is_annotation") {
+                    if target_method == "annotationType" {
+                        let ann_cls = fields.get("_ann_class").copied().unwrap_or(0);
+                        vm.return_val = ann_cls as u64;
+                        return Ok(());
+                    } else if target_method == "toString" {
+                        let s = format!("@{}", class_name);
+                        let str_id = vm.heap.alloc_string(&s);
+                        vm.return_val = str_id as u64;
+                        return Ok(());
+                    } else if target_method == "hashCode" {
+                        vm.return_val = this_id as u64;
+                        return Ok(());
+                    } else if target_method == "equals" {
+                        let other_id = call_args.get(1).copied().unwrap_or(0);
+                        vm.return_val = if this_id == other_id { 1 } else { 0 };
+                        return Ok(());
+                    } else if let Some(&val) = fields.get(target_method) {
+                        let high = fields.get(&format!("{}_high", target_method)).copied().unwrap_or(0);
+                        vm.return_val = (val as u64) | ((high as u64) << 32);
+                        return Ok(());
+                    }
+                }
+                actual_class = Cow::Owned(class_name.clone());
+            }
+            Some(DalvikObject::String(_)) => {
+                if target_method == "toString" {
                     vm.return_val = this_id as u64;
                     return Ok(());
-                } else if target_method == "equals" {
-                    let other_id = call_args.get(1).copied().unwrap_or(0);
-                    vm.return_val = if this_id == other_id { 1 } else { 0 };
-                    return Ok(());
-                } else if let Some(&val) = fields.get(target_method) {
-                    let high = fields.get(&format!("{}_high", target_method)).copied().unwrap_or(0);
-                    vm.return_val = (val as u64) | ((high as u64) << 32);
-                    return Ok(());
                 }
+                actual_class = Cow::Borrowed("Ljava/lang/String;");
             }
-            actual_class = Cow::Owned(class_name.clone());
+            Some(DalvikObject::Array { element_type, .. }) => {
+                actual_class = Cow::Owned(format!("[{}", element_type));
+            }
+            Some(DalvikObject::Class(_)) => {
+                actual_class = Cow::Borrowed("Ljava/lang/Class;");
+            }
+            _ => {}
         }
     }
 
