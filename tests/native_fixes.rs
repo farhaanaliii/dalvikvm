@@ -1024,3 +1024,37 @@ fn test_priority_queue() {
         Ok(Some(1))
     );
 }
+
+#[test]
+fn test_tree_set() {
+    let mut vm = Vm::new();
+
+    let ts_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/TreeSet;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+    let _ = invoke_native(&mut vm, "java/util/TreeSet", "<init>", "V", None, false, &[ts_id]);
+
+    let s3 = vm.heap.alloc_string("orange");
+    let s1 = vm.heap.alloc_string("apple");
+    let s2 = vm.heap.alloc_string("banana");
+
+    let _ = invoke_native(&mut vm, "java/util/TreeSet", "add", "ZL", None, false, &[ts_id, s3]);
+    let _ = invoke_native(&mut vm, "java/util/TreeSet", "add", "ZL", None, false, &[ts_id, s1]);
+    let _ = invoke_native(&mut vm, "java/util/TreeSet", "add", "ZL", None, false, &[ts_id, s2]);
+
+    let first = invoke_native(&mut vm, "java/util/TreeSet", "first", "L", None, false, &[ts_id]).unwrap().unwrap() as u32;
+    let last = invoke_native(&mut vm, "java/util/TreeSet", "last", "L", None, false, &[ts_id]).unwrap().unwrap() as u32;
+
+    assert_eq!(vm.heap.get_string(first), Some("apple"));
+    assert_eq!(vm.heap.get_string(last), Some("orange"));
+
+    let poll1 = invoke_native(&mut vm, "java/util/TreeSet", "pollFirst", "L", None, false, &[ts_id]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(poll1), Some("apple"));
+
+    let poll2 = invoke_native(&mut vm, "java/util/TreeSet", "pollLast", "L", None, false, &[ts_id]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(poll2), Some("orange"));
+
+    let remaining = invoke_native(&mut vm, "java/util/TreeSet", "first", "L", None, false, &[ts_id]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(remaining), Some("banana"));
+}
