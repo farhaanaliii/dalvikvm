@@ -1823,6 +1823,70 @@ fn test_stream_sorted() {
     assert_eq!(e2, s_cherry);
 }
 
+#[test]
+fn test_files_create_directories_and_output_stream() {
+    let mut vm = Vm::new();
+    let dir_str = "/tmp/dalvikvm_test_create_dirs/nested";
+    let dir_str_id = vm.heap.alloc_string(dir_str);
+    let mut dir_fields = HashMap::new();
+    dir_fields.insert("path".to_string(), dir_str_id);
+    let dir_path_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/nio/file/Path;".to_string(),
+        fields: dir_fields,
+    });
+
+    let _ = invoke_native(
+        &mut vm,
+        "java/nio/file/Files",
+        "createDirectories",
+        "LL",
+        Some("(Ljava/nio/file/Path;[Ljava/nio/file/attribute/FileAttribute;)Ljava/nio/file/Path;"),
+        true,
+        &[dir_path_id],
+    ).unwrap();
+
+    assert!(std::path::Path::new(dir_str).is_dir());
+
+    let file_str = format!("{}/test.txt", dir_str);
+    let file_str_id = vm.heap.alloc_string(&file_str);
+    let mut file_fields = HashMap::new();
+    file_fields.insert("path".to_string(), file_str_id);
+    let file_path_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/nio/file/Path;".to_string(),
+        fields: file_fields,
+    });
+
+    let os_id = invoke_native(
+        &mut vm,
+        "java/nio/file/Files",
+        "newOutputStream",
+        "LL",
+        Some("(Ljava/nio/file/Path;[Ljava/nio/file/OpenOption;)Ljava/io/OutputStream;"),
+        true,
+        &[file_path_id],
+    ).unwrap().unwrap() as u32;
+
+    let test_bytes = b"hello dex";
+    let byte_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: "B".to_string(),
+        data: ArrayData::Byte(test_bytes.iter().map(|&b| b as i8).collect()),
+    });
+
+    let _ = invoke_native(
+        &mut vm,
+        "java/io/OutputStream",
+        "write",
+        "VL",
+        Some("([B)V"),
+        false,
+        &[os_id, byte_arr],
+    ).unwrap();
+
+    let content = std::fs::read(&file_str).unwrap();
+    assert_eq!(content, test_bytes);
+}
+
+
 
 
 

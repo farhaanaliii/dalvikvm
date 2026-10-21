@@ -1250,6 +1250,62 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let stream_id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Stream(paths)));
             Some(Ok(Some(stream_id as u64)))
         }
+        ("java/nio/file/Files", "createDirectories") | ("java/nio/file/Files", "createDirectory") => {
+            let path_id = ctx.arg(0);
+            if let Some(p) = get_file_path(ctx.vm, path_id) {
+                let _ = std::fs::create_dir_all(&p);
+            }
+            Some(Ok(Some(path_id as u64)))
+        }
+        ("java/nio/file/Files", "newOutputStream") => {
+            let path_id = ctx.arg(0);
+            let path_str = get_file_path(ctx.vm, path_id).unwrap_or_default();
+            if let Some(p) = Path::new(&path_str).parent() {
+                let _ = std::fs::create_dir_all(p);
+            }
+            let _ = std::fs::File::create(&path_str);
+            let str_id = ctx.vm.heap.alloc_string(&path_str);
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("path".to_string(), str_id);
+            fields.insert("append".to_string(), 0);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/io/FileOutputStream;".to_string(),
+                fields,
+            });
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/nio/file/Files", "delete") | ("java/nio/file/Files", "deleteIfExists") => {
+            let path_id = ctx.arg(0);
+            if let Some(p) = get_file_path(ctx.vm, path_id) {
+                let path = Path::new(&p);
+                if path.is_dir() {
+                    let _ = std::fs::remove_dir_all(path);
+                } else if path.exists() {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+            if ctx.method == "deleteIfExists" {
+                Some(Ok(Some(1)))
+            } else {
+                Some(ctx.ok_void())
+            }
+        }
+        ("java/nio/file/Files", "copy") => {
+            let src_id = ctx.arg(0);
+            let dst_id = ctx.arg(1);
+            if let (Some(src), Some(dst)) = (get_file_path(ctx.vm, src_id), get_file_path(ctx.vm, dst_id)) {
+                let _ = std::fs::copy(&src, &dst);
+            }
+            Some(Ok(Some(dst_id as u64)))
+        }
+        ("java/nio/file/Files", "move") => {
+            let src_id = ctx.arg(0);
+            let dst_id = ctx.arg(1);
+            if let (Some(src), Some(dst)) = (get_file_path(ctx.vm, src_id), get_file_path(ctx.vm, dst_id)) {
+                let _ = std::fs::rename(&src, &dst);
+            }
+            Some(Ok(Some(dst_id as u64)))
+        }
         ("java/nio/file/FileSystemException", "<init>")
         | ("java/nio/file/NoSuchFileException", "<init>") => {
             let this_id = ctx.this();
