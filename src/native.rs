@@ -168,6 +168,7 @@ pub fn invoke_native(
             }
         }
         _ => {
+            vm.report_unimplemented_native(&clean_class, method_name, sig, shorty);
             let ret = shorty.chars().next().unwrap_or('V');
             if ret == 'V' {
                 Ok(None)

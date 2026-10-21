@@ -1005,6 +1005,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     eprint!("{}", ctx.vm.format_exception(ex_id));
                 }
             }
+            ctx.vm.print_unimplemented_natives_summary();
             std::process::exit(code);
         }
         ("java/lang/System", "arraycopy") => {

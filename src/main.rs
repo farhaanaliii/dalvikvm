@@ -395,6 +395,9 @@ fn main() {
         } else {
             eprintln!("Exception in thread \"main\" {}", err);
         }
+        vm.print_unimplemented_natives_summary();
         process::exit(1);
     }
+
+    vm.print_unimplemented_natives_summary();
 }

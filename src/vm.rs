@@ -226,6 +226,15 @@ pub struct Vm {
     pub method_cache: HashMap<(String, String, Option<String>), ResolvedMethodTarget>,
     pub open_files: HashMap<u32, std::fs::File>,
     pub interned_strings: HashMap<String, ObjectId>,
+    pub unimplemented_natives: HashMap<String, UnimplementedNativeInfo>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UnimplementedNativeInfo {
+    pub class_name: String,
+    pub method_name: String,
+    pub signature: String,
+    pub count: usize,
 }
 
 #[derive(Clone)]
@@ -237,6 +246,16 @@ pub enum ResolvedMethodTarget {
     },
     Native(String),
     NotFound,
+}
+
+impl std::fmt::Debug for ResolvedMethodTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ResolvedMethodTarget::Dex { .. } => write!(f, "Dex"),
+            ResolvedMethodTarget::Native(s) => write!(f, "Native({})", s),
+            ResolvedMethodTarget::NotFound => write!(f, "NotFound"),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -479,6 +498,7 @@ impl Vm {
             method_cache: HashMap::with_capacity(512),
             open_files: HashMap::new(),
             interned_strings: HashMap::new(),
+            unimplemented_natives: HashMap::new(),
         }
     }
 
@@ -623,6 +643,47 @@ impl Vm {
             out = self.format_stack_trace();
         }
         out
+    }
+
+    pub fn report_unimplemented_native(
+        &mut self,
+        class_name: &str,
+        method_name: &str,
+        sig: Option<&str>,
+        shorty: &str,
+    ) {
+        let clean_cls = class_name.trim_matches(['L', ';']).replace('/', ".");
+        let sig_str = sig.unwrap_or(shorty);
+        let key = format!("{}.{}{}", clean_cls, method_name, sig_str);
+        let entry = self.unimplemented_natives.entry(key).or_insert_with(|| {
+            UnimplementedNativeInfo {
+                class_name: clean_cls.clone(),
+                method_name: method_name.to_string(),
+                signature: sig_str.to_string(),
+                count: 0,
+            }
+        });
+        entry.count += 1;
+
+        if entry.count == 1 && std::env::var("DALVIKVM_REPORT_UNIMPLEMENTED").is_ok() {
+            eprintln!("[unimplemented-native] {}.{}{}", clean_cls, method_name, sig_str);
+            let trace = self.format_stack_trace();
+            if !trace.is_empty() {
+                eprint!("{}", trace);
+            }
+        }
+    }
+
+    pub fn print_unimplemented_natives_summary(&self) {
+        if std::env::var("DALVIKVM_REPORT_UNIMPLEMENTED").is_ok() && !self.unimplemented_natives.is_empty() {
+            eprintln!("--- dalvikvm unimplemented native methods summary ---");
+            let mut list: Vec<_> = self.unimplemented_natives.values().collect();
+            list.sort_by_key(|e| std::cmp::Reverse(e.count));
+            for e in list {
+                eprintln!("{:6}x {}.{}{}", e.count, e.class_name, e.method_name, e.signature);
+            }
+            eprintln!("--- end unimplemented native methods summary ---");
+        }
     }
 
     pub fn add_dex(&mut self, dex: Arc<DexFile>) {
