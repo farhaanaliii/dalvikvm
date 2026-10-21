@@ -4,6 +4,355 @@ use super::super::context::NativeContext;
 
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     match (ctx.class, ctx.method) {
+        ("java/util/concurrent/atomic/AtomicInteger", "<init>") => {
+            let this_id = ctx.this();
+            let initial = if ctx.args.len() > 1 { ctx.arg_i32(1) as u32 } else { 0 };
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("value".to_string(), initial);
+            }
+            Some(Ok(None))
+        }
+        ("java/util/concurrent/atomic/AtomicInteger", "get") => {
+            let this_id = ctx.this();
+            let val = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0),
+                _ => 0,
+            };
+            Some(Ok(Some(val as i32 as i64 as u64)))
+        }
+        ("java/util/concurrent/atomic/AtomicInteger", "set")
+        | ("java/util/concurrent/atomic/AtomicInteger", "lazySet") => {
+            let this_id = ctx.this();
+            let val = ctx.arg_i32(1) as u32;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("value".to_string(), val);
+            }
+            Some(Ok(None))
+        }
+        ("java/util/concurrent/atomic/AtomicInteger", "getAndSet") => {
+            let this_id = ctx.this();
+            let new_val = ctx.arg_i32(1) as u32;
+            let mut old_val = 0;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                old_val = fields.get("value").copied().unwrap_or(0);
+                fields.insert("value".to_string(), new_val);
+            }
+            Some(Ok(Some(old_val as i32 as i64 as u64)))
+        }
+        ("java/util/concurrent/atomic/AtomicInteger", "compareAndSet")
+        | ("java/util/concurrent/atomic/AtomicInteger", "weakCompareAndSet") => {
+            let this_id = ctx.this();
+            let expect = ctx.arg_i32(1) as u32;
+            let update = ctx.arg_i32(2) as u32;
+            let mut swapped = false;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let cur = fields.get("value").copied().unwrap_or(0);
+                if cur == expect {
+                    fields.insert("value".to_string(), update);
+                    swapped = true;
+                }
+            }
+            Some(Ok(Some(if swapped { 1 } else { 0 })))
+        }
+        ("java/util/concurrent/atomic/AtomicInteger", "getAndIncrement") => {
+            let this_id = ctx.this();
+            let mut old_val = 0;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let cur = fields.get("value").copied().unwrap_or(0) as i32;
+                old_val = cur;
+                fields.insert("value".to_string(), cur.wrapping_add(1) as u32);
+            }
+            Some(Ok(Some(old_val as i32 as i64 as u64)))
+        }
+        ("java/util/concurrent/atomic/AtomicInteger", "getAndDecrement") => {
+            let this_id = ctx.this();
+            let mut old_val = 0;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let cur = fields.get("value").copied().unwrap_or(0) as i32;
+                old_val = cur;
+                fields.insert("value".to_string(), cur.wrapping_sub(1) as u32);
+            }
+            Some(Ok(Some(old_val as i32 as i64 as u64)))
+        }
+        ("java/util/concurrent/atomic/AtomicInteger", "getAndAdd") => {
+            let this_id = ctx.this();
+            let delta = ctx.arg_i32(1);
+            let mut old_val = 0;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let cur = fields.get("value").copied().unwrap_or(0) as i32;
+                old_val = cur;
+                fields.insert("value".to_string(), cur.wrapping_add(delta) as u32);
+            }
+            Some(Ok(Some(old_val as i32 as i64 as u64)))
+        }
+        ("java/util/concurrent/atomic/AtomicInteger", "incrementAndGet") => {
+            let this_id = ctx.this();
+            let mut new_val = 0;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let cur = fields.get("value").copied().unwrap_or(0) as i32;
+                new_val = cur.wrapping_add(1);
+                fields.insert("value".to_string(), new_val as u32);
+            }
+            Some(Ok(Some(new_val as i32 as i64 as u64)))
+        }
+        ("java/util/concurrent/atomic/AtomicInteger", "decrementAndGet") => {
+            let this_id = ctx.this();
+            let mut new_val = 0;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let cur = fields.get("value").copied().unwrap_or(0) as i32;
+                new_val = cur.wrapping_sub(1);
+                fields.insert("value".to_string(), new_val as u32);
+            }
+            Some(Ok(Some(new_val as i32 as i64 as u64)))
+        }
+        ("java/util/concurrent/atomic/AtomicInteger", "addAndGet") => {
+            let this_id = ctx.this();
+            let delta = ctx.arg_i32(1);
+            let mut new_val = 0;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let cur = fields.get("value").copied().unwrap_or(0) as i32;
+                new_val = cur.wrapping_add(delta);
+                fields.insert("value".to_string(), new_val as u32);
+            }
+            Some(Ok(Some(new_val as i32 as i64 as u64)))
+        }
+        ("java/util/concurrent/atomic/AtomicInteger", "intValue")
+        | ("java/util/concurrent/atomic/AtomicInteger", "longValue") => {
+            let this_id = ctx.this();
+            let val = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0),
+                _ => 0,
+            };
+            Some(Ok(Some(val as i32 as i64 as u64)))
+        }
+        ("java/util/concurrent/atomic/AtomicInteger", "toString") => {
+            let this_id = ctx.this();
+            let val = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as i32,
+                _ => 0,
+            };
+            let s = val.to_string();
+            let sid = ctx.vm.heap.alloc_string(&s);
+            Some(Ok(Some(sid as u64)))
+        }
+
+        // AtomicBoolean
+        ("java/util/concurrent/atomic/AtomicBoolean", "<init>") => {
+            let this_id = ctx.this();
+            let initial = if ctx.args.len() > 1 && ctx.arg(1) != 0 { 1 } else { 0 };
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("value".to_string(), initial);
+            }
+            Some(Ok(None))
+        }
+        ("java/util/concurrent/atomic/AtomicBoolean", "get") => {
+            let this_id = ctx.this();
+            let val = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0),
+                _ => 0,
+            };
+            Some(Ok(Some(if val != 0 { 1 } else { 0 })))
+        }
+        ("java/util/concurrent/atomic/AtomicBoolean", "set")
+        | ("java/util/concurrent/atomic/AtomicBoolean", "lazySet") => {
+            let this_id = ctx.this();
+            let val = if ctx.arg(1) != 0 { 1 } else { 0 };
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("value".to_string(), val);
+            }
+            Some(Ok(None))
+        }
+        ("java/util/concurrent/atomic/AtomicBoolean", "getAndSet") => {
+            let this_id = ctx.this();
+            let new_val = if ctx.arg(1) != 0 { 1 } else { 0 };
+            let mut old_val = 0;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                old_val = fields.get("value").copied().unwrap_or(0);
+                fields.insert("value".to_string(), new_val);
+            }
+            Some(Ok(Some(if old_val != 0 { 1 } else { 0 })))
+        }
+        ("java/util/concurrent/atomic/AtomicBoolean", "compareAndSet")
+        | ("java/util/concurrent/atomic/AtomicBoolean", "weakCompareAndSet") => {
+            let this_id = ctx.this();
+            let expect = if ctx.arg(1) != 0 { 1 } else { 0 };
+            let update = if ctx.arg(2) != 0 { 1 } else { 0 };
+            let mut swapped = false;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let cur = fields.get("value").copied().unwrap_or(0);
+                if cur == expect {
+                    fields.insert("value".to_string(), update);
+                    swapped = true;
+                }
+            }
+            Some(Ok(Some(if swapped { 1 } else { 0 })))
+        }
+
+        // AtomicLong
+        ("java/util/concurrent/atomic/AtomicLong", "<init>") => {
+            let this_id = ctx.this();
+            let initial = if ctx.args.len() > 1 { ctx.arg_u64(1) } else { 0 };
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("value".to_string(), (initial & 0xffffffff) as u32);
+                fields.insert("value_hi".to_string(), (initial >> 32) as u32);
+            }
+            Some(Ok(None))
+        }
+        ("java/util/concurrent/atomic/AtomicLong", "get") => {
+            let this_id = ctx.this();
+            let val = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let lo = fields.get("value").copied().unwrap_or(0) as u64;
+                    let hi = fields.get("value_hi").copied().unwrap_or(0) as u64;
+                    lo | (hi << 32)
+                }
+                _ => 0,
+            };
+            Some(Ok(Some(val)))
+        }
+        ("java/util/concurrent/atomic/AtomicLong", "set")
+        | ("java/util/concurrent/atomic/AtomicLong", "lazySet") => {
+            let this_id = ctx.this();
+            let val = ctx.arg_u64(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("value".to_string(), (val & 0xffffffff) as u32);
+                fields.insert("value_hi".to_string(), (val >> 32) as u32);
+            }
+            Some(Ok(None))
+        }
+        ("java/util/concurrent/atomic/AtomicLong", "getAndSet") => {
+            let this_id = ctx.this();
+            let new_val = ctx.arg_u64(1);
+            let mut old_val = 0;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let lo = fields.get("value").copied().unwrap_or(0) as u64;
+                let hi = fields.get("value_hi").copied().unwrap_or(0) as u64;
+                old_val = lo | (hi << 32);
+                fields.insert("value".to_string(), (new_val & 0xffffffff) as u32);
+                fields.insert("value_hi".to_string(), (new_val >> 32) as u32);
+            }
+            Some(Ok(Some(old_val)))
+        }
+        ("java/util/concurrent/atomic/AtomicLong", "compareAndSet")
+        | ("java/util/concurrent/atomic/AtomicLong", "weakCompareAndSet") => {
+            let this_id = ctx.this();
+            let expect = ctx.arg_u64(1);
+            let update = ctx.arg_u64(3);
+            let mut swapped = false;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let lo = fields.get("value").copied().unwrap_or(0) as u64;
+                let hi = fields.get("value_hi").copied().unwrap_or(0) as u64;
+                let cur = lo | (hi << 32);
+                if cur == expect {
+                    fields.insert("value".to_string(), (update & 0xffffffff) as u32);
+                    fields.insert("value_hi".to_string(), (update >> 32) as u32);
+                    swapped = true;
+                }
+            }
+            Some(Ok(Some(if swapped { 1 } else { 0 })))
+        }
+        ("java/util/concurrent/atomic/AtomicLong", "getAndIncrement") => {
+            let this_id = ctx.this();
+            let mut old_val = 0;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let lo = fields.get("value").copied().unwrap_or(0) as u64;
+                let hi = fields.get("value_hi").copied().unwrap_or(0) as u64;
+                old_val = lo | (hi << 32);
+                let new_val = old_val.wrapping_add(1);
+                fields.insert("value".to_string(), (new_val & 0xffffffff) as u32);
+                fields.insert("value_hi".to_string(), (new_val >> 32) as u32);
+            }
+            Some(Ok(Some(old_val)))
+        }
+        ("java/util/concurrent/atomic/AtomicLong", "getAndDecrement") => {
+            let this_id = ctx.this();
+            let mut old_val = 0;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let lo = fields.get("value").copied().unwrap_or(0) as u64;
+                let hi = fields.get("value_hi").copied().unwrap_or(0) as u64;
+                old_val = lo | (hi << 32);
+                let new_val = old_val.wrapping_sub(1);
+                fields.insert("value".to_string(), (new_val & 0xffffffff) as u32);
+                fields.insert("value_hi".to_string(), (new_val >> 32) as u32);
+            }
+            Some(Ok(Some(old_val)))
+        }
+        ("java/util/concurrent/atomic/AtomicLong", "getAndAdd") => {
+            let this_id = ctx.this();
+            let delta = ctx.arg_u64(1) as i64;
+            let mut old_val = 0;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let lo = fields.get("value").copied().unwrap_or(0) as u64;
+                let hi = fields.get("value_hi").copied().unwrap_or(0) as u64;
+                old_val = lo | (hi << 32);
+                let new_val = (old_val as i64).wrapping_add(delta) as u64;
+                fields.insert("value".to_string(), (new_val & 0xffffffff) as u32);
+                fields.insert("value_hi".to_string(), (new_val >> 32) as u32);
+            }
+            Some(Ok(Some(old_val)))
+        }
+        ("java/util/concurrent/atomic/AtomicLong", "incrementAndGet") => {
+            let this_id = ctx.this();
+            let mut new_val = 0;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let lo = fields.get("value").copied().unwrap_or(0) as u64;
+                let hi = fields.get("value_hi").copied().unwrap_or(0) as u64;
+                let cur = lo | (hi << 32);
+                new_val = cur.wrapping_add(1);
+                fields.insert("value".to_string(), (new_val & 0xffffffff) as u32);
+                fields.insert("value_hi".to_string(), (new_val >> 32) as u32);
+            }
+            Some(Ok(Some(new_val)))
+        }
+        ("java/util/concurrent/atomic/AtomicLong", "decrementAndGet") => {
+            let this_id = ctx.this();
+            let mut new_val = 0;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let lo = fields.get("value").copied().unwrap_or(0) as u64;
+                let hi = fields.get("value_hi").copied().unwrap_or(0) as u64;
+                let cur = lo | (hi << 32);
+                new_val = cur.wrapping_sub(1);
+                fields.insert("value".to_string(), (new_val & 0xffffffff) as u32);
+                fields.insert("value_hi".to_string(), (new_val >> 32) as u32);
+            }
+            Some(Ok(Some(new_val)))
+        }
+        ("java/util/concurrent/atomic/AtomicLong", "addAndGet") => {
+            let this_id = ctx.this();
+            let delta = ctx.arg_u64(1) as i64;
+            let mut new_val = 0;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let lo = fields.get("value").copied().unwrap_or(0) as u64;
+                let hi = fields.get("value_hi").copied().unwrap_or(0) as u64;
+                let cur = lo | (hi << 32);
+                new_val = (cur as i64).wrapping_add(delta) as u64;
+                fields.insert("value".to_string(), (new_val & 0xffffffff) as u32);
+                fields.insert("value_hi".to_string(), (new_val >> 32) as u32);
+            }
+            Some(Ok(Some(new_val)))
+        }
+        ("java/util/concurrent/atomic/AtomicLong", "longValue") => {
+            let this_id = ctx.this();
+            let val = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let lo = fields.get("value").copied().unwrap_or(0) as u64;
+                    let hi = fields.get("value_hi").copied().unwrap_or(0) as u64;
+                    lo | (hi << 32)
+                }
+                _ => 0,
+            };
+            Some(Ok(Some(val)))
+        }
+
+        // AtomicReference
+        ("java/util/concurrent/atomic/AtomicReference", "<init>") => {
+            let this_id = ctx.this();
+            let initial = if ctx.args.len() > 1 { ctx.arg(1) } else { 0 };
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("value".to_string(), initial);
+            }
+            Some(Ok(None))
+        }
         ("java/util/concurrent/atomic/AtomicReference", "get") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -19,6 +368,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields.insert("value".to_string(), val_id);
             }
             Some(Ok(None))
+        }
+        ("java/util/concurrent/atomic/AtomicReference", "getAndSet") => {
+            let this_id = ctx.this();
+            let new_val = ctx.arg(1);
+            let mut old_val = 0;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                old_val = fields.get("value").copied().unwrap_or(0);
+                fields.insert("value".to_string(), new_val);
+            }
+            Some(Ok(Some(old_val as u64)))
         }
         ("java/util/concurrent/atomic/AtomicReference", "compareAndSet") => {
             let this_id = ctx.this();

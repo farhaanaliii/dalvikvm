@@ -2119,6 +2119,83 @@ fn test_arraylist_sublist() {
     assert_eq!(elem1, s2);
 }
 
+#[test]
+fn test_atomic_operations() {
+    let mut vm = Vm::new();
+    let int_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/concurrent/atomic/AtomicInteger;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+    invoke_native(
+        &mut vm,
+        "java/util/concurrent/atomic/AtomicInteger",
+        "<init>",
+        "VI",
+        Some("(I)V"),
+        false,
+        &[int_id, 10],
+    ).unwrap();
+
+    let inc = invoke_native(
+        &mut vm,
+        "java/util/concurrent/atomic/AtomicInteger",
+        "getAndIncrement",
+        "I",
+        Some("()I"),
+        false,
+        &[int_id],
+    ).unwrap().unwrap();
+    assert_eq!(inc, 10);
+
+    let cur = invoke_native(
+        &mut vm,
+        "java/util/concurrent/atomic/AtomicInteger",
+        "get",
+        "I",
+        Some("()I"),
+        false,
+        &[int_id],
+    ).unwrap().unwrap();
+    assert_eq!(cur, 11);
+
+    let bool_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/concurrent/atomic/AtomicBoolean;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+    invoke_native(
+        &mut vm,
+        "java/util/concurrent/atomic/AtomicBoolean",
+        "<init>",
+        "VZ",
+        Some("(Z)V"),
+        false,
+        &[bool_id, 0],
+    ).unwrap();
+
+    let cas = invoke_native(
+        &mut vm,
+        "java/util/concurrent/atomic/AtomicBoolean",
+        "compareAndSet",
+        "ZZZ",
+        Some("(ZZ)Z"),
+        false,
+        &[bool_id, 0, 1],
+    ).unwrap().unwrap();
+    assert_eq!(cas, 1);
+
+    let cur_b = invoke_native(
+        &mut vm,
+        "java/util/concurrent/atomic/AtomicBoolean",
+        "get",
+        "Z",
+        Some("()Z"),
+        false,
+        &[bool_id],
+    ).unwrap().unwrap();
+    assert_eq!(cur_b, 1);
+}
+
+
 
 
 
