@@ -8,6 +8,56 @@ use crate::vm::{ArrayData, DalvikObject, NativeResource, Vm};
 use super::common::{get_file_path, map_key_index, objects_equal};
 use super::context::NativeContext;
 
+fn compare_objects(vm: &mut Vm, comp_id: u32, a: u32, b: u32) -> std::cmp::Ordering {
+    if a == b {
+        return std::cmp::Ordering::Equal;
+    }
+    if comp_id != 0 {
+        if let Ok(res) = invoke_instance_method(vm, comp_id, "compare", &[a, b]) {
+            let res = res as i32;
+            return res.cmp(&0);
+        }
+    } else {
+        if let (Some(sa), Some(sb)) = (vm.heap.get_string(a), vm.heap.get_string(b)) {
+            return sa.cmp(sb);
+        }
+        if let Ok(res) = invoke_instance_method(vm, a, "compareTo", &[b]) {
+            let res = res as i32;
+            return res.cmp(&0);
+        }
+    }
+    a.cmp(&b)
+}
+
+fn sort_list(vm: &mut Vm, list_id: u32, comp_id: u32) {
+    let mut items = Vec::new();
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(list_id) {
+        let size = fields.get("_size").copied().unwrap_or(0);
+        for i in 0..size {
+            if let Some(&val) = fields.get(&format!("elem_{}", i)) {
+                items.push(val);
+            }
+        }
+    }
+    for i in 1..items.len() {
+        let mut j = i;
+        while j > 0 {
+            let cmp = compare_objects(vm, comp_id, items[j - 1], items[j]);
+            if cmp == std::cmp::Ordering::Greater {
+                items.swap(j - 1, j);
+                j -= 1;
+            } else {
+                break;
+            }
+        }
+    }
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(list_id) {
+        for (i, &val) in items.iter().enumerate() {
+            fields.insert(format!("elem_{}", i), val);
+        }
+    }
+}
+
 fn get_matcher_regex_and_text(
     vm: &Vm,
     matcher_id: u32,
@@ -2649,7 +2699,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/LinkedList", "addAll")
         | ("java/util/ArrayDeque", "addAll")
         | ("java/util/Deque", "addAll")
-        | ("java/util/Queue", "addAll") => {
+        | ("java/util/Queue", "addAll")
+        | ("java/util/PriorityQueue", "addAll") => {
             let this_id = ctx.this();
             let (insert_idx, coll_id) = if ctx.args.len() >= 3 {
                 (Some(ctx.arg(1) as usize), ctx.arg(2))
@@ -2762,6 +2813,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     fields.insert("_size".to_string(), cur as u32);
                 }
             }
+            if ctx.class == "java/util/PriorityQueue" {
+                let comp_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                    fields.get("comparator").copied().unwrap_or(0)
+                } else {
+                    0
+                };
+                sort_list(ctx.vm, this_id, comp_id);
+            }
             Some(Ok(Some(1)))
         }
         ("java/util/List", "get")
@@ -2785,7 +2844,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/TreeSet", "contains")
         | ("java/util/Collection", "contains")
         | ("java/util/ArrayDeque", "contains")
-        | ("java/util/LinkedList", "contains") => {
+        | ("java/util/LinkedList", "contains")
+        | ("java/util/PriorityQueue", "contains") => {
             let this_id = ctx.this();
             let target_id = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -2881,6 +2941,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/LinkedHashSet", "size")
         | ("java/util/TreeSet", "size")
         | ("java/util/Collection", "size")
+        | ("java/util/PriorityQueue", "size")
         | ("java/util/concurrent/ConcurrentLinkedQueue", "size") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -2896,7 +2957,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Collection", "remove")
         | ("java/util/List", "remove")
         | ("java/util/ArrayList", "remove")
-        | ("java/util/Vector", "remove") => {
+        | ("java/util/Vector", "remove")
+        | ("java/util/PriorityQueue", "remove") => {
             let this_id = ctx.this();
             let arg1 = ctx.arg(1);
             let is_index = ctx.sig.map(|s| s.contains("(I)L")).unwrap_or(false);
@@ -2950,6 +3012,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/ArrayDeque", "isEmpty")
         | ("java/util/Queue", "isEmpty")
         | ("java/util/Deque", "isEmpty")
+        | ("java/util/PriorityQueue", "isEmpty")
         | ("java/util/concurrent/ConcurrentLinkedQueue", "isEmpty") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -2967,7 +3030,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/TreeSet", "clear")
         | ("java/util/Collection", "clear")
         | ("java/util/ArrayDeque", "clear")
-        | ("java/util/LinkedList", "clear") => {
+        | ("java/util/LinkedList", "clear")
+        | ("java/util/PriorityQueue", "clear") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.clear();
@@ -4063,7 +4127,117 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             });
             Some(Ok(Some(id as u64)))
         }
-        ("java/util/Collections", "sort") => Some(Ok(None)),
+        ("java/util/List", "sort") | ("java/util/ArrayList", "sort") => {
+            let this_id = ctx.this();
+            let comp_id = ctx.arg(1);
+            sort_list(ctx.vm, this_id, comp_id);
+            Some(ctx.ok_void())
+        }
+        ("java/util/Collections", "sort") => {
+            let list_id = ctx.arg(0);
+            let comp_id = if ctx.args.len() > 1 { ctx.arg(1) } else { 0 };
+            sort_list(ctx.vm, list_id, comp_id);
+            Some(ctx.ok_void())
+        }
+        ("java/util/PriorityQueue", "<init>") => {
+            let this_id = ctx.this();
+            let mut comp_id = 0;
+            let mut coll_id = 0;
+            if ctx.args.len() > 1 {
+                let arg = ctx.arg(1);
+                if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(arg) {
+                    if class_name.contains("Comparator") || class_name.contains("Lambda") {
+                        comp_id = arg;
+                    } else if class_name.contains("Collection") || class_name.contains("List") || class_name.contains("Set") {
+                        coll_id = arg;
+                    }
+                }
+            }
+            if ctx.args.len() > 2 {
+                let arg2 = ctx.arg(2);
+                if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(arg2) {
+                    if class_name.contains("Comparator") || class_name.contains("Lambda") {
+                        comp_id = arg2;
+                    }
+                }
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("_size".to_string(), 0);
+                if comp_id != 0 {
+                    fields.insert("comparator".to_string(), comp_id);
+                }
+            }
+            if coll_id != 0 {
+                let _ = invoke_native(ctx.vm, "java/util/PriorityQueue", "addAll", "ZL", None, false, &[this_id, coll_id]);
+            }
+            Some(ctx.ok_void())
+        }
+        ("java/util/PriorityQueue", "add") | ("java/util/PriorityQueue", "offer") => {
+            let this_id = ctx.this();
+            let item_id = ctx.arg(1);
+            let comp_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("comparator").copied().unwrap_or(0)
+            } else {
+                0
+            };
+            let mut items = Vec::new();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                for i in 0..size {
+                    if let Some(&val) = fields.get(&format!("elem_{}", i)) {
+                        items.push(val);
+                    }
+                }
+            }
+            items.push(item_id);
+            for i in 1..items.len() {
+                let mut j = i;
+                while j > 0 {
+                    let cmp = compare_objects(ctx.vm, comp_id, items[j - 1], items[j]);
+                    if cmp == std::cmp::Ordering::Greater {
+                        items.swap(j - 1, j);
+                        j -= 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                for (i, &val) in items.iter().enumerate() {
+                    fields.insert(format!("elem_{}", i), val);
+                }
+                fields.insert("_size".to_string(), items.len() as u32);
+            }
+            Some(Ok(Some(1)))
+        }
+        ("java/util/PriorityQueue", "poll") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0) as usize;
+                if size > 0 {
+                    let head = fields.get("elem_0").copied().unwrap_or(0);
+                    for i in 1..size {
+                        let next = fields.get(&format!("elem_{}", i)).copied().unwrap_or(0);
+                        fields.insert(format!("elem_{}", i - 1), next);
+                    }
+                    fields.remove(&format!("elem_{}", size - 1));
+                    fields.insert("_size".to_string(), (size - 1) as u32);
+                    return Some(Ok(Some(head as u64)));
+                }
+            }
+            Some(Ok(Some(0)))
+        }
+        ("java/util/PriorityQueue", "peek") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                if size > 0 {
+                    let head = fields.get("elem_0").copied().unwrap_or(0);
+                    return Some(Ok(Some(head as u64)));
+                }
+            }
+            Some(Ok(Some(0)))
+        }
         ("java/util/Arrays", "asList") => {
             let arr_id = ctx.this();
             let mut fields = std::collections::HashMap::new();

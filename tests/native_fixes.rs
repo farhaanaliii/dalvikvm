@@ -950,3 +950,77 @@ fn test_linked_hash_set_operations() {
         Ok(Some(1))
     );
 }
+
+#[test]
+fn test_array_list_sort() {
+    let mut vm = Vm::new();
+
+    let list_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/ArrayList;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+
+    let s_cherry = vm.heap.alloc_string("cherry");
+    let s_apple = vm.heap.alloc_string("apple");
+    let s_banana = vm.heap.alloc_string("banana");
+
+    let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[list_id, s_cherry]);
+    let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[list_id, s_apple]);
+    let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[list_id, s_banana]);
+
+    let sort_res = invoke_native(
+        &mut vm,
+        "java/util/ArrayList",
+        "sort",
+        "VL",
+        Some("(Ljava/util/Comparator;)V"),
+        false,
+        &[list_id, 0],
+    );
+    assert_eq!(sort_res, Ok(None));
+
+    let first = invoke_native(&mut vm, "java/util/ArrayList", "get", "LI", None, false, &[list_id, 0]).unwrap().unwrap() as u32;
+    let second = invoke_native(&mut vm, "java/util/ArrayList", "get", "LI", None, false, &[list_id, 1]).unwrap().unwrap() as u32;
+    let third = invoke_native(&mut vm, "java/util/ArrayList", "get", "LI", None, false, &[list_id, 2]).unwrap().unwrap() as u32;
+
+    assert_eq!(vm.heap.get_string(first), Some("apple"));
+    assert_eq!(vm.heap.get_string(second), Some("banana"));
+    assert_eq!(vm.heap.get_string(third), Some("cherry"));
+}
+
+#[test]
+fn test_priority_queue() {
+    let mut vm = Vm::new();
+
+    let pq_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/PriorityQueue;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+    let _ = invoke_native(&mut vm, "java/util/PriorityQueue", "<init>", "V", None, false, &[pq_id]);
+
+    let s3 = vm.heap.alloc_string("z");
+    let s1 = vm.heap.alloc_string("a");
+    let s2 = vm.heap.alloc_string("m");
+
+    let _ = invoke_native(&mut vm, "java/util/PriorityQueue", "add", "ZL", None, false, &[pq_id, s3]);
+    let _ = invoke_native(&mut vm, "java/util/PriorityQueue", "add", "ZL", None, false, &[pq_id, s1]);
+    let _ = invoke_native(&mut vm, "java/util/PriorityQueue", "add", "ZL", None, false, &[pq_id, s2]);
+
+    assert_eq!(
+        invoke_native(&mut vm, "java/util/PriorityQueue", "size", "I", None, false, &[pq_id]),
+        Ok(Some(3))
+    );
+
+    let p1 = invoke_native(&mut vm, "java/util/PriorityQueue", "poll", "L", None, false, &[pq_id]).unwrap().unwrap() as u32;
+    let p2 = invoke_native(&mut vm, "java/util/PriorityQueue", "poll", "L", None, false, &[pq_id]).unwrap().unwrap() as u32;
+    let p3 = invoke_native(&mut vm, "java/util/PriorityQueue", "poll", "L", None, false, &[pq_id]).unwrap().unwrap() as u32;
+
+    assert_eq!(vm.heap.get_string(p1), Some("a"));
+    assert_eq!(vm.heap.get_string(p2), Some("m"));
+    assert_eq!(vm.heap.get_string(p3), Some("z"));
+
+    assert_eq!(
+        invoke_native(&mut vm, "java/util/PriorityQueue", "isEmpty", "Z", None, false, &[pq_id]),
+        Ok(Some(1))
+    );
+}

@@ -100,6 +100,25 @@ pub fn invoke_instance_method(
             }
             class_name.clone()
         }
+        Some(crate::vm::DalvikObject::String(s)) => {
+            if method_name == "toString" {
+                return Ok(this_id as u64);
+            } else if method_name == "compareTo" {
+                let other_id = args.first().copied().unwrap_or(0);
+                let other_s = vm.heap.get_string(other_id).unwrap_or("");
+                let cmp = match s.as_str().cmp(other_s) {
+                    std::cmp::Ordering::Less => -1i32,
+                    std::cmp::Ordering::Equal => 0i32,
+                    std::cmp::Ordering::Greater => 1i32,
+                };
+                return Ok(cmp as u32 as u64);
+            } else if method_name == "equals" {
+                let other_id = args.first().copied().unwrap_or(0);
+                let other_s = vm.heap.get_string(other_id).unwrap_or("");
+                return Ok(if s == other_s { 1 } else { 0 });
+            }
+            "Ljava/lang/String;".to_string()
+        }
         _ => return Err(format!("invoke_instance_method: object {} not an instance", this_id)),
     };
     if class_name == "Ljava/util/function/Function$Identity;" && method_name == "apply" {
