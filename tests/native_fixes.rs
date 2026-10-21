@@ -1783,6 +1783,47 @@ fn test_files_list() {
     ).unwrap();
 }
 
+#[test]
+fn test_stream_sorted() {
+    let mut vm = Vm::new();
+    let s_banana = vm.heap.alloc_string("banana");
+    let s_apple = vm.heap.alloc_string("apple");
+    let s_cherry = vm.heap.alloc_string("cherry");
+
+    let stream_id = vm.heap.alloc(DalvikObject::Native(dalvikvm::vm::NativeResource::Stream(vec![
+        s_banana, s_apple, s_cherry,
+    ])));
+
+    let sorted_stream = invoke_native(
+        &mut vm,
+        "java/util/stream/Stream",
+        "sorted",
+        "L",
+        Some("()Ljava/util/stream/Stream;"),
+        false,
+        &[stream_id],
+    ).unwrap().unwrap() as u32;
+
+    let iter_id = invoke_native(
+        &mut vm,
+        "java/util/stream/Stream",
+        "iterator",
+        "L",
+        Some("()Ljava/util/Iterator;"),
+        false,
+        &[sorted_stream],
+    ).unwrap().unwrap() as u32;
+
+    let e0 = invoke_native(&mut vm, "java/util/Iterator", "next", "L", None, false, &[iter_id]).unwrap().unwrap() as u32;
+    let e1 = invoke_native(&mut vm, "java/util/Iterator", "next", "L", None, false, &[iter_id]).unwrap().unwrap() as u32;
+    let e2 = invoke_native(&mut vm, "java/util/Iterator", "next", "L", None, false, &[iter_id]).unwrap().unwrap() as u32;
+
+    assert_eq!(e0, s_apple);
+    assert_eq!(e1, s_banana);
+    assert_eq!(e2, s_cherry);
+}
+
+
 
 
 

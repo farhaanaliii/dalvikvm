@@ -3711,6 +3711,28 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             Some(Ok(Some(len)))
         }
+        ("java/util/stream/Stream", "sorted") => {
+            let this_id = ctx.this();
+            let mut elems = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Native(NativeResource::Stream(e))) => e.clone(),
+                _ => Vec::new(),
+            };
+            let comp_id = if ctx.args.len() > 1 { ctx.arg(1) } else { 0 };
+            for i in 1..elems.len() {
+                let mut j = i;
+                while j > 0 {
+                    let cmp = compare_objects(ctx.vm, comp_id, elems[j - 1], elems[j]);
+                    if cmp == std::cmp::Ordering::Greater {
+                        elems.swap(j - 1, j);
+                        j -= 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            let id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Stream(elems)));
+            Some(Ok(Some(id as u64)))
+        }
         ("java/util/stream/Stream", "close") | ("java/util/stream/BaseStream", "close") => {
             Some(ctx.ok_void())
         }
