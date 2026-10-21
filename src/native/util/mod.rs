@@ -4566,10 +4566,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(Some(0)))
         }
-        ("java/util/Comparator", "comparing") => {
+        ("java/util/Comparator", "comparing")
+        | ("java/util/Comparator", "comparingInt")
+        | ("java/util/Comparator", "comparingLong") => {
             let func_id = ctx.arg(0);
             let mut fields = std::collections::HashMap::new();
             fields.insert("key_extractor".to_string(), func_id);
+            if ctx.method == "comparingInt" {
+                fields.insert("is_int".to_string(), 1);
+            } else if ctx.method == "comparingLong" {
+                fields.insert("is_long".to_string(), 1);
+            }
             let comp_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/Comparator$Comparing;".to_string(),
                 fields,
@@ -4594,11 +4601,63 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let a = ctx.arg(1);
             let b = ctx.arg(2);
-            let func_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("key_extractor").copied().unwrap_or(0)
+            let (func_id, is_int, is_long) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                (
+                    fields.get("key_extractor").copied().unwrap_or(0),
+                    fields.get("is_int").copied().unwrap_or(0) == 1,
+                    fields.get("is_long").copied().unwrap_or(0) == 1,
+                )
             } else {
-                0
+                (0, false, false)
             };
+            if is_int {
+                let ka = if func_id != 0 {
+                    match invoke_instance_method(ctx.vm, func_id, "applyAsInt", &[a]) {
+                        Ok(v) => v as i32,
+                        Err(e) => return Some(Err(e)),
+                    }
+                } else {
+                    a as i32
+                };
+                let kb = if func_id != 0 {
+                    match invoke_instance_method(ctx.vm, func_id, "applyAsInt", &[b]) {
+                        Ok(v) => v as i32,
+                        Err(e) => return Some(Err(e)),
+                    }
+                } else {
+                    b as i32
+                };
+                let res = match ka.cmp(&kb) {
+                    std::cmp::Ordering::Less => -1i32,
+                    std::cmp::Ordering::Equal => 0i32,
+                    std::cmp::Ordering::Greater => 1i32,
+                };
+                return Some(Ok(Some(res as u32 as u64)));
+            }
+            if is_long {
+                let ka = if func_id != 0 {
+                    match invoke_instance_method(ctx.vm, func_id, "applyAsLong", &[a]) {
+                        Ok(v) => v as i64,
+                        Err(e) => return Some(Err(e)),
+                    }
+                } else {
+                    a as i64
+                };
+                let kb = if func_id != 0 {
+                    match invoke_instance_method(ctx.vm, func_id, "applyAsLong", &[b]) {
+                        Ok(v) => v as i64,
+                        Err(e) => return Some(Err(e)),
+                    }
+                } else {
+                    b as i64
+                };
+                let res = match ka.cmp(&kb) {
+                    std::cmp::Ordering::Less => -1i32,
+                    std::cmp::Ordering::Equal => 0i32,
+                    std::cmp::Ordering::Greater => 1i32,
+                };
+                return Some(Ok(Some(res as u32 as u64)));
+            }
             let ka = if func_id != 0 {
                 invoke_instance_method(ctx.vm, func_id, "apply", &[a]).unwrap_or(a as u64) as u32
             } else {

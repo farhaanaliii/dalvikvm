@@ -1693,6 +1693,54 @@ fn test_adler32() {
     assert_eq!(reset_val, 1);
 }
 
+#[test]
+fn test_comparator_comparing_int() {
+    let mut vm = Vm::new();
+    let comp_id = invoke_native(
+        &mut vm,
+        "java/util/Comparator",
+        "comparingInt",
+        "LL",
+        Some("(Ljava/util/function/ToIntFunction;)Ljava/util/Comparator;"),
+        true,
+        &[0],
+    ).unwrap().unwrap() as u32;
+
+    let res_less = invoke_native(
+        &mut vm,
+        "java/util/Comparator$Comparing",
+        "compare",
+        "ILL",
+        Some("(Ljava/lang/Object;Ljava/lang/Object;)I"),
+        false,
+        &[comp_id, 10, 20],
+    ).unwrap().unwrap() as i32;
+    assert_eq!(res_less, -1);
+
+    let res_greater = invoke_native(
+        &mut vm,
+        "java/util/Comparator$Comparing",
+        "compare",
+        "ILL",
+        Some("(Ljava/lang/Object;Ljava/lang/Object;)I"),
+        false,
+        &[comp_id, 30, 15],
+    ).unwrap().unwrap() as i32;
+    assert_eq!(res_greater, 1);
+
+    let res_eq = invoke_native(
+        &mut vm,
+        "java/util/Comparator$Comparing",
+        "compare",
+        "ILL",
+        Some("(Ljava/lang/Object;Ljava/lang/Object;)I"),
+        false,
+        &[comp_id, 42, 42],
+    ).unwrap().unwrap() as i32;
+    assert_eq!(res_eq, 0);
+}
+
+
 
 
 
