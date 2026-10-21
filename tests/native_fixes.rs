@@ -2047,6 +2047,78 @@ fn test_arraylist_set() {
     assert_eq!(get_res, s3);
 }
 
+#[test]
+fn test_arraylist_sublist() {
+    use dalvikvm::native::invoke_native;
+    let mut vm = Vm::new();
+
+    let list_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/ArrayList;".to_string(),
+        fields: HashMap::new(),
+    });
+
+    let s0 = vm.heap.alloc_string("zero");
+    let s1 = vm.heap.alloc_string("one");
+    let s2 = vm.heap.alloc_string("two");
+    let s3 = vm.heap.alloc_string("three");
+
+    for s in [s0, s1, s2, s3] {
+        let _ = invoke_native(
+            &mut vm,
+            "java/util/ArrayList",
+            "add",
+            "ZL",
+            Some("(Ljava/lang/Object;)Z"),
+            false,
+            &[list_id, s],
+        ).unwrap();
+    }
+
+    let sub_id = invoke_native(
+        &mut vm,
+        "java/util/ArrayList",
+        "subList",
+        "LII",
+        Some("(II)Ljava/util/List;"),
+        false,
+        &[list_id, 1, 3],
+    ).unwrap().unwrap() as u32;
+
+    let sub_size = invoke_native(
+        &mut vm,
+        "java/util/ArrayList",
+        "size",
+        "I",
+        Some("()I"),
+        false,
+        &[sub_id],
+    ).unwrap().unwrap() as u32;
+
+    assert_eq!(sub_size, 2);
+
+    let elem0 = invoke_native(
+        &mut vm,
+        "java/util/ArrayList",
+        "get",
+        "LI",
+        Some("(I)Ljava/lang/Object;"),
+        false,
+        &[sub_id, 0],
+    ).unwrap().unwrap() as u32;
+    assert_eq!(elem0, s1);
+
+    let elem1 = invoke_native(
+        &mut vm,
+        "java/util/ArrayList",
+        "get",
+        "LI",
+        Some("(I)Ljava/lang/Object;"),
+        false,
+        &[sub_id, 1],
+    ).unwrap().unwrap() as u32;
+    assert_eq!(elem1, s2);
+}
+
 
 
 

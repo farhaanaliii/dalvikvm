@@ -2935,6 +2935,36 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(ctx.ok_val(0))
         }
+        ("java/util/List", "subList")
+        | ("java/util/ArrayList", "subList")
+        | ("java/util/Vector", "subList")
+        | ("java/util/LinkedList", "subList")
+        | ("java/util/AbstractList", "subList") => {
+            let this_id = ctx.this();
+            let from = ctx.arg(1) as usize;
+            let to = ctx.arg(2) as usize;
+            let mut sub_fields = std::collections::HashMap::new();
+            let mut sub_len = 0u32;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0) as usize;
+                let actual_from = from.min(size);
+                let actual_to = to.min(size);
+                if actual_from < actual_to {
+                    for i in actual_from..actual_to {
+                        if let Some(&val) = fields.get(&format!("elem_{}", i)) {
+                            sub_fields.insert(format!("elem_{}", sub_len), val);
+                            sub_len += 1;
+                        }
+                    }
+                }
+            }
+            sub_fields.insert("_size".to_string(), sub_len);
+            let sub_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/ArrayList;".to_string(),
+                fields: sub_fields,
+            });
+            Some(ctx.ok_val(sub_id as u64))
+        }
         ("java/util/List", "contains")
         | ("java/util/ArrayList", "contains")
         | ("java/util/Vector", "contains")
