@@ -697,3 +697,172 @@ fn test_function_and_then_and_identity() {
     );
     assert_eq!(apply_res, Ok(Some(test_val as u64)));
 }
+
+#[test]
+fn test_hashmap_get_or_default() {
+    let mut vm = Vm::new();
+
+    let map_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/HashMap;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+
+    let k = vm.heap.alloc_string("key1");
+    let v = vm.heap.alloc_string("val1");
+    let missing_k = vm.heap.alloc_string("key2");
+    let def_v = vm.heap.alloc_string("default");
+
+    let _ = invoke_native(
+        &mut vm,
+        "java/util/HashMap",
+        "put",
+        "LLL",
+        Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
+        false,
+        &[map_id, k, v],
+    );
+
+    let found_res = invoke_native(
+        &mut vm,
+        "java/util/HashMap",
+        "getOrDefault",
+        "LLL",
+        Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
+        false,
+        &[map_id, k, def_v],
+    );
+    assert_eq!(found_res, Ok(Some(v as u64)));
+
+    let missing_res = invoke_native(
+        &mut vm,
+        "java/util/HashMap",
+        "getOrDefault",
+        "LLL",
+        Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
+        false,
+        &[map_id, missing_k, def_v],
+    );
+    assert_eq!(missing_res, Ok(Some(def_v as u64)));
+}
+
+#[test]
+fn test_linked_list_add_all() {
+    let mut vm = Vm::new();
+
+    let list_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/LinkedList;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+
+    let src_list_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/ArrayList;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+
+    let e1 = vm.heap.alloc_string("item1");
+    let e2 = vm.heap.alloc_string("item2");
+
+    let _ = invoke_native(
+        &mut vm,
+        "java/util/ArrayList",
+        "add",
+        "ZL",
+        Some("(Ljava/lang/Object;)Z"),
+        false,
+        &[src_list_id, e1],
+    );
+    let _ = invoke_native(
+        &mut vm,
+        "java/util/ArrayList",
+        "add",
+        "ZL",
+        Some("(Ljava/lang/Object;)Z"),
+        false,
+        &[src_list_id, e2],
+    );
+
+    let add_all_res = invoke_native(
+        &mut vm,
+        "java/util/LinkedList",
+        "addAll",
+        "ZL",
+        Some("(Ljava/util/Collection;)Z"),
+        false,
+        &[list_id, src_list_id],
+    );
+    assert_eq!(add_all_res, Ok(Some(1)));
+
+    let size_res = invoke_native(
+        &mut vm,
+        "java/util/LinkedList",
+        "size",
+        "I",
+        Some("()I"),
+        false,
+        &[list_id],
+    );
+    assert_eq!(size_res, Ok(Some(2)));
+}
+
+#[test]
+fn test_list_iterator_bidirectional() {
+    let mut vm = Vm::new();
+
+    let list_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/LinkedList;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+
+    let e1 = vm.heap.alloc_string("e1");
+    let e2 = vm.heap.alloc_string("e2");
+
+    let _ = invoke_native(
+        &mut vm,
+        "java/util/LinkedList",
+        "add",
+        "ZL",
+        Some("(Ljava/lang/Object;)Z"),
+        false,
+        &[list_id, e1],
+    );
+    let _ = invoke_native(
+        &mut vm,
+        "java/util/LinkedList",
+        "add",
+        "ZL",
+        Some("(Ljava/lang/Object;)Z"),
+        false,
+        &[list_id, e2],
+    );
+
+    let iter_res = invoke_native(
+        &mut vm,
+        "java/util/LinkedList",
+        "listIterator",
+        "L",
+        Some("()Ljava/util/ListIterator;"),
+        false,
+        &[list_id],
+    );
+    let iter_id = iter_res.unwrap().unwrap() as u32;
+
+    assert_eq!(
+        invoke_native(&mut vm, "java/util/ListIterator", "hasPrevious", "Z", None, false, &[iter_id]),
+        Ok(Some(0))
+    );
+    assert_eq!(
+        invoke_native(&mut vm, "java/util/ListIterator", "hasNext", "Z", None, false, &[iter_id]),
+        Ok(Some(1))
+    );
+
+    let next_e1 = invoke_native(&mut vm, "java/util/ListIterator", "next", "L", None, false, &[iter_id]).unwrap().unwrap();
+    assert_eq!(next_e1, e1 as u64);
+
+    assert_eq!(
+        invoke_native(&mut vm, "java/util/ListIterator", "hasPrevious", "Z", None, false, &[iter_id]),
+        Ok(Some(1))
+    );
+
+    let prev_e1 = invoke_native(&mut vm, "java/util/ListIterator", "previous", "L", None, false, &[iter_id]).unwrap().unwrap();
+    assert_eq!(prev_e1, e1 as u64);
+}
