@@ -1886,6 +1886,68 @@ fn test_files_create_directories_and_output_stream() {
     assert_eq!(content, test_bytes);
 }
 
+#[test]
+fn test_custom_collection_and_abstract_collection_dispatch() {
+    let mut vm = Vm::new();
+    let coll_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/ArrayList;".to_string(),
+        fields: HashMap::new(),
+    });
+
+    let elem1 = vm.heap.alloc_string("item1");
+    let elem2 = vm.heap.alloc_string("item2");
+
+    let _ = invoke_native(
+        &mut vm,
+        "java/util/AbstractCollection",
+        "add",
+        "ZL",
+        Some("(Ljava/lang/Object;)Z"),
+        false,
+        &[coll_id, elem1],
+    ).unwrap().unwrap();
+
+    let _ = invoke_native(
+        &mut vm,
+        "java/util/AbstractCollection",
+        "add",
+        "ZL",
+        Some("(Ljava/lang/Object;)Z"),
+        false,
+        &[coll_id, elem2],
+    ).unwrap().unwrap();
+
+    let arr = invoke_native(
+        &mut vm,
+        "java/util/AbstractCollection",
+        "toArray",
+        "L",
+        Some("()[Ljava/lang/Object;"),
+        false,
+        &[coll_id],
+    ).unwrap().unwrap() as u32;
+
+    match vm.heap.get(arr) {
+        Some(DalvikObject::Array { data: ArrayData::Object(items), .. }) => {
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[0], elem1);
+            assert_eq!(items[1], elem2);
+        }
+        _ => panic!("Expected Object array"),
+    }
+
+    let has_item1 = invoke_native(
+        &mut vm,
+        "java/util/AbstractCollection",
+        "contains",
+        "ZL",
+        Some("(Ljava/lang/Object;)Z"),
+        false,
+        &[coll_id, elem1],
+    ).unwrap().unwrap() as u32;
+    assert_eq!(has_item1, 1);
+}
+
 
 
 

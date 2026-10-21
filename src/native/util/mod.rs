@@ -58,6 +58,41 @@ fn sort_list(vm: &mut Vm, list_id: u32, comp_id: u32) {
     }
 }
 
+fn get_collection_items(vm: &mut Vm, coll_id: u32) -> Vec<u32> {
+    let mut items = Vec::new();
+    if let Some(DalvikObject::Instance { class_name, fields, .. }) = vm.heap.get(coll_id) {
+        if fields.contains_key("_size") || class_name.starts_with("Ljava/util/") {
+            let size = fields.get("_size").copied().unwrap_or(0);
+            for i in 0..size {
+                if let Some(&val) = fields.get(&format!("elem_{}", i)) {
+                    items.push(val);
+                }
+            }
+            return items;
+        }
+    } else if let Some(DalvikObject::Array {
+        data: ArrayData::Object(obj_ids),
+        ..
+    }) = vm.heap.get(coll_id)
+    {
+        return obj_ids.clone();
+    }
+    if let Ok(iter_id) = invoke_instance_method(vm, coll_id, "iterator", &[]) {
+        let iter_id = iter_id as u32;
+        while let Ok(has_next) = invoke_instance_method(vm, iter_id, "hasNext", &[]) {
+            if has_next == 0 {
+                break;
+            }
+            if let Ok(item) = invoke_instance_method(vm, iter_id, "next", &[]) {
+                items.push(item as u32);
+            } else {
+                break;
+            }
+        }
+    }
+    items
+}
+
 fn get_matcher_regex_and_text(
     vm: &Vm,
     matcher_id: u32,
@@ -2905,14 +2940,25 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/PriorityQueue", "contains") => {
             let this_id = ctx.this();
             let target_id = ctx.arg(1);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
-                for i in 0..size {
-                    if let Some(&val) = fields.get(&format!("elem_{}", i)) {
-                        if objects_equal(ctx.vm, val, target_id) {
-                            return Some(Ok(Some(1)));
+            let has_fast_size = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.contains_key("_size"),
+                _ => false,
+            };
+            if has_fast_size {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                    let size = fields.get("_size").copied().unwrap_or(0);
+                    for i in 0..size {
+                        if let Some(&val) = fields.get(&format!("elem_{}", i)) {
+                            if objects_equal(ctx.vm, val, target_id) {
+                                return Some(Ok(Some(1)));
+                            }
                         }
                     }
+                }
+            } else {
+                let items = get_collection_items(ctx.vm, this_id);
+                if items.into_iter().any(|val| objects_equal(ctx.vm, val, target_id)) {
+                    return Some(Ok(Some(1)));
                 }
             }
             Some(Ok(Some(0)))
@@ -2935,31 +2981,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/PriorityQueue", "containsAll") => {
             let this_id = ctx.this();
             let coll_id = ctx.arg(1);
-            let mut other_items = Vec::new();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(coll_id) {
-                if fields.contains_key("_size") {
-                    let size = fields.get("_size").copied().unwrap_or(0);
-                    for i in 0..size {
-                        if let Some(&val) = fields.get(&format!("elem_{}", i)) {
-                            other_items.push(val);
-                        }
-                    }
-                }
-            } else if let Some(DalvikObject::Array {
-                data: ArrayData::Object(obj_ids),
-                ..
-            }) = ctx.vm.heap.get(coll_id) {
-                other_items.extend(obj_ids.iter().copied());
-            }
-            let mut this_items = Vec::new();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
-                for i in 0..size {
-                    if let Some(&val) = fields.get(&format!("elem_{}", i)) {
-                        this_items.push(val);
-                    }
-                }
-            }
+            let other_items = get_collection_items(ctx.vm, coll_id);
+            let this_items = get_collection_items(ctx.vm, this_id);
             let all_contained = other_items.into_iter().all(|item| {
                 this_items.iter().any(|&val| objects_equal(ctx.vm, val, item))
             });
@@ -3058,9 +3081,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/PriorityQueue", "size")
         | ("java/util/concurrent/ConcurrentLinkedQueue", "size") => {
             let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
-                return Some(Ok(Some(size as u64)));
+            if let Some(DalvikObject::Instance { class_name, fields, .. }) = ctx.vm.heap.get(this_id) {
+                if let Some(&size) = fields.get("_size") {
+                    return Some(Ok(Some(size as u64)));
+                }
+                if !class_name.starts_with("Ljava/util/") {
+                    if let Ok(size) = invoke_instance_method(ctx.vm, this_id, "size", &[]) {
+                        return Some(Ok(Some(size)));
+                    }
+                }
             }
             Some(Ok(Some(0)))
         }
@@ -3279,9 +3308,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/PriorityQueue", "isEmpty")
         | ("java/util/concurrent/ConcurrentLinkedQueue", "isEmpty") => {
             let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
-                return Some(Ok(Some(if size == 0 { 1 } else { 0 })));
+            if let Some(DalvikObject::Instance { class_name, fields, .. }) = ctx.vm.heap.get(this_id) {
+                if let Some(&size) = fields.get("_size") {
+                    return Some(Ok(Some(if size == 0 { 1 } else { 0 })));
+                }
+                if !class_name.starts_with("Ljava/util/") {
+                    if let Ok(size) = invoke_instance_method(ctx.vm, this_id, "size", &[]) {
+                        return Some(Ok(Some(if size == 0 { 1 } else { 0 })));
+                    }
+                }
             }
             Some(Ok(Some(1)))
         }
@@ -3314,14 +3349,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/ArrayDeque", "toArray")
         | ("java/util/LinkedList", "toArray") => {
             let this_id = ctx.this();
-            let mut items = Vec::new();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
-                for i in 0..size {
-                    let val = fields.get(&format!("elem_{}", i)).copied().unwrap_or(0);
-                    items.push(val);
-                }
-            }
+            let items = get_collection_items(ctx.vm, this_id);
             if ctx.args.len() > 1 && ctx.args[1] != 0 {
                 let arr_id = ctx.args[1];
                 let (arr_len, elem_type) = match ctx.vm.heap.get(arr_id) {
@@ -3409,21 +3437,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Queue", "forEach") => {
             let this_id = ctx.this();
             let consumer_id = ctx.arg(1);
-            let mut items = Vec::new();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
-                for i in 0..size {
-                    if let Some(&val) = fields.get(&format!("elem_{}", i)) {
-                        items.push(val);
-                    }
-                }
-            }
+            let items = get_collection_items(ctx.vm, this_id);
             for item in items {
                 if let Err(e) = invoke_instance_method(ctx.vm, consumer_id, "accept", &[item]) {
                     return Some(Err(e));
                 }
             }
-            Some(Ok(None))
+            Some(ctx.ok_void())
         }
         ("java/util/Iterator", "hasNext") | ("java/util/ListIterator", "hasNext") => {
             let this_id = ctx.this();
