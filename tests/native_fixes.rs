@@ -1516,5 +1516,106 @@ fn test_abstract_collection_operations() {
     assert_eq!(map_empty, 1);
 }
 
+#[test]
+fn test_optional_operations() {
+    let mut vm = Vm::new();
+    let opt_empty = invoke_native(
+        &mut vm,
+        "java/util/Optional",
+        "empty",
+        "L",
+        Some("()Ljava/util/Optional;"),
+        true,
+        &[],
+    ).unwrap().unwrap() as u32;
+
+    let is_present = invoke_native(
+        &mut vm,
+        "java/util/Optional",
+        "isPresent",
+        "Z",
+        Some("()Z"),
+        false,
+        &[opt_empty],
+    ).unwrap().unwrap() as u32;
+    assert_eq!(is_present, 0);
+
+    let is_empty = invoke_native(
+        &mut vm,
+        "java/util/Optional",
+        "isEmpty",
+        "Z",
+        Some("()Z"),
+        false,
+        &[opt_empty],
+    ).unwrap().unwrap() as u32;
+    assert_eq!(is_empty, 1);
+
+    let _ = invoke_native(
+        &mut vm,
+        "java/util/Optional",
+        "ifPresent",
+        "VL",
+        Some("(Ljava/util/function/Consumer;)V"),
+        false,
+        &[opt_empty, 0],
+    ).unwrap();
+
+    let opt_null = invoke_native(
+        &mut vm,
+        "java/util/Optional",
+        "ofNullable",
+        "LL",
+        Some("(Ljava/lang/Object;)Ljava/util/Optional;"),
+        true,
+        &[0],
+    ).unwrap().unwrap() as u32;
+
+    let is_present_null = invoke_native(
+        &mut vm,
+        "java/util/Optional",
+        "isPresent",
+        "Z",
+        Some("()Z"),
+        false,
+        &[opt_null],
+    ).unwrap().unwrap() as u32;
+    assert_eq!(is_present_null, 0);
+
+    let obj = vm.heap.alloc_string("hello");
+    let opt_obj = invoke_native(
+        &mut vm,
+        "java/util/Optional",
+        "of",
+        "LL",
+        Some("(Ljava/lang/Object;)Ljava/util/Optional;"),
+        true,
+        &[obj],
+    ).unwrap().unwrap() as u32;
+
+    let is_present_obj = invoke_native(
+        &mut vm,
+        "java/util/Optional",
+        "isPresent",
+        "Z",
+        Some("()Z"),
+        false,
+        &[opt_obj],
+    ).unwrap().unwrap() as u32;
+    assert_eq!(is_present_obj, 1);
+
+    let got_val = invoke_native(
+        &mut vm,
+        "java/util/Optional",
+        "get",
+        "L",
+        Some("()Ljava/lang/Object;"),
+        false,
+        &[opt_obj],
+    ).unwrap().unwrap() as u32;
+    assert_eq!(got_val, obj);
+}
+
+
 
 

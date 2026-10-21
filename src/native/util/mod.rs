@@ -1753,9 +1753,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
         ("java/util/Optional", "of") | ("java/util/Optional", "ofNullable") => {
-            let val_id = ctx.this();
+            let val_id = ctx.arg(0);
+            if ctx.method == "of" && val_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let is_present = if val_id == 0 { 0 } else { 1 };
             let mut fields = std::collections::HashMap::new();
-            fields.insert("present".to_string(), 1);
+            fields.insert("present".to_string(), is_present);
             fields.insert("value".to_string(), val_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/Optional;".to_string(),
@@ -1776,6 +1780,21 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 1 - present
             };
             Some(Ok(Some(result as u64)))
+        }
+        ("java/util/Optional", "ifPresent") => {
+            let this_id = ctx.this();
+            let consumer_id = ctx.arg(1);
+            let (present, val) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                (fields.get("present").copied().unwrap_or(0), fields.get("value").copied().unwrap_or(0))
+            } else {
+                (0, 0)
+            };
+            if present != 0 && consumer_id != 0 {
+                if let Err(e) = invoke_instance_method(ctx.vm, consumer_id, "accept", &[val]) {
+                    return Some(Err(e));
+                }
+            }
+            Some(Ok(None))
         }
         ("java/util/Optional", "get") => {
             let this_id = ctx.this();
