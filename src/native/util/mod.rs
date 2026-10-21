@@ -75,8 +75,8 @@ fn sort_list(vm: &mut Vm, list_id: u32, comp_id: u32) {
 
 fn get_collection_items(vm: &mut Vm, coll_id: u32) -> Vec<u32> {
     let mut items = Vec::new();
-    if let Some(DalvikObject::Instance { class_name, fields, .. }) = vm.heap.get(coll_id) {
-        if fields.contains_key("_size") || class_name.starts_with("Ljava/util/") {
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(coll_id) {
+        if fields.contains_key("_size") {
             let size = fields.get("_size").copied().unwrap_or(0);
             for i in 0..size {
                 if let Some(&val) = fields.get(&format!("elem_{}", i)) {
@@ -2070,25 +2070,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(None))
         }
-        ("java/util/HashSet", "toArray")
-        | ("java/util/TreeSet", "toArray")
-        | ("java/util/LinkedHashSet", "toArray") => {
-            let this_id = ctx.this();
-            let mut elems = Vec::new();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
-                for i in 0..size {
-                    if let Some(&e) = fields.get(&format!("elem_{}", i)) {
-                        elems.push(e);
-                    }
-                }
-            }
-            let id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "[Ljava/lang/Object;".to_string(),
-                data: ArrayData::Object(elems),
-            });
-            Some(Ok(Some(id as u64)))
-        }
         ("java/util/ArrayDeque", "push")
         | ("java/util/ArrayDeque", "addFirst")
         | ("java/util/LinkedList", "push")
@@ -2939,6 +2920,21 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(Some(0)))
         }
+        ("java/util/List", "set")
+        | ("java/util/ArrayList", "set")
+        | ("java/util/Vector", "set")
+        | ("java/util/LinkedList", "set")
+        | ("java/util/AbstractList", "set") => {
+            let this_id = ctx.this();
+            let idx = ctx.arg(1);
+            let elem = ctx.arg(2);
+            let key = format!("elem_{}", idx);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let old_val = fields.insert(key, elem).unwrap_or(0);
+                return Some(ctx.ok_val(old_val as u64));
+            }
+            Some(ctx.ok_val(0))
+        }
         ("java/util/List", "contains")
         | ("java/util/ArrayList", "contains")
         | ("java/util/Vector", "contains")
@@ -3358,6 +3354,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/List", "toArray")
         | ("java/util/ArrayList", "toArray")
         | ("java/util/Collection", "toArray")
+        | ("java/util/Set", "toArray")
+        | ("java/util/HashSet", "toArray")
+        | ("java/util/TreeSet", "toArray")
+        | ("java/util/LinkedHashSet", "toArray")
         | ("java/util/AbstractCollection", "toArray")
         | ("java/util/AbstractList", "toArray")
         | ("java/util/AbstractSet", "toArray")

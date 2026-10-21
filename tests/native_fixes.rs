@@ -1989,6 +1989,64 @@ fn test_arrays_sort() {
     }
 }
 
+#[test]
+fn test_arraylist_set() {
+    use dalvikvm::native::invoke_native;
+    let mut vm = Vm::new();
+
+    let list_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/ArrayList;".to_string(),
+        fields: HashMap::new(),
+    });
+
+    let s1 = vm.heap.alloc_string("first");
+    let s2 = vm.heap.alloc_string("second");
+    let s3 = vm.heap.alloc_string("replacement");
+
+    let _ = invoke_native(
+        &mut vm,
+        "java/util/ArrayList",
+        "add",
+        "ZL",
+        Some("(Ljava/lang/Object;)Z"),
+        false,
+        &[list_id, s1],
+    ).unwrap();
+    let _ = invoke_native(
+        &mut vm,
+        "java/util/ArrayList",
+        "add",
+        "ZL",
+        Some("(Ljava/lang/Object;)Z"),
+        false,
+        &[list_id, s2],
+    ).unwrap();
+
+    let old_res = invoke_native(
+        &mut vm,
+        "java/util/ArrayList",
+        "set",
+        "LIL",
+        Some("(ILjava/lang/Object;)Ljava/lang/Object;"),
+        false,
+        &[list_id, 1, s3],
+    ).unwrap().unwrap() as u32;
+
+    assert_eq!(old_res, s2);
+
+    let get_res = invoke_native(
+        &mut vm,
+        "java/util/ArrayList",
+        "get",
+        "LI",
+        Some("(I)Ljava/lang/Object;"),
+        false,
+        &[list_id, 1],
+    ).unwrap().unwrap() as u32;
+
+    assert_eq!(get_res, s3);
+}
+
 
 
 
