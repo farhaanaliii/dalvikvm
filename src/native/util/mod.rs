@@ -1476,6 +1476,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Properties", "size")
         | ("java/util/Hashtable", "size")
         | ("java/util/Map", "size")
+        | ("java/util/AbstractMap", "size")
         | ("java/util/SortedMap", "size")
         | ("java/util/NavigableMap", "size")
         | ("java/util/HashMap", "size")
@@ -2135,6 +2136,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Properties", "isEmpty")
         | ("java/util/Hashtable", "isEmpty")
         | ("java/util/Map", "isEmpty")
+        | ("java/util/AbstractMap", "isEmpty")
         | ("java/util/SortedMap", "isEmpty")
         | ("java/util/NavigableMap", "isEmpty")
         | ("java/util/HashMap", "isEmpty")
@@ -2429,6 +2431,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/LinkedHashSet", "add")
         | ("java/util/TreeSet", "add")
         | ("java/util/Collection", "add")
+        | ("java/util/AbstractCollection", "add")
+        | ("java/util/AbstractList", "add")
+        | ("java/util/AbstractSet", "add")
+        | ("java/util/AbstractQueue", "add")
         | ("java/util/Queue", "add")
         | ("java/util/Deque", "add")
         | ("java/util/ArrayDeque", "add")
@@ -2714,13 +2720,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(Some(0)))
         }
-        ("java/util/ArrayDeque", "size") | ("java/util/LinkedList", "size") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                return Some(Ok(Some(fields.get("_size").copied().unwrap_or(0) as u64)));
-            }
-            Some(Ok(Some(0)))
-        }
         ("java/util/List", "addAll")
         | ("java/util/ArrayList", "addAll")
         | ("java/util/Vector", "addAll")
@@ -2879,6 +2878,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/LinkedHashSet", "contains")
         | ("java/util/TreeSet", "contains")
         | ("java/util/Collection", "contains")
+        | ("java/util/AbstractCollection", "contains")
+        | ("java/util/AbstractList", "contains")
+        | ("java/util/AbstractSet", "contains")
         | ("java/util/ArrayDeque", "contains")
         | ("java/util/LinkedList", "contains")
         | ("java/util/PriorityQueue", "contains") => {
@@ -3025,6 +3027,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/LinkedHashSet", "size")
         | ("java/util/TreeSet", "size")
         | ("java/util/Collection", "size")
+        | ("java/util/AbstractCollection", "size")
+        | ("java/util/AbstractList", "size")
+        | ("java/util/AbstractSet", "size")
+        | ("java/util/AbstractQueue", "size")
+        | ("java/util/AbstractSequentialList", "size")
+        | ("java/util/LinkedList", "size")
+        | ("java/util/ArrayDeque", "size")
+        | ("java/util/Queue", "size")
+        | ("java/util/Deque", "size")
         | ("java/util/PriorityQueue", "size")
         | ("java/util/concurrent/ConcurrentLinkedQueue", "size") => {
             let this_id = ctx.this();
@@ -3039,6 +3050,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/LinkedHashSet", "remove")
         | ("java/util/TreeSet", "remove")
         | ("java/util/Collection", "remove")
+        | ("java/util/AbstractCollection", "remove")
+        | ("java/util/AbstractList", "remove")
+        | ("java/util/AbstractSet", "remove")
+        | ("java/util/AbstractQueue", "remove")
         | ("java/util/List", "remove")
         | ("java/util/ArrayList", "remove")
         | ("java/util/Vector", "remove")
@@ -3233,6 +3248,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/LinkedHashSet", "isEmpty")
         | ("java/util/TreeSet", "isEmpty")
         | ("java/util/Collection", "isEmpty")
+        | ("java/util/AbstractCollection", "isEmpty")
+        | ("java/util/AbstractList", "isEmpty")
+        | ("java/util/AbstractSet", "isEmpty")
+        | ("java/util/AbstractQueue", "isEmpty")
+        | ("java/util/AbstractSequentialList", "isEmpty")
         | ("java/util/LinkedList", "isEmpty")
         | ("java/util/ArrayDeque", "isEmpty")
         | ("java/util/Queue", "isEmpty")
@@ -3254,6 +3274,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/LinkedHashSet", "clear")
         | ("java/util/TreeSet", "clear")
         | ("java/util/Collection", "clear")
+        | ("java/util/AbstractCollection", "clear")
+        | ("java/util/AbstractList", "clear")
+        | ("java/util/AbstractSet", "clear")
         | ("java/util/ArrayDeque", "clear")
         | ("java/util/LinkedList", "clear")
         | ("java/util/PriorityQueue", "clear") => {
@@ -3266,6 +3289,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/List", "toArray")
         | ("java/util/ArrayList", "toArray")
         | ("java/util/Collection", "toArray")
+        | ("java/util/AbstractCollection", "toArray")
+        | ("java/util/AbstractList", "toArray")
+        | ("java/util/AbstractSet", "toArray")
         | ("java/util/ArrayDeque", "toArray")
         | ("java/util/LinkedList", "toArray") => {
             let this_id = ctx.this();
@@ -3332,6 +3358,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/LinkedHashSet", "iterator")
         | ("java/util/TreeSet", "iterator")
         | ("java/util/Collection", "iterator")
+        | ("java/util/AbstractCollection", "iterator")
+        | ("java/util/AbstractList", "iterator")
+        | ("java/util/AbstractSet", "iterator")
         | ("java/util/ArrayDeque", "iterator")
         | ("java/util/Deque", "iterator")
         | ("java/util/Queue", "iterator")
@@ -3351,6 +3380,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/ArrayList", "forEach")
         | ("java/util/Set", "forEach")
         | ("java/util/Collection", "forEach")
+        | ("java/util/AbstractCollection", "forEach")
+        | ("java/util/AbstractList", "forEach")
+        | ("java/util/AbstractSet", "forEach")
         | ("java/lang/Iterable", "forEach")
         | ("java/util/ArrayDeque", "forEach")
         | ("java/util/LinkedList", "forEach")

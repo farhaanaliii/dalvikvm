@@ -1444,4 +1444,77 @@ fn test_short_buffer_operations() {
     assert_eq!(read_back, 0x1234);
 }
 
+#[test]
+fn test_abstract_collection_operations() {
+    let mut vm = Vm::new();
+    let coll_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/ArrayList;".to_string(),
+        fields: HashMap::new(),
+    });
+
+    let empty = invoke_native(
+        &mut vm,
+        "java/util/AbstractCollection",
+        "isEmpty",
+        "Z",
+        Some("()Z"),
+        false,
+        &[coll_id],
+    ).unwrap().unwrap() as u32;
+    assert_eq!(empty, 1);
+
+    let elem = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/lang/Object;".to_string(),
+        fields: HashMap::new(),
+    });
+
+    let _ = invoke_native(
+        &mut vm,
+        "java/util/AbstractCollection",
+        "add",
+        "ZL",
+        Some("(Ljava/lang/Object;)Z"),
+        false,
+        &[coll_id, elem],
+    ).unwrap().unwrap();
+
+    let not_empty = invoke_native(
+        &mut vm,
+        "java/util/AbstractCollection",
+        "isEmpty",
+        "Z",
+        Some("()Z"),
+        false,
+        &[coll_id],
+    ).unwrap().unwrap() as u32;
+    assert_eq!(not_empty, 0);
+
+    let sz = invoke_native(
+        &mut vm,
+        "java/util/AbstractCollection",
+        "size",
+        "I",
+        Some("()I"),
+        false,
+        &[coll_id],
+    ).unwrap().unwrap() as u32;
+    assert_eq!(sz, 1);
+
+    let map_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/HashMap;".to_string(),
+        fields: HashMap::new(),
+    });
+    let map_empty = invoke_native(
+        &mut vm,
+        "java/util/AbstractMap",
+        "isEmpty",
+        "Z",
+        Some("()Z"),
+        false,
+        &[map_id],
+    ).unwrap().unwrap() as u32;
+    assert_eq!(map_empty, 1);
+}
+
+
 
