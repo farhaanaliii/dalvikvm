@@ -178,7 +178,9 @@ fn objects_equal_depth(vm: &Vm, a: u32, b: u32, depth: usize) -> bool {
             Some(DalvikObject::Array { element_type: e1, data: d1 }),
             Some(DalvikObject::Array { element_type: e2, data: d2 }),
         ) => {
-            if e1 != e2 || d1.len() != d2.len() {
+            let t1 = e1.trim_start_matches('[');
+            let t2 = e2.trim_start_matches('[');
+            if t1 != t2 || d1.len() != d2.len() {
                 return false;
             }
             match (d1, d2) {
@@ -200,28 +202,41 @@ fn objects_equal_depth(vm: &Vm, a: u32, b: u32, depth: usize) -> bool {
             Some(DalvikObject::Instance { class_name: c1, fields: f1 }),
             Some(DalvikObject::Instance { class_name: c2, fields: f2 }),
         ) => {
-            if let (Some(&v1), Some(&v2)) = (f1.get("value"), f2.get("value")) {
-                v1 == v2
-            } else if let (Some(&n1), Some(&n2)) = (f1.get("name"), f2.get("name")) {
-                match (vm.heap.get_string(n1), vm.heap.get_string(n2)) {
-                    (Some(s1), Some(s2)) => s1.eq_ignore_ascii_case(s2),
-                    _ => n1 == n2,
-                }
-            } else if c1 == c2 && f1.len() == f2.len() {
-                f1.iter().all(|(k, &v1)| {
-                    if let Some(&v2) = f2.get(k) {
-                        if v1 == v2 {
-                            true
-                        } else {
-                            objects_equal_depth(vm, v1, v2, depth + 1)
-                        }
-                    } else {
-                        false
-                    }
-                })
-            } else {
-                false
+            let c1_norm = c1.trim_matches(['L', ';']).replace('.', "/");
+            let c2_norm = c2.trim_matches(['L', ';']).replace('.', "/");
+            if c1_norm != c2_norm {
+                return false;
             }
+            if let (Some(&v1), Some(&v2)) = (f1.get("value"), f2.get("value")) {
+                if v1 == v2 || objects_equal_depth(vm, v1, v2, depth + 1) {
+                    return true;
+                }
+            }
+            if let (Some(&n1), Some(&n2)) = (f1.get("name"), f2.get("name")) {
+                if let (Some(s1), Some(s2)) = (vm.heap.get_string(n1), vm.heap.get_string(n2)) {
+                    if s1.eq_ignore_ascii_case(s2) {
+                        return true;
+                    }
+                }
+            }
+            let mut keys: std::collections::HashSet<&str> = std::collections::HashSet::new();
+            for k in f1.keys() {
+                keys.insert(k.as_str());
+            }
+            for k in f2.keys() {
+                keys.insert(k.as_str());
+            }
+            keys.into_iter().all(|k| {
+                let v1 = f1.get(k).copied().unwrap_or(0);
+                let v2 = f2.get(k).copied().unwrap_or(0);
+                if v1 == v2 {
+                    true
+                } else if (k == "a" || k == "hash" || k == "hashCode" || k == "cachedHashCode") && (v1 == 0 || v2 == 0) {
+                    true
+                } else {
+                    objects_equal_depth(vm, v1, v2, depth + 1)
+                }
+            })
         }
         _ => false,
     }

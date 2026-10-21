@@ -1240,3 +1240,63 @@ fn test_comparator_comparing() {
 
     assert!(cmp_res < 0);
 }
+
+#[test]
+fn test_dexstring_equality_with_cached_hash() {
+    let mut vm = Vm::new();
+    let record_bytes: Vec<i8> = b"Ljava/lang/Record;".iter().map(|&b| b as i8).collect();
+    let b1 = vm.heap.alloc(DalvikObject::Array {
+        element_type: "[B".to_string(),
+        data: ArrayData::Byte(record_bytes.clone()),
+    });
+    let b2 = vm.heap.alloc(DalvikObject::Array {
+        element_type: "[B".to_string(),
+        data: ArrayData::Byte(record_bytes),
+    });
+
+    let mut f1 = HashMap::new();
+    f1.insert("d".to_string(), 18);
+    f1.insert("e".to_string(), b1);
+    f1.insert("a".to_string(), 123456);
+    let str1 = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Lcom/android/tools/r8/graph/u2;".to_string(),
+        fields: f1,
+    });
+
+    let mut f2 = HashMap::new();
+    f2.insert("d".to_string(), 18);
+    f2.insert("e".to_string(), b2);
+    let str2 = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Lcom/android/tools/r8/graph/u2;".to_string(),
+        fields: f2,
+    });
+
+    let map_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/concurrent/ConcurrentHashMap;".to_string(),
+        fields: HashMap::new(),
+    });
+
+    let val = 42u32;
+    let _ = invoke_native(
+        &mut vm,
+        "java/util/concurrent/ConcurrentHashMap",
+        "put",
+        "LLL",
+        None,
+        false,
+        &[map_id, str1, val],
+    );
+
+    let got = invoke_native(
+        &mut vm,
+        "java/util/concurrent/ConcurrentHashMap",
+        "get",
+        "LL",
+        None,
+        false,
+        &[map_id, str2],
+    ).unwrap().unwrap();
+
+    assert_eq!(got, val as u64);
+}
+
