@@ -105,6 +105,16 @@ pub fn invoke_instance_method(
     if class_name == "Ljava/util/function/Function$Identity;" && method_name == "apply" {
         return Ok(args.first().copied().unwrap_or(0) as u64);
     }
+    if class_name == "Ljava/util/function/Function$AndThen;" && method_name == "apply" {
+        let (first_id, after_id) = if let Some(crate::vm::DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+            (fields.get("first").copied().unwrap_or(0), fields.get("after").copied().unwrap_or(0))
+        } else {
+            (0, 0)
+        };
+        let arg0 = args.first().copied().unwrap_or(0);
+        let mid = invoke_instance_method(vm, first_id, "apply", &[arg0])?;
+        return invoke_instance_method(vm, after_id, "apply", &[mid as u32]);
+    }
     let expected_arity = args.len() + 1;
     let mut found: Option<(usize, String, crate::dex::ProtoId, Arc<crate::dex::CodeItem>)> = None;
     let mut name_matches = 0;
@@ -153,7 +163,19 @@ pub fn invoke_instance_method(
             full_args.extend_from_slice(args);
             execute_method(vm, &dex, &target_class, method_name, &proto, code, &full_args)
         }
-        None => Err(format!("invoke_instance_method: {}.{} not found", class_name, method_name)),
+        None => {
+            if crate::native::is_native_class(&class_name) {
+                let clean = crate::native::common::clean_class_name(&class_name);
+                let mut full_args = vec![this_id];
+                full_args.extend_from_slice(args);
+                match crate::native::invoke_native(vm, &clean, method_name, "", None, false, &full_args) {
+                    Ok(Some(v)) => return Ok(v),
+                    Ok(None) => return Ok(0),
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(format!("invoke_instance_method: {}.{} not found", class_name, method_name))
+        }
     }
 }
 

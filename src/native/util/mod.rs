@@ -3161,12 +3161,258 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             });
             Some(Ok(Some(id as u64)))
         }
-        ("java/util/function/Function", "identity") => {
+        ("java/util/function/Function", "identity")
+        | ("java/util/function/UnaryOperator", "identity") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/function/Function$Identity;".to_string(),
                 fields: std::collections::HashMap::new(),
             });
             Some(Ok(Some(id as u64)))
+        }
+        (cls, "andThen")
+            if cls == "java/util/function/Function"
+                || cls == "java/util/function/Function$AndThen"
+                || cls == "java/util/function/Function$Identity" => {
+            let this_id = ctx.this();
+            let after_id = ctx.arg(1);
+            if after_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("first".to_string(), this_id);
+            fields.insert("after".to_string(), after_id);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/function/Function$AndThen;".to_string(),
+                fields,
+            });
+            Some(Ok(Some(id as u64)))
+        }
+        (cls, "compose")
+            if cls == "java/util/function/Function"
+                || cls == "java/util/function/Function$AndThen"
+                || cls == "java/util/function/Function$Identity" => {
+            let this_id = ctx.this();
+            let before_id = ctx.arg(1);
+            if before_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("first".to_string(), before_id);
+            fields.insert("after".to_string(), this_id);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/function/Function$AndThen;".to_string(),
+                fields,
+            });
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/util/function/Function$Identity", "apply") => {
+            let arg0 = ctx.arg(1);
+            Some(Ok(Some(arg0 as u64)))
+        }
+        ("java/util/function/Function$AndThen", "apply") => {
+            let this_id = ctx.this();
+            let (first_id, after_id) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                (fields.get("first").copied().unwrap_or(0), fields.get("after").copied().unwrap_or(0))
+            } else {
+                (0, 0)
+            };
+            let arg0 = ctx.arg(1);
+            let mid = match invoke_instance_method(ctx.vm, first_id, "apply", &[arg0]) {
+                Ok(v) => v as u32,
+                Err(e) => return Some(Err(e)),
+            };
+            let res = match invoke_instance_method(ctx.vm, after_id, "apply", &[mid]) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
+            Some(Ok(Some(res)))
+        }
+        (cls, "andThen")
+            if cls == "java/util/function/Consumer"
+                || cls == "java/util/function/Consumer$AndThen" => {
+            let this_id = ctx.this();
+            let after_id = ctx.arg(1);
+            if after_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("first".to_string(), this_id);
+            fields.insert("after".to_string(), after_id);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/function/Consumer$AndThen;".to_string(),
+                fields,
+            });
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/util/function/Consumer$AndThen", "accept") => {
+            let this_id = ctx.this();
+            let (first_id, after_id) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                (fields.get("first").copied().unwrap_or(0), fields.get("after").copied().unwrap_or(0))
+            } else {
+                (0, 0)
+            };
+            let arg0 = ctx.arg(1);
+            if let Err(e) = invoke_instance_method(ctx.vm, first_id, "accept", &[arg0]) {
+                return Some(Err(e));
+            }
+            if let Err(e) = invoke_instance_method(ctx.vm, after_id, "accept", &[arg0]) {
+                return Some(Err(e));
+            }
+            Some(ctx.ok_void())
+        }
+        (cls, "andThen")
+            if cls == "java/util/function/BiConsumer"
+                || cls == "java/util/function/BiConsumer$AndThen" => {
+            let this_id = ctx.this();
+            let after_id = ctx.arg(1);
+            if after_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("first".to_string(), this_id);
+            fields.insert("after".to_string(), after_id);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/function/BiConsumer$AndThen;".to_string(),
+                fields,
+            });
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/util/function/BiConsumer$AndThen", "accept") => {
+            let this_id = ctx.this();
+            let (first_id, after_id) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                (fields.get("first").copied().unwrap_or(0), fields.get("after").copied().unwrap_or(0))
+            } else {
+                (0, 0)
+            };
+            let a = ctx.arg(1);
+            let b = ctx.arg(2);
+            if let Err(e) = invoke_instance_method(ctx.vm, first_id, "accept", &[a, b]) {
+                return Some(Err(e));
+            }
+            if let Err(e) = invoke_instance_method(ctx.vm, after_id, "accept", &[a, b]) {
+                return Some(Err(e));
+            }
+            Some(ctx.ok_void())
+        }
+        (cls, "and")
+            if cls.starts_with("java/util/function/Predicate") => {
+            let this_id = ctx.this();
+            let other_id = ctx.arg(1);
+            if other_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("first".to_string(), this_id);
+            fields.insert("other".to_string(), other_id);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/function/Predicate$And;".to_string(),
+                fields,
+            });
+            Some(Ok(Some(id as u64)))
+        }
+        (cls, "or")
+            if cls.starts_with("java/util/function/Predicate") => {
+            let this_id = ctx.this();
+            let other_id = ctx.arg(1);
+            if other_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("first".to_string(), this_id);
+            fields.insert("other".to_string(), other_id);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/function/Predicate$Or;".to_string(),
+                fields,
+            });
+            Some(Ok(Some(id as u64)))
+        }
+        (cls, "negate")
+            if cls.starts_with("java/util/function/Predicate") => {
+            let this_id = ctx.this();
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("target".to_string(), this_id);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/function/Predicate$Not;".to_string(),
+                fields,
+            });
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/util/function/Predicate", "not") => {
+            let target_id = ctx.arg(0);
+            if target_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("target".to_string(), target_id);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/function/Predicate$Not;".to_string(),
+                fields,
+            });
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/util/function/Predicate$And", "test") => {
+            let this_id = ctx.this();
+            let (first_id, other_id) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                (fields.get("first").copied().unwrap_or(0), fields.get("other").copied().unwrap_or(0))
+            } else {
+                (0, 0)
+            };
+            let arg0 = ctx.arg(1);
+            let r1 = match invoke_instance_method(ctx.vm, first_id, "test", &[arg0]) {
+                Ok(v) => v != 0,
+                Err(e) => return Some(Err(e)),
+            };
+            if !r1 {
+                return Some(Ok(Some(0)));
+            }
+            let r2 = match invoke_instance_method(ctx.vm, other_id, "test", &[arg0]) {
+                Ok(v) => v != 0,
+                Err(e) => return Some(Err(e)),
+            };
+            Some(Ok(Some(if r2 { 1 } else { 0 })))
+        }
+        ("java/util/function/Predicate$Or", "test") => {
+            let this_id = ctx.this();
+            let (first_id, other_id) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                (fields.get("first").copied().unwrap_or(0), fields.get("other").copied().unwrap_or(0))
+            } else {
+                (0, 0)
+            };
+            let arg0 = ctx.arg(1);
+            let r1 = match invoke_instance_method(ctx.vm, first_id, "test", &[arg0]) {
+                Ok(v) => v != 0,
+                Err(e) => return Some(Err(e)),
+            };
+            if r1 {
+                return Some(Ok(Some(1)));
+            }
+            let r2 = match invoke_instance_method(ctx.vm, other_id, "test", &[arg0]) {
+                Ok(v) => v != 0,
+                Err(e) => return Some(Err(e)),
+            };
+            Some(Ok(Some(if r2 { 1 } else { 0 })))
+        }
+        ("java/util/function/Predicate$Not", "test") => {
+            let this_id = ctx.this();
+            let target_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("target").copied().unwrap_or(0)
+            } else {
+                0
+            };
+            let arg0 = ctx.arg(1);
+            let r = match invoke_instance_method(ctx.vm, target_id, "test", &[arg0]) {
+                Ok(v) => v != 0,
+                Err(e) => return Some(Err(e)),
+            };
+            Some(Ok(Some(if !r { 1 } else { 0 })))
+        }
+        ("java/util/function/BooleanSupplier", "getAsBoolean") => {
+            let this_id = ctx.this();
+            let res = match invoke_instance_method(ctx.vm, this_id, "getAsBoolean", &[]) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
+            Some(Ok(Some(res)))
         }
         ("java/util/stream/Stream", "collect") => {
             let this_id = ctx.this();

@@ -876,6 +876,35 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(ctx.ok_void())
         }
+        (cls, "addSuppressed")
+            if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
+            let this_id = ctx.arg(0);
+            let supp_id = ctx.arg(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let count = fields.get("suppressed_count").copied().unwrap_or(0);
+                fields.insert(format!("suppressed_{}", count), supp_id);
+                fields.insert("suppressed_count".to_string(), count + 1);
+            }
+            Some(ctx.ok_void())
+        }
+        (cls, "getSuppressed")
+            if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
+            let this_id = ctx.arg(0);
+            let mut list = Vec::new();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let count = fields.get("suppressed_count").copied().unwrap_or(0);
+                for i in 0..count {
+                    if let Some(&id) = fields.get(&format!("suppressed_{}", i)) {
+                        list.push(id);
+                    }
+                }
+            }
+            let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: "Ljava/lang/Throwable;".to_string(),
+                data: ArrayData::Object(list),
+            });
+            Some(ctx.ok_val(arr_id as u64))
+        }
         (cls, "printStackTrace")
             if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
             let this_id = ctx.arg(0);

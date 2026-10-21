@@ -600,3 +600,100 @@ fn test_throwable_get_cause_and_set_stack_trace() {
     );
     assert_eq!(get_st_res, Ok(Some(trace_elem_arr as u64)));
 }
+
+#[test]
+fn test_throwable_suppressed_exceptions() {
+    let mut vm = Vm::new();
+
+    let npe_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/lang/NullPointerException;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+
+    let supp_ex_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/lang/IllegalStateException;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+
+    let add_res = invoke_native(
+        &mut vm,
+        "java/lang/NullPointerException",
+        "addSuppressed",
+        "VL",
+        Some("(Ljava/lang/Throwable;)V"),
+        false,
+        &[npe_id, supp_ex_id],
+    );
+    assert_eq!(add_res, Ok(None));
+
+    let get_res = invoke_native(
+        &mut vm,
+        "java/lang/NullPointerException",
+        "getSuppressed",
+        "[L",
+        Some("()[Ljava/lang/Throwable;"),
+        false,
+        &[npe_id],
+    );
+    let arr_id = get_res.unwrap().unwrap() as u32;
+    if let Some(DalvikObject::Array { data, .. }) = vm.heap.get(arr_id) {
+        if let ArrayData::Object(objs) = data {
+            assert_eq!(objs.len(), 1);
+            assert_eq!(objs[0], supp_ex_id);
+        } else {
+            panic!("Expected Object array");
+        }
+    } else {
+        panic!("Suppressed array not found");
+    }
+}
+
+#[test]
+fn test_function_and_then_and_identity() {
+    let mut vm = Vm::new();
+
+    let fn1_res = invoke_native(
+        &mut vm,
+        "java/util/function/Function",
+        "identity",
+        "L",
+        Some("()Ljava/util/function/Function;"),
+        true,
+        &[],
+    );
+    let fn1_id = fn1_res.unwrap().unwrap() as u32;
+
+    let fn2_res = invoke_native(
+        &mut vm,
+        "java/util/function/Function",
+        "identity",
+        "L",
+        Some("()Ljava/util/function/Function;"),
+        true,
+        &[],
+    );
+    let fn2_id = fn2_res.unwrap().unwrap() as u32;
+
+    let chained_res = invoke_native(
+        &mut vm,
+        "java/util/function/Function",
+        "andThen",
+        "LL",
+        Some("(Ljava/util/function/Function;)Ljava/util/function/Function;"),
+        false,
+        &[fn1_id, fn2_id],
+    );
+    let chained_id = chained_res.unwrap().unwrap() as u32;
+
+    let test_val = vm.heap.alloc_string("hello");
+    let apply_res = invoke_native(
+        &mut vm,
+        "java/util/function/Function$AndThen",
+        "apply",
+        "LL",
+        Some("(Ljava/lang/Object;)Ljava/lang/Object;"),
+        false,
+        &[chained_id, test_val],
+    );
+    assert_eq!(apply_res, Ok(Some(test_val as u64)));
+}
