@@ -1948,6 +1948,47 @@ fn test_custom_collection_and_abstract_collection_dispatch() {
     assert_eq!(has_item1, 1);
 }
 
+#[test]
+fn test_arrays_sort() {
+    use dalvikvm::native::invoke_native;
+    let mut vm = Vm::new();
+
+    let arr_id = vm.heap.alloc(DalvikObject::Array {
+        element_type: "[I".to_string(),
+        data: ArrayData::Int(vec![5, 2, 8, 1, 9]),
+    });
+    let res = invoke_native(&mut vm, "java/util/Arrays", "sort", "V[I", None, true, &[arr_id]);
+    assert!(res.is_ok());
+    if let Some(DalvikObject::Array { data: ArrayData::Int(items), .. }) = vm.heap.get(arr_id) {
+        assert_eq!(items, &[1, 2, 5, 8, 9]);
+    } else {
+        panic!("Expected int array");
+    }
+
+    let s1 = vm.heap.alloc_string("banana");
+    let s2 = vm.heap.alloc_string("apple");
+    let s3 = vm.heap.alloc_string("cherry");
+    let obj_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: "[Ljava/lang/String;".to_string(),
+        data: ArrayData::Object(vec![s1, s2, s3]),
+    });
+    let res_obj = invoke_native(
+        &mut vm,
+        "java/util/Arrays",
+        "sort",
+        "V[Ljava/lang/Object;",
+        None,
+        true,
+        &[obj_arr],
+    );
+    assert!(res_obj.is_ok());
+    if let Some(DalvikObject::Array { data: ArrayData::Object(items), .. }) = vm.heap.get(obj_arr) {
+        assert_eq!(items, &[s2, s1, s3]);
+    } else {
+        panic!("Expected object array");
+    }
+}
+
 
 
 

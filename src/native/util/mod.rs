@@ -29,6 +29,32 @@ fn compare_objects(vm: &mut Vm, comp_id: u32, a: u32, b: u32) -> std::cmp::Order
     a.cmp(&b)
 }
 
+fn merge_sort_objects(vm: &mut Vm, comp_id: u32, arr: &mut [u32]) {
+    let len = arr.len();
+    if len <= 1 {
+        return;
+    }
+    let mid = len / 2;
+    merge_sort_objects(vm, comp_id, &mut arr[..mid]);
+    merge_sort_objects(vm, comp_id, &mut arr[mid..]);
+
+    let mut merged = Vec::with_capacity(len);
+    let mut i = 0;
+    let mut j = mid;
+    while i < mid && j < len {
+        if compare_objects(vm, comp_id, arr[i], arr[j]) == std::cmp::Ordering::Greater {
+            merged.push(arr[j]);
+            j += 1;
+        } else {
+            merged.push(arr[i]);
+            i += 1;
+        }
+    }
+    merged.extend_from_slice(&arr[i..mid]);
+    merged.extend_from_slice(&arr[j..len]);
+    arr.copy_from_slice(&merged);
+}
+
 fn sort_list(vm: &mut Vm, list_id: u32, comp_id: u32) {
     let mut items = Vec::new();
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(list_id) {
@@ -39,18 +65,7 @@ fn sort_list(vm: &mut Vm, list_id: u32, comp_id: u32) {
             }
         }
     }
-    for i in 1..items.len() {
-        let mut j = i;
-        while j > 0 {
-            let cmp = compare_objects(vm, comp_id, items[j - 1], items[j]);
-            if cmp == std::cmp::Ordering::Greater {
-                items.swap(j - 1, j);
-                j -= 1;
-            } else {
-                break;
-            }
-        }
-    }
+    merge_sort_objects(vm, comp_id, &mut items);
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(list_id) {
         for (i, &val) in items.iter().enumerate() {
             fields.insert(format!("elem_{}", i), val);
@@ -5083,7 +5098,97 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(None))
         }
-        ("java/util/Arrays", "sort") => Some(Ok(None)),
+        ("java/util/Arrays", "sort") => {
+            let arr_id = ctx.arg(0);
+            if arr_id == 0 {
+                return Some(ctx.ok_void());
+            }
+            let (from, to, comp_id) = match ctx.args.len() {
+                1 => (0, usize::MAX, 0),
+                2 => (0, usize::MAX, ctx.arg(1)),
+                3 => (ctx.arg(1) as usize, ctx.arg(2) as usize, 0),
+                4.. => (ctx.arg(1) as usize, ctx.arg(2) as usize, ctx.arg(3)),
+                _ => (0, usize::MAX, 0),
+            };
+
+            if let Some(DalvikObject::Array {
+                data: ArrayData::Object(obj_ids),
+                ..
+            }) = ctx.vm.heap.get(arr_id)
+            {
+                let len = obj_ids.len();
+                let start = from.min(len);
+                let end = to.min(len);
+                if start < end {
+                    let mut slice = obj_ids[start..end].to_vec();
+                    merge_sort_objects(ctx.vm, comp_id, &mut slice);
+                    if let Some(DalvikObject::Array {
+                        data: ArrayData::Object(target),
+                        ..
+                    }) = ctx.vm.heap.get_mut(arr_id)
+                    {
+                        target[start..end].copy_from_slice(&slice);
+                    }
+                }
+                return Some(ctx.ok_void());
+            }
+
+            if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get_mut(arr_id) {
+                match data {
+                    ArrayData::Int(v) => {
+                        let start = from.min(v.len());
+                        let end = to.min(v.len());
+                        if start < end {
+                            v[start..end].sort_unstable();
+                        }
+                    }
+                    ArrayData::Byte(v) => {
+                        let start = from.min(v.len());
+                        let end = to.min(v.len());
+                        if start < end {
+                            v[start..end].sort_unstable();
+                        }
+                    }
+                    ArrayData::Char(v) => {
+                        let start = from.min(v.len());
+                        let end = to.min(v.len());
+                        if start < end {
+                            v[start..end].sort_unstable();
+                        }
+                    }
+                    ArrayData::Short(v) => {
+                        let start = from.min(v.len());
+                        let end = to.min(v.len());
+                        if start < end {
+                            v[start..end].sort_unstable();
+                        }
+                    }
+                    ArrayData::Long(v) => {
+                        let start = from.min(v.len());
+                        let end = to.min(v.len());
+                        if start < end {
+                            v[start..end].sort_unstable();
+                        }
+                    }
+                    ArrayData::Float(v) => {
+                        let start = from.min(v.len());
+                        let end = to.min(v.len());
+                        if start < end {
+                            v[start..end].sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                        }
+                    }
+                    ArrayData::Double(v) => {
+                        let start = from.min(v.len());
+                        let end = to.min(v.len());
+                        if start < end {
+                            v[start..end].sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Some(ctx.ok_void())
+        }
         ("java/util/Locale", "<init>") => {
             let this_id = ctx.this();
             let lang_id = ctx.arg(1);
