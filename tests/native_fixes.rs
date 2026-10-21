@@ -1142,3 +1142,101 @@ fn test_collection_remove_if() {
         Ok(Some(3))
     );
 }
+
+#[test]
+fn test_structural_equality_array_instance() {
+    let mut vm = Vm::new();
+
+    let bytes1 = vm.heap.alloc(DalvikObject::Array {
+        element_type: "B".to_string(),
+        data: ArrayData::Byte(vec![106, 97, 118, 97]),
+    });
+    let bytes2 = vm.heap.alloc(DalvikObject::Array {
+        element_type: "B".to_string(),
+        data: ArrayData::Byte(vec![106, 97, 118, 97]),
+    });
+
+    assert!(dalvikvm::native::common::objects_equal(&vm, bytes1, bytes2));
+
+    let mut f1 = std::collections::HashMap::new();
+    f1.insert("d".to_string(), 4);
+    f1.insert("e".to_string(), bytes1);
+    let s1 = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Lcom/android/tools/r8/graph/u2;".to_string(),
+        fields: f1,
+    });
+
+    let mut f2 = std::collections::HashMap::new();
+    f2.insert("d".to_string(), 4);
+    f2.insert("e".to_string(), bytes2);
+    let s2 = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Lcom/android/tools/r8/graph/u2;".to_string(),
+        fields: f2,
+    });
+
+    assert!(dalvikvm::native::common::objects_equal(&vm, s1, s2));
+}
+
+#[test]
+fn test_collection_contains_all() {
+    let mut vm = Vm::new();
+
+    let set_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/HashSet;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+    let sub_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/ArrayList;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+
+    let s1 = vm.heap.alloc_string("x");
+    let s2 = vm.heap.alloc_string("y");
+    let s3 = vm.heap.alloc_string("z");
+
+    let _ = invoke_native(&mut vm, "java/util/HashSet", "add", "ZL", None, false, &[set_id, s1]);
+    let _ = invoke_native(&mut vm, "java/util/HashSet", "add", "ZL", None, false, &[set_id, s2]);
+
+    let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[sub_id, s1]);
+
+    assert_eq!(
+        invoke_native(&mut vm, "java/util/HashSet", "containsAll", "ZL", None, false, &[set_id, sub_id]),
+        Ok(Some(1))
+    );
+
+    let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[sub_id, s3]);
+    assert_eq!(
+        invoke_native(&mut vm, "java/util/HashSet", "containsAll", "ZL", None, false, &[set_id, sub_id]),
+        Ok(Some(0))
+    );
+}
+
+#[test]
+fn test_comparator_comparing() {
+    let mut vm = Vm::new();
+
+    let comp_id = invoke_native(
+        &mut vm,
+        "java/util/Comparator",
+        "naturalOrder",
+        "L",
+        None,
+        true,
+        &[],
+    ).unwrap().unwrap() as u32;
+
+    let s_apple = vm.heap.alloc_string("apple");
+    let s_banana = vm.heap.alloc_string("banana");
+
+    let cmp_res = invoke_native(
+        &mut vm,
+        "java/util/Comparator$NaturalOrder",
+        "compare",
+        "ILL",
+        None,
+        false,
+        &[comp_id, s_apple, s_banana],
+    ).unwrap().unwrap() as i32;
+
+    assert!(cmp_res < 0);
+}

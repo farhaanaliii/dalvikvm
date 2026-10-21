@@ -2896,6 +2896,54 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(Some(0)))
         }
+        ("java/util/Set", "containsAll")
+        | ("java/util/HashSet", "containsAll")
+        | ("java/util/LinkedHashSet", "containsAll")
+        | ("java/util/TreeSet", "containsAll")
+        | ("java/util/Collection", "containsAll")
+        | ("java/util/AbstractCollection", "containsAll")
+        | ("java/util/AbstractList", "containsAll")
+        | ("java/util/AbstractSet", "containsAll")
+        | ("java/util/List", "containsAll")
+        | ("java/util/ArrayList", "containsAll")
+        | ("java/util/Vector", "containsAll")
+        | ("java/util/LinkedList", "containsAll")
+        | ("java/util/ArrayDeque", "containsAll")
+        | ("java/util/Deque", "containsAll")
+        | ("java/util/Queue", "containsAll")
+        | ("java/util/PriorityQueue", "containsAll") => {
+            let this_id = ctx.this();
+            let coll_id = ctx.arg(1);
+            let mut other_items = Vec::new();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(coll_id) {
+                if fields.contains_key("_size") {
+                    let size = fields.get("_size").copied().unwrap_or(0);
+                    for i in 0..size {
+                        if let Some(&val) = fields.get(&format!("elem_{}", i)) {
+                            other_items.push(val);
+                        }
+                    }
+                }
+            } else if let Some(DalvikObject::Array {
+                data: ArrayData::Object(obj_ids),
+                ..
+            }) = ctx.vm.heap.get(coll_id) {
+                other_items.extend(obj_ids.iter().copied());
+            }
+            let mut this_items = Vec::new();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                for i in 0..size {
+                    if let Some(&val) = fields.get(&format!("elem_{}", i)) {
+                        this_items.push(val);
+                    }
+                }
+            }
+            let all_contained = other_items.into_iter().all(|item| {
+                this_items.iter().any(|&val| objects_equal(ctx.vm, val, item))
+            });
+            Some(Ok(Some(if all_contained { 1 } else { 0 })))
+        }
         ("java/util/List", "equals")
         | ("java/util/ArrayList", "equals")
         | ("java/util/Vector", "equals")
@@ -4466,6 +4514,131 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             }
             Some(Ok(Some(0)))
+        }
+        ("java/util/Comparator", "comparing") => {
+            let func_id = ctx.arg(0);
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("key_extractor".to_string(), func_id);
+            let comp_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/Comparator$Comparing;".to_string(),
+                fields,
+            });
+            Some(Ok(Some(comp_id as u64)))
+        }
+        ("java/util/Comparator", "naturalOrder") => {
+            let comp_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/Comparator$NaturalOrder;".to_string(),
+                fields: std::collections::HashMap::new(),
+            });
+            Some(Ok(Some(comp_id as u64)))
+        }
+        ("java/util/Comparator", "reverseOrder") => {
+            let comp_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/Comparator$ReverseOrder;".to_string(),
+                fields: std::collections::HashMap::new(),
+            });
+            Some(Ok(Some(comp_id as u64)))
+        }
+        ("java/util/Comparator$Comparing", "compare") => {
+            let this_id = ctx.this();
+            let a = ctx.arg(1);
+            let b = ctx.arg(2);
+            let func_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("key_extractor").copied().unwrap_or(0)
+            } else {
+                0
+            };
+            let ka = if func_id != 0 {
+                invoke_instance_method(ctx.vm, func_id, "apply", &[a]).unwrap_or(a as u64) as u32
+            } else {
+                a
+            };
+            let kb = if func_id != 0 {
+                invoke_instance_method(ctx.vm, func_id, "apply", &[b]).unwrap_or(b as u64) as u32
+            } else {
+                b
+            };
+            let cmp = compare_objects(ctx.vm, 0, ka, kb);
+            let res = match cmp {
+                std::cmp::Ordering::Less => -1i32,
+                std::cmp::Ordering::Equal => 0i32,
+                std::cmp::Ordering::Greater => 1i32,
+            };
+            Some(Ok(Some(res as u32 as u64)))
+        }
+        ("java/util/Comparator$NaturalOrder", "compare") => {
+            let a = ctx.arg(1);
+            let b = ctx.arg(2);
+            let cmp = compare_objects(ctx.vm, 0, a, b);
+            let res = match cmp {
+                std::cmp::Ordering::Less => -1i32,
+                std::cmp::Ordering::Equal => 0i32,
+                std::cmp::Ordering::Greater => 1i32,
+            };
+            Some(Ok(Some(res as u32 as u64)))
+        }
+        ("java/util/Comparator$ReverseOrder", "compare") => {
+            let a = ctx.arg(1);
+            let b = ctx.arg(2);
+            let cmp = compare_objects(ctx.vm, 0, b, a);
+            let res = match cmp {
+                std::cmp::Ordering::Less => -1i32,
+                std::cmp::Ordering::Equal => 0i32,
+                std::cmp::Ordering::Greater => 1i32,
+            };
+            Some(Ok(Some(res as u32 as u64)))
+        }
+        ("java/util/Comparator", "thenComparing")
+        | ("java/util/Comparator$Comparing", "thenComparing")
+        | ("java/util/Comparator$NaturalOrder", "thenComparing")
+        | ("java/util/Comparator$ReverseOrder", "thenComparing")
+        | ("java/util/Comparator$ThenComparing", "thenComparing") => {
+            let this_id = ctx.this();
+            let other_arg = ctx.arg(1);
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("first".to_string(), this_id);
+            fields.insert("second".to_string(), other_arg);
+            let comp_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/Comparator$ThenComparing;".to_string(),
+                fields,
+            });
+            Some(Ok(Some(comp_id as u64)))
+        }
+        ("java/util/Comparator$ThenComparing", "compare") => {
+            let this_id = ctx.this();
+            let a = ctx.arg(1);
+            let b = ctx.arg(2);
+            let (first_id, second_id) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                (fields.get("first").copied().unwrap_or(0), fields.get("second").copied().unwrap_or(0))
+            } else {
+                (0, 0)
+            };
+            let res = compare_objects(ctx.vm, first_id, a, b);
+            let final_res = if res == std::cmp::Ordering::Equal {
+                let sres = if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(second_id) {
+                    if class_name.contains("Function") || class_name.contains("Lambda") {
+                        let ka = invoke_instance_method(ctx.vm, second_id, "apply", &[a]).unwrap_or(a as u64) as u32;
+                        let kb = invoke_instance_method(ctx.vm, second_id, "apply", &[b]).unwrap_or(b as u64) as u32;
+                        compare_objects(ctx.vm, 0, ka, kb)
+                    } else {
+                        compare_objects(ctx.vm, second_id, a, b)
+                    }
+                } else {
+                    compare_objects(ctx.vm, second_id, a, b)
+                };
+                match sres {
+                    std::cmp::Ordering::Less => -1i32,
+                    std::cmp::Ordering::Equal => 0i32,
+                    std::cmp::Ordering::Greater => 1i32,
+                }
+            } else {
+                match res {
+                    std::cmp::Ordering::Less => -1i32,
+                    std::cmp::Ordering::Equal => 0i32,
+                    std::cmp::Ordering::Greater => 1i32,
+                }
+            };
+            Some(Ok(Some(final_res as u32 as u64)))
         }
         ("java/util/Arrays", "asList") => {
             let arr_id = ctx.this();

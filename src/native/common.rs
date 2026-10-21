@@ -140,10 +140,14 @@ pub fn to_u8_vec(i: &[i8]) -> Vec<u8> {
 }
 
 pub fn objects_equal(vm: &Vm, a: u32, b: u32) -> bool {
+    objects_equal_depth(vm, a, b, 0)
+}
+
+fn objects_equal_depth(vm: &Vm, a: u32, b: u32, depth: usize) -> bool {
     if a == b {
         return true;
     }
-    if a == 0 || b == 0 {
+    if a == 0 || b == 0 || depth > 8 {
         return false;
     }
     if let (Some(s1), Some(s2)) = (vm.heap.get_string(a), vm.heap.get_string(b)) {
@@ -171,8 +175,30 @@ pub fn objects_equal(vm: &Vm, a: u32, b: u32) -> bool {
             false
         }
         (
-            Some(DalvikObject::Instance { fields: f1, .. }),
-            Some(DalvikObject::Instance { fields: f2, .. }),
+            Some(DalvikObject::Array { element_type: e1, data: d1 }),
+            Some(DalvikObject::Array { element_type: e2, data: d2 }),
+        ) => {
+            if e1 != e2 || d1.len() != d2.len() {
+                return false;
+            }
+            match (d1, d2) {
+                (ArrayData::Byte(b1), ArrayData::Byte(b2)) => b1 == b2,
+                (ArrayData::Char(c1), ArrayData::Char(c2)) => c1 == c2,
+                (ArrayData::Short(s1), ArrayData::Short(s2)) => s1 == s2,
+                (ArrayData::Int(i1), ArrayData::Int(i2)) => i1 == i2,
+                (ArrayData::Long(l1), ArrayData::Long(l2)) => l1 == l2,
+                (ArrayData::Float(f1), ArrayData::Float(f2)) => f1 == f2,
+                (ArrayData::Double(d1), ArrayData::Double(d2)) => d1 == d2,
+                (ArrayData::Boolean(b1), ArrayData::Boolean(b2)) => b1 == b2,
+                (ArrayData::Object(o1), ArrayData::Object(o2)) => {
+                    o1.iter().zip(o2.iter()).all(|(&x, &y)| objects_equal_depth(vm, x, y, depth + 1))
+                }
+                _ => false,
+            }
+        }
+        (
+            Some(DalvikObject::Instance { class_name: c1, fields: f1 }),
+            Some(DalvikObject::Instance { class_name: c2, fields: f2 }),
         ) => {
             if let (Some(&v1), Some(&v2)) = (f1.get("value"), f2.get("value")) {
                 v1 == v2
@@ -181,6 +207,18 @@ pub fn objects_equal(vm: &Vm, a: u32, b: u32) -> bool {
                     (Some(s1), Some(s2)) => s1.eq_ignore_ascii_case(s2),
                     _ => n1 == n2,
                 }
+            } else if c1 == c2 && f1.len() == f2.len() {
+                f1.iter().all(|(k, &v1)| {
+                    if let Some(&v2) = f2.get(k) {
+                        if v1 == v2 {
+                            true
+                        } else {
+                            objects_equal_depth(vm, v1, v2, depth + 1)
+                        }
+                    } else {
+                        false
+                    }
+                })
             } else {
                 false
             }

@@ -36,7 +36,7 @@ pub fn invoke_native(
     let mut ctx = NativeContext::new(vm, clean_class, method_name, shorty, sig, is_static, args);
 
     let result = if clean_class.starts_with("java/lang/") {
-        lang::invoke(&mut ctx)
+        lang::invoke(&mut ctx).or_else(|| util::invoke(&mut ctx))
     } else if clean_class.starts_with("java/util/") || clean_class.starts_with("android/") {
         util::invoke(&mut ctx)
     } else if clean_class.starts_with("java/io/") {
