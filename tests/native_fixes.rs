@@ -2255,6 +2255,55 @@ fn test_thread_pool_executor_and_locks() {
     assert!(phaser_res.is_ok());
 }
 
+#[test]
+fn test_field_generic_type_and_type_name() {
+    use dalvikvm::native::invoke_native;
+    use dalvikvm::native::lang::annotation::sig_to_type_name;
+    use dalvikvm::vm::{DalvikObject, Vm};
+
+    let sig = "Ljava/util/List<Lcom/android/apksig/internal/asn1/Asn1OpaqueObject;>;";
+    let formatted = sig_to_type_name(sig);
+    assert_eq!(formatted, "java.util.List<com.android.apksig.internal.asn1.Asn1OpaqueObject>");
+
+    let mut vm = Vm::new();
+    let tn_id = vm.heap.alloc_string(&formatted);
+    let mut pfields = std::collections::HashMap::new();
+    pfields.insert("typeName".to_string(), tn_id);
+    let pt_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/lang/reflect/ParameterizedType;".to_string(),
+        fields: pfields,
+    });
+
+    let mut ffields = std::collections::HashMap::new();
+    ffields.insert("genericType".to_string(), pt_id);
+    let field_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/lang/reflect/Field;".to_string(),
+        fields: ffields,
+    });
+
+    let gt_id = invoke_native(
+        &mut vm,
+        "java/lang/reflect/Field",
+        "getGenericType",
+        "L",
+        Some("()Ljava/lang/reflect/Type;"),
+        false,
+        &[field_id],
+    ).unwrap().unwrap() as u32;
+    assert_eq!(gt_id, pt_id);
+
+    let res_name_id = invoke_native(
+        &mut vm,
+        "java/lang/reflect/Type",
+        "getTypeName",
+        "L",
+        Some("()Ljava/lang/String;"),
+        false,
+        &[gt_id],
+    ).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(res_name_id), Some("java.util.List<com.android.apksig.internal.asn1.Asn1OpaqueObject>"));
+}
+
 
 
 

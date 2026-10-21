@@ -342,3 +342,64 @@ pub fn get_method_annotations_array(vm: &mut Vm, method_id: u32) -> u32 {
         data: ArrayData::Object(anns),
     })
 }
+
+pub fn sig_to_type_name(sig: &str) -> String {
+    let mut res = String::new();
+    let bytes = sig.as_bytes();
+    let mut i = 0;
+    let mut in_type_args = 0;
+    while i < bytes.len() {
+        let ch = bytes[i];
+        if ch == b'L' {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j] != b'<' && bytes[j] != b';' && bytes[j] != b',' && bytes[j] != b'>' {
+                j += 1;
+            }
+            if let Ok(part) = std::str::from_utf8(&bytes[i + 1..j]) {
+                res.push_str(&part.replace('/', "."));
+            }
+            i = j;
+        } else if ch == b'<' {
+            in_type_args += 1;
+            res.push('<');
+            i += 1;
+        } else if ch == b'>' {
+            in_type_args -= 1;
+            res.push('>');
+            i += 1;
+            if i < bytes.len() && bytes[i] == b';' {
+                i += 1;
+            }
+        } else if ch == b';' {
+            i += 1;
+            if in_type_args > 0 && i < bytes.len() && bytes[i] != b'>' {
+                res.push_str(", ");
+            }
+        } else {
+            res.push(ch as char);
+            i += 1;
+        }
+    }
+    res
+}
+
+pub fn get_field_signature(def: &crate::dex::ClassDef, fname: &str) -> Option<String> {
+    if let Some(list) = def.field_annotations.get(fname) {
+        for ann in list {
+            if ann.type_name == "Ldalvik/annotation/Signature;" {
+                if let Some(AnnotationValue::Array(items)) = ann.elements.get("value") {
+                    let mut s = String::new();
+                    for item in items {
+                        if let AnnotationValue::String(part) = item {
+                            s.push_str(part);
+                        }
+                    }
+                    if !s.is_empty() {
+                        return Some(s);
+                    }
+                }
+            }
+        }
+    }
+    None
+}

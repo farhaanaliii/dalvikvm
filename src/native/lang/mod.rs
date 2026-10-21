@@ -136,7 +136,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_void())
         }
 
-        ("java/lang/Class", "getName") => {
+        ("java/lang/Class", "getName")
+        | ("java/lang/Class", "getTypeName") => {
             let this_id = ctx.arg(0);
             let name = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Class(desc)) => {
@@ -370,6 +371,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             let mut access_flags = 0x0001;
             let mut type_desc = "Ljava/lang/Object;".to_string();
+            let mut field_sig: Option<String> = None;
             for dex in &ctx.vm.dex_files {
                 if let Some(def) = dex.find_class(&class_desc) {
                     for f in def.instance_fields.iter().chain(def.static_fields.iter()) {
@@ -377,6 +379,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             if fname == field_name {
                                 access_flags = f.access_flags;
                                 type_desc = type_name.to_string();
+                                field_sig = annotation::get_field_signature(def, fname);
                                 break;
                             }
                         }
@@ -385,10 +388,24 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             }
             let type_id = ctx.vm.heap.alloc(DalvikObject::Class(type_desc));
+            let generic_type_id = if let Some(ref sig) = field_sig {
+                let formatted = annotation::sig_to_type_name(sig);
+                let tn_id = ctx.vm.heap.alloc_string(&formatted);
+                let mut pfields = HashMap::new();
+                pfields.insert("typeName".to_string(), tn_id);
+                pfields.insert("rawType".to_string(), type_id);
+                ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "Ljava/lang/reflect/ParameterizedType;".to_string(),
+                    fields: pfields,
+                })
+            } else {
+                type_id
+            };
             let mut f_fields = HashMap::new();
             f_fields.insert("name".to_string(), name_id);
             f_fields.insert("declaringClass".to_string(), class_id);
             f_fields.insert("type".to_string(), type_id);
+            f_fields.insert("genericType".to_string(), generic_type_id);
             f_fields.insert("modifiers".to_string(), access_flags);
             let fid = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/reflect/Field;".to_string(),
@@ -414,10 +431,25 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             let name_id = ctx.vm.heap.alloc_string(fname);
                             let type_id =
                                 ctx.vm.heap.alloc(DalvikObject::Class(type_name.to_string()));
+                            let field_sig = annotation::get_field_signature(def, fname);
+                            let generic_type_id = if let Some(ref sig) = field_sig {
+                                let formatted = annotation::sig_to_type_name(sig);
+                                let tn_id = ctx.vm.heap.alloc_string(&formatted);
+                                let mut pfields = HashMap::new();
+                                pfields.insert("typeName".to_string(), tn_id);
+                                pfields.insert("rawType".to_string(), type_id);
+                                ctx.vm.heap.alloc(DalvikObject::Instance {
+                                    class_name: "Ljava/lang/reflect/ParameterizedType;".to_string(),
+                                    fields: pfields,
+                                })
+                            } else {
+                                type_id
+                            };
                             let mut f_fields = HashMap::new();
                             f_fields.insert("name".to_string(), name_id);
                             f_fields.insert("declaringClass".to_string(), class_id);
                             f_fields.insert("type".to_string(), type_id);
+                            f_fields.insert("genericType".to_string(), generic_type_id);
                             f_fields.insert("modifiers".to_string(), f.access_flags);
                             let fid = ctx.vm.heap.alloc(DalvikObject::Instance {
                                 class_name: "Ljava/lang/reflect/Field;".to_string(),

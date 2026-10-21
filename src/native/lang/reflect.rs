@@ -222,6 +222,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             Some(ctx.ok_val(tid as u64))
         }
+        ("java/lang/reflect/Field", "getGenericType") => {
+            let this_id = ctx.this();
+            let gtid = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("genericType").copied().or_else(|| fields.get("type").copied()).unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_val(gtid as u64))
+        }
         ("java/lang/reflect/Field", "getDeclaringClass") => {
             let this_id = ctx.this();
             let cid = match ctx.vm.heap.get(this_id) {
@@ -654,6 +664,40 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 Some(ctx.ok_val(0))
             }
+        }
+        ("java/lang/reflect/Type", "getTypeName")
+        | ("java/lang/reflect/ParameterizedType", "getTypeName") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                if let Some(&tn_id) = fields.get("typeName") {
+                    return Some(ctx.ok_val(tn_id as u64));
+                }
+            }
+            if let Some(DalvikObject::Class(desc)) = ctx.vm.heap.get(this_id) {
+                let name = desc.trim_matches(['L', ';']).replace('/', ".");
+                let id = ctx.vm.heap.alloc_string(&name);
+                return Some(ctx.ok_val(id as u64));
+            }
+            let id = ctx.vm.heap.alloc_string("");
+            Some(ctx.ok_val(id as u64))
+        }
+        ("java/lang/reflect/ParameterizedType", "getRawType") => {
+            let this_id = ctx.this();
+            let raw_id = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("rawType").copied().unwrap_or(0),
+                _ => 0,
+            };
+            Some(ctx.ok_val(raw_id as u64))
+        }
+        ("java/lang/reflect/ParameterizedType", "toString") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                if let Some(&tn_id) = fields.get("typeName") {
+                    return Some(ctx.ok_val(tn_id as u64));
+                }
+            }
+            let id = ctx.vm.heap.alloc_string("");
+            Some(ctx.ok_val(id as u64))
         }
         _ => None,
     }

@@ -1680,7 +1680,12 @@ fn is_instance_of(vm: &Vm, obj_id: u32, target_type: &str) -> bool {
         }
         Some(DalvikObject::Class(_)) => {
             let t = target_type.trim_matches(['L', ';']).replace('/', ".");
-            t == "java.lang.Class" || t == "java.lang.Object" || t == "java.io.Serializable"
+            t == "java.lang.Class"
+                || t == "java.lang.Object"
+                || t == "java.io.Serializable"
+                || t == "java.lang.reflect.Type"
+                || t == "java.lang.reflect.GenericDeclaration"
+                || t == "java.lang.reflect.AnnotatedElement"
         }
         _ => target_type == "Ljava/lang/Object;",
     }
@@ -1721,6 +1726,11 @@ fn is_type_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
     if a_clean.contains("X509Certificate") || a_clean.contains("Certificate") {
         if matches!(t_clean.as_str(),
             "java.security.cert.Certificate" | "java.security.cert.X509Certificate") {
+            return true;
+        }
+    }
+    if a_clean == "java.lang.reflect.ParameterizedType" {
+        if matches!(t_clean.as_str(), "java.lang.reflect.Type" | "java.lang.reflect.ParameterizedType") {
             return true;
         }
     }
