@@ -231,7 +231,9 @@ fn objects_equal_depth(vm: &Vm, a: u32, b: u32, depth: usize) -> bool {
                 let v2 = f2.get(k).copied().unwrap_or(0);
                 if v1 == v2 {
                     true
-                } else if (k == "a" || k == "hash" || k == "hashCode" || k == "cachedHashCode") && (v1 == 0 || v2 == 0) {
+                } else if (k == "a" || k == "hash" || k == "hashCode" || k == "cachedHashCode")
+                    && (v1 == 0 || v2 == 0 || v1 == u32::MAX || v2 == u32::MAX)
+                {
                     true
                 } else {
                     objects_equal_depth(vm, v1, v2, depth + 1)

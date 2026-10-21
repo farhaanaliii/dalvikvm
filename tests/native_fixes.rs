@@ -1266,6 +1266,7 @@ fn test_dexstring_equality_with_cached_hash() {
     let mut f2 = HashMap::new();
     f2.insert("d".to_string(), 18);
     f2.insert("e".to_string(), b2);
+    f2.insert("a".to_string(), u32::MAX);
     let str2 = vm.heap.alloc(DalvikObject::Instance {
         class_name: "Lcom/android/tools/r8/graph/u2;".to_string(),
         fields: f2,
