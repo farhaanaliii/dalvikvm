@@ -3,6 +3,7 @@
 //! These tests verify the bug fixes made during the D8/apksigner/ECJ task.
 //! Each test corresponds to a specific fix and prevents regression.
 
+use dalvikvm::native::invoke_native;
 use dalvikvm::vm::{DalvikObject, Vm, ArrayData};
 use std::collections::HashMap;
 
@@ -433,4 +434,169 @@ fn test_string_builder_char_array_ops_and_value_of() {
     );
     let str_id = val_res.unwrap().unwrap() as u32;
     assert_eq!(vm.heap.get_string(str_id), Some("Hello"));
+}
+
+#[test]
+fn test_linked_list_queue_operations() {
+    let mut vm = Vm::new();
+
+    let list_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/LinkedList;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+
+    let init_res = invoke_native(
+        &mut vm,
+        "java/util/LinkedList",
+        "<init>",
+        "V",
+        Some("()V"),
+        false,
+        &[list_id],
+    );
+    assert_eq!(init_res, Ok(None));
+
+    let empty_res = invoke_native(
+        &mut vm,
+        "java/util/LinkedList",
+        "isEmpty",
+        "Z",
+        Some("()Z"),
+        false,
+        &[list_id],
+    );
+    assert_eq!(empty_res, Ok(Some(1)));
+
+    let elem1 = vm.heap.alloc_string("item1");
+    let elem2 = vm.heap.alloc_string("item2");
+
+    let add1 = invoke_native(
+        &mut vm,
+        "java/util/LinkedList",
+        "add",
+        "ZL",
+        Some("(Ljava/lang/Object;)Z"),
+        false,
+        &[list_id, elem1],
+    );
+    assert_eq!(add1, Ok(Some(1)));
+
+    let add2 = invoke_native(
+        &mut vm,
+        "java/util/LinkedList",
+        "add",
+        "ZL",
+        Some("(Ljava/lang/Object;)Z"),
+        false,
+        &[list_id, elem2],
+    );
+    assert_eq!(add2, Ok(Some(1)));
+
+    let not_empty_res = invoke_native(
+        &mut vm,
+        "java/util/LinkedList",
+        "isEmpty",
+        "Z",
+        Some("()Z"),
+        false,
+        &[list_id],
+    );
+    assert_eq!(not_empty_res, Ok(Some(0)));
+
+    let rem1 = invoke_native(
+        &mut vm,
+        "java/util/LinkedList",
+        "remove",
+        "L",
+        Some("()Ljava/lang/Object;"),
+        false,
+        &[list_id],
+    );
+    assert_eq!(rem1, Ok(Some(elem1 as u64)));
+
+    let rem2 = invoke_native(
+        &mut vm,
+        "java/util/LinkedList",
+        "remove",
+        "L",
+        Some("()Ljava/lang/Object;"),
+        false,
+        &[list_id],
+    );
+    assert_eq!(rem2, Ok(Some(elem2 as u64)));
+
+    let empty_again = invoke_native(
+        &mut vm,
+        "java/util/LinkedList",
+        "isEmpty",
+        "Z",
+        Some("()Z"),
+        false,
+        &[list_id],
+    );
+    assert_eq!(empty_again, Ok(Some(1)));
+}
+
+#[test]
+fn test_throwable_get_cause_and_set_stack_trace() {
+    let mut vm = Vm::new();
+
+    let cause_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/lang/IllegalArgumentException;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+
+    let npe_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/lang/NullPointerException;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+
+    let init_res = invoke_native(
+        &mut vm,
+        "java/lang/NullPointerException",
+        "<init>",
+        "VL",
+        Some("(Ljava/lang/Throwable;)V"),
+        false,
+        &[npe_id, cause_id],
+    );
+    assert_eq!(init_res, Ok(None));
+
+    let get_cause_res = invoke_native(
+        &mut vm,
+        "java/lang/NullPointerException",
+        "getCause",
+        "L",
+        Some("()Ljava/lang/Throwable;"),
+        false,
+        &[npe_id],
+    );
+    assert_eq!(get_cause_res, Ok(Some(cause_id as u64)));
+
+    let trace_elem_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: "Ljava/lang/StackTraceElement;".to_string(),
+        data: ArrayData::Object(vec![]),
+    });
+
+    let set_st_res = invoke_native(
+        &mut vm,
+        "java/lang/NullPointerException",
+        "setStackTrace",
+        "V[L",
+        Some("([Ljava/lang/StackTraceElement;)V"),
+        false,
+        &[npe_id, trace_elem_arr],
+    );
+    assert_eq!(set_st_res, Ok(None));
+
+    let get_st_res = invoke_native(
+        &mut vm,
+        "java/lang/NullPointerException",
+        "getStackTrace",
+        "[L",
+        Some("()[Ljava/lang/StackTraceElement;"),
+        false,
+        &[npe_id],
+    );
+    assert_eq!(get_st_res, Ok(Some(trace_elem_arr as u64)));
 }

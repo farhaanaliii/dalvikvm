@@ -723,12 +723,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/AssertionError", "<init>")
-        | ("java/lang/Throwable", "<init>")
-        | ("java/lang/Exception", "<init>")
-        | ("java/lang/RuntimeException", "<init>")
-        | ("java/lang/Error", "<init>")
-        | ("java/lang/ExceptionInInitializerError", "<init>") => {
+        (cls, "<init>")
+            if cls.contains("Throwable")
+                || cls.contains("Exception")
+                || cls.contains("Error") => {
             let this_id = ctx.arg(0);
             if this_id != 0 {
                 ctx.vm.record_exception_trace(this_id);
@@ -787,7 +785,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             Some(ctx.ok_val(ex_id as u64))
         }
-        ("java/lang/Throwable", "getMessage") | ("java/lang/Throwable", "getLocalizedMessage") => {
+        (cls, "getMessage") | (cls, "getLocalizedMessage")
+            if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
             let this_id = ctx.arg(0);
             let msg_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id)
             {
@@ -801,7 +800,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             Some(ctx.ok_val(msg_id as u64))
         }
-        ("java/lang/Throwable", "getCause") => {
+        (cls, "getCause")
+            if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
             let this_id = ctx.arg(0);
             let cause_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id)
             {
@@ -815,7 +815,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             Some(ctx.ok_val(cause_id as u64))
         }
-        ("java/lang/Throwable", "initCause") => {
+        (cls, "initCause")
+            if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
             let this_id = ctx.arg(0);
             let cause_id = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -824,15 +825,22 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(ctx.ok_val(this_id as u64))
         }
-        ("java/lang/Throwable", "fillInStackTrace") => {
+        (cls, "fillInStackTrace")
+            if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
             let this_id = ctx.arg(0);
             if this_id != 0 {
                 ctx.vm.record_exception_trace(this_id);
             }
             Some(ctx.ok_val(this_id as u64))
         }
-        ("java/lang/Throwable", "getStackTrace") => {
+        (cls, "getStackTrace")
+            if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
             let this_id = ctx.arg(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                if let Some(&arr_id) = fields.get("stackTrace") {
+                    return Some(ctx.ok_val(arr_id as u64));
+                }
+            }
             let frames = ctx.vm.exception_traces.get(&this_id).cloned().unwrap_or_else(|| ctx.vm.call_stack.clone());
             let mut elem_ids = Vec::with_capacity(frames.len());
             for f in frames.iter().rev() {
@@ -859,7 +867,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             });
             Some(ctx.ok_val(arr_id as u64))
         }
-        ("java/lang/Throwable", "printStackTrace") => {
+        (cls, "setStackTrace")
+            if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
+            let this_id = ctx.arg(0);
+            let arr_id = ctx.arg(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("stackTrace".to_string(), arr_id);
+            }
+            Some(ctx.ok_void())
+        }
+        (cls, "printStackTrace")
+            if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
             let this_id = ctx.arg(0);
             let trace = if this_id != 0 {
                 ctx.vm.format_exception(this_id)

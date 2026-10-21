@@ -1927,7 +1927,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             });
             Some(Ok(Some(id as u64)))
         }
-        ("java/util/ArrayDeque", "push") | ("java/util/ArrayDeque", "addFirst") => {
+        ("java/util/ArrayDeque", "push")
+        | ("java/util/ArrayDeque", "addFirst")
+        | ("java/util/LinkedList", "push")
+        | ("java/util/LinkedList", "addFirst") => {
             let this_id = ctx.this();
             let val_id = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -1941,15 +1944,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields.insert("_size".to_string(), size + 1);
             }
             Some(Ok(None))
-        }
-        ("java/util/Deque", "isEmpty") | ("java/util/ArrayDeque", "isEmpty") => {
-            let this_id = ctx.this();
-            let empty = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("_size").copied().unwrap_or(0) == 0
-            } else {
-                true
-            };
-            Some(Ok(Some(empty as u64)))
         }
         ("java/util/AbstractMap", "putAll")
         | ("java/util/Map", "putAll")
@@ -2343,6 +2337,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Collection", "add")
         | ("java/util/Queue", "add")
         | ("java/util/Deque", "add")
+        | ("java/util/ArrayDeque", "add")
+        | ("java/util/LinkedList", "add")
         | ("java/util/concurrent/ConcurrentLinkedQueue", "add") => {
             let this_id = ctx.this();
             let item_id = ctx.arg(1);
@@ -2467,10 +2463,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(None))
         }
-        ("java/util/ArrayDeque", "add")
-        | ("java/util/ArrayDeque", "addLast")
+        ("java/util/ArrayDeque", "addLast")
         | ("java/util/ArrayDeque", "offer")
-        | ("java/util/ArrayDeque", "offerLast") => {
+        | ("java/util/ArrayDeque", "offerLast")
+        | ("java/util/LinkedList", "addLast")
+        | ("java/util/LinkedList", "offer")
+        | ("java/util/LinkedList", "offerLast") => {
             let this_id = ctx.this();
             let item_id = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -2480,7 +2478,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(Some(1)))
         }
-        ("java/util/ArrayDeque", "offerFirst") => {
+        ("java/util/ArrayDeque", "offerFirst") | ("java/util/LinkedList", "offerFirst") => {
             let this_id = ctx.this();
             let val_id = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -2499,7 +2497,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/ArrayDeque", "removeFirst")
         | ("java/util/ArrayDeque", "poll")
         | ("java/util/ArrayDeque", "pollFirst")
-        | ("java/util/ArrayDeque", "pop") => {
+        | ("java/util/ArrayDeque", "pop")
+        | ("java/util/LinkedList", "remove")
+        | ("java/util/LinkedList", "removeFirst")
+        | ("java/util/LinkedList", "poll")
+        | ("java/util/LinkedList", "pollFirst")
+        | ("java/util/LinkedList", "pop") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 let size = fields.get("_size").copied().unwrap_or(0);
@@ -2517,7 +2520,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(Some(0)))
         }
-        ("java/util/ArrayDeque", "removeLast") | ("java/util/ArrayDeque", "pollLast") => {
+        ("java/util/ArrayDeque", "removeLast")
+        | ("java/util/ArrayDeque", "pollLast")
+        | ("java/util/LinkedList", "removeLast")
+        | ("java/util/LinkedList", "pollLast") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 let size = fields.get("_size").copied().unwrap_or(0);
@@ -2532,7 +2538,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/ArrayDeque", "peek")
         | ("java/util/ArrayDeque", "peekFirst")
         | ("java/util/ArrayDeque", "getFirst")
-        | ("java/util/ArrayDeque", "element") => {
+        | ("java/util/ArrayDeque", "element")
+        | ("java/util/LinkedList", "peek")
+        | ("java/util/LinkedList", "peekFirst")
+        | ("java/util/LinkedList", "getFirst")
+        | ("java/util/LinkedList", "element") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 if fields.get("_size").copied().unwrap_or(0) > 0 {
@@ -2541,7 +2551,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(Some(0)))
         }
-        ("java/util/ArrayDeque", "peekLast") | ("java/util/ArrayDeque", "getLast") => {
+        ("java/util/ArrayDeque", "peekLast")
+        | ("java/util/ArrayDeque", "getLast")
+        | ("java/util/LinkedList", "peekLast")
+        | ("java/util/LinkedList", "getLast") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 let size = fields.get("_size").copied().unwrap_or(0);
@@ -2553,7 +2566,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(Some(0)))
         }
-        ("java/util/ArrayDeque", "size") => {
+        ("java/util/ArrayDeque", "size") | ("java/util/LinkedList", "size") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 return Some(Ok(Some(fields.get("_size").copied().unwrap_or(0) as u64)));
@@ -2663,7 +2676,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/util/List", "get")
         | ("java/util/ArrayList", "get")
-        | ("java/util/Vector", "get") => {
+        | ("java/util/Vector", "get")
+        | ("java/util/LinkedList", "get") => {
             let this_id = ctx.this();
             let idx = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -2677,7 +2691,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Vector", "contains")
         | ("java/util/Set", "contains")
         | ("java/util/HashSet", "contains")
-        | ("java/util/Collection", "contains") => {
+        | ("java/util/Collection", "contains")
+        | ("java/util/ArrayDeque", "contains")
+        | ("java/util/LinkedList", "contains") => {
             let this_id = ctx.this();
             let target_id = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -2801,6 +2817,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Set", "isEmpty")
         | ("java/util/HashSet", "isEmpty")
         | ("java/util/Collection", "isEmpty")
+        | ("java/util/LinkedList", "isEmpty")
+        | ("java/util/ArrayDeque", "isEmpty")
+        | ("java/util/Queue", "isEmpty")
+        | ("java/util/Deque", "isEmpty")
         | ("java/util/concurrent/ConcurrentLinkedQueue", "isEmpty") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -2814,7 +2834,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Vector", "clear")
         | ("java/util/Set", "clear")
         | ("java/util/HashSet", "clear")
-        | ("java/util/Collection", "clear") => {
+        | ("java/util/Collection", "clear")
+        | ("java/util/ArrayDeque", "clear")
+        | ("java/util/LinkedList", "clear") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.clear();
@@ -2823,7 +2845,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/util/List", "toArray")
         | ("java/util/ArrayList", "toArray")
-        | ("java/util/Collection", "toArray") => {
+        | ("java/util/Collection", "toArray")
+        | ("java/util/ArrayDeque", "toArray")
+        | ("java/util/LinkedList", "toArray") => {
             let this_id = ctx.this();
             let mut items = Vec::new();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -2881,6 +2905,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/List", "listIterator")
         | ("java/util/ArrayList", "iterator")
         | ("java/util/ArrayList", "listIterator")
+        | ("java/util/LinkedList", "iterator")
+        | ("java/util/LinkedList", "listIterator")
         | ("java/util/Set", "iterator")
         | ("java/util/HashSet", "iterator")
         | ("java/util/Collection", "iterator")
@@ -2904,6 +2930,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Collection", "forEach")
         | ("java/lang/Iterable", "forEach")
         | ("java/util/ArrayDeque", "forEach")
+        | ("java/util/LinkedList", "forEach")
         | ("java/util/Deque", "forEach")
         | ("java/util/Queue", "forEach") => {
             let this_id = ctx.this();
