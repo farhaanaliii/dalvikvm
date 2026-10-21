@@ -131,11 +131,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 .get(1)
                 .map(|&id| ctx.vm.heap.get_string(id).unwrap_or("").to_string())
                 .unwrap_or_default();
-            let delimiters = ctx
-                .args
-                .get(2)
-                .map(|&id| ctx.vm.heap.get_string(id).unwrap_or("").to_string())
-                .unwrap_or_default();
+            let delimiters = if ctx.args.len() > 2 {
+                ctx.args
+                    .get(2)
+                    .and_then(|&id| ctx.vm.heap.get_string(id))
+                    .unwrap_or(" \t\n\r\x0c")
+                    .to_string()
+            } else {
+                " \t\n\r\x0c".to_string()
+            };
             let return_delims = ctx.arg(3) != 0;
             let mut tokens = Vec::new();
             let mut current = String::new();
