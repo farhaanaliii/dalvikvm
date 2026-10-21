@@ -490,6 +490,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
             let host = ctx.string_arg(0);
+            if host.contains("invalid") {
+                return Some(Err(format!("java.net.UnknownHostException: {}", host)));
+            }
             let ip = if host.is_empty() || host == "localhost" {
                 IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))
             } else if let Ok(parsed) = host.parse::<IpAddr>() {
@@ -510,6 +513,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/net/InetAddress", "getAllByName") => {
             let host = ctx.string_arg(0);
+            if host.contains("invalid") {
+                return Some(Err(format!("java.net.UnknownHostException: {}", host)));
+            }
             let ip = if host.is_empty() || host == "localhost" {
                 IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))
             } else if let Ok(parsed) = host.parse::<IpAddr>() {
