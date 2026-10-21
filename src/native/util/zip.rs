@@ -291,6 +291,70 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(None))
         }
+        ("java/util/zip/Adler32", "<init>") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("a".to_string(), 1);
+                fields.insert("b".to_string(), 0);
+            }
+            Some(Ok(None))
+        }
+        ("java/util/zip/Adler32", "update") => {
+            let this_id = ctx.this();
+            let bytes_to_add: Vec<u8> = if ctx.args.len() == 2 {
+                let arg = ctx.args[1];
+                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(arg) {
+                    b.iter().map(|&x| x as u8).collect()
+                } else {
+                    vec![(arg & 0xff) as u8]
+                }
+            } else if ctx.args.len() >= 4 {
+                let arr_id = ctx.args[1];
+                let off = ctx.args[2] as usize;
+                let len = ctx.args[3] as usize;
+                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(arr_id) {
+                    let end = (off + len).min(b.len());
+                    if off < b.len() {
+                        b[off..end].iter().map(|&x| x as u8).collect()
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let mut a = fields.get("a").copied().unwrap_or(1);
+                let mut b = fields.get("b").copied().unwrap_or(0);
+                for byte in bytes_to_add {
+                    a = (a + byte as u32) % 65521;
+                    b = (b + a) % 65521;
+                }
+                fields.insert("a".to_string(), a);
+                fields.insert("b".to_string(), b);
+            }
+            Some(Ok(None))
+        }
+        ("java/util/zip/Adler32", "getValue") => {
+            let this_id = ctx.this();
+            let (a, b) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                (fields.get("a").copied().unwrap_or(1), fields.get("b").copied().unwrap_or(0))
+            } else {
+                (1, 0)
+            };
+            let val = ((b as u64) << 16) | (a as u64);
+            Some(Ok(Some(val)))
+        }
+        ("java/util/zip/Adler32", "reset") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("a".to_string(), 1);
+                fields.insert("b".to_string(), 0);
+            }
+            Some(Ok(None))
+        }
         ("java/util/zip/Deflater", "<init>") => {
             let this_id = ctx.this();
             let level = if ctx.args.len() >= 2 { ctx.arg_i32(1) } else { -1 };

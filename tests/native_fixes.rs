@@ -1616,6 +1616,84 @@ fn test_optional_operations() {
     assert_eq!(got_val, obj);
 }
 
+#[test]
+fn test_adler32() {
+    let mut vm = Vm::new();
+    let adler_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/zip/Adler32;".to_string(),
+        fields: HashMap::new(),
+    });
+    let _ = invoke_native(
+        &mut vm,
+        "java/util/zip/Adler32",
+        "<init>",
+        "V",
+        Some("()V"),
+        false,
+        &[adler_id],
+    ).unwrap();
+
+    let initial = invoke_native(
+        &mut vm,
+        "java/util/zip/Adler32",
+        "getValue",
+        "J",
+        Some("()J"),
+        false,
+        &[adler_id],
+    ).unwrap().unwrap();
+    assert_eq!(initial, 1);
+
+    let bytes = b"Wikipedia";
+    let byte_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: "B".to_string(),
+        data: ArrayData::Byte(bytes.iter().map(|&b| b as i8).collect()),
+    });
+
+    let _ = invoke_native(
+        &mut vm,
+        "java/util/zip/Adler32",
+        "update",
+        "VLII",
+        Some("([BII)V"),
+        false,
+        &[adler_id, byte_arr, 0, bytes.len() as u32],
+    ).unwrap();
+
+    let val = invoke_native(
+        &mut vm,
+        "java/util/zip/Adler32",
+        "getValue",
+        "J",
+        Some("()J"),
+        false,
+        &[adler_id],
+    ).unwrap().unwrap();
+    assert_eq!(val, 0x11E60398);
+
+    let _ = invoke_native(
+        &mut vm,
+        "java/util/zip/Adler32",
+        "reset",
+        "V",
+        Some("()V"),
+        false,
+        &[adler_id],
+    ).unwrap();
+
+    let reset_val = invoke_native(
+        &mut vm,
+        "java/util/zip/Adler32",
+        "getValue",
+        "J",
+        Some("()J"),
+        false,
+        &[adler_id],
+    ).unwrap().unwrap();
+    assert_eq!(reset_val, 1);
+}
+
+
 
 
 
