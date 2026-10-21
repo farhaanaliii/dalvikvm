@@ -866,3 +866,87 @@ fn test_list_iterator_bidirectional() {
     let prev_e1 = invoke_native(&mut vm, "java/util/ListIterator", "previous", "L", None, false, &[iter_id]).unwrap().unwrap();
     assert_eq!(prev_e1, e1 as u64);
 }
+
+#[test]
+fn test_bitset_operations() {
+    let mut vm = Vm::new();
+
+    let bs_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/BitSet;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+
+    let _ = invoke_native(&mut vm, "java/util/BitSet", "<init>", "V", None, false, &[bs_id]);
+
+    assert_eq!(
+        invoke_native(&mut vm, "java/util/BitSet", "get", "ZI", Some("(I)Z"), false, &[bs_id, 42]),
+        Ok(Some(0))
+    );
+
+    let _ = invoke_native(&mut vm, "java/util/BitSet", "set", "VI", Some("(I)V"), false, &[bs_id, 42]);
+    assert_eq!(
+        invoke_native(&mut vm, "java/util/BitSet", "get", "ZI", Some("(I)Z"), false, &[bs_id, 42]),
+        Ok(Some(1))
+    );
+    assert_eq!(
+        invoke_native(&mut vm, "java/util/BitSet", "cardinality", "I", Some("()I"), false, &[bs_id]),
+        Ok(Some(1))
+    );
+    assert_eq!(
+        invoke_native(&mut vm, "java/util/BitSet", "length", "I", Some("()I"), false, &[bs_id]),
+        Ok(Some(43))
+    );
+    assert_eq!(
+        invoke_native(&mut vm, "java/util/BitSet", "nextSetBit", "II", Some("(I)I"), false, &[bs_id, 0]),
+        Ok(Some(42))
+    );
+
+    let _ = invoke_native(&mut vm, "java/util/BitSet", "clear", "VI", Some("(I)V"), false, &[bs_id, 42]);
+    assert_eq!(
+        invoke_native(&mut vm, "java/util/BitSet", "get", "ZI", Some("(I)Z"), false, &[bs_id, 42]),
+        Ok(Some(0))
+    );
+    assert_eq!(
+        invoke_native(&mut vm, "java/util/BitSet", "isEmpty", "Z", Some("()Z"), false, &[bs_id]),
+        Ok(Some(1))
+    );
+}
+
+#[test]
+fn test_linked_hash_set_operations() {
+    let mut vm = Vm::new();
+
+    let set_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/LinkedHashSet;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+
+    let e1 = vm.heap.alloc_string("apple");
+    let e2 = vm.heap.alloc_string("banana");
+
+    let add1 = invoke_native(&mut vm, "java/util/LinkedHashSet", "add", "ZL", Some("(Ljava/lang/Object;)Z"), false, &[set_id, e1]);
+    assert_eq!(add1, Ok(Some(1)));
+
+    let add1_dup = invoke_native(&mut vm, "java/util/LinkedHashSet", "add", "ZL", Some("(Ljava/lang/Object;)Z"), false, &[set_id, e1]);
+    assert_eq!(add1_dup, Ok(Some(0)));
+
+    let add2 = invoke_native(&mut vm, "java/util/LinkedHashSet", "add", "ZL", Some("(Ljava/lang/Object;)Z"), false, &[set_id, e2]);
+    assert_eq!(add2, Ok(Some(1)));
+
+    assert_eq!(
+        invoke_native(&mut vm, "java/util/LinkedHashSet", "size", "I", Some("()I"), false, &[set_id]),
+        Ok(Some(2))
+    );
+
+    let rem_res = invoke_native(&mut vm, "java/util/LinkedHashSet", "remove", "ZL", Some("(Ljava/lang/Object;)Z"), false, &[set_id, e1]);
+    assert_eq!(rem_res, Ok(Some(1)));
+
+    assert_eq!(
+        invoke_native(&mut vm, "java/util/LinkedHashSet", "contains", "ZL", Some("(Ljava/lang/Object;)Z"), false, &[set_id, e1]),
+        Ok(Some(0))
+    );
+    assert_eq!(
+        invoke_native(&mut vm, "java/util/LinkedHashSet", "size", "I", Some("()I"), false, &[set_id]),
+        Ok(Some(1))
+    );
+}
