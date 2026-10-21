@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::vm::{ArrayData, DalvikObject};
+use crate::vm::{ArrayData, DalvikObject, NativeResource};
 use super::common::{get_file_path, to_i8_vec};
 use super::context::NativeContext;
 
@@ -1226,6 +1226,29 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let _ = std::fs::write(&p, &data);
             }
             Some(Ok(Some(path_id as u64)))
+        }
+        ("java/nio/file/Files", "list") => {
+            let path_id = ctx.arg(0);
+            let p = get_file_path(ctx.vm, path_id).unwrap_or_default();
+            let mut paths = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(&p) {
+                let mut entry_paths: Vec<_> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+                entry_paths.sort();
+                for ep in entry_paths {
+                    if let Some(s) = ep.to_str() {
+                        let str_id = ctx.vm.heap.alloc_string(s);
+                        let mut fields = std::collections::HashMap::new();
+                        fields.insert("path".to_string(), str_id);
+                        let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                            class_name: "Ljava/nio/file/Path;".to_string(),
+                            fields,
+                        });
+                        paths.push(id);
+                    }
+                }
+            }
+            let stream_id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Stream(paths)));
+            Some(Ok(Some(stream_id as u64)))
         }
         ("java/nio/file/FileSystemException", "<init>")
         | ("java/nio/file/NoSuchFileException", "<init>") => {

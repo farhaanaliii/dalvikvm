@@ -1740,6 +1740,50 @@ fn test_comparator_comparing_int() {
     assert_eq!(res_eq, 0);
 }
 
+#[test]
+fn test_files_list() {
+    let mut vm = Vm::new();
+    let str_id = vm.heap.alloc_string("/tmp");
+    let mut fields = HashMap::new();
+    fields.insert("path".to_string(), str_id);
+    let path_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/nio/file/Path;".to_string(),
+        fields,
+    });
+
+    let stream_id = invoke_native(
+        &mut vm,
+        "java/nio/file/Files",
+        "list",
+        "LL",
+        Some("(Ljava/nio/file/Path;)Ljava/util/stream/Stream;"),
+        true,
+        &[path_id],
+    ).unwrap().unwrap() as u32;
+
+    let count = invoke_native(
+        &mut vm,
+        "java/util/stream/Stream",
+        "count",
+        "J",
+        Some("()J"),
+        false,
+        &[stream_id],
+    ).unwrap().unwrap();
+    assert!(count > 0);
+
+    let _ = invoke_native(
+        &mut vm,
+        "java/util/stream/Stream",
+        "close",
+        "V",
+        Some("()V"),
+        false,
+        &[stream_id],
+    ).unwrap();
+}
+
+
 
 
 

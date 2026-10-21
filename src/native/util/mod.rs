@@ -3703,6 +3703,41 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(ctx.ok_void())
         }
+        ("java/util/stream/Stream", "count") => {
+            let this_id = ctx.this();
+            let len = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Native(NativeResource::Stream(e))) => e.len() as u64,
+                _ => 0,
+            };
+            Some(Ok(Some(len)))
+        }
+        ("java/util/stream/Stream", "close") | ("java/util/stream/BaseStream", "close") => {
+            Some(ctx.ok_void())
+        }
+        ("java/util/stream/Stream", "iterator") | ("java/util/stream/BaseStream", "iterator") => {
+            let this_id = ctx.this();
+            let elems = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Native(NativeResource::Stream(e))) => e.clone(),
+                _ => Vec::new(),
+            };
+            let mut coll_fields = std::collections::HashMap::new();
+            for (i, &eid) in elems.iter().enumerate() {
+                coll_fields.insert(format!("elem_{}", i), eid);
+            }
+            coll_fields.insert("_size".to_string(), elems.len() as u32);
+            let coll_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/ArrayList;".to_string(),
+                fields: coll_fields,
+            });
+            let mut iter_fields = std::collections::HashMap::new();
+            iter_fields.insert("target".to_string(), coll_id);
+            iter_fields.insert("cursor".to_string(), 0);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/Iterator;".to_string(),
+                fields: iter_fields,
+            });
+            Some(Ok(Some(id as u64)))
+        }
         ("java/util/stream/Collectors", "toList") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/stream/Collectors$ToList;".to_string(),
