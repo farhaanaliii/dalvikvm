@@ -293,10 +293,86 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(None))
         }
-        (c, "write")
-            if c.ends_with("OutputStream") && c != "java/io/ByteArrayOutputStream" =>
-        {
+        (c, "write") if c.ends_with("OutputStream") => {
             let this_id = ctx.this();
+            let is_baos = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { class_name, .. }) => {
+                    class_name == "Ljava/io/ByteArrayOutputStream;"
+                }
+                _ => false,
+            };
+            if is_baos || c == "java/io/ByteArrayOutputStream" {
+                let buf_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                    fields.get("buf").copied().unwrap_or(0)
+                } else {
+                    0
+                };
+                if buf_id != 0 {
+                    if ctx.args.len() >= 4 {
+                        let src_id = ctx.args[1];
+                        let off = ctx.args[2] as usize;
+                        let len = ctx.args[3] as usize;
+                        let src_bytes = if let Some(DalvikObject::Array {
+                            data: ArrayData::Byte(b),
+                            ..
+                        }) = ctx.vm.heap.get(src_id)
+                        {
+                            let end = (off + len).min(b.len());
+                            b[off..end].to_vec()
+                        } else {
+                            Vec::new()
+                        };
+                        let mut count = None;
+                        if let Some(DalvikObject::Array {
+                            data: ArrayData::Byte(dst),
+                            ..
+                        }) = ctx.vm.heap.get_mut(buf_id)
+                        {
+                            dst.extend_from_slice(&src_bytes);
+                            count = Some(dst.len() as u32);
+                        }
+                        if let Some(c) = count {
+                            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                                fields.insert("count".to_string(), c);
+                            }
+                        }
+                    } else if ctx.args.len() == 2 {
+                        let arg1 = ctx.args[1];
+                        let mut count = None;
+                        if let Some(DalvikObject::Array {
+                            data: ArrayData::Byte(src),
+                            ..
+                        }) = ctx.vm.heap.get(arg1)
+                        {
+                            let src_bytes = src.clone();
+                            if let Some(DalvikObject::Array {
+                                data: ArrayData::Byte(dst),
+                                ..
+                            }) = ctx.vm.heap.get_mut(buf_id)
+                            {
+                                dst.extend_from_slice(&src_bytes);
+                                count = Some(dst.len() as u32);
+                            }
+                        } else {
+                            let b = arg1 as i8;
+                            if let Some(DalvikObject::Array {
+                                data: ArrayData::Byte(dst),
+                                ..
+                            }) = ctx.vm.heap.get_mut(buf_id)
+                            {
+                                dst.push(b);
+                                count = Some(dst.len() as u32);
+                            }
+                        }
+                        if let Some(c) = count {
+                            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                                fields.insert("count".to_string(), c);
+                            }
+                        }
+                    }
+                }
+                return Some(Ok(None));
+            }
             let mut target_id = this_id;
             while let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(target_id) {
                 if let Some(&handle) = fields.get("socket_handle") {
@@ -377,91 +453,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(None))
         }
-        ("java/io/ByteArrayOutputStream", "write") => {
-            let this_id = ctx.this();
-            let buf_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("buf").copied().unwrap_or(0)
-            } else {
-                0
-            };
-            if buf_id != 0 {
-                if ctx.args.len() >= 4 {
-                    let src_id = ctx.args[1];
-                    let off = ctx.args[2] as usize;
-                    let len = ctx.args[3] as usize;
-                    let src_bytes = if let Some(DalvikObject::Array {
-                        data: ArrayData::Byte(b),
-                        ..
-                    }) = ctx.vm.heap.get(src_id)
-                    {
-                        let end = (off + len).min(b.len());
-                        b[off..end].to_vec()
-                    } else {
-                        Vec::new()
-                    };
-                    let mut count = None;
-                    if let Some(DalvikObject::Array {
-                        data: ArrayData::Byte(dst),
-                        ..
-                    }) = ctx.vm.heap.get_mut(buf_id)
-                    {
-                        dst.extend_from_slice(&src_bytes);
-                        count = Some(dst.len() as u32);
-                    }
-                    if let Some(c) = count {
-                        if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id)
-                        {
-                            fields.insert("count".to_string(), c);
-                        }
-                    }
-                } else if ctx.args.len() == 2 {
-                    let arg1 = ctx.args[1];
-                    let mut count = None;
-                    if let Some(DalvikObject::Array {
-                        data: ArrayData::Byte(src),
-                        ..
-                    }) = ctx.vm.heap.get(arg1)
-                    {
-                        let src_bytes = src.clone();
-                        if let Some(DalvikObject::Array {
-                            data: ArrayData::Byte(dst),
-                            ..
-                        }) = ctx.vm.heap.get_mut(buf_id)
-                        {
-                            dst.extend_from_slice(&src_bytes);
-                            count = Some(dst.len() as u32);
-                        }
-                    } else {
-                        let b = arg1 as i8;
-                        if let Some(DalvikObject::Array {
-                            data: ArrayData::Byte(dst),
-                            ..
-                        }) = ctx.vm.heap.get_mut(buf_id)
-                        {
-                            dst.push(b);
-                            count = Some(dst.len() as u32);
-                        }
-                    }
-                    if let Some(c) = count {
-                        if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id)
-                        {
-                            fields.insert("count".to_string(), c);
-                        }
-                    }
-                }
-            }
-            Some(Ok(None))
-        }
         ("java/io/ByteArrayOutputStream", "toByteArray") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 let buf_id = fields.get("buf").copied().unwrap_or(0);
+                let count = fields.get("count").copied().unwrap_or(0) as usize;
                 if let Some(DalvikObject::Array {
                     data: ArrayData::Byte(b),
                     ..
                 }) = ctx.vm.heap.get(buf_id)
                 {
-                    let cloned = b.clone();
+                    let actual_len = count.min(b.len());
+                    let cloned = b[..actual_len].to_vec();
                     let new_id = ctx.vm.heap.alloc(DalvikObject::Array {
                         element_type: "[B".to_string(),
                         data: ArrayData::Byte(cloned),
@@ -516,8 +519,21 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 0
             };
-            let text = if in_id != 0 {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(in_id) {
+            let mut curr_in = in_id;
+            while let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(curr_in) {
+                if fields.contains_key("str") || fields.contains_key("buf") {
+                    break;
+                }
+                if let Some(&next_in) = fields.get("in") {
+                    if next_in != 0 && next_in != curr_in {
+                        curr_in = next_in;
+                        continue;
+                    }
+                }
+                break;
+            }
+            let text = if curr_in != 0 {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(curr_in) {
                     if let Some(&str_id) = fields.get("str") {
                         ctx.vm.heap.get_string(str_id).map(|s| s.to_string())
                     } else if let Some(&buf_id) = fields.get("buf") {
@@ -526,7 +542,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             ..
                         }) = ctx.vm.heap.get(buf_id)
                         {
-                            let u8_bytes: Vec<u8> = bytes.iter().map(|&b| b as u8).collect();
+                            let count = fields.get("count").copied().unwrap_or(bytes.len() as u32) as usize;
+                            let total = count.min(bytes.len());
+                            let u8_bytes: Vec<u8> = bytes[..total].iter().map(|&b| b as u8).collect();
                             Some(String::from_utf8_lossy(&u8_bytes).to_string())
                         } else {
                             None
@@ -818,9 +836,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/io/Reader", "<init>") | ("java/io/Writer", "<init>") => Some(Ok(None)),
         ("java/io/InputStreamReader", "<init>") => {
+            let this_id = ctx.this();
             let in_id = ctx.arg(1);
             if in_id == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("in".to_string(), in_id);
             }
             Some(Ok(None))
         }

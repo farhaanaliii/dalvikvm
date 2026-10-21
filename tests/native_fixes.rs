@@ -209,3 +209,144 @@ fn test_string_get_chars_and_alternate_constructor() {
     assert!(res2.is_ok());
     assert_eq!(vm.heap.get_string(new_str_inst), Some("foo"));
 }
+
+#[test]
+fn test_byte_array_output_stream_polymorphic_write() {
+    use dalvikvm::native::invoke_native;
+    let mut vm = Vm::new();
+
+    let baos_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/io/ByteArrayOutputStream;".to_string(),
+        fields: HashMap::new(),
+    });
+    let _ = invoke_native(&mut vm, "java/io/ByteArrayOutputStream", "<init>", "V", None, false, &[baos_id]);
+
+    let data_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: "B".to_string(),
+        data: ArrayData::Byte(vec![65, 66, 67, 68]),
+    });
+
+    let res = invoke_native(
+        &mut vm,
+        "java/io/OutputStream",
+        "write",
+        "V[BII",
+        Some("([BII)V"),
+        false,
+        &[baos_id, data_arr, 1, 2],
+    );
+    assert!(res.is_ok());
+
+    let to_bytes_res = invoke_native(
+        &mut vm,
+        "java/io/ByteArrayOutputStream",
+        "toByteArray",
+        "[B",
+        Some("()[B"),
+        false,
+        &[baos_id],
+    );
+    assert!(to_bytes_res.is_ok());
+    let out_arr_id = to_bytes_res.unwrap().unwrap() as u32;
+    if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get(out_arr_id) {
+        assert_eq!(b, &[66, 67]);
+    } else {
+        panic!("Expected byte array");
+    }
+}
+
+#[test]
+fn test_byte_buffer_as_read_only_buffer() {
+    use dalvikvm::native::invoke_native;
+    let mut vm = Vm::new();
+    let buf_id = create_byte_buffer(&mut vm, &[10, 20, 30, 40], false);
+
+    let res = invoke_native(
+        &mut vm,
+        "java/nio/ByteBuffer",
+        "asReadOnlyBuffer",
+        "L",
+        None,
+        false,
+        &[buf_id],
+    );
+    assert!(res.is_ok());
+    let ro_id = res.unwrap().unwrap() as u32;
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(ro_id) {
+        assert_eq!(fields.get("_limit"), Some(&4));
+        assert_eq!(fields.get("_capacity"), Some(&4));
+    } else {
+        panic!("Read only buffer not allocated");
+    }
+}
+
+#[test]
+fn test_list_iterator_and_remove() {
+    use dalvikvm::native::invoke_native;
+    let mut vm = Vm::new();
+
+    let list_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/ArrayList;".to_string(),
+        fields: HashMap::new(),
+    });
+    let _ = invoke_native(&mut vm, "java/util/ArrayList", "<init>", "V", None, false, &[list_id]);
+
+    let str_a = vm.heap.alloc_string("alpha");
+    let str_b = vm.heap.alloc_string("beta");
+    let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[list_id, str_a]);
+    let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[list_id, str_b]);
+
+    let iter_res = invoke_native(&mut vm, "java/util/List", "listIterator", "L", None, false, &[list_id]);
+    assert!(iter_res.is_ok());
+    let iter_id = iter_res.unwrap().unwrap() as u32;
+
+    let has_next = invoke_native(&mut vm, "java/util/Iterator", "hasNext", "Z", None, false, &[iter_id]);
+    assert_eq!(has_next.unwrap(), Some(1));
+
+    let next_val = invoke_native(&mut vm, "java/util/Iterator", "next", "L", None, false, &[iter_id]);
+    assert_eq!(next_val.unwrap(), Some(str_a as u64));
+
+    let rm_res = invoke_native(&mut vm, "java/util/Iterator", "remove", "V", None, false, &[iter_id]);
+    assert!(rm_res.is_ok());
+
+    let size_res = invoke_native(&mut vm, "java/util/ArrayList", "size", "I", None, false, &[list_id]);
+    assert_eq!(size_res.unwrap(), Some(1));
+
+    let get_res = invoke_native(&mut vm, "java/util/ArrayList", "get", "LI", None, false, &[list_id, 0]);
+    assert_eq!(get_res.unwrap(), Some(str_b as u64));
+}
+
+#[test]
+fn test_embedded_resource_help_txt() {
+    use dalvikvm::native::invoke_native;
+    let mut vm = Vm::new();
+
+    let cls_id = vm.heap.alloc(DalvikObject::Class("Lcom/android/apksigner/ApkSignerTool;".to_string()));
+    let name_id = vm.heap.alloc_string("help.txt");
+
+    let res = invoke_native(
+        &mut vm,
+        "java/lang/Class",
+        "getResourceAsStream",
+        "LL",
+        None,
+        false,
+        &[cls_id, name_id],
+    );
+    assert!(res.is_ok());
+    let stream_id = res.unwrap().unwrap() as u32;
+    assert_ne!(stream_id, 0);
+
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(stream_id) {
+        let buf_id = fields.get("buf").copied().unwrap();
+        if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get(buf_id) {
+            let u8_bytes: Vec<u8> = b.iter().map(|&x| x as u8).collect();
+            let text = String::from_utf8_lossy(&u8_bytes);
+            assert!(text.contains("USAGE: apksigner"));
+        } else {
+            panic!("Expected byte array in stream");
+        }
+    } else {
+        panic!("Expected stream object");
+    }
+}

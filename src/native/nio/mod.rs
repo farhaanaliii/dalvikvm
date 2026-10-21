@@ -451,7 +451,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             });
             Some(Ok(Some(id as u64)))
         }
-        ("java/nio/ByteBuffer", "duplicate") => {
+        ("java/nio/ByteBuffer", "duplicate") | ("java/nio/ByteBuffer", "asReadOnlyBuffer") => {
             let this_id = ctx.this();
             let (arr_id, offset, position, limit, capacity, le) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => (

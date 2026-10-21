@@ -306,6 +306,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     }
                 }
             }
+            if found_bytes.is_none() {
+                found_bytes = get_embedded_resource(&res_path).map(|b| b.to_vec());
+            }
 
             if let Some(bytes) = found_bytes {
                 let len = bytes.len();
@@ -1520,6 +1523,27 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(val.to_bits()))
         }
 
+        _ => None,
+    }
+}
+
+fn get_embedded_resource(path: &str) -> Option<&'static [u8]> {
+    match path.trim_start_matches('/') {
+        "com/android/apksigner/help.txt" => {
+            Some(include_bytes!("../../../assets/resources/com/android/apksigner/help.txt"))
+        }
+        "com/android/apksigner/help_lineage.txt" => {
+            Some(include_bytes!("../../../assets/resources/com/android/apksigner/help_lineage.txt"))
+        }
+        "com/android/apksigner/help_rotate.txt" => {
+            Some(include_bytes!("../../../assets/resources/com/android/apksigner/help_rotate.txt"))
+        }
+        "com/android/apksigner/help_sign.txt" => {
+            Some(include_bytes!("../../../assets/resources/com/android/apksigner/help_sign.txt"))
+        }
+        "com/android/apksigner/help_verify.txt" => {
+            Some(include_bytes!("../../../assets/resources/com/android/apksigner/help_verify.txt"))
+        }
         _ => None,
     }
 }

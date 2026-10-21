@@ -812,13 +812,13 @@ impl Vm {
             }
         }
 
-        if crate::native::is_native_class(target_class) {
-            let res = ResolvedMethodTarget::Native(target_class.to_string());
+        if crate::native::is_native_class(class_name) {
+            let res = ResolvedMethodTarget::Native(class_name.to_string());
             self.method_cache.insert(key, res.clone());
             return res;
         }
-        if crate::native::is_native_class(class_name) {
-            let res = ResolvedMethodTarget::Native(class_name.to_string());
+        if crate::native::is_native_class(target_class) {
+            let res = ResolvedMethodTarget::Native(target_class.to_string());
             self.method_cache.insert(key, res.clone());
             return res;
         }
