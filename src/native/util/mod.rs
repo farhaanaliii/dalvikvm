@@ -1496,6 +1496,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/util/concurrent/ConcurrentHashMap", "computeIfAbsent")
         | ("java/util/HashMap", "computeIfAbsent")
+        | ("java/util/IdentityHashMap", "computeIfAbsent")
+        | ("java/util/LinkedHashMap", "computeIfAbsent")
+        | ("java/util/TreeMap", "computeIfAbsent")
         | ("java/util/Map", "computeIfAbsent") => {
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
@@ -1521,8 +1524,107 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(Some(new_val as u64)))
         }
+        ("java/util/concurrent/ConcurrentHashMap", "computeIfPresent")
+        | ("java/util/HashMap", "computeIfPresent")
+        | ("java/util/IdentityHashMap", "computeIfPresent")
+        | ("java/util/LinkedHashMap", "computeIfPresent")
+        | ("java/util/TreeMap", "computeIfPresent")
+        | ("java/util/Map", "computeIfPresent") => {
+            let this_id = ctx.this();
+            let key_id = ctx.arg(1);
+            let func_id = ctx.arg(2);
+            if let Some(i) = map_key_index(ctx.vm, this_id, key_id) {
+                let old_val = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                    fields.get(&format!("val_{}", i)).copied().unwrap_or(0)
+                } else {
+                    0
+                };
+                if old_val != 0 {
+                    let new_val = match invoke_instance_method(ctx.vm, func_id, "apply", &[key_id, old_val]) {
+                        Ok(v) => v as u32,
+                        Err(e) => return Some(Err(e)),
+                    };
+                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                        if new_val != 0 {
+                            fields.insert(format!("val_{}", i), new_val);
+                            return Some(Ok(Some(new_val as u64)));
+                        } else {
+                            let last = fields.get("_size").copied().unwrap_or(1) - 1;
+                            if i != last {
+                                let lk = fields.get(&format!("key_{}", last)).copied().unwrap_or(0);
+                                let lv = fields.get(&format!("val_{}", last)).copied().unwrap_or(0);
+                                fields.insert(format!("key_{}", i), lk);
+                                fields.insert(format!("val_{}", i), lv);
+                            }
+                            fields.remove(&format!("key_{}", last));
+                            fields.remove(&format!("val_{}", last));
+                            fields.insert("_size".to_string(), last);
+                            return Some(Ok(Some(0)));
+                        }
+                    }
+                }
+            }
+            Some(Ok(Some(0)))
+        }
+        ("java/util/concurrent/ConcurrentHashMap", "merge")
+        | ("java/util/HashMap", "merge")
+        | ("java/util/IdentityHashMap", "merge")
+        | ("java/util/LinkedHashMap", "merge")
+        | ("java/util/TreeMap", "merge")
+        | ("java/util/Map", "merge") => {
+            let this_id = ctx.this();
+            let key_id = ctx.arg(1);
+            let val_id = ctx.arg(2);
+            let func_id = ctx.arg(3);
+            let found = map_key_index(ctx.vm, this_id, key_id);
+            if let Some(i) = found {
+                let old_val = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                    fields.get(&format!("val_{}", i)).copied().unwrap_or(0)
+                } else {
+                    0
+                };
+                let new_val = if old_val != 0 {
+                    match invoke_instance_method(ctx.vm, func_id, "apply", &[old_val, val_id]) {
+                        Ok(v) => v as u32,
+                        Err(e) => return Some(Err(e)),
+                    }
+                } else {
+                    val_id
+                };
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    if new_val != 0 {
+                        fields.insert(format!("val_{}", i), new_val);
+                        return Some(Ok(Some(new_val as u64)));
+                    } else {
+                        let last = fields.get("_size").copied().unwrap_or(1) - 1;
+                        if i != last {
+                            let lk = fields.get(&format!("key_{}", last)).copied().unwrap_or(0);
+                            let lv = fields.get(&format!("val_{}", last)).copied().unwrap_or(0);
+                            fields.insert(format!("key_{}", i), lk);
+                            fields.insert(format!("val_{}", i), lv);
+                        }
+                        fields.remove(&format!("key_{}", last));
+                        fields.remove(&format!("val_{}", last));
+                        fields.insert("_size".to_string(), last);
+                        return Some(Ok(Some(0)));
+                    }
+                }
+            } else if val_id != 0 {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    let size = fields.get("_size").copied().unwrap_or(0);
+                    fields.insert(format!("key_{}", size), key_id);
+                    fields.insert(format!("val_{}", size), val_id);
+                    fields.insert("_size".to_string(), size + 1);
+                    return Some(Ok(Some(val_id as u64)));
+                }
+            }
+            Some(Ok(Some(0)))
+        }
         ("java/util/concurrent/ConcurrentHashMap", "forEach")
         | ("java/util/HashMap", "forEach")
+        | ("java/util/IdentityHashMap", "forEach")
+        | ("java/util/LinkedHashMap", "forEach")
+        | ("java/util/TreeMap", "forEach")
         | ("java/util/Map", "forEach") => {
             let this_id = ctx.this();
             let consumer_id = ctx.arg(1);
@@ -1547,6 +1649,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/util/concurrent/ConcurrentHashMap", "putIfAbsent")
         | ("java/util/HashMap", "putIfAbsent")
+        | ("java/util/IdentityHashMap", "putIfAbsent")
+        | ("java/util/LinkedHashMap", "putIfAbsent")
+        | ("java/util/TreeMap", "putIfAbsent")
         | ("java/util/Map", "putIfAbsent") => {
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
@@ -1800,28 +1905,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             for e in elems {
                 if let Err(err) = invoke_instance_method(ctx.vm, consumer_id, "accept", &[e]) {
-                    return Some(Err(err));
-                }
-            }
-            Some(Ok(None))
-        }
-        ("java/util/TreeMap", "forEach") => {
-            let this_id = ctx.this();
-            let consumer_id = ctx.arg(1);
-            let mut pairs = Vec::new();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
-                for i in 0..size {
-                    if let (Some(&k), Some(&v)) = (
-                        fields.get(&format!("key_{}", i)),
-                        fields.get(&format!("val_{}", i)),
-                    ) {
-                        pairs.push((k, v));
-                    }
-                }
-            }
-            for (k, v) in pairs {
-                if let Err(err) = invoke_instance_method(ctx.vm, consumer_id, "accept", &[k, v]) {
                     return Some(Err(err));
                 }
             }
@@ -2258,6 +2341,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Set", "add")
         | ("java/util/HashSet", "add")
         | ("java/util/Collection", "add")
+        | ("java/util/Queue", "add")
+        | ("java/util/Deque", "add")
         | ("java/util/concurrent/ConcurrentLinkedQueue", "add") => {
             let this_id = ctx.this();
             let item_id = ctx.arg(1);
@@ -2799,6 +2884,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Set", "iterator")
         | ("java/util/HashSet", "iterator")
         | ("java/util/Collection", "iterator")
+        | ("java/util/ArrayDeque", "iterator")
+        | ("java/util/Deque", "iterator")
+        | ("java/util/Queue", "iterator")
         | ("java/util/concurrent/ConcurrentLinkedQueue", "iterator") => {
             let this_id = ctx.this();
             let mut iter_fields = std::collections::HashMap::new();
@@ -2814,7 +2902,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/ArrayList", "forEach")
         | ("java/util/Set", "forEach")
         | ("java/util/Collection", "forEach")
-        | ("java/lang/Iterable", "forEach") => {
+        | ("java/lang/Iterable", "forEach")
+        | ("java/util/ArrayDeque", "forEach")
+        | ("java/util/Deque", "forEach")
+        | ("java/util/Queue", "forEach") => {
             let this_id = ctx.this();
             let consumer_id = ctx.arg(1);
             let mut items = Vec::new();
