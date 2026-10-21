@@ -2304,6 +2304,57 @@ fn test_field_generic_type_and_type_name() {
     assert_eq!(vm.heap.get_string(res_name_id), Some("java.util.List<com.android.apksig.internal.asn1.Asn1OpaqueObject>"));
 }
 
+#[test]
+fn test_x500_principal_encoded() {
+    use dalvikvm::native::invoke_native;
+    use dalvikvm::vm::{ArrayData, DalvikObject, Vm};
+
+    let mut vm = Vm::new();
+    let der_bytes = vec![0x30i8, 0x05, 0x13, 0x03, 0x61, 0x62, 0x63];
+    let arr_id = vm.heap.alloc(DalvikObject::Array {
+        element_type: "B".to_string(),
+        data: ArrayData::Byte(der_bytes),
+    });
+
+    let p_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljavax/security/auth/x500/X500Principal;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+
+    let init_res = invoke_native(
+        &mut vm,
+        "javax/security/auth/x500/X500Principal",
+        "<init>",
+        "V[B",
+        Some("([B)V"),
+        false,
+        &[p_id, arr_id],
+    );
+    assert!(init_res.is_ok());
+
+    let enc_id = invoke_native(
+        &mut vm,
+        "javax/security/auth/x500/X500Principal",
+        "getEncoded",
+        "[B",
+        Some("()[B"),
+        false,
+        &[p_id],
+    ).unwrap().unwrap() as u32;
+    assert_eq!(enc_id, arr_id);
+
+    let eq = invoke_native(
+        &mut vm,
+        "javax/security/auth/x500/X500Principal",
+        "equals",
+        "ZL",
+        Some("(Ljava/lang/Object;)Z"),
+        false,
+        &[p_id, p_id],
+    ).unwrap().unwrap();
+    assert_eq!(eq, 1);
+}
+
 
 
 

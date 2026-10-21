@@ -54,6 +54,8 @@ pub struct X509CertInfo {
     pub subject_public_key_info: Vec<u8>,
     pub subject_dn: String,
     pub issuer_dn: String,
+    pub issuer_der: Vec<u8>,
+    pub subject_der: Vec<u8>,
     pub sig_alg_name: String,
 }
 
@@ -95,22 +97,34 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
         fields.insert("encoded".to_string(), der_id);
 
         let sub_id = vm.heap.alloc_string(&ci.subject_dn);
+        let sub_der_i8: Vec<i8> = ci.subject_der.iter().map(|&b| b as i8).collect();
+        let sub_der_id = vm.heap.alloc(DalvikObject::Array {
+            element_type: "B".to_string(),
+            data: ArrayData::Byte(sub_der_i8),
+        });
         let sub_principal = vm.heap.alloc(DalvikObject::Instance {
             class_name: "Ljavax/security/auth/x500/X500Principal;".to_string(),
             fields: {
                 let mut f = std::collections::HashMap::new();
                 f.insert("name".to_string(), sub_id);
+                f.insert("encoded".to_string(), sub_der_id);
                 f
             },
         });
         fields.insert("subjectDN".to_string(), sub_principal);
 
         let iss_id = vm.heap.alloc_string(&ci.issuer_dn);
+        let iss_der_i8: Vec<i8> = ci.issuer_der.iter().map(|&b| b as i8).collect();
+        let iss_der_id = vm.heap.alloc(DalvikObject::Array {
+            element_type: "B".to_string(),
+            data: ArrayData::Byte(iss_der_i8),
+        });
         let iss_principal = vm.heap.alloc(DalvikObject::Instance {
             class_name: "Ljavax/security/auth/x500/X500Principal;".to_string(),
             fields: {
                 let mut f = std::collections::HashMap::new();
                 f.insert("name".to_string(), iss_id);
+                f.insert("encoded".to_string(), iss_der_id);
                 f
             },
         });
@@ -222,12 +236,14 @@ pub fn parse_x509_cert(input: &[u8]) -> Option<X509CertInfo> {
     }
 
     let mut issuer_dn = "CN=Android Debug,O=Android,C=US".to_string();
+    let mut issuer_der = Vec::new();
     if off < tbs_end && der_bytes[off] == 0x30 {
         let iss_start = off;
         off += 1;
         let ilen = parse_der_len(&der_bytes, &mut off)?;
         off += ilen;
         let iss_slice = &der_bytes[iss_start..off];
+        issuer_der = iss_slice.to_vec();
         if let Some(dn) = extract_dn(iss_slice) {
             issuer_dn = dn;
         }
@@ -240,12 +256,14 @@ pub fn parse_x509_cert(input: &[u8]) -> Option<X509CertInfo> {
     }
 
     let mut subject_dn = issuer_dn.clone();
+    let mut subject_der = issuer_der.clone();
     if off < tbs_end && der_bytes[off] == 0x30 {
         let sub_start = off;
         off += 1;
         let slen = parse_der_len(&der_bytes, &mut off)?;
         off += slen;
         let sub_slice = &der_bytes[sub_start..off];
+        subject_der = sub_slice.to_vec();
         if let Some(dn) = extract_dn(sub_slice) {
             subject_dn = dn;
         }
@@ -266,6 +284,8 @@ pub fn parse_x509_cert(input: &[u8]) -> Option<X509CertInfo> {
         subject_public_key_info: spki,
         subject_dn,
         issuer_dn,
+        issuer_der,
+        subject_der,
         sig_alg_name,
     })
 }
@@ -292,7 +312,7 @@ fn parse_der_len(bytes: &[u8], offset: &mut usize) -> Option<usize> {
     }
 }
 
-fn extract_dn(bytes: &[u8]) -> Option<String> {
+pub fn extract_dn(bytes: &[u8]) -> Option<String> {
     let mut parts = Vec::new();
     let mut i = 0;
     while i < bytes.len() {

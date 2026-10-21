@@ -448,6 +448,90 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             Some(Ok(Some(sn as u64)))
         }
+        ("javax/security/auth/x500/X500Principal", "<init>") => {
+            let this_id = ctx.this();
+            let arg = ctx.arg(1);
+            if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(arg) {
+                let u8_bytes: Vec<u8> = b.iter().map(|&x| x as u8).collect();
+                let name = crate::crypto::extract_dn(&u8_bytes).unwrap_or_default();
+                let name_id = ctx.vm.heap.alloc_string(&name);
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    fields.insert("encoded".to_string(), arg);
+                    fields.insert("name".to_string(), name_id);
+                }
+            } else if let Some(DalvikObject::String(s)) = ctx.vm.heap.get(arg) {
+                let name = s.clone();
+                let name_id = ctx.vm.heap.alloc_string(&name);
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    fields.insert("name".to_string(), name_id);
+                }
+            }
+            Some(Ok(None))
+        }
+        ("javax/security/auth/x500/X500Principal", "getEncoded") => {
+            let this_id = ctx.this();
+            let enc_id = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("encoded").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Some(Ok(Some(enc_id as u64)))
+        }
+        ("javax/security/auth/x500/X500Principal", "equals") => {
+            let this_id = ctx.this();
+            let other_id = ctx.arg(1);
+            if this_id == other_id {
+                return Some(Ok(Some(1)));
+            }
+            let enc_a = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("encoded").copied().unwrap_or(0),
+                _ => 0,
+            };
+            let enc_b = match ctx.vm.heap.get(other_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("encoded").copied().unwrap_or(0),
+                _ => 0,
+            };
+            if enc_a != 0 && enc_b != 0 {
+                let bytes_a = match ctx.vm.heap.get(enc_a) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.clone(),
+                    _ => Vec::new(),
+                };
+                let bytes_b = match ctx.vm.heap.get(enc_b) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.clone(),
+                    _ => Vec::new(),
+                };
+                return Some(Ok(Some(if bytes_a == bytes_b { 1 } else { 0 })));
+            }
+            let name_a = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("name").copied().unwrap_or(0),
+                _ => 0,
+            };
+            let name_b = match ctx.vm.heap.get(other_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("name").copied().unwrap_or(0),
+                _ => 0,
+            };
+            let sa = ctx.vm.heap.get_string(name_a).unwrap_or("");
+            let sb = ctx.vm.heap.get_string(name_b).unwrap_or("");
+            Some(Ok(Some(if sa == sb { 1 } else { 0 })))
+        }
+        ("javax/security/auth/x500/X500Principal", "hashCode") => {
+            let this_id = ctx.this();
+            let enc_id = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("encoded").copied().unwrap_or(0),
+                _ => 0,
+            };
+            if enc_id != 0 {
+                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(enc_id) {
+                    let mut h: i32 = 0;
+                    for &x in b {
+                        h = h.wrapping_mul(31).wrapping_add(x as i32);
+                    }
+                    return Some(Ok(Some(h as u32 as u64)));
+                }
+            }
+            Some(Ok(Some(this_id as u64)))
+        }
         ("java/security/Principal", "getName")
         | ("javax/security/auth/x500/X500Principal", "getName") => {
             let this_id = ctx.this();
