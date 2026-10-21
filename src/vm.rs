@@ -876,20 +876,89 @@ impl Vm {
         }
     }
 
+    pub fn find_static_field_declaring_class(&self, class_name: &str, field_name: &str) -> Option<String> {
+        use std::borrow::Cow;
+        let curr_desc = if class_name.starts_with('L') && class_name.ends_with(';') {
+            Cow::Borrowed(class_name)
+        } else {
+            let clean = class_name.trim_matches(['L', ';']);
+            Cow::Owned(format!("L{};", clean.replace('.', "/")))
+        };
+
+        let mut queue = std::collections::VecDeque::new();
+        queue.push_back(curr_desc);
+        let mut visited = std::collections::HashSet::new();
+
+        while let Some(desc) = queue.pop_front() {
+            if !visited.insert(desc.clone()) {
+                continue;
+            }
+
+            let mut class_found = false;
+            for dex in &self.dex_files {
+                if let Some(def) = dex.find_class(desc.as_ref()) {
+                    class_found = true;
+                    for f in &def.static_fields {
+                        if let Some((_, _, name)) = dex.get_field(f.field_idx) {
+                            if name == field_name {
+                                return Some(desc.into_owned());
+                            }
+                        }
+                    }
+
+                    for &iface_idx in &def.interfaces {
+                        if let Some(iface_name) = dex.get_type_name(iface_idx as u32) {
+                            queue.push_back(Cow::Borrowed(iface_name));
+                        }
+                    }
+
+                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
+                        if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                            queue.push_back(Cow::Borrowed(super_name));
+                        }
+                    }
+                    break;
+                }
+            }
+
+            if !class_found {
+                if self.static_fields.get(desc.as_ref()).map_or(false, |m| m.contains_key(field_name)) {
+                    return Some(desc.into_owned());
+                }
+            }
+        }
+        None
+    }
+
     pub fn get_static_field(&self, class_name: &str, field_name: &str) -> u64 {
         let is_canonical = class_name.starts_with('L') && class_name.ends_with(';');
         if is_canonical {
             if let Some(map) = self.static_fields.get(class_name) {
-                return map.get(field_name).copied().unwrap_or(0);
+                if let Some(&val) = map.get(field_name) {
+                    return val;
+                }
             }
         }
         let clean = class_name.trim_matches(['L', ';']);
-        let canonical = format!("L{};", clean);
-        self.static_fields
+        let canonical = format!("L{};", clean.replace('.', "/"));
+        if let Some(val) = self.static_fields
             .get(&canonical)
             .and_then(|map| map.get(field_name))
             .copied()
-            .unwrap_or(0)
+        {
+            return val;
+        }
+
+        if let Some(decl_cls) = self.find_static_field_declaring_class(&canonical, field_name) {
+            if decl_cls != canonical {
+                return self.static_fields
+                    .get(&decl_cls)
+                    .and_then(|map| map.get(field_name))
+                    .copied()
+                    .unwrap_or(0);
+            }
+        }
+        0
     }
 
     pub fn set_static_field(&mut self, class_name: &str, field_name: &str, val: u64) {
@@ -897,10 +966,12 @@ impl Vm {
             class_name.to_string()
         } else {
             let clean = class_name.trim_matches(['L', ';']);
-            format!("L{};", clean)
+            format!("L{};", clean.replace('.', "/"))
         };
+        let target_cls = self.find_static_field_declaring_class(&canonical, field_name)
+            .unwrap_or(canonical);
         self.static_fields
-            .entry(canonical)
+            .entry(target_cls)
             .or_default()
             .insert(field_name.to_string(), val);
     }

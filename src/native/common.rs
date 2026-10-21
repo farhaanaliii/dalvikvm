@@ -77,11 +77,15 @@ pub fn format_arg(vm: &Vm, shorty: &str, args: &[u32]) -> String {
                     Some(DalvikObject::Instance { class_name, .. }) => {
                         format!("{}@{:x}", class_name, id)
                     }
-                    Some(DalvikObject::Array { element_type, data }) if element_type == "C" => {
+                    Some(DalvikObject::Array { element_type, data }) if element_type == "C" || element_type == "[C" => {
                         match data {
                             ArrayData::Char(chars) => chars
                                 .iter()
                                 .map(|&c| char::from_u32(c as u32).unwrap_or('?'))
+                                .collect(),
+                            ArrayData::Short(s) => s
+                                .iter()
+                                .map(|&c| char::from_u32((c as u16) as u32).unwrap_or('?'))
                                 .collect(),
                             _ => "".to_string(),
                         }
@@ -136,6 +140,9 @@ pub fn objects_equal(vm: &Vm, a: u32, b: u32) -> bool {
     }
     if a == 0 || b == 0 {
         return false;
+    }
+    if let (Some(s1), Some(s2)) = (vm.heap.get_string(a), vm.heap.get_string(b)) {
+        return s1 == s2;
     }
     match (vm.heap.get(a), vm.heap.get(b)) {
         (Some(DalvikObject::Class(s1)), Some(DalvikObject::Class(s2))) => {
@@ -208,5 +215,29 @@ pub fn char_array_arg(vm: &Vm, id: u32) -> Vec<u16> {
             ..
         }) => chars.clone(),
         _ => Vec::new(),
+    }
+}
+
+pub fn object_hash(vm: &Vm, id: u32) -> u32 {
+    if id == 0 {
+        return 0;
+    }
+    if let Some(s) = vm.heap.get_string(id) {
+        return s.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32)) as u32;
+    }
+    match vm.heap.get(id) {
+        Some(DalvikObject::Class(s)) => {
+            s.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32)) as u32
+        }
+        Some(DalvikObject::Instance { fields, .. }) => {
+            if let Some(&h) = fields.get("hash") {
+                h
+            } else if let Some(&h) = fields.get("hashCode") {
+                h
+            } else {
+                id
+            }
+        }
+        _ => id,
     }
 }

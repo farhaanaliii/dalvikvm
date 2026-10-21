@@ -1665,27 +1665,69 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             {
                 let len = to.saturating_sub(from);
                 let new_data = match data {
-                    ArrayData::Object(mut v) => {
-                        v.resize(from.max(v.len()), 0);
-                        let mut nv = vec![0u32; len];
+                    ArrayData::Byte(v) => {
+                        let mut nv = vec![0i8; len];
                         for i in 0..len {
-                            if from + i < v.len() {
-                                nv[i] = v[from + i];
-                            }
+                            if from + i < v.len() { nv[i] = v[from + i]; }
                         }
-                        ArrayData::Object(nv)
+                        ArrayData::Byte(nv)
                     }
-                    ArrayData::Int(mut v) => {
-                        v.resize(from.max(v.len()), 0);
+                    ArrayData::Char(v) => {
+                        let mut nv = vec![0u16; len];
+                        for i in 0..len {
+                            if from + i < v.len() { nv[i] = v[from + i]; }
+                        }
+                        ArrayData::Char(nv)
+                    }
+                    ArrayData::Short(v) => {
+                        let mut nv = vec![0i16; len];
+                        for i in 0..len {
+                            if from + i < v.len() { nv[i] = v[from + i]; }
+                        }
+                        ArrayData::Short(nv)
+                    }
+                    ArrayData::Int(v) => {
                         let mut nv = vec![0i32; len];
                         for i in 0..len {
-                            if from + i < v.len() {
-                                nv[i] = v[from + i];
-                            }
+                            if from + i < v.len() { nv[i] = v[from + i]; }
                         }
                         ArrayData::Int(nv)
                     }
-                    other => other,
+                    ArrayData::Long(v) => {
+                        let mut nv = vec![0i64; len];
+                        for i in 0..len {
+                            if from + i < v.len() { nv[i] = v[from + i]; }
+                        }
+                        ArrayData::Long(nv)
+                    }
+                    ArrayData::Float(v) => {
+                        let mut nv = vec![0.0f32; len];
+                        for i in 0..len {
+                            if from + i < v.len() { nv[i] = v[from + i]; }
+                        }
+                        ArrayData::Float(nv)
+                    }
+                    ArrayData::Double(v) => {
+                        let mut nv = vec![0.0f64; len];
+                        for i in 0..len {
+                            if from + i < v.len() { nv[i] = v[from + i]; }
+                        }
+                        ArrayData::Double(nv)
+                    }
+                    ArrayData::Boolean(v) => {
+                        let mut nv = vec![0u8; len];
+                        for i in 0..len {
+                            if from + i < v.len() { nv[i] = v[from + i]; }
+                        }
+                        ArrayData::Boolean(nv)
+                    }
+                    ArrayData::Object(v) => {
+                        let mut nv = vec![0u32; len];
+                        for i in 0..len {
+                            if from + i < v.len() { nv[i] = v[from + i]; }
+                        }
+                        ArrayData::Object(nv)
+                    }
                 };
                 let id = ctx
                     .vm
@@ -2871,6 +2913,29 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 .alloc(DalvikObject::Native(NativeResource::Stream(elems)));
             Some(Ok(Some(id as u64)))
         }
+        ("java/util/stream/Stream", "filter") => {
+            let this_id = ctx.this();
+            let pred_id = ctx.arg(1);
+            let elems = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Native(NativeResource::Stream(e))) => e.clone(),
+                _ => Vec::new(),
+            };
+            let mut filtered = Vec::new();
+            for eid in elems {
+                let res = match invoke_instance_method(ctx.vm, pred_id, "test", &[eid]) {
+                    Ok(r) => r,
+                    Err(e) => return Some(Err(e)),
+                };
+                if res != 0 {
+                    filtered.push(eid);
+                }
+            }
+            let id = ctx
+                .vm
+                .heap
+                .alloc(DalvikObject::Native(NativeResource::Stream(filtered)));
+            Some(Ok(Some(id as u64)))
+        }
         ("java/util/stream/Stream", "map") => {
             let this_id = ctx.this();
             let func_id = ctx.arg(1);
@@ -3234,19 +3299,116 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if a_id == b_id {
                 return Some(Ok(Some(1)));
             }
+            if a_id == 0 || b_id == 0 {
+                return Some(Ok(Some(0)));
+            }
             let eq = match (ctx.vm.heap.get(a_id), ctx.vm.heap.get(b_id)) {
                 (
                     Some(DalvikObject::Array { data: d1, .. }),
                     Some(DalvikObject::Array { data: d2, .. }),
                 ) => match (d1, d2) {
                     (ArrayData::Byte(b1), ArrayData::Byte(b2)) => b1 == b2,
+                    (ArrayData::Char(c1), ArrayData::Char(c2)) => c1 == c2,
+                    (ArrayData::Short(s1), ArrayData::Short(s2)) => s1 == s2,
+                    (ArrayData::Char(c1), ArrayData::Short(s2)) => {
+                        c1.len() == s2.len() && c1.iter().zip(s2.iter()).all(|(&c, &s)| c as u16 == s as u16)
+                    }
+                    (ArrayData::Short(s1), ArrayData::Char(c2)) => {
+                        s1.len() == c2.len() && s1.iter().zip(c2.iter()).all(|(&s, &c)| s as u16 == c as u16)
+                    }
                     (ArrayData::Int(i1), ArrayData::Int(i2)) => i1 == i2,
-                    (ArrayData::Object(o1), ArrayData::Object(o2)) => o1 == o2,
+                    (ArrayData::Long(l1), ArrayData::Long(l2)) => l1 == l2,
+                    (ArrayData::Boolean(b1), ArrayData::Boolean(b2)) => b1 == b2,
+                    (ArrayData::Float(f1), ArrayData::Float(f2)) => f1 == f2,
+                    (ArrayData::Double(d1), ArrayData::Double(d2)) => d1 == d2,
+                    (ArrayData::Object(o1), ArrayData::Object(o2)) => {
+                        o1.len() == o2.len()
+                            && o1.iter().zip(o2.iter()).all(|(&x, &y)| x == y || crate::native::common::objects_equal(ctx.vm, x, y))
+                    }
                     _ => false,
                 },
                 _ => false,
             };
             Some(Ok(Some(if eq { 1 } else { 0 })))
+        }
+        ("java/util/Arrays", "hashCode") | ("java/util/Arrays", "deepHashCode") => {
+            let arr_id = ctx.this();
+            if arr_id == 0 {
+                return Some(Ok(Some(0)));
+            }
+            let hash = match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data, .. }) => match data {
+                    ArrayData::Byte(b) => {
+                        let mut res: i32 = 1;
+                        for &v in b {
+                            res = res.wrapping_mul(31).wrapping_add(v as i32);
+                        }
+                        res as u32
+                    }
+                    ArrayData::Char(c) => {
+                        let mut res: i32 = 1;
+                        for &v in c {
+                            res = res.wrapping_mul(31).wrapping_add(v as i32);
+                        }
+                        res as u32
+                    }
+                    ArrayData::Short(s) => {
+                        let mut res: i32 = 1;
+                        for &v in s {
+                            res = res.wrapping_mul(31).wrapping_add((v as u16) as i32);
+                        }
+                        res as u32
+                    }
+                    ArrayData::Int(ints) => {
+                        let mut res: i32 = 1;
+                        for &v in ints {
+                            res = res.wrapping_mul(31).wrapping_add(v);
+                        }
+                        res as u32
+                    }
+                    ArrayData::Long(l) => {
+                        let mut res: i32 = 1;
+                        for &v in l {
+                            let elem_hash = (v ^ ((v as u64 >> 32) as i64)) as i32;
+                            res = res.wrapping_mul(31).wrapping_add(elem_hash);
+                        }
+                        res as u32
+                    }
+                    ArrayData::Boolean(bools) => {
+                        let mut res: i32 = 1;
+                        for &v in bools {
+                            res = res.wrapping_mul(31).wrapping_add(if v != 0 { 1231 } else { 1237 });
+                        }
+                        res as u32
+                    }
+                    ArrayData::Float(f) => {
+                        let mut res: i32 = 1;
+                        for &v in f {
+                            res = res.wrapping_mul(31).wrapping_add(v.to_bits() as i32);
+                        }
+                        res as u32
+                    }
+                    ArrayData::Double(d) => {
+                        let mut res: i32 = 1;
+                        for &v in d {
+                            let bits = v.to_bits();
+                            let elem_hash = (bits ^ (bits >> 32)) as i32;
+                            res = res.wrapping_mul(31).wrapping_add(elem_hash);
+                        }
+                        res as u32
+                    }
+                    ArrayData::Object(objs) => {
+                        let mut res: i32 = 1;
+                        for &v in objs {
+                            let h = crate::native::common::object_hash(ctx.vm, v);
+                            res = res.wrapping_mul(31).wrapping_add(h as i32);
+                        }
+                        res as u32
+                    }
+                },
+                _ => 0,
+            };
+            Some(Ok(Some(hash as u64)))
         }
         ("java/util/Arrays", "copyOf") => {
             let src_id = ctx.this();
@@ -3260,17 +3422,46 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             n.resize(new_len, 0);
                             ArrayData::Byte(n)
                         }
+                        ArrayData::Char(v) => {
+                            let mut n = v.clone();
+                            n.resize(new_len, 0);
+                            ArrayData::Char(n)
+                        }
+                        ArrayData::Short(v) => {
+                            let mut n = v.clone();
+                            n.resize(new_len, 0);
+                            ArrayData::Short(n)
+                        }
                         ArrayData::Int(v) => {
                             let mut n = v.clone();
                             n.resize(new_len, 0);
                             ArrayData::Int(n)
+                        }
+                        ArrayData::Long(v) => {
+                            let mut n = v.clone();
+                            n.resize(new_len, 0);
+                            ArrayData::Long(n)
+                        }
+                        ArrayData::Float(v) => {
+                            let mut n = v.clone();
+                            n.resize(new_len, 0.0);
+                            ArrayData::Float(n)
+                        }
+                        ArrayData::Double(v) => {
+                            let mut n = v.clone();
+                            n.resize(new_len, 0.0);
+                            ArrayData::Double(n)
+                        }
+                        ArrayData::Boolean(v) => {
+                            let mut n = v.clone();
+                            n.resize(new_len, 0);
+                            ArrayData::Boolean(n)
                         }
                         ArrayData::Object(v) => {
                             let mut n = v.clone();
                             n.resize(new_len, 0);
                             ArrayData::Object(n)
                         }
-                        other => other.clone(),
                     };
                     Some(DalvikObject::Array {
                         element_type: elem_type,

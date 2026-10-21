@@ -481,7 +481,7 @@ fn execute_method_internal(
                 Opcode::CmplFloat | Opcode::CmpgFloat => {
                     let fa = f32::from_bits(frame.get_reg(insn.vb));
                     let fb = f32::from_bits(frame.get_reg(insn.vc));
-                    let res = if fa.is_nan() || fb.is_nan() {
+                    let res: i32 = if fa.is_nan() || fb.is_nan() {
                         if insn.opcode == Opcode::CmplFloat { -1 } else { 1 }
                     } else if fa > fb {
                         1
@@ -496,7 +496,7 @@ fn execute_method_internal(
                 Opcode::CmplDouble | Opcode::CmpgDouble => {
                     let fa = f64::from_bits(frame.get_wide(insn.vb));
                     let fb = f64::from_bits(frame.get_wide(insn.vc));
-                    let res = if fa.is_nan() || fb.is_nan() {
+                    let res: i32 = if fa.is_nan() || fb.is_nan() {
                         if insn.opcode == Opcode::CmplDouble { -1 } else { 1 }
                     } else if fa > fb {
                         1
@@ -511,7 +511,7 @@ fn execute_method_internal(
                 Opcode::CmpLong => {
                     let la = frame.get_wide(insn.vb) as i64;
                     let lb = frame.get_wide(insn.vc) as i64;
-                    let res = match la.cmp(&lb) {
+                    let res: i32 = match la.cmp(&lb) {
                         std::cmp::Ordering::Greater => 1,
                         std::cmp::Ordering::Less => -1,
                         std::cmp::Ordering::Equal => 0,
@@ -740,16 +740,20 @@ fn execute_method_internal(
                 | Opcode::SgetShort => {
                     let (cls, _, field_name) = dex.get_field(insn.index)
                         .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
-                    let _ = ensure_class_initialized(vm, cls);
-                    let val = vm.get_static_field(cls, field_name);
+                    let decl_cls = vm.find_static_field_declaring_class(cls, field_name)
+                        .unwrap_or_else(|| cls.to_string());
+                    let _ = ensure_class_initialized(vm, &decl_cls);
+                    let val = vm.get_static_field(&decl_cls, field_name);
                     frame.set_reg(insn.va, val as u32);
                 }
 
                 Opcode::SgetWide => {
                     let (cls, _, field_name) = dex.get_field(insn.index)
                         .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
-                    let _ = ensure_class_initialized(vm, cls);
-                    let val = vm.get_static_field(cls, field_name);
+                    let decl_cls = vm.find_static_field_declaring_class(cls, field_name)
+                        .unwrap_or_else(|| cls.to_string());
+                    let _ = ensure_class_initialized(vm, &decl_cls);
+                    let val = vm.get_static_field(&decl_cls, field_name);
                     frame.set_wide(insn.va, val);
                 }
 
@@ -762,16 +766,20 @@ fn execute_method_internal(
                     let val = frame.get_reg(insn.va) as u64;
                     let (cls, _, field_name) = dex.get_field(insn.index)
                         .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
-                    let _ = ensure_class_initialized(vm, cls);
-                    vm.set_static_field(cls, field_name, val);
+                    let decl_cls = vm.find_static_field_declaring_class(cls, field_name)
+                        .unwrap_or_else(|| cls.to_string());
+                    let _ = ensure_class_initialized(vm, &decl_cls);
+                    vm.set_static_field(&decl_cls, field_name, val);
                 }
 
                 Opcode::SputWide => {
                     let val = frame.get_wide(insn.va);
                     let (cls, _, field_name) = dex.get_field(insn.index)
                         .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
-                    let _ = ensure_class_initialized(vm, cls);
-                    vm.set_static_field(cls, field_name, val);
+                    let decl_cls = vm.find_static_field_declaring_class(cls, field_name)
+                        .unwrap_or_else(|| cls.to_string());
+                    let _ = ensure_class_initialized(vm, &decl_cls);
+                    vm.set_static_field(&decl_cls, field_name, val);
                 }
 
                 Opcode::InvokeVirtual

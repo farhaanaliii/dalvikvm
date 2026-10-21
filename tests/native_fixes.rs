@@ -350,3 +350,87 @@ fn test_embedded_resource_help_txt() {
         panic!("Expected stream object");
     }
 }
+
+#[test]
+fn test_arrays_hash_code_primitive_and_object() {
+    use dalvikvm::native::invoke_native;
+    let mut vm = Vm::new();
+
+    let char_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: "[C".to_string(),
+        data: ArrayData::Char(vec!['a' as u16, 'b' as u16, 'c' as u16]),
+    });
+    let res = invoke_native(&mut vm, "java/util/Arrays", "hashCode", "IL", None, true, &[char_arr]);
+    assert_eq!(res.unwrap(), Some(126145));
+
+    let int_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: "[I".to_string(),
+        data: ArrayData::Int(vec![1, 2, 3]),
+    });
+    let res_int = invoke_native(&mut vm, "java/util/Arrays", "hashCode", "IL", None, true, &[int_arr]);
+    assert_eq!(res_int.unwrap(), Some(30817));
+}
+
+#[test]
+fn test_string_builder_char_array_ops_and_value_of() {
+    use dalvikvm::native::invoke_native;
+    let mut vm = Vm::new();
+
+    let sb_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/lang/StringBuilder;".to_string(),
+        fields: HashMap::new(),
+    });
+
+    let chars = vec!['H' as u16, 'e' as u16, 'l' as u16, 'l' as u16, 'o' as u16];
+    let arr_id = vm.heap.alloc(DalvikObject::Array {
+        element_type: "[C".to_string(),
+        data: ArrayData::Char(chars),
+    });
+
+    let append_res = invoke_native(
+        &mut vm,
+        "java/lang/StringBuilder",
+        "append",
+        "LL",
+        Some("([C)Ljava/lang/StringBuilder;"),
+        false,
+        &[sb_id, arr_id],
+    );
+    assert_eq!(append_res.unwrap(), Some(sb_id as u64));
+
+    let len_res = invoke_native(&mut vm, "java/lang/StringBuilder", "length", "I", None, false, &[sb_id]);
+    assert_eq!(len_res.unwrap(), Some(5));
+
+    let dst_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: "[C".to_string(),
+        data: ArrayData::Char(vec![0; 5]),
+    });
+    let get_chars_res = invoke_native(
+        &mut vm,
+        "java/lang/StringBuilder",
+        "getChars",
+        "VII[CI",
+        Some("(II[CI)V"),
+        false,
+        &[sb_id, 0, 5, dst_arr, 0],
+    );
+    assert!(get_chars_res.is_ok());
+    if let Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) = vm.heap.get(dst_arr) {
+        let s: String = c.iter().map(|&x| char::from_u32(x as u32).unwrap()).collect();
+        assert_eq!(s, "Hello");
+    } else {
+        panic!("Expected char array");
+    }
+
+    let val_res = invoke_native(
+        &mut vm,
+        "java/lang/String",
+        "valueOf",
+        "LL",
+        Some("([C)Ljava/lang/String;"),
+        true,
+        &[arr_id],
+    );
+    let str_id = val_res.unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(str_id), Some("Hello"));
+}

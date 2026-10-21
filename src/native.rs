@@ -112,6 +112,9 @@ pub fn invoke_native(
         }
         "toString" => {
             let this_id = args.first().copied().unwrap_or(0);
+            if let Some(DalvikObject::String(_)) = vm.heap.get(this_id) {
+                return Ok(Some(this_id as u64));
+            }
             if clean_class == "java/util/jar/Attributes$Name" {
                 if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
                     if let Some(&name_id) = fields.get("name") {

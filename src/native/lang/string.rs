@@ -76,15 +76,43 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(ctx.ok_void())
         }
-        ("java/lang/StringBuilder", "append") => {
+        ("java/lang/StringBuilder", "append") | ("java/lang/StringBuffer", "append") => {
             let this_id = ctx.arg(0);
             let rest_args = if ctx.args.len() > 1 { &ctx.args[1..] } else { &[] };
-            let append_str = if ctx.shorty.starts_with("LL") || ctx.shorty == "L" {
+            let append_str = if ctx.sig == Some("([C)Ljava/lang/StringBuilder;") || ctx.sig == Some("([C)Ljava/lang/StringBuffer;") {
+                let arr_id = rest_args.first().copied().unwrap_or(0);
+                match ctx.vm.heap.get(arr_id) {
+                    Some(DalvikObject::Array { data, .. }) => match data {
+                        ArrayData::Char(c) => c.iter().map(|&ch| char::from_u32(ch as u32).unwrap_or('\u{FFFD}')).collect(),
+                        ArrayData::Short(s) => s.iter().map(|&ch| char::from_u32((ch as u16) as u32).unwrap_or('\u{FFFD}')).collect(),
+                        _ => String::new(),
+                    },
+                    _ => "null".to_string(),
+                }
+            } else if ctx.sig == Some("([CII)Ljava/lang/StringBuilder;") || ctx.sig == Some("([CII)Ljava/lang/StringBuffer;") {
+                let arr_id = rest_args.first().copied().unwrap_or(0);
+                let offset = rest_args.get(1).copied().unwrap_or(0) as usize;
+                let len = rest_args.get(2).copied().unwrap_or(0) as usize;
+                match ctx.vm.heap.get(arr_id) {
+                    Some(DalvikObject::Array { data, .. }) => match data {
+                        ArrayData::Char(c) => c.iter().skip(offset).take(len).map(|&ch| char::from_u32(ch as u32).unwrap_or('\u{FFFD}')).collect(),
+                        ArrayData::Short(s) => s.iter().skip(offset).take(len).map(|&ch| char::from_u32((ch as u16) as u32).unwrap_or('\u{FFFD}')).collect(),
+                        _ => String::new(),
+                    },
+                    _ => String::new(),
+                }
+            } else if ctx.shorty == "LL" || ctx.shorty.starts_with("LL") {
                 let obj_id = rest_args.first().copied().unwrap_or(0);
                 if obj_id == 0 {
                     "null".to_string()
                 } else if let Some(s) = ctx.vm.heap.get_string(obj_id) {
                     s.to_string()
+                } else if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get(obj_id) {
+                    match data {
+                        ArrayData::Char(c) => c.iter().map(|&ch| char::from_u32(ch as u32).unwrap_or('\u{FFFD}')).collect(),
+                        ArrayData::Short(s) => s.iter().map(|&ch| char::from_u32((ch as u16) as u32).unwrap_or('\u{FFFD}')).collect(),
+                        _ => format_arg(ctx.vm, ctx.shorty, rest_args),
+                    }
                 } else if let Ok(s_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, "toString", &[]) {
                     ctx.vm.heap.get_string(s_id as u32).unwrap_or("").to_string()
                 } else {
@@ -109,7 +137,100 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(ctx.ok_val(this_id as u64))
         }
-        ("java/lang/StringBuilder", "toString") => {
+        ("java/lang/StringBuilder", "length") | ("java/lang/StringBuffer", "length") => {
+            let this_id = ctx.arg(0);
+            let len = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                if let Some(&str_id) = fields.get("value") {
+                    ctx.vm.heap.get_string(str_id).map(|s| s.encode_utf16().count()).unwrap_or(0)
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            Some(ctx.ok_val(len as u64))
+        }
+        ("java/lang/StringBuilder", "getChars") | ("java/lang/StringBuffer", "getChars") => {
+            let this_id = ctx.arg(0);
+            let src_begin = ctx.arg(1) as usize;
+            let src_end = ctx.arg(2) as usize;
+            let dst_id = ctx.arg(3);
+            let dst_begin = ctx.arg(4) as usize;
+            let s = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                if let Some(&str_id) = fields.get("value") {
+                    ctx.vm.heap.get_string(str_id).unwrap_or("").to_string()
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            };
+            let chars: Vec<u16> = s.encode_utf16().collect();
+            if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get_mut(dst_id) {
+                let count = if src_end >= src_begin { src_end - src_begin } else { 0 };
+                match data {
+                    ArrayData::Char(dst) => {
+                        for i in 0..count {
+                            if src_begin + i < chars.len() && dst_begin + i < dst.len() {
+                                dst[dst_begin + i] = chars[src_begin + i];
+                            }
+                        }
+                    }
+                    ArrayData::Short(dst) => {
+                        for i in 0..count {
+                            if src_begin + i < chars.len() && dst_begin + i < dst.len() {
+                                dst[dst_begin + i] = chars[src_begin + i] as i16;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Some(ctx.ok_void())
+        }
+        ("java/lang/StringBuilder", "setLength") | ("java/lang/StringBuffer", "setLength") => {
+            let this_id = ctx.arg(0);
+            let new_len = ctx.arg(1) as usize;
+            let mut s = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                if let Some(&str_id) = fields.get("value") {
+                    ctx.vm.heap.get_string(str_id).unwrap_or("").to_string()
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            };
+            let chars: Vec<u16> = s.encode_utf16().collect();
+            if new_len < chars.len() {
+                s = String::from_utf16_lossy(&chars[..new_len]);
+            } else if new_len > chars.len() {
+                let mut extended = chars;
+                extended.resize(new_len, 0);
+                s = String::from_utf16_lossy(&extended);
+            }
+            let str_id = ctx.vm.heap.alloc_string(&s);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("value".to_string(), str_id);
+            }
+            Some(ctx.ok_void())
+        }
+        ("java/lang/StringBuilder", "charAt") | ("java/lang/StringBuffer", "charAt") => {
+            let this_id = ctx.arg(0);
+            let index = ctx.arg(1) as usize;
+            let ch = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                if let Some(&str_id) = fields.get("value") {
+                    ctx.vm.heap.get_string(str_id)
+                        .and_then(|s| s.encode_utf16().nth(index))
+                        .unwrap_or(0)
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            Some(ctx.ok_val(ch as u64))
+        }
+        ("java/lang/StringBuilder", "toString") | ("java/lang/StringBuffer", "toString") => {
             let this_id = ctx.arg(0);
             let mut result_id = 0;
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -141,6 +262,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => {
                         c.iter().map(|&ch| char::from_u32(ch as u32).unwrap_or('\u{FFFD}')).collect()
                     }
+                    Some(DalvikObject::Array { data: ArrayData::Short(s), .. }) => {
+                        s.iter().map(|&ch| char::from_u32((ch as u16) as u32).unwrap_or('\u{FFFD}')).collect()
+                    }
                     _ => String::new(),
                 }
             } else if ctx.args.len() == 3 {
@@ -149,6 +273,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
                         let u8_vec: Vec<u8> = b.iter().map(|&x| x as u8).collect();
                         String::from_utf8_lossy(&u8_vec).into_owned()
+                    }
+                    Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => {
+                        c.iter().map(|&ch| char::from_u32(ch as u32).unwrap_or('\u{FFFD}')).collect()
+                    }
+                    Some(DalvikObject::Array { data: ArrayData::Short(s), .. }) => {
+                        s.iter().map(|&ch| char::from_u32((ch as u16) as u32).unwrap_or('\u{FFFD}')).collect()
                     }
                     _ => String::new(),
                 }
@@ -165,6 +295,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             .skip(offset)
                             .take(count)
                             .map(|&c| char::from_u32(c as u32).unwrap_or('\u{FFFD}'))
+                            .collect()
+                    }
+                    Some(DalvikObject::Array { data: ArrayData::Short(s), .. }) => {
+                        s
+                            .iter()
+                            .skip(offset)
+                            .take(count)
+                            .map(|&c| char::from_u32((c as u16) as u32).unwrap_or('\u{FFFD}'))
                             .collect()
                     }
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
@@ -222,6 +360,50 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_void())
         }
         ("java/lang/String", "valueOf") => {
+            if ctx.sig == Some("([C)Ljava/lang/String;") || (ctx.shorty == "LL" && ctx.args.len() == 1) {
+                let arr_id = ctx.arg(0);
+                if arr_id == 0 {
+                    let id = ctx.vm.heap.alloc_string("null");
+                    return Some(ctx.ok_val(id as u64));
+                }
+                if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get(arr_id) {
+                    let s: String = match data {
+                        ArrayData::Char(c) => c.iter().map(|&ch| char::from_u32(ch as u32).unwrap_or('\u{FFFD}')).collect(),
+                        ArrayData::Short(s) => s.iter().map(|&ch| char::from_u32((ch as u16) as u32).unwrap_or('\u{FFFD}')).collect(),
+                        ArrayData::Byte(b) => {
+                            let u8_vec: Vec<u8> = b.iter().map(|&x| x as u8).collect();
+                            String::from_utf8_lossy(&u8_vec).into_owned()
+                        }
+                        _ => String::new(),
+                    };
+                    let id = ctx.vm.heap.alloc_string(&s);
+                    return Some(ctx.ok_val(id as u64));
+                }
+            }
+            if ctx.sig == Some("([CII)Ljava/lang/String;") || (ctx.shorty == "LLII" && ctx.args.len() >= 3) {
+                let arr_id = ctx.arg(0);
+                let offset = ctx.arg(1) as usize;
+                let count = ctx.arg(2) as usize;
+                let s: String = match ctx.vm.heap.get(arr_id) {
+                    Some(DalvikObject::Array { data, .. }) => match data {
+                        ArrayData::Char(c) => c.iter().skip(offset).take(count).map(|&ch| char::from_u32(ch as u32).unwrap_or('\u{FFFD}')).collect(),
+                        ArrayData::Short(s) => s.iter().skip(offset).take(count).map(|&ch| char::from_u32((ch as u16) as u32).unwrap_or('\u{FFFD}')).collect(),
+                        ArrayData::Byte(b) => {
+                            let end = (offset + count).min(b.len());
+                            if offset < b.len() {
+                                let u8_vec: Vec<u8> = b[offset..end].iter().map(|&x| x as u8).collect();
+                                String::from_utf8_lossy(&u8_vec).into_owned()
+                            } else {
+                                String::new()
+                            }
+                        }
+                        _ => String::new(),
+                    },
+                    _ => String::new(),
+                };
+                let id = ctx.vm.heap.alloc_string(&s);
+                return Some(ctx.ok_val(id as u64));
+            }
             if ctx.shorty == "LL" || ctx.shorty.starts_with("LL") {
                 let obj_id = ctx.arg(0);
                 if obj_id == 0 {
@@ -245,6 +427,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let text = format_arg(ctx.vm, ctx.shorty, ctx.args);
             let id = ctx.vm.heap.alloc_string(&text);
             Some(ctx.ok_val(id as u64))
+        }
+        ("java/lang/String", "toString") => {
+            let this_id = ctx.this();
+            Some(ctx.ok_val(this_id as u64))
         }
         ("java/lang/String", "format") => {
             let (fmt_id, varargs_id) = if ctx.args.len() >= 3 && ctx.vm.heap.get_string(ctx.args[0]).is_none() {

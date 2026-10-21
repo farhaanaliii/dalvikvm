@@ -999,7 +999,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let _ = std::io::stderr().flush();
             let code = ctx.arg_i32(0);
             if code != 0 {
-                eprintln!("[dalvikvm] System.exit({}) called from:", code);
+                eprintln!("[dalvikvm] System.exit({}) called from:\n{}", code, ctx.vm.format_stack_trace());
                 if let Some(ex_id) = ctx.vm.caught_exception {
                     eprintln!("[dalvikvm] Last caught exception:");
                     eprint!("{}", ctx.vm.format_exception(ex_id));
