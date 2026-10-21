@@ -398,11 +398,12 @@ impl Vm {
             enum_values.insert(class.to_string(), ids);
         }
 
-        let sep_id = heap.alloc_string("/");
+        let sep_id = heap.alloc_string(&std::path::MAIN_SEPARATOR.to_string());
         set_static("Ljava/io/File;", "separator", sep_id as u64);
-        set_static("Ljava/io/File;", "separatorChar", '/' as u64);
-        set_static("Ljava/io/File;", "pathSeparatorChar", ':' as u64);
-        let path_sep_id = heap.alloc_string(":");
+        set_static("Ljava/io/File;", "separatorChar", std::path::MAIN_SEPARATOR as u64);
+        let path_sep_char = if cfg!(windows) { ';' } else { ':' };
+        set_static("Ljava/io/File;", "pathSeparatorChar", path_sep_char as u64);
+        let path_sep_id = heap.alloc_string(&path_sep_char.to_string());
         set_static("Ljava/io/File;", "pathSeparator", path_sep_id as u64);
 
         for (field, charset) in [("UTF_8", "UTF-8"), ("US_ASCII", "US-ASCII")] {
