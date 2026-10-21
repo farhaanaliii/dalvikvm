@@ -2195,6 +2195,66 @@ fn test_atomic_operations() {
     assert_eq!(cur_b, 1);
 }
 
+#[test]
+fn test_thread_pool_executor_and_locks() {
+    use dalvikvm::native::invoke_native;
+    use dalvikvm::vm::{DalvikObject, Vm};
+
+    let mut vm = Vm::new();
+    let pool_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/concurrent/ThreadPoolExecutor;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+
+    let shutdown_res = invoke_native(
+        &mut vm,
+        "java/util/concurrent/ThreadPoolExecutor",
+        "shutdownNow",
+        "V",
+        Some("()V"),
+        false,
+        &[pool_id],
+    );
+    assert!(shutdown_res.is_ok());
+
+    let rw_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/concurrent/locks/ReentrantReadWriteLock;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+    let lock_id = invoke_native(
+        &mut vm,
+        "java/util/concurrent/locks/ReentrantReadWriteLock",
+        "readLock",
+        "L",
+        Some("()Ljava/util/concurrent/locks/Lock;"),
+        false,
+        &[rw_id],
+    ).unwrap().unwrap() as u32;
+    assert_ne!(lock_id, 0);
+
+    let lock_res = invoke_native(
+        &mut vm,
+        "java/util/concurrent/locks/Lock",
+        "lock",
+        "V",
+        Some("()V"),
+        false,
+        &[lock_id],
+    );
+    assert!(lock_res.is_ok());
+
+    let phaser_res = invoke_native(
+        &mut vm,
+        "java/util/concurrent/Phaser",
+        "arriveAndAwaitAdvance",
+        "I",
+        Some("()I"),
+        false,
+        &[0],
+    );
+    assert!(phaser_res.is_ok());
+}
+
 
 
 

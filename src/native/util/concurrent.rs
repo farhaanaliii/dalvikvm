@@ -421,7 +421,23 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             });
             Some(Ok(Some(id as u64)))
         }
-        ("java/util/concurrent/ExecutorService", "submit") => {
+        ("java/util/concurrent/Executor", "execute")
+        | ("java/util/concurrent/ExecutorService", "execute")
+        | ("java/util/concurrent/AbstractExecutorService", "execute")
+        | ("java/util/concurrent/ThreadPoolExecutor", "execute")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "execute") => {
+            let task_id = ctx.arg(1);
+            if task_id != 0 {
+                if let Err(e) = invoke_instance_method(ctx.vm, task_id, "run", &[]) {
+                    return Some(Err(e));
+                }
+            }
+            Some(Ok(None))
+        }
+        ("java/util/concurrent/ExecutorService", "submit")
+        | ("java/util/concurrent/AbstractExecutorService", "submit")
+        | ("java/util/concurrent/ThreadPoolExecutor", "submit")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "submit") => {
             let task_id = ctx.arg(1);
             let is_callable = ctx.sig.map_or(false, |s| s.contains("Callable"));
             let result = if is_callable {
@@ -430,8 +446,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     Err(e) => return Some(Err(e)),
                 }
             } else {
-                if let Err(e) = invoke_instance_method(ctx.vm, task_id, "run", &[]) {
-                    return Some(Err(e));
+                if task_id != 0 {
+                    if let Err(e) = invoke_instance_method(ctx.vm, task_id, "run", &[]) {
+                        return Some(Err(e));
+                    }
                 }
                 0
             };
@@ -444,15 +462,57 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             });
             Some(Ok(Some(id as u64)))
         }
-        ("java/util/concurrent/ExecutorService", "execute") => {
+        ("java/util/concurrent/ExecutorService", "shutdown")
+        | ("java/util/concurrent/ExecutorService", "shutdownNow")
+        | ("java/util/concurrent/AbstractExecutorService", "shutdown")
+        | ("java/util/concurrent/AbstractExecutorService", "shutdownNow")
+        | ("java/util/concurrent/ThreadPoolExecutor", "shutdown")
+        | ("java/util/concurrent/ThreadPoolExecutor", "shutdownNow")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "shutdown")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "shutdownNow") => Some(Ok(None)),
+        ("java/util/concurrent/ExecutorService", "awaitTermination")
+        | ("java/util/concurrent/AbstractExecutorService", "awaitTermination")
+        | ("java/util/concurrent/ThreadPoolExecutor", "awaitTermination")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "awaitTermination") => {
+            Some(Ok(Some(1)))
+        }
+        ("java/util/concurrent/ExecutorService", "isShutdown")
+        | ("java/util/concurrent/AbstractExecutorService", "isShutdown")
+        | ("java/util/concurrent/ThreadPoolExecutor", "isShutdown")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "isShutdown")
+        | ("java/util/concurrent/ExecutorService", "isTerminated")
+        | ("java/util/concurrent/AbstractExecutorService", "isTerminated")
+        | ("java/util/concurrent/ThreadPoolExecutor", "isTerminated")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "isTerminated") => {
+            Some(Ok(Some(1)))
+        }
+        ("java/util/concurrent/ThreadPoolExecutor$CallerRunsPolicy", "rejectedExecution")
+        | ("java/util/concurrent/RejectedExecutionHandler", "rejectedExecution") => {
             let task_id = ctx.arg(1);
-            if let Err(e) = invoke_instance_method(ctx.vm, task_id, "run", &[]) {
-                return Some(Err(e));
+            if task_id != 0 {
+                if let Err(e) = invoke_instance_method(ctx.vm, task_id, "run", &[]) {
+                    return Some(Err(e));
+                }
             }
             Some(Ok(None))
         }
-        ("java/util/concurrent/ExecutorService", "shutdown")
-        | ("java/util/concurrent/ExecutorService", "shutdownNow") => Some(Ok(None)),
+        ("java/util/concurrent/Phaser", "register")
+        | ("java/util/concurrent/Phaser", "arriveAndAwaitAdvance")
+        | ("java/util/concurrent/Phaser", "arriveAndDeregister")
+        | ("java/util/concurrent/Phaser", "arrive") => Some(Ok(Some(0))),
+        ("java/util/concurrent/locks/ReadWriteLock", "readLock")
+        | ("java/util/concurrent/locks/ReadWriteLock", "writeLock")
+        | ("java/util/concurrent/locks/ReentrantReadWriteLock", "readLock")
+        | ("java/util/concurrent/locks/ReentrantReadWriteLock", "writeLock") => {
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/concurrent/locks/Lock;".to_string(),
+                fields: std::collections::HashMap::new(),
+            });
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/util/concurrent/locks/Lock", "lock")
+        | ("java/util/concurrent/locks/Lock", "unlock") => Some(Ok(None)),
+        ("java/util/concurrent/locks/Lock", "tryLock") => Some(Ok(Some(1))),
         ("java/util/concurrent/Future", "get")
         | ("java/util/concurrent/FutureTask", "get") => {
             let this_id = ctx.this();
