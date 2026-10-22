@@ -196,6 +196,26 @@ pub struct VerboseFlags {
     pub jit: bool,
 }
 
+#[derive(Clone, Copy)]
+pub struct CallStackFrame {
+    pub class_name: *const str,
+    pub method_name: *const str,
+    pub pc: usize,
+    pub debug_info_off: u32,
+}
+
+impl CallStackFrame {
+    #[inline(always)]
+    pub fn class_name(&self) -> &str {
+        unsafe { &*self.class_name }
+    }
+
+    #[inline(always)]
+    pub fn method_name(&self) -> &str {
+        unsafe { &*self.method_name }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct StackFrameInfo {
     pub class_name: String,
@@ -219,7 +239,7 @@ pub struct Vm {
     pub initialized_classes: std::collections::HashSet<String>,
     pub enum_values: HashMap<String, Vec<ObjectId>>,
     pub class_objects: HashMap<String, ObjectId>,
-    pub call_stack: Vec<StackFrameInfo>,
+    pub call_stack: Vec<CallStackFrame>,
     pub exception_traces: HashMap<ObjectId, Vec<StackFrameInfo>>,
     pub inline_cache: HashMap<(usize, usize), InlineCacheEntry>,
     pub register_pool: Vec<Vec<u32>>,
@@ -569,22 +589,25 @@ impl Vm {
         id
     }
 
+    #[inline(always)]
     pub fn push_frame(&mut self, class_name: &str, method_name: &str, debug_info_off: u32) {
-        self.call_stack.push(StackFrameInfo {
-            class_name: class_name.to_string(),
-            method_name: method_name.to_string(),
+        self.call_stack.push(CallStackFrame {
+            class_name: class_name as *const str,
+            method_name: method_name as *const str,
             pc: 0,
             debug_info_off,
         });
         self.call_depth = self.call_stack.len();
     }
 
+    #[inline(always)]
     pub fn update_top_pc(&mut self, pc: usize) {
         if let Some(top) = self.call_stack.last_mut() {
             top.pc = pc;
         }
     }
 
+    #[inline(always)]
     pub fn pop_frame(&mut self) {
         self.call_stack.pop();
         self.call_depth = self.call_stack.len();
@@ -592,7 +615,12 @@ impl Vm {
 
     pub fn record_exception_trace(&mut self, ex_id: ObjectId) {
         if !self.exception_traces.contains_key(&ex_id) {
-            let mut frames = self.call_stack.clone();
+            let mut frames: Vec<StackFrameInfo> = self.call_stack.iter().map(|f| StackFrameInfo {
+                class_name: f.class_name().to_string(),
+                method_name: f.method_name().to_string(),
+                pc: f.pc,
+                debug_info_off: f.debug_info_off,
+            }).collect();
             while let Some(top) = frames.last() {
                 if top.method_name == "<init>" {
                     frames.pop();
@@ -601,18 +629,23 @@ impl Vm {
                 }
             }
             if frames.is_empty() {
-                frames = self.call_stack.clone();
+                frames = self.call_stack.iter().map(|f| StackFrameInfo {
+                    class_name: f.class_name().to_string(),
+                    method_name: f.method_name().to_string(),
+                    pc: f.pc,
+                    debug_info_off: f.debug_info_off,
+                }).collect();
             }
             self.exception_traces.insert(ex_id, frames);
         }
     }
 
-    pub fn resolve_frame_location(&self, frame: &StackFrameInfo) -> (String, Option<u32>) {
-        let clean_cls = frame.class_name.trim_matches(['L', ';']).replace('/', ".");
+    pub fn resolve_location(&self, class_name: &str, debug_info_off: u32, pc: usize) -> (String, Option<u32>) {
+        let clean_cls = class_name.trim_matches(['L', ';']).replace('/', ".");
         for dex in &self.dex_files {
-            if let Some(src) = dex.get_source_file(&frame.class_name) {
-                let line = if frame.debug_info_off != 0 {
-                    dex.get_line_number(frame.debug_info_off, frame.pc)
+            if let Some(src) = dex.get_source_file(class_name) {
+                let line = if debug_info_off != 0 {
+                    dex.get_line_number(debug_info_off, pc)
                 } else {
                     None
                 };
@@ -624,21 +657,33 @@ impl Vm {
         (default_source, None)
     }
 
-    pub fn format_frame(&self, frame: &StackFrameInfo) -> String {
-        let clean_cls = frame.class_name.trim_matches(['L', ';']).replace('/', ".");
-        let (source_file, line_num) = self.resolve_frame_location(frame);
+    pub fn resolve_frame_location(&self, frame: &StackFrameInfo) -> (String, Option<u32>) {
+        self.resolve_location(&frame.class_name, frame.debug_info_off, frame.pc)
+    }
+
+    pub fn format_frame_info(&self, class_name: &str, method_name: &str, debug_info_off: u32, pc: usize) -> String {
+        let clean_cls = class_name.trim_matches(['L', ';']).replace('/', ".");
+        let (source_file, line_num) = self.resolve_location(class_name, debug_info_off, pc);
         let loc = match line_num {
             Some(line) => format!("{}:{}", source_file, line),
             None if !source_file.is_empty() => source_file,
             None => "Unknown Source".to_string(),
         };
-        format!("\tat {}.{}({}) [pc {}]\n", clean_cls, frame.method_name, loc, frame.pc)
+        format!("\tat {}.{}({}) [pc {}]\n", clean_cls, method_name, loc, pc)
+    }
+
+    pub fn format_frame(&self, frame: &StackFrameInfo) -> String {
+        self.format_frame_info(&frame.class_name, &frame.method_name, frame.debug_info_off, frame.pc)
+    }
+
+    pub fn format_call_frame(&self, frame: &CallStackFrame) -> String {
+        self.format_frame_info(frame.class_name(), frame.method_name(), frame.debug_info_off, frame.pc)
     }
 
     pub fn format_stack_trace(&self) -> String {
         let mut s = String::new();
         for frame in self.call_stack.iter().rev() {
-            s.push_str(&self.format_frame(frame));
+            s.push_str(&self.format_call_frame(frame));
         }
         s
     }
@@ -836,7 +881,7 @@ impl Vm {
         }
         out.push_str("  dalvik stack:\n");
         for f in self.call_stack.iter().rev() {
-            out.push_str(&self.format_frame(f));
+            out.push_str(&self.format_call_frame(f));
         }
         out
     }

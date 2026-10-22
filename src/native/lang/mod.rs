@@ -873,7 +873,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     return Some(ctx.ok_val(arr_id as u64));
                 }
             }
-            let frames = ctx.vm.exception_traces.get(&this_id).cloned().unwrap_or_else(|| ctx.vm.call_stack.clone());
+            let frames: Vec<crate::vm::StackFrameInfo> = ctx.vm.exception_traces.get(&this_id).cloned().unwrap_or_else(|| {
+                ctx.vm.call_stack.iter().map(|f| crate::vm::StackFrameInfo {
+                    class_name: f.class_name().to_string(),
+                    method_name: f.method_name().to_string(),
+                    pc: f.pc,
+                    debug_info_off: f.debug_info_off,
+                }).collect()
+            });
             let mut elem_ids = Vec::with_capacity(frames.len());
             for f in frames.iter().rev() {
                 let clean_cls = f.class_name.trim_matches(['L', ';']).replace('/', ".");
