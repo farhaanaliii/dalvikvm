@@ -314,12 +314,12 @@ pub enum InlineTarget {
         code: Arc<CodeItem>,
         proto: ProtoId,
     },
-    Native(String),
+    Native(Arc<str>),
 }
 
 #[derive(Clone)]
 pub struct InlineCacheEntry {
-    pub class_name: String,
+    pub class_name: Arc<str>,
     pub target: InlineTarget,
 }
 

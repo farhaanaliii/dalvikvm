@@ -475,6 +475,7 @@ fn execute_method_internal(
 
                     if let Some(target_pc) = find_catch_handler(dex, &frame.code, pc_before, &ex_class) {
                         frame.pc = target_pc;
+                        insn_idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
                         continue;
                     }
 
@@ -487,7 +488,9 @@ fn execute_method_internal(
                 }
 
                 Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 => {
-                    frame.pc = (pc_before as i64 + insn.literal) as usize;
+                    frame.pc = insn.target_pc as usize;
+                    insn_idx = insn.target_idx as usize;
+                    continue;
                 }
 
                 Opcode::PackedSwitch => {
@@ -505,7 +508,10 @@ fn execute_method_internal(
                         0
                     };
                     if target_offset != 0 {
-                        frame.pc = (pc_before as i64 + target_offset as i64) as usize;
+                        let target_pc = (pc_before as i64 + target_offset as i64) as usize;
+                        frame.pc = target_pc;
+                        insn_idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
+                        continue;
                     }
                 }
 
@@ -528,7 +534,10 @@ fn execute_method_internal(
                         }
                     }
                     if let Some(target_offset) = matched_target {
-                        frame.pc = (pc_before as i64 + target_offset as i64) as usize;
+                        let target_pc = (pc_before as i64 + target_offset as i64) as usize;
+                        frame.pc = target_pc;
+                        insn_idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
+                        continue;
                     }
                 }
 
@@ -575,63 +584,87 @@ fn execute_method_internal(
 
                 Opcode::IfEq => {
                     if frame.get_reg(insn.va) == frame.get_reg(insn.vb) {
-                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                        frame.pc = insn.target_pc as usize;
+                        insn_idx = insn.target_idx as usize;
+                        continue;
                     }
                 }
                 Opcode::IfNe => {
                     if frame.get_reg(insn.va) != frame.get_reg(insn.vb) {
-                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                        frame.pc = insn.target_pc as usize;
+                        insn_idx = insn.target_idx as usize;
+                        continue;
                     }
                 }
                 Opcode::IfLt => {
                     if (frame.get_reg(insn.va) as i32) < (frame.get_reg(insn.vb) as i32) {
-                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                        frame.pc = insn.target_pc as usize;
+                        insn_idx = insn.target_idx as usize;
+                        continue;
                     }
                 }
                 Opcode::IfGe => {
                     if (frame.get_reg(insn.va) as i32) >= (frame.get_reg(insn.vb) as i32) {
-                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                        frame.pc = insn.target_pc as usize;
+                        insn_idx = insn.target_idx as usize;
+                        continue;
                     }
                 }
                 Opcode::IfGt => {
                     if (frame.get_reg(insn.va) as i32) > (frame.get_reg(insn.vb) as i32) {
-                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                        frame.pc = insn.target_pc as usize;
+                        insn_idx = insn.target_idx as usize;
+                        continue;
                     }
                 }
                 Opcode::IfLe => {
                     if (frame.get_reg(insn.va) as i32) <= (frame.get_reg(insn.vb) as i32) {
-                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                        frame.pc = insn.target_pc as usize;
+                        insn_idx = insn.target_idx as usize;
+                        continue;
                     }
                 }
 
                 Opcode::IfEqz => {
                     if frame.get_reg(insn.va) == 0 {
-                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                        frame.pc = insn.target_pc as usize;
+                        insn_idx = insn.target_idx as usize;
+                        continue;
                     }
                 }
                 Opcode::IfNez => {
                     if frame.get_reg(insn.va) != 0 {
-                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                        frame.pc = insn.target_pc as usize;
+                        insn_idx = insn.target_idx as usize;
+                        continue;
                     }
                 }
                 Opcode::IfLtz => {
                     if (frame.get_reg(insn.va) as i32) < 0 {
-                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                        frame.pc = insn.target_pc as usize;
+                        insn_idx = insn.target_idx as usize;
+                        continue;
                     }
                 }
                 Opcode::IfGez => {
                     if (frame.get_reg(insn.va) as i32) >= 0 {
-                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                        frame.pc = insn.target_pc as usize;
+                        insn_idx = insn.target_idx as usize;
+                        continue;
                     }
                 }
                 Opcode::IfGtz => {
                     if (frame.get_reg(insn.va) as i32) > 0 {
-                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                        frame.pc = insn.target_pc as usize;
+                        insn_idx = insn.target_idx as usize;
+                        continue;
                     }
                 }
                 Opcode::IfLez => {
                     if (frame.get_reg(insn.va) as i32) <= 0 {
-                        frame.pc = (pc_before as i64 + insn.literal) as usize;
+                        frame.pc = insn.target_pc as usize;
+                        insn_idx = insn.target_idx as usize;
+                        continue;
                     }
                 }
 
@@ -1432,53 +1465,39 @@ fn dispatch_invoke(
         });
     }
 
-    let mut actual_class: Cow<str> = Cow::Borrowed(target_class);
     if is_polymorphic && !call_args.is_empty() {
         let this_id = call_args[0];
-        match vm.heap.get(this_id) {
-            Some(DalvikObject::Instance { fields, class_name, .. }) => {
-                if fields.contains_key("_is_annotation") {
-                    if target_method == "annotationType" {
-                        let ann_cls = fields.get("_ann_class").copied().unwrap_or(0);
-                        vm.return_val = ann_cls as u64;
-                        return Ok(());
-                    } else if target_method == "toString" {
-                        let s = format!("@{}", class_name);
-                        let str_id = vm.heap.alloc_string(&s);
-                        vm.return_val = str_id as u64;
-                        return Ok(());
-                    } else if target_method == "hashCode" {
-                        vm.return_val = this_id as u64;
-                        return Ok(());
-                    } else if target_method == "equals" {
-                        let other_id = call_args.get(1).copied().unwrap_or(0);
-                        vm.return_val = if this_id == other_id { 1 } else { 0 };
-                        return Ok(());
-                    } else if let Some(&val) = fields.get(target_method) {
-                        let high = fields.get(&format!("{}_high", target_method)).copied().unwrap_or(0);
-                        vm.return_val = (val as u64) | ((high as u64) << 32);
-                        return Ok(());
-                    }
-                }
-                actual_class = Cow::Owned(class_name.clone());
-            }
-            Some(DalvikObject::String(_)) => {
-                if target_method == "toString" {
+        if let Some(DalvikObject::Instance { fields, class_name, .. }) = vm.heap.get(this_id) {
+            if fields.contains_key("_is_annotation") {
+                if target_method == "annotationType" {
+                    let ann_cls = fields.get("_ann_class").copied().unwrap_or(0);
+                    vm.return_val = ann_cls as u64;
+                    return Ok(());
+                } else if target_method == "toString" {
+                    let s = format!("@{}", class_name);
+                    let str_id = vm.heap.alloc_string(&s);
+                    vm.return_val = str_id as u64;
+                    return Ok(());
+                } else if target_method == "hashCode" {
                     vm.return_val = this_id as u64;
                     return Ok(());
+                } else if target_method == "equals" {
+                    let other_id = call_args.get(1).copied().unwrap_or(0);
+                    vm.return_val = if this_id == other_id { 1 } else { 0 };
+                    return Ok(());
+                } else if let Some(&val) = fields.get(target_method) {
+                    let high = fields.get(&format!("{}_high", target_method)).copied().unwrap_or(0);
+                    vm.return_val = (val as u64) | ((high as u64) << 32);
+                    return Ok(());
                 }
-                actual_class = Cow::Borrowed("Ljava/lang/String;");
             }
-            Some(DalvikObject::Array { element_type, .. }) => {
-                actual_class = Cow::Owned(format!("[{}", element_type));
+        } else if target_method == "toString" {
+            if let Some(DalvikObject::String(_)) = vm.heap.get(this_id) {
+                vm.return_val = this_id as u64;
+                return Ok(());
             }
-            Some(DalvikObject::Class(_)) => {
-                actual_class = Cow::Borrowed("Ljava/lang/Class;");
-            }
-            _ => {}
         }
     }
-
 
     let target_sig = dex.get_proto_signature(proto);
     if vm.profiling {
@@ -1488,38 +1507,69 @@ fn dispatch_invoke(
         Arc::as_ptr(&frame.code) as usize,
         frame.pc.saturating_sub(insn.length),
     );
-    let target = match vm.inline_cache.get(&cache_key) {
-        Some(entry) if entry.class_name == actual_class.as_ref() => {
+    let (target, actual_class) = if let Some(entry) = vm.inline_cache.get(&cache_key) {
+        let matches = if !is_polymorphic || call_args.is_empty() {
+            entry.class_name.as_ref() == target_class
+        } else {
+            match vm.heap.get(call_args[0]) {
+                Some(DalvikObject::Instance { class_name, .. }) => class_name.as_str() == entry.class_name.as_ref(),
+                Some(DalvikObject::String(_)) => entry.class_name.as_ref() == "Ljava/lang/String;",
+                Some(DalvikObject::Class(_)) => entry.class_name.as_ref() == "Ljava/lang/Class;",
+                Some(DalvikObject::Array { element_type, .. }) => {
+                    entry.class_name.starts_with('[') && &entry.class_name[1..] == element_type.as_str()
+                }
+                _ => false,
+            }
+        };
+        if matches {
             if vm.profiling {
                 vm.profiler.inline_cache_hits += 1;
             }
-            Some(entry.target.clone())
+            (Some(entry.target.clone()), Arc::clone(&entry.class_name))
+        } else {
+            (None, Arc::from(""))
         }
-        _ => {
-            if vm.profiling {
-                vm.profiler.inline_cache_misses += 1;
-            }
-            let resolved = vm.resolve_method_target(actual_class.as_ref(), target_class, target_method, target_sig);
-            let inline_target = match resolved {
-                crate::vm::ResolvedMethodTarget::Dex { dex: d, code: c, proto: p } => {
-                    Some(InlineTarget::Dex { dex: d, code: c, proto: p })
-                }
-                crate::vm::ResolvedMethodTarget::Native(nat_class) => {
-                    Some(InlineTarget::Native(nat_class))
-                }
-                crate::vm::ResolvedMethodTarget::NotFound => None,
-            };
-            if let Some(ref t) = inline_target {
-                vm.inline_cache.insert(
-                    cache_key,
-                    InlineCacheEntry {
-                        class_name: actual_class.to_string(),
-                        target: t.clone(),
-                    },
-                );
-            }
-            inline_target
+    } else {
+        (None, Arc::from(""))
+    };
+
+    let (target, actual_class) = if let Some(target) = target {
+        (Some(target), actual_class)
+    } else {
+        if vm.profiling {
+            vm.profiler.inline_cache_misses += 1;
         }
+        let actual_class: Arc<str> = if !is_polymorphic || call_args.is_empty() {
+            Arc::from(target_class)
+        } else {
+            match vm.heap.get(call_args[0]) {
+                Some(DalvikObject::Instance { class_name, .. }) => Arc::from(class_name.as_str()),
+                Some(DalvikObject::String(_)) => Arc::from("Ljava/lang/String;"),
+                Some(DalvikObject::Array { element_type, .. }) => Arc::from(format!("[{}", element_type)),
+                Some(DalvikObject::Class(_)) => Arc::from("Ljava/lang/Class;"),
+                _ => Arc::from(target_class),
+            }
+        };
+        let resolved = vm.resolve_method_target(actual_class.as_ref(), target_class, target_method, target_sig);
+        let inline_target = match resolved {
+            crate::vm::ResolvedMethodTarget::Dex { dex: d, code: c, proto: p } => {
+                Some(InlineTarget::Dex { dex: d, code: c, proto: p })
+            }
+            crate::vm::ResolvedMethodTarget::Native(nat_class) => {
+                Some(InlineTarget::Native(Arc::from(nat_class)))
+            }
+            crate::vm::ResolvedMethodTarget::NotFound => None,
+        };
+        if let Some(ref t) = inline_target {
+            vm.inline_cache.insert(
+                cache_key,
+                InlineCacheEntry {
+                    class_name: Arc::clone(&actual_class),
+                    target: t.clone(),
+                },
+            );
+        }
+        (inline_target, actual_class)
     };
 
     match target {
@@ -1528,7 +1578,7 @@ fn dispatch_invoke(
             match execute_method(
                 vm,
                 &target_dex,
-                &actual_class,
+                actual_class.as_ref(),
                 target_method,
                 &target_proto,
                 target_code,

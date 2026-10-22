@@ -461,6 +461,8 @@ pub struct DecodedInsn {
     pub literal: i64,
     pub index: u32,
     pub arg_regs: [u16; 5],
+    pub target_pc: u32,
+    pub target_idx: u32,
 }
 
 impl DecodedInsn {
@@ -477,6 +479,8 @@ impl DecodedInsn {
             literal: 0,
             index: 0,
             arg_regs: [0; 5],
+            target_pc: 0,
+            target_idx: u32::MAX,
         }
     }
 
@@ -1188,16 +1192,28 @@ pub struct PredecodedCode {
 pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
     let mut decoded = Vec::new();
     let mut pc_to_idx = vec![u32::MAX; insns.len()];
+    let mut insn_pcs = Vec::new();
     let mut pc = 0usize;
     while pc < insns.len() {
         match decode_insn(insns, pc) {
             Ok(insn) => {
                 pc_to_idx[pc] = decoded.len() as u32;
+                insn_pcs.push(pc);
                 let len = insn.length;
                 decoded.push(insn);
                 pc += len.max(1);
             }
             Err(_) => break,
+        }
+    }
+    for (i, insn) in decoded.iter_mut().enumerate() {
+        let cur_pc = insn_pcs[i];
+        let target_pc = (cur_pc as i64 + insn.literal) as usize;
+        insn.target_pc = target_pc as u32;
+        if target_pc < pc_to_idx.len() {
+            insn.target_idx = pc_to_idx[target_pc];
+        } else {
+            insn.target_idx = u32::MAX;
         }
     }
     PredecodedCode {
