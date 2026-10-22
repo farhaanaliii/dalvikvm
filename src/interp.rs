@@ -3,10 +3,13 @@ use std::sync::Arc;
 use crate::dex::{CodeItem, DexFile, ProtoId};
 use crate::native::invoke_native;
 use crate::opcode::{DecodedInsn, Opcode};
-use crate::vm::{ArrayData, CallFrame, DalvikObject, InlineCacheEntry, Vm, FAULT_REPORT_MARKER};
+use crate::vm::{ArrayData, CallFrame, DalvikObject, InlineCacheEntry, InlineTarget, Vm, FAULT_REPORT_MARKER};
 
 #[inline]
 pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), String> {
+    if vm.profiling {
+        vm.profiler.class_init_checks += 1;
+    }
     if vm.initialized_classes.contains(class_name) {
         return Ok(());
     }
@@ -269,6 +272,11 @@ fn execute_method_internal(
             fault_pc = pc_before;
             let next_pc = pc_before + insn.length;
             frame.pc = next_pc;
+
+            if vm.profiling {
+                vm.profiler.instruction_count += 1;
+                vm.profiler.opcode_counts[insn.opcode as usize] += 1;
+            }
 
             match insn.opcode {
                 Opcode::Nop => {}
@@ -1465,101 +1473,121 @@ fn dispatch_invoke(
 
 
     let target_sig = dex.get_proto_signature(proto);
+    if vm.profiling {
+        vm.profiler.method_invocations += 1;
+    }
     let cache_key = (
         Arc::as_ptr(&frame.code) as usize,
         frame.pc.saturating_sub(insn.length),
     );
     let target = match vm.inline_cache.get(&cache_key) {
-        Some(entry) if entry.class_name == actual_class.as_ref() => entry.target.clone(),
-        _ => {
-            let resolved = vm.resolve_method_target(actual_class.as_ref(), target_class, target_method, target_sig);
-            match resolved {
-                crate::vm::ResolvedMethodTarget::Dex { dex: d, code: c, proto: p } => {
-                    let t = Some((d, c, p));
-                    vm.inline_cache.insert(
-                        cache_key,
-                        InlineCacheEntry {
-                            class_name: actual_class.to_string(),
-                            target: t.clone(),
-                        },
-                    );
-                    t
-                }
-                _ => None,
+        Some(entry) if entry.class_name == actual_class.as_ref() => {
+            if vm.profiling {
+                vm.profiler.inline_cache_hits += 1;
             }
+            Some(entry.target.clone())
+        }
+        _ => {
+            if vm.profiling {
+                vm.profiler.inline_cache_misses += 1;
+            }
+            let resolved = vm.resolve_method_target(actual_class.as_ref(), target_class, target_method, target_sig);
+            let inline_target = match resolved {
+                crate::vm::ResolvedMethodTarget::Dex { dex: d, code: c, proto: p } => {
+                    Some(InlineTarget::Dex { dex: d, code: c, proto: p })
+                }
+                crate::vm::ResolvedMethodTarget::Native(nat_class) => {
+                    Some(InlineTarget::Native(nat_class))
+                }
+                crate::vm::ResolvedMethodTarget::NotFound => None,
+            };
+            if let Some(ref t) = inline_target {
+                vm.inline_cache.insert(
+                    cache_key,
+                    InlineCacheEntry {
+                        class_name: actual_class.to_string(),
+                        target: t.clone(),
+                    },
+                );
+            }
+            inline_target
         }
     };
 
-    if let Some((target_dex, target_code, target_proto)) = target {
-        vm.update_top_pc(frame.pc.saturating_sub(insn.length));
-        match execute_method(
-            vm,
-            &target_dex,
-            &actual_class,
-            target_method,
-            &target_proto,
-            target_code,
-            call_args,
-        ) {
-            Ok(res) => {
-                vm.return_val = res;
-                return Ok(());
+    match target {
+        Some(InlineTarget::Dex { dex: target_dex, code: target_code, proto: target_proto }) => {
+            vm.update_top_pc(frame.pc.saturating_sub(insn.length));
+            match execute_method(
+                vm,
+                &target_dex,
+                &actual_class,
+                target_method,
+                &target_proto,
+                target_code,
+                call_args,
+            ) {
+                Ok(res) => {
+                    vm.return_val = res;
+                    return Ok(());
+                }
+                Err(err) => {
+                    if let Some(ex_id) = vm.caught_exception {
+                        let ex_class = match vm.heap.get(ex_id) {
+                            Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+                            _ => "Ljava/lang/Throwable;".to_string(),
+                        };
+                        let invoke_pc = frame.pc.saturating_sub(insn.length);
+                        if let Some(target_pc) = find_catch_handler(dex, &frame.code, invoke_pc, &ex_class) {
+                            frame.pc = target_pc;
+                            return Ok(());
+                        }
+                    }
+                    return Err(err);
+                }
             }
-            Err(err) => {
-                if let Some(ex_id) = vm.caught_exception {
-                    let ex_class = match vm.heap.get(ex_id) {
-                        Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
-                        _ => "Ljava/lang/Throwable;".to_string(),
+        }
+        Some(InlineTarget::Native(nat_class)) => {
+            if vm.profiling {
+                vm.profiler.native_invocations += 1;
+            }
+            vm.update_top_pc(frame.pc.saturating_sub(insn.length));
+            match invoke_native(vm, &nat_class, target_method, shorty, target_sig, is_static, call_args) {
+                Ok(res) => {
+                    if let Some(val) = res {
+                        vm.return_val = val;
+                    }
+                    return Ok(());
+                }
+                Err(err) => {
+                    let (class_name, msg) = match err.split_once(':') {
+                        Some((c, m)) => (c.trim(), m.trim()),
+                        None => (err.as_str(), ""),
                     };
+                    let dex_name = format!("L{};", class_name.replace('.', "/"));
+                    let msg_id = vm.heap.alloc_string(msg);
+                    let mut fields = std::collections::HashMap::new();
+                    fields.insert("detailMessage".to_string(), msg_id);
+                    let ex_id = vm.heap.alloc(DalvikObject::Instance {
+                        class_name: dex_name.clone(),
+                        fields,
+                    });
+                    vm.caught_exception = Some(ex_id);
                     let invoke_pc = frame.pc.saturating_sub(insn.length);
-                    if let Some(target_pc) = find_catch_handler(dex, &frame.code, invoke_pc, &ex_class) {
+                    if let Some(target_pc) = find_catch_handler(dex, &frame.code, invoke_pc, &dex_name) {
                         frame.pc = target_pc;
                         return Ok(());
                     }
+                    vm.record_exception_trace(ex_id);
+                    let formatted = vm.format_exception(ex_id);
+                    return Err(if !formatted.is_empty() {
+                        formatted
+                    } else {
+                        format!("{}: {}\n{}", class_name, msg, vm.format_stack_trace())
+                    });
                 }
-                return Err(err);
             }
         }
-    }
-
-    let resolved = vm.resolve_method_target(actual_class.as_ref(), target_class, target_method, target_sig);
-    if let crate::vm::ResolvedMethodTarget::Native(nat_class) = resolved {
-        vm.update_top_pc(frame.pc.saturating_sub(insn.length));
-        match invoke_native(vm, &nat_class, target_method, shorty, target_sig, is_static, call_args) {
-            Ok(res) => {
-                if let Some(val) = res {
-                    vm.return_val = val;
-                }
-                return Ok(());
-            }
-            Err(err) => {
-                let (class_name, msg) = match err.split_once(':') {
-                    Some((c, m)) => (c.trim(), m.trim()),
-                    None => (err.as_str(), ""),
-                };
-                let dex_name = format!("L{};", class_name.replace('.', "/"));
-                let msg_id = vm.heap.alloc_string(msg);
-                let mut fields = std::collections::HashMap::new();
-                fields.insert("detailMessage".to_string(), msg_id);
-                let ex_id = vm.heap.alloc(DalvikObject::Instance {
-                    class_name: dex_name.clone(),
-                    fields,
-                });
-                vm.caught_exception = Some(ex_id);
-                let invoke_pc = frame.pc.saturating_sub(insn.length);
-                if let Some(target_pc) = find_catch_handler(dex, &frame.code, invoke_pc, &dex_name) {
-                    frame.pc = target_pc;
-                    return Ok(());
-                }
-                vm.record_exception_trace(ex_id);
-                let formatted = vm.format_exception(ex_id);
-                return Err(if !formatted.is_empty() {
-                    formatted
-                } else {
-                    format!("{}: {}\n{}", class_name, msg, vm.format_stack_trace())
-                });
-            }
-        }
+        None => {}
     }
 
     let trace = vm.format_stack_trace();

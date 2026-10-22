@@ -227,6 +227,35 @@ pub struct Vm {
     pub open_files: HashMap<u32, std::fs::File>,
     pub interned_strings: HashMap<String, ObjectId>,
     pub unimplemented_natives: HashMap<String, UnimplementedNativeInfo>,
+    pub profiling: bool,
+    pub profiler: VmProfiler,
+}
+
+#[derive(Debug, Clone)]
+pub struct VmProfiler {
+    pub instruction_count: u64,
+    pub opcode_counts: [u64; 256],
+    pub method_invocations: u64,
+    pub inline_cache_hits: u64,
+    pub inline_cache_misses: u64,
+    pub native_invocations: u64,
+    pub resolve_method_calls: u64,
+    pub class_init_checks: u64,
+}
+
+impl Default for VmProfiler {
+    fn default() -> Self {
+        Self {
+            instruction_count: 0,
+            opcode_counts: [0; 256],
+            method_invocations: 0,
+            inline_cache_hits: 0,
+            inline_cache_misses: 0,
+            native_invocations: 0,
+            resolve_method_calls: 0,
+            class_init_checks: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -259,9 +288,19 @@ impl std::fmt::Debug for ResolvedMethodTarget {
 }
 
 #[derive(Clone)]
+pub enum InlineTarget {
+    Dex {
+        dex: Arc<DexFile>,
+        code: Arc<CodeItem>,
+        proto: ProtoId,
+    },
+    Native(String),
+}
+
+#[derive(Clone)]
 pub struct InlineCacheEntry {
     pub class_name: String,
-    pub target: Option<(Arc<DexFile>, Arc<CodeItem>, ProtoId)>,
+    pub target: InlineTarget,
 }
 
 impl Vm {
@@ -500,6 +539,8 @@ impl Vm {
             open_files: HashMap::new(),
             interned_strings: HashMap::new(),
             unimplemented_natives: HashMap::new(),
+            profiling: std::env::var("DALVIKVM_PROFILE").is_ok(),
+            profiler: VmProfiler::default(),
         }
     }
 
@@ -687,6 +728,34 @@ impl Vm {
         }
     }
 
+    pub fn print_profile(&self) {
+        if !self.profiling {
+            return;
+        }
+        eprintln!("============================================================");
+        eprintln!("DALVIKVM RUNTIME PROFILE");
+        eprintln!("============================================================");
+        eprintln!("  Total Instructions:   {}", self.profiler.instruction_count);
+        eprintln!("  Method Invocations:   {}", self.profiler.method_invocations);
+        let pct = if self.profiler.method_invocations > 0 {
+            (self.profiler.inline_cache_hits as f64 / self.profiler.method_invocations as f64) * 100.0
+        } else { 0.0 };
+        eprintln!("    Inline Cache Hits:   {} ({:.1}%)", self.profiler.inline_cache_hits, pct);
+        eprintln!("    Inline Cache Misses: {}", self.profiler.inline_cache_misses);
+        eprintln!("    Native Calls:        {}", self.profiler.native_invocations);
+        eprintln!("    resolve_method Calls:{}", self.profiler.resolve_method_calls);
+        eprintln!("    Class Init Checks:   {}", self.profiler.class_init_checks);
+        eprintln!("  Top Opcodes:");
+        let mut sorted_ops: Vec<(usize, u64)> = self.profiler.opcode_counts.iter().copied().enumerate().filter(|(_, c)| *c > 0).collect();
+        sorted_ops.sort_by(|a, b| b.1.cmp(&a.1));
+        for (op_byte, count) in sorted_ops.iter().take(15) {
+            let op_name = crate::opcode::Opcode::from_u8(*op_byte as u8).map(|o| format!("{:?}", o)).unwrap_or_else(|| format!("0x{:02x}", op_byte));
+            let pct = (*count as f64 / self.profiler.instruction_count.max(1) as f64) * 100.0;
+            eprintln!("    {:20}: {:10} ({:4.1}%)", op_name, count, pct);
+        }
+        eprintln!("============================================================");
+    }
+
     pub fn add_dex(&mut self, dex: Arc<DexFile>) {
         if self.verbose.class {
             eprintln!("[Loaded DEX: {} classes]", dex.class_defs.len());
@@ -843,6 +912,9 @@ impl Vm {
         method_name: &str,
         signature: Option<&str>,
     ) -> ResolvedMethodTarget {
+        if self.profiling {
+            self.profiler.resolve_method_calls += 1;
+        }
         let key = (
             class_name.to_string(),
             method_name.to_string(),

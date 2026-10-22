@@ -396,8 +396,10 @@ fn main() {
             eprintln!("Exception in thread \"main\" {}", err);
         }
         vm.print_unimplemented_natives_summary();
+        vm.print_profile();
         process::exit(1);
     }
 
     vm.print_unimplemented_natives_summary();
+    vm.print_profile();
 }
