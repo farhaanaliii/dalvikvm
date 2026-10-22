@@ -13,21 +13,29 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
     if vm.initialized_classes.contains(class_name) {
         return Ok(());
     }
-    let desc = if class_name.starts_with('L') && class_name.ends_with(';') {
-        class_name.to_string()
+    let desc: Cow<str> = if class_name.starts_with('L') && class_name.ends_with(';') {
+        Cow::Borrowed(class_name)
     } else {
-        format!("L{};", class_name.replace('.', "/"))
+        Cow::Owned(format!("L{};", class_name.replace('.', "/")))
     };
 
-    if !vm.initialized_classes.insert(desc.clone()) {
+    if vm.initialized_classes.contains(desc.as_ref()) {
+        if desc.as_ref() != class_name {
+            vm.initialized_classes.insert(class_name.to_string());
+        }
         return Ok(());
+    }
+
+    vm.initialized_classes.insert(desc.to_string());
+    if desc.as_ref() != class_name {
+        vm.initialized_classes.insert(class_name.to_string());
     }
 
     let mut super_to_init = None;
     let mut found_clinit = None;
 
     for dex in &vm.dex_files {
-        if let Some(def) = dex.find_class(&desc) {
+        if let Some(def) = dex.find_class(desc.as_ref()) {
             if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
                 if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
                     super_to_init = Some(super_name.to_string());
@@ -53,7 +61,7 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
     }
 
     if let Some((clinit_dex, proto, code)) = found_clinit {
-        if let Err(inner) = execute_method(vm, &clinit_dex, &desc, "<clinit>", &proto, code, &[]) {
+        if let Err(inner) = execute_method(vm, &clinit_dex, desc.as_ref(), "<clinit>", &proto, code, &[]) {
             let cause_id = vm.caught_exception.unwrap_or(0);
             let mut fields = std::collections::HashMap::new();
             if cause_id != 0 {
@@ -211,9 +219,6 @@ pub fn execute_method(
     args: &[u32],
 ) -> Result<u64, String> {
 
-    if method_name != "<clinit>" {
-        ensure_class_initialized(vm, class_name)?;
-    }
     if vm.call_depth > vm.max_stack_depth {
         return Err(format!("StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name));
     }
@@ -1371,6 +1376,9 @@ fn dispatch_invoke(
     };
 
     let is_static = insn.opcode == Opcode::InvokeStatic || insn.opcode == Opcode::InvokeStaticRange;
+    if is_static {
+        ensure_class_initialized(vm, target_class)?;
+    }
 
     let is_polymorphic = matches!(
         insn.opcode,

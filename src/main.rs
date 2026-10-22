@@ -381,6 +381,7 @@ fn main() {
         }
     };
 
+    let _ = dalvikvm::interp::ensure_class_initialized(&mut vm, &target_desc);
     if let Err(err) = execute_method(
         &mut vm,
         &dex,

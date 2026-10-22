@@ -644,6 +644,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         ctx.vm.find_method(&class_desc, &method_name, None)
                     {
                         if let Some(code) = enc_method.code.clone() {
+                            let _ = crate::interp::ensure_class_initialized(ctx.vm, &class_desc);
                             let res = match execute_method(
                                 ctx.vm,
                                 &target_dex,
