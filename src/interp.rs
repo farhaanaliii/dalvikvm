@@ -402,10 +402,12 @@ fn execute_method_internal(
                     let type_name = dex.get_type_name(insn.index)
                         .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
                     let _ = ensure_class_initialized(vm, type_name);
+                    let num_slots = vm.get_class_instance_field_count(type_name);
                     let id = vm.heap.alloc(DalvikObject::Instance {
                         class_name: type_name.to_string(),
                         fields: std::collections::HashMap::new(),
                     });
+                    vm.heap.init_slots(id, num_slots);
                     frame.set_reg(insn.va, id);
                 }
 
@@ -769,14 +771,40 @@ fn execute_method_internal(
                 | Opcode::IgetChar
                 | Opcode::IgetShort => {
                     let obj_id = frame.get_reg(insn.vb);
-                    let (_, _, field_name) = dex.get_field(insn.index)
-                        .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
-                    let val = match vm.heap.get(obj_id) {
-                        Some(DalvikObject::Instance { fields, .. }) => {
-                            fields.get(field_name).copied().unwrap_or(0)
+                    let field_idx = insn.index as usize;
+                    let slot = if let Some(cell) = dex.instance_field_slots.get(field_idx) {
+                        let s = cell.load(std::sync::atomic::Ordering::Relaxed);
+                        if s != u32::MAX {
+                            s
+                        } else {
+                            let (cls, _, name) = dex.get_field(insn.index)
+                                .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
+                            let s = vm.get_or_compute_field_slot(cls, name).unwrap_or(u32::MAX);
+                            cell.store(s, std::sync::atomic::Ordering::Relaxed);
+                            s
                         }
-                        _ => 0,
+                    } else {
+                        u32::MAX
                     };
+
+                    let mut val = if slot != u32::MAX {
+                        vm.heap.get_slot(obj_id, slot as usize).unwrap_or(0)
+                    } else {
+                        0
+                    };
+
+                    if val == 0 {
+                        if let Some((_, _, field_name)) = dex.get_field(insn.index) {
+                            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
+                                if let Some(&fval) = fields.get(field_name) {
+                                    val = fval;
+                                    if slot != u32::MAX {
+                                        vm.heap.set_slot(obj_id, slot as usize, val);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     frame.set_reg(insn.va, val);
                 }
 
@@ -806,13 +834,32 @@ fn execute_method_internal(
                 | Opcode::IputShort => {
                     let val = frame.get_reg(insn.va);
                     let obj_id = frame.get_reg(insn.vb);
-                    let (_, _, field_name) = dex.get_field(insn.index)
-                        .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
-                    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
-                        if let Some(entry) = fields.get_mut(field_name) {
-                            *entry = val;
+                    let field_idx = insn.index as usize;
+                    let slot = if let Some(cell) = dex.instance_field_slots.get(field_idx) {
+                        let s = cell.load(std::sync::atomic::Ordering::Relaxed);
+                        if s != u32::MAX {
+                            s
                         } else {
-                            fields.insert(field_name.to_string(), val);
+                            let (cls, _, name) = dex.get_field(insn.index)
+                                .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
+                            let s = vm.get_or_compute_field_slot(cls, name).unwrap_or(u32::MAX);
+                            cell.store(s, std::sync::atomic::Ordering::Relaxed);
+                            s
+                        }
+                    } else {
+                        u32::MAX
+                    };
+
+                    if slot != u32::MAX {
+                        vm.heap.set_slot(obj_id, slot as usize, val);
+                    }
+                    if let Some((_, _, field_name)) = dex.get_field(insn.index) {
+                        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
+                            if let Some(entry) = fields.get_mut(field_name) {
+                                *entry = val;
+                            } else {
+                                fields.insert(field_name.to_string(), val);
+                            }
                         }
                     }
                 }

@@ -72,19 +72,46 @@ pub enum DalvikObject {
 
 pub struct Heap {
     objects: Vec<Option<DalvikObject>>,
+    pub slots: Vec<Vec<u32>>,
 }
 
 impl Heap {
     pub fn new() -> Self {
         Self {
             objects: vec![None],
+            slots: vec![Vec::new()],
         }
     }
 
     pub fn alloc(&mut self, obj: DalvikObject) -> ObjectId {
         let id = self.objects.len() as u32;
         self.objects.push(Some(obj));
+        self.slots.push(Vec::new());
         id
+    }
+
+    #[inline(always)]
+    pub fn get_slot(&self, id: ObjectId, slot: usize) -> Option<u32> {
+        self.slots.get(id as usize)?.get(slot).copied()
+    }
+
+    #[inline(always)]
+    pub fn set_slot(&mut self, id: ObjectId, slot: usize, val: u32) {
+        if let Some(obj_slots) = self.slots.get_mut(id as usize) {
+            if slot >= obj_slots.len() {
+                obj_slots.resize(slot + 1, 0);
+            }
+            obj_slots[slot] = val;
+        }
+    }
+
+    #[inline(always)]
+    pub fn init_slots(&mut self, id: ObjectId, num_slots: usize) {
+        if let Some(obj_slots) = self.slots.get_mut(id as usize) {
+            if obj_slots.len() < num_slots {
+                obj_slots.resize(num_slots, 0);
+            }
+        }
     }
 
     pub fn alloc_string(&mut self, s: &str) -> ObjectId {
@@ -248,6 +275,8 @@ pub struct Vm {
     pub open_files: HashMap<u32, std::fs::File>,
     pub interned_strings: FastHashMap<String, ObjectId>,
     pub unimplemented_natives: HashMap<String, UnimplementedNativeInfo>,
+    pub class_field_layouts: FastHashMap<String, FastHashMap<String, u32>>,
+    pub class_instance_field_counts: FastHashMap<String, usize>,
     pub profiling: bool,
     pub profiler: VmProfiler,
 }
@@ -575,6 +604,8 @@ impl Vm {
             open_files: HashMap::new(),
             interned_strings: FastHashMap::default(),
             unimplemented_natives: HashMap::new(),
+            class_field_layouts: FastHashMap::default(),
+            class_instance_field_counts: FastHashMap::default(),
             profiling: std::env::var("DALVIKVM_PROFILE").is_ok(),
             profiler: VmProfiler::default(),
         }
@@ -1085,6 +1116,91 @@ impl Vm {
         if self.register_pool.len() < 128 {
             self.register_pool.push(regs);
         }
+    }
+
+    pub fn get_or_compute_field_slot(&mut self, class_name: &str, field_name: &str) -> Option<u32> {
+        let desc = if class_name.starts_with('L') && class_name.ends_with(';') {
+            std::borrow::Cow::Borrowed(class_name)
+        } else {
+            let clean = class_name.trim_matches(['L', ';']);
+            std::borrow::Cow::Owned(format!("L{};", clean.replace('.', "/")))
+        };
+        if let Some(slot_map) = self.class_field_layouts.get(desc.as_ref()) {
+            return slot_map.get(field_name).copied();
+        }
+        self.compute_class_field_layout(desc.as_ref());
+        self.class_field_layouts
+            .get(desc.as_ref())
+            .and_then(|m| m.get(field_name).copied())
+    }
+
+    pub fn get_class_instance_field_count(&mut self, class_name: &str) -> usize {
+        let desc = if class_name.starts_with('L') && class_name.ends_with(';') {
+            std::borrow::Cow::Borrowed(class_name)
+        } else {
+            let clean = class_name.trim_matches(['L', ';']);
+            std::borrow::Cow::Owned(format!("L{};", clean.replace('.', "/")))
+        };
+        if let Some(&count) = self.class_instance_field_counts.get(desc.as_ref()) {
+            return count;
+        }
+        self.compute_class_field_layout(desc.as_ref());
+        self.class_instance_field_counts
+            .get(desc.as_ref())
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn compute_class_field_layout(&mut self, class_name: &str) {
+        if self.class_field_layouts.contains_key(class_name) {
+            return;
+        }
+
+        let mut superclass_name = None;
+        let mut declared_fields = Vec::new();
+
+        for dex in &self.dex_files {
+            if let Some(def) = dex.find_class(class_name) {
+                if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
+                    if let Some(sname) = dex.get_type_name(def.superclass_idx) {
+                        superclass_name = Some(sname.to_string());
+                    }
+                }
+                for f in &def.instance_fields {
+                    if let Some((_, _, name)) = dex.get_field(f.field_idx) {
+                        declared_fields.push(name.to_string());
+                    }
+                }
+                break;
+            }
+        }
+
+        let mut slot_map = FastHashMap::default();
+        let mut current_slot = 0u32;
+
+        if let Some(sname) = superclass_name {
+            if sname != "Ljava/lang/Object;" {
+                self.compute_class_field_layout(&sname);
+                if let Some(super_map) = self.class_field_layouts.get(&sname) {
+                    slot_map = super_map.clone();
+                }
+                if let Some(&super_count) = self.class_instance_field_counts.get(&sname) {
+                    current_slot = super_count as u32;
+                }
+            }
+        }
+
+        for fname in declared_fields {
+            slot_map.entry(fname).or_insert_with(|| {
+                let slot = current_slot;
+                current_slot += 1;
+                slot
+            });
+        }
+
+        let total_slots = current_slot as usize;
+        self.class_field_layouts.insert(class_name.to_string(), slot_map);
+        self.class_instance_field_counts.insert(class_name.to_string(), total_slots);
     }
 
     pub fn find_static_field_declaring_class(&self, class_name: &str, field_name: &str) -> Option<String> {
