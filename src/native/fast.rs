@@ -7,6 +7,8 @@ pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>)
         ("java/lang/Object", "<init>") => Some(fast_object_init),
         ("java/lang/Object", "getClass") => Some(fast_object_get_class),
         ("java/lang/System", "arraycopy") => Some(fast_system_arraycopy),
+        ("java/lang/Enum", "compareTo") => Some(fast_enum_compare_to),
+        ("java/lang/Enum", "ordinal") => Some(fast_enum_ordinal),
         ("java/lang/Math", "min") if sig == Some("(II)I") => Some(fast_math_min_int),
         ("java/lang/Math", "max") if sig == Some("(II)I") => Some(fast_math_max_int),
         ("java/lang/Math", "abs") if sig == Some("(I)I") => Some(fast_math_abs_int),
@@ -258,4 +260,27 @@ fn fast_system_arraycopy(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Strin
 
     vm.heap.arraycopy(src_id, src_pos, dst_id, dst_pos, length)?;
     Ok(None)
+}
+
+fn fast_enum_compare_to(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a_id = args.first().copied().unwrap_or(0);
+    let b_id = args.get(1).copied().unwrap_or(0);
+    let a_ord = match vm.heap.get(a_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(0) as i32,
+        _ => 0,
+    };
+    let b_ord = match vm.heap.get(b_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(0) as i32,
+        _ => 0,
+    };
+    Ok(Some((a_ord - b_ord) as u32 as u64))
+}
+
+fn fast_enum_ordinal(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let ord = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(0),
+        _ => 0,
+    };
+    Ok(Some(ord as u64))
 }
