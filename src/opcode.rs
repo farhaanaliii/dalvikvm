@@ -1183,10 +1183,18 @@ pub fn describe_insn(dex: &DexFile, insn: &DecodedInsn) -> String {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
+pub struct CallsiteEntry {
+    pub class_name: std::sync::Arc<str>,
+    pub target: crate::vm::InlineTarget,
+}
+
+#[derive(Debug)]
 pub struct PredecodedCode {
     pub insns: Vec<DecodedInsn>,
     pub pc_to_idx: Vec<u32>,
+    pub static_targets: Box<[std::sync::OnceLock<crate::vm::InlineTarget>]>,
+    pub callsite_caches: Box<[std::sync::RwLock<Option<CallsiteEntry>>]>,
 }
 
 pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
@@ -1216,8 +1224,13 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
             insn.target_idx = u32::MAX;
         }
     }
+    let count = decoded.len();
+    let static_targets = (0..count).map(|_| std::sync::OnceLock::new()).collect();
+    let callsite_caches = (0..count).map(|_| std::sync::RwLock::new(None)).collect();
     PredecodedCode {
         insns: decoded,
         pc_to_idx,
+        static_targets,
+        callsite_caches,
     }
 }

@@ -323,6 +323,16 @@ pub enum InlineTarget {
     Native(Arc<str>),
 }
 
+impl std::fmt::Debug for InlineTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            InlineTarget::Dex { .. } => write!(f, "Dex"),
+            InlineTarget::FastNative(_) => write!(f, "FastNative"),
+            InlineTarget::Native(s) => write!(f, "Native({})", s),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct InlineCacheEntry {
     pub class_name: Arc<str>,

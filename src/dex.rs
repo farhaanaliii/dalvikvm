@@ -239,7 +239,7 @@ pub struct CatchHandler {
     pub catch_all_addr: Option<u32>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct CodeItem {
     pub registers_size: u16,
     pub ins_size: u16,
@@ -251,6 +251,23 @@ pub struct CodeItem {
     pub tries: Vec<TryItem>,
     pub handlers: Vec<CatchHandler>,
     pub predecoded: OnceLock<crate::opcode::PredecodedCode>,
+}
+
+impl Clone for CodeItem {
+    fn clone(&self) -> Self {
+        Self {
+            registers_size: self.registers_size,
+            ins_size: self.ins_size,
+            outs_size: self.outs_size,
+            tries_size: self.tries_size,
+            debug_info_off: self.debug_info_off,
+            insns_size: self.insns_size,
+            insns: self.insns.clone(),
+            tries: self.tries.clone(),
+            handlers: self.handlers.clone(),
+            predecoded: OnceLock::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
