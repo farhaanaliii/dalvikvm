@@ -36,8 +36,20 @@ fn read_field_val(vm: &Vm, obj_id: u32, fname: &str, dclass: &str, mods: u32) ->
         (val as u32, (val >> 32) as u32)
     } else {
         match vm.heap.get(obj_id) {
-            Some(DalvikObject::Instance { fields, .. }) => {
-                let low = fields.get(fname).copied().unwrap_or(0);
+            Some(DalvikObject::Instance { class_name, fields }) => {
+                let mut low = 0;
+                let mut slot_found = false;
+                if let Some(layout) = vm.class_field_layouts.get(class_name.as_str()) {
+                    if let Some(&slot) = layout.get(fname) {
+                        low = vm.heap.get_slot(obj_id, slot as usize).unwrap_or(0);
+                        slot_found = true;
+                    }
+                }
+                if !slot_found || low == 0 {
+                    if let Some(&v) = fields.get(fname) {
+                        low = v;
+                    }
+                }
                 let high = fields.get(&format!("{}_high", fname)).copied().unwrap_or(0);
                 (low, high)
             }
@@ -60,10 +72,21 @@ fn write_field_val(
     if is_static {
         let val = (low as u64) | ((high as u64) << 32);
         vm.set_static_field(dclass, fname, val);
-    } else if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
-        fields.insert(fname.to_string(), low);
-        if is_wide {
-            fields.insert(format!("{}_high", fname), high);
+    } else {
+        let class_name = match vm.heap.get(obj_id) {
+            Some(DalvikObject::Instance { class_name, .. }) => Some(class_name.clone()),
+            _ => None,
+        };
+        if let Some(cname) = class_name {
+            if let Some(slot) = vm.get_or_compute_field_slot(&cname, fname) {
+                vm.heap.set_slot(obj_id, slot as usize, low);
+            }
+        }
+        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
+            fields.insert(fname.to_string(), low);
+            if is_wide {
+                fields.insert(format!("{}_high", fname), high);
+            }
         }
     }
 }
@@ -497,10 +520,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }) => elems.clone(),
                 _ => Vec::new(),
             };
+            let num_slots = ctx.vm.get_class_instance_field_count(&class_desc);
             let new_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: class_desc.clone(),
                 fields: HashMap::new(),
             });
+            ctx.vm.heap.init_slots(new_id, num_slots);
             if invoke_instance_method(ctx.vm, new_id, "<init>", &call_args).is_err() {
                 let mut native_args = Vec::with_capacity(call_args.len() + 1);
                 native_args.push(new_id);

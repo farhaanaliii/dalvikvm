@@ -95,6 +95,14 @@ impl Heap {
         self.slots.get(id as usize)?.get(slot).copied()
     }
 
+    pub fn clone_slots(&mut self, src_id: ObjectId, dst_id: ObjectId) {
+        let src_idx = src_id as usize;
+        let dst_idx = dst_id as usize;
+        if src_idx < self.slots.len() && dst_idx < self.slots.len() {
+            self.slots[dst_idx] = self.slots[src_idx].clone();
+        }
+    }
+
     #[inline(always)]
     pub fn set_slot(&mut self, id: ObjectId, slot: usize, val: u32) {
         if let Some(obj_slots) = self.slots.get_mut(id as usize) {

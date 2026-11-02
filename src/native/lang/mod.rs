@@ -87,6 +87,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 None => return Some(Err("NullPointerException in clone".to_string())),
             };
             let new_id = ctx.vm.heap.alloc(cloned);
+            ctx.vm.heap.clone_slots(this_id, new_id);
             Some(ctx.ok_val(new_id as u64))
         }
         ("java/lang/Object", "wait") => {
