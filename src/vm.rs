@@ -262,6 +262,7 @@ pub struct VmProfiler {
     pub native_invocations: u64,
     pub resolve_method_calls: u64,
     pub class_init_checks: u64,
+    pub native_counts: HashMap<(String, String), u64>,
 }
 
 impl Default for VmProfiler {
@@ -275,6 +276,7 @@ impl Default for VmProfiler {
             native_invocations: 0,
             resolve_method_calls: 0,
             class_init_checks: 0,
+            native_counts: HashMap::new(),
         }
     }
 }
@@ -294,6 +296,7 @@ pub enum ResolvedMethodTarget {
         code: Arc<CodeItem>,
         proto: ProtoId,
     },
+    FastNative(crate::native::FastNativeFn),
     Native(String),
     NotFound,
 }
@@ -302,6 +305,7 @@ impl std::fmt::Debug for ResolvedMethodTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ResolvedMethodTarget::Dex { .. } => write!(f, "Dex"),
+            ResolvedMethodTarget::FastNative(_) => write!(f, "FastNative"),
             ResolvedMethodTarget::Native(s) => write!(f, "Native({})", s),
             ResolvedMethodTarget::NotFound => write!(f, "NotFound"),
         }
@@ -315,6 +319,7 @@ pub enum InlineTarget {
         code: Arc<CodeItem>,
         proto: ProtoId,
     },
+    FastNative(crate::native::FastNativeFn),
     Native(Arc<str>),
 }
 
@@ -799,6 +804,15 @@ impl Vm {
             let pct = (*count as f64 / self.profiler.instruction_count.max(1) as f64) * 100.0;
             eprintln!("    {:20}: {:10} ({:4.1}%)", op_name, count, pct);
         }
+        if !self.profiler.native_counts.is_empty() {
+            eprintln!("  Top Native Methods:");
+            let mut sorted_natives: Vec<(&(String, String), &u64)> = self.profiler.native_counts.iter().collect();
+            sorted_natives.sort_by(|a, b| b.1.cmp(a.1));
+            for ((cls, meth), count) in sorted_natives.iter().take(25) {
+                let pct = (**count as f64 / self.profiler.native_invocations.max(1) as f64) * 100.0;
+                eprintln!("    {:45}.{:20}: {:8} ({:4.1}%)", cls, meth, count, pct);
+            }
+        }
         eprintln!("============================================================");
     }
 
@@ -990,6 +1004,13 @@ impl Vm {
                 self.method_cache.insert(key, res.clone());
                 return res;
             }
+        }
+
+        let clean = crate::native::common::clean_class_name(class_name);
+        if let Some(fast_fn) = crate::native::fast::find_fast_native(clean, method_name, signature) {
+            let res = ResolvedMethodTarget::FastNative(fast_fn);
+            self.method_cache.insert(key, res.clone());
+            return res;
         }
 
         if crate::native::is_native_class(class_name) {

@@ -1555,6 +1555,9 @@ fn dispatch_invoke(
             crate::vm::ResolvedMethodTarget::Dex { dex: d, code: c, proto: p } => {
                 Some(InlineTarget::Dex { dex: d, code: c, proto: p })
             }
+            crate::vm::ResolvedMethodTarget::FastNative(func) => {
+                Some(InlineTarget::FastNative(func))
+            }
             crate::vm::ResolvedMethodTarget::Native(nat_class) => {
                 Some(InlineTarget::Native(Arc::from(nat_class)))
             }
@@ -1601,6 +1604,47 @@ fn dispatch_invoke(
                         }
                     }
                     return Err(err);
+                }
+            }
+        }
+        Some(InlineTarget::FastNative(func)) => {
+            if vm.profiling {
+                vm.profiler.native_invocations += 1;
+            }
+            vm.update_top_pc(frame.pc.saturating_sub(insn.length));
+            match (func)(vm, call_args) {
+                Ok(res) => {
+                    if let Some(val) = res {
+                        vm.return_val = val;
+                    }
+                    return Ok(());
+                }
+                Err(err) => {
+                    let (class_name, msg) = match err.split_once(':') {
+                        Some((c, m)) => (c.trim(), m.trim()),
+                        None => (err.as_str(), ""),
+                    };
+                    let dex_name = format!("L{};", class_name.replace('.', "/"));
+                    let msg_id = vm.heap.alloc_string(msg);
+                    let mut fields = std::collections::HashMap::new();
+                    fields.insert("detailMessage".to_string(), msg_id);
+                    let ex_id = vm.heap.alloc(DalvikObject::Instance {
+                        class_name: dex_name.clone(),
+                        fields,
+                    });
+                    vm.record_exception_trace(ex_id);
+                    vm.caught_exception = Some(ex_id);
+                    let invoke_pc = frame.pc.saturating_sub(insn.length);
+                    if let Some(target_pc) = find_catch_handler(dex, &frame.code, invoke_pc, &dex_name) {
+                        frame.pc = target_pc;
+                        return Ok(());
+                    }
+                    let formatted = vm.format_exception(ex_id);
+                    return Err(if !formatted.is_empty() {
+                        formatted
+                    } else {
+                        format!("{}: {} at {}.{} (pc {})\n{}", class_name, msg, frame.class_name, frame.method_name, invoke_pc, vm.format_stack_trace())
+                    });
                 }
             }
         }

@@ -1,5 +1,6 @@
 pub mod common;
 pub mod context;
+pub mod fast;
 pub mod io;
 pub mod lang;
 pub mod math;
@@ -10,6 +11,7 @@ pub mod text;
 pub mod util;
 
 pub use common::objects_equal;
+pub use fast::FastNativeFn;
 
 use context::NativeContext;
 use crate::vm::{ArrayData, DalvikObject, Vm};
@@ -33,6 +35,9 @@ pub fn invoke_native(
     args: &[u32],
 ) -> Result<Option<u64>, String> {
     let clean_class = common::clean_class_name(class_name);
+    if vm.profiling {
+        *vm.profiler.native_counts.entry((clean_class.to_string(), method_name.to_string())).or_default() += 1;
+    }
     let mut ctx = NativeContext::new(vm, clean_class, method_name, shorty, sig, is_static, args);
 
     let result = if clean_class.starts_with("java/lang/") {
