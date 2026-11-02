@@ -399,11 +399,11 @@ fn execute_method_internal(
                 }
 
                 Opcode::NewInstance => {
-                    let type_name = dex.get_type_name(insn.index)
+                    let type_name = dex.type_names.get(insn.index as usize)
                         .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
                     let _ = ensure_class_initialized(vm, type_name);
                     let id = vm.heap.alloc(DalvikObject::Instance {
-                        class_name: type_name.to_string(),
+                        class_name: type_name.clone(),
                         fields: std::collections::HashMap::new(),
                     });
                     frame.set_reg(insn.va, id);
@@ -769,11 +769,11 @@ fn execute_method_internal(
                 | Opcode::IgetChar
                 | Opcode::IgetShort => {
                     let obj_id = frame.get_reg(insn.vb);
-                    let (_, _, field_name) = dex.get_field(insn.index)
+                    let field = dex.resolved_fields.get(insn.index as usize)
                         .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
                     let val = match vm.heap.get(obj_id) {
                         Some(DalvikObject::Instance { fields, .. }) => {
-                            fields.get(field_name).copied().unwrap_or(0)
+                            fields.get(&field.name).copied().unwrap_or(0)
                         }
                         _ => 0,
                     };
@@ -782,15 +782,13 @@ fn execute_method_internal(
 
                 Opcode::IgetWide => {
                     let obj_id = frame.get_reg(insn.vb);
-                    let (_, _, field_name) = dex.get_field(insn.index)
+                    let field = dex.resolved_fields.get(insn.index as usize)
                         .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
+                    let high_key = &dex.high_field_names[insn.index as usize];
                     let val = match vm.heap.get(obj_id) {
                         Some(DalvikObject::Instance { fields, .. }) => {
-                            let low = fields.get(field_name).copied().unwrap_or(0) as u64;
-                            let mut high_key = String::with_capacity(field_name.len() + 5);
-                            high_key.push_str(field_name);
-                            high_key.push_str("_high");
-                            let high = fields.get(&high_key).copied().unwrap_or(0) as u64;
+                            let low = fields.get(&field.name).copied().unwrap_or(0) as u64;
+                            let high = fields.get(high_key.as_str()).copied().unwrap_or(0) as u64;
                             low | (high << 32)
                         }
                         _ => 0,
@@ -806,13 +804,13 @@ fn execute_method_internal(
                 | Opcode::IputShort => {
                     let val = frame.get_reg(insn.va);
                     let obj_id = frame.get_reg(insn.vb);
-                    let (_, _, field_name) = dex.get_field(insn.index)
+                    let field = dex.resolved_fields.get(insn.index as usize)
                         .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
                     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
-                        if let Some(entry) = fields.get_mut(field_name) {
+                        if let Some(entry) = fields.get_mut(&field.name) {
                             *entry = val;
                         } else {
-                            fields.insert(field_name.to_string(), val);
+                            fields.insert(field.name.clone(), val);
                         }
                     }
                 }
@@ -820,23 +818,21 @@ fn execute_method_internal(
                 Opcode::IputWide => {
                     let val = frame.get_wide(insn.va);
                     let obj_id = frame.get_reg(insn.vb);
-                    let (_, _, field_name) = dex.get_field(insn.index)
+                    let field = dex.resolved_fields.get(insn.index as usize)
                         .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
+                    let high_key = &dex.high_field_names[insn.index as usize];
                     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
                         let low = (val & 0xffffffff) as u32;
                         let high = ((val >> 32) & 0xffffffff) as u32;
-                        if let Some(entry) = fields.get_mut(field_name) {
+                        if let Some(entry) = fields.get_mut(&field.name) {
                             *entry = low;
                         } else {
-                            fields.insert(field_name.to_string(), low);
+                            fields.insert(field.name.clone(), low);
                         }
-                        let mut high_key = String::with_capacity(field_name.len() + 5);
-                        high_key.push_str(field_name);
-                        high_key.push_str("_high");
-                        if let Some(entry) = fields.get_mut(&high_key) {
+                        if let Some(entry) = fields.get_mut(high_key.as_str()) {
                             *entry = high;
                         } else {
-                            fields.insert(high_key, high);
+                            fields.insert(high_key.clone(), high);
                         }
                     }
                 }
@@ -1397,16 +1393,18 @@ fn resolve_static_field<'a>(
     field_idx: u32,
 ) -> Result<(&'a str, &'a str), String> {
     let idx = field_idx as usize;
-    let (cls, _, field_name) = dex.get_field(field_idx)
+    let field = dex.resolved_fields.get(idx)
         .ok_or_else(|| format!("Invalid field index {}", field_idx))?;
+    let cls = &field.class_name;
+    let field_name = &field.name;
     if let Some(lock) = dex.static_field_declaring_classes.get(idx) {
         let decl = lock.get_or_init(|| {
             vm.find_static_field_declaring_class(cls, field_name)
                 .unwrap_or_else(|| cls.to_string())
         });
-        Ok((decl.as_str(), field_name))
+        Ok((decl.as_str(), field_name.as_str()))
     } else {
-        Ok((cls, field_name))
+        Ok((cls.as_str(), field_name.as_str()))
     }
 }
 

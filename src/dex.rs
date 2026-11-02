@@ -331,6 +331,7 @@ pub struct DexFile {
     pub interned_string_ids: Box<[std::sync::atomic::AtomicU32]>,
     pub class_object_ids: Box<[std::sync::atomic::AtomicU32]>,
     pub static_field_declaring_classes: Box<[std::sync::OnceLock<String>]>,
+    pub high_field_names: Box<[String]>,
 }
 
 impl DexFile {
@@ -649,6 +650,10 @@ impl DexFile {
             (0..types.len()).map(|_| std::sync::atomic::AtomicU32::new(0)).collect();
         let static_field_declaring_classes: Box<[std::sync::OnceLock<String>]> =
             (0..fields.len()).map(|_| std::sync::OnceLock::new()).collect();
+        let high_field_names: Box<[String]> = resolved_fields
+            .iter()
+            .map(|f| format!("{}_high", f.name))
+            .collect();
 
         Ok(Self {
             header,
@@ -666,6 +671,7 @@ impl DexFile {
             interned_string_ids,
             class_object_ids,
             static_field_declaring_classes,
+            high_field_names,
         })
     }
 
