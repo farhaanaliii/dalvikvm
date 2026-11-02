@@ -311,6 +311,9 @@ pub struct DexFile {
     pub resolved_fields: Vec<ResolvedField>,
     pub resolved_methods: Vec<ResolvedMethod>,
     pub raw_bytes: Arc<Vec<u8>>,
+    pub interned_string_ids: Box<[std::sync::atomic::AtomicU32]>,
+    pub class_object_ids: Box<[std::sync::atomic::AtomicU32]>,
+    pub static_field_declaring_classes: Box<[std::sync::OnceLock<String>]>,
 }
 
 impl DexFile {
@@ -623,6 +626,13 @@ impl DexFile {
             resolved_methods.push(ResolvedMethod { class_name, name, proto_idx: m.proto_idx as usize });
         }
 
+        let interned_string_ids: Box<[std::sync::atomic::AtomicU32]> =
+            (0..strings.len()).map(|_| std::sync::atomic::AtomicU32::new(0)).collect();
+        let class_object_ids: Box<[std::sync::atomic::AtomicU32]> =
+            (0..types.len()).map(|_| std::sync::atomic::AtomicU32::new(0)).collect();
+        let static_field_declaring_classes: Box<[std::sync::OnceLock<String>]> =
+            (0..fields.len()).map(|_| std::sync::OnceLock::new()).collect();
+
         Ok(Self {
             header,
             strings,
@@ -636,6 +646,9 @@ impl DexFile {
             resolved_fields,
             resolved_methods,
             raw_bytes: Arc::new(bytes.to_vec()),
+            interned_string_ids,
+            class_object_ids,
+            static_field_declaring_classes,
         })
     }
 

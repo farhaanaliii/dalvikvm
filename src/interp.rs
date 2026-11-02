@@ -343,16 +343,38 @@ fn execute_method_internal(
                 }
 
                 Opcode::ConstString | Opcode::ConstStringJumbo => {
-                    let text = dex.get_string(insn.index)
-                        .ok_or_else(|| format!("Invalid string index {}", insn.index))?;
-                    let obj_id = vm.get_or_create_interned_string(text);
+                    let idx = insn.index as usize;
+                    let mut obj_id = if let Some(cell) = dex.interned_string_ids.get(idx) {
+                        cell.load(std::sync::atomic::Ordering::Relaxed)
+                    } else {
+                        0
+                    };
+                    if obj_id == 0 {
+                        let text = dex.get_string(insn.index)
+                            .ok_or_else(|| format!("Invalid string index {}", insn.index))?;
+                        obj_id = vm.get_or_create_interned_string(text);
+                        if let Some(cell) = dex.interned_string_ids.get(idx) {
+                            cell.store(obj_id, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
                     frame.set_reg(insn.va, obj_id);
                 }
 
                 Opcode::ConstClass => {
-                    let class_str = dex.get_type_name(insn.index)
-                        .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
-                    let obj_id = vm.get_or_create_class_object(class_str);
+                    let idx = insn.index as usize;
+                    let mut obj_id = if let Some(cell) = dex.class_object_ids.get(idx) {
+                        cell.load(std::sync::atomic::Ordering::Relaxed)
+                    } else {
+                        0
+                    };
+                    if obj_id == 0 {
+                        let class_str = dex.get_type_name(insn.index)
+                            .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
+                        obj_id = vm.get_or_create_class_object(class_str);
+                        if let Some(cell) = dex.class_object_ids.get(idx) {
+                            cell.store(obj_id, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
                     frame.set_reg(insn.va, obj_id);
                 }
 
@@ -825,22 +847,16 @@ fn execute_method_internal(
                 | Opcode::SgetByte
                 | Opcode::SgetChar
                 | Opcode::SgetShort => {
-                    let (cls, _, field_name) = dex.get_field(insn.index)
-                        .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
-                    let decl_cls = vm.find_static_field_declaring_class(cls, field_name)
-                        .unwrap_or_else(|| cls.to_string());
-                    let _ = ensure_class_initialized(vm, &decl_cls);
-                    let val = vm.get_static_field(&decl_cls, field_name);
+                    let (decl_cls, field_name) = resolve_static_field(vm, dex, insn.index)?;
+                    let _ = ensure_class_initialized(vm, decl_cls);
+                    let val = vm.get_static_field(decl_cls, field_name);
                     frame.set_reg(insn.va, val as u32);
                 }
 
                 Opcode::SgetWide => {
-                    let (cls, _, field_name) = dex.get_field(insn.index)
-                        .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
-                    let decl_cls = vm.find_static_field_declaring_class(cls, field_name)
-                        .unwrap_or_else(|| cls.to_string());
-                    let _ = ensure_class_initialized(vm, &decl_cls);
-                    let val = vm.get_static_field(&decl_cls, field_name);
+                    let (decl_cls, field_name) = resolve_static_field(vm, dex, insn.index)?;
+                    let _ = ensure_class_initialized(vm, decl_cls);
+                    let val = vm.get_static_field(decl_cls, field_name);
                     frame.set_wide(insn.va, val);
                 }
 
@@ -851,22 +867,16 @@ fn execute_method_internal(
                 | Opcode::SputChar
                 | Opcode::SputShort => {
                     let val = frame.get_reg(insn.va) as u64;
-                    let (cls, _, field_name) = dex.get_field(insn.index)
-                        .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
-                    let decl_cls = vm.find_static_field_declaring_class(cls, field_name)
-                        .unwrap_or_else(|| cls.to_string());
-                    let _ = ensure_class_initialized(vm, &decl_cls);
-                    vm.set_static_field(&decl_cls, field_name, val);
+                    let (decl_cls, field_name) = resolve_static_field(vm, dex, insn.index)?;
+                    let _ = ensure_class_initialized(vm, decl_cls);
+                    vm.set_static_field(decl_cls, field_name, val);
                 }
 
                 Opcode::SputWide => {
                     let val = frame.get_wide(insn.va);
-                    let (cls, _, field_name) = dex.get_field(insn.index)
-                        .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
-                    let decl_cls = vm.find_static_field_declaring_class(cls, field_name)
-                        .unwrap_or_else(|| cls.to_string());
-                    let _ = ensure_class_initialized(vm, &decl_cls);
-                    vm.set_static_field(&decl_cls, field_name, val);
+                    let (decl_cls, field_name) = resolve_static_field(vm, dex, insn.index)?;
+                    let _ = ensure_class_initialized(vm, decl_cls);
+                    vm.set_static_field(decl_cls, field_name, val);
                 }
 
                 Opcode::InvokeVirtual
@@ -1378,6 +1388,26 @@ fn execute_method_internal(
     let regs = std::mem::take(&mut frame.registers);
     vm.release_registers(regs);
     res
+}
+
+#[inline(always)]
+fn resolve_static_field<'a>(
+    vm: &mut Vm,
+    dex: &'a DexFile,
+    field_idx: u32,
+) -> Result<(&'a str, &'a str), String> {
+    let idx = field_idx as usize;
+    let (cls, _, field_name) = dex.get_field(field_idx)
+        .ok_or_else(|| format!("Invalid field index {}", field_idx))?;
+    if let Some(lock) = dex.static_field_declaring_classes.get(idx) {
+        let decl = lock.get_or_init(|| {
+            vm.find_static_field_declaring_class(cls, field_name)
+                .unwrap_or_else(|| cls.to_string())
+        });
+        Ok((decl.as_str(), field_name))
+    } else {
+        Ok((cls, field_name))
+    }
 }
 
 fn dispatch_invoke(

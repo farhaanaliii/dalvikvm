@@ -228,7 +228,7 @@ pub struct StackFrameInfo {
 pub struct Vm {
     pub dex_files: Vec<Arc<DexFile>>,
     pub heap: Heap,
-    pub static_fields: HashMap<String, HashMap<String, u64>>,
+    pub static_fields: FastHashMap<String, FastHashMap<String, u64>>,
     pub return_val: u64,
     pub caught_exception: Option<ObjectId>,
     pub stdout_buffer: Option<String>,
@@ -358,7 +358,7 @@ impl Vm {
         }
 
         let mut heap = Heap::new();
-        let mut static_fields: HashMap<String, HashMap<String, u64>> = HashMap::new();
+        let mut static_fields: FastHashMap<String, FastHashMap<String, u64>> = FastHashMap::default();
         let mut enum_values: HashMap<String, Vec<ObjectId>> = HashMap::new();
 
         let mut set_static = |class: &str, field: &str, val: u64| {
@@ -1163,6 +1163,14 @@ impl Vm {
     }
 
     pub fn set_static_field(&mut self, class_name: &str, field_name: &str, val: u64) {
+        if class_name.starts_with('L') && class_name.ends_with(';') {
+            if let Some(map) = self.static_fields.get_mut(class_name) {
+                if let Some(entry) = map.get_mut(field_name) {
+                    *entry = val;
+                    return;
+                }
+            }
+        }
         let canonical = if class_name.starts_with('L') && class_name.ends_with(';') {
             class_name.to_string()
         } else {
