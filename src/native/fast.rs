@@ -6,6 +6,7 @@ pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>)
     match (clean_class, method_name) {
         ("java/lang/Object", "<init>") => Some(fast_object_init),
         ("java/lang/Object", "getClass") => Some(fast_object_get_class),
+        ("java/lang/System", "arraycopy") => Some(fast_system_arraycopy),
         ("java/lang/Math", "min") if sig == Some("(II)I") => Some(fast_math_min_int),
         ("java/lang/Math", "max") if sig == Some("(II)I") => Some(fast_math_max_int),
         ("java/lang/Math", "abs") if sig == Some("(I)I") => Some(fast_math_abs_int),
@@ -246,4 +247,15 @@ fn fast_arrays_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> 
         _ => false,
     };
     Ok(Some(if eq { 1 } else { 0 }))
+}
+
+fn fast_system_arraycopy(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let src_id = args.first().copied().unwrap_or(0);
+    let src_pos = args.get(1).copied().unwrap_or(0) as usize;
+    let dst_id = args.get(2).copied().unwrap_or(0);
+    let dst_pos = args.get(3).copied().unwrap_or(0) as usize;
+    let length = args.get(4).copied().unwrap_or(0) as usize;
+
+    vm.heap.arraycopy(src_id, src_pos, dst_id, dst_pos, length)?;
+    Ok(None)
 }

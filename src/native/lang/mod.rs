@@ -1103,68 +1103,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let dst_pos = ctx.arg(3) as usize;
             let length = ctx.args.get(4).copied().unwrap_or(0) as usize;
 
-            if src_id == 0 || dst_id == 0 {
-                return Some(Err("NullPointerException in arraycopy".to_string()));
+            match ctx.vm.heap.arraycopy(src_id, src_pos, dst_id, dst_pos, length) {
+                Ok(()) => Some(ctx.ok_void()),
+                Err(e) => Some(Err(e)),
             }
-
-            if length == 0 {
-                return Some(ctx.ok_void());
-            }
-
-            let src_clone = match ctx.vm.heap.get(src_id) {
-                Some(DalvikObject::Array { data, .. }) => data.clone(),
-                _ => {
-                    return Some(Err(
-                        "ArrayStoreException in arraycopy: src is not an array".to_string(),
-                    ))
-                }
-            };
-
-            match ctx.vm.heap.get_mut(dst_id) {
-                Some(DalvikObject::Array {
-                    data: dst_data, ..
-                }) => match (&src_clone, dst_data) {
-                    (ArrayData::Int(s), ArrayData::Int(d)) => {
-                        d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
-                    }
-                    (ArrayData::Byte(s), ArrayData::Byte(d)) => {
-                        d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
-                    }
-                    (ArrayData::Boolean(s), ArrayData::Boolean(d)) => {
-                        d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
-                    }
-                    (ArrayData::Char(s), ArrayData::Char(d)) => {
-                        d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
-                    }
-                    (ArrayData::Short(s), ArrayData::Short(d)) => {
-                        d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
-                    }
-                    (ArrayData::Long(s), ArrayData::Long(d)) => {
-                        d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
-                    }
-                    (ArrayData::Float(s), ArrayData::Float(d)) => {
-                        d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
-                    }
-                    (ArrayData::Double(s), ArrayData::Double(d)) => {
-                        d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
-                    }
-                    (ArrayData::Object(s), ArrayData::Object(d)) => {
-                        d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
-                    }
-                    _ => {
-                        return Some(Err(
-                            "ArrayStoreException in arraycopy: incompatible array types"
-                                .to_string(),
-                        ))
-                    }
-                },
-                _ => {
-                    return Some(Err(
-                        "ArrayStoreException in arraycopy: dst is not an array".to_string(),
-                    ))
-                }
-            }
-            Some(ctx.ok_void())
         }
         ("java/lang/System", "getenv") => {
             if ctx.args.len() > 1 {
