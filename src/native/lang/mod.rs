@@ -29,7 +29,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     }
 
     match (clean, ctx.method) {
-        ("java/lang/Object", "<init>") => Some(ctx.ok_void()),
+        ("java/lang/Object", "<init>") | ("java/lang/Object", "<clinit>") => Some(ctx.ok_void()),
         ("java/lang/Package", "getName") => {
             let this_id = ctx.arg(0);
             let name_id = match ctx.vm.heap.get(this_id) {
@@ -245,6 +245,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields: HashMap::new(),
             });
             Some(ctx.ok_val(id as u64))
+        }
+        ("java/lang/Class", "getResource")
+        | ("java/lang/ClassLoader", "getResource") => {
+            Some(ctx.ok_val(0))
         }
         ("java/lang/Class", "getResourceAsStream")
         | ("java/lang/ClassLoader", "getResourceAsStream") => {
@@ -1144,6 +1148,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let id = ctx.vm.heap.alloc_string(&mapped);
             Some(ctx.ok_val(id as u64))
         }
+        ("java/lang/System", "load") | ("java/lang/System", "loadLibrary") => Some(ctx.ok_void()),
 
         ("java/lang/Runtime", "getRuntime") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {

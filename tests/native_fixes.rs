@@ -2819,6 +2819,37 @@ fn test_access_controller_do_privileged_null() {
     assert!(res.is_err());
 }
 
+#[test]
+fn test_system_load_and_object_clinit() {
+    let mut vm = Vm::new();
+    let lib_name = vm.heap.alloc_string("conscrypt_jni");
+
+    let load_res = invoke_native(
+        &mut vm,
+        "java/lang/System",
+        "loadLibrary",
+        "VL",
+        Some("(Ljava/lang/String;)V"),
+        true,
+        &[lib_name],
+    );
+    assert_eq!(load_res, Ok(None));
+    assert!(!vm.unimplemented_natives.contains_key("java.lang.System.loadLibrary(Ljava/lang/String;)V"));
+
+    let clinit_res = invoke_native(
+        &mut vm,
+        "java/lang/Object",
+        "<clinit>",
+        "V",
+        Some("()V"),
+        true,
+        &[],
+    );
+    assert_eq!(clinit_res, Ok(None));
+    assert!(!vm.unimplemented_natives.contains_key("java.lang.Object.<clinit>()V"));
+}
+
+
 
 
 
