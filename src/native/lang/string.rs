@@ -137,6 +137,60 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(ctx.ok_val(this_id as u64))
         }
+        ("java/lang/StringBuilder", "insert") | ("java/lang/StringBuffer", "insert") => {
+            let this_id = ctx.arg(0);
+            let offset = ctx.arg(1) as usize;
+            let rest_args = if ctx.args.len() > 2 { &ctx.args[2..] } else { &[] };
+            let param_char = ctx.shorty.chars().nth(2).unwrap_or('L');
+            let insert_str = if param_char == 'L' {
+                let obj_id = rest_args.first().copied().unwrap_or(0);
+                if obj_id == 0 {
+                    "null".to_string()
+                } else if let Some(s) = ctx.vm.heap.get_string(obj_id) {
+                    s.to_string()
+                } else if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get(obj_id) {
+                    match data {
+                        ArrayData::Char(c) => c.iter().map(|&ch| char::from_u32(ch as u32).unwrap_or('\u{FFFD}')).collect(),
+                        ArrayData::Short(s) => s.iter().map(|&ch| char::from_u32((ch as u16) as u32).unwrap_or('\u{FFFD}')).collect(),
+                        _ => format_arg(ctx.vm, &format!("L{}", param_char), rest_args),
+                    }
+                } else if let Ok(s_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, "toString", &[]) {
+                    ctx.vm.heap.get_string(s_id as u32).unwrap_or("").to_string()
+                } else {
+                    format_arg(ctx.vm, &format!("L{}", param_char), rest_args)
+                }
+            } else {
+                format_arg(ctx.vm, &format!("L{}", param_char), rest_args)
+            };
+
+            let mut current = String::new();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                if let Some(&str_id) = fields.get("value") {
+                    if let Some(s) = ctx.vm.heap.get_string(str_id) {
+                        current = s.to_string();
+                    }
+                }
+            }
+            let mut chars: Vec<u16> = current.encode_utf16().collect();
+            let ins_chars: Vec<u16> = insert_str.encode_utf16().collect();
+            let off = offset.min(chars.len());
+            chars.splice(off..off, ins_chars);
+            let new_str = String::from_utf16_lossy(&chars);
+            let new_str_id = ctx.vm.heap.alloc_string(&new_str);
+            let class_name = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { class_name, .. }) => Some(class_name.clone()),
+                _ => None,
+            };
+            if let Some(cname) = &class_name {
+                if let Some(slot) = ctx.vm.get_or_compute_field_slot(cname, "value") {
+                    ctx.vm.heap.set_slot(this_id, slot as usize, new_str_id);
+                }
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("value".to_string(), new_str_id);
+            }
+            Some(ctx.ok_val(this_id as u64))
+        }
         ("java/lang/StringBuilder", "length") | ("java/lang/StringBuffer", "length") => {
             let this_id = ctx.arg(0);
             let len = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {

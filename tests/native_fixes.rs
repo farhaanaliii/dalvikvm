@@ -2502,6 +2502,41 @@ fn test_properties_get_set_load() {
     assert_eq!(vm.heap.get_string(get_colon), Some("separated"));
 }
 
+#[test]
+fn test_stringbuilder_insert() {
+    let mut vm = Vm::new();
+    let sb_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/lang/StringBuilder;".to_string(),
+        fields: HashMap::new(),
+    });
+    let s_world = vm.heap.alloc_string("world");
+    let _ = invoke_native(&mut vm, "java/lang/StringBuilder", "append", "LL", None, false, &[sb_id, s_world]);
+
+    let s_hello = vm.heap.alloc_string("hello ");
+    let res = invoke_native(
+        &mut vm,
+        "java/lang/StringBuilder",
+        "insert",
+        "LIL",
+        Some("(ILjava/lang/String;)Ljava/lang/StringBuilder;"),
+        false,
+        &[sb_id, 0, s_hello],
+    );
+    assert_eq!(res, Ok(Some(sb_id as u64)));
+
+    let to_str = invoke_native(
+        &mut vm,
+        "java/lang/StringBuilder",
+        "toString",
+        "L",
+        Some("()Ljava/lang/String;"),
+        false,
+        &[sb_id],
+    ).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(to_str), Some("hello world"));
+}
+
+
 
 
 
