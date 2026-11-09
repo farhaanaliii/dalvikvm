@@ -41,21 +41,6 @@ pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>)
         {
             Some(fast_string_builder_append_char)
         }
-        ("java/util/zip/ZipEntry", "getName")
-            if sig.map(|s| s == "()Ljava/lang/String;").unwrap_or(true) =>
-        {
-            Some(fast_zip_entry_get_name)
-        }
-        (c, "hasMoreElements")
-            if c.ends_with("Enumeration") && sig.map(|s| s == "()Z").unwrap_or(true) =>
-        {
-            Some(fast_enumeration_has_more_elements)
-        }
-        (c, "nextElement")
-            if c.ends_with("Enumeration") && sig.map(|s| s.starts_with("()L")).unwrap_or(true) =>
-        {
-            Some(fast_enumeration_next_element)
-        }
         _ => None,
     }
 }
@@ -407,55 +392,4 @@ fn fast_string_builder_append_char(vm: &mut Vm, args: &[u32]) -> Result<Option<u
 
     set_builder_value(vm, this_id, slot, new_str_id);
     Ok(Some(this_id as u64))
-}
-
-fn fast_zip_entry_get_name(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-        let name_id = fields.get("name").copied().unwrap_or(0);
-        return Ok(Some(name_id as u64));
-    }
-    Ok(Some(0))
-}
-
-fn fast_enumeration_has_more_elements(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-        let arr_id = fields.get("elements").copied().unwrap_or(0);
-        let cursor = fields.get("cursor").copied().unwrap_or(0) as usize;
-        if let Some(DalvikObject::Array {
-            data: ArrayData::Object(elems),
-            ..
-        }) = vm.heap.get(arr_id)
-        {
-            return Ok(Some(if cursor < elems.len() { 1 } else { 0 }));
-        }
-    }
-    Ok(Some(0))
-}
-
-fn fast_enumeration_next_element(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-        let arr_id = fields.get("elements").copied().unwrap_or(0);
-        let cursor = fields.get("cursor").copied().unwrap_or(0) as usize;
-        if let Some(DalvikObject::Array {
-            data: ArrayData::Object(elems),
-            ..
-        }) = vm.heap.get(arr_id)
-        {
-            if cursor < elems.len() {
-                let elem = elems[cursor];
-                if let Some(DalvikObject::Instance { fields: f2, .. }) = vm.heap.get_mut(this_id) {
-                    if let Some(c) = f2.get_mut("cursor") {
-                        *c = (cursor + 1) as u32;
-                    } else {
-                        f2.insert("cursor".to_string(), (cursor + 1) as u32);
-                    }
-                }
-                return Ok(Some(elem as u64));
-            }
-        }
-    }
-    Ok(Some(0))
 }
