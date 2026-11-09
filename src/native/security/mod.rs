@@ -1390,6 +1390,28 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(key_id as u64)))
         }
         ("java/security/Provider", "<init>") => Some(Ok(None)),
+        ("java/security/Provider", "put")
+        | ("java/security/Provider", "get")
+        | ("java/security/Provider", "getOrDefault")
+        | ("java/security/Provider", "containsKey")
+        | ("java/security/Provider", "remove")
+        | ("java/security/Provider", "size")
+        | ("java/security/Provider", "keySet")
+        | ("java/security/Provider", "values")
+        | ("java/security/Provider", "isEmpty")
+        | ("java/security/Provider", "clear") => {
+            crate::native::util::invoke(ctx)
+        }
+        ("java/security/AccessController", "doPrivileged") => {
+            let action_id = ctx.arg(0);
+            if action_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            match crate::interp::invoke_instance_method(ctx.vm, action_id, "run", &[]) {
+                Ok(val) => Some(ctx.ok_val(val)),
+                Err(e) => Some(Err(e)),
+            }
+        }
         ("java/security/Security", "addProvider") | ("java/security/Security", "insertProviderAt") => {
             Some(Ok(Some(1)))
         }

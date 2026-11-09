@@ -2771,6 +2771,56 @@ fn test_enum_value_of() {
     assert_eq!(res, Ok(Some(enum_val_id as u64)));
 }
 
+#[test]
+fn test_security_provider_put_get() {
+    let mut vm = Vm::new();
+    let prov_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/security/Provider;".to_string(),
+        fields: HashMap::new(),
+    });
+    let k = vm.heap.alloc_string("MessageDigest.SHA-256");
+    let v = vm.heap.alloc_string("org.conscrypt.OpenSSLMessageDigestJDK$SHA256");
+
+    let put_res = invoke_native(
+        &mut vm,
+        "java/security/Provider",
+        "put",
+        "LLL",
+        Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
+        false,
+        &[prov_id, k, v],
+    );
+    assert!(put_res.is_ok());
+
+    let get_res = invoke_native(
+        &mut vm,
+        "java/security/Provider",
+        "get",
+        "LL",
+        Some("(Ljava/lang/Object;)Ljava/lang/Object;"),
+        false,
+        &[prov_id, k],
+    );
+    assert_eq!(get_res, Ok(Some(v as u64)));
+}
+
+#[test]
+fn test_access_controller_do_privileged_null() {
+    let mut vm = Vm::new();
+    let res = invoke_native(
+        &mut vm,
+        "java/security/AccessController",
+        "doPrivileged",
+        "LL",
+        Some("(Ljava/security/PrivilegedAction;)Ljava/lang/Object;"),
+        true,
+        &[0],
+    );
+    assert!(res.is_err());
+}
+
+
+
 
 
 
