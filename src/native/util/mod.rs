@@ -1623,6 +1623,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/IdentityHashMap", "computeIfAbsent")
         | ("java/util/LinkedHashMap", "computeIfAbsent")
         | ("java/util/TreeMap", "computeIfAbsent")
+        | ("java/util/SortedMap", "computeIfAbsent")
+        | ("java/util/NavigableMap", "computeIfAbsent")
         | ("java/util/Map", "computeIfAbsent") => {
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
@@ -1653,6 +1655,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/IdentityHashMap", "computeIfPresent")
         | ("java/util/LinkedHashMap", "computeIfPresent")
         | ("java/util/TreeMap", "computeIfPresent")
+        | ("java/util/SortedMap", "computeIfPresent")
+        | ("java/util/NavigableMap", "computeIfPresent")
         | ("java/util/Map", "computeIfPresent") => {
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
@@ -1695,6 +1699,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/IdentityHashMap", "merge")
         | ("java/util/LinkedHashMap", "merge")
         | ("java/util/TreeMap", "merge")
+        | ("java/util/SortedMap", "merge")
+        | ("java/util/NavigableMap", "merge")
         | ("java/util/Map", "merge") => {
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
@@ -1749,6 +1755,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/IdentityHashMap", "forEach")
         | ("java/util/LinkedHashMap", "forEach")
         | ("java/util/TreeMap", "forEach")
+        | ("java/util/SortedMap", "forEach")
+        | ("java/util/NavigableMap", "forEach")
         | ("java/util/Map", "forEach") => {
             let this_id = ctx.this();
             let consumer_id = ctx.arg(1);
@@ -1776,6 +1784,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/IdentityHashMap", "putIfAbsent")
         | ("java/util/LinkedHashMap", "putIfAbsent")
         | ("java/util/TreeMap", "putIfAbsent")
+        | ("java/util/SortedMap", "putIfAbsent")
+        | ("java/util/NavigableMap", "putIfAbsent")
         | ("java/util/Map", "putIfAbsent") => {
             let this_id = ctx.this();
             let key_id = ctx.arg(1);

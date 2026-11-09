@@ -2355,6 +2355,42 @@ fn test_x500_principal_encoded() {
     assert_eq!(eq, 1);
 }
 
+#[test]
+fn test_sortedmap_methods() {
+    let mut vm = Vm::new();
+    let map_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/SortedMap;".to_string(),
+        fields: HashMap::new(),
+    });
+    let k = vm.heap.alloc_string("k1");
+    let v = vm.heap.alloc_string("v1");
+
+    // Test putIfAbsent on SortedMap
+    let put_res = invoke_native(
+        &mut vm,
+        "java/util/SortedMap",
+        "putIfAbsent",
+        "LLL",
+        Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
+        false,
+        &[map_id, k, v],
+    );
+    assert!(put_res.is_ok());
+
+    // Verify key was actually inserted
+    let get_res = invoke_native(
+        &mut vm,
+        "java/util/SortedMap",
+        "get",
+        "LL",
+        Some("(Ljava/lang/Object;)Ljava/lang/Object;"),
+        false,
+        &[map_id, k],
+    );
+    assert_eq!(get_res, Ok(Some(v as u64)));
+}
+
+
 
 
 
