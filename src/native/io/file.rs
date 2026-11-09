@@ -461,11 +461,35 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 .unwrap_or(0);
             Some(Ok(Some(time)))
         }
-        ("java/io/File", "getAbsolutePath") | ("java/io/File", "getPath") => {
+        ("java/io/File", "getAbsolutePath")
+        | ("java/io/File", "getPath")
+        | ("java/io/File", "getAbsoluteFile") => {
             let this_id = ctx.this();
             let path = get_file_path(ctx.vm, this_id).unwrap_or_default();
-            let id = ctx.vm.heap.alloc_string(&path);
-            Some(Ok(Some(id as u64)))
+            let resolved = if ctx.method == "getPath" {
+                path
+            } else {
+                let p = Path::new(&path);
+                if p.is_absolute() {
+                    path
+                } else if let Ok(cwd) = std::env::current_dir() {
+                    cwd.join(p).to_string_lossy().to_string()
+                } else {
+                    path
+                }
+            };
+            let id = ctx.vm.heap.alloc_string(&resolved);
+            if ctx.method == "getAbsoluteFile" {
+                let mut f = std::collections::HashMap::new();
+                f.insert("path".to_string(), id);
+                let f_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "Ljava/io/File;".to_string(),
+                    fields: f,
+                });
+                Some(Ok(Some(f_id as u64)))
+            } else {
+                Some(Ok(Some(id as u64)))
+            }
         }
         ("java/io/File", "getCanonicalPath") | ("java/io/File", "getCanonicalFile") => {
             let this_id = ctx.this();

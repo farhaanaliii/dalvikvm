@@ -2536,6 +2536,45 @@ fn test_stringbuilder_insert() {
     assert_eq!(vm.heap.get_string(to_str), Some("hello world"));
 }
 
+#[test]
+fn test_file_get_absolute_file() {
+    let mut vm = Vm::new();
+    let path_str = vm.heap.alloc_string("sub/file.txt");
+    let mut f = HashMap::new();
+    f.insert("path".to_string(), path_str);
+    let file_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/io/File;".to_string(),
+        fields: f,
+    });
+
+    let res = invoke_native(
+        &mut vm,
+        "java/io/File",
+        "getAbsoluteFile",
+        "L",
+        Some("()Ljava/io/File;"),
+        false,
+        &[file_id],
+    );
+    let abs_file_id = res.unwrap().unwrap() as u32;
+    assert_ne!(abs_file_id, 0);
+
+    let get_path_res = invoke_native(
+        &mut vm,
+        "java/io/File",
+        "getPath",
+        "L",
+        Some("()Ljava/lang/String;"),
+        false,
+        &[abs_file_id],
+    );
+    let p_id = get_path_res.unwrap().unwrap() as u32;
+    let path_val = vm.heap.get_string(p_id).unwrap();
+    assert!(path_val.ends_with("sub/file.txt"));
+    assert!(std::path::Path::new(path_val).is_absolute());
+}
+
+
 
 
 
