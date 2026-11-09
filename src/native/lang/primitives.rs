@@ -274,6 +274,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let val = s.eq_ignore_ascii_case("true");
             Some(ctx.ok_bool(val))
         }
+        ("java/lang/Boolean", "getBoolean") => {
+            let name_id = ctx.arg(0);
+            let name = ctx.vm.heap.get_string(name_id).unwrap_or("");
+            let val = ctx.vm.properties.get(name)
+                .map(|v| v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            Some(ctx.ok_bool(val))
+        }
 
         ("java/lang/Byte", "valueOf") => {
             let arg0 = ctx.arg(0);

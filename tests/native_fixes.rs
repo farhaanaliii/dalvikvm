@@ -2702,6 +2702,51 @@ fn test_system_map_library_name() {
     assert!(!vm.unimplemented_natives.contains_key("java.lang.System.getSecurityManager()Ljava/lang/SecurityManager;"));
 }
 
+#[test]
+fn test_boolean_get_boolean() {
+    let mut vm = Vm::new();
+    vm.properties.insert("my.flag".to_string(), "true".to_string());
+    vm.properties.insert("other.flag".to_string(), "false".to_string());
+
+    let k_true = vm.heap.alloc_string("my.flag");
+    let k_false = vm.heap.alloc_string("other.flag");
+    let k_missing = vm.heap.alloc_string("missing.flag");
+
+    let r_true = invoke_native(
+        &mut vm,
+        "java/lang/Boolean",
+        "getBoolean",
+        "ZL",
+        Some("(Ljava/lang/String;)Z"),
+        true,
+        &[k_true],
+    );
+    assert_eq!(r_true, Ok(Some(1)));
+
+    let r_false = invoke_native(
+        &mut vm,
+        "java/lang/Boolean",
+        "getBoolean",
+        "ZL",
+        Some("(Ljava/lang/String;)Z"),
+        true,
+        &[k_false],
+    );
+    assert_eq!(r_false, Ok(Some(0)));
+
+    let r_missing = invoke_native(
+        &mut vm,
+        "java/lang/Boolean",
+        "getBoolean",
+        "ZL",
+        Some("(Ljava/lang/String;)Z"),
+        true,
+        &[k_missing],
+    );
+    assert_eq!(r_missing, Ok(Some(0)));
+}
+
+
 
 
 
