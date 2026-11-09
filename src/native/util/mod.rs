@@ -1389,6 +1389,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/security/Provider", "put")
         | ("java/util/Properties", "put")
+        | ("java/util/Properties", "setProperty")
         | ("java/util/Hashtable", "put")
         | ("java/util/Map", "put")
         | ("java/util/SortedMap", "put")
@@ -1467,6 +1468,88 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             }
             Some(Ok(Some(default_val as u64)))
+        }
+        ("java/util/Properties", "getProperty") => {
+            let this_id = ctx.this();
+            let key_id = ctx.arg(1);
+            let default_val = if ctx.args.len() > 2 { ctx.arg(2) } else { 0 };
+            if let Some(i) = map_key_index(ctx.vm, this_id, key_id) {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                    if let Some(&val) = fields.get(&format!("val_{}", i)) {
+                        return Some(Ok(Some(val as u64)));
+                    }
+                }
+            }
+            Some(Ok(Some(default_val as u64)))
+        }
+        ("java/util/Properties", "load") => {
+            let this_id = ctx.this();
+            let mut stream_id = ctx.arg(1);
+            if stream_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            while let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
+                if !fields.contains_key("buf") {
+                    if let Some(&in_id) = fields.get("in") {
+                        if in_id != 0 && in_id != stream_id {
+                            stream_id = in_id;
+                            continue;
+                        }
+                    }
+                }
+                break;
+            }
+            let mut bytes = Vec::new();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
+                let buf_id = fields.get("buf").copied().unwrap_or(0);
+                let pos = fields.get("pos").copied().unwrap_or(0) as usize;
+                let count = fields.get("count").copied().unwrap_or(0) as usize;
+                if let Some(DalvikObject::Array { data: ArrayData::Byte(arr), .. }) = ctx.vm.heap.get(buf_id) {
+                    let total = count.min(arr.len());
+                    if pos < total {
+                        bytes = arr[pos..total].iter().map(|&b| b as u8).collect();
+                    }
+                }
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(stream_id) {
+                let count = fields.get("count").copied().unwrap_or(0);
+                fields.insert("pos".to_string(), count);
+            }
+            let text = String::from_utf8_lossy(&bytes);
+            for raw_line in text.lines() {
+                let line = raw_line.trim();
+                if line.is_empty() || line.starts_with('#') || line.starts_with('!') {
+                    continue;
+                }
+                let mut sep_pos = None;
+                for (idx, c) in line.char_indices() {
+                    if c == '=' || c == ':' {
+                        sep_pos = Some((idx, idx + 1));
+                        break;
+                    }
+                }
+                let (k, v) = match sep_pos {
+                    Some((k_end, v_start)) => (line[..k_end].trim(), line[v_start..].trim()),
+                    None => (line, ""),
+                };
+                let k_id = ctx.vm.heap.alloc_string(k);
+                let v_id = ctx.vm.heap.alloc_string(v);
+                let found = map_key_index(ctx.vm, this_id, k_id);
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    match found {
+                        Some(i) => {
+                            fields.insert(format!("val_{}", i), v_id);
+                        }
+                        None => {
+                            let size = fields.get("_size").copied().unwrap_or(0);
+                            fields.insert(format!("key_{}", size), k_id);
+                            fields.insert(format!("val_{}", size), v_id);
+                            fields.insert("_size".to_string(), size + 1);
+                        }
+                    }
+                }
+            }
+            Some(Ok(None))
         }
         ("java/security/Provider", "containsKey")
         | ("java/util/Properties", "containsKey")

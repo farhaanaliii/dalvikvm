@@ -2390,6 +2390,120 @@ fn test_sortedmap_methods() {
     assert_eq!(get_res, Ok(Some(v as u64)));
 }
 
+#[test]
+fn test_properties_get_set_load() {
+    let mut vm = Vm::new();
+    let props_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/Properties;".to_string(),
+        fields: HashMap::new(),
+    });
+    let k = vm.heap.alloc_string("foo");
+    let v = vm.heap.alloc_string("bar");
+    let missing_k = vm.heap.alloc_string("missing");
+    let def_v = vm.heap.alloc_string("default_val");
+
+    // 1. setProperty
+    let set_res = invoke_native(
+        &mut vm,
+        "java/util/Properties",
+        "setProperty",
+        "LLL",
+        Some("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;"),
+        false,
+        &[props_id, k, v],
+    );
+    assert!(set_res.is_ok());
+
+    // 2. getProperty (single arg)
+    let get_res = invoke_native(
+        &mut vm,
+        "java/util/Properties",
+        "getProperty",
+        "LL",
+        Some("(Ljava/lang/String;)Ljava/lang/String;"),
+        false,
+        &[props_id, k],
+    );
+    assert_eq!(get_res, Ok(Some(v as u64)));
+
+    // 3. getProperty missing returns null (0)
+    let missing_res = invoke_native(
+        &mut vm,
+        "java/util/Properties",
+        "getProperty",
+        "LL",
+        Some("(Ljava/lang/String;)Ljava/lang/String;"),
+        false,
+        &[props_id, missing_k],
+    );
+    assert_eq!(missing_res, Ok(Some(0)));
+
+    // 4. getProperty with default returns default_val
+    let def_res = invoke_native(
+        &mut vm,
+        "java/util/Properties",
+        "getProperty",
+        "LLL",
+        Some("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
+        false,
+        &[props_id, missing_k, def_v],
+    );
+    assert_eq!(def_res, Ok(Some(def_v as u64)));
+
+    // 5. load from ByteArrayInputStream
+    let content = b"# comment line\nhello=world\ncolon:separated\n";
+    let i8_bytes: Vec<i8> = content.iter().map(|&b| b as i8).collect();
+    let arr_id = vm.heap.alloc(DalvikObject::Array {
+        element_type: "B".to_string(),
+        data: ArrayData::Byte(i8_bytes),
+    });
+    let mut sfields = HashMap::new();
+    sfields.insert("buf".to_string(), arr_id);
+    sfields.insert("pos".to_string(), 0);
+    sfields.insert("count".to_string(), content.len() as u32);
+    let stream_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/io/ByteArrayInputStream;".to_string(),
+        fields: sfields,
+    });
+
+    let load_res = invoke_native(
+        &mut vm,
+        "java/util/Properties",
+        "load",
+        "VL",
+        Some("(Ljava/io/InputStream;)V"),
+        false,
+        &[props_id, stream_id],
+    );
+    assert_eq!(load_res, Ok(None));
+
+    let k_hello = vm.heap.alloc_string("hello");
+    let get_hello = invoke_native(
+        &mut vm,
+        "java/util/Properties",
+        "getProperty",
+        "LL",
+        Some("(Ljava/lang/String;)Ljava/lang/String;"),
+        false,
+        &[props_id, k_hello],
+    ).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(get_hello), Some("world"));
+
+    let k_colon = vm.heap.alloc_string("colon");
+    let get_colon = invoke_native(
+        &mut vm,
+        "java/util/Properties",
+        "getProperty",
+        "LL",
+        Some("(Ljava/lang/String;)Ljava/lang/String;"),
+        false,
+        &[props_id, k_colon],
+    ).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(get_colon), Some("separated"));
+}
+
+
+
 
 
 
