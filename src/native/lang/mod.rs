@@ -1026,6 +1026,24 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             Some(ctx.ok_val((a_ord - b_ord) as u32 as u64))
         }
+        ("java/lang/Enum", "valueOf") => {
+            let class_id = ctx.arg(0);
+            let name_id = ctx.arg(1);
+            let class_desc = match ctx.vm.heap.get(class_id) {
+                Some(DalvikObject::Class(c)) => c.clone(),
+                Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+                _ => String::new(),
+            };
+            let name_str = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
+            if !class_desc.is_empty() && !name_str.is_empty() {
+                let _ = crate::interp::ensure_class_initialized(ctx.vm, &class_desc);
+                let val = ctx.vm.get_static_field(&class_desc, &name_str);
+                if val != 0 {
+                    return Some(ctx.ok_val(val));
+                }
+            }
+            Some(ctx.ok_val(0))
+        }
 
         ("java/lang/System", "currentTimeMillis") => {
             let ms = SystemTime::now()

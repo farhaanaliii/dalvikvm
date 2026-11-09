@@ -2746,6 +2746,32 @@ fn test_boolean_get_boolean() {
     assert_eq!(r_missing, Ok(Some(0)));
 }
 
+#[test]
+fn test_enum_value_of() {
+    let mut vm = Vm::new();
+    let class_desc = "Lcom/example/MyEnum;";
+    let class_id = vm.heap.alloc(DalvikObject::Class(class_desc.to_string()));
+
+    let const_name = vm.heap.alloc_string("FOO");
+    let enum_val_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: class_desc.to_string(),
+        fields: [("name".to_string(), const_name), ("ordinal".to_string(), 0)].into_iter().collect(),
+    });
+    vm.set_static_field(class_desc, "FOO", enum_val_id as u64);
+
+    let res = invoke_native(
+        &mut vm,
+        "java/lang/Enum",
+        "valueOf",
+        "LLL",
+        Some("(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Enum;"),
+        true,
+        &[class_id, const_name],
+    );
+    assert_eq!(res, Ok(Some(enum_val_id as u64)));
+}
+
+
 
 
 
