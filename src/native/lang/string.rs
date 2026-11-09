@@ -773,6 +773,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             Some(ctx.ok_val(cmp as u32 as u64))
         }
+        ("java/lang/String", "matches") => {
+            let this_id = ctx.arg(0);
+            let regex_id = ctx.arg(1);
+            let s = ctx.vm.heap.get_string(this_id).unwrap_or("");
+            let re_str = ctx.vm.heap.get_string(regex_id).unwrap_or("");
+            let anchored = format!("^(?:{})$", re_str);
+            let is_match = regex::Regex::new(&anchored)
+                .map(|re| re.is_match(s))
+                .unwrap_or(false);
+            Some(ctx.ok_bool(is_match))
+        }
         ("java/lang/String", "split") => {
             let this_id = ctx.arg(0);
             let delim_id = ctx.arg(1);

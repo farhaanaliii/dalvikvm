@@ -2641,6 +2641,37 @@ fn test_field_get_set_byte_short_char() {
     }
 }
 
+#[test]
+fn test_string_matches() {
+    let mut vm = Vm::new();
+    let s = vm.heap.alloc_string("hello123world");
+    let re_match = vm.heap.alloc_string(".*\\d+.*");
+    let re_nomatch = vm.heap.alloc_string("^abc$");
+
+    let res1 = invoke_native(
+        &mut vm,
+        "java/lang/String",
+        "matches",
+        "ZL",
+        Some("(Ljava/lang/String;)Z"),
+        false,
+        &[s, re_match],
+    );
+    assert_eq!(res1, Ok(Some(1)));
+
+    let res2 = invoke_native(
+        &mut vm,
+        "java/lang/String",
+        "matches",
+        "ZL",
+        Some("(Ljava/lang/String;)Z"),
+        false,
+        &[s, re_nomatch],
+    );
+    assert_eq!(res2, Ok(Some(0)));
+}
+
+
 
 
 
