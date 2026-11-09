@@ -306,6 +306,30 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         fields: f,
                     }) as u64
                 }
+                "B" | "byte" => {
+                    let mut f = HashMap::new();
+                    f.insert("value".to_string(), (low as i8 as u8) as u32);
+                    ctx.vm.heap.alloc(DalvikObject::Instance {
+                        class_name: "Ljava/lang/Byte;".to_string(),
+                        fields: f,
+                    }) as u64
+                }
+                "S" | "short" => {
+                    let mut f = HashMap::new();
+                    f.insert("value".to_string(), (low as i16 as u16) as u32);
+                    ctx.vm.heap.alloc(DalvikObject::Instance {
+                        class_name: "Ljava/lang/Short;".to_string(),
+                        fields: f,
+                    }) as u64
+                }
+                "C" | "char" => {
+                    let mut f = HashMap::new();
+                    f.insert("value".to_string(), (low as u16) as u32);
+                    ctx.vm.heap.alloc(DalvikObject::Instance {
+                        class_name: "Ljava/lang/Character;".to_string(),
+                        fields: f,
+                    }) as u64
+                }
                 "I" | "int" => {
                     let mut f = HashMap::new();
                     f.insert("value".to_string(), low);
@@ -407,7 +431,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
             let (low, high, is_wide) = match ctx.vm.heap.get(val_id) {
                 Some(DalvikObject::Instance { class_name, fields }) => match class_name.as_str() {
-                    "Ljava/lang/Boolean;" | "Ljava/lang/Integer;" | "Ljava/lang/Float;" => {
+                    "Ljava/lang/Boolean;"
+                    | "Ljava/lang/Byte;"
+                    | "Ljava/lang/Short;"
+                    | "Ljava/lang/Character;"
+                    | "Ljava/lang/Integer;"
+                    | "Ljava/lang/Float;" => {
                         (fields.get("value").copied().unwrap_or(0), 0, false)
                     }
                     "Ljava/lang/Long;" | "Ljava/lang/Double;" => {

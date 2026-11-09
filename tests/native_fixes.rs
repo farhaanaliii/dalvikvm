@@ -2574,6 +2574,75 @@ fn test_file_get_absolute_file() {
     assert!(std::path::Path::new(path_val).is_absolute());
 }
 
+#[test]
+fn test_field_get_set_byte_short_char() {
+    let mut vm = Vm::new();
+    let name_id = vm.heap.alloc_string("byteField");
+    let byte_class_id = vm.heap.alloc(DalvikObject::Class("B".to_string()));
+    let target_class_id = vm.heap.alloc(DalvikObject::Class("Lcom/example/Test;".to_string()));
+
+    let mut field_map = HashMap::new();
+    field_map.insert("name".to_string(), name_id);
+    field_map.insert("declaringClass".to_string(), target_class_id);
+    field_map.insert("type".to_string(), byte_class_id);
+    field_map.insert("modifiers".to_string(), 0x0001);
+
+    let field_obj = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/lang/reflect/Field;".to_string(),
+        fields: field_map,
+    });
+
+    let mut target_fields = HashMap::new();
+    target_fields.insert("byteField".to_string(), 42);
+    let target_obj = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Lcom/example/Test;".to_string(),
+        fields: target_fields,
+    });
+
+    // 1. Field.get(target_obj) should return a boxed Byte object, NOT raw int 42
+    let val_id = invoke_native(
+        &mut vm,
+        "java/lang/reflect/Field",
+        "get",
+        "LL",
+        Some("(Ljava/lang/Object;)Ljava/lang/Object;"),
+        false,
+        &[field_obj, target_obj],
+    ).unwrap().unwrap() as u32;
+
+    match vm.heap.get(val_id) {
+        Some(DalvikObject::Instance { class_name, fields }) => {
+            assert_eq!(class_name, "Ljava/lang/Byte;");
+            assert_eq!(fields.get("value"), Some(&42));
+        }
+        _ => panic!("Expected boxed Ljava/lang/Byte;, got: {:?}", vm.heap.get(val_id)),
+    }
+
+    // 2. Field.set(target_obj, Byte.valueOf(99))
+    let mut bfields = HashMap::new();
+    bfields.insert("value".to_string(), 99);
+    let byte_obj = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/lang/Byte;".to_string(),
+        fields: bfields,
+    });
+    let _ = invoke_native(
+        &mut vm,
+        "java/lang/reflect/Field",
+        "set",
+        "VLL",
+        Some("(Ljava/lang/Object;Ljava/lang/Object;)V"),
+        false,
+        &[field_obj, target_obj, byte_obj],
+    );
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(target_obj) {
+        assert_eq!(fields.get("byteField"), Some(&99));
+    } else {
+        panic!("target_obj not found");
+    }
+}
+
+
+
 
 
 
