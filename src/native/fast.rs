@@ -27,6 +27,20 @@ pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>)
         ("java/lang/Character", "isWhitespace") => Some(fast_character_is_whitespace),
         ("java/lang/StringBuilder", "length") | ("java/lang/StringBuffer", "length") => Some(fast_string_builder_length),
         ("java/lang/StringBuilder", "toString") | ("java/lang/StringBuffer", "toString") => Some(fast_string_builder_to_string),
+        ("java/lang/StringBuilder", "append") | ("java/lang/StringBuffer", "append")
+            if sig == Some("(Ljava/lang/String;)Ljava/lang/StringBuilder;")
+                || sig == Some("(Ljava/lang/String;)Ljava/lang/StringBuffer;")
+                || sig == Some("(Ljava/lang/String;)Ljava/lang/Appendable;") =>
+        {
+            Some(fast_string_builder_append_string)
+        }
+        ("java/lang/StringBuilder", "append") | ("java/lang/StringBuffer", "append")
+            if sig == Some("(C)Ljava/lang/StringBuilder;")
+                || sig == Some("(C)Ljava/lang/StringBuffer;")
+                || sig == Some("(C)Ljava/lang/Appendable;") =>
+        {
+            Some(fast_string_builder_append_char)
+        }
         _ => None,
     }
 }
@@ -283,4 +297,99 @@ fn fast_enum_ordinal(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
         _ => 0,
     };
     Ok(Some(ord as u64))
+}
+
+fn get_builder_value_info(vm: &mut Vm, this_id: u32) -> (Option<u32>, Option<String>) {
+    let class_name = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => Some(class_name.clone()),
+        _ => None,
+    };
+    let slot = if let Some(cname) = &class_name {
+        vm.get_or_compute_field_slot(cname, "value")
+    } else {
+        None
+    };
+    let cur_str_id = {
+        let from_slot = slot.and_then(|s| vm.heap.get_slot(this_id, s as usize)).filter(|&id| id != 0);
+        if let Some(id) = from_slot {
+            id
+        } else if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+            fields.get("value").copied().unwrap_or(0)
+        } else {
+            0
+        }
+    };
+    let cur_str = if cur_str_id != 0 {
+        vm.heap.get_string(cur_str_id).map(|s| s.to_string())
+    } else {
+        None
+    };
+    (slot, cur_str)
+}
+
+fn set_builder_value(vm: &mut Vm, this_id: u32, slot: Option<u32>, new_str_id: u32) {
+    if let Some(s) = slot {
+        vm.heap.set_slot(this_id, s as usize, new_str_id);
+    }
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        if let Some(entry) = fields.get_mut("value") {
+            *entry = new_str_id;
+        } else {
+            fields.insert("value".to_string(), new_str_id);
+        }
+    }
+}
+
+fn fast_string_builder_append_string(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    if this_id == 0 {
+        return Ok(Some(0));
+    }
+    let str_arg_id = args.get(1).copied().unwrap_or(0);
+    let (slot, cur_str) = get_builder_value_info(vm, this_id);
+
+    let new_str_id = if let Some(mut s) = cur_str {
+        if !s.is_empty() {
+            let append_str = if str_arg_id != 0 {
+                vm.heap.get_string(str_arg_id).unwrap_or("")
+            } else {
+                "null"
+            };
+            s.push_str(append_str);
+            vm.heap.alloc_string(&s)
+        } else if str_arg_id != 0 {
+            str_arg_id
+        } else {
+            vm.heap.alloc_string("null")
+        }
+    } else if str_arg_id != 0 {
+        str_arg_id
+    } else {
+        vm.heap.alloc_string("null")
+    };
+
+    set_builder_value(vm, this_id, slot, new_str_id);
+    Ok(Some(this_id as u64))
+}
+
+fn fast_string_builder_append_char(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    if this_id == 0 {
+        return Ok(Some(0));
+    }
+    let char_code = args.get(1).copied().unwrap_or(0);
+    let ch = char::from_u32(char_code).unwrap_or('?');
+
+    let (slot, cur_str) = get_builder_value_info(vm, this_id);
+    let new_str_id = if let Some(mut s) = cur_str {
+        s.push(ch);
+        vm.heap.alloc_string(&s)
+    } else {
+        let mut s = String::with_capacity(4);
+        s.push(ch);
+        vm.heap.alloc_string(&s)
+    };
+
+    set_builder_value(vm, this_id, slot, new_str_id);
+    Ok(Some(this_id as u64))
 }
