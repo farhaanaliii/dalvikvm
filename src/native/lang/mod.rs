@@ -1119,6 +1119,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(ctx.ok_val(0))
         }
+        ("java/lang/System", "getSecurityManager") => Some(ctx.ok_val(0)),
+        ("java/lang/System", "mapLibraryName") => {
+            let libname = ctx.string_arg(0);
+            let mapped = format!("lib{}.so", libname);
+            let id = ctx.vm.heap.alloc_string(&mapped);
+            Some(ctx.ok_val(id as u64))
+        }
 
         ("java/lang/Runtime", "getRuntime") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {

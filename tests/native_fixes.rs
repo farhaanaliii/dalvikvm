@@ -2671,6 +2671,38 @@ fn test_string_matches() {
     assert_eq!(res2, Ok(Some(0)));
 }
 
+#[test]
+fn test_system_map_library_name() {
+    let mut vm = Vm::new();
+    let name_id = vm.heap.alloc_string("native-crypto");
+
+    let res = invoke_native(
+        &mut vm,
+        "java/lang/System",
+        "mapLibraryName",
+        "LL",
+        Some("(Ljava/lang/String;)Ljava/lang/String;"),
+        true,
+        &[name_id],
+    );
+    let mapped_id = res.unwrap().unwrap() as u32;
+    assert_ne!(mapped_id, 0);
+    assert_eq!(vm.heap.get_string(mapped_id), Some("libnative-crypto.so"));
+
+    let sec_res = invoke_native(
+        &mut vm,
+        "java/lang/System",
+        "getSecurityManager",
+        "L",
+        Some("()Ljava/lang/SecurityManager;"),
+        true,
+        &[],
+    );
+    assert_eq!(sec_res, Ok(Some(0)));
+    assert!(!vm.unimplemented_natives.contains_key("java.lang.System.getSecurityManager()Ljava/lang/SecurityManager;"));
+}
+
+
 
 
 
