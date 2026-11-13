@@ -523,7 +523,7 @@ impl NativeMapState {
         if n <= HEAL_SCAN_LIMIT {
             return;
         }
-        let count = 64.min(n);
+        let count = 16.min(n);
         for i in 0..count {
             let idx = (self.repair_cursor + i) % n;
             let current = self.hash_key(heap, self.entries[idx].0);
@@ -696,7 +696,7 @@ impl NativeSetState {
         if n <= HEAL_SCAN_LIMIT {
             return;
         }
-        let count = 64.min(n);
+        let count = 16.min(n);
         for i in 0..count {
             let idx = (self.repair_cursor + i) % n;
             let current = self.hash_elem(heap, self.entries[idx]);
