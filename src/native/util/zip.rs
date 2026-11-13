@@ -31,24 +31,28 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
             let clean_name = name.replace('\\', "/");
             let path_str = get_file_path(ctx.vm, this_id).unwrap_or_default();
-            if let Some(mut archive) = ctx.vm.open_zip_archive(&path_str) {
-                if let Ok(zf) = archive.by_name(&clean_name) {
-                    let is_dir = zf.is_dir();
-                    let size = zf.size();
-                    let mut f = std::collections::HashMap::new();
-                    f.insert("name".to_string(), name_id);
-                    f.insert("is_dir".to_string(), if is_dir { 1 } else { 0 });
-                    f.insert("size_low".to_string(), size as u32);
-                    f.insert("size_high".to_string(), (size >> 32) as u32);
-                    if let Some(path_id) = get_file_path_id(ctx.vm, this_id) {
-                        f.insert("path".to_string(), path_id);
+            let mut found = ctx.vm.zip_entry_meta(&path_str, &clean_name);
+            if found.is_none() {
+                if let Some(mut archive) = ctx.vm.open_zip_archive(&path_str) {
+                    if let Ok(zf) = archive.by_name(&clean_name) {
+                        found = Some((zf.is_dir(), zf.size()));
                     }
-                    let entry_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: "Ljava/util/zip/ZipEntry;".to_string(),
-                        fields: f,
-                    });
-                    return Some(Ok(Some(entry_id as u64)));
                 }
+            }
+            if let Some((is_dir, size)) = found {
+                let mut f = std::collections::HashMap::new();
+                f.insert("name".to_string(), name_id);
+                f.insert("is_dir".to_string(), if is_dir { 1 } else { 0 });
+                f.insert("size_low".to_string(), size as u32);
+                f.insert("size_high".to_string(), (size >> 32) as u32);
+                if let Some(path_id) = get_file_path_id(ctx.vm, this_id) {
+                    f.insert("path".to_string(), path_id);
+                }
+                let entry_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "Ljava/util/zip/ZipEntry;".to_string(),
+                    fields: f,
+                });
+                return Some(Ok(Some(entry_id as u64)));
             }
             Some(Ok(Some(0)))
         }
@@ -68,27 +72,33 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let path_str = get_file_path(ctx.vm, this_id)
                 .or_else(|| get_file_path(ctx.vm, entry_id))
                 .unwrap_or_default();
-            if let Some(mut archive) = ctx.vm.open_zip_archive(&path_str) {
-                if let Ok(mut zf) = archive.by_name(&clean_name) {
-                    use std::io::Read;
-                    let mut bytes = Vec::new();
-                    if zf.read_to_end(&mut bytes).is_ok() {
-                        let len = bytes.len();
-                        let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                            element_type: "[B".to_string(),
-                            data: ArrayData::Byte(to_i8_vec(&bytes)),
-                        });
-                        let mut stream_fields = std::collections::HashMap::new();
-                        stream_fields.insert("buf".to_string(), arr_id);
-                        stream_fields.insert("pos".to_string(), 0);
-                        stream_fields.insert("count".to_string(), len as u32);
-                        let stream_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                            class_name: "Ljava/io/ByteArrayInputStream;".to_string(),
-                            fields: stream_fields,
-                        });
-                        return Some(Ok(Some(stream_id as u64)));
+            let mut entry_bytes = ctx.vm.read_zip_entry(&path_str, &clean_name);
+            if entry_bytes.is_none() {
+                if let Some(mut archive) = ctx.vm.open_zip_archive(&path_str) {
+                    if let Ok(mut zf) = archive.by_name(&clean_name) {
+                        use std::io::Read;
+                        let mut bytes = Vec::new();
+                        if zf.read_to_end(&mut bytes).is_ok() {
+                            entry_bytes = Some(bytes);
+                        }
                     }
                 }
+            }
+            if let Some(bytes) = entry_bytes {
+                let len = bytes.len();
+                let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                    element_type: "[B".to_string(),
+                    data: ArrayData::Byte(to_i8_vec(&bytes)),
+                });
+                let mut stream_fields = std::collections::HashMap::new();
+                stream_fields.insert("buf".to_string(), arr_id);
+                stream_fields.insert("pos".to_string(), 0);
+                stream_fields.insert("count".to_string(), len as u32);
+                let stream_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "Ljava/io/ByteArrayInputStream;".to_string(),
+                    fields: stream_fields,
+                });
+                return Some(Ok(Some(stream_id as u64)));
             }
             Some(Ok(Some(0)))
         }
@@ -96,7 +106,23 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let path_str = get_file_path(ctx.vm, this_id).unwrap_or_default();
             let mut entry_ids = Vec::new();
-            if let Some(mut archive) = ctx.vm.open_zip_archive(&path_str) {
+            if let Some(names) = ctx.vm.zip_names(&path_str) {
+                entry_ids.reserve(names.len());
+                let path_id = get_file_path_id(ctx.vm, this_id).unwrap_or(0);
+                for name in &names {
+                    let is_dir = name.ends_with('/');
+                    let name_id = ctx.vm.heap.alloc_string(name);
+                    let mut f = std::collections::HashMap::with_capacity(3);
+                    f.insert("name".to_string(), name_id);
+                    f.insert("is_dir".to_string(), if is_dir { 1 } else { 0 });
+                    f.insert("path".to_string(), path_id);
+                    let entry_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                        class_name: "Ljava/util/zip/ZipEntry;".to_string(),
+                        fields: f,
+                    });
+                    entry_ids.push(entry_id);
+                }
+            } else if let Some(mut archive) = ctx.vm.open_zip_archive(&path_str) {
                 let len = archive.len();
                 entry_ids.reserve(len);
                 let path_id = get_file_path_id(ctx.vm, this_id).unwrap_or(0);
@@ -130,6 +156,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/zip/ZipFile", "size") => {
             let this_id = ctx.this();
             let path_str = get_file_path(ctx.vm, this_id).unwrap_or_default();
+            if let Some(len) = ctx.vm.zip_len(&path_str) {
+                return Some(Ok(Some(len as u64)));
+            }
             if let Some(mut archive) = ctx.vm.open_zip_archive(&path_str) {
                 return Some(Ok(Some(archive.len() as u64)));
             }

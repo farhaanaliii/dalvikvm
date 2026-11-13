@@ -285,6 +285,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut found_bytes = None;
             if let Some(cp) = ctx.vm.properties.get("java.class.path").cloned() {
                 for entry in crate::vm::split_paths(&cp) {
+                    let clean_res = res_path.replace('\\', "/");
+                    if let Some(buf) = ctx.vm.read_zip_entry(entry, &clean_res) {
+                        found_bytes = Some(buf);
+                        break;
+                    }
                     if let Some(mut archive) = ctx.vm.open_zip_archive(entry) {
                         let clean_res = res_path.replace('\\', "/");
                         if let Ok(mut zf) = archive.by_name(&clean_res) {
