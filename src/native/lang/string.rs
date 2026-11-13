@@ -116,7 +116,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 } else if let Ok(s_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, "toString", &[]) {
                     ctx.vm.heap.get_string(s_id as u32).unwrap_or("").to_string()
                 } else {
-                    format_arg(ctx.vm, ctx.shorty, rest_args)
+                    let obj_class = match ctx.vm.heap.get(obj_id) {
+                        Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+                        _ => String::new(),
+                    };
+                    let clean_class = obj_class.trim_matches(['L', ';']).to_string();
+                    match crate::native::invoke_native(ctx.vm, &clean_class, "toString", "L", None, false, &[obj_id]) {
+                        Ok(Some(s_id)) => ctx.vm.heap.get_string(s_id as u32).unwrap_or("").to_string(),
+                        _ => format_arg(ctx.vm, ctx.shorty, rest_args),
+                    }
                 }
             } else {
                 format_arg(ctx.vm, ctx.shorty, rest_args)
