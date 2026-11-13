@@ -437,13 +437,21 @@ fn execute_method_internal(
                     let type_name = dex.get_type_name(insn.index)
                         .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
                     let count = insn.arg_count as usize;
-                    let mut objs = Vec::with_capacity(count);
-                    for i in 0..count {
-                        objs.push(frame.get_reg(insn.get_arg(i)));
-                    }
+                    let arg = |i: usize| frame.get_reg(insn.get_arg(i));
+                    let data = match type_name {
+                        "[Z" => ArrayData::Boolean((0..count).map(|i| arg(i) as u8).collect()),
+                        "[B" => ArrayData::Byte((0..count).map(|i| arg(i) as i8).collect()),
+                        "[C" => ArrayData::Char((0..count).map(|i| arg(i) as u16).collect()),
+                        "[S" => ArrayData::Short((0..count).map(|i| arg(i) as i16).collect()),
+                        "[I" => ArrayData::Int((0..count).map(|i| arg(i) as i32).collect()),
+                        "[F" => ArrayData::Float((0..count).map(|i| f32::from_bits(arg(i))).collect()),
+                        "[J" => ArrayData::Long((0..count / 2).map(|i| (arg(2 * i) as u64 | ((arg(2 * i + 1) as u64) << 32)) as i64).collect()),
+                        "[D" => ArrayData::Double((0..count / 2).map(|i| f64::from_bits(arg(2 * i) as u64 | ((arg(2 * i + 1) as u64) << 32))).collect()),
+                        _ => ArrayData::Object((0..count).map(|i| arg(i)).collect()),
+                    };
                     let id = vm.heap.alloc(DalvikObject::Array {
                         element_type: type_name.to_string(),
-                        data: ArrayData::Object(objs),
+                        data,
                     });
                     vm.return_val = id as u64;
                 }
