@@ -74,6 +74,7 @@ pub struct Heap {
     objects: Vec<Option<DalvikObject>>,
     pub slots: Vec<Vec<u32>>,
     pub class_objects: FastHashMap<String, ObjectId>,
+    pub valueof_cache: FastHashMap<(&'static str, u64), ObjectId>,
 }
 
 impl Heap {
@@ -82,6 +83,7 @@ impl Heap {
             objects: vec![None],
             slots: vec![Vec::new()],
             class_objects: FastHashMap::default(),
+            valueof_cache: FastHashMap::default(),
         }
     }
 
@@ -481,6 +483,9 @@ pub const HEAL_SCAN_LIMIT: usize = 1024;
 #[derive(Debug, Clone, Default)]
 pub struct NativeMapState {
     pub is_identity: bool,
+    pub sorted: bool,
+    pub enum_keys: bool,
+    pub comparator: u32,
     pub entries: Vec<(u32, u32)>,
     pub buckets: FastHashMap<u32, Vec<usize>>,
     pub entry_hashes: Vec<u32>,
@@ -508,7 +513,43 @@ impl NativeMapState {
         }
     }
 
+    fn rebuild_buckets(&mut self) {
+        self.buckets.clear();
+        for (idx, hash) in self.entry_hashes.iter().enumerate() {
+            self.buckets.entry(*hash).or_default().push(idx);
+        }
+    }
+
+    fn compare_keys(&self, vm: &mut Vm, a: u32, b: u32) -> i32 {
+        if self.enum_keys {
+            let ord_of = |id: u32| -> i32 {
+                match vm.heap.get(id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(0) as i32,
+                    _ => 0,
+                }
+            };
+            return ord_of(a).cmp(&ord_of(b)) as i32 * 1;
+        }
+        vm.key_compare(self.comparator, a, b)
+    }
+
+    fn sorted_index(&self, vm: &mut Vm, key: u32) -> Option<usize> {
+        for (idx, &(k, _)) in self.entries.iter().enumerate() {
+            let ord = self.compare_keys(vm, k, key);
+            if ord == 0 {
+                return Some(idx);
+            }
+            if ord > 0 {
+                return None;
+            }
+        }
+        None
+    }
+
     pub fn get_index(&self, vm: &mut Vm, key: u32) -> Option<usize> {
+        if self.sorted {
+            return self.sorted_index(vm, key);
+        }
         let hash = self.hash_key(vm, key);
         if let Some(bucket) = self.buckets.get(&hash) {
             for &idx in bucket {
@@ -529,6 +570,9 @@ impl NativeMapState {
 
 
     pub fn find_index(&mut self, vm: &mut Vm, key: u32) -> Option<usize> {
+        if self.sorted {
+            return self.sorted_index(vm, key);
+        }
         if let Some(idx) = self.get_index(vm, key) {
             return Some(idx);
         }
@@ -540,6 +584,28 @@ impl NativeMapState {
         None
     }
 
+    fn insert_new(&mut self, vm: &mut Vm, key: u32, val: u32) -> usize {
+        let hash = self.hash_key(vm, key);
+        if self.sorted {
+            let mut pos = self.entries.len();
+            for (idx, &(k, _)) in self.entries.iter().enumerate() {
+                if self.compare_keys(vm, k, key) > 0 {
+                    pos = idx;
+                    break;
+                }
+            }
+            self.entries.insert(pos, (key, val));
+            self.entry_hashes.insert(pos, hash);
+            self.rebuild_buckets();
+            return pos;
+        }
+        let idx = self.entries.len();
+        self.entries.push((key, val));
+        self.buckets.entry(hash).or_default().push(idx);
+        self.entry_hashes.push(hash);
+        idx
+    }
+
     pub fn put(&mut self, vm: &mut Vm, key: u32, val: u32) -> (Option<u32>, usize) {
         self.miss_hashes.clear();
         let result = if let Some(idx) = self.find_index(vm, key) {
@@ -547,11 +613,7 @@ impl NativeMapState {
             self.entries[idx].1 = val;
             (Some(old), idx)
         } else {
-            let idx = self.entries.len();
-            let hash = self.hash_key(vm, key);
-            self.entries.push((key, val));
-            self.buckets.entry(hash).or_default().push(idx);
-            self.entry_hashes.push(hash);
+            let idx = self.insert_new(vm, key, val);
             (None, idx)
         };
         result
@@ -559,6 +621,14 @@ impl NativeMapState {
 
     pub fn append_exact(&mut self, vm: &mut Vm, key: u32, val: u32) {
         self.miss_hashes.clear();
+        if self.sorted {
+            if let Some(idx) = self.sorted_index(vm, key) {
+                self.entries[idx].1 = val;
+                return;
+            }
+            self.insert_new(vm, key, val);
+            return;
+        }
         let idx = self.entries.len();
         let hash = self.hash_key(vm, key);
         self.entries.push((key, val));
@@ -571,11 +641,7 @@ impl NativeMapState {
         let result = if let Some(idx) = self.find_index(vm, key) {
             (Some(self.entries[idx].1), None)
         } else {
-            let idx = self.entries.len();
-            let hash = self.hash_key(vm, key);
-            self.entries.push((key, val));
-            self.buckets.entry(hash).or_default().push(idx);
-            self.entry_hashes.push(hash);
+            let idx = self.insert_new(vm, key, val);
             (None, Some(idx))
         };
         result
@@ -585,6 +651,12 @@ impl NativeMapState {
         self.miss_hashes.clear();
         let result = if let Some(idx) = self.find_index(vm, key) {
             let old_val = self.entries[idx].1;
+            if self.sorted {
+                self.entries.remove(idx);
+                self.entry_hashes.remove(idx);
+                self.rebuild_buckets();
+                return (Some(old_val), Some(idx));
+            }
             let old_hash = self.entry_hashes[idx];
             if let Some(b) = self.buckets.get_mut(&old_hash) {
                 b.retain(|&x| x != idx);
@@ -621,6 +693,9 @@ impl NativeMapState {
 
 #[derive(Debug, Clone, Default)]
 pub struct NativeSetState {
+    pub sorted: bool,
+    pub enum_keys: bool,
+    pub comparator: u32,
     pub entries: Vec<u32>,
     pub buckets: FastHashMap<u32, Vec<usize>>,
     pub entry_hashes: Vec<u32>,
@@ -640,7 +715,47 @@ impl NativeSetState {
         vm.key_equals(a, b)
     }
 
+    fn rebuild_buckets(&mut self) {
+        self.buckets.clear();
+        for (idx, hash) in self.entry_hashes.iter().enumerate() {
+            self.buckets.entry(*hash).or_default().push(idx);
+        }
+    }
+
+    fn compare_elems(&self, vm: &mut Vm, a: u32, b: u32) -> i32 {
+        if self.enum_keys {
+            let ord_of = |id: u32| -> i32 {
+                match vm.heap.get(id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(0) as i32,
+                    _ => 0,
+                }
+            };
+            return match ord_of(a).cmp(&ord_of(b)) {
+                std::cmp::Ordering::Less => -1,
+                std::cmp::Ordering::Equal => 0,
+                std::cmp::Ordering::Greater => 1,
+            };
+        }
+        vm.key_compare(self.comparator, a, b)
+    }
+
+    fn sorted_index(&self, vm: &mut Vm, elem: u32) -> Option<usize> {
+        for (idx, &item) in self.entries.iter().enumerate() {
+            let ord = self.compare_elems(vm, item, elem);
+            if ord == 0 {
+                return Some(idx);
+            }
+            if ord > 0 {
+                return None;
+            }
+        }
+        None
+    }
+
     pub fn get_index(&self, vm: &mut Vm, elem: u32) -> Option<usize> {
+        if self.sorted {
+            return self.sorted_index(vm, elem);
+        }
         let hash = self.hash_elem(vm, elem);
         if let Some(bucket) = self.buckets.get(&hash) {
             for &idx in bucket {
@@ -661,6 +776,9 @@ impl NativeSetState {
 
 
     pub fn find_index(&mut self, vm: &mut Vm, elem: u32) -> Option<usize> {
+        if self.sorted {
+            return self.sorted_index(vm, elem);
+        }
         if let Some(idx) = self.get_index(vm, elem) {
             return Some(idx);
         }
@@ -672,16 +790,34 @@ impl NativeSetState {
         None
     }
 
+    fn insert_new(&mut self, vm: &mut Vm, elem: u32) -> usize {
+        let hash = self.hash_elem(vm, elem);
+        if self.sorted {
+            let mut pos = self.entries.len();
+            for (idx, &item) in self.entries.iter().enumerate() {
+                if self.compare_elems(vm, item, elem) > 0 {
+                    pos = idx;
+                    break;
+                }
+            }
+            self.entries.insert(pos, elem);
+            self.entry_hashes.insert(pos, hash);
+            self.rebuild_buckets();
+            return pos;
+        }
+        let idx = self.entries.len();
+        self.entries.push(elem);
+        self.buckets.entry(hash).or_default().push(idx);
+        self.entry_hashes.push(hash);
+        idx
+    }
+
     pub fn add(&mut self, vm: &mut Vm, elem: u32) -> (bool, usize) {
         self.miss_hashes.clear();
         let result = if let Some(idx) = self.find_index(vm, elem) {
             (false, idx)
         } else {
-            let idx = self.entries.len();
-            let hash = self.hash_elem(vm, elem);
-            self.entries.push(elem);
-            self.buckets.entry(hash).or_default().push(idx);
-            self.entry_hashes.push(hash);
+            let idx = self.insert_new(vm, elem);
             (true, idx)
         };
         result
@@ -690,17 +826,29 @@ impl NativeSetState {
     pub fn extend_exact(&mut self, vm: &mut Vm, elems: &[u32]) {
         self.miss_hashes.clear();
         for &elem in elems {
-            let idx = self.entries.len();
-            let hash = self.hash_elem(vm, elem);
-            self.entries.push(elem);
-            self.buckets.entry(hash).or_default().push(idx);
-            self.entry_hashes.push(hash);
+            if self.sorted {
+                if self.sorted_index(vm, elem).is_none() {
+                    self.insert_new(vm, elem);
+                }
+            } else {
+                let idx = self.entries.len();
+                let hash = self.hash_elem(vm, elem);
+                self.entries.push(elem);
+                self.buckets.entry(hash).or_default().push(idx);
+                self.entry_hashes.push(hash);
+            }
         }
     }
 
     pub fn remove(&mut self, vm: &mut Vm, elem: u32) -> (bool, Option<usize>) {
         self.miss_hashes.clear();
         let result = if let Some(idx) = self.find_index(vm, elem) {
+            if self.sorted {
+                self.entries.remove(idx);
+                self.entry_hashes.remove(idx);
+                self.rebuild_buckets();
+                return (true, Some(idx));
+            }
             let old_hash = self.entry_hashes[idx];
             if let Some(b) = self.buckets.get_mut(&old_hash) {
                 b.retain(|&x| x != idx);
@@ -1230,6 +1378,14 @@ impl Vm {
             let mut pairs: Vec<(ObjectId, ObjectId)> = Vec::new();
             if let Some(DalvikObject::Instance { class_name, fields }) = self.heap.get(id) {
                 state.is_identity = class_name.contains("IdentityHashMap");
+                if class_name.contains("TreeMap") {
+                    state.sorted = true;
+                    state.comparator = fields.get("comparator").copied().unwrap_or(0);
+                }
+                if class_name.contains("EnumMap") {
+                    state.sorted = true;
+                    state.enum_keys = true;
+                }
                 let size = fields.get("_size").copied().unwrap_or(0);
                 for i in 0..size {
                     if let (Some(&k), Some(&v)) = (
@@ -1262,6 +1418,74 @@ impl Vm {
         let v = (hash, eq);
         self.key_override_cache.insert(class_name.to_string(), v);
         v
+    }
+
+    pub fn key_compare(&mut self, comparator: u32, a: u32, b: u32) -> i32 {
+        if a == b {
+            return 0;
+        }
+        if a == 0 {
+            return -1;
+        }
+        if b == 0 {
+            return 1;
+        }
+        if comparator != 0 {
+            return crate::interp::invoke_instance_method(self, comparator, "compare", &[a, b]).map(|v| v as u32 as i32).unwrap_or(0);
+        }
+        let pair = match (self.heap.get(a), self.heap.get(b)) {
+            (Some(DalvikObject::String(x)), Some(DalvikObject::String(y))) => Some((x.clone(), y.clone())),
+            _ => None,
+        };
+        if let Some((x, y)) = pair {
+            return match x.cmp(&y) {
+                std::cmp::Ordering::Less => -1,
+                std::cmp::Ordering::Equal => 0,
+                std::cmp::Ordering::Greater => 1,
+            };
+        }
+        let nums = match (self.heap.get(a), self.heap.get(b)) {
+            (Some(DalvikObject::Instance { class_name: ca, fields: fa }), Some(DalvikObject::Instance { class_name: cb, fields: fb })) if ca == cb => {
+                match crate::native::common::clean_class_name(ca) {
+                    "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Short" | "java/lang/Integer" => {
+                        let x = fa.get("value").copied().unwrap_or(0);
+                        let y = fb.get("value").copied().unwrap_or(0);
+                        let (sx, sy) = match crate::native::common::clean_class_name(ca) {
+                            "java/lang/Byte" => (x as u8 as i8 as i64, y as u8 as i8 as i64),
+                            "java/lang/Short" => (x as u16 as i16 as i64, y as u16 as i16 as i64),
+                            "java/lang/Character" => (x as i64, y as i64),
+                            _ => (x as i32 as i64, y as i32 as i64),
+                        };
+                        Some(sx.cmp(&sy))
+                    }
+                    "java/lang/Long" => {
+                        let x = (fa.get("value").copied().unwrap_or(0) as u64) | ((fa.get("value_high").copied().unwrap_or(0) as u64) << 32);
+                        let y = (fb.get("value").copied().unwrap_or(0) as u64) | ((fb.get("value_high").copied().unwrap_or(0) as u64) << 32);
+                        Some((x as i64).cmp(&(y as i64)))
+                    }
+                    "java/lang/Float" => {
+                        let x = f32::from_bits(fa.get("value").copied().unwrap_or(0));
+                        let y = f32::from_bits(fb.get("value").copied().unwrap_or(0));
+                        Some(x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal))
+                    }
+                    "java/lang/Double" => {
+                        let x = f64::from_bits((fa.get("value").copied().unwrap_or(0) as u64) | ((fa.get("value_high").copied().unwrap_or(0) as u64) << 32));
+                        let y = f64::from_bits((fb.get("value").copied().unwrap_or(0) as u64) | ((fb.get("value_high").copied().unwrap_or(0) as u64) << 32));
+                        Some(x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(ord) = nums {
+            return match ord {
+                std::cmp::Ordering::Less => -1,
+                std::cmp::Ordering::Equal => 0,
+                std::cmp::Ordering::Greater => 1,
+            };
+        }
+        crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u32 as i32).unwrap_or(0)
     }
 
     pub fn key_hash(&mut self, key: ObjectId) -> u32 {
@@ -1403,7 +1627,15 @@ impl Vm {
     pub fn ensure_set(&mut self, id: ObjectId) {
         if !self.native_sets.contains_key(&id) {
             let mut state = NativeSetState::default();
-            if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get(id) {
+            if let Some(DalvikObject::Instance { class_name, fields }) = self.heap.get(id) {
+                if class_name.contains("TreeSet") {
+                    state.sorted = true;
+                    state.comparator = fields.get("comparator").copied().unwrap_or(0);
+                }
+                if class_name.contains("EnumSet") {
+                    state.sorted = true;
+                    state.enum_keys = true;
+                }
                 let size = fields.get("_size").copied().unwrap_or(0);
                 let mut elems = Vec::with_capacity(size as usize);
                 for i in 0..size {

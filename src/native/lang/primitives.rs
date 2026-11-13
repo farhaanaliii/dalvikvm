@@ -81,12 +81,21 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/Integer", "valueOf") => {
             let val = ctx.arg(0);
+            let cache_key = ("Ljava/lang/Integer;", val as u64);
+            if (-128..=127).contains(&(val as i32)) {
+                if let Some(&cached) = ctx.vm.heap.valueof_cache.get(&cache_key) {
+                    return Some(ctx.ok_val(cached as u64));
+                }
+            }
             let mut fields = HashMap::new();
             fields.insert("value".to_string(), val);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Integer;".to_string(),
                 fields,
             });
+            if (-128..=127).contains(&(val as i32)) {
+                ctx.vm.heap.valueof_cache.insert(cache_key, id);
+            }
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/Integer", "intValue") => {
@@ -164,6 +173,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(val.swap_bytes() as u64))
         }
         ("java/lang/Integer", "toString") => {
+            if ctx.shorty == "L" || ctx.shorty.is_empty() {
+                let this_id = ctx.arg(0);
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                    let val = fields.get("value").copied().unwrap_or(0) as i32;
+                    return Some(ctx.ok_string(&val.to_string()));
+                }
+                return Some(ctx.ok_string("0"));
+            }
             let val = ctx.arg_i32(0);
             Some(ctx.ok_string(&val.to_string()))
         }
@@ -213,12 +230,28 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(val.swap_bytes()))
         }
         ("java/lang/Long", "toString") => {
+            if ctx.shorty == "L" || ctx.shorty.is_empty() {
+                let this_id = ctx.arg(0);
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                    let low = fields.get("value").copied().unwrap_or(0) as u64;
+                    let high = fields.get("value_high").copied().unwrap_or(0) as u64;
+                    return Some(ctx.ok_string(&((low | (high << 32)) as i64).to_string()));
+                }
+                return Some(ctx.ok_string("0"));
+            }
             let val = ctx.arg_u64(0) as i64;
             Some(ctx.ok_string(&val.to_string()))
         }
         ("java/lang/Long", "valueOf") => {
             let low = ctx.arg(0);
             let high = ctx.arg(1);
+            let bits = (low as u64) | ((high as u64) << 32);
+            let cache_key = ("Ljava/lang/Long;", bits);
+            if (-128..=127).contains(&(bits as i64)) {
+                if let Some(&cached) = ctx.vm.heap.valueof_cache.get(&cache_key) {
+                    return Some(ctx.ok_val(cached as u64));
+                }
+            }
             let mut fields = HashMap::new();
             fields.insert("value".to_string(), low);
             fields.insert("value_high".to_string(), high);
@@ -226,6 +259,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 class_name: "Ljava/lang/Long;".to_string(),
                 fields,
             });
+            if (-128..=127).contains(&(bits as i64)) {
+                ctx.vm.heap.valueof_cache.insert(cache_key, id);
+            }
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/Long", "longValue") => {
@@ -251,13 +287,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/lang/Boolean", "valueOf") => {
-            let val = ctx.arg(0);
+            let val = if ctx.arg(0) != 0 { 1 } else { 0 };
+            let cache_key = ("Ljava/lang/Boolean;", val as u64);
+            if let Some(&cached) = ctx.vm.heap.valueof_cache.get(&cache_key) {
+                return Some(ctx.ok_val(cached as u64));
+            }
             let mut fields = HashMap::new();
             fields.insert("value".to_string(), val);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Boolean;".to_string(),
                 fields,
             });
+            ctx.vm.heap.valueof_cache.insert(cache_key, id);
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/Boolean", "booleanValue") => {
@@ -292,12 +333,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
                 _ => (arg0 as i8 as u8) as u32,
             };
+            let cache_key = ("Ljava/lang/Byte;", b as u64);
+            if let Some(&cached) = ctx.vm.heap.valueof_cache.get(&cache_key) {
+                return Some(ctx.ok_val(cached as u64));
+            }
             let mut fields = HashMap::new();
             fields.insert("value".to_string(), b);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Byte;".to_string(),
                 fields,
             });
+            ctx.vm.heap.valueof_cache.insert(cache_key, id);
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/Byte", "byteValue") => {
@@ -324,6 +370,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val((val as u8) as u64))
         }
         ("java/lang/Byte", "toString") => {
+            if ctx.shorty == "L" || ctx.shorty.is_empty() {
+                let this_id = ctx.arg(0);
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                    let val = fields.get("value").copied().unwrap_or(0) as u8 as i8;
+                    return Some(ctx.ok_string(&val.to_string()));
+                }
+                return Some(ctx.ok_string("0"));
+            }
             let val = ctx.arg_i32(0) as i8;
             Some(ctx.ok_string(&val.to_string()))
         }
@@ -337,12 +391,22 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
                 _ => (arg0 as i16 as u16) as u32,
             };
+            let cacheable = s_val <= 127 || s_val >= 65408;
+            let cache_key = ("Ljava/lang/Short;", s_val as u64);
+            if cacheable {
+                if let Some(&cached) = ctx.vm.heap.valueof_cache.get(&cache_key) {
+                    return Some(ctx.ok_val(cached as u64));
+                }
+            }
             let mut fields = HashMap::new();
             fields.insert("value".to_string(), s_val);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Short;".to_string(),
                 fields,
             });
+            if cacheable {
+                ctx.vm.heap.valueof_cache.insert(cache_key, id);
+            }
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/Short", "shortValue") => {
@@ -373,6 +437,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(val.swap_bytes() as u64))
         }
         ("java/lang/Short", "toString") => {
+            if ctx.shorty == "L" || ctx.shorty.is_empty() {
+                let this_id = ctx.arg(0);
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                    let val = fields.get("value").copied().unwrap_or(0) as u16 as i16;
+                    return Some(ctx.ok_string(&val.to_string()));
+                }
+                return Some(ctx.ok_string("0"));
+            }
             let val = ctx.arg_i32(0) as i16;
             Some(ctx.ok_string(&val.to_string()))
         }
@@ -448,12 +520,21 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/lang/Character", "valueOf") => {
             let val = ctx.arg(0);
+            let cache_key = ("Ljava/lang/Character;", val as u64);
+            if val <= 127 {
+                if let Some(&cached) = ctx.vm.heap.valueof_cache.get(&cache_key) {
+                    return Some(ctx.ok_val(cached as u64));
+                }
+            }
             let mut fields = HashMap::new();
             fields.insert("value".to_string(), val);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Character;".to_string(),
                 fields,
             });
+            if val <= 127 {
+                ctx.vm.heap.valueof_cache.insert(cache_key, id);
+            }
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/Character", "charValue") => {
@@ -465,9 +546,29 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(0))
         }
         ("java/lang/Character", "toString") => {
+            if ctx.shorty == "L" || ctx.shorty.is_empty() {
+                let this_id = ctx.arg(0);
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                    let cp = fields.get("value").copied().unwrap_or(0);
+                    let s = char::from_u32(cp).map(|c| c.to_string()).unwrap_or_default();
+                    return Some(ctx.ok_string(&s));
+                }
+                return Some(ctx.ok_string(""));
+            }
             let cp = ctx.arg(0);
             let s = char::from_u32(cp).map(|c| c.to_string()).unwrap_or_default();
             Some(ctx.ok_string(&s))
+        }
+        ("java/lang/Boolean", "toString") => {
+            if ctx.shorty == "L" || ctx.shorty.is_empty() {
+                let this_id = ctx.arg(0);
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                    let val = fields.get("value").copied().unwrap_or(0);
+                    return Some(ctx.ok_string(if val != 0 { "true" } else { "false" }));
+                }
+                return Some(ctx.ok_string("false"));
+            }
+            Some(ctx.ok_string(if ctx.arg(0) != 0 { "true" } else { "false" }))
         }
         _ => None,
     }
