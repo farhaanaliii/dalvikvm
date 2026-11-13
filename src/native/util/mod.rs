@@ -1410,6 +1410,81 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             Some(Ok(Some(res)))
         }
+        ("java/util/TreeMap", "<init>") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("_size".to_string(), 0);
+            }
+            if ctx.args.len() > 1 {
+                let arg = ctx.arg(1);
+                if arg != 0 {
+                    let arg_class = match ctx.vm.heap.get(arg) {
+                        Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+                        _ => String::new(),
+                    };
+                    if arg_class.contains("TreeMap") || arg_class.contains("SortedMap") {
+                        let inherited = match ctx.vm.heap.get(arg) {
+                            Some(DalvikObject::Instance { fields, .. }) => fields.get("comparator").copied().unwrap_or(0),
+                            _ => 0,
+                        };
+                        if inherited != 0 {
+                            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                                fields.insert("comparator".to_string(), inherited);
+                            }
+                        }
+                        ctx.vm.ensure_map(arg);
+                        let pairs: Vec<(u32, u32)> = ctx.vm.native_maps.get(&arg).map(|m| m.entries.clone()).unwrap_or_default();
+                        for (k, v) in pairs {
+                            ctx.vm.map_put(this_id, k, v);
+                        }
+                    } else if arg_class.contains("Map") {
+                        ctx.vm.ensure_map(arg);
+                        let pairs: Vec<(u32, u32)> = ctx.vm.native_maps.get(&arg).map(|m| m.entries.clone()).unwrap_or_default();
+                        for (k, v) in pairs {
+                            ctx.vm.map_put(this_id, k, v);
+                        }
+                    } else {
+                        if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                            fields.insert("comparator".to_string(), arg);
+                        }
+                    }
+                }
+            }
+            Some(Ok(None))
+        }
+        ("java/util/TreeMap", "firstKey") | ("java/util/TreeMap", "lastKey") => {
+            let this_id = ctx.this();
+            ctx.vm.ensure_map(this_id);
+            let key = ctx.vm.native_maps.get(&this_id).and_then(|m| {
+                if ctx.method == "firstKey" {
+                    m.entries.first().map(|e| e.0)
+                } else {
+                    m.entries.last().map(|e| e.0)
+                }
+            });
+            Some(Ok(key.map(|k| k as u64)))
+        }
+        ("java/util/TreeMap", "firstEntry") | ("java/util/TreeMap", "lastEntry") => {
+            let this_id = ctx.this();
+            ctx.vm.ensure_map(this_id);
+            let pair = ctx.vm.native_maps.get(&this_id).and_then(|m| {
+                if ctx.method == "firstEntry" {
+                    m.entries.first().copied()
+                } else {
+                    m.entries.last().copied()
+                }
+            });
+            let entry_id = pair.map(|(k, v)| {
+                let mut efields = std::collections::HashMap::new();
+                efields.insert("key".to_string(), k);
+                efields.insert("value".to_string(), v);
+                ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "Ljava/util/AbstractMap$SimpleEntry;".to_string(),
+                    fields: efields,
+                })
+            });
+            Some(Ok(entry_id.map(|e| e as u64)))
+        }
         ("java/security/Provider", "put")
         | ("java/util/Properties", "put")
         | ("java/util/Properties", "setProperty")
@@ -1420,6 +1495,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/HashMap", "put")
         | ("java/util/LinkedHashMap", "put")
         | ("java/util/TreeMap", "put")
+        | ("java/util/EnumMap", "put")
         | ("java/util/IdentityHashMap", "put")
         | ("java/util/concurrent/ConcurrentHashMap", "put")
         | ("java/util/jar/Attributes", "put")
@@ -1439,6 +1515,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/HashMap", "get")
         | ("java/util/LinkedHashMap", "get")
         | ("java/util/TreeMap", "get")
+        | ("java/util/EnumMap", "get")
         | ("java/util/IdentityHashMap", "get")
         | ("java/util/concurrent/ConcurrentHashMap", "get")
         | ("java/util/jar/Attributes", "get")
@@ -1457,6 +1534,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/HashMap", "getOrDefault")
         | ("java/util/LinkedHashMap", "getOrDefault")
         | ("java/util/TreeMap", "getOrDefault")
+        | ("java/util/EnumMap", "getOrDefault")
         | ("java/util/IdentityHashMap", "getOrDefault")
         | ("java/util/concurrent/ConcurrentHashMap", "getOrDefault") => {
             let this_id = ctx.this();
@@ -1537,6 +1615,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/HashMap", "containsKey")
         | ("java/util/LinkedHashMap", "containsKey")
         | ("java/util/TreeMap", "containsKey")
+        | ("java/util/EnumMap", "containsKey")
         | ("java/util/IdentityHashMap", "containsKey")
         | ("java/util/concurrent/ConcurrentHashMap", "containsKey")
         | ("java/util/jar/Attributes", "containsKey") => {
@@ -1554,6 +1633,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/HashMap", "remove")
         | ("java/util/LinkedHashMap", "remove")
         | ("java/util/TreeMap", "remove")
+        | ("java/util/EnumMap", "remove")
         | ("java/util/IdentityHashMap", "remove")
         | ("java/util/concurrent/ConcurrentHashMap", "remove")
         | ("java/util/jar/Attributes", "remove") => {
@@ -1572,6 +1652,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/HashMap", "size")
         | ("java/util/LinkedHashMap", "size")
         | ("java/util/TreeMap", "size")
+        | ("java/util/EnumMap", "size")
         | ("java/util/IdentityHashMap", "size")
         | ("java/util/concurrent/ConcurrentHashMap", "size")
         | ("java/util/jar/Attributes", "size") => {
@@ -1584,6 +1665,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/HashMap", "entrySet")
         | ("java/util/LinkedHashMap", "entrySet")
         | ("java/util/TreeMap", "entrySet")
+        | ("java/util/EnumMap", "entrySet")
         | ("java/util/IdentityHashMap", "entrySet")
         | ("java/util/concurrent/ConcurrentHashMap", "entrySet")
         | ("java/util/jar/Attributes", "entrySet") => {
@@ -1621,6 +1703,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/HashMap", "keySet")
         | ("java/util/LinkedHashMap", "keySet")
         | ("java/util/TreeMap", "keySet")
+        | ("java/util/EnumMap", "keySet")
         | ("java/util/IdentityHashMap", "keySet")
         | ("java/util/concurrent/ConcurrentHashMap", "keySet")
         | ("java/util/jar/Attributes", "keySet")
@@ -1644,6 +1727,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/IdentityHashMap", "computeIfAbsent")
         | ("java/util/LinkedHashMap", "computeIfAbsent")
         | ("java/util/TreeMap", "computeIfAbsent")
+        | ("java/util/EnumMap", "computeIfAbsent")
         | ("java/util/SortedMap", "computeIfAbsent")
         | ("java/util/NavigableMap", "computeIfAbsent")
         | ("java/util/Map", "computeIfAbsent") => {
@@ -1667,6 +1751,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/IdentityHashMap", "computeIfPresent")
         | ("java/util/LinkedHashMap", "computeIfPresent")
         | ("java/util/TreeMap", "computeIfPresent")
+        | ("java/util/EnumMap", "computeIfPresent")
         | ("java/util/SortedMap", "computeIfPresent")
         | ("java/util/NavigableMap", "computeIfPresent")
         | ("java/util/Map", "computeIfPresent") => {
@@ -1695,6 +1780,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/IdentityHashMap", "merge")
         | ("java/util/LinkedHashMap", "merge")
         | ("java/util/TreeMap", "merge")
+        | ("java/util/EnumMap", "merge")
         | ("java/util/SortedMap", "merge")
         | ("java/util/NavigableMap", "merge")
         | ("java/util/Map", "merge") => {
@@ -1724,6 +1810,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/IdentityHashMap", "forEach")
         | ("java/util/LinkedHashMap", "forEach")
         | ("java/util/TreeMap", "forEach")
+        | ("java/util/EnumMap", "forEach")
         | ("java/util/SortedMap", "forEach")
         | ("java/util/NavigableMap", "forEach")
         | ("java/util/Map", "forEach") => {
@@ -1747,6 +1834,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/IdentityHashMap", "putIfAbsent")
         | ("java/util/LinkedHashMap", "putIfAbsent")
         | ("java/util/TreeMap", "putIfAbsent")
+        | ("java/util/EnumMap", "putIfAbsent")
         | ("java/util/SortedMap", "putIfAbsent")
         | ("java/util/NavigableMap", "putIfAbsent")
         | ("java/util/Map", "putIfAbsent") => {
@@ -2054,6 +2142,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/HashMap", "putAll")
         | ("java/util/LinkedHashMap", "putAll")
         | ("java/util/TreeMap", "putAll")
+        | ("java/util/EnumMap", "putAll")
         | ("java/util/Hashtable", "putAll")
         | ("java/util/Properties", "putAll")
         | ("java/util/concurrent/ConcurrentHashMap", "putAll")
@@ -2081,6 +2170,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/HashMap", "values")
         | ("java/util/LinkedHashMap", "values")
         | ("java/util/TreeMap", "values")
+        | ("java/util/EnumMap", "values")
         | ("java/util/IdentityHashMap", "values")
         | ("java/util/concurrent/ConcurrentHashMap", "values")
         | ("java/util/jar/Attributes", "values") => {
@@ -2141,6 +2231,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/HashMap", "isEmpty")
         | ("java/util/LinkedHashMap", "isEmpty")
         | ("java/util/TreeMap", "isEmpty")
+        | ("java/util/EnumMap", "isEmpty")
         | ("java/util/IdentityHashMap", "isEmpty")
         | ("java/util/concurrent/ConcurrentHashMap", "isEmpty")
         | ("java/util/jar/Attributes", "isEmpty") => {
@@ -2156,6 +2247,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/HashMap", "clear")
         | ("java/util/LinkedHashMap", "clear")
         | ("java/util/TreeMap", "clear")
+        | ("java/util/EnumMap", "clear")
         | ("java/util/IdentityHashMap", "clear")
         | ("java/util/concurrent/ConcurrentHashMap", "clear")
         | ("java/util/jar/Attributes", "clear") => {
@@ -2411,11 +2503,87 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             write_to_stream(ctx.vm, out_id, &out_bytes);
             Some(Ok(None))
         }
+        ("java/util/EnumSet", "of") | ("java/util/EnumSet", "allOf") | ("java/util/EnumSet", "noneOf") | ("java/util/EnumSet", "range") | ("java/util/EnumSet", "complementOf") | ("java/util/EnumSet", "copyOf") => {
+            let set_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/EnumSet;".to_string(),
+                fields: std::collections::HashMap::new(),
+            });
+            ctx.vm.ensure_set(set_id);
+            let mut elems: Vec<u32> = Vec::new();
+            match ctx.method {
+                "of" => {
+                    for &a in ctx.args.iter() {
+                        match ctx.vm.heap.get(a) {
+                            Some(DalvikObject::Array { data, .. }) => {
+                                if let crate::vm::ArrayData::Object(items) = data {
+                                    elems.extend(items.iter().copied());
+                                }
+                            }
+                            Some(DalvikObject::Instance { .. }) => elems.push(a),
+                            _ => {}
+                        }
+                    }
+                }
+                "noneOf" => {}
+                "allOf" => {
+                    let class_id = ctx.arg(0);
+                    elems = enum_constants(ctx.vm, class_id);
+                }
+                "range" => {
+                    let from = ctx.arg(0);
+                    let to = ctx.arg(1);
+                    let ord_of = |vm: &Vm, id: u32| -> i32 {
+                        match vm.heap.get(id) {
+                            Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(0) as i32,
+                            _ => 0,
+                        }
+                    };
+                    let lo = ord_of(ctx.vm, from);
+                    let hi = ord_of(ctx.vm, to);
+                    if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(from) {
+                        let class_name = class_name.clone();
+                        let class_id = ctx.vm.get_or_create_class_object(&class_name);
+                        for c in enum_constants(ctx.vm, class_id) {
+                            let o = ord_of(ctx.vm, c);
+                            if o >= lo && o <= hi {
+                                elems.push(c);
+                            }
+                        }
+                    }
+                }
+                "complementOf" => {
+                    let other = ctx.arg(0);
+                    let members = get_collection_items(ctx.vm, other);
+                    if let Some(&first) = members.first() {
+                        if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(first) {
+                            let class_name = class_name.clone();
+                            let class_id = ctx.vm.get_or_create_class_object(&class_name);
+                            for c in enum_constants(ctx.vm, class_id) {
+                                if !members.contains(&c) {
+                                    elems.push(c);
+                                }
+                            }
+                        }
+                    }
+                }
+                "copyOf" => {
+                    let src_id = ctx.arg(0);
+                    elems = get_collection_items(ctx.vm, src_id);
+                }
+                _ => {}
+            }
+            for e in elems {
+                ctx.vm.set_add(set_id, e);
+            }
+            Some(Ok(Some(set_id as u64)))
+        }
+
         ("java/util/List", "add")
         | ("java/util/ArrayList", "add")
         | ("java/util/Vector", "add")
         | ("java/util/Set", "add")
         | ("java/util/HashSet", "add")
+        | ("java/util/EnumSet", "add")
         | ("java/util/LinkedHashSet", "add")
         | ("java/util/TreeSet", "add")
         | ("java/util/Collection", "add")
@@ -2720,6 +2888,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Vector", "addAll")
         | ("java/util/Set", "addAll")
         | ("java/util/HashSet", "addAll")
+        | ("java/util/EnumSet", "addAll")
         | ("java/util/LinkedHashSet", "addAll")
         | ("java/util/TreeSet", "addAll")
         | ("java/util/Collection", "addAll")
@@ -2897,6 +3066,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Vector", "contains")
         | ("java/util/Set", "contains")
         | ("java/util/HashSet", "contains")
+        | ("java/util/EnumSet", "contains")
         | ("java/util/LinkedHashSet", "contains")
         | ("java/util/TreeSet", "contains")
         | ("java/util/Collection", "contains")
@@ -2937,6 +3107,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/util/Set", "containsAll")
         | ("java/util/HashSet", "containsAll")
+        | ("java/util/EnumSet", "containsAll")
         | ("java/util/LinkedHashSet", "containsAll")
         | ("java/util/TreeSet", "containsAll")
         | ("java/util/Collection", "containsAll")
@@ -2995,6 +3166,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/util/Set", "equals")
         | ("java/util/HashSet", "equals")
+        | ("java/util/EnumSet", "equals")
         | ("java/util/LinkedHashSet", "equals")
         | ("java/util/TreeSet", "equals") => {
             let this_id = ctx.this();
@@ -3038,6 +3210,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Vector", "size")
         | ("java/util/Set", "size")
         | ("java/util/HashSet", "size")
+        | ("java/util/EnumSet", "size")
         | ("java/util/LinkedHashSet", "size")
         | ("java/util/TreeSet", "size")
         | ("java/util/Collection", "size")
@@ -3070,6 +3243,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/util/Set", "remove")
         | ("java/util/HashSet", "remove")
+        | ("java/util/EnumSet", "remove")
         | ("java/util/LinkedHashSet", "remove")
         | ("java/util/TreeSet", "remove")
         | ("java/util/Collection", "remove")
@@ -3132,6 +3306,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/util/Set", "removeAll")
         | ("java/util/HashSet", "removeAll")
+        | ("java/util/EnumSet", "removeAll")
         | ("java/util/LinkedHashSet", "removeAll")
         | ("java/util/TreeSet", "removeAll")
         | ("java/util/Collection", "removeAll")
@@ -3195,6 +3370,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/util/Set", "removeIf")
         | ("java/util/HashSet", "removeIf")
+        | ("java/util/EnumSet", "removeIf")
         | ("java/util/LinkedHashSet", "removeIf")
         | ("java/util/TreeSet", "removeIf")
         | ("java/util/Collection", "removeIf")
@@ -3272,6 +3448,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Vector", "isEmpty")
         | ("java/util/Set", "isEmpty")
         | ("java/util/HashSet", "isEmpty")
+        | ("java/util/EnumSet", "isEmpty")
         | ("java/util/LinkedHashSet", "isEmpty")
         | ("java/util/TreeSet", "isEmpty")
         | ("java/util/Collection", "isEmpty")
@@ -3307,6 +3484,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Vector", "clear")
         | ("java/util/Set", "clear")
         | ("java/util/HashSet", "clear")
+        | ("java/util/EnumSet", "clear")
         | ("java/util/LinkedHashSet", "clear")
         | ("java/util/TreeSet", "clear")
         | ("java/util/Collection", "clear")
@@ -3331,6 +3509,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Collection", "toArray")
         | ("java/util/Set", "toArray")
         | ("java/util/HashSet", "toArray")
+        | ("java/util/EnumSet", "toArray")
         | ("java/util/TreeSet", "toArray")
         | ("java/util/LinkedHashSet", "toArray")
         | ("java/util/AbstractCollection", "toArray")
@@ -3392,6 +3571,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/LinkedList", "listIterator")
         | ("java/util/Set", "iterator")
         | ("java/util/HashSet", "iterator")
+        | ("java/util/EnumSet", "iterator")
         | ("java/util/LinkedHashSet", "iterator")
         | ("java/util/TreeSet", "iterator")
         | ("java/util/Collection", "iterator")
@@ -3596,6 +3776,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Set", "stream")
         | ("java/util/ArrayList", "stream")
         | ("java/util/HashSet", "stream")
+        | ("java/util/EnumSet", "stream")
         | ("java/util/LinkedHashSet", "stream")
         | ("java/util/TreeSet", "stream") => {
             let this_id = ctx.this();
@@ -5319,4 +5500,47 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         _ => None,
     }
+}
+
+
+pub fn enum_constants(vm: &mut Vm, class_id: u32) -> Vec<u32> {
+    let class_desc = match vm.heap.get(class_id) {
+        Some(DalvikObject::Class(c)) => c.clone(),
+        Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+        _ => return Vec::new(),
+    };
+    let _ = crate::interp::ensure_class_initialized(vm, &class_desc);
+    let values_id = vm.get_static_field(&class_desc, "$VALUES") as u32;
+    if values_id != 0 {
+        if let Some(DalvikObject::Array { data, .. }) = vm.heap.get(values_id) {
+            if let crate::vm::ArrayData::Object(items) = data {
+                return items.iter().copied().filter(|&id| id != 0).collect();
+            }
+        }
+    }
+    let mut field_names: Vec<String> = Vec::new();
+    for dex in vm.dex_files.iter() {
+        if let Some(def) = dex.find_class(&class_desc) {
+            for f in def.static_fields.iter() {
+                if let Some((_, fname, ftype)) = dex.get_field(f.field_idx) {
+                    if ftype == class_desc {
+                        field_names.push(fname.to_string());
+                    }
+                }
+            }
+            break;
+        }
+    }
+    let mut constants: Vec<u32> = Vec::new();
+    for fname in field_names {
+        let v = vm.get_static_field(&class_desc, &fname) as u32;
+        if v != 0 {
+            constants.push(v);
+        }
+    }
+    constants.sort_by_key(|&id| match vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(0),
+        _ => 0,
+    });
+    constants
 }
