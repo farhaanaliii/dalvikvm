@@ -798,6 +798,118 @@ impl NativeSetState {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ZipEntryMeta {
+    pub local_offset: u64,
+    pub method: u16,
+    pub comp_size: u64,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ZipDir {
+    pub order: Vec<String>,
+    pub entries: FastHashMap<String, ZipEntryMeta>,
+}
+
+pub fn parse_zip_dir(bytes: &[u8]) -> Option<ZipDir> {
+    let len = bytes.len();
+    if len < 22 {
+        return None;
+    }
+    let rd16 = |b: &[u8], o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
+    let rd32 = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+    let rd64 = |b: &[u8], o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+    let tail_start = len.saturating_sub(65557);
+    let mut eocd = None;
+    let mut i = len - 22;
+    loop {
+        if bytes[i..i + 4] == [0x50, 0x4b, 0x05, 0x06] {
+            eocd = Some(i);
+            break;
+        }
+        if i <= tail_start {
+            break;
+        }
+        i -= 1;
+    }
+    let eocd = eocd?;
+    let mut total = rd16(bytes, eocd + 10) as u64;
+    let mut cd_offset = rd32(bytes, eocd + 16) as u64;
+    if total == 0xFFFF || cd_offset == 0xFFFF_FFFF {
+        if eocd < 20 {
+            return None;
+        }
+        let loc = eocd - 20;
+        if bytes[loc..loc + 4] != [0x50, 0x4b, 0x06, 0x07] {
+            return None;
+        }
+        let z64 = rd64(bytes, loc + 8) as usize;
+        if z64 + 56 > len || bytes[z64..z64 + 4] != [0x50, 0x4b, 0x06, 0x06] {
+            return None;
+        }
+        total = rd64(bytes, z64 + 32);
+        cd_offset = rd64(bytes, z64 + 48);
+    }
+    let mut dir = ZipDir::default();
+    let mut p = cd_offset as usize;
+    for _ in 0..total {
+        if p + 46 > len || bytes[p..p + 4] != [0x50, 0x4b, 0x01, 0x02] {
+            return None;
+        }
+        let flags = rd16(bytes, p + 8);
+        if flags & 0x1 != 0 {
+            return None;
+        }
+        let method = rd16(bytes, p + 10);
+        let mut comp_size = rd32(bytes, p + 20) as u64;
+        let mut size = rd32(bytes, p + 24) as u64;
+        let name_len = rd16(bytes, p + 28) as usize;
+        let extra_len = rd16(bytes, p + 30) as usize;
+        let comment_len = rd16(bytes, p + 32) as usize;
+        let mut local_offset = rd32(bytes, p + 42) as u64;
+        let name_start = p + 46;
+        if name_start + name_len + extra_len + comment_len > len {
+            return None;
+        }
+        let name = String::from_utf8_lossy(&bytes[name_start..name_start + name_len]).into_owned();
+        if comp_size == 0xFFFF_FFFF || size == 0xFFFF_FFFF || local_offset == 0xFFFF_FFFF {
+            let extra_start = name_start + name_len;
+            let extra_end = extra_start + extra_len;
+            let mut q = extra_start;
+            let mut ok = false;
+            while q + 4 <= extra_end {
+                let tag = rd16(bytes, q);
+                let sz = rd16(bytes, q + 2) as usize;
+                if tag == 0x0001 {
+                    let mut r = q + 4;
+                    if size == 0xFFFF_FFFF {
+                        size = rd64(bytes, r);
+                        r += 8;
+                    }
+                    if comp_size == 0xFFFF_FFFF {
+                        comp_size = rd64(bytes, r);
+                        r += 8;
+                    }
+                    if local_offset == 0xFFFF_FFFF {
+                        local_offset = rd64(bytes, r);
+                    }
+                    ok = true;
+                    break;
+                }
+                q += 4 + sz;
+            }
+            if !ok {
+                return None;
+            }
+        }
+        dir.order.push(name.clone());
+        dir.entries.insert(name, ZipEntryMeta { local_offset, method, comp_size, size });
+        p = name_start + name_len + extra_len + comment_len;
+    }
+    Some(dir)
+}
+
 #[derive(Clone)]
 pub struct SharedBytes(pub Arc<Vec<u8>>);
 
@@ -835,6 +947,7 @@ pub struct Vm {
     pub native_maps: FastHashMap<ObjectId, NativeMapState>,
     pub native_sets: FastHashMap<ObjectId, NativeSetState>,
     pub zip_cache: FastHashMap<String, SharedBytes>,
+    pub zip_dirs: FastHashMap<String, Option<Arc<ZipDir>>>,
     pub profiling: bool,
     pub profiler: VmProfiler,
 }
@@ -1167,6 +1280,7 @@ impl Vm {
             native_maps: FastHashMap::default(),
             native_sets: FastHashMap::default(),
             zip_cache: FastHashMap::default(),
+            zip_dirs: FastHashMap::default(),
             profiling: std::env::var("DALVIKVM_PROFILE").is_ok(),
             profiler: VmProfiler::default(),
         }
@@ -1369,6 +1483,62 @@ impl Vm {
             return Some(shared);
         }
         None
+    }
+
+    pub fn get_zip_dir(&mut self, path: &str) -> Option<Arc<ZipDir>> {
+        if let Some(dir) = self.zip_dirs.get(path) {
+            return dir.clone();
+        }
+        let parsed = self.get_zip_bytes(path).and_then(|bytes| parse_zip_dir(bytes.as_ref()).map(Arc::new));
+        self.zip_dirs.insert(path.to_string(), parsed.clone());
+        parsed
+    }
+
+    pub fn zip_entry_meta(&mut self, path: &str, name: &str) -> Option<(bool, u64)> {
+        let dir = self.get_zip_dir(path)?;
+        let meta = dir.entries.get(name)?;
+        Some((name.ends_with('/'), meta.size))
+    }
+
+    pub fn zip_names(&mut self, path: &str) -> Option<Vec<String>> {
+        let dir = self.get_zip_dir(path)?;
+        Some(dir.order.clone())
+    }
+
+    pub fn zip_len(&mut self, path: &str) -> Option<usize> {
+        let dir = self.get_zip_dir(path)?;
+        Some(dir.order.len())
+    }
+
+    pub fn read_zip_entry(&mut self, path: &str, name: &str) -> Option<Vec<u8>> {
+        let dir = self.get_zip_dir(path)?;
+        let meta = dir.entries.get(name)?;
+        let (method, comp_size, size, local_offset) = (meta.method, meta.comp_size, meta.size, meta.local_offset);
+        let bytes = self.get_zip_bytes(path)?;
+        let b = bytes.as_ref();
+        let lo = local_offset as usize;
+        if lo + 30 > b.len() || b[lo..lo + 4] != [0x50, 0x4b, 0x03, 0x04] {
+            return None;
+        }
+        let name_len = u16::from_le_bytes([b[lo + 26], b[lo + 27]]) as usize;
+        let extra_len = u16::from_le_bytes([b[lo + 28], b[lo + 29]]) as usize;
+        let start = lo + 30 + name_len + extra_len;
+        let end = start.checked_add(comp_size as usize)?;
+        if end > b.len() {
+            return None;
+        }
+        let comp = &b[start..end];
+        match method {
+            0 => Some(comp.to_vec()),
+            8 => {
+                let mut out = Vec::with_capacity(size as usize);
+                let mut dec = flate2::read::DeflateDecoder::new(comp);
+                use std::io::Read;
+                dec.read_to_end(&mut out).ok()?;
+                if out.len() as u64 == size { Some(out) } else { None }
+            }
+            _ => None,
+        }
     }
 
     pub fn open_zip_archive(&mut self, path: &str) -> Option<zip::ZipArchive<std::io::Cursor<SharedBytes>>> {
