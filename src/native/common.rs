@@ -1,4 +1,4 @@
-use crate::vm::{ArrayData, DalvikObject, NativeResource, Vm};
+use crate::vm::{ArrayData, DalvikObject, Heap, NativeResource, Vm};
 
 #[inline]
 pub fn clean_class_name(s: &str) -> &str {
@@ -25,6 +25,9 @@ pub fn get_file_path_id(vm: &Vm, this_id: u32) -> Option<u32> {
 }
 
 pub fn map_key_index(vm: &Vm, this_id: u32, key_id: u32) -> Option<u32> {
+    if let Some(map) = vm.native_maps.get(&this_id) {
+        return map.get_index(&vm.heap, key_id).map(|idx| idx as u32);
+    }
     if let Some(DalvikObject::Instance { class_name, fields }) = vm.heap.get(this_id) {
         let is_identity = class_name.contains("IdentityHashMap");
         let size = fields.get("_size").copied().unwrap_or(0);
@@ -140,27 +143,31 @@ pub fn to_u8_vec(i: &[i8]) -> Vec<u8> {
 }
 
 pub fn objects_equal(vm: &Vm, a: u32, b: u32) -> bool {
-    objects_equal_depth(vm, a, b, 0)
+    objects_equal_heap(&vm.heap, a, b)
 }
 
-fn objects_equal_depth(vm: &Vm, a: u32, b: u32, depth: usize) -> bool {
+pub fn objects_equal_heap(heap: &Heap, a: u32, b: u32) -> bool {
+    objects_equal_depth(heap, a, b, 0)
+}
+
+fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
     if a == b {
         return true;
     }
     if a == 0 || b == 0 || depth > 8 {
         return false;
     }
-    if let (Some(s1), Some(s2)) = (vm.heap.get_string(a), vm.heap.get_string(b)) {
+    if let (Some(s1), Some(s2)) = (heap.get_string(a), heap.get_string(b)) {
         return s1 == s2;
     }
-    match (vm.heap.get(a), vm.heap.get(b)) {
+    match (heap.get(a), heap.get(b)) {
         (Some(DalvikObject::Class(s1)), Some(DalvikObject::Class(s2))) => {
             s1.trim_matches(['L', ';']).replace('.', "/") == s2.trim_matches(['L', ';']).replace('.', "/")
         }
         (Some(DalvikObject::String(s1)), Some(DalvikObject::String(s2))) => s1 == s2,
         (Some(DalvikObject::String(s1)), Some(DalvikObject::Instance { fields: f2, .. })) => {
             if let Some(&n2) = f2.get("name") {
-                if let Some(s2) = vm.heap.get_string(n2) {
+                if let Some(s2) = heap.get_string(n2) {
                     return s1.eq_ignore_ascii_case(s2);
                 }
             }
@@ -168,7 +175,7 @@ fn objects_equal_depth(vm: &Vm, a: u32, b: u32, depth: usize) -> bool {
         }
         (Some(DalvikObject::Instance { fields: f1, .. }), Some(DalvikObject::String(s2))) => {
             if let Some(&n1) = f1.get("name") {
-                if let Some(s1) = vm.heap.get_string(n1) {
+                if let Some(s1) = heap.get_string(n1) {
                     return s1.eq_ignore_ascii_case(s2);
                 }
             }
@@ -193,7 +200,7 @@ fn objects_equal_depth(vm: &Vm, a: u32, b: u32, depth: usize) -> bool {
                 (ArrayData::Double(d1), ArrayData::Double(d2)) => d1 == d2,
                 (ArrayData::Boolean(b1), ArrayData::Boolean(b2)) => b1 == b2,
                 (ArrayData::Object(o1), ArrayData::Object(o2)) => {
-                    o1.iter().zip(o2.iter()).all(|(&x, &y)| objects_equal_depth(vm, x, y, depth + 1))
+                    o1.iter().zip(o2.iter()).all(|(&x, &y)| objects_equal_depth(heap, x, y, depth + 1))
                 }
                 _ => false,
             }
@@ -208,12 +215,12 @@ fn objects_equal_depth(vm: &Vm, a: u32, b: u32, depth: usize) -> bool {
                 return false;
             }
             if let (Some(&v1), Some(&v2)) = (f1.get("value"), f2.get("value")) {
-                if v1 == v2 || objects_equal_depth(vm, v1, v2, depth + 1) {
+                if v1 == v2 || objects_equal_depth(heap, v1, v2, depth + 1) {
                     return true;
                 }
             }
             if let (Some(&n1), Some(&n2)) = (f1.get("name"), f2.get("name")) {
-                if let (Some(s1), Some(s2)) = (vm.heap.get_string(n1), vm.heap.get_string(n2)) {
+                if let (Some(s1), Some(s2)) = (heap.get_string(n1), heap.get_string(n2)) {
                     if s1.eq_ignore_ascii_case(s2) {
                         return true;
                     }
@@ -236,7 +243,7 @@ fn objects_equal_depth(vm: &Vm, a: u32, b: u32, depth: usize) -> bool {
                 {
                     true
                 } else {
-                    objects_equal_depth(vm, v1, v2, depth + 1)
+                    objects_equal_depth(heap, v1, v2, depth + 1)
                 }
             })
         }
@@ -279,25 +286,116 @@ pub fn char_array_arg(vm: &Vm, id: u32) -> Vec<u16> {
 }
 
 pub fn object_hash(vm: &Vm, id: u32) -> u32 {
-    if id == 0 {
+    object_hash_heap(&vm.heap, id)
+}
+
+pub fn object_hash_heap(heap: &Heap, id: u32) -> u32 {
+    object_hash_depth(heap, id, 0)
+}
+
+fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
+    if id == 0 || depth > 8 {
         return 0;
     }
-    if let Some(s) = vm.heap.get_string(id) {
+    if let Some(s) = heap.get_string(id) {
         return s.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32)) as u32;
     }
-    match vm.heap.get(id) {
+    match heap.get(id) {
         Some(DalvikObject::Class(s)) => {
+            let clean = clean_class_name(s).replace('.', "/");
+            clean.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32)) as u32
+        }
+        Some(DalvikObject::String(s)) => {
             s.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32)) as u32
         }
-        Some(DalvikObject::Instance { fields, .. }) => {
-            if let Some(&h) = fields.get("hash") {
-                h
-            } else if let Some(&h) = fields.get("hashCode") {
-                h
-            } else {
-                id
+        Some(DalvikObject::Array { data, .. }) => match data {
+            ArrayData::Byte(b) => b.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(x as i32)) as u32,
+            ArrayData::Char(c) => c.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(x as i32)) as u32,
+            ArrayData::Short(s) => s.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(x as i32)) as u32,
+            ArrayData::Int(i) => i.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(x)) as u32,
+            ArrayData::Long(l) => l.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add((x ^ (x >> 32)) as i32)) as u32,
+            ArrayData::Float(f) => f.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(x.to_bits() as i32)) as u32,
+            ArrayData::Double(d) => d.iter().fold(0i32, |acc, &x| {
+                let bits = x.to_bits();
+                acc.wrapping_mul(31).wrapping_add((bits ^ (bits >> 32)) as i32)
+            }) as u32,
+            ArrayData::Boolean(b) => b.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(if x != 0 { 1231 } else { 1237 })) as u32,
+            ArrayData::Object(o) => {
+                let mut h = 1i32;
+                for &elem in o {
+                    let eh = if elem != 0 && depth < 4 {
+                        object_hash_depth(heap, elem, depth + 1) as i32
+                    } else {
+                        elem as i32
+                    };
+                    h = h.wrapping_mul(31).wrapping_add(eh);
+                }
+                h as u32
             }
+        },
+        Some(DalvikObject::Instance { class_name, fields }) => {
+            let clean = clean_class_name(class_name);
+            if clean == "java/lang/String" {
+                if let Some(&vid) = fields.get("value") {
+                    return object_hash_depth(heap, vid, depth + 1);
+                }
+            } else if clean == "java/lang/Integer" || clean == "java/lang/Character" || clean == "java/lang/Short" || clean == "java/lang/Byte" {
+                if let Some(&v) = fields.get("value") {
+                    return v;
+                }
+            } else if clean == "java/lang/Long" {
+                if let Some(&low) = fields.get("value") {
+                    let high = fields.get("value_high").copied().unwrap_or(0);
+                    return low ^ high;
+                }
+            } else if clean == "java/lang/Boolean" {
+                if let Some(&v) = fields.get("value") {
+                    return if v != 0 { 1231 } else { 1237 };
+                }
+            }
+            if let Some(&vid) = fields.get("value") {
+                if vid != 0 && vid != id {
+                    return object_hash_depth(heap, vid, depth + 1);
+                }
+            }
+            if let Some(&nid) = fields.get("name") {
+                if let Some(s) = heap.get_string(nid) {
+                    return s.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c.to_ascii_lowercase() as i32)) as u32;
+                }
+            }
+            let mut keys: Vec<&String> = fields.keys().filter(|k| !matches!(k.as_str(), "a" | "hash" | "hashCode" | "cachedHashCode") && fields[*k] != 0).collect();
+            keys.sort();
+            let mut h = 1i32;
+            for k in keys {
+                h = h.wrapping_mul(31).wrapping_add(k.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32)));
+                h = h.wrapping_mul(31).wrapping_add(field_value_hash(heap, fields[k], depth) as i32);
+            }
+            h as u32
         }
         _ => id,
+    }
+}
+
+fn field_value_hash(heap: &Heap, v: u32, depth: usize) -> u32 {
+    if v == 0 {
+        return 0;
+    }
+    if let Some(s) = heap.get_string(v) {
+        return s.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32)) as u32;
+    }
+    match heap.get(v) {
+        Some(DalvikObject::Array { .. }) => object_hash_depth(heap, v, depth + 1),
+        Some(DalvikObject::Instance { .. }) => {
+            if depth < 2 {
+                object_hash_depth(heap, v, depth + 1)
+            } else {
+                0
+            }
+        }
+        Some(DalvikObject::Class(s)) => {
+            let clean = clean_class_name(s).replace('.', "/");
+            clean.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32)) as u32
+        }
+        _ => v,
     }
 }
