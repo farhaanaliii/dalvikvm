@@ -73,6 +73,7 @@ pub enum DalvikObject {
 pub struct Heap {
     objects: Vec<Option<DalvikObject>>,
     pub slots: Vec<Vec<u32>>,
+    pub class_objects: FastHashMap<String, ObjectId>,
 }
 
 impl Heap {
@@ -80,7 +81,24 @@ impl Heap {
         Self {
             objects: vec![None],
             slots: vec![Vec::new()],
+            class_objects: FastHashMap::default(),
         }
+    }
+
+    pub fn get_or_create_class_object(&mut self, desc: &str) -> ObjectId {
+        let inner = desc.strip_prefix('L').and_then(|s| s.strip_suffix(';')).unwrap_or(desc);
+        let norm = inner.replace('.', "/");
+        if let Some(&id) = self.class_objects.get(&norm) {
+            return id;
+        }
+        let formatted = if desc.starts_with('[') || (desc.len() == 1 && matches!(desc.as_bytes()[0], b'Z' | b'B' | b'C' | b'S' | b'I' | b'J' | b'F' | b'D' | b'V')) {
+            desc.to_string()
+        } else {
+            format!("L{};", norm)
+        };
+        let id = self.alloc(DalvikObject::Class(formatted));
+        self.class_objects.insert(norm, id);
+        id
     }
 
     pub fn alloc(&mut self, obj: DalvikObject) -> ObjectId {
@@ -933,7 +951,6 @@ pub struct Vm {
     pub properties: HashMap<String, String>,
     pub initialized_classes: FastHashSet<String>,
     pub enum_values: HashMap<String, Vec<ObjectId>>,
-    pub class_objects: FastHashMap<String, ObjectId>,
     pub call_stack: Vec<CallStackFrame>,
     pub exception_traces: HashMap<ObjectId, Vec<StackFrameInfo>>,
     pub inline_cache: FastHashMap<(usize, usize), InlineCacheEntry>,
@@ -1242,6 +1259,7 @@ impl Vm {
         ];
         for (wrapper, prim) in types {
             let type_id = heap.alloc(DalvikObject::Class(prim.to_string()));
+            heap.class_objects.insert(prim.to_string(), type_id);
             set_static(&format!("Ljava/lang/{};", wrapper), "TYPE", type_id as u64);
         }
 
@@ -1266,7 +1284,6 @@ impl Vm {
             properties: props,
             initialized_classes: FastHashSet::default(),
             enum_values,
-            class_objects: FastHashMap::default(),
             call_stack: Vec::new(),
             exception_traces: HashMap::new(),
             inline_cache: FastHashMap::default(),
@@ -1557,18 +1574,7 @@ impl Vm {
     }
 
     pub fn get_or_create_class_object(&mut self, desc: &str) -> ObjectId {
-        let norm = desc.trim_matches(['L', ';']).replace('.', "/");
-        if let Some(&id) = self.class_objects.get(&norm) {
-            return id;
-        }
-        let formatted = if desc.starts_with('[') {
-            desc.to_string()
-        } else {
-            format!("L{};", norm)
-        };
-        let id = self.heap.alloc(DalvikObject::Class(formatted));
-        self.class_objects.insert(norm, id);
-        id
+        self.heap.get_or_create_class_object(desc)
     }
 
     #[inline(always)]

@@ -193,9 +193,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                                 for &pidx in &proto.parameters {
                                     if let Some(ptype) = dex.get_type_name(pidx as u32) {
                                         param_types.push(
-                                            ctx.vm
-                                                .heap
-                                                .alloc(DalvikObject::Class(ptype.to_string())),
+                                            ctx.vm.heap.get_or_create_class_object(ptype),
                                         );
                                     }
                                 }
@@ -206,7 +204,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     break;
                 }
             }
-            let ret_id = ctx.vm.heap.alloc(DalvikObject::Class(ret_desc));
+            let ret_id = ctx.vm.get_or_create_class_object(&ret_desc);
             let param_arr = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: "Ljava/lang/Class;".to_string(),
                 data: ArrayData::Object(param_types),
@@ -370,7 +368,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if comp_type.is_empty() {
                 Some(ctx.ok_val(0))
             } else {
-                let id = ctx.vm.heap.alloc(DalvikObject::Class(comp_type));
+                let id = ctx.vm.get_or_create_class_object(&comp_type);
                 Some(ctx.ok_val(id as u64))
             }
         }
@@ -412,7 +410,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     break;
                 }
             }
-            let type_id = ctx.vm.heap.alloc(DalvikObject::Class(type_desc));
+            let type_id = ctx.vm.get_or_create_class_object(&type_desc);
             let generic_type_id = if let Some(ref sig) = field_sig {
                 let formatted = annotation::sig_to_type_name(sig);
                 let tn_id = ctx.vm.heap.alloc_string(&formatted);
@@ -456,7 +454,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         if let Some((_, type_name, fname)) = dex.get_field(f.field_idx) {
                             let name_id = ctx.vm.heap.alloc_string(fname);
                             let type_id =
-                                ctx.vm.heap.alloc(DalvikObject::Class(type_name.to_string()));
+                                ctx.vm.heap.get_or_create_class_object(type_name);
                             let field_sig = annotation::get_field_signature(def, fname);
                             let generic_type_id = if let Some(ref sig) = field_sig {
                                 let formatted = annotation::sig_to_type_name(sig);
@@ -532,9 +530,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                                 for &pidx in &proto.parameters {
                                     if let Some(ptype) = dex.get_type_name(pidx as u32) {
                                         param_class_ids.push(
-                                            ctx.vm
-                                                .heap
-                                                .alloc(DalvikObject::Class(ptype.to_string())),
+                                            ctx.vm.heap.get_or_create_class_object(ptype),
                                         );
                                     }
                                 }
@@ -600,14 +596,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             let ret_type =
                                 dex.get_type_name(proto.return_type_idx).unwrap_or("V");
                             let ret_id =
-                                ctx.vm.heap.alloc(DalvikObject::Class(ret_type.to_string()));
+                                ctx.vm.heap.get_or_create_class_object(ret_type);
                             let mut param_class_ids = Vec::new();
                             for &pidx in &proto.parameters {
                                 if let Some(ptype) = dex.get_type_name(pidx as u32) {
                                     param_class_ids.push(
-                                        ctx.vm
-                                            .heap
-                                            .alloc(DalvikObject::Class(ptype.to_string())),
+                                        ctx.vm.heap.get_or_create_class_object(ptype),
                                     );
                                 }
                             }
@@ -672,8 +666,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
                             let id = ctx
                                 .vm
-                                .heap
-                                .alloc(DalvikObject::Class(super_name.to_string()));
+                                .heap.get_or_create_class_object(super_name);
                             return Some(ctx.ok_val(id as u64));
                         }
                     }
@@ -685,8 +678,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             {
                 let id = ctx
                     .vm
-                    .heap
-                    .alloc(DalvikObject::Class("Ljava/lang/Object;".to_string()));
+                    .get_or_create_class_object("Ljava/lang/Object;");
                 return Some(ctx.ok_val(id as u64));
             }
             Some(ctx.ok_val(0))
@@ -703,9 +695,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     for &iface_idx in &def.interfaces {
                         if let Some(iname) = dex.get_type_name(iface_idx as u32) {
                             iface_ids.push(
-                                ctx.vm
-                                    .heap
-                                    .alloc(DalvikObject::Class(iname.to_string())),
+                                ctx.vm.heap.get_or_create_class_object(iname),
                             );
                         }
                     }
@@ -777,7 +767,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let name_id = ctx.arg(1);
             let name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
             let desc = format!("L{};", name.replace('.', "/"));
-            let id = ctx.vm.heap.alloc(DalvikObject::Class(desc));
+            let id = ctx.vm.get_or_create_class_object(&desc);
             Some(ctx.ok_val(id as u64))
         }
 

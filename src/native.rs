@@ -139,7 +139,7 @@ pub fn invoke_native(
                 Some(DalvikObject::Array { element_type, .. }) => format!("[{}", element_type),
                 _ => format!("L{};", clean_class),
             };
-            let id = vm.heap.alloc(DalvikObject::Class(class_str));
+            let id = vm.get_or_create_class_object(&class_str);
             Ok(Some(id as u64))
         }
         "ordinal" => {

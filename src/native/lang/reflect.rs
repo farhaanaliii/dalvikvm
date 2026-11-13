@@ -603,7 +603,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if rid != 0 {
                 Some(ctx.ok_val(rid as u64))
             } else {
-                let void_id = ctx.vm.heap.alloc(DalvikObject::Class("V".to_string()));
+                let void_id = ctx.vm.get_or_create_class_object("V");
                 Some(ctx.ok_val(void_id as u64))
             }
         }
