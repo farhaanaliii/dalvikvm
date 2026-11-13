@@ -26,7 +26,12 @@ pub fn get_file_path_id(vm: &Vm, this_id: u32) -> Option<u32> {
 
 pub fn map_key_index(vm: &Vm, this_id: u32, key_id: u32) -> Option<u32> {
     if let Some(map) = vm.native_maps.get(&this_id) {
-        return map.get_index(&vm.heap, key_id).map(|idx| idx as u32);
+        for (idx, &(k, _)) in map.entries.iter().enumerate() {
+            if objects_equal(vm, k, key_id) {
+                return Some(idx as u32);
+            }
+        }
+        return None;
     }
     if let Some(DalvikObject::Instance { class_name, fields }) = vm.heap.get(this_id) {
         let is_identity = class_name.contains("IdentityHashMap");

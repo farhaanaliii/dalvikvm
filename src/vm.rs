@@ -491,29 +491,29 @@ pub struct NativeMapState {
 
 impl NativeMapState {
     #[inline(always)]
-    fn hash_key(&self, heap: &Heap, key: u32) -> u32 {
+    fn hash_key(&self, vm: &mut Vm, key: u32) -> u32 {
         if self.is_identity {
             (key as u64).wrapping_mul(0x9E3779B9) as u32
         } else {
-            crate::native::common::object_hash_heap(heap, key)
+            vm.key_hash(key)
         }
     }
 
     #[inline(always)]
-    fn keys_equal(&self, heap: &Heap, k1: u32, k2: u32) -> bool {
+    fn keys_equal(&self, vm: &mut Vm, k1: u32, k2: u32) -> bool {
         if self.is_identity {
             k1 == k2
         } else {
-            crate::native::common::objects_equal_heap(heap, k1, k2)
+            vm.key_equals(k1, k2)
         }
     }
 
-    pub fn get_index(&self, heap: &Heap, key: u32) -> Option<usize> {
-        let hash = self.hash_key(heap, key);
+    pub fn get_index(&self, vm: &mut Vm, key: u32) -> Option<usize> {
+        let hash = self.hash_key(vm, key);
         if let Some(bucket) = self.buckets.get(&hash) {
             for &idx in bucket {
                 if let Some(&(k, _)) = self.entries.get(idx) {
-                    if self.keys_equal(heap, k, key) {
+                    if self.keys_equal(vm, k, key) {
                         return Some(idx);
                     }
                 }
@@ -522,108 +522,68 @@ impl NativeMapState {
         None
     }
 
-    pub fn get(&self, heap: &Heap, key: u32) -> Option<u32> {
-        self.get_index(heap, key).map(|idx| self.entries[idx].1)
+    pub fn get(&self, vm: &mut Vm, key: u32) -> Option<u32> {
+        self.get_index(vm, key).map(|idx| self.entries[idx].1)
     }
 
-    fn rebuild_buckets(&mut self, heap: &Heap) {
-        self.buckets.clear();
-        self.entry_hashes.clear();
-        for (idx, &(k, _)) in self.entries.iter().enumerate() {
-            let hash = self.hash_key(heap, k);
-            self.buckets.entry(hash).or_default().push(idx);
-            self.entry_hashes.push(hash);
-        }
-    }
 
-    fn repair_slice(&mut self, heap: &Heap) {
-        let n = self.entries.len();
-        if n <= HEAL_SCAN_LIMIT {
-            return;
-        }
-        let count = 16.min(n);
-        for i in 0..count {
-            let idx = (self.repair_cursor + i) % n;
-            let current = self.hash_key(heap, self.entries[idx].0);
-            if current != self.entry_hashes[idx] {
-                let old = self.entry_hashes[idx];
-                if let Some(b) = self.buckets.get_mut(&old) {
-                    b.retain(|&x| x != idx);
-                }
-                self.buckets.entry(current).or_default().push(idx);
-                self.entry_hashes[idx] = current;
-            }
-        }
-        self.repair_cursor = (self.repair_cursor + count) % n;
-    }
 
-    pub fn find_index(&mut self, heap: &Heap, key: u32) -> Option<usize> {
-        if let Some(idx) = self.get_index(heap, key) {
+    pub fn find_index(&mut self, vm: &mut Vm, key: u32) -> Option<usize> {
+        if let Some(idx) = self.get_index(vm, key) {
             return Some(idx);
         }
-        let hash = self.hash_key(heap, key);
+        let hash = self.hash_key(vm, key);
         if self.miss_hashes.contains(&hash) {
             return None;
-        }
-        if self.entries.len() <= HEAL_SCAN_LIMIT || self.drift_prone {
-            for (idx, &(k, _)) in self.entries.iter().enumerate() {
-                if self.keys_equal(heap, k, key) {
-                    self.drift_prone = true;
-                    self.rebuild_buckets(heap);
-                    return Some(idx);
-                }
-            }
         }
         self.miss_hashes.insert(hash);
         None
     }
 
-    pub fn put(&mut self, heap: &Heap, key: u32, val: u32) -> (Option<u32>, usize) {
+    pub fn put(&mut self, vm: &mut Vm, key: u32, val: u32) -> (Option<u32>, usize) {
         self.miss_hashes.clear();
-        let result = if let Some(idx) = self.find_index(heap, key) {
+        let result = if let Some(idx) = self.find_index(vm, key) {
             let old = self.entries[idx].1;
             self.entries[idx].1 = val;
             (Some(old), idx)
         } else {
             let idx = self.entries.len();
-            let hash = self.hash_key(heap, key);
+            let hash = self.hash_key(vm, key);
             self.entries.push((key, val));
             self.buckets.entry(hash).or_default().push(idx);
             self.entry_hashes.push(hash);
             (None, idx)
         };
-        self.repair_slice(heap);
         result
     }
 
-    pub fn append_exact(&mut self, heap: &Heap, key: u32, val: u32) {
+    pub fn append_exact(&mut self, vm: &mut Vm, key: u32, val: u32) {
         self.miss_hashes.clear();
         let idx = self.entries.len();
-        let hash = self.hash_key(heap, key);
+        let hash = self.hash_key(vm, key);
         self.entries.push((key, val));
         self.buckets.entry(hash).or_default().push(idx);
         self.entry_hashes.push(hash);
     }
 
-    pub fn put_if_absent(&mut self, heap: &Heap, key: u32, val: u32) -> (Option<u32>, Option<usize>) {
+    pub fn put_if_absent(&mut self, vm: &mut Vm, key: u32, val: u32) -> (Option<u32>, Option<usize>) {
         self.miss_hashes.clear();
-        let result = if let Some(idx) = self.find_index(heap, key) {
+        let result = if let Some(idx) = self.find_index(vm, key) {
             (Some(self.entries[idx].1), None)
         } else {
             let idx = self.entries.len();
-            let hash = self.hash_key(heap, key);
+            let hash = self.hash_key(vm, key);
             self.entries.push((key, val));
             self.buckets.entry(hash).or_default().push(idx);
             self.entry_hashes.push(hash);
             (None, Some(idx))
         };
-        self.repair_slice(heap);
         result
     }
 
-    pub fn remove(&mut self, heap: &Heap, key: u32) -> (Option<u32>, Option<usize>) {
+    pub fn remove(&mut self, vm: &mut Vm, key: u32) -> (Option<u32>, Option<usize>) {
         self.miss_hashes.clear();
-        let result = if let Some(idx) = self.find_index(heap, key) {
+        let result = if let Some(idx) = self.find_index(vm, key) {
             let old_val = self.entries[idx].1;
             let old_hash = self.entry_hashes[idx];
             if let Some(b) = self.buckets.get_mut(&old_hash) {
@@ -647,7 +607,6 @@ impl NativeMapState {
         } else {
             (None, None)
         };
-        self.repair_slice(heap);
         result
     }
 
@@ -672,21 +631,21 @@ pub struct NativeSetState {
 
 impl NativeSetState {
     #[inline(always)]
-    fn hash_elem(&self, heap: &Heap, elem: u32) -> u32 {
-        crate::native::common::object_hash_heap(heap, elem)
+    fn hash_elem(&self, vm: &mut Vm, elem: u32) -> u32 {
+        vm.key_hash(elem)
     }
 
     #[inline(always)]
-    fn elems_equal(&self, heap: &Heap, a: u32, b: u32) -> bool {
-        crate::native::common::objects_equal_heap(heap, a, b)
+    fn elems_equal(&self, vm: &mut Vm, a: u32, b: u32) -> bool {
+        vm.key_equals(a, b)
     }
 
-    pub fn get_index(&self, heap: &Heap, elem: u32) -> Option<usize> {
-        let hash = self.hash_elem(heap, elem);
+    pub fn get_index(&self, vm: &mut Vm, elem: u32) -> Option<usize> {
+        let hash = self.hash_elem(vm, elem);
         if let Some(bucket) = self.buckets.get(&hash) {
             for &idx in bucket {
                 if let Some(&item) = self.entries.get(idx) {
-                    if self.elems_equal(heap, item, elem) {
+                    if self.elems_equal(vm, item, elem) {
                         return Some(idx);
                     }
                 }
@@ -695,92 +654,53 @@ impl NativeSetState {
         None
     }
 
-    pub fn contains(&self, heap: &Heap, elem: u32) -> bool {
-        self.get_index(heap, elem).is_some()
+    pub fn contains(&self, vm: &mut Vm, elem: u32) -> bool {
+        self.get_index(vm, elem).is_some()
     }
 
-    fn rebuild_buckets(&mut self, heap: &Heap) {
-        self.buckets.clear();
-        self.entry_hashes.clear();
-        for (idx, &e) in self.entries.iter().enumerate() {
-            let hash = self.hash_elem(heap, e);
-            self.buckets.entry(hash).or_default().push(idx);
-            self.entry_hashes.push(hash);
-        }
-    }
 
-    fn repair_slice(&mut self, heap: &Heap) {
-        let n = self.entries.len();
-        if n <= HEAL_SCAN_LIMIT {
-            return;
-        }
-        let count = 16.min(n);
-        for i in 0..count {
-            let idx = (self.repair_cursor + i) % n;
-            let current = self.hash_elem(heap, self.entries[idx]);
-            if current != self.entry_hashes[idx] {
-                let old = self.entry_hashes[idx];
-                if let Some(b) = self.buckets.get_mut(&old) {
-                    b.retain(|&x| x != idx);
-                }
-                self.buckets.entry(current).or_default().push(idx);
-                self.entry_hashes[idx] = current;
-            }
-        }
-        self.repair_cursor = (self.repair_cursor + count) % n;
-    }
 
-    pub fn find_index(&mut self, heap: &Heap, elem: u32) -> Option<usize> {
-        if let Some(idx) = self.get_index(heap, elem) {
+    pub fn find_index(&mut self, vm: &mut Vm, elem: u32) -> Option<usize> {
+        if let Some(idx) = self.get_index(vm, elem) {
             return Some(idx);
         }
-        let hash = self.hash_elem(heap, elem);
+        let hash = self.hash_elem(vm, elem);
         if self.miss_hashes.contains(&hash) {
             return None;
-        }
-        if self.entries.len() <= HEAL_SCAN_LIMIT || self.drift_prone {
-            for (idx, &e) in self.entries.iter().enumerate() {
-                if self.elems_equal(heap, e, elem) {
-                    self.drift_prone = true;
-                    self.rebuild_buckets(heap);
-                    return Some(idx);
-                }
-            }
         }
         self.miss_hashes.insert(hash);
         None
     }
 
-    pub fn add(&mut self, heap: &Heap, elem: u32) -> (bool, usize) {
+    pub fn add(&mut self, vm: &mut Vm, elem: u32) -> (bool, usize) {
         self.miss_hashes.clear();
-        let result = if let Some(idx) = self.find_index(heap, elem) {
+        let result = if let Some(idx) = self.find_index(vm, elem) {
             (false, idx)
         } else {
             let idx = self.entries.len();
-            let hash = self.hash_elem(heap, elem);
+            let hash = self.hash_elem(vm, elem);
             self.entries.push(elem);
             self.buckets.entry(hash).or_default().push(idx);
             self.entry_hashes.push(hash);
             (true, idx)
         };
-        self.repair_slice(heap);
         result
     }
 
-    pub fn extend_exact(&mut self, heap: &Heap, elems: &[u32]) {
+    pub fn extend_exact(&mut self, vm: &mut Vm, elems: &[u32]) {
         self.miss_hashes.clear();
         for &elem in elems {
             let idx = self.entries.len();
-            let hash = self.hash_elem(heap, elem);
+            let hash = self.hash_elem(vm, elem);
             self.entries.push(elem);
             self.buckets.entry(hash).or_default().push(idx);
             self.entry_hashes.push(hash);
         }
     }
 
-    pub fn remove(&mut self, heap: &Heap, elem: u32) -> (bool, Option<usize>) {
+    pub fn remove(&mut self, vm: &mut Vm, elem: u32) -> (bool, Option<usize>) {
         self.miss_hashes.clear();
-        let result = if let Some(idx) = self.find_index(heap, elem) {
+        let result = if let Some(idx) = self.find_index(vm, elem) {
             let old_hash = self.entry_hashes[idx];
             if let Some(b) = self.buckets.get_mut(&old_hash) {
                 b.retain(|&x| x != idx);
@@ -803,7 +723,6 @@ impl NativeSetState {
         } else {
             (false, None)
         };
-        self.repair_slice(heap);
         result
     }
 
@@ -962,6 +881,7 @@ pub struct Vm {
     pub class_field_layouts: FastHashMap<String, FastHashMap<String, u32>>,
     pub class_instance_field_counts: FastHashMap<String, usize>,
     pub native_maps: FastHashMap<ObjectId, NativeMapState>,
+    pub key_override_cache: FastHashMap<String, (bool, bool)>,
     pub native_sets: FastHashMap<ObjectId, NativeSetState>,
     pub zip_cache: FastHashMap<String, SharedBytes>,
     pub zip_dirs: FastHashMap<String, Option<Arc<ZipDir>>>,
@@ -1295,6 +1215,7 @@ impl Vm {
             class_field_layouts: FastHashMap::default(),
             class_instance_field_counts: FastHashMap::default(),
             native_maps: FastHashMap::default(),
+            key_override_cache: FastHashMap::default(),
             native_sets: FastHashMap::default(),
             zip_cache: FastHashMap::default(),
             zip_dirs: FastHashMap::default(),
@@ -1306,6 +1227,7 @@ impl Vm {
     pub fn ensure_map(&mut self, id: ObjectId) {
         if !self.native_maps.contains_key(&id) {
             let mut state = NativeMapState::default();
+            let mut pairs: Vec<(ObjectId, ObjectId)> = Vec::new();
             if let Some(DalvikObject::Instance { class_name, fields }) = self.heap.get(id) {
                 state.is_identity = class_name.contains("IdentityHashMap");
                 let size = fields.get("_size").copied().unwrap_or(0);
@@ -1314,9 +1236,12 @@ impl Vm {
                         fields.get(&format!("key_{}", i)),
                         fields.get(&format!("val_{}", i)),
                     ) {
-                        state.append_exact(&self.heap, k, v);
+                        pairs.push((k, v));
                     }
                 }
+            }
+            for (k, v) in pairs {
+                state.append_exact(self, k, v);
             }
             self.native_maps.insert(id, state);
         }
@@ -1327,11 +1252,77 @@ impl Vm {
         self.native_maps.get_mut(&id).unwrap()
     }
 
+    pub fn key_overrides(&mut self, class_name: &str) -> (bool, bool) {
+        if let Some(&v) = self.key_override_cache.get(class_name) {
+            return v;
+        }
+        let clean = crate::native::common::clean_class_name(class_name).to_string();
+        let hash = self.find_method(&clean, "hashCode", Some("()I")).is_some();
+        let eq = self.find_method(&clean, "equals", Some("(Ljava/lang/Object;)Z")).is_some();
+        let v = (hash, eq);
+        self.key_override_cache.insert(class_name.to_string(), v);
+        v
+    }
+
+    pub fn key_hash(&mut self, key: ObjectId) -> u32 {
+        if key == 0 {
+            return 0;
+        }
+        if self.heap.get_string(key).is_some() {
+            return crate::native::common::object_hash_heap(&self.heap, key);
+        }
+        match self.heap.get(key) {
+            Some(DalvikObject::Instance { class_name, .. }) => {
+                let class_name = class_name.clone();
+                if matches!(crate::native::common::clean_class_name(&class_name), "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Short" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Float" | "java/lang/Double") {
+                    return crate::native::common::object_hash_heap(&self.heap, key);
+                }
+                let (hash_overridden, _) = self.key_overrides(&class_name);
+                if hash_overridden {
+                    match crate::interp::invoke_instance_method(self, key, "hashCode", &[]) {
+                        Ok(v) => v as u32,
+                        Err(_) => (key as u64).wrapping_mul(0x9E3779B9) as u32,
+                    }
+                } else {
+                    (key as u64).wrapping_mul(0x9E3779B9) as u32
+                }
+            }
+            _ => crate::native::common::object_hash_heap(&self.heap, key),
+        }
+    }
+
+    pub fn key_equals(&mut self, a: ObjectId, b: ObjectId) -> bool {
+        if a == b {
+            return true;
+        }
+        if a == 0 || b == 0 {
+            return false;
+        }
+        if self.heap.get_string(a).is_some() || self.heap.get_string(b).is_some() {
+            return crate::native::common::objects_equal_heap(&self.heap, a, b);
+        }
+        if let Some(DalvikObject::Instance { class_name, .. }) = self.heap.get(a) {
+            let class_name = class_name.clone();
+            if matches!(crate::native::common::clean_class_name(&class_name), "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Short" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Float" | "java/lang/Double") {
+                return crate::native::common::objects_equal_heap(&self.heap, a, b);
+            }
+            let (_, eq_overridden) = self.key_overrides(&class_name);
+            if eq_overridden {
+                return match crate::interp::invoke_instance_method(self, a, "equals", &[b]) {
+                    Ok(v) => v != 0,
+                    Err(_) => false,
+                };
+            }
+        }
+        false
+    }
+
     pub fn map_put(&mut self, this_id: ObjectId, key_id: ObjectId, val_id: ObjectId) -> Option<ObjectId> {
         self.ensure_map(this_id);
-        let map = self.native_maps.get_mut(&this_id).unwrap();
-        let (old, idx) = map.put(&self.heap, key_id, val_id);
+        let mut map = self.native_maps.remove(&this_id).unwrap();
+        let (old, idx) = map.put(self, key_id, val_id);
         let len = map.entries.len();
+        self.native_maps.insert(this_id, map);
         if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
             fields.insert("_size".to_string(), len as u32);
             fields.insert(format!("key_{}", idx), key_id);
@@ -1342,10 +1333,11 @@ impl Vm {
 
     pub fn map_put_if_absent(&mut self, this_id: ObjectId, key_id: ObjectId, val_id: ObjectId) -> Option<ObjectId> {
         self.ensure_map(this_id);
-        let map = self.native_maps.get_mut(&this_id).unwrap();
-        let (existing, inserted_idx) = map.put_if_absent(&self.heap, key_id, val_id);
+        let mut map = self.native_maps.remove(&this_id).unwrap();
+        let (existing, inserted_idx) = map.put_if_absent(self, key_id, val_id);
+        let len = map.entries.len();
+        self.native_maps.insert(this_id, map);
         if let Some(idx) = inserted_idx {
-            let len = map.entries.len();
             if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
                 fields.insert("_size".to_string(), len as u32);
                 fields.insert(format!("key_{}", idx), key_id);
@@ -1357,20 +1349,24 @@ impl Vm {
 
     pub fn map_get(&mut self, this_id: ObjectId, key_id: ObjectId) -> Option<ObjectId> {
         self.ensure_map(this_id);
-        let map = self.native_maps.get_mut(&this_id).unwrap();
-        map.find_index(&self.heap, key_id).map(|idx| map.entries[idx].1)
+        let mut map = self.native_maps.remove(&this_id).unwrap();
+        let result = map.find_index(self, key_id).map(|idx| map.entries[idx].1);
+        self.native_maps.insert(this_id, map);
+        result
     }
 
     pub fn map_remove(&mut self, this_id: ObjectId, key_id: ObjectId) -> Option<ObjectId> {
         self.ensure_map(this_id);
-        let map = self.native_maps.get_mut(&this_id).unwrap();
-        let (old, removed_idx) = map.remove(&self.heap, key_id);
+        let mut map = self.native_maps.remove(&this_id).unwrap();
+        let (old, removed_idx) = map.remove(self, key_id);
+        let map_len = map.entries.len();
+        let moved_entry = removed_idx.and_then(|idx| if idx < map_len { Some(map.entries[idx]) } else { None });
+        self.native_maps.insert(this_id, map);
         if let Some(idx) = removed_idx {
-            let len = map.entries.len();
+            let len = map_len;
             if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
                 fields.insert("_size".to_string(), len as u32);
-                if idx < len {
-                    let (moved_k, moved_v) = map.entries[idx];
+                if let Some((moved_k, moved_v)) = moved_entry {
                     fields.insert(format!("key_{}", idx), moved_k);
                     fields.insert(format!("val_{}", idx), moved_v);
                 }
@@ -1383,8 +1379,10 @@ impl Vm {
 
     pub fn map_contains_key(&mut self, this_id: ObjectId, key_id: ObjectId) -> bool {
         self.ensure_map(this_id);
-        let map = self.native_maps.get(&this_id).unwrap();
-        map.get_index(&self.heap, key_id).is_some()
+        let mut map = self.native_maps.remove(&this_id).unwrap();
+        let result = map.get_index(self, key_id).is_some();
+        self.native_maps.insert(this_id, map);
+        result
     }
 
     pub fn map_size(&mut self, this_id: ObjectId) -> usize {
@@ -1413,7 +1411,7 @@ impl Vm {
                         elems.push(val);
                     }
                 }
-                state.extend_exact(&self.heap, &elems);
+                state.extend_exact(self, &elems);
             }
             self.native_sets.insert(id, state);
         }
@@ -1426,10 +1424,11 @@ impl Vm {
 
     pub fn set_add(&mut self, this_id: ObjectId, elem_id: ObjectId) -> bool {
         self.ensure_set(this_id);
-        let set = self.native_sets.get_mut(&this_id).unwrap();
-        let (added, idx) = set.add(&self.heap, elem_id);
+        let mut set = self.native_sets.remove(&this_id).unwrap();
+        let (added, idx) = set.add(self, elem_id);
+        let len = set.entries.len();
+        self.native_sets.insert(this_id, set);
         if added {
-            let len = set.entries.len();
             if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
                 fields.insert("_size".to_string(), len as u32);
                 fields.insert(format!("elem_{}", idx), elem_id);
@@ -1440,9 +1439,10 @@ impl Vm {
 
     pub fn set_extend_exact(&mut self, this_id: ObjectId, elems: &[ObjectId]) {
         self.ensure_set(this_id);
-        let set = self.native_sets.get_mut(&this_id).unwrap();
-        set.extend_exact(&self.heap, elems);
+        let mut set = self.native_sets.remove(&this_id).unwrap();
+        set.extend_exact(self, elems);
         let entries = set.entries.clone();
+        self.native_sets.insert(this_id, set);
         if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
             fields.insert("_size".to_string(), entries.len() as u32);
             for (i, &e) in entries.iter().enumerate() {
@@ -1453,20 +1453,24 @@ impl Vm {
 
     pub fn set_contains(&mut self, this_id: ObjectId, elem_id: ObjectId) -> bool {
         self.ensure_set(this_id);
-        let set = self.native_sets.get_mut(&this_id).unwrap();
-        set.find_index(&self.heap, elem_id).is_some()
+        let mut set = self.native_sets.remove(&this_id).unwrap();
+        let result = set.find_index(self, elem_id).is_some();
+        self.native_sets.insert(this_id, set);
+        result
     }
 
     pub fn set_remove(&mut self, this_id: ObjectId, elem_id: ObjectId) -> bool {
         self.ensure_set(this_id);
-        let set = self.native_sets.get_mut(&this_id).unwrap();
-        let (removed, removed_idx) = set.remove(&self.heap, elem_id);
+        let mut set = self.native_sets.remove(&this_id).unwrap();
+        let (removed, removed_idx) = set.remove(self, elem_id);
+        let set_len = set.entries.len();
+        let moved_elem = removed_idx.and_then(|idx| if idx < set_len { Some(set.entries[idx]) } else { None });
+        self.native_sets.insert(this_id, set);
         if let Some(idx) = removed_idx {
-            let len = set.entries.len();
+            let len = set_len;
             if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
                 fields.insert("_size".to_string(), len as u32);
-                if idx < len {
-                    let moved_elem = set.entries[idx];
+                if let Some(moved_elem) = moved_elem {
                     fields.insert(format!("elem_{}", idx), moved_elem);
                 }
                 fields.remove(&format!("elem_{}", len));

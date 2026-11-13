@@ -1243,6 +1243,9 @@ fn test_comparator_comparing() {
 
 #[test]
 fn test_dexstring_equality_with_cached_hash() {
+    // R8's DexString (graph/u2) declares no equals/hashCode of its own: like on a
+    // real JVM it is an identity key, interned by R8's factory. A distinct
+    // instance must NOT match; the same instance must.
     let mut vm = Vm::new();
     let record_bytes: Vec<i8> = b"Ljava/lang/Record;".iter().map(|&b| b as i8).collect();
     let b1 = vm.heap.alloc(DalvikObject::Array {
@@ -1288,7 +1291,18 @@ fn test_dexstring_equality_with_cached_hash() {
         &[map_id, str1, val],
     );
 
-    let got = invoke_native(
+    let got_same = invoke_native(
+        &mut vm,
+        "java/util/concurrent/ConcurrentHashMap",
+        "get",
+        "LL",
+        None,
+        false,
+        &[map_id, str1],
+    ).unwrap().unwrap();
+    assert_eq!(got_same, val as u64);
+
+    let got_distinct = invoke_native(
         &mut vm,
         "java/util/concurrent/ConcurrentHashMap",
         "get",
@@ -1297,8 +1311,7 @@ fn test_dexstring_equality_with_cached_hash() {
         false,
         &[map_id, str2],
     ).unwrap().unwrap();
-
-    assert_eq!(got, val as u64);
+    assert_eq!(got_distinct, 0);
 }
 
 #[test]
