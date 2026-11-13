@@ -321,16 +321,25 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
             }) as u32,
             ArrayData::Boolean(b) => b.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(if x != 0 { 1231 } else { 1237 })) as u32,
             ArrayData::Object(o) => {
-                let mut h = 1i32;
-                for &elem in o {
-                    let eh = if elem != 0 && depth < 4 {
-                        object_hash_depth(heap, elem, depth + 1) as i32
-                    } else {
-                        elem as i32
+                if depth == 0 {
+                    let mut h = 1i32;
+                    for &elem in o.iter().take(64) {
+                        let eh = if elem != 0 {
+                            object_hash_depth(heap, elem, 1) as i32
+                        } else {
+                            0
+                        };
+                        h = h.wrapping_mul(31).wrapping_add(eh);
+                    }
+                    h = h.wrapping_mul(31).wrapping_add(o.len() as i32);
+                    h as u32
+                } else {
+                    let type_fold = match heap.get(id) {
+                        Some(DalvikObject::Array { element_type, .. }) => element_type.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32)),
+                        _ => 0,
                     };
-                    h = h.wrapping_mul(31).wrapping_add(eh);
+                    type_fold.wrapping_mul(31).wrapping_add(o.len() as i32) as u32
                 }
-                h as u32
             }
         },
         Some(DalvikObject::Instance { class_name, fields }) => {
@@ -365,7 +374,11 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
             }
             let mut keys: Vec<&String> = fields.keys().filter(|k| !matches!(k.as_str(), "a" | "hash" | "hashCode" | "cachedHashCode") && fields[*k] != 0).collect();
             keys.sort();
-            let mut h = 1i32;
+            let mut h = if depth == 0 {
+                1i32
+            } else {
+                clean.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32))
+            };
             for k in keys {
                 h = h.wrapping_mul(31).wrapping_add(k.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32)));
                 h = h.wrapping_mul(31).wrapping_add(field_value_hash(heap, fields[k], depth) as i32);
@@ -384,10 +397,27 @@ fn field_value_hash(heap: &Heap, v: u32, depth: usize) -> u32 {
         return s.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32)) as u32;
     }
     match heap.get(v) {
-        Some(DalvikObject::Array { .. }) => object_hash_depth(heap, v, depth + 1),
+        Some(DalvikObject::Array { data, .. }) => {
+            if depth == 0 {
+                if let ArrayData::Object(o) = data {
+                    let mut h = 1i32;
+                    for &elem in o.iter().take(64) {
+                        let eh = if elem != 0 {
+                            object_hash_depth(heap, elem, 1) as i32
+                        } else {
+                            0
+                        };
+                        h = h.wrapping_mul(31).wrapping_add(eh);
+                    }
+                    h = h.wrapping_mul(31).wrapping_add(o.len() as i32);
+                    return h as u32;
+                }
+            }
+            object_hash_depth(heap, v, depth + 1)
+        }
         Some(DalvikObject::Instance { .. }) => {
-            if depth < 2 {
-                object_hash_depth(heap, v, depth + 1)
+            if depth == 0 {
+                object_hash_depth(heap, v, 1)
             } else {
                 0
             }
