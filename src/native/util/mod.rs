@@ -2563,6 +2563,36 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("_size".to_string(), 0);
             }
+            if ctx.shorty.starts_with("VL") && ctx.args.len() > 1 {
+                let coll_id = ctx.arg(1);
+                if coll_id != 0 {
+                    let mut items_to_add = get_collection_items(ctx.vm, coll_id);
+                    if items_to_add.is_empty() && !collection_is_backed(ctx.vm, coll_id) {
+                        if let Ok(iter_id) = invoke_instance_method(ctx.vm, coll_id, "iterator", &[]) {
+                            let iter_id = iter_id as u32;
+                            loop {
+                                match invoke_instance_method(ctx.vm, iter_id, "hasNext", &[]) {
+                                    Ok(0) => break,
+                                    Ok(_) => {}
+                                    Err(_) => break,
+                                }
+                                match invoke_instance_method(ctx.vm, iter_id, "next", &[]) {
+                                    Ok(v) => items_to_add.push(v as u32),
+                                    Err(_) => break,
+                                }
+                            }
+                        }
+                    }
+                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                        let mut size = 0;
+                        for val in items_to_add {
+                            fields.insert(format!("elem_{}", size), val);
+                            size += 1;
+                        }
+                        fields.insert("_size".to_string(), size);
+                    }
+                }
+            }
             Some(Ok(None))
         }
         ("java/util/ArrayDeque", "addLast")
