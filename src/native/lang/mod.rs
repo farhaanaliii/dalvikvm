@@ -58,7 +58,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/lang/Object", "equals") | ("java/lang/Class", "equals") => {
             let a = ctx.arg(0);
             let b = ctx.arg(1);
-            Some(ctx.ok_bool(crate::native::common::objects_equal(ctx.vm, a, b)))
+            Some(ctx.ok_bool(a == b))
         }
         ("java/lang/Object", "getClass") => {
             let this_id = ctx.arg(0);
