@@ -251,15 +251,19 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(0))
         }
         ("java/lang/Class", "getResourceAsStream")
-        | ("java/lang/ClassLoader", "getResourceAsStream") => {
-            let this_id = ctx.arg(0);
-            let name_id = ctx.arg(1);
+        | ("java/lang/ClassLoader", "getResourceAsStream")
+        | ("java/lang/ClassLoader", "getSystemResourceAsStream") => {
+            let is_static_sys = ctx.method == "getSystemResourceAsStream";
+            let this_id = if is_static_sys { 0 } else { ctx.arg(0) };
+            let name_id = if is_static_sys { ctx.arg(0) } else { ctx.arg(1) };
             let name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
             if name.is_empty() {
                 return Some(ctx.ok_val(0));
             }
             let res_path = if name.starts_with('/') {
                 name[1..].to_string()
+            } else if is_static_sys || ctx.class.contains("ClassLoader") {
+                name.to_string()
             } else {
                 let class_name = if let Some(DalvikObject::Class(c)) = ctx.vm.heap.get(this_id) {
                     c.clone()
@@ -281,7 +285,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut found_bytes = None;
             if let Some(cp) = ctx.vm.properties.get("java.class.path").cloned() {
                 for entry in crate::vm::split_paths(&cp) {
-                    if let Ok(file) = std::fs::File::open(entry) {
+                    if let Some(mut archive) = ctx.vm.open_zip_archive(entry) {
+                        let clean_res = res_path.replace('\\', "/");
+                        if let Ok(mut zf) = archive.by_name(&clean_res) {
+                            use std::io::Read;
+                            let mut buf = Vec::new();
+                            if zf.read_to_end(&mut buf).is_ok() {
+                                found_bytes = Some(buf);
+                                break;
+                            }
+                        }
+                    } else if let Ok(file) = std::fs::File::open(entry) {
                         let reader = std::io::BufReader::new(file);
                         if let Ok(mut archive) = zip::ZipArchive::new(reader) {
                             let clean_res = res_path.replace('\\', "/");
@@ -374,6 +388,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => String::new(),
             };
+            let _ = crate::interp::ensure_class_initialized(ctx.vm, &class_desc);
             let mut access_flags = 0x0001;
             let mut type_desc = "Ljava/lang/Object;".to_string();
             let mut field_sig: Option<String> = None;
@@ -425,6 +440,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => String::new(),
             };
+            let _ = crate::interp::ensure_class_initialized(ctx.vm, &class_desc);
             let mut field_ids = Vec::new();
             for dex in &ctx.vm.dex_files {
                 if let Some(def) = dex.find_class(&class_desc) {

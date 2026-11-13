@@ -352,8 +352,13 @@ impl Heap {
     pub fn get_string(&self, id: ObjectId) -> Option<&str> {
         match self.get(id) {
             Some(DalvikObject::String(s)) => Some(s.as_str()),
-            Some(DalvikObject::Instance { class_name, fields }) if class_name == "Ljava/lang/String;" => {
-                fields.get("value").and_then(|&vid| self.get_string(vid))
+            Some(DalvikObject::Instance { class_name, fields })
+                if class_name == "Ljava/lang/String;"
+                    || class_name == "java/lang/String"
+                    || crate::native::common::clean_class_name(class_name) == "java/lang/String" =>
+            {
+                let vid = fields.get("value").copied().unwrap_or(0);
+                self.get_string(vid)
             }
             _ => None,
         }
@@ -453,6 +458,257 @@ pub struct StackFrameInfo {
     pub debug_info_off: u32,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct NativeMapState {
+    pub is_identity: bool,
+    pub entries: Vec<(u32, u32)>,
+    pub buckets: FastHashMap<u32, Vec<usize>>,
+}
+
+impl NativeMapState {
+    #[inline(always)]
+    fn hash_key(&self, heap: &Heap, key: u32) -> u32 {
+        if self.is_identity {
+            (key as u64).wrapping_mul(0x9E3779B9) as u32
+        } else {
+            crate::native::common::object_hash_heap(heap, key)
+        }
+    }
+
+    #[inline(always)]
+    fn keys_equal(&self, heap: &Heap, k1: u32, k2: u32) -> bool {
+        if self.is_identity {
+            k1 == k2
+        } else {
+            crate::native::common::objects_equal_heap(heap, k1, k2)
+        }
+    }
+
+    pub fn get_index(&self, heap: &Heap, key: u32) -> Option<usize> {
+        let hash = self.hash_key(heap, key);
+        if let Some(bucket) = self.buckets.get(&hash) {
+            for &idx in bucket {
+                if let Some(&(k, _)) = self.entries.get(idx) {
+                    if self.keys_equal(heap, k, key) {
+                        return Some(idx);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn get(&self, heap: &Heap, key: u32) -> Option<u32> {
+        self.get_index(heap, key).map(|idx| self.entries[idx].1)
+    }
+
+    fn rebuild_buckets(&mut self, heap: &Heap) {
+        self.buckets.clear();
+        for (idx, &(k, _)) in self.entries.iter().enumerate() {
+            let hash = self.hash_key(heap, k);
+            self.buckets.entry(hash).or_default().push(idx);
+        }
+    }
+
+    pub fn find_index(&mut self, heap: &Heap, key: u32) -> Option<usize> {
+        if let Some(idx) = self.get_index(heap, key) {
+            return Some(idx);
+        }
+        for (idx, &(k, _)) in self.entries.iter().enumerate() {
+            if self.keys_equal(heap, k, key) {
+                self.rebuild_buckets(heap);
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    pub fn put(&mut self, heap: &Heap, key: u32, val: u32) -> (Option<u32>, usize) {
+        if let Some(idx) = self.find_index(heap, key) {
+            let old = self.entries[idx].1;
+            self.entries[idx].1 = val;
+            (Some(old), idx)
+        } else {
+            let idx = self.entries.len();
+            let hash = self.hash_key(heap, key);
+            self.entries.push((key, val));
+            self.buckets.entry(hash).or_default().push(idx);
+            (None, idx)
+        }
+    }
+
+    pub fn append_exact(&mut self, heap: &Heap, key: u32, val: u32) {
+        let idx = self.entries.len();
+        let hash = self.hash_key(heap, key);
+        self.entries.push((key, val));
+        self.buckets.entry(hash).or_default().push(idx);
+    }
+
+    pub fn put_if_absent(&mut self, heap: &Heap, key: u32, val: u32) -> (Option<u32>, Option<usize>) {
+        if let Some(idx) = self.find_index(heap, key) {
+            (Some(self.entries[idx].1), None)
+        } else {
+            let idx = self.entries.len();
+            let hash = self.hash_key(heap, key);
+            self.entries.push((key, val));
+            self.buckets.entry(hash).or_default().push(idx);
+            (None, Some(idx))
+        }
+    }
+
+    pub fn remove(&mut self, heap: &Heap, key: u32) -> (Option<u32>, Option<usize>) {
+        if let Some(idx) = self.find_index(heap, key) {
+            let old_val = self.entries[idx].1;
+            let old_key = self.entries[idx].0;
+            let old_hash = self.hash_key(heap, old_key);
+            if let Some(b) = self.buckets.get_mut(&old_hash) {
+                b.retain(|&x| x != idx);
+            }
+            let last_idx = self.entries.len() - 1;
+            if idx < last_idx {
+                let moved_key = self.entries[last_idx].0;
+                let moved_hash = self.hash_key(heap, moved_key);
+                if let Some(b) = self.buckets.get_mut(&moved_hash) {
+                    for slot in b.iter_mut() {
+                        if *slot == last_idx {
+                            *slot = idx;
+                            break;
+                        }
+                    }
+                }
+            }
+            self.entries.swap_remove(idx);
+            (Some(old_val), Some(idx))
+        } else {
+            (None, None)
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.buckets.clear();
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NativeSetState {
+    pub entries: Vec<u32>,
+    pub buckets: FastHashMap<u32, Vec<usize>>,
+}
+
+impl NativeSetState {
+    #[inline(always)]
+    fn hash_elem(&self, heap: &Heap, elem: u32) -> u32 {
+        crate::native::common::object_hash_heap(heap, elem)
+    }
+
+    #[inline(always)]
+    fn elems_equal(&self, heap: &Heap, a: u32, b: u32) -> bool {
+        crate::native::common::objects_equal_heap(heap, a, b)
+    }
+
+    pub fn get_index(&self, heap: &Heap, elem: u32) -> Option<usize> {
+        let hash = self.hash_elem(heap, elem);
+        if let Some(bucket) = self.buckets.get(&hash) {
+            for &idx in bucket {
+                if let Some(&item) = self.entries.get(idx) {
+                    if self.elems_equal(heap, item, elem) {
+                        return Some(idx);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn contains(&self, heap: &Heap, elem: u32) -> bool {
+        self.get_index(heap, elem).is_some()
+    }
+
+    fn rebuild_buckets(&mut self, heap: &Heap) {
+        self.buckets.clear();
+        for (idx, &e) in self.entries.iter().enumerate() {
+            let hash = self.hash_elem(heap, e);
+            self.buckets.entry(hash).or_default().push(idx);
+        }
+    }
+
+    pub fn find_index(&mut self, heap: &Heap, elem: u32) -> Option<usize> {
+        if let Some(idx) = self.get_index(heap, elem) {
+            return Some(idx);
+        }
+        for (idx, &e) in self.entries.iter().enumerate() {
+            if self.elems_equal(heap, e, elem) {
+                self.rebuild_buckets(heap);
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    pub fn add(&mut self, heap: &Heap, elem: u32) -> (bool, usize) {
+        if let Some(idx) = self.find_index(heap, elem) {
+            (false, idx)
+        } else {
+            let idx = self.entries.len();
+            let hash = self.hash_elem(heap, elem);
+            self.entries.push(elem);
+            self.buckets.entry(hash).or_default().push(idx);
+            (true, idx)
+        }
+    }
+
+    pub fn extend_exact(&mut self, heap: &Heap, elems: &[u32]) {
+        for &elem in elems {
+            let idx = self.entries.len();
+            let hash = self.hash_elem(heap, elem);
+            self.entries.push(elem);
+            self.buckets.entry(hash).or_default().push(idx);
+        }
+    }
+
+    pub fn remove(&mut self, heap: &Heap, elem: u32) -> (bool, Option<usize>) {
+        if let Some(idx) = self.find_index(heap, elem) {
+            let old_item = self.entries[idx];
+            let old_hash = self.hash_elem(heap, old_item);
+            if let Some(b) = self.buckets.get_mut(&old_hash) {
+                b.retain(|&x| x != idx);
+            }
+            let last_idx = self.entries.len() - 1;
+            if idx < last_idx {
+                let moved_item = self.entries[last_idx];
+                let moved_hash = self.hash_elem(heap, moved_item);
+                if let Some(b) = self.buckets.get_mut(&moved_hash) {
+                    for slot in b.iter_mut() {
+                        if *slot == last_idx {
+                            *slot = idx;
+                            break;
+                        }
+                    }
+                }
+            }
+            self.entries.swap_remove(idx);
+            (true, Some(idx))
+        } else {
+            (false, None)
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.buckets.clear();
+    }
+}
+
+#[derive(Clone)]
+pub struct SharedBytes(pub Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for SharedBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 pub struct Vm {
     pub dex_files: Vec<Arc<DexFile>>,
     pub heap: Heap,
@@ -478,6 +734,9 @@ pub struct Vm {
     pub unimplemented_natives: HashMap<String, UnimplementedNativeInfo>,
     pub class_field_layouts: FastHashMap<String, FastHashMap<String, u32>>,
     pub class_instance_field_counts: FastHashMap<String, usize>,
+    pub native_maps: FastHashMap<ObjectId, NativeMapState>,
+    pub native_sets: FastHashMap<ObjectId, NativeSetState>,
+    pub zip_cache: FastHashMap<String, SharedBytes>,
     pub profiling: bool,
     pub profiler: VmProfiler,
 }
@@ -807,9 +1066,216 @@ impl Vm {
             unimplemented_natives: HashMap::new(),
             class_field_layouts: FastHashMap::default(),
             class_instance_field_counts: FastHashMap::default(),
+            native_maps: FastHashMap::default(),
+            native_sets: FastHashMap::default(),
+            zip_cache: FastHashMap::default(),
             profiling: std::env::var("DALVIKVM_PROFILE").is_ok(),
             profiler: VmProfiler::default(),
         }
+    }
+
+    pub fn ensure_map(&mut self, id: ObjectId) {
+        if !self.native_maps.contains_key(&id) {
+            let mut state = NativeMapState::default();
+            if let Some(DalvikObject::Instance { class_name, fields }) = self.heap.get(id) {
+                state.is_identity = class_name.contains("IdentityHashMap");
+                let size = fields.get("_size").copied().unwrap_or(0);
+                for i in 0..size {
+                    if let (Some(&k), Some(&v)) = (
+                        fields.get(&format!("key_{}", i)),
+                        fields.get(&format!("val_{}", i)),
+                    ) {
+                        state.append_exact(&self.heap, k, v);
+                    }
+                }
+            }
+            self.native_maps.insert(id, state);
+        }
+    }
+
+    pub fn get_or_create_map(&mut self, id: ObjectId) -> &mut NativeMapState {
+        self.ensure_map(id);
+        self.native_maps.get_mut(&id).unwrap()
+    }
+
+    pub fn map_put(&mut self, this_id: ObjectId, key_id: ObjectId, val_id: ObjectId) -> Option<ObjectId> {
+        self.ensure_map(this_id);
+        let map = self.native_maps.get_mut(&this_id).unwrap();
+        let (old, idx) = map.put(&self.heap, key_id, val_id);
+        let len = map.entries.len();
+        if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
+            fields.insert("_size".to_string(), len as u32);
+            fields.insert(format!("key_{}", idx), key_id);
+            fields.insert(format!("val_{}", idx), val_id);
+        }
+        old
+    }
+
+    pub fn map_put_if_absent(&mut self, this_id: ObjectId, key_id: ObjectId, val_id: ObjectId) -> Option<ObjectId> {
+        self.ensure_map(this_id);
+        let map = self.native_maps.get_mut(&this_id).unwrap();
+        let (existing, inserted_idx) = map.put_if_absent(&self.heap, key_id, val_id);
+        if let Some(idx) = inserted_idx {
+            let len = map.entries.len();
+            if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
+                fields.insert("_size".to_string(), len as u32);
+                fields.insert(format!("key_{}", idx), key_id);
+                fields.insert(format!("val_{}", idx), val_id);
+            }
+        }
+        existing
+    }
+
+    pub fn map_get(&mut self, this_id: ObjectId, key_id: ObjectId) -> Option<ObjectId> {
+        self.ensure_map(this_id);
+        let map = self.native_maps.get_mut(&this_id).unwrap();
+        map.find_index(&self.heap, key_id).map(|idx| map.entries[idx].1)
+    }
+
+    pub fn map_remove(&mut self, this_id: ObjectId, key_id: ObjectId) -> Option<ObjectId> {
+        self.ensure_map(this_id);
+        let map = self.native_maps.get_mut(&this_id).unwrap();
+        let (old, removed_idx) = map.remove(&self.heap, key_id);
+        if let Some(idx) = removed_idx {
+            let len = map.entries.len();
+            if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
+                fields.insert("_size".to_string(), len as u32);
+                if idx < len {
+                    let (moved_k, moved_v) = map.entries[idx];
+                    fields.insert(format!("key_{}", idx), moved_k);
+                    fields.insert(format!("val_{}", idx), moved_v);
+                }
+                fields.remove(&format!("key_{}", len));
+                fields.remove(&format!("val_{}", len));
+            }
+        }
+        old
+    }
+
+    pub fn map_contains_key(&mut self, this_id: ObjectId, key_id: ObjectId) -> bool {
+        self.ensure_map(this_id);
+        let map = self.native_maps.get(&this_id).unwrap();
+        map.get_index(&self.heap, key_id).is_some()
+    }
+
+    pub fn map_size(&mut self, this_id: ObjectId) -> usize {
+        self.ensure_map(this_id);
+        self.native_maps.get(&this_id).unwrap().entries.len()
+    }
+
+    pub fn map_clear(&mut self, this_id: ObjectId) {
+        if let Some(map) = self.native_maps.get_mut(&this_id) {
+            map.clear();
+        }
+        if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
+            fields.clear();
+            fields.insert("_size".to_string(), 0);
+        }
+    }
+
+    pub fn ensure_set(&mut self, id: ObjectId) {
+        if !self.native_sets.contains_key(&id) {
+            let mut state = NativeSetState::default();
+            if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get(id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                let mut elems = Vec::with_capacity(size as usize);
+                for i in 0..size {
+                    if let Some(&val) = fields.get(&format!("elem_{}", i)) {
+                        elems.push(val);
+                    }
+                }
+                state.extend_exact(&self.heap, &elems);
+            }
+            self.native_sets.insert(id, state);
+        }
+    }
+
+    pub fn get_or_create_set(&mut self, id: ObjectId) -> &mut NativeSetState {
+        self.ensure_set(id);
+        self.native_sets.get_mut(&id).unwrap()
+    }
+
+    pub fn set_add(&mut self, this_id: ObjectId, elem_id: ObjectId) -> bool {
+        self.ensure_set(this_id);
+        let set = self.native_sets.get_mut(&this_id).unwrap();
+        let (added, idx) = set.add(&self.heap, elem_id);
+        if added {
+            let len = set.entries.len();
+            if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
+                fields.insert("_size".to_string(), len as u32);
+                fields.insert(format!("elem_{}", idx), elem_id);
+            }
+        }
+        added
+    }
+
+    pub fn set_extend_exact(&mut self, this_id: ObjectId, elems: &[ObjectId]) {
+        self.ensure_set(this_id);
+        let set = self.native_sets.get_mut(&this_id).unwrap();
+        set.extend_exact(&self.heap, elems);
+        let entries = set.entries.clone();
+        if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
+            fields.insert("_size".to_string(), entries.len() as u32);
+            for (i, &e) in entries.iter().enumerate() {
+                fields.insert(format!("elem_{}", i), e);
+            }
+        }
+    }
+
+    pub fn set_contains(&mut self, this_id: ObjectId, elem_id: ObjectId) -> bool {
+        self.ensure_set(this_id);
+        let set = self.native_sets.get_mut(&this_id).unwrap();
+        set.find_index(&self.heap, elem_id).is_some()
+    }
+
+    pub fn set_remove(&mut self, this_id: ObjectId, elem_id: ObjectId) -> bool {
+        self.ensure_set(this_id);
+        let set = self.native_sets.get_mut(&this_id).unwrap();
+        let (removed, removed_idx) = set.remove(&self.heap, elem_id);
+        if let Some(idx) = removed_idx {
+            let len = set.entries.len();
+            if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
+                fields.insert("_size".to_string(), len as u32);
+                if idx < len {
+                    let moved_elem = set.entries[idx];
+                    fields.insert(format!("elem_{}", idx), moved_elem);
+                }
+                fields.remove(&format!("elem_{}", len));
+            }
+        }
+        removed
+    }
+
+    pub fn set_size(&mut self, this_id: ObjectId) -> usize {
+        self.ensure_set(this_id);
+        self.native_sets.get(&this_id).unwrap().entries.len()
+    }
+
+    pub fn set_clear(&mut self, this_id: ObjectId) {
+        if let Some(set) = self.native_sets.get_mut(&this_id) {
+            set.clear();
+        }
+        if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
+            fields.clear();
+            fields.insert("_size".to_string(), 0);
+        }
+    }
+
+    pub fn get_zip_bytes(&mut self, path: &str) -> Option<SharedBytes> {
+        if let Some(bytes) = self.zip_cache.get(path) {
+            return Some(bytes.clone());
+        }
+        if let Ok(bytes) = std::fs::read(path) {
+            let shared = SharedBytes(Arc::new(bytes));
+            self.zip_cache.insert(path.to_string(), shared.clone());
+            return Some(shared);
+        }
+        None
+    }
+
+    pub fn open_zip_archive(&mut self, path: &str) -> Option<zip::ZipArchive<std::io::Cursor<SharedBytes>>> {
+        let bytes = self.get_zip_bytes(path)?;
+        zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()
     }
 
     #[inline]
