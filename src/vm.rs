@@ -458,11 +458,15 @@ pub struct StackFrameInfo {
     pub debug_info_off: u32,
 }
 
+pub const HEAL_SCAN_LIMIT: usize = 1024;
+
 #[derive(Debug, Clone, Default)]
 pub struct NativeMapState {
     pub is_identity: bool,
     pub entries: Vec<(u32, u32)>,
     pub buckets: FastHashMap<u32, Vec<usize>>,
+    pub miss_hashes: FastHashSet<u32>,
+    pub drift_prone: bool,
 }
 
 impl NativeMapState {
@@ -514,16 +518,25 @@ impl NativeMapState {
         if let Some(idx) = self.get_index(heap, key) {
             return Some(idx);
         }
-        for (idx, &(k, _)) in self.entries.iter().enumerate() {
-            if self.keys_equal(heap, k, key) {
-                self.rebuild_buckets(heap);
-                return Some(idx);
+        let hash = self.hash_key(heap, key);
+        if self.miss_hashes.contains(&hash) {
+            return None;
+        }
+        if self.entries.len() <= HEAL_SCAN_LIMIT || self.drift_prone {
+            for (idx, &(k, _)) in self.entries.iter().enumerate() {
+                if self.keys_equal(heap, k, key) {
+                    self.drift_prone = true;
+                    self.rebuild_buckets(heap);
+                    return Some(idx);
+                }
             }
         }
+        self.miss_hashes.insert(hash);
         None
     }
 
     pub fn put(&mut self, heap: &Heap, key: u32, val: u32) -> (Option<u32>, usize) {
+        self.miss_hashes.clear();
         if let Some(idx) = self.find_index(heap, key) {
             let old = self.entries[idx].1;
             self.entries[idx].1 = val;
@@ -538,6 +551,7 @@ impl NativeMapState {
     }
 
     pub fn append_exact(&mut self, heap: &Heap, key: u32, val: u32) {
+        self.miss_hashes.clear();
         let idx = self.entries.len();
         let hash = self.hash_key(heap, key);
         self.entries.push((key, val));
@@ -545,6 +559,7 @@ impl NativeMapState {
     }
 
     pub fn put_if_absent(&mut self, heap: &Heap, key: u32, val: u32) -> (Option<u32>, Option<usize>) {
+        self.miss_hashes.clear();
         if let Some(idx) = self.find_index(heap, key) {
             (Some(self.entries[idx].1), None)
         } else {
@@ -557,6 +572,7 @@ impl NativeMapState {
     }
 
     pub fn remove(&mut self, heap: &Heap, key: u32) -> (Option<u32>, Option<usize>) {
+        self.miss_hashes.clear();
         if let Some(idx) = self.find_index(heap, key) {
             let old_val = self.entries[idx].1;
             let old_key = self.entries[idx].0;
@@ -587,6 +603,7 @@ impl NativeMapState {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.buckets.clear();
+        self.miss_hashes.clear();
     }
 }
 
@@ -594,6 +611,8 @@ impl NativeMapState {
 pub struct NativeSetState {
     pub entries: Vec<u32>,
     pub buckets: FastHashMap<u32, Vec<usize>>,
+    pub miss_hashes: FastHashSet<u32>,
+    pub drift_prone: bool,
 }
 
 impl NativeSetState {
@@ -637,16 +656,25 @@ impl NativeSetState {
         if let Some(idx) = self.get_index(heap, elem) {
             return Some(idx);
         }
-        for (idx, &e) in self.entries.iter().enumerate() {
-            if self.elems_equal(heap, e, elem) {
-                self.rebuild_buckets(heap);
-                return Some(idx);
+        let hash = self.hash_elem(heap, elem);
+        if self.miss_hashes.contains(&hash) {
+            return None;
+        }
+        if self.entries.len() <= HEAL_SCAN_LIMIT || self.drift_prone {
+            for (idx, &e) in self.entries.iter().enumerate() {
+                if self.elems_equal(heap, e, elem) {
+                    self.drift_prone = true;
+                    self.rebuild_buckets(heap);
+                    return Some(idx);
+                }
             }
         }
+        self.miss_hashes.insert(hash);
         None
     }
 
     pub fn add(&mut self, heap: &Heap, elem: u32) -> (bool, usize) {
+        self.miss_hashes.clear();
         if let Some(idx) = self.find_index(heap, elem) {
             (false, idx)
         } else {
@@ -659,6 +687,7 @@ impl NativeSetState {
     }
 
     pub fn extend_exact(&mut self, heap: &Heap, elems: &[u32]) {
+        self.miss_hashes.clear();
         for &elem in elems {
             let idx = self.entries.len();
             let hash = self.hash_elem(heap, elem);
@@ -668,6 +697,7 @@ impl NativeSetState {
     }
 
     pub fn remove(&mut self, heap: &Heap, elem: u32) -> (bool, Option<usize>) {
+        self.miss_hashes.clear();
         if let Some(idx) = self.find_index(heap, elem) {
             let old_item = self.entries[idx];
             let old_hash = self.hash_elem(heap, old_item);
@@ -697,6 +727,7 @@ impl NativeSetState {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.buckets.clear();
+        self.miss_hashes.clear();
     }
 }
 
