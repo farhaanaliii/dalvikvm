@@ -147,7 +147,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/lang/StringBuilder", "insert") | ("java/lang/StringBuffer", "insert") => {
             let this_id = ctx.arg(0);
-            let offset = ctx.arg(1) as usize;
+            let offset = ctx.arg(1) as i32;
+            let cur_len = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("value").and_then(|&sid| ctx.vm.heap.get_string(sid)).map(|s| s.encode_utf16().count() as i32).unwrap_or(0)
+            } else {
+                0
+            };
+            if offset < 0 || offset > cur_len {
+                return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", offset)));
+            }
+            let offset = offset as usize;
             let rest_args = if ctx.args.len() > 2 { &ctx.args[2..] } else { &[] };
             let param_char = ctx.shorty.chars().nth(2).unwrap_or('L');
             let insert_str = if param_char == 'L' {
