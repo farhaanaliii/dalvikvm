@@ -1658,21 +1658,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/util/Properties", "load") => {
             let this_id = ctx.this();
-            let mut stream_id = ctx.arg(1);
-            if stream_id == 0 {
+            let stream_arg = ctx.arg(1);
+            if stream_arg == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
-            while let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
-                if !fields.contains_key("buf") {
-                    if let Some(&in_id) = fields.get("in") {
-                        if in_id != 0 && in_id != stream_id {
-                            stream_id = in_id;
-                            continue;
-                        }
-                    }
-                }
-                break;
-            }
+            let (stream_id, _) = crate::native::io::resolve_wrapped_stream(ctx.vm, stream_arg);
             let mut bytes = Vec::new();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
                 let buf_id = fields.get("buf").copied().unwrap_or(0);

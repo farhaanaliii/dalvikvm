@@ -1,8 +1,27 @@
 pub mod file;
 
-use crate::vm::{ArrayData, DalvikObject};
+use crate::vm::{ArrayData, DalvikObject, Vm};
 use super::common::{format_arg, get_file_path};
 use super::context::NativeContext;
+
+pub(crate) fn resolve_wrapped_stream(vm: &Vm, this_id: u32) -> (u32, Option<u32>) {
+    let mut stream_id = this_id;
+    while let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(stream_id) {
+        if let Some(&handle) = fields.get("socket_handle") {
+            return (stream_id, Some(handle));
+        }
+        if !fields.contains_key("buf") {
+            if let Some(&in_id) = fields.get("in") {
+                if in_id != 0 && in_id != stream_id {
+                    stream_id = in_id;
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+    (stream_id, None)
+}
 
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     if let Some(res) = file::invoke(ctx) {
@@ -102,21 +121,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         (c, "read") if c.ends_with("InputStream") => {
             let this_id = ctx.this();
-            let mut stream_id = this_id;
-            while let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
-                if let Some(&handle) = fields.get("socket_handle") {
-                    let args = ctx.args.to_vec();
-                    return Some(crate::native::net::read_socket_stream(ctx.vm, handle, &args));
-                }
-                if !fields.contains_key("buf") {
-                    if let Some(&in_id) = fields.get("in") {
-                        if in_id != 0 && in_id != stream_id {
-                            stream_id = in_id;
-                            continue;
-                        }
-                    }
-                }
-                break;
+            let (stream_id, socket_handle) = resolve_wrapped_stream(ctx.vm, this_id);
+            if let Some(handle) = socket_handle {
+                let args = ctx.args.to_vec();
+                return Some(crate::native::net::read_socket_stream(ctx.vm, handle, &args));
             }
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
                 let buf_id = fields.get("buf").copied().unwrap_or(0);
@@ -199,18 +207,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         (c, "available") if c.ends_with("InputStream") => {
             let this_id = ctx.this();
-            let mut stream_id = this_id;
-            while let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
-                if !fields.contains_key("buf") {
-                    if let Some(&in_id) = fields.get("in") {
-                        if in_id != 0 && in_id != stream_id {
-                            stream_id = in_id;
-                            continue;
-                        }
-                    }
-                }
-                break;
-            }
+            let (stream_id, _) = resolve_wrapped_stream(ctx.vm, this_id);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
                 let pos = fields.get("pos").copied().unwrap_or(0) as usize;
                 let count = fields.get("count").copied().unwrap_or(0) as usize;
@@ -228,18 +225,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 ctx.arg(1) as usize
             };
-            let mut stream_id = this_id;
-            while let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
-                if !fields.contains_key("buf") {
-                    if let Some(&in_id) = fields.get("in") {
-                        if in_id != 0 && in_id != stream_id {
-                            stream_id = in_id;
-                            continue;
-                        }
-                    }
-                }
-                break;
-            }
+            let (stream_id, _) = resolve_wrapped_stream(ctx.vm, this_id);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
                 let pos = fields.get("pos").copied().unwrap_or(0) as usize;
                 let count = fields.get("count").copied().unwrap_or(0) as usize;
@@ -597,18 +583,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 };
                 (0, dst_len)
             };
-            let mut stream_id = this_id;
-            while let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
-                if !fields.contains_key("buf") {
-                    if let Some(&in_id) = fields.get("in") {
-                        if in_id != 0 && in_id != stream_id {
-                            stream_id = in_id;
-                            continue;
-                        }
-                    }
-                }
-                break;
-            }
+            let (stream_id, _) = resolve_wrapped_stream(ctx.vm, this_id);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
                 let buf_id = fields.get("buf").copied().unwrap_or(0);
                 let pos = fields.get("pos").copied().unwrap_or(0) as usize;
@@ -643,18 +618,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/io/DataInputStream", "readInt") => {
             let this_id = ctx.this();
-            let mut stream_id = this_id;
-            while let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
-                if !fields.contains_key("buf") {
-                    if let Some(&in_id) = fields.get("in") {
-                        if in_id != 0 && in_id != stream_id {
-                            stream_id = in_id;
-                            continue;
-                        }
-                    }
-                }
-                break;
-            }
+            let (stream_id, _) = resolve_wrapped_stream(ctx.vm, this_id);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
                 let buf_id = fields.get("buf").copied().unwrap_or(0);
                 let pos = fields.get("pos").copied().unwrap_or(0) as usize;
@@ -684,18 +648,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/io/DataInputStream", "readShort") => {
             let this_id = ctx.this();
-            let mut stream_id = this_id;
-            while let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
-                if !fields.contains_key("buf") {
-                    if let Some(&in_id) = fields.get("in") {
-                        if in_id != 0 && in_id != stream_id {
-                            stream_id = in_id;
-                            continue;
-                        }
-                    }
-                }
-                break;
-            }
+            let (stream_id, _) = resolve_wrapped_stream(ctx.vm, this_id);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
                 let buf_id = fields.get("buf").copied().unwrap_or(0);
                 let pos = fields.get("pos").copied().unwrap_or(0) as usize;
@@ -723,18 +676,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/io/DataInputStream", "readByte") => {
             let this_id = ctx.this();
-            let mut stream_id = this_id;
-            while let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
-                if !fields.contains_key("buf") {
-                    if let Some(&in_id) = fields.get("in") {
-                        if in_id != 0 && in_id != stream_id {
-                            stream_id = in_id;
-                            continue;
-                        }
-                    }
-                }
-                break;
-            }
+            let (stream_id, _) = resolve_wrapped_stream(ctx.vm, this_id);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
                 let buf_id = fields.get("buf").copied().unwrap_or(0);
                 let pos = fields.get("pos").copied().unwrap_or(0) as usize;
@@ -760,18 +702,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/io/DataInputStream", "readUnsignedByte") => {
             let this_id = ctx.this();
-            let mut stream_id = this_id;
-            while let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
-                if !fields.contains_key("buf") {
-                    if let Some(&in_id) = fields.get("in") {
-                        if in_id != 0 && in_id != stream_id {
-                            stream_id = in_id;
-                            continue;
-                        }
-                    }
-                }
-                break;
-            }
+            let (stream_id, _) = resolve_wrapped_stream(ctx.vm, this_id);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
                 let buf_id = fields.get("buf").copied().unwrap_or(0);
                 let pos = fields.get("pos").copied().unwrap_or(0) as usize;
@@ -797,18 +728,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/io/DataInputStream", "readUnsignedShort") => {
             let this_id = ctx.this();
-            let mut stream_id = this_id;
-            while let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
-                if !fields.contains_key("buf") {
-                    if let Some(&in_id) = fields.get("in") {
-                        if in_id != 0 && in_id != stream_id {
-                            stream_id = in_id;
-                            continue;
-                        }
-                    }
-                }
-                break;
-            }
+            let (stream_id, _) = resolve_wrapped_stream(ctx.vm, this_id);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
                 let buf_id = fields.get("buf").copied().unwrap_or(0);
                 let pos = fields.get("pos").copied().unwrap_or(0) as usize;
