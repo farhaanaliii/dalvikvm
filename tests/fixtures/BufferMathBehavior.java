@@ -57,6 +57,35 @@ public class BufferMathBehavior {
         System.out.println("builder lastIndexOf: " + new StringBuilder("abcabc").lastIndexOf("bc"));
         System.out.println("builder compareTo: " + Integer.signum(new StringBuilder("abc").compareTo(new StringBuilder("abd"))));
 
+        StringBuilder sb1 = new StringBuilder("X");
+        sb1.append("hello", 1, 4);
+        System.out.println("builder appSub: " + sb1);
+        StringBuilder sb2 = new StringBuilder("X");
+        sb2.append((CharSequence) null, 0, 4);
+        System.out.println("builder appNull: " + sb2);
+        StringBuilder sb3 = new StringBuilder("X");
+        sb3.append((CharSequence) null, 1, 3);
+        System.out.println("builder appNullSub: " + sb3);
+        StringBuilder sb4 = new StringBuilder("XY");
+        sb4.insert(1, "hello", 1, 4);
+        System.out.println("builder insSub: " + sb4);
+        StringBuilder sb5 = new StringBuilder("XY");
+        sb5.insert(0, (CharSequence) null, 0, 2);
+        System.out.println("builder insNullSub: " + sb5);
+        StringBuilder sb6 = new StringBuilder("X");
+        sb6.append(new StringBuilder("qwerty"), 2, 5);
+        System.out.println("builder appSeq: " + sb6);
+        StringBuffer sf1 = new StringBuffer("X");
+        sf1.append("hello", 1, 4);
+        System.out.println("buffer appSub: " + sf1);
+        StringBuffer sf2 = new StringBuffer("XY");
+        sf2.insert(1, "hello", 1, 4);
+        System.out.println("buffer insSub: " + sf2);
+        t("builder appEndBig", () -> new StringBuilder("X").append("hi", 0, 5));
+        t("builder appStartNeg", () -> new StringBuilder("X").append("hi", -1, 2));
+        t("builder insEndBig", () -> new StringBuilder("XY").insert(0, "hi", 0, 5));
+        t("builder insOffBig", () -> new StringBuilder("XY").insert(9, "hi", 0, 2));
+
         System.out.println("floor: " + Math.floor(2.5) + " " + Math.floor(-2.5) + " " + Math.floor(-2.0));
         System.out.println("ceil: " + Math.ceil(2.5) + " " + Math.ceil(-2.5) + " " + Math.ceil(0.0));
         System.out.println("rint: " + Math.rint(2.5) + " " + Math.rint(3.5) + " " + Math.rint(-2.5) + " " + Math.rint(2.4));

@@ -475,6 +475,41 @@ fn set_builder_units(ctx: &mut NativeContext, this_id: u32, units: &[u16]) {
     set_builder_string(ctx, this_id, &s);
 }
 
+fn char_sequence_units(ctx: &mut NativeContext, obj_id: u32) -> Vec<u16> {
+    if obj_id == 0 {
+        return "null".encode_utf16().collect();
+    }
+    if let Some(s) = ctx.vm.heap.get_string(obj_id) {
+        return s.encode_utf16().collect();
+    }
+    if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get(obj_id) {
+        match data {
+            ArrayData::Char(c) => return c.iter().map(|&ch| ch as u16).collect(),
+            ArrayData::Short(s) => return s.iter().map(|&ch| ch as u16).collect(),
+            _ => {}
+        }
+    }
+    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(obj_id) {
+        if fields.contains_key("value") {
+            return builder_string(ctx, obj_id).encode_utf16().collect();
+        }
+    }
+    if let Ok(s_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, "toString", &[]) {
+        if let Some(s) = ctx.vm.heap.get_string(s_id as u32) {
+            return s.encode_utf16().collect();
+        }
+    }
+    Vec::new()
+}
+
+fn subrange_units(ctx: &mut NativeContext, obj_id: u32, start: i32, end: i32) -> Result<Vec<u16>, String> {
+    let units = char_sequence_units(ctx, obj_id);
+    if start < 0 || start > end || end < 0 || end as usize > units.len() {
+        return Err(format!("java.lang.IndexOutOfBoundsException: start {}, end {}, length {}", start, end, units.len()));
+    }
+    Ok(units[start as usize..end as usize].to_vec())
+}
+
 fn is_high_surrogate(u: u16) -> bool {
     (0xD800..0xDC00).contains(&u)
 }
@@ -583,6 +618,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     },
                     _ => String::new(),
                 }
+            } else if ctx.sig == Some("(Ljava/lang/CharSequence;II)Ljava/lang/StringBuilder;") || ctx.sig == Some("(Ljava/lang/CharSequence;II)Ljava/lang/StringBuffer;") {
+                let obj_id = rest_args.first().copied().unwrap_or(0);
+                let start = rest_args.get(1).copied().unwrap_or(0) as i32;
+                let end = rest_args.get(2).copied().unwrap_or(0) as i32;
+                match subrange_units(ctx, obj_id, start, end) {
+                    Ok(units) => String::from_utf16_lossy(&units),
+                    Err(e) => return Some(Err(e)),
+                }
             } else if ctx.shorty == "LL" || ctx.shorty.starts_with("LL") {
                 let obj_id = rest_args.first().copied().unwrap_or(0);
                 if obj_id == 0 {
@@ -641,7 +684,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let offset = offset as usize;
             let rest_args = if ctx.args.len() > 2 { &ctx.args[2..] } else { &[] };
             let param_char = ctx.shorty.chars().nth(2).unwrap_or('L');
-            let insert_str = if param_char == 'L' {
+            let insert_str = if ctx.sig == Some("(ILjava/lang/CharSequence;II)Ljava/lang/StringBuilder;") || ctx.sig == Some("(ILjava/lang/CharSequence;II)Ljava/lang/StringBuffer;") {
+                let obj_id = rest_args.first().copied().unwrap_or(0);
+                let start = rest_args.get(1).copied().unwrap_or(0) as i32;
+                let end = rest_args.get(2).copied().unwrap_or(0) as i32;
+                match subrange_units(ctx, obj_id, start, end) {
+                    Ok(units) => String::from_utf16_lossy(&units),
+                    Err(e) => return Some(Err(e)),
+                }
+            } else if param_char == 'L' {
                 let obj_id = rest_args.first().copied().unwrap_or(0);
                 if obj_id == 0 {
                     "null".to_string()
