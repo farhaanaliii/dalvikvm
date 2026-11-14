@@ -421,6 +421,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let exists = path_opt.as_ref().map(|p| Path::new(&p).exists()).unwrap_or(false);
             Some(Ok(Some(if exists { 1 } else { 0 })))
         }
+        ("java/io/File", "isAbsolute") => {
+            let this_id = ctx.this();
+            let abs = get_file_path(ctx.vm, this_id)
+                .map(|p| Path::new(&p).is_absolute())
+                .unwrap_or(false);
+            Some(Ok(Some(if abs { 1 } else { 0 })))
+        }
         ("java/io/File", "canRead") => {
             let this_id = ctx.this();
             let can = get_file_path(ctx.vm, this_id)
