@@ -357,6 +357,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let name_id = ctx.arg(0);
             let name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
             let desc = format!("L{};", name.replace('.', "/"));
+            let exists = name.starts_with('[') || crate::native::is_native_class(&desc) || ctx.vm.dex_files.iter().any(|dex| dex.find_class(&desc).is_some());
+            if !exists {
+                return Some(Err(format!("java.lang.ClassNotFoundException: {}", name)));
+            }
             let id = ctx.vm.get_or_create_class_object(&desc);
             Some(ctx.ok_val(id as u64))
         }
@@ -1141,7 +1145,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let dst_pos = ctx.arg(3) as usize;
             let length = ctx.args.get(4).copied().unwrap_or(0) as usize;
 
-            match ctx.vm.heap.arraycopy(src_id, src_pos, dst_id, dst_pos, length) {
+            match crate::native::common::arraycopy_checked(ctx.vm, src_id, src_pos, dst_id, dst_pos, length) {
                 Ok(()) => Some(ctx.ok_void()),
                 Err(e) => Some(Err(e)),
             }

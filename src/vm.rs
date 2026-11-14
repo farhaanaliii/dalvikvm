@@ -133,7 +133,7 @@ impl Heap {
         length: usize,
     ) -> Result<(), String> {
         if src_id == 0 || dst_id == 0 {
-            return Err("NullPointerException in arraycopy".to_string());
+            return Err("java.lang.NullPointerException".to_string());
         }
         if length == 0 {
             return Ok(());
@@ -142,7 +142,7 @@ impl Heap {
         if src_id == dst_id {
             let obj = self.objects.get_mut(src_id as usize)
                 .and_then(|o| o.as_mut())
-                .ok_or_else(|| "ArrayStoreException in arraycopy: src is not an array".to_string())?;
+                .ok_or_else(|| "java.lang.ArrayStoreException: src is not an array".to_string())?;
 
             match obj {
                 DalvikObject::Array { data, .. } => match data {
@@ -150,94 +150,94 @@ impl Heap {
                         if src_pos + length <= v.len() && dst_pos + length <= v.len() {
                             v.copy_within(src_pos..src_pos + length, dst_pos);
                         } else {
-                            return Err("ArrayIndexOutOfBoundsException in arraycopy".to_string());
+                            return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
                     ArrayData::Byte(v) => {
                         if src_pos + length <= v.len() && dst_pos + length <= v.len() {
                             v.copy_within(src_pos..src_pos + length, dst_pos);
                         } else {
-                            return Err("ArrayIndexOutOfBoundsException in arraycopy".to_string());
+                            return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
                     ArrayData::Boolean(v) => {
                         if src_pos + length <= v.len() && dst_pos + length <= v.len() {
                             v.copy_within(src_pos..src_pos + length, dst_pos);
                         } else {
-                            return Err("ArrayIndexOutOfBoundsException in arraycopy".to_string());
+                            return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
                     ArrayData::Char(v) => {
                         if src_pos + length <= v.len() && dst_pos + length <= v.len() {
                             v.copy_within(src_pos..src_pos + length, dst_pos);
                         } else {
-                            return Err("ArrayIndexOutOfBoundsException in arraycopy".to_string());
+                            return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
                     ArrayData::Short(v) => {
                         if src_pos + length <= v.len() && dst_pos + length <= v.len() {
                             v.copy_within(src_pos..src_pos + length, dst_pos);
                         } else {
-                            return Err("ArrayIndexOutOfBoundsException in arraycopy".to_string());
+                            return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
                     ArrayData::Long(v) => {
                         if src_pos + length <= v.len() && dst_pos + length <= v.len() {
                             v.copy_within(src_pos..src_pos + length, dst_pos);
                         } else {
-                            return Err("ArrayIndexOutOfBoundsException in arraycopy".to_string());
+                            return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
                     ArrayData::Float(v) => {
                         if src_pos + length <= v.len() && dst_pos + length <= v.len() {
                             v.copy_within(src_pos..src_pos + length, dst_pos);
                         } else {
-                            return Err("ArrayIndexOutOfBoundsException in arraycopy".to_string());
+                            return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
                     ArrayData::Double(v) => {
                         if src_pos + length <= v.len() && dst_pos + length <= v.len() {
                             v.copy_within(src_pos..src_pos + length, dst_pos);
                         } else {
-                            return Err("ArrayIndexOutOfBoundsException in arraycopy".to_string());
+                            return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
                     ArrayData::Object(v) => {
                         if src_pos + length <= v.len() && dst_pos + length <= v.len() {
                             v.copy_within(src_pos..src_pos + length, dst_pos);
                         } else {
-                            return Err("ArrayIndexOutOfBoundsException in arraycopy".to_string());
+                            return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
                 },
-                _ => return Err("ArrayStoreException in arraycopy: src is not an array".to_string()),
+                _ => return Err("java.lang.ArrayStoreException: src is not an array".to_string()),
             }
             return Ok(());
         }
 
         let (src_obj, dst_obj) = if src_id < dst_id {
             if (dst_id as usize) >= self.objects.len() {
-                return Err("ArrayStoreException in arraycopy: dst is not an array".to_string());
+                return Err("java.lang.ArrayStoreException: dst is not an array".to_string());
             }
             let (left, right) = self.objects.split_at_mut(dst_id as usize);
             let s = left.get(src_id as usize).and_then(|o| o.as_ref());
             let d = right.first_mut().and_then(|o| o.as_mut());
             match (s, d) {
                 (Some(s), Some(d)) => (s, d),
-                (None, _) => return Err("ArrayStoreException in arraycopy: src is not an array".to_string()),
-                (_, None) => return Err("ArrayStoreException in arraycopy: dst is not an array".to_string()),
+                (None, _) => return Err("java.lang.ArrayStoreException: src is not an array".to_string()),
+                (_, None) => return Err("java.lang.ArrayStoreException: dst is not an array".to_string()),
             }
         } else {
             if (src_id as usize) >= self.objects.len() {
-                return Err("ArrayStoreException in arraycopy: src is not an array".to_string());
+                return Err("java.lang.ArrayStoreException: src is not an array".to_string());
             }
             let (left, right) = self.objects.split_at_mut(src_id as usize);
             let s = right.first().and_then(|o| o.as_ref());
             let d = left.get_mut(dst_id as usize).and_then(|o| o.as_mut());
             match (s, d) {
                 (Some(s), Some(d)) => (s, d),
-                (None, _) => return Err("ArrayStoreException in arraycopy: src is not an array".to_string()),
-                (_, None) => return Err("ArrayStoreException in arraycopy: dst is not an array".to_string()),
+                (None, _) => return Err("java.lang.ArrayStoreException: src is not an array".to_string()),
+                (_, None) => return Err("java.lang.ArrayStoreException: dst is not an array".to_string()),
             }
         };
 
@@ -248,70 +248,70 @@ impl Heap {
                         if src_pos + length <= s.len() && dst_pos + length <= d.len() {
                             d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
                         } else {
-                            return Err("ArrayIndexOutOfBoundsException in arraycopy".to_string());
+                            return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
                     (ArrayData::Byte(s), ArrayData::Byte(d)) => {
                         if src_pos + length <= s.len() && dst_pos + length <= d.len() {
                             d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
                         } else {
-                            return Err("ArrayIndexOutOfBoundsException in arraycopy".to_string());
+                            return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
                     (ArrayData::Boolean(s), ArrayData::Boolean(d)) => {
                         if src_pos + length <= s.len() && dst_pos + length <= d.len() {
                             d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
                         } else {
-                            return Err("ArrayIndexOutOfBoundsException in arraycopy".to_string());
+                            return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
                     (ArrayData::Char(s), ArrayData::Char(d)) => {
                         if src_pos + length <= s.len() && dst_pos + length <= d.len() {
                             d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
                         } else {
-                            return Err("ArrayIndexOutOfBoundsException in arraycopy".to_string());
+                            return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
                     (ArrayData::Short(s), ArrayData::Short(d)) => {
                         if src_pos + length <= s.len() && dst_pos + length <= d.len() {
                             d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
                         } else {
-                            return Err("ArrayIndexOutOfBoundsException in arraycopy".to_string());
+                            return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
                     (ArrayData::Long(s), ArrayData::Long(d)) => {
                         if src_pos + length <= s.len() && dst_pos + length <= d.len() {
                             d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
                         } else {
-                            return Err("ArrayIndexOutOfBoundsException in arraycopy".to_string());
+                            return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
                     (ArrayData::Float(s), ArrayData::Float(d)) => {
                         if src_pos + length <= s.len() && dst_pos + length <= d.len() {
                             d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
                         } else {
-                            return Err("ArrayIndexOutOfBoundsException in arraycopy".to_string());
+                            return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
                     (ArrayData::Double(s), ArrayData::Double(d)) => {
                         if src_pos + length <= s.len() && dst_pos + length <= d.len() {
                             d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
                         } else {
-                            return Err("ArrayIndexOutOfBoundsException in arraycopy".to_string());
+                            return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
                     (ArrayData::Object(s), ArrayData::Object(d)) => {
                         if src_pos + length <= s.len() && dst_pos + length <= d.len() {
                             d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
                         } else {
-                            return Err("ArrayIndexOutOfBoundsException in arraycopy".to_string());
+                            return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
-                    _ => return Err("ArrayStoreException in arraycopy: incompatible array types".to_string()),
+                    _ => return Err("java.lang.ArrayStoreException: incompatible array types".to_string()),
                 }
             }
-            (DalvikObject::Array { .. }, _) => return Err("ArrayStoreException in arraycopy: dst is not an array".to_string()),
-            (_, _) => return Err("ArrayStoreException in arraycopy: src is not an array".to_string()),
+            (DalvikObject::Array { .. }, _) => return Err("java.lang.ArrayStoreException: dst is not an array".to_string()),
+            (_, _) => return Err("java.lang.ArrayStoreException: src is not an array".to_string()),
         }
 
         Ok(())
@@ -1166,6 +1166,7 @@ impl Vm {
             fields: {
                 let mut f = HashMap::new();
                 f.insert("_size".to_string(), 0);
+                f.insert("_unmodifiable".to_string(), 1);
                 f
             },
         });
@@ -1176,6 +1177,7 @@ impl Vm {
             fields: {
                 let mut f = HashMap::new();
                 f.insert("_size".to_string(), 0);
+                f.insert("_unmodifiable".to_string(), 1);
                 f
             },
         });
@@ -1186,6 +1188,7 @@ impl Vm {
             fields: {
                 let mut f = HashMap::new();
                 f.insert("_size".to_string(), 0);
+                f.insert("_unmodifiable".to_string(), 1);
                 f
             },
         });
