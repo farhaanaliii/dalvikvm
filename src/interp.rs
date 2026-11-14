@@ -2028,7 +2028,7 @@ fn is_instance_of(vm: &Vm, obj_id: u32, target_type: &str) -> bool {
     }
 }
 
-fn is_type_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
+pub(crate) fn is_type_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
     if actual == target {
         return true;
     }

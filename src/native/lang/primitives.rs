@@ -44,6 +44,22 @@ fn parse_java_float(s: &str) -> Option<f32> {
     java_float_text(s).parse::<f32>().ok()
 }
 
+fn parse_int_input(ctx: &NativeContext) -> Result<(String, u32), String> {
+    let s_id = ctx.arg(0);
+    if s_id == 0 {
+        return Err("java.lang.NumberFormatException: Cannot parse null string".to_string());
+    }
+    let radix = ctx.args.get(1).copied().unwrap_or(10);
+    if !(2..=36).contains(&radix) {
+        return Err("java.lang.NumberFormatException: radix out of range".to_string());
+    }
+    Ok((ctx.vm.heap.get_string(s_id).unwrap_or("").to_string(), radix))
+}
+
+fn number_format_error(s: &str) -> String {
+    format!("java.lang.NumberFormatException: For input string: \"{}\"", s)
+}
+
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     let clean = clean_class_name(ctx.class);
     match (clean, ctx.method) {
@@ -87,6 +103,24 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(v) => Some(ctx.ok_val(v.to_bits())),
                 None => Some(Err(format!("java.lang.NumberFormatException: For input string: \"{}\"", s))),
             }
+        }
+        ("java/lang/Double", "toString") => {
+            if ctx.shorty == "L" || ctx.shorty.is_empty() {
+                let this_id = ctx.arg(0);
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                    let low = fields.get("value").copied().unwrap_or(0) as u64;
+                    let high = fields.get("value_high").copied().unwrap_or(0) as u64;
+                    let s = crate::native::common::format_java_double(f64::from_bits(low | (high << 32)));
+                    return Some(ctx.ok_string(&s));
+                }
+                return Some(ctx.ok_string("0.0"));
+            }
+            let s = crate::native::common::format_java_double(f64::from_bits(ctx.arg_u64(0)));
+            Some(ctx.ok_string(&s))
+        }
+        ("java/lang/Double", "signum") => {
+            let val = f64::from_bits(ctx.arg_u64(0));
+            Some(ctx.ok_val(val.signum().to_bits()))
         }
         ("java/lang/Double", "doubleValue") => {
             let this_id = ctx.arg(0);
@@ -142,6 +176,23 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 None => Some(Err(format!("java.lang.NumberFormatException: For input string: \"{}\"", s))),
             }
         }
+        ("java/lang/Float", "toString") => {
+            if ctx.shorty == "L" || ctx.shorty.is_empty() {
+                let this_id = ctx.arg(0);
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                    let bits = fields.get("value").copied().unwrap_or(0);
+                    let s = crate::native::common::format_java_float(f32::from_bits(bits));
+                    return Some(ctx.ok_string(&s));
+                }
+                return Some(ctx.ok_string("0.0"));
+            }
+            let s = crate::native::common::format_java_float(f32::from_bits(ctx.arg(0)));
+            Some(ctx.ok_string(&s))
+        }
+        ("java/lang/Float", "signum") => {
+            let val = f32::from_bits(ctx.arg(0));
+            Some(ctx.ok_val(val.signum().to_bits() as u64))
+        }
         ("java/lang/Float", "floatValue") => {
             let this_id = ctx.arg(0);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -153,11 +204,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/Integer", "valueOf") => {
             let val = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
-                let s = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("");
-                let radix = ctx.args.get(1).copied().unwrap_or(10);
-                match i32::from_str_radix(s.trim(), radix) {
+                let (s, radix) = match parse_int_input(ctx) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+                match i32::from_str_radix(&s, radix) {
                     Ok(v) => v as u32,
-                    Err(_) => return Some(Err(format!("java.lang.NumberFormatException: For input string: \"{}\"", s))),
+                    Err(_) => return Some(Err(number_format_error(&s))),
                 }
             } else {
                 ctx.arg(0)
@@ -188,11 +241,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(0))
         }
         ("java/lang/Integer", "parseInt") => {
-            let s_id = ctx.arg(0);
-            let radix = ctx.args.get(1).copied().unwrap_or(10);
-            let s = ctx.vm.heap.get_string(s_id).unwrap_or("0");
-            let val = i32::from_str_radix(s.trim(), radix).unwrap_or(0);
-            Some(ctx.ok_val(val as u32 as u64))
+            let (s, radix) = match parse_int_input(ctx) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
+            match i32::from_str_radix(&s, radix) {
+                Ok(val) => Some(ctx.ok_val(val as u32 as u64)),
+                Err(_) => Some(Err(number_format_error(&s))),
+            }
+        }
+        ("java/lang/Integer", "signum") => {
+            let val = ctx.arg_i32(0);
+            Some(ctx.ok_val(val.signum() as u32 as u64))
         }
         ("java/lang/Integer", "toHexString") => {
             let val = ctx.arg(0);
@@ -472,11 +532,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/lang/Long", "valueOf") => {
             let (low, high) = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
-                let s = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("");
-                let radix = ctx.args.get(1).copied().unwrap_or(10);
-                match i64::from_str_radix(s.trim(), radix) {
+                let (s, radix) = match parse_int_input(ctx) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+                match i64::from_str_radix(&s, radix) {
                     Ok(v) => (v as u64 as u32, (v as u64 >> 32) as u32),
-                    Err(_) => return Some(Err(format!("java.lang.NumberFormatException: For input string: \"{}\"", s))),
+                    Err(_) => return Some(Err(number_format_error(&s))),
                 }
             } else {
                 (ctx.arg(0), ctx.arg(1))
@@ -510,11 +572,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(0))
         }
         ("java/lang/Long", "parseLong") => {
-            let s_id = ctx.arg(0);
-            let radix = ctx.args.get(1).copied().unwrap_or(10);
-            let s = ctx.vm.heap.get_string(s_id).unwrap_or("0");
-            let val = i64::from_str_radix(s.trim(), radix).unwrap_or(0) as u64;
-            Some(ctx.ok_val(val))
+            let (s, radix) = match parse_int_input(ctx) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
+            match i64::from_str_radix(&s, radix) {
+                Ok(val) => Some(ctx.ok_val(val as u64)),
+                Err(_) => Some(Err(number_format_error(&s))),
+            }
+        }
+        ("java/lang/Long", "signum") => {
+            let val = ctx.arg_u64(0) as i64;
+            Some(ctx.ok_val(val.signum() as u64))
         }
         ("java/lang/Long", "toHexString") => {
             let val = ctx.arg_u64(0);
@@ -566,9 +635,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/lang/Byte", "valueOf") => {
             let arg0 = ctx.arg(0);
             let b = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
-                let radix = ctx.args.get(1).copied().unwrap_or(10);
-                let s = ctx.vm.heap.get_string(arg0).unwrap_or("");
-                i8::from_str_radix(s.trim(), radix).unwrap_or(0) as u8 as u32
+                let (s, radix) = match parse_int_input(ctx) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+                match i8::from_str_radix(&s, radix) {
+                    Ok(v) => v as u8 as u32,
+                    Err(_) => return Some(Err(number_format_error(&s))),
+                }
             } else {
                 (arg0 as i8 as u8) as u32
             };
@@ -594,19 +668,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(0))
         }
         ("java/lang/Byte", "parseByte") => {
-            let s_id = ctx.arg(0);
-            let radix = ctx.args.get(1).copied().unwrap_or(10);
-            let s = ctx.vm.heap.get_string(s_id).unwrap_or("0");
-            let val = match i8::from_str_radix(s.trim(), radix) {
+            let (s, radix) = match parse_int_input(ctx) {
                 Ok(v) => v,
-                Err(_) => {
-                    return Some(Err(format!(
-                        "java.lang.NumberFormatException: For input string: \"{}\"",
-                        s
-                    )))
-                }
+                Err(e) => return Some(Err(e)),
             };
-            Some(ctx.ok_val((val as u8) as u64))
+            match i8::from_str_radix(&s, radix) {
+                Ok(val) => Some(ctx.ok_val((val as u8) as u64)),
+                Err(_) => Some(Err(number_format_error(&s))),
+            }
         }
         ("java/lang/Byte", "toString") => {
             if ctx.shorty == "L" || ctx.shorty.is_empty() {
@@ -624,9 +693,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/lang/Short", "valueOf") => {
             let arg0 = ctx.arg(0);
             let s_val = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
-                let radix = ctx.args.get(1).copied().unwrap_or(10);
-                let s = ctx.vm.heap.get_string(arg0).unwrap_or("");
-                i16::from_str_radix(s.trim(), radix).unwrap_or(0) as u16 as u32
+                let (s, radix) = match parse_int_input(ctx) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+                match i16::from_str_radix(&s, radix) {
+                    Ok(v) => v as u16 as u32,
+                    Err(_) => return Some(Err(number_format_error(&s))),
+                }
             } else {
                 (arg0 as i16 as u16) as u32
             };
@@ -657,19 +731,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(0))
         }
         ("java/lang/Short", "parseShort") => {
-            let s_id = ctx.arg(0);
-            let radix = ctx.args.get(1).copied().unwrap_or(10);
-            let s = ctx.vm.heap.get_string(s_id).unwrap_or("0");
-            let val = match i16::from_str_radix(s.trim(), radix) {
+            let (s, radix) = match parse_int_input(ctx) {
                 Ok(v) => v,
-                Err(_) => {
-                    return Some(Err(format!(
-                        "java.lang.NumberFormatException: For input string: \"{}\"",
-                        s
-                    )))
-                }
+                Err(e) => return Some(Err(e)),
             };
-            Some(ctx.ok_val((val as u16) as u64))
+            match i16::from_str_radix(&s, radix) {
+                Ok(val) => Some(ctx.ok_val((val as u16) as u64)),
+                Err(_) => Some(Err(number_format_error(&s))),
+            }
         }
         ("java/lang/Short", "reverseBytes") => {
             let val = ctx.arg(0) as u16;

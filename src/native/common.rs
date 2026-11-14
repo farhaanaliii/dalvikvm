@@ -49,6 +49,221 @@ pub fn map_key_index(vm: &Vm, this_id: u32, key_id: u32) -> Option<u32> {
     None
 }
 
+fn java_float_parts(shortest_sci: String) -> (bool, String, i32) {
+    let negative = shortest_sci.starts_with('-');
+    let body = shortest_sci.trim_start_matches('-');
+    let (mant, exp) = body.split_once('e').unwrap();
+    let digits: String = mant.chars().filter(|c| *c != '.').collect();
+    (negative, digits, exp.parse().unwrap())
+}
+
+fn render_java_float(negative: bool, digits: &str, exp: i32) -> String {
+    let mut out = String::new();
+    if negative {
+        out.push('-');
+    }
+    if (-3..7).contains(&exp) {
+        if exp >= 0 {
+            let int_len = (exp + 1) as usize;
+            if digits.len() > int_len {
+                out.push_str(&digits[..int_len]);
+                out.push('.');
+                out.push_str(&digits[int_len..]);
+            } else {
+                out.push_str(digits);
+                for _ in 0..(int_len - digits.len()) {
+                    out.push('0');
+                }
+                out.push_str(".0");
+            }
+        } else {
+            out.push_str("0.");
+            for _ in 0..(-exp - 1) {
+                out.push('0');
+            }
+            out.push_str(digits);
+        }
+    } else {
+        out.push_str(&digits[..1]);
+        out.push('.');
+        if digits.len() > 1 {
+            out.push_str(&digits[1..]);
+        } else {
+            out.push('0');
+        }
+        out.push('E');
+        out.push_str(&exp.to_string());
+    }
+    out
+}
+
+pub fn format_java_double(v: f64) -> String {
+    if v.is_nan() {
+        return "NaN".to_string();
+    }
+    if v.is_infinite() {
+        return if v > 0.0 { "Infinity".to_string() } else { "-Infinity".to_string() };
+    }
+    if v == 0.0 {
+        return if v.is_sign_negative() { "-0.0".to_string() } else { "0.0".to_string() };
+    }
+    let (negative, digits, exp) = java_float_parts(format!("{:e}", v));
+    render_java_float(negative, &digits, exp)
+}
+
+pub fn format_java_float(v: f32) -> String {
+    if v.is_nan() {
+        return "NaN".to_string();
+    }
+    if v.is_infinite() {
+        return if v > 0.0 { "Infinity".to_string() } else { "-Infinity".to_string() };
+    }
+    if v == 0.0 {
+        return if v.is_sign_negative() { "-0.0".to_string() } else { "0.0".to_string() };
+    }
+    let (negative, digits, exp) = java_float_parts(format!("{:e}", v));
+    render_java_float(negative, &digits, exp)
+}
+
+fn native_parents(clean: &str) -> &'static [&'static str] {
+    match clean {
+        "java/lang/Integer" | "java/lang/Long" | "java/lang/Double" | "java/lang/Float" | "java/lang/Short" | "java/lang/Byte" => &["java/lang/Number", "java/lang/Comparable", "java/io/Serializable"],
+        "java/lang/Number" => &["java/lang/Object", "java/io/Serializable"],
+        "java/lang/Character" | "java/lang/Boolean" => &["java/lang/Object", "java/lang/Comparable", "java/io/Serializable"],
+        "java/lang/String" => &["java/lang/Object", "java/lang/CharSequence", "java/lang/Comparable", "java/io/Serializable"],
+        "java/lang/StringBuilder" | "java/lang/StringBuffer" => &["java/lang/AbstractStringBuilder", "java/lang/CharSequence", "java/io/Serializable"],
+        "java/lang/AbstractStringBuilder" => &["java/lang/Object", "java/lang/CharSequence"],
+        "java/lang/Enum" => &["java/lang/Object", "java/lang/Comparable", "java/io/Serializable"],
+        "java/lang/Throwable" => &["java/lang/Object", "java/io/Serializable"],
+        "java/lang/Class" => &["java/lang/Object", "java/io/Serializable"],
+        "java/util/ArrayList" => &["java/util/AbstractList", "java/util/List", "java/util/RandomAccess", "java/lang/Cloneable", "java/io/Serializable"],
+        "java/util/LinkedList" => &["java/util/AbstractSequentialList", "java/util/Deque", "java/lang/Cloneable", "java/io/Serializable"],
+        "java/util/Vector" => &["java/util/AbstractList", "java/util/List", "java/util/RandomAccess", "java/lang/Cloneable", "java/io/Serializable"],
+        "java/util/Stack" => &["java/util/Vector"],
+        "java/util/ArrayDeque" => &["java/util/AbstractCollection", "java/util/Deque", "java/lang/Cloneable", "java/io/Serializable"],
+        "java/util/HashSet" => &["java/util/AbstractSet", "java/lang/Cloneable", "java/io/Serializable"],
+        "java/util/LinkedHashSet" => &["java/util/HashSet"],
+        "java/util/TreeSet" => &["java/util/AbstractSet", "java/util/NavigableSet", "java/lang/Cloneable", "java/io/Serializable"],
+        "java/util/AbstractCollection" => &["java/lang/Object", "java/util/Collection"],
+        "java/util/AbstractList" => &["java/util/AbstractCollection", "java/util/List"],
+        "java/util/AbstractSequentialList" => &["java/util/AbstractList"],
+        "java/util/AbstractSet" => &["java/util/AbstractCollection", "java/util/Set"],
+        "java/util/HashMap" => &["java/util/AbstractMap", "java/lang/Cloneable", "java/io/Serializable"],
+        "java/util/LinkedHashMap" => &["java/util/HashMap"],
+        "java/util/TreeMap" => &["java/util/AbstractMap", "java/util/NavigableMap", "java/lang/Cloneable", "java/io/Serializable"],
+        "java/util/Hashtable" => &["java/util/Dictionary", "java/util/Map", "java/lang/Cloneable", "java/io/Serializable"],
+        "java/util/AbstractMap" => &["java/lang/Object", "java/util/Map"],
+        "java/util/Collection" => &["java/lang/Iterable"],
+        "java/util/List" => &["java/util/Collection"],
+        "java/util/Set" => &["java/util/Collection"],
+        "java/util/SortedSet" => &["java/util/Set"],
+        "java/util/NavigableSet" => &["java/util/SortedSet"],
+        "java/util/Queue" => &["java/util/Collection"],
+        "java/util/Deque" => &["java/util/Queue"],
+        "java/util/SortedMap" => &["java/util/Map"],
+        "java/util/NavigableMap" => &["java/util/SortedMap"],
+        _ => &[],
+    }
+}
+
+fn store_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
+    if actual == target {
+        return true;
+    }
+    let target_clean = clean_class_name(target).to_string();
+    if target_clean == "java/lang/Object" {
+        return true;
+    }
+    if crate::interp::is_type_compatible(vm, actual, target) {
+        return true;
+    }
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut frontier: Vec<String> = vec![clean_class_name(actual).to_string()];
+    let mut reached_object = false;
+    while let Some(cur) = frontier.pop() {
+        if cur == target_clean {
+            return true;
+        }
+        if !seen.insert(cur.clone()) {
+            continue;
+        }
+        if cur == "java/lang/Object" {
+            reached_object = true;
+            continue;
+        }
+        let desc = format!("L{};", cur);
+        for dex in &vm.dex_files {
+            if let Some(def) = dex.find_class(&desc) {
+                if def.superclass_idx != u32::MAX {
+                    if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                        frontier.push(clean_class_name(super_name).to_string());
+                    }
+                }
+                for &iface_idx in &def.interfaces {
+                    if let Some(iface_name) = dex.get_type_name(iface_idx as u32) {
+                        frontier.push(clean_class_name(iface_name).to_string());
+                    }
+                }
+                break;
+            }
+        }
+        for parent in native_parents(&cur) {
+            frontier.push(parent.to_string());
+        }
+    }
+    !reached_object
+}
+
+pub fn arraycopy_checked(vm: &mut Vm, src_id: u32, src_pos: usize, dst_id: u32, dst_pos: usize, length: usize) -> Result<(), String> {
+    if src_id != 0 && dst_id != 0 && length > 0 {
+        let store_check = match (vm.heap.get(src_id), vm.heap.get(dst_id)) {
+            (Some(DalvikObject::Array { element_type: src_elem, data: ArrayData::Object(src_items), .. }), Some(DalvikObject::Array { element_type: dst_elem, data: ArrayData::Object(_), .. })) if src_elem != dst_elem => {
+                let component = dst_elem.strip_prefix('[').unwrap_or(dst_elem);
+                if component.starts_with('L') && component != "Ljava/lang/Object;" {
+                    let range_end = (src_pos + length).min(src_items.len());
+                    Some((src_items[src_pos.min(src_items.len())..range_end].to_vec(), component.to_string()))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some((src_range, dst_elem)) = store_check {
+            let mut bad: Option<usize> = None;
+            let mut verdicts: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+            for (i, &el) in src_range.iter().enumerate() {
+                if el == 0 {
+                    continue;
+                }
+                let actual = match vm.heap.get(el) {
+                    Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+                    Some(DalvikObject::String(_)) => "Ljava/lang/String;".to_string(),
+                    _ => continue,
+                };
+                let ok = match verdicts.get(&actual) {
+                    Some(&v) => v,
+                    None => {
+                        let v = store_compatible(vm, &actual, &dst_elem);
+                        verdicts.insert(actual, v);
+                        v
+                    }
+                };
+                if !ok {
+                    bad = Some(i);
+                    break;
+                }
+            }
+            if let Some(k) = bad {
+                if k > 0 {
+                    vm.heap.arraycopy(src_id, src_pos, dst_id, dst_pos, k)?;
+                }
+                return Err("java.lang.ArrayStoreException".to_string());
+            }
+        }
+    }
+    vm.heap.arraycopy(src_id, src_pos, dst_id, dst_pos, length)
+}
+
 pub fn format_arg(vm: &Vm, shorty: &str, args: &[u32]) -> String {
     let param_type = shorty.chars().nth(1).unwrap_or('L');
     match param_type {
@@ -68,13 +283,13 @@ pub fn format_arg(vm: &Vm, shorty: &str, args: &[u32]) -> String {
         }
         'F' => {
             let bits = args.first().copied().unwrap_or(0);
-            f32::from_bits(bits).to_string()
+            format_java_float(f32::from_bits(bits))
         }
         'D' => {
             let low = args.first().copied().unwrap_or(0) as u64;
             let high = args.get(1).copied().unwrap_or(0) as u64;
             let val = f64::from_bits(low | (high << 32));
-            val.to_string()
+            format_java_double(val)
         }
         'C' => {
             let code = args.first().copied().unwrap_or(0);
