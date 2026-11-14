@@ -1158,12 +1158,33 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/lang/System", "getSecurityManager") => Some(ctx.ok_val(0)),
         ("java/lang/System", "mapLibraryName") => {
+            if ctx.arg(0) == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
             let libname = ctx.string_arg(0);
             let mapped = format!("lib{}.so", libname);
             let id = ctx.vm.heap.alloc_string(&mapped);
             Some(ctx.ok_val(id as u64))
         }
-        ("java/lang/System", "load") | ("java/lang/System", "loadLibrary") => Some(ctx.ok_void()),
+        ("java/lang/System", "load") => {
+            let path_id = ctx.arg(0);
+            if path_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let path = ctx.vm.heap.get_string(path_id).unwrap_or("").to_string();
+            if !std::path::Path::new(&path).exists() {
+                return Some(Err(format!("java.lang.UnsatisfiedLinkError: {}: cannot open shared object file: No such file or directory", path)));
+            }
+            Some(Err(format!("java.lang.UnsatisfiedLinkError: {}: native libraries cannot be loaded by this VM", path)))
+        }
+        ("java/lang/System", "loadLibrary") => {
+            let name_id = ctx.arg(0);
+            if name_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
+            Some(Err(format!("java.lang.UnsatisfiedLinkError: no {} in java.library.path", name)))
+        }
 
         ("java/lang/Runtime", "getRuntime") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {

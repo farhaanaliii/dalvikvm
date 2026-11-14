@@ -2846,7 +2846,7 @@ fn test_system_load_and_object_clinit() {
         true,
         &[lib_name],
     );
-    assert_eq!(load_res, Ok(None));
+    assert_eq!(load_res, Err("java.lang.UnsatisfiedLinkError: no conscrypt_jni in java.library.path".to_string()));
     assert!(!vm.unimplemented_natives.contains_key("java.lang.System.loadLibrary(Ljava/lang/String;)V"));
 
     let clinit_res = invoke_native(
