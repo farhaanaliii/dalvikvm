@@ -36,12 +36,188 @@ fn java_float_text(s: &str) -> &str {
     }
 }
 
+fn parse_hex_float(s: &str) -> Option<f64> {
+    let (sign, rest) = match s.strip_prefix('-') {
+        Some(r) => (-1.0, r),
+        None => (1.0, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let rest = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X"))?;
+    let (mantissa_text, exp_text) = rest.split_once(['p', 'P'])?;
+    let exp: i32 = exp_text.parse().ok()?;
+    let (int_part, frac_part) = match mantissa_text.split_once('.') {
+        Some((a, b)) => (a, b),
+        None => (mantissa_text, ""),
+    };
+    if int_part.is_empty() && frac_part.is_empty() {
+        return None;
+    }
+    if !int_part.chars().all(|c| c.is_ascii_hexdigit()) || !frac_part.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut mantissa: f64 = 0.0;
+    for c in int_part.chars() {
+        mantissa = mantissa * 16.0 + c.to_digit(16)? as f64;
+    }
+    let mut frac: f64 = 0.0;
+    for c in frac_part.chars().rev() {
+        frac = (frac + c.to_digit(16)? as f64) / 16.0;
+    }
+    mantissa += frac;
+    Some(sign * mantissa * 2f64.powi(exp))
+}
+
 fn parse_java_double(s: &str) -> Option<f64> {
-    java_float_text(s).parse::<f64>().ok()
+    let t = java_float_text(s);
+    let unsigned = t.strip_prefix(['-', '+']).unwrap_or(t);
+    if unsigned.starts_with("0x") || unsigned.starts_with("0X") {
+        return parse_hex_float(t);
+    }
+    if unsigned == "Infinity" || unsigned == "NaN" {
+        return t.parse::<f64>().ok();
+    }
+    if unsigned.eq_ignore_ascii_case("inf") || unsigned.eq_ignore_ascii_case("infinity") || unsigned.eq_ignore_ascii_case("nan") {
+        return None;
+    }
+    t.parse::<f64>().ok()
 }
 
 fn parse_java_float(s: &str) -> Option<f32> {
-    java_float_text(s).parse::<f32>().ok()
+    let t = java_float_text(s);
+    let unsigned = t.strip_prefix(['-', '+']).unwrap_or(t);
+    if unsigned.starts_with("0x") || unsigned.starts_with("0X") {
+        return parse_hex_float(t).map(|v| v as f32);
+    }
+    if unsigned == "Infinity" || unsigned == "NaN" {
+        return t.parse::<f32>().ok();
+    }
+    if unsigned.eq_ignore_ascii_case("inf") || unsigned.eq_ignore_ascii_case("infinity") || unsigned.eq_ignore_ascii_case("nan") {
+        return None;
+    }
+    t.parse::<f32>().ok()
+}
+
+fn char_numeric_value(cp: u32) -> i32 {
+    let Some(c) = char::from_u32(cp) else {
+        return -1;
+    };
+    if c.is_ascii_digit() {
+        return (cp - '0' as u32) as i32;
+    }
+    if c.is_ascii_lowercase() {
+        return (cp - 'a' as u32 + 10) as i32;
+    }
+    if c.is_ascii_uppercase() {
+        return (cp - 'A' as u32 + 10) as i32;
+    }
+    match cp {
+        0x00BD | 0x00BC | 0x00BE | 0x2153 | 0x2154 | 0x2155 | 0x2156 | 0x2157 | 0x2158 | 0x2159 | 0x215A | 0x215B | 0x215C | 0x215D | 0x215E => -2,
+        0x00B2 => 2,
+        0x00B3 => 3,
+        0x00B9 => 1,
+        0x2070 => 0,
+        0x2080..=0x2089 => (cp - 0x2080) as i32,
+        0xFF10..=0xFF19 => (cp - 0xFF10) as i32,
+        0x2160..=0x216B => (cp - 0x2160 + 1) as i32,
+        0x2170..=0x217B => (cp - 0x2170 + 1) as i32,
+        _ => -1,
+    }
+}
+
+fn char_type(cp: u32) -> i32 {
+    if (0xD800..0xE000).contains(&cp) {
+        return 19;
+    }
+    let Some(c) = char::from_u32(cp) else {
+        return 0;
+    };
+    if cp < 0x20 || (0x7F..0xA0).contains(&cp) {
+        return 15;
+    }
+    match cp {
+        0x20 | 0xA0 | 0x1680 | 0x202F | 0x205F | 0x3000 => return 12,
+        0x2028 => return 13,
+        0x2029 => return 14,
+        0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0xFEFF => return 16,
+        0x24 | 0xA2..=0xA5 | 0x20AC => return 26,
+        _ => {}
+    }
+    if (0x2000..=0x200A).contains(&cp) {
+        return 12;
+    }
+    if c.is_lowercase() {
+        return 2;
+    }
+    if c.is_uppercase() {
+        return 1;
+    }
+    if c.is_alphabetic() {
+        return 5;
+    }
+    if c.is_ascii_digit() {
+        return 9;
+    }
+    if matches!(cp, 0x00B2 | 0x00B3 | 0x00B9 | 0x00BC | 0x00BD | 0x00BE) {
+        return 11;
+    }
+    if c.is_numeric() {
+        return 9;
+    }
+    match c {
+        '(' | '[' | '{' => 21,
+        ')' | ']' | '}' => 22,
+        '-' | '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2015}' => 20,
+        '_' => 23,
+        '+' | '<' | '=' | '>' | '|' | '~' => 25,
+        '^' | '`' => 27,
+        _ if c.is_ascii_punctuation() => 24,
+        _ => 0,
+    }
+}
+
+fn double_to_hex_string(v: f64) -> String {
+    if v.is_nan() {
+        return "NaN".to_string();
+    }
+    if v.is_infinite() {
+        return if v > 0.0 { "Infinity".to_string() } else { "-Infinity".to_string() };
+    }
+    let bits = v.to_bits();
+    let sign = if bits >> 63 == 1 { "-" } else { "" };
+    let exp = ((bits >> 52) & 0x7ff) as i64;
+    let mant = bits & 0x000F_FFFF_FFFF_FFFF;
+    if exp == 0 && mant == 0 {
+        return format!("{}0x0.0p0", sign);
+    }
+    let hex = format!("{:013x}", mant);
+    let trimmed = hex.trim_end_matches('0');
+    let frac = if trimmed.is_empty() { "0" } else { trimmed };
+    if exp == 0 {
+        return format!("{}0x0.{}p-1022", sign, frac);
+    }
+    format!("{}0x1.{}p{}", sign, frac, exp - 1023)
+}
+
+fn float_to_hex_string(v: f32) -> String {
+    if v.is_nan() {
+        return "NaN".to_string();
+    }
+    if v.is_infinite() {
+        return if v > 0.0 { "Infinity".to_string() } else { "-Infinity".to_string() };
+    }
+    let bits = v.to_bits();
+    let sign = if bits >> 31 == 1 { "-" } else { "" };
+    let exp = ((bits >> 23) & 0xff) as i32;
+    let mant = (bits & 0x7F_FFFF) << 1;
+    if exp == 0 && mant == 0 {
+        return format!("{}0x0.0p0", sign);
+    }
+    let hex = format!("{:06x}", mant);
+    let trimmed = hex.trim_end_matches('0');
+    let frac = if trimmed.is_empty() { "0" } else { trimmed };
+    if exp == 0 {
+        return format!("{}0x0.{}p-126", sign, frac);
+    }
+    format!("{}0x1.{}p{}", sign, frac, exp - 127)
 }
 
 fn parse_int_input(ctx: &NativeContext) -> Result<(String, u32), String> {
@@ -825,6 +1001,56 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 -1
             };
             Some(ctx.ok_val(res as u32 as u64))
+        }
+        ("java/lang/Character", "forDigit") => {
+            let digit = ctx.arg(0) as i32;
+            let radix = ctx.arg(1) as i32;
+            let res: u32 = if (2..=36).contains(&radix) && digit >= 0 && digit < radix {
+                if digit < 10 {
+                    ('0' as u32) + digit as u32
+                } else {
+                    ('a' as u32) + (digit as u32 - 10)
+                }
+            } else {
+                0
+            };
+            Some(ctx.ok_val(res as u64))
+        }
+        ("java/lang/Character", "getNumericValue") => {
+            let cp = ctx.arg(0);
+            let res = char_numeric_value(cp);
+            Some(ctx.ok_val(res as u32 as u64))
+        }
+        ("java/lang/Character", "getType") => {
+            let cp = ctx.arg(0);
+            let res = char_type(cp);
+            Some(ctx.ok_val(res as u32 as u64))
+        }
+        ("java/lang/Character", "toCodePoint") => {
+            let high = ctx.arg(0);
+            let low = ctx.arg(1);
+            let res = ((high.wrapping_sub(0xD800)) << 10) + low.wrapping_sub(0xDC00) + 0x10000;
+            Some(ctx.ok_val(res as u64))
+        }
+        ("java/lang/Character", "reverseBytes") => {
+            let c = ctx.arg(0);
+            let res = ((c & 0xFF) << 8) | ((c >> 8) & 0xFF);
+            Some(ctx.ok_val(res as u64))
+        }
+        ("java/lang/Character", "isSpaceChar") => {
+            let cp = ctx.arg(0);
+            let res = matches!(cp, 0x20 | 0xA0 | 0x1680 | 0x202F | 0x205F | 0x3000) || (0x2000..=0x200A).contains(&cp);
+            Some(ctx.ok_bool(res))
+        }
+        ("java/lang/Double", "toHexString") => {
+            let v = f64::from_bits(ctx.arg_u64(0));
+            let id = ctx.vm.heap.alloc_string(&double_to_hex_string(v));
+            Some(ctx.ok_val(id as u64))
+        }
+        ("java/lang/Float", "toHexString") => {
+            let v = f32::from_bits(ctx.arg(0));
+            let id = ctx.vm.heap.alloc_string(&float_to_hex_string(v));
+            Some(ctx.ok_val(id as u64))
         }
         ("java/lang/Character", "valueOf") => {
             let val = ctx.arg(0);

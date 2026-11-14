@@ -115,13 +115,16 @@ impl<'a> BinaryReader<'a> {
             bytes.push(b);
         }
 
-        let mut out = String::new();
+        if bytes.iter().all(|&b| b < 0x80) {
+            return Ok(String::from_utf8_lossy(&bytes).into_owned());
+        }
+        let mut units: Vec<u16> = Vec::new();
         let mut i = 0;
         while i < bytes.len() {
             let b1 = bytes[i];
             i += 1;
             if b1 < 0x80 {
-                out.push(b1 as char);
+                units.push(b1 as u16);
             } else if (b1 & 0xe0) == 0xc0 {
                 if i >= bytes.len() {
                     return Err("Truncated MUTF-8 sequence".to_string());
@@ -129,7 +132,7 @@ impl<'a> BinaryReader<'a> {
                 let b2 = bytes[i];
                 i += 1;
                 let ch = (((b1 & 0x1f) as u16) << 6) | ((b2 & 0x3f) as u16);
-                out.push(char::from_u32(ch as u32).unwrap_or('\u{FFFD}'));
+                units.push(ch);
             } else if (b1 & 0xf0) == 0xe0 {
                 if i + 1 >= bytes.len() {
                     return Err("Truncated MUTF-8 sequence".to_string());
@@ -140,12 +143,12 @@ impl<'a> BinaryReader<'a> {
                 let ch = (((b1 & 0x0f) as u32) << 12)
                     | (((b2 & 0x3f) as u32) << 6)
                     | ((b3 & 0x3f) as u32);
-                out.push(char::from_u32(ch).unwrap_or('\u{FFFD}'));
+                units.push(ch as u16);
             } else {
-                out.push('\u{FFFD}');
+                units.push(0xFFFD);
             }
         }
-        Ok(out)
+        Ok(String::from_utf16_lossy(&units))
     }
 }
 

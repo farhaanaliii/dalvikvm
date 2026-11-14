@@ -2206,6 +2206,19 @@ impl Vm {
             return target.clone();
         }
 
+        let override_class = if crate::native::is_native_override_class(class_name) {
+            Some(class_name)
+        } else if target_class != class_name && crate::native::is_native_override_class(target_class) {
+            Some(target_class)
+        } else {
+            None
+        };
+        if let Some(oc) = override_class {
+            let res = ResolvedMethodTarget::Native(oc.to_string());
+            self.method_cache.insert(key, res.clone());
+            return res;
+        }
+
         let dex_res = self
             .find_method(class_name, method_name, signature)
             .or_else(|| {

@@ -146,6 +146,26 @@ pub fn invoke_instance_method(
         let mid = invoke_instance_method(vm, first_id, "apply", &[arg0])?;
         return invoke_instance_method(vm, after_id, "apply", &[mid as u32]);
     }
+    let mut full_args: Vec<u32> = Vec::with_capacity(args.len() + 1);
+    full_args.push(this_id);
+    full_args.extend_from_slice(args);
+    let clean = crate::native::common::clean_class_name(&class_name);
+    if let Some(f) = crate::native::fast::find_fast_native(clean, method_name, None) {
+        match f(vm, &full_args) {
+            Ok(Some(v)) => return Ok(v),
+            Ok(None) => return Ok(0),
+            Err(e) => return Err(e),
+        }
+    }
+    if let crate::vm::ResolvedMethodTarget::Native(nat_class) =
+        vm.resolve_method_target(&class_name, &class_name, method_name, None)
+    {
+        match crate::native::invoke_native(vm, &nat_class, method_name, "", None, false, &full_args) {
+            Ok(Some(v)) => return Ok(v),
+            Ok(None) => {}
+            Err(e) => return Err(e),
+        }
+    }
     let expected_arity = args.len() + 1;
     let mut found: Option<(usize, String, crate::dex::ProtoId, Arc<crate::dex::CodeItem>)> = None;
     let mut name_matches = 0;
@@ -1120,12 +1140,30 @@ fn execute_method_internal(
                 Opcode::DivInt => {
                     let a = frame.get_reg(insn.vb) as i32;
                     let b = frame.get_reg(insn.vc) as i32;
-                    frame.set_reg(insn.va, if b != 0 { a.wrapping_div(b) as u32 } else { 0 });
+                    if b == 0 {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                            Ok(idx) => {
+                                insn_idx = idx;
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    frame.set_reg(insn.va, a.wrapping_div(b) as u32);
                 }
                 Opcode::RemInt => {
                     let a = frame.get_reg(insn.vb) as i32;
                     let b = frame.get_reg(insn.vc) as i32;
-                    frame.set_reg(insn.va, if b != 0 { a.wrapping_rem(b) as u32 } else { 0 });
+                    if b == 0 {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                            Ok(idx) => {
+                                insn_idx = idx;
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    frame.set_reg(insn.va, a.wrapping_rem(b) as u32);
                 }
                 Opcode::AndInt => {
                     frame.set_reg(insn.va, frame.get_reg(insn.vb) & frame.get_reg(insn.vc));
@@ -1170,12 +1208,30 @@ fn execute_method_internal(
                 Opcode::DivLong => {
                     let a = frame.get_wide(insn.vb) as i64;
                     let b = frame.get_wide(insn.vc) as i64;
-                    frame.set_wide(insn.va, if b != 0 { a.wrapping_div(b) as u64 } else { 0 });
+                    if b == 0 {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                            Ok(idx) => {
+                                insn_idx = idx;
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    frame.set_wide(insn.va, a.wrapping_div(b) as u64);
                 }
                 Opcode::RemLong => {
                     let a = frame.get_wide(insn.vb) as i64;
                     let b = frame.get_wide(insn.vc) as i64;
-                    frame.set_wide(insn.va, if b != 0 { a.wrapping_rem(b) as u64 } else { 0 });
+                    if b == 0 {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                            Ok(idx) => {
+                                insn_idx = idx;
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    frame.set_wide(insn.va, a.wrapping_rem(b) as u64);
                 }
                 Opcode::AndLong => {
                     frame.set_wide(insn.va, frame.get_wide(insn.vb) & frame.get_wide(insn.vc));
@@ -1272,12 +1328,30 @@ fn execute_method_internal(
                 Opcode::DivInt2Addr => {
                     let a = frame.get_reg(insn.va) as i32;
                     let b = frame.get_reg(insn.vb) as i32;
-                    frame.set_reg(insn.va, if b != 0 { a.wrapping_div(b) as u32 } else { 0 });
+                    if b == 0 {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                            Ok(idx) => {
+                                insn_idx = idx;
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    frame.set_reg(insn.va, a.wrapping_div(b) as u32);
                 }
                 Opcode::RemInt2Addr => {
                     let a = frame.get_reg(insn.va) as i32;
                     let b = frame.get_reg(insn.vb) as i32;
-                    frame.set_reg(insn.va, if b != 0 { a.wrapping_rem(b) as u32 } else { 0 });
+                    if b == 0 {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                            Ok(idx) => {
+                                insn_idx = idx;
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    frame.set_reg(insn.va, a.wrapping_rem(b) as u32);
                 }
                 Opcode::AndInt2Addr => {
                     frame.set_reg(insn.va, frame.get_reg(insn.va) & frame.get_reg(insn.vb));
@@ -1322,12 +1396,30 @@ fn execute_method_internal(
                 Opcode::DivLong2Addr => {
                     let a = frame.get_wide(insn.va) as i64;
                     let b = frame.get_wide(insn.vb) as i64;
-                    frame.set_wide(insn.va, if b != 0 { a.wrapping_div(b) as u64 } else { 0 });
+                    if b == 0 {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                            Ok(idx) => {
+                                insn_idx = idx;
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    frame.set_wide(insn.va, a.wrapping_div(b) as u64);
                 }
                 Opcode::RemLong2Addr => {
                     let a = frame.get_wide(insn.va) as i64;
                     let b = frame.get_wide(insn.vb) as i64;
-                    frame.set_wide(insn.va, if b != 0 { a.wrapping_rem(b) as u64 } else { 0 });
+                    if b == 0 {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                            Ok(idx) => {
+                                insn_idx = idx;
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    frame.set_wide(insn.va, a.wrapping_rem(b) as u64);
                 }
                 Opcode::AndLong2Addr => {
                     frame.set_wide(insn.va, frame.get_wide(insn.va) & frame.get_wide(insn.vb));
@@ -1421,12 +1513,30 @@ fn execute_method_internal(
                 Opcode::DivIntLit16 => {
                     let a = frame.get_reg(insn.vb) as i32;
                     let b = insn.literal as i32;
-                    frame.set_reg(insn.va, if b != 0 { a.wrapping_div(b) as u32 } else { 0 });
+                    if b == 0 {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                            Ok(idx) => {
+                                insn_idx = idx;
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    frame.set_reg(insn.va, a.wrapping_div(b) as u32);
                 }
                 Opcode::RemIntLit16 => {
                     let a = frame.get_reg(insn.vb) as i32;
                     let b = insn.literal as i32;
-                    frame.set_reg(insn.va, if b != 0 { a.wrapping_rem(b) as u32 } else { 0 });
+                    if b == 0 {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                            Ok(idx) => {
+                                insn_idx = idx;
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    frame.set_reg(insn.va, a.wrapping_rem(b) as u32);
                 }
                 Opcode::AndIntLit16 => {
                     frame.set_reg(insn.va, frame.get_reg(insn.vb) & (insn.literal as u32));
@@ -1453,12 +1563,30 @@ fn execute_method_internal(
                 Opcode::DivIntLit8 => {
                     let a = frame.get_reg(insn.vb) as i32;
                     let b = insn.literal as i32;
-                    frame.set_reg(insn.va, if b != 0 { a.wrapping_div(b) as u32 } else { 0 });
+                    if b == 0 {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                            Ok(idx) => {
+                                insn_idx = idx;
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    frame.set_reg(insn.va, a.wrapping_div(b) as u32);
                 }
                 Opcode::RemIntLit8 => {
                     let a = frame.get_reg(insn.vb) as i32;
                     let b = insn.literal as i32;
-                    frame.set_reg(insn.va, if b != 0 { a.wrapping_rem(b) as u32 } else { 0 });
+                    if b == 0 {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                            Ok(idx) => {
+                                insn_idx = idx;
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    frame.set_reg(insn.va, a.wrapping_rem(b) as u32);
                 }
                 Opcode::AndIntLit8 => {
                     frame.set_reg(insn.va, frame.get_reg(insn.vb) & (insn.literal as u32));
@@ -1892,6 +2020,37 @@ fn dispatch_invoke(
 
     let trace = vm.format_stack_trace();
     Err(format!("NoSuchMethodError: Method not found: {}.{}\n{}", actual_class, target_method, trace))
+}
+
+fn throw_new_exception(
+    vm: &mut Vm,
+    dex: &DexFile,
+    frame: &mut CallFrame,
+    pre: &crate::opcode::PredecodedCode,
+    pc_before: usize,
+    ex_desc: &str,
+    message: &str,
+) -> Result<usize, String> {
+    let msg_id = vm.heap.alloc_string(message);
+    let mut fields = std::collections::HashMap::new();
+    fields.insert("detailMessage".to_string(), msg_id);
+    let ex_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: ex_desc.to_string(),
+        fields,
+    });
+    vm.update_top_pc(pc_before);
+    vm.caught_exception = Some(ex_id);
+    vm.record_exception_trace(ex_id);
+    if let Some(target_pc) = find_catch_handler(dex, &frame.code, pc_before, ex_desc) {
+        frame.pc = target_pc;
+        return Ok(pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize);
+    }
+    let formatted = vm.format_exception(ex_id);
+    Err(if !formatted.is_empty() {
+        formatted
+    } else {
+        format!("{}: {}", ex_desc, message)
+    })
 }
 
 fn find_catch_handler(

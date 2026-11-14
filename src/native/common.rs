@@ -1,3 +1,6 @@
+use std::cmp::Ordering;
+use num_bigint::BigUint;
+use num_traits::ToPrimitive;
 use crate::vm::{ArrayData, DalvikObject, Heap, NativeResource, Vm};
 
 #[inline]
@@ -49,12 +52,157 @@ pub fn map_key_index(vm: &Vm, this_id: u32, key_id: u32) -> Option<u32> {
     None
 }
 
-fn java_float_parts(shortest_sci: String) -> (bool, String, i32) {
-    let negative = shortest_sci.starts_with('-');
-    let body = shortest_sci.trim_start_matches('-');
-    let (mant, exp) = body.split_once('e').unwrap();
-    let digits: String = mant.chars().filter(|c| *c != '.').collect();
-    (negative, digits, exp.parse().unwrap())
+fn insignificant_digits_for_pow2(p2: i32) -> i32 {
+    const TABLE: [i32; 64] = [
+        0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3,
+        4, 4, 4, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7,
+        8, 8, 8, 9, 9, 9, 9, 10, 10, 10, 11, 11, 11,
+        12, 12, 12, 12, 13, 13, 13, 14, 14, 14,
+        15, 15, 15, 15, 16, 16, 16, 17, 17, 17,
+        18, 18, 18, 19
+    ];
+    if p2 > 1 && (p2 as usize) < TABLE.len() {
+        return TABLE[p2 as usize];
+    }
+    0
+}
+
+fn n5bits(i: i32) -> i32 {
+    if i >= 27 {
+        return i * 3;
+    }
+    if i == 0 {
+        return 0;
+    }
+    64 - (5u64.pow(i as u32)).leading_zeros() as i32
+}
+
+fn estimate_dec_exp(fract_norm: u64, bin_exp: i32) -> i32 {
+    let d2 = f64::from_bits(0x3ff0000000000000 | (fract_norm & ((1u64 << 52) - 1)));
+    let d = (d2 - 1.5) * 0.289529654 + 0.176091259 + (bin_exp as f64) * 0.301029995663981;
+    let dbits = d.to_bits();
+    let exponent = ((dbits >> 52) & 0x7ff) as i32 - 1023;
+    let negative = (dbits >> 63) & 1 == 1;
+    if (0..52).contains(&exponent) {
+        let mask = ((1u64 << 52) - 1) >> (exponent as u32);
+        let r = (((dbits & ((1u64 << 52) - 1)) | (1u64 << 52)) >> (52 - exponent)) as i32;
+        if negative {
+            return if mask & dbits == 0 { -r } else { -r - 1 };
+        }
+        return r;
+    }
+    if exponent < 0 {
+        if dbits & !(1u64 << 63) == 0 {
+            return 0;
+        }
+        return if negative { -1 } else { 0 };
+    }
+    d as i32
+}
+
+fn floating_decimal_digits(sig: u64, k: i32, n_sig_bits: i32) -> (String, i32) {
+    let bitlen = 64 - sig.leading_zeros() as i32;
+    let tz = sig.trailing_zeros() as i32;
+    let n_fract_bits = bitlen - tz;
+    let bin_exp = k + bitlen - 1;
+    let n_tiny_bits = (n_fract_bits - bin_exp - 1).max(0);
+    if (-21..=62).contains(&bin_exp) && n_tiny_bits == 0 {
+        let insignificant = if bin_exp > n_sig_bits { insignificant_digits_for_pow2(bin_exp - n_sig_bits - 1) } else { 0 };
+        let mut lvalue: u128 = if k >= 0 { (sig as u128) << (k as u32) } else { (sig as u128) >> ((-k) as u32) };
+        if insignificant > 0 {
+            let pow10: u128 = 10u128.pow(insignificant as u32);
+            let residue = lvalue % pow10;
+            lvalue /= pow10;
+            if residue >= pow10 / 2 {
+                lvalue += 1;
+            }
+        }
+        let text = lvalue.to_string();
+        let stripped = text.len() - text.trim_end_matches('0').len();
+        let exp = (text.len() - stripped - 1) as i32 + insignificant + stripped as i32;
+        return (text[..text.len() - stripped].to_string(), exp);
+    }
+    let fract_norm = sig << (53 - bitlen) as u32;
+    let mut dec_exp = estimate_dec_exp(fract_norm, bin_exp);
+    let b5 = (-dec_exp).max(0);
+    let mut b2 = b5 + n_tiny_bits + bin_exp;
+    let s5 = dec_exp.max(0);
+    let mut s2 = s5 + n_tiny_bits;
+    let m5 = b5;
+    let mut m2 = b2 - n_sig_bits;
+    let sig_reduced = sig >> (tz as u32);
+    b2 -= n_fract_bits - 1;
+    let common = b2.min(s2);
+    b2 -= common;
+    s2 -= common;
+    m2 -= common;
+    if n_fract_bits == 1 {
+        m2 -= 1;
+    }
+    if m2 < 0 {
+        b2 -= m2;
+        s2 -= m2;
+        m2 = 0;
+    }
+    let pow5 = |n: i32| BigUint::from(5u32).pow(n as u32);
+    let sden = pow5(s5) << (s2 as usize);
+    let mut b = (BigUint::from(sig_reduced) * pow5(b5)) << (b2 as usize);
+    let m = pow5(m5) << (m2 as usize);
+    let big = !(n_fract_bits + b2 + n5bits(b5) < 64 && s2 + 1 + n5bits(s5 + 1) < 64);
+    let ten_s = &sden * 10u32;
+    let mut m_loop = &m * 10u32;
+    let mut digits: Vec<u8> = Vec::new();
+    let q = (&b / &sden).to_u32().unwrap() as u8;
+    b = (b - &sden * BigUint::from(q)) * 10u32;
+    let mut low = b < m_loop;
+    let mut high = if big { &b + &m_loop >= ten_s } else { &b + &m_loop > ten_s };
+    if q == 0 && !high {
+        dec_exp -= 1;
+    } else {
+        digits.push(q);
+    }
+    if dec_exp < -3 || dec_exp >= 8 {
+        low = false;
+        high = false;
+    }
+    while !low && !high {
+        let q = (&b / &sden).to_u32().unwrap() as u8;
+        b = (b - &sden * BigUint::from(q)) * 10u32;
+        m_loop *= 10u32;
+        low = b < m_loop;
+        high = if big { &b + &m_loop >= ten_s } else { &b + &m_loop > ten_s };
+        digits.push(q);
+    }
+    if high {
+        let roundup = if low {
+            match (&b * 2u32).cmp(&ten_s) {
+                Ordering::Greater => true,
+                Ordering::Equal => digits[digits.len() - 1] % 2 == 1,
+                Ordering::Less => false,
+            }
+        } else {
+            true
+        };
+        if roundup {
+            let mut idx = digits.len() - 1;
+            loop {
+                if digits[idx] == 9 {
+                    digits[idx] = 0;
+                    if idx == 0 {
+                        digits[0] = 1;
+                        dec_exp += 1;
+                        break;
+                    }
+                    idx -= 1;
+                } else {
+                    digits[idx] += 1;
+                    break;
+                }
+            }
+        }
+    }
+    let text: String = digits.iter().map(|d| (b'0' + d) as char).collect();
+    (text, dec_exp)
 }
 
 fn render_java_float(negative: bool, digits: &str, exp: i32) -> String {
@@ -107,8 +255,16 @@ pub fn format_java_double(v: f64) -> String {
     if v == 0.0 {
         return if v.is_sign_negative() { "-0.0".to_string() } else { "0.0".to_string() };
     }
-    let (negative, digits, exp) = java_float_parts(format!("{:e}", v));
-    render_java_float(negative, &digits, exp)
+    let bits = v.to_bits();
+    let exp_field = ((bits >> 52) & 0x7ff) as i32;
+    let mant = bits & ((1u64 << 52) - 1);
+    let (sig, k, n_sig_bits) = if exp_field == 0 {
+        (mant, -1074, 64 - mant.leading_zeros() as i32)
+    } else {
+        (mant + (1u64 << 52), exp_field - 1075, 53)
+    };
+    let (digits, exp) = floating_decimal_digits(sig, k, n_sig_bits);
+    render_java_float(v.is_sign_negative(), &digits, exp)
 }
 
 pub fn format_java_float(v: f32) -> String {
@@ -121,8 +277,16 @@ pub fn format_java_float(v: f32) -> String {
     if v == 0.0 {
         return if v.is_sign_negative() { "-0.0".to_string() } else { "0.0".to_string() };
     }
-    let (negative, digits, exp) = java_float_parts(format!("{:e}", v));
-    render_java_float(negative, &digits, exp)
+    let bits = v.to_bits();
+    let exp_field = ((bits >> 23) & 0xff) as i32;
+    let mant = (bits & ((1u32 << 23) - 1)) as u64;
+    let (sig, k, n_sig_bits) = if exp_field == 0 {
+        (mant, -149, 64 - mant.leading_zeros() as i32)
+    } else {
+        (mant + (1u64 << 23), exp_field - 150, 24)
+    };
+    let (digits, exp) = floating_decimal_digits(sig, k, n_sig_bits);
+    render_java_float(v.is_sign_negative(), &digits, exp)
 }
 
 fn native_parents(clean: &str) -> &'static [&'static str] {
@@ -675,3 +839,4 @@ fn field_value_hash(heap: &Heap, v: u32, depth: usize) -> u32 {
         _ => v,
     }
 }
+

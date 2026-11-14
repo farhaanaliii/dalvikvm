@@ -25,6 +25,18 @@ pub fn is_native_class(class_name: &str) -> bool {
         || clean.starts_with("com/sun/")
 }
 
+pub fn is_native_override_class(class_name: &str) -> bool {
+    let clean = common::clean_class_name(class_name);
+    matches!(clean,
+        "java/lang/StringBuffer"
+            | "java/text/DateFormat"
+            | "java/text/SimpleDateFormat"
+            | "java/text/NumberFormat"
+            | "java/text/DecimalFormat"
+            | "java/text/DecimalFormatSymbols"
+            | "java/text/DateFormatSymbols")
+}
+
 pub fn invoke_native(
     vm: &mut Vm,
     class_name: &str,

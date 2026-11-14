@@ -450,6 +450,85 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
     Ok(out)
 }
 
+fn builder_string(ctx: &NativeContext, this_id: u32) -> String {
+    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+        if let Some(&str_id) = fields.get("value") {
+            return ctx.vm.heap.get_string(str_id).unwrap_or("").to_string();
+        }
+    }
+    String::new()
+}
+
+fn set_builder_string(ctx: &mut NativeContext, this_id: u32, s: &str) {
+    let str_id = ctx.vm.heap.alloc_string(s);
+    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+        fields.insert("value".to_string(), str_id);
+    }
+}
+
+fn builder_units(ctx: &NativeContext, this_id: u32) -> Vec<u16> {
+    builder_string(ctx, this_id).encode_utf16().collect()
+}
+
+fn set_builder_units(ctx: &mut NativeContext, this_id: u32, units: &[u16]) {
+    let s = String::from_utf16_lossy(units);
+    set_builder_string(ctx, this_id, &s);
+}
+
+fn is_high_surrogate(u: u16) -> bool {
+    (0xD800..0xDC00).contains(&u)
+}
+
+fn is_low_surrogate(u: u16) -> bool {
+    (0xDC00..0xE000).contains(&u)
+}
+
+fn combine_surrogates(high: u16, low: u16) -> u32 {
+    0x10000 + (((high as u32 - 0xD800) << 10) | (low as u32 - 0xDC00))
+}
+
+fn code_point_at_units(units: &[u16], index: usize) -> u32 {
+    let u = units[index];
+    if is_high_surrogate(u) && index + 1 < units.len() && is_low_surrogate(units[index + 1]) {
+        combine_surrogates(u, units[index + 1])
+    } else {
+        u as u32
+    }
+}
+
+fn offset_by_code_points(units: &[u16], index: i32, offset: i32) -> Result<i32, ()> {
+    if index < 0 || index as usize > units.len() {
+        return Err(());
+    }
+    let mut pos = index as usize;
+    if offset >= 0 {
+        let mut remaining = offset;
+        while remaining > 0 {
+            if pos >= units.len() {
+                return Err(());
+            }
+            if is_high_surrogate(units[pos]) && pos + 1 < units.len() && is_low_surrogate(units[pos + 1]) {
+                pos += 1;
+            }
+            pos += 1;
+            remaining -= 1;
+        }
+    } else {
+        let mut remaining = -offset;
+        while remaining > 0 {
+            if pos <= 0 {
+                return Err(());
+            }
+            pos -= 1;
+            if is_low_surrogate(units[pos]) && pos >= 1 && is_high_surrogate(units[pos - 1]) {
+                pos -= 1;
+            }
+            remaining -= 1;
+        }
+    }
+    Ok(pos as i32)
+}
+
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     let clean = clean_class_name(ctx.class);
     match (clean, ctx.method) {
@@ -830,6 +909,209 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(ctx.ok_val(result_id as u64))
         }
+        ("java/lang/StringBuilder", "appendCodePoint") | ("java/lang/StringBuffer", "appendCodePoint") => {
+            let this_id = ctx.arg(0);
+            let cp = ctx.arg(1) as i32;
+            if !(0..=0x10FFFF).contains(&cp) {
+                return Some(Err(format!("java.lang.IllegalArgumentException: Not a valid Unicode code point: 0x{:X}", cp)));
+            }
+            let mut s = builder_string(ctx, this_id);
+            if let Some(ch) = char::from_u32(cp as u32) {
+                s.push(ch);
+            }
+            set_builder_string(ctx, this_id, &s);
+            Some(ctx.ok_val(this_id as u64))
+        }
+        ("java/lang/StringBuilder", "replace") | ("java/lang/StringBuffer", "replace") => {
+            let this_id = ctx.arg(0);
+            let start = ctx.arg(1) as i32;
+            let end = ctx.arg(2) as i32;
+            let str_id = ctx.arg(3);
+            if str_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let replacement = ctx.vm.heap.get_string(str_id).unwrap_or("").to_string();
+            let mut units = builder_units(ctx, this_id);
+            if start < 0 || start as usize > units.len() || start > end {
+                return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", start)));
+            }
+            let end_clamped = (end as usize).min(units.len());
+            let rep_units: Vec<u16> = replacement.encode_utf16().collect();
+            let mut new_units: Vec<u16> = Vec::with_capacity(units.len() - (end_clamped - start as usize) + rep_units.len());
+            new_units.extend_from_slice(&units[..start as usize]);
+            new_units.extend_from_slice(&rep_units);
+            new_units.extend_from_slice(&units[end_clamped..]);
+            units = new_units;
+            set_builder_units(ctx, this_id, &units);
+            Some(ctx.ok_val(this_id as u64))
+        }
+        ("java/lang/StringBuilder", "indexOf") | ("java/lang/StringBuffer", "indexOf") => {
+            let this_id = ctx.arg(0);
+            let needle_id = ctx.arg(1);
+            if needle_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let needle: Vec<u16> = ctx.vm.heap.get_string(needle_id).unwrap_or("").encode_utf16().collect();
+            let from = if ctx.args.len() > 2 { ctx.arg(2) as i32 } else { 0 };
+            let units = builder_units(ctx, this_id);
+            let start = from.max(0) as usize;
+            if needle.is_empty() {
+                return Some(ctx.ok_val(start.min(units.len()) as u64));
+            }
+            if start >= units.len() {
+                return Some(ctx.ok_val((-1i32) as u32 as u64));
+            }
+            let mut result = -1i32;
+            if needle.len() <= units.len() - start {
+                for i in start..=(units.len() - needle.len()) {
+                    if units[i..i + needle.len()] == needle[..] {
+                        result = i as i32;
+                        break;
+                    }
+                }
+            }
+            Some(ctx.ok_val(result as u32 as u64))
+        }
+        ("java/lang/StringBuilder", "lastIndexOf") | ("java/lang/StringBuffer", "lastIndexOf") => {
+            let this_id = ctx.arg(0);
+            let needle_id = ctx.arg(1);
+            if needle_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let needle: Vec<u16> = ctx.vm.heap.get_string(needle_id).unwrap_or("").encode_utf16().collect();
+            let units = builder_units(ctx, this_id);
+            let from = if ctx.args.len() > 2 { ctx.arg(2) as i32 } else { units.len() as i32 };
+            if from < 0 {
+                return Some(ctx.ok_val((-1i32) as u32 as u64));
+            }
+            if needle.is_empty() {
+                return Some(ctx.ok_val((from as usize).min(units.len()) as u64));
+            }
+            let max_start = (units.len() as i32 - needle.len() as i32).min(from);
+            let mut result = -1i32;
+            let mut i = max_start;
+            while i >= 0 {
+                if units[i as usize..i as usize + needle.len()] == needle[..] {
+                    result = i;
+                    break;
+                }
+                i -= 1;
+            }
+            Some(ctx.ok_val(result as u32 as u64))
+        }
+        ("java/lang/StringBuilder", "substring") | ("java/lang/StringBuffer", "substring") | ("java/lang/StringBuilder", "subSequence") | ("java/lang/StringBuffer", "subSequence") => {
+            let this_id = ctx.arg(0);
+            let start = ctx.arg(1) as i32;
+            let units = builder_units(ctx, this_id);
+            let end = if ctx.args.len() > 2 { ctx.arg(2) as i32 } else { units.len() as i32 };
+            if start < 0 || end < 0 || end as usize > units.len() || start > end {
+                return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: begin {}, end {}, length {}", start, end, units.len())));
+            }
+            let s = String::from_utf16_lossy(&units[start as usize..end as usize]);
+            let str_id = ctx.vm.heap.alloc_string(&s);
+            Some(ctx.ok_val(str_id as u64))
+        }
+        ("java/lang/StringBuilder", "codePointAt") | ("java/lang/StringBuffer", "codePointAt") => {
+            let this_id = ctx.arg(0);
+            let index = ctx.arg(1) as i32;
+            let units = builder_units(ctx, this_id);
+            if index < 0 || index as usize >= units.len() {
+                return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", index)));
+            }
+            let cp = code_point_at_units(&units, index as usize);
+            Some(ctx.ok_val(cp as u64))
+        }
+        ("java/lang/StringBuilder", "codePointBefore") | ("java/lang/StringBuffer", "codePointBefore") => {
+            let this_id = ctx.arg(0);
+            let index = ctx.arg(1) as i32;
+            let units = builder_units(ctx, this_id);
+            if index < 1 || index as usize > units.len() {
+                return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", index)));
+            }
+            let i = index as usize;
+            let cp = if i >= 2 && is_low_surrogate(units[i - 1]) && is_high_surrogate(units[i - 2]) {
+                combine_surrogates(units[i - 2], units[i - 1])
+            } else {
+                units[i - 1] as u32
+            };
+            Some(ctx.ok_val(cp as u64))
+        }
+        ("java/lang/StringBuilder", "codePointCount") | ("java/lang/StringBuffer", "codePointCount") => {
+            let this_id = ctx.arg(0);
+            let begin = ctx.arg(1) as i32;
+            let end = ctx.arg(2) as i32;
+            let units = builder_units(ctx, this_id);
+            if begin < 0 || end as usize > units.len() || begin > end {
+                return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: begin {}, end {}, length {}", begin, end, units.len())));
+            }
+            let mut count = 0u32;
+            let mut i = begin as usize;
+            while i < end as usize {
+                if is_high_surrogate(units[i]) && i + 1 < end as usize && is_low_surrogate(units[i + 1]) {
+                    i += 1;
+                }
+                count += 1;
+                i += 1;
+            }
+            Some(ctx.ok_val(count as u64))
+        }
+        ("java/lang/StringBuilder", "offsetByCodePoints") | ("java/lang/StringBuffer", "offsetByCodePoints") => {
+            let this_id = ctx.arg(0);
+            let index = ctx.arg(1) as i32;
+            let offset = ctx.arg(2) as i32;
+            let units = builder_units(ctx, this_id);
+            match offset_by_code_points(&units, index, offset) {
+                Ok(pos) => Some(ctx.ok_val(pos as u64)),
+                Err(()) => Some(Err("java.lang.IndexOutOfBoundsException".to_string())),
+            }
+        }
+        ("java/lang/StringBuilder", "ensureCapacity") | ("java/lang/StringBuffer", "ensureCapacity") => {
+            let this_id = ctx.arg(0);
+            let minimum = ctx.arg(1) as i32;
+            if minimum > 0 {
+                let current = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                    fields.get("_capacity").copied().unwrap_or(16)
+                } else {
+                    16
+                };
+                if (minimum as u32) > current {
+                    let grown = (current as u64 * 2 + 2).max(minimum as u64);
+                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                        fields.insert("_capacity".to_string(), grown as u32);
+                    }
+                }
+            }
+            Some(ctx.ok_void())
+        }
+        ("java/lang/StringBuilder", "trimToSize") | ("java/lang/StringBuffer", "trimToSize") => {
+            let this_id = ctx.arg(0);
+            let len = builder_units(ctx, this_id).len() as u32;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("_capacity".to_string(), len);
+            }
+            Some(ctx.ok_void())
+        }
+        ("java/lang/StringBuilder", "compareTo") | ("java/lang/StringBuffer", "compareTo") => {
+            let this_id = ctx.arg(0);
+            let other_id = ctx.arg(1);
+            if other_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let a = builder_units(ctx, this_id);
+            let b = builder_units(ctx, other_id);
+            let mut result = 0i32;
+            let shared = a.len().min(b.len());
+            for i in 0..shared {
+                if a[i] != b[i] {
+                    result = a[i] as i32 - b[i] as i32;
+                    break;
+                }
+            }
+            if result == 0 {
+                result = a.len() as i32 - b.len() as i32;
+            }
+            Some(ctx.ok_val(result as u32 as u64))
+        }
 
         ("java/lang/String", "<init>") => {
             let this_id = ctx.arg(0);
@@ -1043,6 +1325,50 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             let id = ctx.vm.heap.alloc_string(&formatted);
             Some(ctx.ok_val(id as u64))
+        }
+        ("java/lang/String", "codePointBefore") => {
+            let this_id = ctx.arg(0);
+            let index = ctx.arg(1) as i32;
+            let units: Vec<u16> = ctx.vm.heap.get_string(this_id).map(|s| s.encode_utf16().collect()).unwrap_or_default();
+            if index < 1 || index as usize > units.len() {
+                return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", index)));
+            }
+            let i = index as usize;
+            let cp = if i >= 2 && is_low_surrogate(units[i - 1]) && is_high_surrogate(units[i - 2]) {
+                combine_surrogates(units[i - 2], units[i - 1])
+            } else {
+                units[i - 1] as u32
+            };
+            Some(ctx.ok_val(cp as u64))
+        }
+        ("java/lang/String", "codePointCount") => {
+            let this_id = ctx.arg(0);
+            let begin = ctx.arg(1) as i32;
+            let end = ctx.arg(2) as i32;
+            let units: Vec<u16> = ctx.vm.heap.get_string(this_id).map(|s| s.encode_utf16().collect()).unwrap_or_default();
+            if begin < 0 || end as usize > units.len() || begin > end {
+                return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: begin {}, end {}, length {}", begin, end, units.len())));
+            }
+            let mut count = 0u32;
+            let mut i = begin as usize;
+            while i < end as usize {
+                if is_high_surrogate(units[i]) && i + 1 < end as usize && is_low_surrogate(units[i + 1]) {
+                    i += 1;
+                }
+                count += 1;
+                i += 1;
+            }
+            Some(ctx.ok_val(count as u64))
+        }
+        ("java/lang/String", "offsetByCodePoints") => {
+            let this_id = ctx.arg(0);
+            let index = ctx.arg(1) as i32;
+            let offset = ctx.arg(2) as i32;
+            let units: Vec<u16> = ctx.vm.heap.get_string(this_id).map(|s| s.encode_utf16().collect()).unwrap_or_default();
+            match offset_by_code_points(&units, index, offset) {
+                Ok(pos) => Some(ctx.ok_val(pos as u64)),
+                Err(()) => Some(Err("java.lang.IndexOutOfBoundsException".to_string())),
+            }
         }
         ("java/lang/String", "length") => {
             let this_id = ctx.arg(0);

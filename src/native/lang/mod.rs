@@ -20,7 +20,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             return Some(res);
         }
     }
-    if clean == "java/lang/String" || clean == "java/lang/StringBuilder" {
+    if clean == "java/lang/String" || clean == "java/lang/StringBuilder" || clean == "java/lang/StringBuffer" || clean == "java/lang/AbstractStringBuilder" {
         if let Some(res) = string::invoke(ctx) {
             return Some(res);
         }
@@ -1498,35 +1498,57 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/lang/Thread", "holdsLock") => Some(ctx.ok_bool(true)),
 
-        ("java/lang/Math", "min") => {
+        ("java/lang/Math", "min") | ("java/lang/StrictMath", "min") => {
             if ctx.shorty.starts_with("III") {
                 let a = ctx.arg_i32(0);
                 let b = ctx.arg_i32(1);
                 Some(ctx.ok_val(a.min(b) as u32 as u64))
+            } else if ctx.shorty.starts_with("FFF") {
+                let a = f32::from_bits(ctx.arg(0));
+                let b = f32::from_bits(ctx.arg(1));
+                Some(ctx.ok_val(java_min_f32(a, b).to_bits() as u64))
+            } else if ctx.shorty.starts_with("DDD") {
+                let a = f64::from_bits(ctx.arg_u64(0));
+                let b = f64::from_bits(ctx.arg_u64(2));
+                Some(ctx.ok_val(java_min_f64(a, b).to_bits()))
             } else {
                 let a = (ctx.arg(0) as u64) | ((ctx.arg(1) as u64) << 32);
                 let b = (ctx.arg(2) as u64) | ((ctx.arg(3) as u64) << 32);
                 Some(ctx.ok_val((a as i64).min(b as i64) as u64))
             }
         }
-        ("java/lang/Math", "max") => {
+        ("java/lang/Math", "max") | ("java/lang/StrictMath", "max") => {
             if ctx.shorty.starts_with("III") {
                 let a = ctx.arg_i32(0);
                 let b = ctx.arg_i32(1);
                 Some(ctx.ok_val(a.max(b) as u32 as u64))
+            } else if ctx.shorty.starts_with("FFF") {
+                let a = f32::from_bits(ctx.arg(0));
+                let b = f32::from_bits(ctx.arg(1));
+                Some(ctx.ok_val(java_max_f32(a, b).to_bits() as u64))
+            } else if ctx.shorty.starts_with("DDD") {
+                let a = f64::from_bits(ctx.arg_u64(0));
+                let b = f64::from_bits(ctx.arg_u64(2));
+                Some(ctx.ok_val(java_max_f64(a, b).to_bits()))
             } else {
                 let a = (ctx.arg(0) as u64) | ((ctx.arg(1) as u64) << 32);
                 let b = (ctx.arg(2) as u64) | ((ctx.arg(3) as u64) << 32);
                 Some(ctx.ok_val((a as i64).max(b as i64) as u64))
             }
         }
-        ("java/lang/Math", "abs") => {
+        ("java/lang/Math", "abs") | ("java/lang/StrictMath", "abs") => {
             if ctx.shorty.starts_with("II") {
                 let a = ctx.arg_i32(0);
-                Some(ctx.ok_val(a.abs() as u32 as u64))
+                Some(ctx.ok_val(a.wrapping_abs() as u32 as u64))
+            } else if ctx.shorty.starts_with("FF") {
+                let a = f32::from_bits(ctx.arg(0));
+                Some(ctx.ok_val(a.abs().to_bits() as u64))
+            } else if ctx.shorty.starts_with("DD") {
+                let a = f64::from_bits(ctx.arg_u64(0));
+                Some(ctx.ok_val(a.abs().to_bits()))
             } else {
                 let a = (ctx.arg(0) as u64) | ((ctx.arg(1) as u64) << 32);
-                Some(ctx.ok_val((a as i64).abs() as u64))
+                Some(ctx.ok_val((a as i64).wrapping_abs() as u64))
             }
         }
         ("java/lang/Math", "sqrt") => {
@@ -1609,6 +1631,154 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let a = f64::from_bits(ctx.arg_u64(0));
             Some(ctx.ok_val(a.exp().to_bits()))
         }
+        ("java/lang/Math", "rint") | ("java/lang/StrictMath", "rint") => {
+            if ctx.shorty.starts_with("FF") {
+                let a = f32::from_bits(ctx.arg(0));
+                Some(ctx.ok_val(a.round_ties_even().to_bits() as u64))
+            } else {
+                let a = f64::from_bits(ctx.arg_u64(0));
+                Some(ctx.ok_val(a.round_ties_even().to_bits()))
+            }
+        }
+        ("java/lang/Math", "signum") | ("java/lang/StrictMath", "signum") => {
+            if ctx.shorty.starts_with("FF") {
+                let a = f32::from_bits(ctx.arg(0));
+                let r = if a.is_nan() || a == 0.0 { a } else { a.signum() };
+                Some(ctx.ok_val(r.to_bits() as u64))
+            } else {
+                let a = f64::from_bits(ctx.arg_u64(0));
+                let r = if a.is_nan() || a == 0.0 { a } else { a.signum() };
+                Some(ctx.ok_val(r.to_bits()))
+            }
+        }
+        ("java/lang/Math", "ulp") | ("java/lang/StrictMath", "ulp") => {
+            if ctx.shorty.starts_with("FF") {
+                let a = f32::from_bits(ctx.arg(0));
+                Some(ctx.ok_val(java_ulp_f32(a).to_bits() as u64))
+            } else {
+                let a = f64::from_bits(ctx.arg_u64(0));
+                Some(ctx.ok_val(java_ulp_f64(a).to_bits()))
+            }
+        }
+        ("java/lang/Math", "nextUp") | ("java/lang/StrictMath", "nextUp") => {
+            if ctx.shorty.starts_with("FF") {
+                let a = f32::from_bits(ctx.arg(0));
+                Some(ctx.ok_val(java_next_up_f32(a).to_bits() as u64))
+            } else {
+                let a = f64::from_bits(ctx.arg_u64(0));
+                Some(ctx.ok_val(java_next_up_f64(a).to_bits()))
+            }
+        }
+        ("java/lang/Math", "nextDown") | ("java/lang/StrictMath", "nextDown") => {
+            if ctx.shorty.starts_with("FF") {
+                let a = f32::from_bits(ctx.arg(0));
+                Some(ctx.ok_val(java_next_down_f32(a).to_bits() as u64))
+            } else {
+                let a = f64::from_bits(ctx.arg_u64(0));
+                Some(ctx.ok_val(java_next_down_f64(a).to_bits()))
+            }
+        }
+        ("java/lang/Math", "nextAfter") | ("java/lang/StrictMath", "nextAfter") => {
+            if ctx.shorty.starts_with("FFD") {
+                let a = f32::from_bits(ctx.arg(0));
+                let dir = f64::from_bits(ctx.arg_u64(1));
+                let r = if a.is_nan() || dir.is_nan() {
+                    f32::NAN
+                } else if (a as f64) == dir {
+                    a
+                } else if dir > a as f64 {
+                    java_next_up_f32(a)
+                } else {
+                    java_next_down_f32(a)
+                };
+                Some(ctx.ok_val(r.to_bits() as u64))
+            } else if ctx.shorty.starts_with("FFF") {
+                let a = f32::from_bits(ctx.arg(0));
+                let dir = f32::from_bits(ctx.arg(1));
+                Some(ctx.ok_val(java_next_after_f32(a, dir).to_bits() as u64))
+            } else {
+                let a = f64::from_bits(ctx.arg_u64(0));
+                let dir = f64::from_bits(ctx.arg_u64(2));
+                Some(ctx.ok_val(java_next_after_f64(a, dir).to_bits()))
+            }
+        }
+        ("java/lang/Math", "copySign") | ("java/lang/StrictMath", "copySign") => {
+            if ctx.shorty.starts_with("FFF") {
+                let m = f32::from_bits(ctx.arg(0));
+                let s = f32::from_bits(ctx.arg(1));
+                Some(ctx.ok_val(m.copysign(s).to_bits() as u64))
+            } else {
+                let m = f64::from_bits(ctx.arg_u64(0));
+                let s = f64::from_bits(ctx.arg_u64(2));
+                Some(ctx.ok_val(m.copysign(s).to_bits()))
+            }
+        }
+        ("java/lang/Math", "hypot") | ("java/lang/StrictMath", "hypot") => {
+            let x = f64::from_bits(ctx.arg_u64(0));
+            let y = f64::from_bits(ctx.arg_u64(2));
+            Some(ctx.ok_val(x.hypot(y).to_bits()))
+        }
+        ("java/lang/Math", "IEEEremainder") | ("java/lang/StrictMath", "IEEEremainder") => {
+            let x = f64::from_bits(ctx.arg_u64(0));
+            let y = f64::from_bits(ctx.arg_u64(2));
+            Some(ctx.ok_val(java_ieee_remainder(x, y).to_bits()))
+        }
+        ("java/lang/Math", "scalb") | ("java/lang/StrictMath", "scalb") => {
+            if ctx.shorty.starts_with("FFI") {
+                let a = f32::from_bits(ctx.arg(0));
+                let n = ctx.arg_i32(1);
+                Some(ctx.ok_val((a * 2f32.powi(n)).to_bits() as u64))
+            } else {
+                let a = f64::from_bits(ctx.arg_u64(0));
+                let n = ctx.arg_i32(2);
+                Some(ctx.ok_val((a * 2f64.powi(n)).to_bits()))
+            }
+        }
+        ("java/lang/Math", "getExponent") | ("java/lang/StrictMath", "getExponent") => {
+            if ctx.shorty.starts_with("IF") {
+                let a = f32::from_bits(ctx.arg(0));
+                let exp = ((a.to_bits() >> 23) & 0xff) as i32;
+                let r = if exp == 0xff { 128 } else if exp == 0 { -127 } else { exp - 127 };
+                Some(ctx.ok_val(r as u32 as u64))
+            } else {
+                let a = f64::from_bits(ctx.arg_u64(0));
+                let exp = ((a.to_bits() >> 52) & 0x7ff) as i32;
+                let r = if exp == 0x7ff { 1024 } else if exp == 0 { -1023 } else { exp - 1023 };
+                Some(ctx.ok_val(r as u32 as u64))
+            }
+        }
+        ("java/lang/Math", "expm1") | ("java/lang/StrictMath", "expm1") => {
+            let a = f64::from_bits(ctx.arg_u64(0));
+            Some(ctx.ok_val(a.exp_m1().to_bits()))
+        }
+        ("java/lang/Math", "log1p") | ("java/lang/StrictMath", "log1p") => {
+            let a = f64::from_bits(ctx.arg_u64(0));
+            Some(ctx.ok_val(a.ln_1p().to_bits()))
+        }
+        ("java/lang/Math", "cbrt") | ("java/lang/StrictMath", "cbrt") => {
+            let a = f64::from_bits(ctx.arg_u64(0));
+            Some(ctx.ok_val(a.cbrt().to_bits()))
+        }
+        ("java/lang/Math", "sinh") | ("java/lang/StrictMath", "sinh") => {
+            let a = f64::from_bits(ctx.arg_u64(0));
+            Some(ctx.ok_val(a.sinh().to_bits()))
+        }
+        ("java/lang/Math", "cosh") | ("java/lang/StrictMath", "cosh") => {
+            let a = f64::from_bits(ctx.arg_u64(0));
+            Some(ctx.ok_val(a.cosh().to_bits()))
+        }
+        ("java/lang/Math", "tanh") | ("java/lang/StrictMath", "tanh") => {
+            let a = f64::from_bits(ctx.arg_u64(0));
+            Some(ctx.ok_val(a.tanh().to_bits()))
+        }
+        ("java/lang/Math", "toDegrees") | ("java/lang/StrictMath", "toDegrees") => {
+            let a = f64::from_bits(ctx.arg_u64(0));
+            Some(ctx.ok_val((a * 180.0 / std::f64::consts::PI).to_bits()))
+        }
+        ("java/lang/Math", "toRadians") | ("java/lang/StrictMath", "toRadians") => {
+            let a = f64::from_bits(ctx.arg_u64(0));
+            Some(ctx.ok_val((a / 180.0 * std::f64::consts::PI).to_bits()))
+        }
         ("java/lang/Math", "random") | ("java/lang/StrictMath", "random") => {
             let mut seed = ctx.vm.get_static_field("java/lang/Math", "__randomSeed");
             if seed == 0 {
@@ -1627,6 +1797,205 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         _ => None,
     }
+}
+
+fn java_max_f64(a: f64, b: f64) -> f64 {
+    if a.is_nan() {
+        return a;
+    }
+    if b.is_nan() {
+        return b;
+    }
+    if a == b {
+        if a == 0.0 {
+            return if a.is_sign_negative() { b } else { a };
+        }
+        return a;
+    }
+    if a > b { a } else { b }
+}
+
+fn java_min_f64(a: f64, b: f64) -> f64 {
+    if a.is_nan() {
+        return a;
+    }
+    if b.is_nan() {
+        return b;
+    }
+    if a == b {
+        if a == 0.0 {
+            return if a.is_sign_negative() { a } else { b };
+        }
+        return a;
+    }
+    if a < b { a } else { b }
+}
+
+fn java_max_f32(a: f32, b: f32) -> f32 {
+    if a.is_nan() {
+        return a;
+    }
+    if b.is_nan() {
+        return b;
+    }
+    if a == b {
+        if a == 0.0 {
+            return if a.is_sign_negative() { b } else { a };
+        }
+        return a;
+    }
+    if a > b { a } else { b }
+}
+
+fn java_min_f32(a: f32, b: f32) -> f32 {
+    if a.is_nan() {
+        return a;
+    }
+    if b.is_nan() {
+        return b;
+    }
+    if a == b {
+        if a == 0.0 {
+            return if a.is_sign_negative() { a } else { b };
+        }
+        return a;
+    }
+    if a < b { a } else { b }
+}
+
+fn java_ulp_f64(v: f64) -> f64 {
+    if v.is_nan() {
+        return f64::NAN;
+    }
+    if v.is_infinite() {
+        return f64::INFINITY;
+    }
+    if v == 0.0 {
+        return f64::from_bits(1);
+    }
+    let exp = ((v.to_bits() >> 52) & 0x7ff) as i64;
+    if exp == 0 {
+        return f64::from_bits(1);
+    }
+    if exp >= 53 {
+        return f64::from_bits(((exp - 52) as u64) << 52);
+    }
+    f64::from_bits(1u64 << (exp - 1))
+}
+
+fn java_ulp_f32(v: f32) -> f32 {
+    if v.is_nan() {
+        return f32::NAN;
+    }
+    if v.is_infinite() {
+        return f32::INFINITY;
+    }
+    if v == 0.0 {
+        return f32::from_bits(1);
+    }
+    let exp = ((v.to_bits() >> 23) & 0xff) as i32;
+    if exp == 0 {
+        return f32::from_bits(1);
+    }
+    if exp >= 24 {
+        return f32::from_bits(((exp - 23) as u32) << 23);
+    }
+    f32::from_bits(1u32 << (exp - 1))
+}
+
+fn java_next_up_f64(v: f64) -> f64 {
+    if v.is_nan() || v == f64::INFINITY {
+        return v;
+    }
+    if v == 0.0 {
+        return f64::from_bits(1);
+    }
+    let b = v.to_bits();
+    f64::from_bits(if v > 0.0 { b + 1 } else { b - 1 })
+}
+
+fn java_next_down_f64(v: f64) -> f64 {
+    if v.is_nan() || v == f64::NEG_INFINITY {
+        return v;
+    }
+    if v == 0.0 {
+        return -f64::from_bits(1);
+    }
+    let b = v.to_bits();
+    f64::from_bits(if v > 0.0 { b - 1 } else { b + 1 })
+}
+
+fn java_next_after_f64(start: f64, dir: f64) -> f64 {
+    if start.is_nan() || dir.is_nan() {
+        return f64::NAN;
+    }
+    if start == dir {
+        return dir;
+    }
+    if start == 0.0 {
+        return f64::from_bits(1).copysign(dir);
+    }
+    let b = start.to_bits();
+    if dir > start {
+        f64::from_bits(if start > 0.0 { b + 1 } else { b - 1 })
+    } else {
+        f64::from_bits(if start > 0.0 { b - 1 } else { b + 1 })
+    }
+}
+
+fn java_next_up_f32(v: f32) -> f32 {
+    if v.is_nan() || v == f32::INFINITY {
+        return v;
+    }
+    if v == 0.0 {
+        return f32::from_bits(1);
+    }
+    let b = v.to_bits();
+    f32::from_bits(if v > 0.0 { b + 1 } else { b - 1 })
+}
+
+fn java_next_down_f32(v: f32) -> f32 {
+    if v.is_nan() || v == f32::NEG_INFINITY {
+        return v;
+    }
+    if v == 0.0 {
+        return -f32::from_bits(1);
+    }
+    let b = v.to_bits();
+    f32::from_bits(if v > 0.0 { b - 1 } else { b + 1 })
+}
+
+fn java_next_after_f32(start: f32, dir: f32) -> f32 {
+    if start.is_nan() || dir.is_nan() {
+        return f32::NAN;
+    }
+    if start == dir {
+        return dir;
+    }
+    if start == 0.0 {
+        return f32::from_bits(1).copysign(dir);
+    }
+    let b = start.to_bits();
+    if dir > start {
+        f32::from_bits(if start > 0.0 { b + 1 } else { b - 1 })
+    } else {
+        f32::from_bits(if start > 0.0 { b - 1 } else { b + 1 })
+    }
+}
+
+fn java_ieee_remainder(x: f64, y: f64) -> f64 {
+    if x.is_nan() || y.is_nan() || x.is_infinite() || y == 0.0 {
+        return f64::NAN;
+    }
+    if y.is_infinite() {
+        return x;
+    }
+    let q = (x / y).round_ties_even();
+    let r = x - y * q;
+    if r == 0.0 {
+        return 0.0f64.copysign(x);
+    }
+    r
 }
 
 fn get_embedded_resource(path: &str) -> Option<&'static [u8]> {
