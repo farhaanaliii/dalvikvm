@@ -1,0 +1,21 @@
+static-init order
+clinit Animal
+clinit Dog
+dispatch: woof I am dog says woof
+puppy: yip
+direct-dog: woof
+iface: hi hello:hi
+iface2: hello:hola
+abstract: 9.0 shape
+ov1: int:5
+ov2: long:5
+ov3: str:x
+ov4: obj:x
+ov5: pair:5
+static-hide: base sub
+virt-via-base: sub-virt
+inner: 77
+order-field: ord
+instanceof: true true false
+cast: woof
+done

@@ -1,0 +1,16 @@
+filter-map-list: [BANANA, BERRY]
+lens: [6, 5, 6, 7, 5]
+count-gt5: 3
+sorted-list: [apple, avocado, banana, berry, cherry]
+map-sorted-list: [APPLE, AVOCADO, BANANA, BERRY, CHERRY]
+anymatch: true
+set-size: 5 has-apple=true
+foreach: xyz
+range-sum: 15
+range-closed: 15
+int-boxed: [1, 2, 3]
+total-age: 90
+opt-of: present=true get=hello
+opt-empty: fallback
+opt-nullable: true
+done

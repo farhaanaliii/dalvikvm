@@ -1,0 +1,20 @@
+values: 3
+valueOf: GREEN ord=1
+label: color-3 code=3
+name: RED toString=RED
+planet: MARS n=2
+sw-enum1: red
+sw-enum2: green
+sw-enum3: other
+sw-str: banana
+sw-str2: other
+fallthrough: 110
+d-default
+expr1: one
+expr2: few
+expr3: many
+yield1: B
+yield2: ?
+expr-enum: G
+compare: true
+done

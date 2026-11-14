@@ -1,0 +1,23 @@
+arith: / by zero
+finally-1
+multi: NullPointerException
+caught-then-rethrow: inner
+outer: inner
+custom: custom-42
+cause: ArithmeticException msg=/ by zero
+inner-finally
+nested: deep
+after-finally: 11
+open r1
+body r1
+close r1
+open a
+open b
+body ab
+close b
+close a
+nfe caught
+chain: chain cause=root
+suppressed: 0
+assert: assert-msg
+done

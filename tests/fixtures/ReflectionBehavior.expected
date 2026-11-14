@@ -1,0 +1,19 @@
+forName: ReflectionBehavior$Target
+class-name: ReflectionBehavior$Target
+newInstance: true
+invoke: hi bob
+method-meta: greet ret=String params=1
+private-method: hidden!
+field-get: 11
+field-set: 99
+priv-field: secret
+priv-field2: changed
+static-field: 5
+static-field2: 8
+cnf caught
+superclass: ReflectionBehavior$Target
+ifaces: 2 ReflectionBehavior$Iface1 ReflectionBehavior$Iface2
+isInstance: true
+primitive: true false
+modifier: true false
+done

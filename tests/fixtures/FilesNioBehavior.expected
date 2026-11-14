@@ -1,0 +1,17 @@
+dir-exists: true isDir=true
+exists: true size=16
+read: alpha|beta|gamma
+file2-read: x|yy|zzz
+list: [data.txt, notes.txt]
+list-count: 2
+not-exists: false
+copy: 16 eq=true
+copy-gone: false
+path: a/b/c.txt name=c.txt parent=a/b
+resolve: base/child.txt
+file: len=16 isFile=true name=data.txt
+file-list: [data.txt, notes.txt]
+single-before: false
+single: true len=3
+cleaned: false
+done

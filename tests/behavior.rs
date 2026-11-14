@@ -78,3 +78,43 @@ fn regex_behavior() {
 fn text_behavior() {
     check("TextBehavior");
 }
+
+#[test]
+fn exceptions_behavior() {
+    check("ExceptionsBehavior");
+}
+
+#[test]
+fn dispatch_behavior() {
+    check("DispatchBehavior");
+}
+
+#[test]
+fn enums_switch_behavior() {
+    check("EnumsSwitchBehavior");
+}
+
+#[test]
+fn reflection_behavior() {
+    check("ReflectionBehavior");
+}
+
+#[test]
+fn crypto_behavior() {
+    check("CryptoBehavior");
+}
+
+#[test]
+fn files_nio_behavior() {
+    check("FilesNioBehavior");
+}
+
+#[test]
+fn concurrency_behavior() {
+    check("ConcurrencyBehavior");
+}
+
+#[test]
+fn streams_behavior() {
+    check("StreamsBehavior");
+}

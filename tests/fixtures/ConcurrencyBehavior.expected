@@ -1,0 +1,15 @@
+ai-getAndInc: 10 now=11
+ai-incAndGet: 12
+ai-addAndGet: 17
+ai-cas-ok: true v=20
+ai-cas-fail: false v=20
+ai-getAndSet: 20 v=42
+al: 123 dec=122
+ab-cas: true v=true
+sync-main: 3
+join-flag: 42
+thread-alive: false
+latch-count: 0
+main-after-latch
+cur-thread: main
+done
