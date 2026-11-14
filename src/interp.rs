@@ -162,7 +162,7 @@ pub fn invoke_instance_method(
     {
         match crate::native::invoke_native(vm, &nat_class, method_name, "", None, false, &full_args) {
             Ok(Some(v)) => return Ok(v),
-            Ok(None) => {}
+            Ok(None) => return Ok(0),
             Err(e) => return Err(e),
         }
     }
@@ -794,7 +794,23 @@ fn execute_method_internal(
                 | Opcode::AgetChar
                 | Opcode::AgetShort => {
                     let arr_id = frame.get_reg(insn.vb);
-                    let idx = frame.get_reg(insn.vc) as usize;
+                    let idx_signed = frame.get_reg(insn.vc) as i32;
+                    let idx = idx_signed as usize;
+                    let arr_len = match vm.heap.get(arr_id) {
+                        Some(DalvikObject::Array { data, .. }) => Some(data.len()),
+                        _ => None,
+                    };
+                    if let Some(len) = arr_len {
+                        if idx_signed < 0 || idx >= len {
+                            match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArrayIndexOutOfBoundsException;", &format!("Index {} out of bounds for length {}", idx_signed, len)) {
+                                Ok(next_idx) => {
+                                    insn_idx = next_idx;
+                                    continue;
+                                }
+                                Err(e) => return Err(e),
+                            }
+                        }
+                    }
                     let val = match vm.heap.get(arr_id) {
                         Some(DalvikObject::Array { data, .. }) => match data {
                             ArrayData::Int(v) => v.get(idx).copied().unwrap_or(0) as u32,
@@ -813,7 +829,23 @@ fn execute_method_internal(
 
                 Opcode::AgetWide => {
                     let arr_id = frame.get_reg(insn.vb);
-                    let idx = frame.get_reg(insn.vc) as usize;
+                    let idx_signed = frame.get_reg(insn.vc) as i32;
+                    let idx = idx_signed as usize;
+                    let arr_len = match vm.heap.get(arr_id) {
+                        Some(DalvikObject::Array { data, .. }) => Some(data.len()),
+                        _ => None,
+                    };
+                    if let Some(len) = arr_len {
+                        if idx_signed < 0 || idx >= len {
+                            match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArrayIndexOutOfBoundsException;", &format!("Index {} out of bounds for length {}", idx_signed, len)) {
+                                Ok(next_idx) => {
+                                    insn_idx = next_idx;
+                                    continue;
+                                }
+                                Err(e) => return Err(e),
+                            }
+                        }
+                    }
                     let val = match vm.heap.get(arr_id) {
                         Some(DalvikObject::Array { data, .. }) => match data {
                             ArrayData::Long(v) => v.get(idx).copied().unwrap_or(0) as u64,
@@ -1037,7 +1069,7 @@ fn execute_method_internal(
                 }
 
                 Opcode::NegInt => {
-                    let a = -(frame.get_reg(insn.vb) as i32);
+                    let a = (frame.get_reg(insn.vb) as i32).wrapping_neg();
                     frame.set_reg(insn.va, a as u32);
                 }
                 Opcode::NotInt => {
@@ -1045,7 +1077,7 @@ fn execute_method_internal(
                     frame.set_reg(insn.va, a);
                 }
                 Opcode::NegLong => {
-                    let a = -(frame.get_wide(insn.vb) as i64);
+                    let a = (frame.get_wide(insn.vb) as i64).wrapping_neg();
                     frame.set_wide(insn.va, a as u64);
                 }
                 Opcode::NotLong => {
@@ -2146,7 +2178,7 @@ fn is_exception_subclass(ex: &str, target: &str) -> bool {
     false
 }
 
-fn is_instance_of(vm: &Vm, obj_id: u32, target_type: &str) -> bool {
+pub(crate) fn is_instance_of(vm: &Vm, obj_id: u32, target_type: &str) -> bool {
     if obj_id == 0 {
         return false;
     }

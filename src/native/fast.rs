@@ -238,7 +238,7 @@ fn fast_math_max_int(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> 
 
 fn fast_math_abs_int(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let a = args.first().copied().unwrap_or(0) as i32;
-    Ok(Some(a.abs() as u32 as u64))
+    Ok(Some(a.wrapping_abs() as u32 as u64))
 }
 
 fn fast_arrays_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {

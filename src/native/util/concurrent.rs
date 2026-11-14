@@ -523,6 +523,47 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/util/concurrent/Future", "isDone")
         | ("java/util/concurrent/FutureTask", "isDone") => Some(Ok(Some(1))),
+        ("java/util/concurrent/CountDownLatch", "<init>") => {
+            let this_id = ctx.this();
+            let count = ctx.arg_i32(1);
+            if count < 0 {
+                return Some(Err("java.lang.IllegalArgumentException: count < 0".to_string()));
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("count".to_string(), count as u32);
+            }
+            Some(Ok(None))
+        }
+        ("java/util/concurrent/CountDownLatch", "countDown") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let cur = fields.get("count").copied().unwrap_or(0) as i32;
+                if cur > 0 {
+                    fields.insert("count".to_string(), (cur - 1) as u32);
+                }
+            }
+            Some(Ok(None))
+        }
+        ("java/util/concurrent/CountDownLatch", "getCount") => {
+            let this_id = ctx.this();
+            let val = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("count").copied().unwrap_or(0),
+                _ => 0,
+            };
+            Some(Ok(Some(val as i32 as i64 as u64)))
+        }
+        ("java/util/concurrent/CountDownLatch", "await") => {
+            if ctx.sig.map_or(false, |s| s.contains("TimeUnit")) {
+                let this_id = ctx.this();
+                let val = match ctx.vm.heap.get(this_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get("count").copied().unwrap_or(0),
+                    _ => 0,
+                };
+                Some(Ok(Some(if val == 0 { 1 } else { 0 })))
+            } else {
+                Some(Ok(None))
+            }
+        }
         _ => None,
     }
 }
