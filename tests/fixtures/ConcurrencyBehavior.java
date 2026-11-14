@@ -30,6 +30,25 @@ public class ConcurrencyBehavior {
         counter.inc();
         System.out.println("sync-main: " + counter.get());
 
+        Counter shared = new Counter();
+        Runnable inc1000 = () -> { for (int i = 0; i < 1000; i++) shared.inc(); };
+        Thread t1 = new Thread(inc1000);
+        Thread t2 = new Thread(inc1000);
+        t1.start();
+        t2.start();
+        t1.join();
+        t2.join();
+        System.out.println("thread-counter: " + shared.get());
+
+        StringBuilder sb = new StringBuilder();
+        Thread a1 = new Thread(() -> { synchronized (sb) { sb.append("A"); } });
+        Thread a2 = new Thread(() -> { synchronized (sb) { sb.append("B"); } });
+        a1.start();
+        a1.join();
+        a2.start();
+        a2.join();
+        System.out.println("append-order: " + sb);
+
         int[] holder = new int[1];
         Thread worker = new Thread(() -> { holder[0] = 42; });
         worker.start();
@@ -38,6 +57,7 @@ public class ConcurrencyBehavior {
         System.out.println("thread-alive: " + worker.isAlive());
 
         CountDownLatch latch = new CountDownLatch(2);
+        System.out.println("latch-initial: " + latch.getCount());
         Thread w1 = new Thread(() -> latch.countDown());
         Thread w2 = new Thread(() -> latch.countDown());
         w1.start();

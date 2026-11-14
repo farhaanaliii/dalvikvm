@@ -18,6 +18,12 @@ public class FilesNioBehavior {
         Files.write(file2, "x\nyy\nzzz".getBytes("UTF-8"));
         System.out.println("file2-read: " + new String(Files.readAllBytes(file2), "UTF-8").replace("\n", "|"));
 
+        Files.write(file2, Arrays.asList("one", "two", "three"));
+        System.out.println("lines-size: " + Files.size(file2));
+        System.out.println("lines: " + Files.readAllLines(file2));
+        Files.write(file2, Arrays.asList("x", "yy", "zzz"), java.nio.charset.Charset.forName("UTF-8"));
+        System.out.println("lines-charset: " + Files.readAllLines(file2, java.nio.charset.Charset.forName("UTF-8")));
+
         List<String> names = new ArrayList<>();
         try (Stream<Path> s = Files.list(dir)) {
             s.forEach(p -> names.add(p.getFileName().toString()));
@@ -37,6 +43,9 @@ public class FilesNioBehavior {
 
         Path p = Paths.get("a", "b", "c.txt");
         System.out.println("path: " + p + " name=" + p.getFileName() + " parent=" + p.getParent());
+        System.out.println("path-count: " + p.getNameCount() + " n0=" + p.getName(0) + " n1=" + p.getName(1) + " n2=" + p.getName(2));
+        System.out.println("path-starts: " + p.startsWith("a") + " " + p.startsWith("a/b") + " " + p.startsWith("b") + " " + p.startsWith(Paths.get("a", "b")));
+        System.out.println("path-ends: " + p.endsWith("c.txt") + " " + p.endsWith("b/c.txt") + " " + p.endsWith("a") + " " + p.endsWith(Paths.get("b", "c.txt")));
         System.out.println("resolve: " + Paths.get("base").resolve("child.txt"));
 
         File f = file.toFile();

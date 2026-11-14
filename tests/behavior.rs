@@ -118,3 +118,28 @@ fn concurrency_behavior() {
 fn streams_behavior() {
     check("StreamsBehavior");
 }
+
+#[test]
+fn known_thread_double() {
+    check("KnownThreadDouble");
+}
+
+#[test]
+fn known_aget_bounds() {
+    check("KnownAgetBounds");
+}
+
+#[test]
+fn known_stream_factories() {
+    check("KnownStreamFactories");
+}
+
+#[test]
+fn known_files_write_iterable() {
+    check("KnownFilesWriteIterable");
+}
+
+#[test]
+fn known_reflection_basics() {
+    check("KnownReflectionBasics");
+}

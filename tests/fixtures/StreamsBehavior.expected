@@ -4,13 +4,49 @@ count-gt5: 3
 sorted-list: [apple, avocado, banana, berry, cherry]
 map-sorted-list: [APPLE, AVOCADO, BANANA, BERRY, CHERRY]
 anymatch: true
+allmatch: true
+nonematch: true
 set-size: 5 has-apple=true
 foreach: xyz
+joining-plain: banana,apple,cherry,avocado,berry
+sorted-joining: apple,avocado,banana,berry,cherry
+joining-affix: [banana,apple]
+of-count: 3
+of-single: 1
+reduce-opt: abc
+reduce-id: bananaapplecherryavocadoberry
+reduce-empty: none
+findfirst: cherry
+findany: x
+distinct: [a, b, c]
+limit-only: [1, 2]
+skip-only: [4]
+min-word: apple
+max-word: cherry
+toarray: [banana, apple, cherry, avocado, berry]
+toarray-typed: [banana, apple, cherry, avocado, berry]
 range-sum: 15
 range-closed: 15
 int-boxed: [1, 2, 3]
+int-squares: [1, 4, 9, 16]
+int-filter-sum: 20
+skip-limit: [2, 3, 4]
+int-maxmin: max=9 min=3
+int-avg: 4.0
+int-count: 7
+int-sum-direct: 6
+int-reduce: 10
+long-sum: 60
+long-range: 10
+double-sum: 1.75
+array-stream-sorted: [1, 3, 5, 8]
 total-age: 90
+sorted-by-age: bob-amy-cy
+group-sizes: 2/1
 opt-of: present=true get=hello
+opt-map: HELLO
+opt-filter: short
+opt-orelseget: supplied
 opt-empty: fallback
 opt-nullable: true
 done

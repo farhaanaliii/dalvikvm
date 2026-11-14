@@ -3,13 +3,26 @@ sha256-chunks: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 sha256-empty: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 md5-abc: 900150983cd24fb0d6963f7d28e17f72
 sha1-abc: a9993e364706816aba3e25717850c26c9cd0d89d
+digest-meta: SHA-256/32 MD5/16 SHA-1/20
+md-isequal: true false false
 b64: aGVsbG8gY3J5cHRv
 b64-back: hello crypto
 b64-bytes-eq: true
+b64url: -_8AAQ==
+b64url-back: [-5, -1, 0, 1]
+b64url-nopad-eq: true
+b64url-nopad: -_8AAQ
+b64-nopad: aGk
 hmac: 5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843
 hmac-len: 32 algo=HmacSHA256
 aes-ct: d664c195182773f7265ed5bf8b22671082fbc87df67cc93f901e10aa1adbce9a
 aes-blocksize: 16
 aes-roundtrip: Secret Dalvik Payload
 aes-ecb: 281567ab2f4cf0d73d3198225b8b8393954f64f2e4e86e9eee82d20216684899
+sr-ints: -720715128,-1190207954,823853623,1808432240,
+sr-bytes: 2fb62a27ba1a100e
+sr-12345: 507551526d92154e
+sr-mixed: 6700444767012576697 false 0.29354777493240336
+sr-bounded: 22,83,3,919
+sr-default-len: 16 algo=SHA1PRNG
 done

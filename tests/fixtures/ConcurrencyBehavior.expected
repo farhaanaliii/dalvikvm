@@ -7,8 +7,11 @@ ai-getAndSet: 20 v=42
 al: 123 dec=122
 ab-cas: true v=true
 sync-main: 3
+thread-counter: 2000
+append-order: AB
 join-flag: 42
 thread-alive: false
+latch-initial: 2
 latch-count: 0
 main-after-latch
 cur-thread: main

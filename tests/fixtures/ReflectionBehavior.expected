@@ -1,7 +1,13 @@
 forName: ReflectionBehavior$Target
 class-name: ReflectionBehavior$Target
+simple: Target
+simple-array: int[] Target[] String
+simple-anon: ''
 newInstance: true
+ctor-params: 1
+ctor-args: 42
 invoke: hi bob
+invoke-prim: 7
 method-meta: greet ret=String params=1
 private-method: hidden!
 field-get: 11
@@ -14,6 +20,9 @@ cnf caught
 superclass: ReflectionBehavior$Target
 ifaces: 2 ReflectionBehavior$Iface1 ReflectionBehavior$Iface2
 isInstance: true
+isInstance-neg: false false false
+isInstance-pos2: true true true
+assignable: true false true true
 primitive: true false
 modifier: true false
 done

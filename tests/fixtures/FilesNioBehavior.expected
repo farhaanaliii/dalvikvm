@@ -2,12 +2,18 @@ dir-exists: true isDir=true
 exists: true size=16
 read: alpha|beta|gamma
 file2-read: x|yy|zzz
+lines-size: 14
+lines: [one, two, three]
+lines-charset: [x, yy, zzz]
 list: [data.txt, notes.txt]
 list-count: 2
 not-exists: false
 copy: 16 eq=true
 copy-gone: false
 path: a/b/c.txt name=c.txt parent=a/b
+path-count: 3 n0=a n1=b n2=c.txt
+path-starts: true true false true
+path-ends: true true false true
 resolve: base/child.txt
 file: len=16 isFile=true name=data.txt
 file-list: [data.txt, notes.txt]

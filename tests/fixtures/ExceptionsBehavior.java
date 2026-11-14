@@ -46,6 +46,10 @@ public class ExceptionsBehavior {
         System.out.println("suppressed: " + new MyError("s").getSuppressed().length);
         try { throw new AssertionError("assert-msg"); }
         catch (AssertionError e) { System.out.println("assert: " + e.getMessage()); }
+        try { int[] arr = { 10, 20 }; System.out.println("aget: " + arr[5]); }
+        catch (ArrayIndexOutOfBoundsException e) { System.out.println("aget-oob: " + e.getClass().getSimpleName()); }
+        try { int[] arr = { 10, 20 }; System.out.println("aget-neg: " + arr[-1]); }
+        catch (ArrayIndexOutOfBoundsException e) { System.out.println("aget-neg-oob: " + e.getClass().getSimpleName()); }
         System.out.println("done");
     }
 }

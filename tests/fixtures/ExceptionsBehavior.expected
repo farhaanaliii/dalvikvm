@@ -20,4 +20,6 @@ nfe caught
 chain: chain cause=root
 suppressed: 0
 assert: assert-msg
+aget-oob: ArrayIndexOutOfBoundsException
+aget-neg-oob: ArrayIndexOutOfBoundsException
 done

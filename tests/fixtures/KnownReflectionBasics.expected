@@ -1,0 +1,3 @@
+simple: Target
+ctor field: 42
+invoke: 7
