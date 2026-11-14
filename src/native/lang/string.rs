@@ -62,9 +62,9 @@ fn java_format(fmt: &str, args: &[String]) -> String {
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     let clean = ctx.class.trim_matches(['L', ';']);
     match (clean, ctx.method) {
-        ("java/lang/StringBuilder", "<init>") => {
+        ("java/lang/StringBuilder", "<init>") | ("java/lang/StringBuffer", "<init>") => {
             let this_id = ctx.arg(0);
-            let init_str = if ctx.args.len() > 1 {
+            let init_str = if ctx.sig == Some("(Ljava/lang/String;)V") || ctx.sig == Some("(Ljava/lang/CharSequence;)V") || (ctx.sig.is_none() && ctx.args.len() > 1 && ctx.vm.heap.get_string(ctx.args[1]).is_some()) {
                 let str_id = ctx.args[1];
                 ctx.vm.heap.get_string(str_id).unwrap_or("").to_string()
             } else {
