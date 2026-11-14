@@ -151,6 +151,32 @@ pub fn objects_equal(vm: &Vm, a: u32, b: u32) -> bool {
     objects_equal_heap(&vm.heap, a, b)
 }
 
+pub fn arrays_equal(vm: &Vm, a_id: u32, b_id: u32) -> bool {
+    if a_id == b_id {
+        return true;
+    }
+    if a_id == 0 || b_id == 0 {
+        return false;
+    }
+    match (vm.heap.get(a_id), vm.heap.get(b_id)) {
+        (Some(DalvikObject::Array { data: d1, .. }), Some(DalvikObject::Array { data: d2, .. })) => match (d1, d2) {
+            (ArrayData::Byte(b1), ArrayData::Byte(b2)) => b1 == b2,
+            (ArrayData::Char(c1), ArrayData::Char(c2)) => c1 == c2,
+            (ArrayData::Int(i1), ArrayData::Int(i2)) => i1 == i2,
+            (ArrayData::Long(l1), ArrayData::Long(l2)) => l1 == l2,
+            (ArrayData::Boolean(b1), ArrayData::Boolean(b2)) => b1 == b2,
+            (ArrayData::Short(s1), ArrayData::Short(s2)) => s1 == s2,
+            (ArrayData::Char(c1), ArrayData::Short(s2)) => c1.len() == s2.len() && c1.iter().zip(s2.iter()).all(|(&c, &s)| c == s as u16),
+            (ArrayData::Short(s1), ArrayData::Char(c2)) => s1.len() == c2.len() && s1.iter().zip(c2.iter()).all(|(&s, &c)| s as u16 == c),
+            (ArrayData::Float(f1), ArrayData::Float(f2)) => f1 == f2,
+            (ArrayData::Double(d1), ArrayData::Double(d2)) => d1 == d2,
+            (ArrayData::Object(o1), ArrayData::Object(o2)) => o1.len() == o2.len() && o1.iter().zip(o2.iter()).all(|(&x, &y)| x == y || objects_equal(vm, x, y)),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 pub fn objects_equal_heap(heap: &Heap, a: u32, b: u32) -> bool {
     objects_equal_depth(heap, a, b, 0)
 }
