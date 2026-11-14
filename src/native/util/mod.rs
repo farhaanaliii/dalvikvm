@@ -175,6 +175,7 @@ fn sort_list(vm: &mut Vm, list_id: u32, comp_id: u32) {
 }
 
 fn collection_elements(vm: &Vm, coll_id: u32) -> Vec<u32> {
+    let coll_id = resolve_view(vm, coll_id);
     if let Some(state) = vm.native_sets.get(&coll_id) {
         return state.entries.clone();
     }
@@ -186,6 +187,7 @@ fn collection_elements(vm: &Vm, coll_id: u32) -> Vec<u32> {
 }
 
 fn map_entries(vm: &Vm, map_id: u32) -> Vec<(u32, u32)> {
+    let map_id = resolve_view(vm, map_id);
     if let Some(state) = vm.native_maps.get(&map_id) {
         return state.entries.clone();
     }
@@ -261,16 +263,33 @@ fn deep_array_string(vm: &mut Vm, arr_id: u32, seen: &mut Vec<u32>) -> String {
     result
 }
 
-fn check_modifiable(vm: &Vm, this_id: u32) -> Option<String> {
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-        if fields.get("_unmodifiable").copied().unwrap_or(0) != 0 {
-            return Some("java.lang.UnsupportedOperationException".to_string());
+fn resolve_view(vm: &Vm, id: u32) -> u32 {
+    let mut current = id;
+    while let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(current) {
+        match fields.get("_view_of") {
+            Some(&target) => current = target,
+            None => break,
         }
+    }
+    current
+}
+
+fn is_unmodifiable(vm: &Vm, id: u32) -> bool {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("_unmodifiable").copied().unwrap_or(0) != 0,
+        _ => false,
+    }
+}
+
+fn check_modifiable(ctx: &NativeContext) -> Option<String> {
+    if is_unmodifiable(ctx.vm, ctx.raw_this()) || is_unmodifiable(ctx.vm, ctx.this()) {
+        return Some("java.lang.UnsupportedOperationException".to_string());
     }
     None
 }
 
 fn collection_is_backed(vm: &Vm, coll_id: u32) -> bool {
+    let coll_id = resolve_view(vm, coll_id);
     if vm.native_sets.contains_key(&coll_id) || vm.native_maps.contains_key(&coll_id) {
         return true;
     }
@@ -282,6 +301,7 @@ fn collection_is_backed(vm: &Vm, coll_id: u32) -> bool {
 }
 
 fn get_collection_items(vm: &mut Vm, coll_id: u32) -> Vec<u32> {
+    let coll_id = resolve_view(vm, coll_id);
     if let Some(set) = vm.native_sets.get(&coll_id) {
         return set.entries.clone();
     }
@@ -661,6 +681,12 @@ fn write_manifest_line(out: &mut Vec<u8>, line: &str) {
 }
 
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+    if !ctx.is_static {
+        let target = resolve_view(ctx.vm, ctx.raw_this());
+        if target != ctx.raw_this() {
+            ctx.view_target = target;
+        }
+    }
     if let Some(res) = base64::invoke(ctx) {
         return Some(res);
     }
@@ -1703,7 +1729,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/jar/Attributes", "put")
         | ("java/util/jar/Attributes", "putValue") => {
             let this_id = ctx.this();
-            if let Some(e) = check_modifiable(ctx.vm, this_id) {
+            if let Some(e) = check_modifiable(ctx) {
                 return Some(Err(e));
             }
             let key_id = ctx.arg(1);
@@ -1844,6 +1870,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/IdentityHashMap", "remove")
         | ("java/util/concurrent/ConcurrentHashMap", "remove")
         | ("java/util/jar/Attributes", "remove") => {
+            if let Some(e) = check_modifiable(ctx) {
+                return Some(Err(e));
+            }
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
             let old = ctx.vm.map_remove(this_id, key_id).unwrap_or(0);
@@ -1945,6 +1974,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/SortedMap", "computeIfAbsent")
         | ("java/util/NavigableMap", "computeIfAbsent")
         | ("java/util/Map", "computeIfAbsent") => {
+            if let Some(e) = check_modifiable(ctx) {
+                return Some(Err(e));
+            }
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
             let func_id = ctx.arg(2);
@@ -1969,6 +2001,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/SortedMap", "computeIfPresent")
         | ("java/util/NavigableMap", "computeIfPresent")
         | ("java/util/Map", "computeIfPresent") => {
+            if let Some(e) = check_modifiable(ctx) {
+                return Some(Err(e));
+            }
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
             let func_id = ctx.arg(2);
@@ -1998,6 +2033,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/SortedMap", "merge")
         | ("java/util/NavigableMap", "merge")
         | ("java/util/Map", "merge") => {
+            if let Some(e) = check_modifiable(ctx) {
+                return Some(Err(e));
+            }
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
             let val_id = ctx.arg(2);
@@ -2270,10 +2308,30 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Collections", "unmodifiableSet")
         | ("java/util/Collections", "unmodifiableMap")
         | ("java/util/Collections", "unmodifiableCollection")
+        | ("java/util/Collections", "unmodifiableSortedSet")
+        | ("java/util/Collections", "unmodifiableNavigableSet")
+        | ("java/util/Collections", "unmodifiableSortedMap")
+        | ("java/util/Collections", "unmodifiableNavigableMap")
         | ("java/util/Collections", "synchronizedList")
         | ("java/util/Collections", "synchronizedSet")
-        | ("java/util/Collections", "synchronizedMap") => {
-            Some(Ok(Some(ctx.this() as u64)))
+        | ("java/util/Collections", "synchronizedMap")
+        | ("java/util/Collections", "synchronizedCollection")
+        | ("java/util/Collections", "synchronizedSortedSet")
+        | ("java/util/Collections", "synchronizedNavigableSet")
+        | ("java/util/Collections", "synchronizedSortedMap")
+        | ("java/util/Collections", "synchronizedNavigableMap") => {
+            let src = ctx.this();
+            let class_name = match ctx.vm.heap.get(src) {
+                Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+                _ => return Some(Ok(Some(src as u64))),
+            };
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("_view_of".to_string(), src);
+            if ctx.method.starts_with("unmodifiable") {
+                fields.insert("_unmodifiable".to_string(), 1);
+            }
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance { class_name, fields });
+            Some(Ok(Some(id as u64)))
         }
         ("java/util/Collections", "singletonList") => {
             let item = ctx.this();
@@ -2364,6 +2422,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/ConcurrentHashMap", "putAll")
         | ("java/security/Provider", "putAll")
         | ("java/util/jar/Attributes", "putAll") => {
+            if let Some(e) = check_modifiable(ctx) {
+                return Some(Err(e));
+            }
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
             ctx.vm.ensure_map(other_id);
@@ -2494,7 +2555,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/ConcurrentHashMap", "clear")
         | ("java/util/jar/Attributes", "clear") => {
             let this_id = ctx.this();
-            if let Some(e) = check_modifiable(ctx.vm, this_id) {
+            if let Some(e) = check_modifiable(ctx) {
                 return Some(Err(e));
             }
             ctx.vm.map_clear(this_id);
@@ -2843,7 +2904,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/ConcurrentLinkedQueue", "add") => {
             let this_id = ctx.this();
             let item_id = ctx.arg(1);
-            if let Some(e) = check_modifiable(ctx.vm, this_id) {
+            if let Some(e) = check_modifiable(ctx) {
                 return Some(Err(e));
             }
             let is_set = ctx.class.contains("Set") || ctx.vm.native_sets.contains_key(&this_id);
@@ -3148,6 +3209,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Deque", "addAll")
         | ("java/util/Queue", "addAll")
         | ("java/util/PriorityQueue", "addAll") => {
+            if let Some(e) = check_modifiable(ctx) {
+                return Some(Err(e));
+            }
             let this_id = ctx.this();
             let (insert_idx, coll_id) = if ctx.args.len() >= 3 {
                 (Some(ctx.arg(1) as usize), ctx.arg(2))
@@ -3292,7 +3356,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/LinkedList", "set")
         | ("java/util/AbstractList", "set") => {
             let this_id = ctx.this();
-            if let Some(e) = check_modifiable(ctx.vm, this_id) {
+            if let Some(e) = check_modifiable(ctx) {
                 return Some(Err(e));
             }
             let idx = ctx.arg(1);
@@ -3335,6 +3399,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             }
             sub_fields.insert("_size".to_string(), sub_len);
+            if is_unmodifiable(ctx.vm, ctx.raw_this()) {
+                sub_fields.insert("_unmodifiable".to_string(), 1);
+            }
             let sub_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/ArrayList;".to_string(),
                 fields: sub_fields,
@@ -3582,7 +3649,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let arg1 = ctx.arg(1);
             let is_index = ctx.sig.map(|s| s.contains("(I)L")).unwrap_or(false);
-            if let Some(e) = check_modifiable(ctx.vm, this_id) {
+            if let Some(e) = check_modifiable(ctx) {
                 return Some(Err(e));
             }
             if !is_index && (ctx.class.contains("Set") || ctx.vm.native_sets.contains_key(&this_id)) {
@@ -3819,7 +3886,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/LinkedList", "clear")
         | ("java/util/PriorityQueue", "clear") => {
             let this_id = ctx.this();
-            if let Some(e) = check_modifiable(ctx.vm, this_id) {
+            if let Some(e) = check_modifiable(ctx) {
                 return Some(Err(e));
             }
             if ctx.class.contains("Set") || ctx.vm.native_sets.contains_key(&this_id) {
@@ -3917,6 +3984,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             iter_fields.insert("target".to_string(), this_id);
             iter_fields.insert("cursor".to_string(), start_cursor);
             iter_fields.insert("lastret".to_string(), u32::MAX);
+            if is_unmodifiable(ctx.vm, ctx.raw_this()) {
+                iter_fields.insert("_unmodifiable".to_string(), 1);
+            }
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/Iterator;".to_string(),
                 fields: iter_fields,
@@ -3940,6 +4010,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             iter_fields.insert("target".to_string(), this_id);
             iter_fields.insert("cursor".to_string(), start_cursor);
             iter_fields.insert("lastret".to_string(), u32::MAX);
+            if is_unmodifiable(ctx.vm, ctx.raw_this()) {
+                iter_fields.insert("_unmodifiable".to_string(), 1);
+            }
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/Iterator;".to_string(),
                 fields: iter_fields,
@@ -4055,6 +4128,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(0)))
         }
         ("java/util/Iterator", "set") | ("java/util/ListIterator", "set") => {
+            if let Some(e) = check_modifiable(ctx) {
+                return Some(Err(e));
+            }
             let this_id = ctx.this();
             let val = ctx.arg(1);
             let (target_id, lastret) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -4071,6 +4147,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_void())
         }
         ("java/util/Iterator", "add") | ("java/util/ListIterator", "add") => {
+            if let Some(e) = check_modifiable(ctx) {
+                return Some(Err(e));
+            }
             let this_id = ctx.this();
             let val = ctx.arg(1);
             let (target_id, cursor) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -4095,6 +4174,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_void())
         }
         ("java/util/Iterator", "remove") | ("java/util/ListIterator", "remove") => {
+            if let Some(e) = check_modifiable(ctx) {
+                return Some(Err(e));
+            }
             let this_id = ctx.this();
             let (target_id, lastret) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 (fields.get("target").copied().unwrap_or(0), fields.get("lastret").copied().unwrap_or(u32::MAX))

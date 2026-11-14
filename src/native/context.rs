@@ -9,6 +9,7 @@ pub struct NativeContext<'a, 'b> {
     pub sig: Option<&'b str>,
     pub is_static: bool,
     pub args: &'b [u32],
+    pub view_target: u32,
 }
 
 impl<'a, 'b> NativeContext<'a, 'b> {
@@ -29,12 +30,21 @@ impl<'a, 'b> NativeContext<'a, 'b> {
             sig,
             is_static,
             args,
+            view_target: 0,
         }
     }
 
     #[inline]
-    pub fn this(&self) -> u32 {
+    pub fn raw_this(&self) -> u32 {
         self.args.first().copied().unwrap_or(0)
+    }
+
+    #[inline]
+    pub fn this(&self) -> u32 {
+        if self.view_target != 0 {
+            return self.view_target;
+        }
+        self.raw_this()
     }
 
     #[inline]
