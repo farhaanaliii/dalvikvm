@@ -4,20 +4,98 @@ use crate::vm::{ArrayData, DalvikObject};
 use super::super::common::{to_i8_vec, to_u8_vec};
 use super::super::context::NativeContext;
 
+fn codec_flags(ctx: &NativeContext) -> (bool, bool, bool) {
+    let this_id = ctx.this();
+    match ctx.vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => (
+            fields.get("url").copied().unwrap_or(0) != 0,
+            fields.get("pad").copied().unwrap_or(1) != 0,
+            fields.get("mime").copied().unwrap_or(0) != 0,
+        ),
+        _ => (false, true, false),
+    }
+}
+
+fn make_codec(ctx: &mut NativeContext, class_name: &str, url: u32, pad: u32, mime: u32) -> u32 {
+    let mut fields = std::collections::HashMap::new();
+    fields.insert("url".to_string(), url);
+    fields.insert("pad".to_string(), pad);
+    fields.insert("mime".to_string(), mime);
+    ctx.vm.heap.alloc(DalvikObject::Instance {
+        class_name: class_name.to_string(),
+        fields,
+    })
+}
+
+fn encode_engine(url: bool, pad: bool) -> &'static base64::engine::general_purpose::GeneralPurpose {
+    match (url, pad) {
+        (true, true) => &BASE64_URL_SAFE,
+        (true, false) => &BASE64_URL_SAFE_NO_PAD,
+        (false, true) => &BASE64_STANDARD,
+        (false, false) => &BASE64_STANDARD_NO_PAD,
+    }
+}
+
+fn encode_with_flags(ctx: &NativeContext, data: &[u8]) -> String {
+    let (url, pad, mime) = codec_flags(ctx);
+    let encoded = encode_engine(url, pad).encode(data);
+    if !mime || encoded.len() <= 76 {
+        return encoded;
+    }
+    let mut out = String::new();
+    let mut i = 0;
+    while i < encoded.len() {
+        if i > 0 {
+            out.push_str("\r\n");
+        }
+        let end = (i + 76).min(encoded.len());
+        out.push_str(&encoded[i..end]);
+        i = end;
+    }
+    out
+}
+
+fn decode_with_flags(ctx: &NativeContext, data: &[u8]) -> Vec<u8> {
+    let (url, pad, mime) = codec_flags(ctx);
+    if mime {
+        let filtered: Vec<u8> = data.iter().copied().filter(|b| b.is_ascii_alphanumeric() || *b == b'+' || *b == b'/' || *b == b'=').collect();
+        return encode_engine(false, true).decode(&filtered).unwrap_or_default();
+    }
+    encode_engine(url, pad)
+        .decode(data)
+        .or_else(|_| encode_engine(url, !pad).decode(data))
+        .unwrap_or_default()
+}
+
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     match (ctx.class, ctx.method) {
         ("java/util/Base64", "getEncoder") => {
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/util/Base64$Encoder;".to_string(),
-                fields: std::collections::HashMap::new(),
-            });
+            let id = make_codec(ctx, "Ljava/util/Base64$Encoder;", 0, 1, 0);
             Some(Ok(Some(id as u64)))
         }
         ("java/util/Base64", "getDecoder") => {
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/util/Base64$Decoder;".to_string(),
-                fields: std::collections::HashMap::new(),
-            });
+            let id = make_codec(ctx, "Ljava/util/Base64$Decoder;", 0, 1, 0);
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/util/Base64", "getUrlEncoder") => {
+            let id = make_codec(ctx, "Ljava/util/Base64$Encoder;", 1, 1, 0);
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/util/Base64", "getUrlDecoder") => {
+            let id = make_codec(ctx, "Ljava/util/Base64$Decoder;", 1, 1, 0);
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/util/Base64", "getMimeEncoder") => {
+            let id = make_codec(ctx, "Ljava/util/Base64$Encoder;", 0, 1, 1);
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/util/Base64", "getMimeDecoder") => {
+            let id = make_codec(ctx, "Ljava/util/Base64$Decoder;", 0, 1, 1);
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/util/Base64$Encoder", "withoutPadding") => {
+            let (url, _, mime) = codec_flags(ctx);
+            let id = make_codec(ctx, "Ljava/util/Base64$Encoder;", url as u32, 0, mime as u32);
             Some(Ok(Some(id as u64)))
         }
         ("java/util/logging/Logger", "getLogger") => {
@@ -79,7 +157,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }) = ctx.vm.heap.get(arr_id)
             {
                 let u8_bytes = to_u8_vec(bytes);
-                BASE64_STANDARD.encode(&u8_bytes)
+                encode_with_flags(ctx, &u8_bytes)
             } else {
                 String::new()
             };
@@ -94,7 +172,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }) = ctx.vm.heap.get(arr_id)
             {
                 let u8_bytes = to_u8_vec(bytes);
-                to_i8_vec(BASE64_STANDARD.encode(&u8_bytes).as_bytes())
+                to_i8_vec(encode_with_flags(ctx, &u8_bytes).as_bytes())
             } else {
                 Vec::new()
             };
@@ -106,15 +184,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/util/Base64$Decoder", "decode") => {
             let arg_id = ctx.arg(1);
-            let raw_bytes = if let Some(s) = ctx.vm.heap.get_string(arg_id) {
-                BASE64_STANDARD.decode(s).unwrap_or_default()
+            let raw_bytes = if let Some(s) = ctx.vm.heap.get_string(arg_id).map(|s| s.to_string()) {
+                decode_with_flags(ctx, s.as_bytes())
             } else if let Some(DalvikObject::Array {
                 data: ArrayData::Byte(bytes),
                 ..
             }) = ctx.vm.heap.get(arg_id)
             {
                 let u8_bytes = to_u8_vec(bytes);
-                BASE64_STANDARD.decode(&u8_bytes).unwrap_or_default()
+                decode_with_flags(ctx, &u8_bytes)
             } else {
                 Vec::new()
             };

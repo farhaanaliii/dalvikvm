@@ -1,8 +1,108 @@
 use std::path::Path;
 
 use crate::vm::{ArrayData, DalvikObject, NativeResource};
-use super::common::{get_file_path, to_i8_vec};
+use super::common::{format_arg, get_file_path, to_i8_vec};
 use super::context::NativeContext;
+
+fn alloc_path(vm: &mut crate::vm::Vm, path_str: &str) -> u32 {
+    let path_id = vm.heap.alloc_string(path_str);
+    let mut fields = std::collections::HashMap::new();
+    fields.insert("path".to_string(), path_id);
+    vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/nio/file/Path;".to_string(),
+        fields,
+    })
+}
+
+fn path_elements(path_str: &str) -> Vec<String> {
+    if path_str.is_empty() {
+        return vec![String::new()];
+    }
+    path_str.split('/').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect()
+}
+
+fn iterable_elements(vm: &crate::vm::Vm, id: u32) -> Vec<u32> {
+    let mut cur = id;
+    for _ in 0..16 {
+        match vm.heap.get(cur) {
+            Some(DalvikObject::Instance { fields, .. }) => {
+                if let Some(&inner) = fields.get("_view_of") {
+                    if inner != 0 && inner != cur {
+                        cur = inner;
+                        continue;
+                    }
+                }
+                if let Some(&size) = fields.get("_size") {
+                    return (0..size).filter_map(|i| fields.get(&format!("elem_{}", i)).copied()).collect();
+                }
+                for &fid in fields.values() {
+                    if let Some(DalvikObject::Array { data: ArrayData::Object(ids), .. }) = vm.heap.get(fid) {
+                        return ids.clone();
+                    }
+                }
+                return Vec::new();
+            }
+            Some(DalvikObject::Array { data: ArrayData::Object(ids), .. }) => return ids.clone(),
+            _ => return Vec::new(),
+        }
+    }
+    Vec::new()
+}
+
+fn element_text(vm: &crate::vm::Vm, id: u32) -> String {
+    if id == 0 {
+        return "null".to_string();
+    }
+    if let Some(s) = vm.heap.get_string(id) {
+        return s.to_string();
+    }
+    if let Some(DalvikObject::Instance { class_name, fields }) = vm.heap.get(id) {
+        if class_name.contains("StringBuilder") || class_name.contains("StringBuffer") {
+            if let Some(&vid) = fields.get("value") {
+                if let Some(s) = vm.heap.get_string(vid) {
+                    return s.to_string();
+                }
+            }
+        }
+    }
+    format_arg(vm, "LL", &[id])
+}
+
+fn options_append(vm: &crate::vm::Vm, options_id: u32) -> bool {
+    if let Some(DalvikObject::Array { data: ArrayData::Object(ids), .. }) = vm.heap.get(options_id) {
+        for &oid in ids {
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(oid) {
+                if let Some(&name_id) = fields.get("name") {
+                    if vm.heap.get_string(name_id) == Some("APPEND") {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn charset_name_of(vm: &crate::vm::Vm, id: u32) -> String {
+    if let Some(s) = vm.heap.get_string(id) {
+        return s.to_string();
+    }
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(id) {
+        if let Some(&name_id) = fields.get("name") {
+            if let Some(s) = vm.heap.get_string(name_id) {
+                return s.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn decode_text(bytes: &[u8], charset_name: &str) -> String {
+    match charset_name.to_ascii_uppercase().replace('-', "").as_str() {
+        "ISO88591" => bytes.iter().map(|&b| b as char).collect(),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
 
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     match (ctx.class, ctx.method) {
@@ -1139,6 +1239,48 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(Ok(Some(0)))
             }
         }
+        ("java/nio/file/Path", "getNameCount") => {
+            let this_id = ctx.this();
+            let p = get_file_path(ctx.vm, this_id).unwrap_or_default();
+            Some(Ok(Some(path_elements(&p).len() as u64)))
+        }
+        ("java/nio/file/Path", "getName") => {
+            let this_id = ctx.this();
+            let idx = ctx.arg_i32(1);
+            let p = get_file_path(ctx.vm, this_id).unwrap_or_default();
+            let elems = path_elements(&p);
+            if idx < 0 || idx as usize >= elems.len() {
+                return Some(Err("java.lang.IllegalArgumentException".to_string()));
+            }
+            let id = alloc_path(ctx.vm, &elems[idx as usize]);
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/nio/file/Path", "startsWith") | ("java/nio/file/Path", "endsWith") => {
+            let this_id = ctx.this();
+            let other_id = ctx.arg(1);
+            let p = get_file_path(ctx.vm, this_id).unwrap_or_default();
+            let other = ctx
+                .vm
+                .heap
+                .get_string(other_id)
+                .map(|s| s.to_string())
+                .or_else(|| get_file_path(ctx.vm, other_id))
+                .unwrap_or_default();
+            if other.is_empty() {
+                return Some(Ok(Some(1)));
+            }
+            let mine = path_elements(&p);
+            let theirs = path_elements(&other);
+            let other_rooted = other.starts_with('/');
+            let result = if ctx.method == "startsWith" {
+                (!other_rooted || p.starts_with('/')) && theirs.len() <= mine.len() && mine[..theirs.len()] == theirs[..]
+            } else if other_rooted {
+                p.starts_with('/') && mine == theirs
+            } else {
+                theirs.len() <= mine.len() && mine[mine.len() - theirs.len()..] == theirs[..]
+            };
+            Some(Ok(Some(if result { 1 } else { 0 })))
+        }
         ("java/nio/file/Path", "resolve") => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
@@ -1225,14 +1367,65 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             });
             Some(Ok(Some(id as u64)))
         }
+        ("java/nio/file/Files", "readAllLines") => {
+            let path_id = ctx.this();
+            let p = get_file_path(ctx.vm, path_id).unwrap_or_default();
+            let bytes = match std::fs::read(&p) {
+                Ok(b) => b,
+                Err(_) => return Some(Err(format!("java.nio.file.NoSuchFileException: {}", p))),
+            };
+            let charset_name = if ctx.args.len() > 1 { charset_name_of(ctx.vm, ctx.arg(1)) } else { String::new() };
+            let text = decode_text(&bytes, &charset_name);
+            let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+            let mut lines: Vec<&str> = normalized.split('\n').collect();
+            if normalized.is_empty() || normalized.ends_with('\n') {
+                lines.pop();
+            }
+            let mut fields = std::collections::HashMap::new();
+            for (i, line) in lines.iter().enumerate() {
+                let line_id = ctx.vm.heap.alloc_string(line);
+                fields.insert(format!("elem_{}", i), line_id);
+            }
+            fields.insert("_size".to_string(), lines.len() as u32);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/ArrayList;".to_string(),
+                fields,
+            });
+            Some(Ok(Some(id as u64)))
+        }
         ("java/nio/file/Files", "write") => {
             let path_id = ctx.this();
-            let bytes_id = ctx.arg(1);
             let p = get_file_path(ctx.vm, path_id).unwrap_or_default();
             if !p.is_empty() {
                 if let Some(parent) = Path::new(&p).parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
+                let append = ctx.args.iter().skip(2).any(|&a| options_append(ctx.vm, a));
+                let sig = ctx.sig.unwrap_or("");
+                if sig.contains("Ljava/lang/Iterable;") {
+                    let elems = iterable_elements(ctx.vm, ctx.arg(1));
+                    let charset_name = if sig.contains("Ljava/nio/Charset;") { charset_name_of(ctx.vm, ctx.arg(2)) } else { String::new() };
+                    let mut text = String::new();
+                    for &eid in &elems {
+                        text.push_str(&element_text(ctx.vm, eid));
+                        text.push('\n');
+                    }
+                    let data = if charset_name.to_ascii_uppercase().replace('-', "") == "ISO88591" {
+                        text.chars().map(|c| c as u32 as u8).collect::<Vec<u8>>()
+                    } else {
+                        text.into_bytes()
+                    };
+                    if append {
+                        use std::io::Write as _;
+                        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+                            let _ = f.write_all(&data);
+                        }
+                    } else {
+                        let _ = std::fs::write(&p, &data);
+                    }
+                    return Some(Ok(Some(path_id as u64)));
+                }
+                let bytes_id = ctx.arg(1);
                 let mut data: Vec<u8> = Vec::new();
                 if let Some(DalvikObject::Array {
                     data: ArrayData::Byte(bytes),
@@ -1247,7 +1440,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 {
                     data.extend(ints.iter().map(|&i| i as u8));
                 }
-                let _ = std::fs::write(&p, &data);
+                if append {
+                    use std::io::Write as _;
+                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+                        let _ = f.write_all(&data);
+                    }
+                } else {
+                    let _ = std::fs::write(&p, &data);
+                }
             }
             Some(Ok(Some(path_id as u64)))
         }

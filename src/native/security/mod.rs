@@ -757,6 +757,213 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             });
             Some(Ok(Some(arr_id as u64)))
         }
+        ("java/security/MessageDigest", "getAlgorithm") => {
+            let this_id = ctx.this();
+            let algo = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Native(NativeResource::Hasher(algo, _))) => algo.clone(),
+                Some(DalvikObject::Instance { fields, .. }) => fields
+                    .get("algorithm")
+                    .and_then(|&id| ctx.vm.heap.get_string(id))
+                    .unwrap_or("")
+                    .to_string(),
+                _ => String::new(),
+            };
+            let id = ctx.vm.heap.alloc_string(&algo);
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/security/MessageDigest", "getDigestLength") => {
+            let this_id = ctx.this();
+            let len = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Native(NativeResource::Hasher(algo, _))) => digest_length(algo),
+                _ => 0,
+            };
+            Some(Ok(Some(len as u64)))
+        }
+        ("java/security/MessageDigest", "isEqual") => {
+            let a_id = ctx.arg(0);
+            let b_id = ctx.arg(1);
+            if a_id != 0 && a_id == b_id {
+                return Some(Ok(Some(1)));
+            }
+            let a_bytes = match ctx.vm.heap.get(a_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => Some(to_u8_vec(b)),
+                _ => None,
+            };
+            let b_bytes = match ctx.vm.heap.get(b_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => Some(to_u8_vec(b)),
+                _ => None,
+            };
+            let result = match (a_bytes, b_bytes) {
+                (Some(a), Some(b)) => {
+                    if a.len() != b.len() {
+                        false
+                    } else {
+                        let mut diff = 0u8;
+                        for i in 0..a.len() {
+                            diff |= a[i] ^ b[i];
+                        }
+                        diff == 0
+                    }
+                }
+                _ => false,
+            };
+            Some(Ok(Some(if result { 1 } else { 0 })))
+        }
+        ("java/security/SecureRandom", "getInstance") => {
+            let algo = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("SHA1PRNG").to_string();
+            let algo_id = ctx.vm.heap.alloc_string(&algo);
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("algorithm".to_string(), algo_id);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/security/SecureRandom;".to_string(),
+                fields,
+            });
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/security/SecureRandom", "<init>") => {
+            let this_id = ctx.this();
+            let algo_id = ctx.vm.heap.alloc_string("SHA1PRNG");
+            let seed_bytes = if ctx.sig.unwrap_or("").contains("[B") {
+                match ctx.vm.heap.get(ctx.arg(1)) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => Some(to_u8_vec(b)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("algorithm".to_string(), algo_id);
+            }
+            if let Some(seed) = seed_bytes {
+                let mut st = sr_load(ctx.vm, this_id);
+                sr_engine_set_seed(&mut st, &seed);
+                sr_store(ctx.vm, this_id, &st);
+            }
+            Some(Ok(None))
+        }
+        ("java/security/SecureRandom", "setSeed") => {
+            let this_id = ctx.this();
+            if ctx.sig.unwrap_or("").contains("[B") {
+                let seed = match ctx.vm.heap.get(ctx.arg(1)) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => to_u8_vec(b),
+                    _ => Vec::new(),
+                };
+                let mut st = sr_load(ctx.vm, this_id);
+                sr_engine_set_seed(&mut st, &seed);
+                sr_store(ctx.vm, this_id, &st);
+            } else {
+                let seed = ctx.arg_u64(1);
+                if seed != 0 {
+                    let mut bytes = [0u8; 8];
+                    let mut l = seed;
+                    for i in 0..8 {
+                        bytes[i] = (l & 0xff) as u8;
+                        l >>= 8;
+                    }
+                    let mut st = sr_load(ctx.vm, this_id);
+                    sr_engine_set_seed(&mut st, &bytes);
+                    sr_store(ctx.vm, this_id, &st);
+                }
+            }
+            Some(Ok(None))
+        }
+        ("java/security/SecureRandom", "nextBytes") => {
+            let this_id = ctx.this();
+            let arr_id = ctx.arg(1);
+            let len = match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                _ => 0,
+            };
+            let mut st = sr_load(ctx.vm, this_id);
+            let bytes = sr_engine_next_bytes(&mut st, len);
+            sr_store(ctx.vm, this_id, &st);
+            if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(arr_id) {
+                for (i, &v) in bytes.iter().enumerate() {
+                    b[i] = v as i8;
+                }
+            }
+            Some(Ok(None))
+        }
+        ("java/security/SecureRandom", "nextInt") => {
+            let this_id = ctx.this();
+            let val = if ctx.sig.unwrap_or("").starts_with("(I)") {
+                let bound = ctx.arg_i32(1);
+                if bound <= 0 {
+                    return Some(Err("java.lang.IllegalArgumentException: bound must be positive".to_string()));
+                }
+                let mut r = sr_next_bits(ctx.vm, this_id, 31) as i32;
+                if (bound & (bound - 1)) == 0 {
+                    r = ((bound as i64 * r as i64) >> 31) as i32;
+                } else {
+                    let mut u = r;
+                    loop {
+                        r = u % bound;
+                        if u.wrapping_sub(r).wrapping_add(bound - 1) >= 0 {
+                            break;
+                        }
+                        u = sr_next_bits(ctx.vm, this_id, 31) as i32;
+                    }
+                }
+                r as u32
+            } else {
+                sr_next_bits(ctx.vm, this_id, 32)
+            };
+            Some(Ok(Some(val as u64)))
+        }
+        ("java/security/SecureRandom", "nextLong") => {
+            let this_id = ctx.this();
+            let high = sr_next_bits(ctx.vm, this_id, 32) as i32 as i64;
+            let low = sr_next_bits(ctx.vm, this_id, 32) as i32 as i64;
+            Some(Ok(Some(((high << 32) + low) as u64)))
+        }
+        ("java/security/SecureRandom", "nextDouble") => {
+            let this_id = ctx.this();
+            let high = sr_next_bits(ctx.vm, this_id, 26) as u64;
+            let low = sr_next_bits(ctx.vm, this_id, 27) as u64;
+            let d = ((high << 27) + low) as f64 / ((1u64 << 53) as f64);
+            Some(Ok(Some(d.to_bits())))
+        }
+        ("java/security/SecureRandom", "nextFloat") => {
+            let this_id = ctx.this();
+            let n = sr_next_bits(ctx.vm, this_id, 24);
+            let f = n as f32 / ((1u32 << 24) as f32);
+            Some(Ok(Some(f.to_bits() as u64)))
+        }
+        ("java/security/SecureRandom", "nextBoolean") => {
+            let this_id = ctx.this();
+            let b = sr_next_bits(ctx.vm, this_id, 1) != 0;
+            Some(ctx.ok_bool(b))
+        }
+        ("java/security/SecureRandom", "getAlgorithm") => {
+            let this_id = ctx.this();
+            let algo = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields
+                    .get("algorithm")
+                    .and_then(|&id| ctx.vm.heap.get_string(id))
+                    .unwrap_or("SHA1PRNG")
+                    .to_string(),
+                _ => "SHA1PRNG".to_string(),
+            };
+            let id = ctx.vm.heap.alloc_string(&algo);
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/security/SecureRandom", "generateSeed") => {
+            let n = ctx.arg_i32(1).max(0) as usize;
+            let mut out: Vec<u8> = Vec::new();
+            let mut counter = 0u32;
+            while out.len() < n {
+                let mut material = sr_entropy();
+                material.extend_from_slice(&counter.to_le_bytes());
+                out.extend_from_slice(&hash_data("SHA-256", &material));
+                counter += 1;
+            }
+            out.truncate(n);
+            let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: "B".to_string(),
+                data: ArrayData::Byte(to_i8_vec(&out)),
+            });
+            Some(Ok(Some(arr_id as u64)))
+        }
         ("javax/crypto/Cipher", "getInstance") => {
             let trans_id = ctx.arg(0);
             let mut fields = std::collections::HashMap::new();
@@ -1549,6 +1756,154 @@ fn aes_decrypt_cbc(key: &[u8], iv: &[u8; 16], data: &[u8], pad: bool) -> Result<
         pkcs7_unpad(&out, 16)
     } else {
         Ok(out)
+    }
+}
+
+fn digest_length(algo: &str) -> usize {
+    match algo.to_ascii_uppercase().as_str() {
+        "MD5" => 16,
+        "SHA-1" | "SHA1" | "SHA" => 20,
+        "SHA-224" | "SHA224" => 28,
+        "SHA-256" | "SHA256" => 32,
+        "SHA-384" | "SHA384" => 48,
+        "SHA-512" | "SHA512" => 64,
+        _ => 0,
+    }
+}
+
+struct SrState {
+    state: Option<Vec<u8>>,
+    remainder: Vec<u8>,
+    rem_count: usize,
+}
+
+fn sr_load(vm: &crate::vm::Vm, id: u32) -> SrState {
+    let mut out = SrState {
+        state: None,
+        remainder: Vec::new(),
+        rem_count: 0,
+    };
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(id) {
+        if let Some(&state_id) = fields.get("sr_state") {
+            if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get(state_id) {
+                out.state = Some(to_u8_vec(b));
+            }
+        }
+        if let Some(&rem_id) = fields.get("sr_rem") {
+            if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get(rem_id) {
+                out.remainder = to_u8_vec(b);
+            }
+        }
+        out.rem_count = fields.get("sr_rem_count").copied().unwrap_or(0) as usize;
+    }
+    out
+}
+
+fn sr_store(vm: &mut crate::vm::Vm, id: u32, st: &SrState) {
+    let state_id = match &st.state {
+        Some(bytes) => vm.heap.alloc(DalvikObject::Array {
+            element_type: "B".to_string(),
+            data: ArrayData::Byte(to_i8_vec(bytes)),
+        }),
+        None => 0,
+    };
+    let rem_id = if st.remainder.is_empty() {
+        0
+    } else {
+        vm.heap.alloc(DalvikObject::Array {
+            element_type: "B".to_string(),
+            data: ArrayData::Byte(to_i8_vec(&st.remainder)),
+        })
+    };
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id) {
+        fields.insert("sr_state".to_string(), state_id);
+        fields.insert("sr_rem".to_string(), rem_id);
+        fields.insert("sr_rem_count".to_string(), st.rem_count as u32);
+    }
+}
+
+fn sr_entropy() -> Vec<u8> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id() as u128;
+    let mut material = Vec::new();
+    material.extend_from_slice(&now.to_le_bytes());
+    material.extend_from_slice(&pid.to_le_bytes());
+    material.extend_from_slice(&(now ^ (pid << 64)).to_le_bytes());
+    hash_data("SHA-256", &material)[..20].to_vec()
+}
+
+fn sr_update_state(state: &mut [u8], output: &[u8]) {
+    let mut last: i32 = 1;
+    let mut zf = false;
+    for i in 0..state.len() {
+        let v = state[i] as i8 as i32 + output[i] as i8 as i32 + last;
+        let t = v as u8;
+        zf |= state[i] != t;
+        state[i] = t;
+        last = v >> 8;
+    }
+    if !zf {
+        state[0] = state[0].wrapping_add(1);
+    }
+}
+
+fn sr_engine_set_seed(st: &mut SrState, seed: &[u8]) {
+    let new_state = match &st.state {
+        Some(cur) => {
+            let mut data = cur.clone();
+            data.extend_from_slice(seed);
+            hash_data("SHA-1", &data)
+        }
+        None => hash_data("SHA-1", seed),
+    };
+    st.state = Some(new_state);
+    st.remainder = Vec::new();
+    st.rem_count = 0;
+}
+
+fn sr_engine_next_bytes(st: &mut SrState, n: usize) -> Vec<u8> {
+    if st.state.is_none() {
+        let entropy = sr_entropy();
+        st.state = Some(hash_data("SHA-1", &entropy));
+    }
+    let mut result: Vec<u8> = Vec::with_capacity(n);
+    let r = st.rem_count;
+    if r > 0 && st.remainder.len() >= r {
+        let todo = n.min(20usize.saturating_sub(r)).min(st.remainder.len() - r);
+        result.extend_from_slice(&st.remainder[r..r + todo]);
+        st.rem_count += todo;
+    }
+    while result.len() < n {
+        let cur_state = st.state.clone().unwrap_or_default();
+        let output = hash_data("SHA-1", &cur_state);
+        let mut new_state = cur_state;
+        sr_update_state(&mut new_state, &output);
+        st.state = Some(new_state);
+        let todo = (n - result.len()).min(20);
+        result.extend_from_slice(&output[..todo]);
+        st.remainder = output;
+        st.rem_count = todo % 20;
+    }
+    result
+}
+
+fn sr_next_bits(vm: &mut crate::vm::Vm, id: u32, bits: u32) -> u32 {
+    let num_bytes = ((bits + 7) / 8) as usize;
+    let mut st = sr_load(vm, id);
+    let bytes = sr_engine_next_bytes(&mut st, num_bytes);
+    sr_store(vm, id, &st);
+    let mut next: u64 = 0;
+    for &b in &bytes {
+        next = (next << 8) | b as u64;
+    }
+    let excess = num_bytes * 8 - bits as usize;
+    if excess > 0 {
+        (next >> excess) as u32
+    } else {
+        next as u32
     }
 }
 
