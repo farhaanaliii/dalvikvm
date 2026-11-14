@@ -8,6 +8,97 @@ use crate::vm::{ArrayData, DalvikObject, NativeResource, Vm};
 use super::common::{get_file_path, objects_equal};
 use super::context::NativeContext;
 
+fn properties_unescape(chars: &[char]) -> Result<String, String> {
+    let mut out = String::with_capacity(chars.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        i += 1;
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        if i >= chars.len() {
+            break;
+        }
+        let e = chars[i];
+        i += 1;
+        match e {
+            't' => out.push('\t'),
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            'f' => out.push('\u{c}'),
+            'u' => {
+                while i < chars.len() && chars[i] == 'u' {
+                    i += 1;
+                }
+                if i + 4 > chars.len() {
+                    return Err("java.lang.IllegalArgumentException: Malformed \\uxxxx encoding.".to_string());
+                }
+                let hex: String = chars[i..i + 4].iter().collect();
+                let code = u32::from_str_radix(&hex, 16).map_err(|_| "java.lang.IllegalArgumentException: Malformed \\uxxxx encoding.".to_string())?;
+                i += 4;
+                out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+            }
+            _ => out.push(e),
+        }
+    }
+    Ok(out)
+}
+
+fn parse_properties_line(line: &str) -> Result<(String, String), String> {
+    let chars: Vec<char> = line.chars().collect();
+    let limit = chars.len();
+    let mut key_len = limit;
+    let mut value_start = limit;
+    let mut has_sep = false;
+    let mut preceding_backslash = false;
+    let mut i = 0;
+    while i < limit {
+        let c = chars[i];
+        if (c == '=' || c == ':') && !preceding_backslash {
+            key_len = i;
+            value_start = i + 1;
+            has_sep = true;
+            break;
+        }
+        if (c == ' ' || c == '\t' || c == '\u{c}') && !preceding_backslash {
+            key_len = i;
+            value_start = i + 1;
+            break;
+        }
+        if c == '\\' {
+            preceding_backslash = !preceding_backslash;
+        } else {
+            preceding_backslash = false;
+        }
+        i += 1;
+        if i == limit {
+            key_len = limit;
+            value_start = limit;
+        }
+    }
+    while value_start < limit {
+        let c = chars[value_start];
+        if c != ' ' && c != '\t' && c != '\u{c}' {
+            if !has_sep && (c == '=' || c == ':') {
+                value_start += 1;
+                has_sep = true;
+                continue;
+            }
+            break;
+        }
+        value_start += 1;
+    }
+    let mut start = 0;
+    while start < key_len && (chars[start] == ' ' || chars[start] == '\t' || chars[start] == '\u{c}') {
+        start += 1;
+    }
+    let key = properties_unescape(&chars[start..key_len])?;
+    let value = properties_unescape(&chars[value_start..limit])?;
+    Ok((key, value))
+}
+
 fn compare_objects(vm: &mut Vm, comp_id: u32, a: u32, b: u32) -> std::cmp::Ordering {
     if a == b {
         return std::cmp::Ordering::Equal;
@@ -1597,26 +1688,38 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let count = fields.get("count").copied().unwrap_or(0);
                 fields.insert("pos".to_string(), count);
             }
-            let text = String::from_utf8_lossy(&bytes);
-            for raw_line in text.lines() {
-                let line = raw_line.trim();
-                if line.is_empty() || line.starts_with('#') || line.starts_with('!') {
+            let text: String = bytes.iter().map(|&b| b as char).collect();
+            let mut physical = text.split('\n').peekable();
+            while let Some(first) = physical.next() {
+                let mut line = first.strip_suffix('\r').unwrap_or(first).to_string();
+                let lead = line.len() - line.trim_start_matches([' ', '\t', '\u{c}']).len();
+                let first_non_ws = line[lead..].chars().next();
+                if first_non_ws.is_none() || first_non_ws == Some('#') || first_non_ws == Some('!') {
                     continue;
                 }
-                let mut sep_pos = None;
-                for (idx, c) in line.char_indices() {
-                    if c == '=' || c == ':' {
-                        sep_pos = Some((idx, idx + 1));
+                loop {
+                    let trailing = line.chars().rev().take_while(|&c| c == '\\').count();
+                    if trailing % 2 == 1 {
+                        line.pop();
+                        match physical.next() {
+                            Some(next) => {
+                                let next = next.strip_suffix('\r').unwrap_or(next);
+                                line.push_str(next.trim_start_matches([' ', '\t', '\u{c}']));
+                            }
+                            None => break,
+                        }
+                    } else {
                         break;
                     }
                 }
-                let (k, v) = match sep_pos {
-                    Some((k_end, v_start)) => (line[..k_end].trim(), line[v_start..].trim()),
-                    None => (line, ""),
-                };
-                let k_id = ctx.vm.heap.alloc_string(k);
-                let v_id = ctx.vm.heap.alloc_string(v);
-                ctx.vm.map_put(this_id, k_id, v_id);
+                match parse_properties_line(&line) {
+                    Ok((k, v)) => {
+                        let k_id = ctx.vm.heap.alloc_string(&k);
+                        let v_id = ctx.vm.heap.alloc_string(&v);
+                        ctx.vm.map_put(this_id, k_id, v_id);
+                    }
+                    Err(e) => return Some(Err(e)),
+                }
             }
             Some(Ok(None))
         }
