@@ -1704,9 +1704,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 });
                 entry_ids.push(eid);
             }
+            let mut set_fields = std::collections::HashMap::new();
+            set_fields.insert("map_id".to_string(), this_id);
             let set_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/HashSet;".to_string(),
-                fields: std::collections::HashMap::new(),
+                fields: set_fields,
             });
             ctx.vm.set_extend_exact(set_id, &entry_ids);
             Some(Ok(Some(set_id as u64)))
@@ -1732,9 +1734,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 Vec::new()
             };
+            let mut set_fields = std::collections::HashMap::new();
+            set_fields.insert("map_id".to_string(), this_id);
             let set_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/HashSet;".to_string(),
-                fields: std::collections::HashMap::new(),
+                fields: set_fields,
             });
             ctx.vm.set_extend_exact(set_id, &keys);
             Some(Ok(Some(set_id as u64)))
@@ -2203,6 +2207,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 sfields.insert(format!("elem_{}", n), *v);
             }
             sfields.insert("_size".to_string(), vals.len() as u32);
+            sfields.insert("map_id".to_string(), this_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/ArrayList;".to_string(),
                 fields: sfields,
@@ -3894,23 +3899,45 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     fields.insert("cursor".to_string(), remove_idx);
                     fields.insert("lastret".to_string(), u32::MAX);
                 }
+                let view_map_id = match ctx.vm.heap.get(target_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get("map_id").copied().unwrap_or(0),
+                    _ => 0,
+                };
                 if let Some(set) = ctx.vm.native_sets.get(&target_id) {
                     if let Some(&elem) = set.entries.get(remove_idx as usize) {
+                        if view_map_id != 0 {
+                            let key = match ctx.vm.heap.get(elem) {
+                                Some(DalvikObject::Instance { fields, .. }) => fields.get("key").copied().unwrap_or(elem),
+                                _ => elem,
+                            };
+                            ctx.vm.map_remove(view_map_id, key);
+                        }
                         ctx.vm.set_remove(target_id, elem);
                     }
                 } else if let Some(map) = ctx.vm.native_maps.get(&target_id) {
                     if let Some(&(key, _)) = map.entries.get(remove_idx as usize) {
                         ctx.vm.map_remove(target_id, key);
                     }
-                } else if let Some(DalvikObject::Instance { fields: target_fields, .. }) = ctx.vm.heap.get_mut(target_id) {
-                    let size = target_fields.get("_size").copied().unwrap_or(0);
+                } else {
+                    let (size, removed_val) = match ctx.vm.heap.get(target_id) {
+                        Some(DalvikObject::Instance { fields, .. }) => (fields.get("_size").copied().unwrap_or(0), fields.get(&format!("elem_{}", remove_idx)).copied().unwrap_or(0)),
+                        _ => (0, 0),
+                    };
                     if remove_idx < size {
-                        for i in remove_idx..size.saturating_sub(1) {
-                            let next_val = target_fields.get(&format!("elem_{}", i + 1)).copied().unwrap_or(0);
-                            target_fields.insert(format!("elem_{}", i), next_val);
+                        if view_map_id != 0 {
+                            let found_key = ctx.vm.native_maps.get(&view_map_id).and_then(|m| m.entries.iter().find(|&&(_, v)| v == removed_val).map(|&(k, _)| k));
+                            if let Some(key) = found_key {
+                                ctx.vm.map_remove(view_map_id, key);
+                            }
                         }
-                        target_fields.remove(&format!("elem_{}", size - 1));
-                        target_fields.insert("_size".to_string(), size - 1);
+                        if let Some(DalvikObject::Instance { fields: target_fields, .. }) = ctx.vm.heap.get_mut(target_id) {
+                            for i in remove_idx..size.saturating_sub(1) {
+                                let next_val = target_fields.get(&format!("elem_{}", i + 1)).copied().unwrap_or(0);
+                                target_fields.insert(format!("elem_{}", i), next_val);
+                            }
+                            target_fields.remove(&format!("elem_{}", size - 1));
+                            target_fields.insert("_size".to_string(), size - 1);
+                        }
                     }
                 }
             }
