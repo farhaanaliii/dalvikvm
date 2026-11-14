@@ -27,6 +27,22 @@ fn double_compare(a: f64, b: f64) -> i32 {
     a_bits.cmp(&b_bits) as i32
 }
 
+fn java_float_text(s: &str) -> &str {
+    let t = s.trim();
+    match t.chars().last() {
+        Some('f') | Some('F') | Some('d') | Some('D') => &t[..t.len() - 1],
+        _ => t,
+    }
+}
+
+fn parse_java_double(s: &str) -> Option<f64> {
+    java_float_text(s).parse::<f64>().ok()
+}
+
+fn parse_java_float(s: &str) -> Option<f32> {
+    java_float_text(s).parse::<f32>().ok()
+}
+
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     let clean = ctx.class.trim_matches(['L', ';']);
     match (clean, ctx.method) {
@@ -45,8 +61,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(ctx.arg_u64(0)))
         }
         ("java/lang/Double", "valueOf") => {
-            let low = ctx.arg(0);
-            let high = ctx.arg(1);
+            let (low, high) = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
+                let s = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("");
+                match parse_java_double(s) {
+                    Some(v) => (v.to_bits() as u32, (v.to_bits() >> 32) as u32),
+                    None => return Some(Err(format!("java.lang.NumberFormatException: For input string: \"{}\"", s))),
+                }
+            } else {
+                (ctx.arg(0), ctx.arg(1))
+            };
             let mut fields = HashMap::new();
             fields.insert("value".to_string(), low);
             fields.insert("value_high".to_string(), high);
@@ -55,6 +78,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields,
             });
             Some(ctx.ok_val(id as u64))
+        }
+        ("java/lang/Double", "parseDouble") => {
+            let s_id = ctx.arg(0);
+            let s = ctx.vm.heap.get_string(s_id).unwrap_or("");
+            match parse_java_double(s) {
+                Some(v) => Some(ctx.ok_val(v.to_bits())),
+                None => Some(Err(format!("java.lang.NumberFormatException: For input string: \"{}\"", s))),
+            }
         }
         ("java/lang/Double", "doubleValue") => {
             let this_id = ctx.arg(0);
@@ -85,7 +116,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(bits as u64))
         }
         ("java/lang/Float", "valueOf") => {
-            let bits = ctx.arg(0);
+            let bits = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
+                let s = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("");
+                match parse_java_float(s) {
+                    Some(v) => v.to_bits(),
+                    None => return Some(Err(format!("java.lang.NumberFormatException: For input string: \"{}\"", s))),
+                }
+            } else {
+                ctx.arg(0)
+            };
             let mut fields = HashMap::new();
             fields.insert("value".to_string(), bits);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -93,6 +132,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields,
             });
             Some(ctx.ok_val(id as u64))
+        }
+        ("java/lang/Float", "parseFloat") => {
+            let s_id = ctx.arg(0);
+            let s = ctx.vm.heap.get_string(s_id).unwrap_or("");
+            match parse_java_float(s) {
+                Some(v) => Some(ctx.ok_val(v.to_bits() as u64)),
+                None => Some(Err(format!("java.lang.NumberFormatException: For input string: \"{}\"", s))),
+            }
         }
         ("java/lang/Float", "floatValue") => {
             let this_id = ctx.arg(0);
@@ -104,7 +151,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/lang/Integer", "valueOf") => {
-            let val = ctx.arg(0);
+            let val = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
+                let s = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("");
+                let radix = ctx.args.get(1).copied().unwrap_or(10);
+                match i32::from_str_radix(s.trim(), radix) {
+                    Ok(v) => v as u32,
+                    Err(_) => return Some(Err(format!("java.lang.NumberFormatException: For input string: \"{}\"", s))),
+                }
+            } else {
+                ctx.arg(0)
+            };
             let cache_key = ("Ljava/lang/Integer;", val as u64);
             if (-128..=127).contains(&(val as i32)) {
                 if let Some(&cached) = ctx.vm.heap.valueof_cache.get(&cache_key) {
@@ -414,8 +470,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_string(&val.to_string()))
         }
         ("java/lang/Long", "valueOf") => {
-            let low = ctx.arg(0);
-            let high = ctx.arg(1);
+            let (low, high) = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
+                let s = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("");
+                let radix = ctx.args.get(1).copied().unwrap_or(10);
+                match i64::from_str_radix(s.trim(), radix) {
+                    Ok(v) => (v as u64 as u32, (v as u64 >> 32) as u32),
+                    Err(_) => return Some(Err(format!("java.lang.NumberFormatException: For input string: \"{}\"", s))),
+                }
+            } else {
+                (ctx.arg(0), ctx.arg(1))
+            };
             let bits = (low as u64) | ((high as u64) << 32);
             let cache_key = ("Ljava/lang/Long;", bits);
             if (-128..=127).contains(&(bits as i64)) {
@@ -458,7 +522,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/lang/Boolean", "valueOf") => {
-            let val = if ctx.arg(0) != 0 { 1 } else { 0 };
+            let val = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
+                let s = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("");
+                if s.eq_ignore_ascii_case("true") { 1 } else { 0 }
+            } else if ctx.arg(0) != 0 { 1 } else { 0 };
             let cache_key = ("Ljava/lang/Boolean;", val as u64);
             if let Some(&cached) = ctx.vm.heap.valueof_cache.get(&cache_key) {
                 return Some(ctx.ok_val(cached as u64));
@@ -497,12 +564,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/Byte", "valueOf") => {
             let arg0 = ctx.arg(0);
-            let b = match ctx.vm.heap.get(arg0) {
-                Some(DalvikObject::String(s)) => {
-                    let radix = ctx.args.get(1).copied().unwrap_or(10);
-                    i8::from_str_radix(s.trim(), radix).unwrap_or(0) as u8 as u32
-                }
-                _ => (arg0 as i8 as u8) as u32,
+            let b = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
+                let radix = ctx.args.get(1).copied().unwrap_or(10);
+                let s = ctx.vm.heap.get_string(arg0).unwrap_or("");
+                i8::from_str_radix(s.trim(), radix).unwrap_or(0) as u8 as u32
+            } else {
+                (arg0 as i8 as u8) as u32
             };
             let cache_key = ("Ljava/lang/Byte;", b as u64);
             if let Some(&cached) = ctx.vm.heap.valueof_cache.get(&cache_key) {
@@ -555,12 +622,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/Short", "valueOf") => {
             let arg0 = ctx.arg(0);
-            let s_val = match ctx.vm.heap.get(arg0) {
-                Some(DalvikObject::String(s)) => {
-                    let radix = ctx.args.get(1).copied().unwrap_or(10);
-                    i16::from_str_radix(s.trim(), radix).unwrap_or(0) as u16 as u32
-                }
-                _ => (arg0 as i16 as u16) as u32,
+            let s_val = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
+                let radix = ctx.args.get(1).copied().unwrap_or(10);
+                let s = ctx.vm.heap.get_string(arg0).unwrap_or("");
+                i16::from_str_radix(s.trim(), radix).unwrap_or(0) as u16 as u32
+            } else {
+                (arg0 as i16 as u16) as u32
             };
             let cacheable = s_val <= 127 || s_val >= 65408;
             let cache_key = ("Ljava/lang/Short;", s_val as u64);
