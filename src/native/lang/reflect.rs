@@ -58,6 +58,95 @@ fn read_field_val(vm: &Vm, obj_id: u32, fname: &str, dclass: &str, mods: u32) ->
     }
 }
 
+fn wrapper_prim(vm: &Vm, val_id: u32) -> Option<char> {
+    match vm.heap.get(val_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => match class_name.as_str() {
+            "Ljava/lang/Boolean;" => Some('Z'),
+            "Ljava/lang/Byte;" => Some('B'),
+            "Ljava/lang/Character;" => Some('C'),
+            "Ljava/lang/Short;" => Some('S'),
+            "Ljava/lang/Integer;" => Some('I'),
+            "Ljava/lang/Long;" => Some('J'),
+            "Ljava/lang/Float;" => Some('F'),
+            "Ljava/lang/Double;" => Some('D'),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn prim_widens_to(from: char, to: char) -> bool {
+    if from == to {
+        return true;
+    }
+    matches!(
+        (from, to),
+        ('B', 'S') | ('B', 'I') | ('B', 'J') | ('B', 'F') | ('B', 'D')
+            | ('S', 'I') | ('S', 'J') | ('S', 'F') | ('S', 'D')
+            | ('C', 'I') | ('C', 'J') | ('C', 'F') | ('C', 'D')
+            | ('I', 'J') | ('I', 'F') | ('I', 'D')
+            | ('J', 'F') | ('J', 'D')
+            | ('F', 'D')
+    )
+}
+
+fn value_class_desc(vm: &Vm, val_id: u32) -> String {
+    match vm.heap.get(val_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+        Some(DalvikObject::String(_)) => "Ljava/lang/String;".to_string(),
+        Some(DalvikObject::Class(_)) => "Ljava/lang/Class;".to_string(),
+        Some(DalvikObject::Array { element_type, .. }) => format!("[{}", element_type),
+        _ => String::new(),
+    }
+}
+
+fn validate_field_set(vm: &Vm, ftype: &str, val_id: u32) -> Option<String> {
+    if ftype.len() == 1 {
+        let target = ftype.chars().next().unwrap_or(' ');
+        if val_id == 0 {
+            return Some(format!("java.lang.IllegalArgumentException: Can not set {} field to null", ftype));
+        }
+        return match wrapper_prim(vm, val_id) {
+            Some(from) if prim_widens_to(from, target) => None,
+            _ => Some(format!("java.lang.IllegalArgumentException: Can not set {} field to {}", ftype, value_class_desc(vm, val_id))),
+        };
+    }
+    if (ftype.starts_with('L') || ftype.starts_with('[')) && val_id != 0 {
+        if ftype == "Ljava/lang/Object;" {
+            return None;
+        }
+        let mut cur = value_class_desc(vm, val_id);
+        if cur == ftype {
+            return None;
+        }
+        if cur == "Ljava/lang/String;" || wrapper_prim(vm, val_id).is_some() {
+            let iface_ok = matches!(ftype, "Ljava/lang/CharSequence;" | "Ljava/lang/Comparable;" | "Ljava/io/Serializable;")
+                || (ftype == "Ljava/lang/Number;" && matches!(wrapper_prim(vm, val_id), Some('B') | Some('S') | Some('I') | Some('J') | Some('F') | Some('D')));
+            if iface_ok {
+                return None;
+            }
+            return Some(format!("java.lang.IllegalArgumentException: Can not set {} field to {}", ftype, cur));
+        }
+        for _ in 0..32 {
+            let mut next = None;
+            for dex in &vm.dex_files {
+                if let Some(def) = dex.find_class(&cur) {
+                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
+                        next = dex.get_type_name(def.superclass_idx).map(|s| s.to_string());
+                    }
+                    break;
+                }
+            }
+            match next {
+                Some(s) if s == ftype => return None,
+                Some(s) => cur = s,
+                None => return None,
+            }
+        }
+    }
+    None
+}
+
 fn write_field_val(
     vm: &mut Vm,
     obj_id: u32,
@@ -428,7 +517,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let obj_id = ctx.arg(1);
             let val_id = ctx.arg(2);
-            let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
+            let (fname, dclass, ftype, mods) = field_info(ctx.vm, this_id);
+            if let Some(err) = validate_field_set(ctx.vm, &ftype, val_id) {
+                return Some(Err(err));
+            }
             let (low, high, is_wide) = match ctx.vm.heap.get(val_id) {
                 Some(DalvikObject::Instance { class_name, fields }) => match class_name.as_str() {
                     "Ljava/lang/Boolean;"
