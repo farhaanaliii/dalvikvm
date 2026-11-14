@@ -3071,6 +3071,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let idx = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                if idx >= size {
+                    return Some(Err(format!("java.lang.IndexOutOfBoundsException: Index {} out of bounds for length {}", idx, size)));
+                }
                 let val = fields.get(&format!("elem_{}", idx)).copied().unwrap_or(0);
                 return Some(Ok(Some(val as u64)));
             }
@@ -3084,6 +3088,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let idx = ctx.arg(1);
             let elem = ctx.arg(2);
+            let size = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("_size").copied().unwrap_or(0),
+                _ => 0,
+            };
+            if idx >= size {
+                return Some(Err(format!("java.lang.IndexOutOfBoundsException: Index {} out of bounds for length {}", idx, size)));
+            }
             let key = format!("elem_{}", idx);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 let old_val = fields.insert(key, elem).unwrap_or(0);
