@@ -8,6 +8,11 @@ ctor-params: 1
 ctor-args: 42
 invoke: hi bob
 invoke-prim: 7
+invoke-long: 5000000007
+invoke-double: 3.375
+invoke-mix: 3:9000000000:x
+invoke-static-long: 4000000002
+ctor-long: 6000000000
 method-meta: greet ret=String params=1
 private-method: hidden!
 field-get: 11

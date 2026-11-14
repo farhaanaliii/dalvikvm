@@ -178,7 +178,8 @@ pub fn invoke_instance_method(
                     if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
                         if name == method_name {
                             name_matches += 1;
-                            if proto.parameters.len() + 1 == expected_arity {
+                            let param_slots = proto.parameters.iter().map(|&t| match dex.get_type_name(t as u32) { Some("J") | Some("D") => 2, _ => 1 }).sum::<usize>();
+                            if param_slots + 1 == expected_arity {
                                 if let Some(code) = m.code.clone() {
                                     found = Some((di, cname.clone(), proto.clone(), code));
                                     break;

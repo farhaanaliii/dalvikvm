@@ -102,15 +102,28 @@ fn return_desc_of(vm: &Vm, method_id: u32) -> String {
 }
 
 fn unbox_args(vm: &Vm, param_descs: &[String], args: &[u32]) -> Vec<u32> {
-    args.iter().enumerate().map(|(i, &a)| {
+    let mut out = Vec::with_capacity(args.len());
+    for (i, &a) in args.iter().enumerate() {
+        let wide = matches!(param_descs.get(i).map(String::as_str), Some("J") | Some("D"));
         match param_descs.get(i) {
             Some(d) if d.len() == 1 => match vm.heap.get(a) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(a),
-                _ => a,
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    out.push(fields.get("value").copied().unwrap_or(a));
+                    if wide {
+                        out.push(fields.get("value_high").copied().unwrap_or(0));
+                    }
+                }
+                _ => {
+                    out.push(a);
+                    if wide {
+                        out.push(0);
+                    }
+                }
             },
-            _ => a,
+            _ => out.push(a),
         }
-    }).collect()
+    }
+    out
 }
 
 fn box_result(vm: &mut Vm, ret_desc: &str, raw: u64) -> u64 {

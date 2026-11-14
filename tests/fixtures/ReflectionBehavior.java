@@ -4,10 +4,17 @@ public class ReflectionBehavior {
         public int pubField = 11;
         private String privField = "secret";
         public static int counter = 5;
+        public long longField;
         public Target() {}
         public Target(int x) { pubField = x; }
+        public Target(long v) { longField = v; }
+        public long getLong() { return longField; }
         public String greet(String who) { return "hi " + who; }
         public int add(int a, int b) { return a + b; }
+        public long addLong(long a, long b) { return a + b; }
+        public double mul(double a, double b) { return a * b; }
+        public String mix(int i, long l, String s) { return i + ":" + l + ":" + s; }
+        public static long staticAddLong(long a, long b) { return a + b; }
         private String hidden() { return "hidden!"; }
         public String getPriv() { return privField; }
     }
@@ -33,6 +40,17 @@ public class ReflectionBehavior {
         System.out.println("invoke: " + m.invoke(o, "bob"));
         Method add = c.getMethod("add", int.class, int.class);
         System.out.println("invoke-prim: " + add.invoke(o, 3, 4));
+        Method addLong = c.getMethod("addLong", long.class, long.class);
+        System.out.println("invoke-long: " + addLong.invoke(o, 5000000000L, 7L));
+        Method mul = c.getMethod("mul", double.class, double.class);
+        System.out.println("invoke-double: " + mul.invoke(o, 1.5, 2.25));
+        Method mix = c.getMethod("mix", int.class, long.class, String.class);
+        System.out.println("invoke-mix: " + mix.invoke(o, 3, 9000000000L, "x"));
+        Method sadd = c.getMethod("staticAddLong", long.class, long.class);
+        System.out.println("invoke-static-long: " + sadd.invoke(null, 4000000000L, 2L));
+        Constructor<Target> lctor = Target.class.getDeclaredConstructor(long.class);
+        Target lt = lctor.newInstance(6000000000L);
+        System.out.println("ctor-long: " + lt.getLong());
         System.out.println("method-meta: " + m.getName() + " ret=" + m.getReturnType().getSimpleName() + " params=" + m.getParameterCount());
         Method hid = c.getDeclaredMethod("hidden");
         hid.setAccessible(true);
