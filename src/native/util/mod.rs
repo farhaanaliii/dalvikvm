@@ -131,6 +131,19 @@ fn get_collection_items(vm: &mut Vm, coll_id: u32) -> Vec<u32> {
     items
 }
 
+fn collection_contains_value(vm: &mut Vm, needle: u32, item: u32) -> bool {
+    if needle == item {
+        return true;
+    }
+    if needle == 0 {
+        return false;
+    }
+    match invoke_instance_method(vm, needle, "equals", &[item]) {
+        Ok(v) => v != 0,
+        Err(_) => false,
+    }
+}
+
 fn get_matcher_regex_and_text(
     vm: &Vm,
     matcher_id: u32,
@@ -3087,19 +3100,21 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => false,
             };
             if has_fast_size {
+                let mut vals = Vec::new();
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                     let size = fields.get("_size").copied().unwrap_or(0);
                     for i in 0..size {
                         if let Some(&val) = fields.get(&format!("elem_{}", i)) {
-                            if objects_equal(ctx.vm, val, target_id) {
-                                return Some(Ok(Some(1)));
-                            }
+                            vals.push(val);
                         }
                     }
                 }
+                if vals.into_iter().any(|val| collection_contains_value(ctx.vm, target_id, val)) {
+                    return Some(Ok(Some(1)));
+                }
             } else {
                 let items = get_collection_items(ctx.vm, this_id);
-                if items.into_iter().any(|val| objects_equal(ctx.vm, val, target_id)) {
+                if items.into_iter().any(|val| collection_contains_value(ctx.vm, target_id, val)) {
                     return Some(Ok(Some(1)));
                 }
             }
@@ -3125,11 +3140,49 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let coll_id = ctx.arg(1);
             let other_items = get_collection_items(ctx.vm, coll_id);
-            let this_items = get_collection_items(ctx.vm, this_id);
             let all_contained = other_items.into_iter().all(|item| {
-                this_items.iter().any(|&val| objects_equal(ctx.vm, val, item))
+                match invoke_instance_method(ctx.vm, this_id, "contains", &[item]) {
+                    Ok(v) => v != 0,
+                    Err(_) => false,
+                }
             });
             Some(Ok(Some(if all_contained { 1 } else { 0 })))
+        }
+        ("java/util/List", "indexOf")
+        | ("java/util/ArrayList", "indexOf")
+        | ("java/util/Vector", "indexOf")
+        | ("java/util/Stack", "indexOf")
+        | ("java/util/LinkedList", "indexOf")
+        | ("java/util/AbstractList", "indexOf") => {
+            let this_id = ctx.this();
+            let target_id = ctx.arg(1);
+            let items = get_collection_items(ctx.vm, this_id);
+            let mut found = -1i32;
+            for (i, val) in items.into_iter().enumerate() {
+                if collection_contains_value(ctx.vm, target_id, val) {
+                    found = i as i32;
+                    break;
+                }
+            }
+            Some(Ok(Some(found as u32 as u64)))
+        }
+        ("java/util/List", "lastIndexOf")
+        | ("java/util/ArrayList", "lastIndexOf")
+        | ("java/util/Vector", "lastIndexOf")
+        | ("java/util/Stack", "lastIndexOf")
+        | ("java/util/LinkedList", "lastIndexOf")
+        | ("java/util/AbstractList", "lastIndexOf") => {
+            let this_id = ctx.this();
+            let target_id = ctx.arg(1);
+            let items = get_collection_items(ctx.vm, this_id);
+            let mut found = -1i32;
+            for (i, val) in items.into_iter().enumerate().rev() {
+                if collection_contains_value(ctx.vm, target_id, val) {
+                    found = i as i32;
+                    break;
+                }
+            }
+            Some(Ok(Some(found as u32 as u64)))
         }
         ("java/util/List", "equals")
         | ("java/util/ArrayList", "equals")
