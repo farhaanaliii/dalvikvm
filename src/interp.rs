@@ -1932,6 +1932,15 @@ fn is_exception_subclass(ex: &str, target: &str) -> bool {
         return true;
     }
 
+    let is_index_oob = matches!(
+        ex_clean.as_str(),
+        "java.lang.StringIndexOutOfBoundsException" | "java.lang.ArrayIndexOutOfBoundsException"
+    );
+
+    if is_index_oob && target_clean == "java.lang.IndexOutOfBoundsException" {
+        return true;
+    }
+
     let is_io = matches!(
         ex_clean.as_str(),
         "java.io.IOException"
