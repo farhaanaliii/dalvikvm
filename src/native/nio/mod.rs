@@ -571,6 +571,30 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(Some(this_id as u64)))
         }
+        ("java/nio/ByteBuffer", "compact") => {
+            let this_id = ctx.this();
+            let (arr_id, offset, position, limit, capacity) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("_array").copied().unwrap_or(0),
+                    fields.get("_offset").copied().unwrap_or(0),
+                    fields.get("_position").copied().unwrap_or(0),
+                    fields.get("_limit").copied().unwrap_or(0),
+                    fields.get("_capacity").copied().unwrap_or(0),
+                ),
+                _ => return Some(Ok(Some(0))),
+            };
+            let count = limit.saturating_sub(position) as usize;
+            let src_start = (offset + position) as usize;
+            let dst_start = offset as usize;
+            if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(arr_id) {
+                b.copy_within(src_start..src_start + count, dst_start);
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("_position".to_string(), count as u32);
+                fields.insert("_limit".to_string(), capacity);
+            }
+            Some(Ok(Some(this_id as u64)))
+        }
         ("java/nio/ByteBuffer", "slice") => {
             let this_id = ctx.this();
             let (arr_id, offset, position, limit, le) = match ctx.vm.heap.get(this_id) {
