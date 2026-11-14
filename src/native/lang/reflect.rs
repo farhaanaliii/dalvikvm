@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use crate::interp::{execute_method, invoke_instance_method};
 use crate::native::context::NativeContext;
 use crate::vm::{ArrayData, DalvikObject, Vm};
+use crate::native::common::clean_class_name;
 
 fn field_info(vm: &Vm, field_id: u32) -> (String, String, String, u32) {
     match vm.heap.get(field_id) {
@@ -181,7 +182,7 @@ fn write_field_val(
 }
 
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
-    let clean = ctx.class.trim_matches(['L', ';']);
+    let clean = clean_class_name(ctx.class);
     match (clean, ctx.method) {
         ("java/lang/reflect/Array", "newInstance") => {
             let comp_type_id = ctx.arg(0);
@@ -583,7 +584,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => 0,
             };
             let name = match ctx.vm.heap.get(dclass_id) {
-                Some(DalvikObject::Class(desc)) => desc.trim_matches(['L', ';']).replace('/', "."),
+                Some(DalvikObject::Class(desc)) => clean_class_name(desc).replace('/', "."),
                 _ => "java.lang.Object".to_string(),
             };
             let id = ctx.vm.heap.alloc_string(&name);
@@ -821,7 +822,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             }
             if let Some(DalvikObject::Class(desc)) = ctx.vm.heap.get(this_id) {
-                let name = desc.trim_matches(['L', ';']).replace('/', ".");
+                let name = clean_class_name(desc).replace('/', ".");
                 let id = ctx.vm.heap.alloc_string(&name);
                 return Some(ctx.ok_val(id as u64));
             }

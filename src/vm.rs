@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::fast_hash::{FastHashMap, FastHashSet};
 use crate::dex::{CodeItem, DexFile, ProtoId};
 use crate::opcode::{decode_insn, describe_insn};
+use crate::native::common::clean_class_name;
 
 pub type ObjectId = u32;
 
@@ -1865,7 +1866,7 @@ impl Vm {
     }
 
     pub fn resolve_location(&self, class_name: &str, debug_info_off: u32, pc: usize) -> (String, Option<u32>) {
-        let clean_cls = class_name.trim_matches(['L', ';']).replace('/', ".");
+        let clean_cls = clean_class_name(class_name).replace('/', ".");
         for dex in &self.dex_files {
             if let Some(src) = dex.get_source_file(class_name) {
                 let line = if debug_info_off != 0 {
@@ -1886,7 +1887,7 @@ impl Vm {
     }
 
     pub fn format_frame_info(&self, class_name: &str, method_name: &str, debug_info_off: u32, pc: usize) -> String {
-        let clean_cls = class_name.trim_matches(['L', ';']).replace('/', ".");
+        let clean_cls = clean_class_name(class_name).replace('/', ".");
         let (source_file, line_num) = self.resolve_location(class_name, debug_info_off, pc);
         let loc = match line_num {
             Some(line) => format!("{}:{}", source_file, line),
@@ -1919,7 +1920,7 @@ impl Vm {
         let mut visited = std::collections::HashSet::new();
         while curr_id != 0 && depth < 20 && visited.insert(curr_id) {
             if let Some(DalvikObject::Instance { class_name, fields }) = self.heap.get(curr_id) {
-                let clean_cls = class_name.trim_matches(['L', ';']).replace('/', ".");
+                let clean_cls = clean_class_name(class_name).replace('/', ".");
                 let msg = fields.get("detailMessage")
                     .or_else(|| fields.get("message"))
                     .and_then(|&mid| self.heap.get_string(mid))
@@ -1963,7 +1964,7 @@ impl Vm {
         sig: Option<&str>,
         shorty: &str,
     ) {
-        let clean_cls = class_name.trim_matches(['L', ';']).replace('/', ".");
+        let clean_cls = clean_class_name(class_name).replace('/', ".");
         let sig_str = sig.unwrap_or(shorty);
         let key = format!("{}.{}{}", clean_cls, method_name, sig_str);
         let entry = self.unimplemented_natives.entry(key).or_insert_with(|| {
@@ -2065,15 +2066,15 @@ impl Vm {
                     format!("0x{:08x} [String: \"{}\"]", r, preview.replace('\n', "\\n"))
                 }
                 DalvikObject::Instance { class_name, .. } => {
-                    let clean = class_name.trim_matches(['L', ';']).replace('/', ".");
+                    let clean = clean_class_name(class_name).replace('/', ".");
                     format!("0x{:08x} [Instance: {}]", r, clean)
                 }
                 DalvikObject::Array { element_type, data } => {
-                    let clean = element_type.trim_matches(['L', ';']).replace('/', ".");
+                    let clean = clean_class_name(element_type).replace('/', ".");
                     format!("0x{:08x} [Array<{}> len={}]", r, clean, data.len())
                 }
                 DalvikObject::Class(c) => {
-                    let clean = c.trim_matches(['L', ';']).replace('/', ".");
+                    let clean = clean_class_name(c).replace('/', ".");
                     format!("0x{:08x} [Class: {}]", r, clean)
                 }
                 DalvikObject::Native(res) => {
@@ -2091,7 +2092,7 @@ impl Vm {
             .unwrap_or_default();
         let at = format!(
             "{}.{}{}",
-            frame.class_name.trim_matches(['L', ';']).replace('/', "."),
+            clean_class_name(frame.class_name).replace('/', "."),
             frame.method_name,
             sig
         );
@@ -2299,7 +2300,7 @@ impl Vm {
         let desc = if class_name.starts_with('L') && class_name.ends_with(';') {
             std::borrow::Cow::Borrowed(class_name)
         } else {
-            let clean = class_name.trim_matches(['L', ';']);
+            let clean = clean_class_name(class_name);
             std::borrow::Cow::Owned(format!("L{};", clean.replace('.', "/")))
         };
         if let Some(slot_map) = self.class_field_layouts.get(desc.as_ref()) {
@@ -2315,7 +2316,7 @@ impl Vm {
         let desc = if class_name.starts_with('L') && class_name.ends_with(';') {
             std::borrow::Cow::Borrowed(class_name)
         } else {
-            let clean = class_name.trim_matches(['L', ';']);
+            let clean = clean_class_name(class_name);
             std::borrow::Cow::Owned(format!("L{};", clean.replace('.', "/")))
         };
         if let Some(&count) = self.class_instance_field_counts.get(desc.as_ref()) {
@@ -2385,7 +2386,7 @@ impl Vm {
         let curr_desc = if class_name.starts_with('L') && class_name.ends_with(';') {
             Cow::Borrowed(class_name)
         } else {
-            let clean = class_name.trim_matches(['L', ';']);
+            let clean = clean_class_name(class_name);
             Cow::Owned(format!("L{};", clean.replace('.', "/")))
         };
 
@@ -2443,7 +2444,7 @@ impl Vm {
                 }
             }
         }
-        let clean = class_name.trim_matches(['L', ';']);
+        let clean = clean_class_name(class_name);
         let canonical = format!("L{};", clean.replace('.', "/"));
         if let Some(val) = self.static_fields
             .get(&canonical)
@@ -2477,7 +2478,7 @@ impl Vm {
         let canonical = if class_name.starts_with('L') && class_name.ends_with(';') {
             class_name.to_string()
         } else {
-            let clean = class_name.trim_matches(['L', ';']);
+            let clean = clean_class_name(class_name);
             format!("L{};", clean.replace('.', "/"))
         };
         let target_cls = self.find_static_field_declaring_class(&canonical, field_name)

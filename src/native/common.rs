@@ -167,7 +167,7 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
     }
     match (heap.get(a), heap.get(b)) {
         (Some(DalvikObject::Class(s1)), Some(DalvikObject::Class(s2))) => {
-            s1.trim_matches(['L', ';']).replace('.', "/") == s2.trim_matches(['L', ';']).replace('.', "/")
+            clean_class_name(&s1).replace('.', "/") == clean_class_name(&s2).replace('.', "/")
         }
         (Some(DalvikObject::String(s1)), Some(DalvikObject::String(s2))) => s1 == s2,
         (Some(DalvikObject::String(s1)), Some(DalvikObject::Instance { fields: f2, .. })) => {
@@ -214,8 +214,8 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
             Some(DalvikObject::Instance { class_name: c1, fields: f1 }),
             Some(DalvikObject::Instance { class_name: c2, fields: f2 }),
         ) => {
-            let c1_norm = c1.trim_matches(['L', ';']).replace('.', "/");
-            let c2_norm = c2.trim_matches(['L', ';']).replace('.', "/");
+            let c1_norm = clean_class_name(&c1).replace('.', "/");
+            let c2_norm = clean_class_name(&c2).replace('.', "/");
             if c1_norm != c2_norm {
                 return false;
             }

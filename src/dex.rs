@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
+use crate::native::common::clean_class_name;
 
 pub fn adler32(data: &[u8]) -> u32 {
     let mut a: u32 = 1;
@@ -777,7 +778,7 @@ impl DexFile {
         let desc = if class_name.starts_with('L') && class_name.ends_with(';') {
             std::borrow::Cow::Borrowed(class_name)
         } else {
-            std::borrow::Cow::Owned(format!("L{};", class_name.replace('.', "/").trim_matches(['L', ';'])))
+            std::borrow::Cow::Owned(format!("L{};", clean_class_name(&class_name.replace('.', "/"))))
         };
         let def = self.find_class(desc.as_ref())?;
         if def.source_file_idx != 0xffff_ffff {

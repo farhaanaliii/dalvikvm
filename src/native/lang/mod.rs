@@ -10,9 +10,10 @@ use crate::interp::invoke_instance_method;
 use crate::native::common::to_i8_vec;
 use crate::native::context::NativeContext;
 use crate::vm::{ArrayData, DalvikObject};
+use crate::native::common::clean_class_name;
 
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
-    let clean = ctx.class.trim_matches(['L', ';']);
+    let clean = clean_class_name(ctx.class);
 
     if clean.starts_with("java/lang/reflect") {
         if let Some(res) = reflect::invoke(ctx) {
@@ -142,7 +143,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.arg(0);
             let name = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Class(desc)) => {
-                    desc.trim_matches(['L', ';']).replace('/', ".")
+                    clean_class_name(desc).replace('/', ".")
                 }
                 _ => "java.lang.Object".to_string(),
             };
@@ -153,7 +154,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.arg(0);
             let pkg_name = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Class(desc)) => {
-                    let binary = desc.trim_matches(['L', ';']).replace('/', ".");
+                    let binary = clean_class_name(desc).replace('/', ".");
                     match binary.rfind('.') {
                         Some(i) => binary[..i].to_string(),
                         None => String::new(),
@@ -225,7 +226,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.arg(0);
             let name = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Class(desc)) => {
-                    let clean_desc = desc.trim_matches(['L', ';']).replace('/', ".");
+                    let clean_desc = clean_class_name(desc).replace('/', ".");
                     clean_desc
                         .split('.')
                         .last()
@@ -272,7 +273,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 } else {
                     "".to_string()
                 };
-                let clean_cn = class_name.trim_matches(['L', ';']).replace('.', "/");
+                let clean_cn = clean_class_name(&class_name).replace('.', "/");
                 if let Some(idx) = clean_cn.rfind('/') {
                     format!("{}/{}", &clean_cn[..idx], name)
                 } else {
@@ -899,7 +900,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             });
             let mut elem_ids = Vec::with_capacity(frames.len());
             for f in frames.iter().rev() {
-                let clean_cls = f.class_name.trim_matches(['L', ';']).replace('/', ".");
+                let clean_cls = clean_class_name(&f.class_name).replace('/', ".");
                 let cls_str_id = ctx.vm.heap.alloc_string(&clean_cls);
                 let meth_str_id = ctx.vm.heap.alloc_string(&f.method_name);
                 let (source_file, line_num) = ctx.vm.resolve_frame_location(f);
@@ -1060,7 +1061,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     return Some(ctx.ok_val(val));
                 }
             }
-            let pretty = class_desc.trim_matches(['L', ';']).replace('/', ".");
+            let pretty = clean_class_name(&class_desc).replace('/', ".");
             Some(Err(format!("java.lang.IllegalArgumentException: No enum constant {}.{}", pretty, name_str)))
         }
 

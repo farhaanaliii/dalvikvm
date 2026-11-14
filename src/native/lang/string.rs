@@ -1,4 +1,4 @@
-use crate::native::common::{format_arg, to_i8_vec};
+use crate::native::common::{clean_class_name, format_arg, to_i8_vec};
 use crate::native::context::NativeContext;
 use crate::vm::{ArrayData, DalvikObject};
 
@@ -60,7 +60,7 @@ fn java_format(fmt: &str, args: &[String]) -> String {
 }
 
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
-    let clean = ctx.class.trim_matches(['L', ';']);
+    let clean = clean_class_name(ctx.class);
     match (clean, ctx.method) {
         ("java/lang/StringBuilder", "<init>") | ("java/lang/StringBuffer", "<init>") => {
             let this_id = ctx.arg(0);
@@ -120,7 +120,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
                         _ => String::new(),
                     };
-                    let clean_class = obj_class.trim_matches(['L', ';']).to_string();
+                    let clean_class = clean_class_name(&obj_class).to_string();
                     match crate::native::invoke_native(ctx.vm, &clean_class, "toString", "L", None, false, &[obj_id]) {
                         Ok(Some(s_id)) => ctx.vm.heap.get_string(s_id as u32).unwrap_or("").to_string(),
                         _ => format_arg(ctx.vm, ctx.shorty, rest_args),

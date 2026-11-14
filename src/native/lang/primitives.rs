@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use crate::native::context::NativeContext;
 use crate::vm::DalvikObject;
+use crate::native::common::clean_class_name;
 
 fn float_compare(a: f32, b: f32) -> i32 {
     if a < b {
@@ -44,7 +45,7 @@ fn parse_java_float(s: &str) -> Option<f32> {
 }
 
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
-    let clean = ctx.class.trim_matches(['L', ';']);
+    let clean = clean_class_name(ctx.class);
     match (clean, ctx.method) {
         ("java/lang/Double", "isNaN") => {
             let val = f64::from_bits(ctx.arg_u64(0));

@@ -2,9 +2,10 @@ use std::collections::HashMap;
 
 use crate::dex::{AnnotationValue, EncodedAnnotation};
 use crate::vm::{ArrayData, DalvikObject, Vm};
+use crate::native::common::clean_class_name;
 
 fn normalize_name(s: &str) -> String {
-    s.trim_matches(['L', ';']).replace('.', "/")
+    clean_class_name(s).replace('.', "/")
 }
 
 pub fn instantiate_annotation(vm: &mut Vm, ann: &EncodedAnnotation) -> u32 {

@@ -4,6 +4,7 @@ use crate::dex::{CodeItem, DexFile, ProtoId};
 use crate::native::invoke_native;
 use crate::opcode::{DecodedInsn, Opcode};
 use crate::vm::{ArrayData, CallFrame, DalvikObject, InlineTarget, Vm, FAULT_REPORT_MARKER};
+use crate::native::common::clean_class_name;
 
 #[inline]
 pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), String> {
@@ -581,7 +582,7 @@ fn execute_method_internal(
                     return Err(if !formatted.is_empty() {
                         formatted
                     } else {
-                        format!("{}: {} at {}.{} (pc {})\n{}", ex_class.trim_matches(['L', ';']).replace('/', "."), msg, frame.class_name, frame.method_name, pc_before, vm.format_stack_trace())
+                        format!("{}: {} at {}.{} (pc {})\n{}", clean_class_name(&ex_class).replace('/', "."), msg, frame.class_name, frame.method_name, pc_before, vm.format_stack_trace())
                     });
                 }
 
@@ -1710,8 +1711,8 @@ fn dispatch_invoke(
     if is_polymorphic && !call_args.is_empty() && call_args[0] == 0 {
         let invoke_pc = frame.pc.saturating_sub(insn.length);
         vm.update_top_pc(invoke_pc);
-        let clean_target_class = target_class.trim_matches(['L', ';']).replace('/', ".");
-        let clean_caller_class = frame.class_name.trim_matches(['L', ';']).replace('/', ".");
+        let clean_target_class = clean_class_name(target_class).replace('/', ".");
+        let clean_caller_class = clean_class_name(frame.class_name).replace('/', ".");
         let invoke_type = match insn.opcode {
             Opcode::InvokeInterface | Opcode::InvokeInterfaceRange => "interface",
             _ => "virtual",
@@ -1923,8 +1924,8 @@ fn is_exception_subclass(ex: &str, target: &str) -> bool {
     if ex == target || target == "Ljava/lang/Throwable;" || target == "Ljava/lang/Object;" {
         return true;
     }
-    let ex_clean = ex.trim_matches(['L', ';']).replace('/', ".");
-    let target_clean = target.trim_matches(['L', ';']).replace('/', ".");
+    let ex_clean = clean_class_name(ex).replace('/', ".");
+    let target_clean = clean_class_name(target).replace('/', ".");
 
     if ex_clean == target_clean || target_clean == "java.lang.Throwable" || target_clean == "java.lang.Object" {
         return true;
@@ -2004,7 +2005,7 @@ fn is_instance_of(vm: &Vm, obj_id: u32, target_type: &str) -> bool {
                 || (target_type.starts_with('[') && is_type_compatible(vm, element_type, &target_type[1..]))
         }
         Some(DalvikObject::String(_)) => {
-            let t = target_type.trim_matches(['L', ';']).replace('/', ".");
+            let t = clean_class_name(target_type).replace('/', ".");
             matches!(
                 t.as_str(),
                 "java.lang.String"
@@ -2015,7 +2016,7 @@ fn is_instance_of(vm: &Vm, obj_id: u32, target_type: &str) -> bool {
             )
         }
         Some(DalvikObject::Class(_)) => {
-            let t = target_type.trim_matches(['L', ';']).replace('/', ".");
+            let t = clean_class_name(target_type).replace('/', ".");
             t == "java.lang.Class"
                 || t == "java.lang.Object"
                 || t == "java.io.Serializable"
@@ -2031,8 +2032,8 @@ fn is_type_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
     if actual == target {
         return true;
     }
-    let a_clean = actual.trim_matches(['L', ';']).replace('/', ".");
-    let t_clean = target.trim_matches(['L', ';']).replace('/', ".");
+    let a_clean = clean_class_name(actual).replace('/', ".");
+    let t_clean = clean_class_name(target).replace('/', ".");
     if a_clean == t_clean || t_clean == "java.lang.Object" {
         return true;
     }
@@ -2076,9 +2077,9 @@ fn is_type_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
     }
 
     let mut queue = std::collections::VecDeque::new();
-    queue.push_back(format!("L{};", actual.trim_matches(['L', ';'])));
+    queue.push_back(format!("L{};", clean_class_name(actual)));
     let mut visited = std::collections::HashSet::new();
-    let target_desc = format!("L{};", target.trim_matches(['L', ';']));
+    let target_desc = format!("L{};", clean_class_name(target));
 
     while let Some(curr) = queue.pop_front() {
         if !visited.insert(curr.clone()) {

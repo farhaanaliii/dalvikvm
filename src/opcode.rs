@@ -1,4 +1,5 @@
 use crate::dex::DexFile;
+use crate::native::common::clean_class_name;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -888,7 +889,7 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
 }
 
 fn dot_class(desc: &str) -> String {
-    desc.trim_matches(['L', ';']).replace('/', ".")
+    clean_class_name(desc).replace('/', ".")
 }
 
 fn mnemonic(opcode: Opcode) -> String {

@@ -7,6 +7,7 @@ use crate::native::invoke_native;
 use crate::vm::{ArrayData, DalvikObject, NativeResource, Vm};
 use super::common::{get_file_path, objects_equal};
 use super::context::NativeContext;
+use crate::native::common::clean_class_name;
 
 fn properties_unescape(chars: &[char]) -> Result<String, String> {
     let mut out = String::with_capacity(chars.len());
@@ -2806,7 +2807,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
                             _ => String::new(),
                         };
-                        let clean_class = coll_class.trim_matches(['L', ';']).to_string();
+                        let clean_class = clean_class_name(&coll_class).to_string();
                         let iter_id = match invoke_instance_method(ctx.vm, coll_id, "iterator", &[]) {
                             Ok(id) => id as u32,
                             Err(_) => match invoke_native(
@@ -2826,7 +2827,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
                             _ => String::new(),
                         };
-                        let iter_clean = iter_class.trim_matches(['L', ';']).to_string();
+                        let iter_clean = clean_class_name(&iter_class).to_string();
                         loop {
                             let has_next = match invoke_instance_method(ctx.vm, iter_id, "hasNext", &[]) {
                                 Ok(v) => v,
@@ -3063,7 +3064,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
                     _ => String::new(),
                 };
-                let clean_class = coll_class.trim_matches(['L', ';']).to_string();
+                let clean_class = clean_class_name(&coll_class).to_string();
                 let iter_id = match invoke_instance_method(ctx.vm, coll_id, "iterator", &[]) {
                     Ok(id) => id as u32,
                     Err(_) => match invoke_native(
@@ -3083,7 +3084,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
                     _ => String::new(),
                 };
-                let iter_clean = iter_class.trim_matches(['L', ';']).to_string();
+                let iter_clean = clean_class_name(&iter_class).to_string();
                 loop {
                     let has_next = match invoke_instance_method(ctx.vm, iter_id, "hasNext", &[]) {
                         Ok(v) => v,
@@ -3623,7 +3624,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
                         _ => String::new(),
                     };
-                    let clean_class = pred_class.trim_matches(['L', ';']).to_string();
+                    let clean_class = clean_class_name(&pred_class).to_string();
                     match invoke_instance_method(ctx.vm, pred_id, "test", &[val]) {
                         Ok(res) => res != 0,
                         Err(_) => match invoke_native(
