@@ -1603,7 +1603,7 @@ impl Vm {
 
     pub fn map_contains_key(&mut self, this_id: ObjectId, key_id: ObjectId) -> bool {
         self.ensure_map(this_id);
-        let mut map = self.native_maps.remove(&this_id).unwrap();
+        let map = self.native_maps.remove(&this_id).unwrap();
         let result = map.get_index(self, key_id).is_some();
         self.native_maps.insert(this_id, map);
         result

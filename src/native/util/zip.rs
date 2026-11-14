@@ -122,7 +122,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     });
                     entry_ids.push(entry_id);
                 }
-            } else if let Some(mut archive) = ctx.vm.open_zip_archive(&path_str) {
+            } else if let Some(archive) = ctx.vm.open_zip_archive(&path_str) {
                 let len = archive.len();
                 entry_ids.reserve(len);
                 let path_id = get_file_path_id(ctx.vm, this_id).unwrap_or(0);
@@ -159,7 +159,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if let Some(len) = ctx.vm.zip_len(&path_str) {
                 return Some(Ok(Some(len as u64)));
             }
-            if let Some(mut archive) = ctx.vm.open_zip_archive(&path_str) {
+            if let Some(archive) = ctx.vm.open_zip_archive(&path_str) {
                 return Some(Ok(Some(archive.len() as u64)));
             }
             Some(Ok(Some(0)))
