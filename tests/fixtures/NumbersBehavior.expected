@@ -1,0 +1,35 @@
+parseInt-abc threw NumberFormatException
+parseInt-empty threw NumberFormatException
+parseInt-overflow threw NumberFormatException
+parseInt-space threw NumberFormatException
+parseInt-hex16: 255
+parseInt-neg: -42
+parseLong-xyz threw NumberFormatException
+parseLong-ok: 123456789012
+parseDouble-abc threw NumberFormatException
+parseDouble-exp: 1000.0
+parseDouble-NaN: NaN
+parseFloat-empty threw NumberFormatException
+parseByte-128 threw NumberFormatException
+parseShort-32768 threw NumberFormatException
+valueOfInt-abc threw NumberFormatException
+valueOfDouble-ok: 2.5
+parseBoolean-yes: false
+parseBoolean-true: true
+intToString: -5
+hexString: ff
+absMin: -2147483648
+round25: 3
+roundNeg25: -2
+floorDiv: -4
+floorMod: 1
+sqrtNeg: NaN
+pow: 1024.0
+intCompare: -1,1,0
+signum: -1,0,1
+doubleToString: 0.1
+floatToString: 0.5
+random1: -1170105035
+random2: 63
+random3: -5843495416241995736
+random4: false

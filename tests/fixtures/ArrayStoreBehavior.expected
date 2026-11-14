@@ -1,0 +1,8 @@
+str-to-obj: ok
+str-to-charseq: ok
+int-to-number: ok
+int-to-obj: ok
+str-to-str: ok
+impl-to-greeter: ok
+impl-to-base: ok
+obj-to-str: ok

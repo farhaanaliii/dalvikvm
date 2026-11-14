@@ -1,0 +1,29 @@
+view: [a, b, c]
+view size: 3
+view get1: b
+view contains b: true
+view after src add: [a, b, c, d]
+view equals src: true
+view.add threw UnsupportedOperationException
+view.remove threw UnsupportedOperationException
+view.set threw UnsupportedOperationException
+view.clear threw UnsupportedOperationException
+view.iterator.remove threw UnsupportedOperationException
+src intact: [a, b, c, d]
+src own mutation ok: [b, c, d]
+mview: {k=1}
+mview get: 1
+mview after src put: {k=1, k2=2}
+mview.put threw UnsupportedOperationException
+mview.remove threw UnsupportedOperationException
+mview.clear threw UnsupportedOperationException
+msrc intact: 2
+sview: [p, q]
+sview.add threw UnsupportedOperationException
+sview.remove threw UnsupportedOperationException
+ssrc intact: 2
+sync mutable: [1, 2, 3]
+cview size: 3
+cview.add threw UnsupportedOperationException
+view sublist: [b, c]
+view sublist set threw UnsupportedOperationException

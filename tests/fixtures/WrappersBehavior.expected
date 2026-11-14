@@ -1,0 +1,9 @@
+int: 42
+long: 42
+bool: true
+char: z
+double: 2.5
+float: 0.5
+byte: 7
+obj-int: 9
+append-int: 5

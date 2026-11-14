@@ -1,0 +1,30 @@
+sdf: 2023-11-14 22:13:20
+sdf parse: 1700000000000
+sdf2: Tue, Nov 14, '23
+sdf3: 10:13 PM
+sdf bad parse threw ParseException
+sdf4 doy: 2023-318
+tz id: UTC offset: 0
+tz display: GMT+02:00
+cal: 2023-11-14 22:13:20 dow=3 doy=318
+cal add: 2023-12-24 22:13:20
+cal add2: 2022-10-24 22:13:20
+cal leap: 2024-02-29 12:00:00
+cal compare: -1 1
+cal max day: 29
+cal roll: 2024-03-29 12:00:00
+df: 1,234,567.89
+df neg: -42.50
+df round: 0.12 0.38
+df pct: 85.6%
+df pad: 00042
+df opt: 3.14 3
+df parse: 1234567.89
+nf: 1,234,567.891
+cf: $1,234.50
+pf: 86%
+mf: bob has 5 messages, bob!
+mf2: 1,234.6 kg
+mf quote: it's ok
+pattern roundtrip: yyyy-MM-dd
+gc leap 2024: true false true false

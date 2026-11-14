@@ -1,0 +1,43 @@
+list-toString: [a, b, c]
+empty-toString: []
+linked-toString: [x, y]
+map1-toString: {k=7}
+treemap-toString: {a=1, b=2}
+intArr-toString: [1, 2, 3]
+strArr-toString: [x, y]
+boolArr-toString: [true, false]
+charArr-toString: [a, b]
+longArr-toString: [5]
+doubleArr-toString: [1.5]
+nullArr-toString: null
+deepToString: [[1, 2], z]
+objectsToString-null: null
+objectsToString-def: def
+objectsToString-val: v
+objectsEquals: true,true,false
+objectsHashCode-null: 0
+requireNonNull threw NullPointerException
+copyOf-pad: [1, 2, 0, 0]
+copyOfRange: [2, 3]
+sorted: [apple, kiwi, pear]
+reversed: [pear, kiwi, apple]
+collMax: pear
+collMin: apple
+frequency: 2
+binarySearch-hit: 1
+binarySearch-miss: -3
+list-get-oob threw IndexOutOfBoundsException
+list-remove-oob threw IndexOutOfBoundsException
+list-indexOf-miss: -1
+map-put-return: 1
+map-get-miss: null
+map-remove-return: 2
+map-size-after: 0
+emptyList-add threw UnsupportedOperationException
+asList-add threw UnsupportedOperationException
+arrSort: [1, 2, 5, 9]
+arrSortStr: [apple, pear]
+arrFill: [7, 7, 7]
+arrEquals: true,false
+list-subList: [b, c]
+set-add-dup: true,false,1

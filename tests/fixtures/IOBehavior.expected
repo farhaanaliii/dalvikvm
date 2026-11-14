@@ -1,0 +1,37 @@
+baos: hello world size=11
+avail: 11
+read: 104
+bulk: n=3 [0, 101, 108, 108]
+skip: 2 avail=5
+marked read: 119
+after reset: 119
+markSupported: true
+eof: -1
+stringwriter: abcfgxyz
+line1: line1
+line2: line2
+line3: line3
+line4: null
+reader skip: 2
+reader read: 3 cde
+reader ready: true
+data: 16909060 -1 3.25 1.5 true 127 4660 Z héllo
+data size: 38
+readUTF eof threw EOFException
+isr: aé€ enc=UTF8
+osw bytes: [97, -61, -87, -30, -126, -84]
+bis: 48 49
+bis after reset: 48
+pushback: 97 98
+printwriter: [42 3.5 true str
+next
+]
+pw checkError: false
+file exists: true len=16 isFile=true isDir=false
+file read: file-content-123
+file len after append: 25
+file name: probe_io_test.txt abs: true
+file delete: true exists=false
+missing file threw FileNotFoundException
+sequence: ABCD
+bufferedwriter sep ok: true true

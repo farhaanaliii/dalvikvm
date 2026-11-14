@@ -1,0 +1,25 @@
+pad: 0.50
+negpref: 5E+1
+mode negpref: 0E+10
+mode pref: 0.33
+mc exact pad: 0.50
+mc 2/3: 0.66667
+mc mul: 12.19326
+mc add: 1.234568E+8
+setScale -20: 1.234567E+8
+div scale neg: 1.23E+3
+pow mc: 1.881676
+prec zero scale5: 1 0.00000
+toString 1E+21: 1E+21
+eng 123456: 123456
+eng 0.000123: 0.000123
+strip 1200.00: 1.2E+3
+remainder neg: -1
+integral neg: -3
+div by zero: ArithmeticException
+bigint div0: ArithmeticException
+bigint mod0: ArithmeticException
+bigint mod neg both: 2
+double ctor 1e100: 101
+valueOf long scale: 12.345
+valueOf negscale ok: 1E+3

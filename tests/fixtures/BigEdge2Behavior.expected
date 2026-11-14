@@ -1,0 +1,21 @@
+zero scale7: [0E-7]
+zero scale-3: [0E+3]
+zero scale7 strip: [0]
+plus bigint: 42
+plus bd: 1.5
+integral 10.00/3: [3.00] scale=2
+remainder 10.00/3: [1.00]
+round mc 9.99 p2: 10
+round mc 999 p2: 1.0E+3
+mc div 22/7 d128 digits: 3.142857142857142857142857142857143
+bd longValue frac: 123
+bd neg longValue: -123
+pow neg scale threw ArithmeticException
+pow scale: 1.4400
+neg div mode floor: -0.34
+neg div mode ceil: -0.33
+neg div mode up: -0.34
+neg div mode down: -0.33
+half even 2.5: 2
+half even 3.5: 4
+half even -2.5: -2

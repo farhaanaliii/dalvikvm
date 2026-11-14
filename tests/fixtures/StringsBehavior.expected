@@ -1,0 +1,40 @@
+substring-oob threw StringIndexOutOfBoundsException
+substring-neg threw StringIndexOutOfBoundsException
+charAt-neg threw StringIndexOutOfBoundsException
+charAt-oob threw StringIndexOutOfBoundsException
+charAt-ok: 101
+indexOf-miss: -1
+lastIndexOf: 9
+replace: HeLLo WorLd
+replaceStr: Hello There
+split-len: 3
+split-trail: 2
+upper: HELLO WORLD
+lower: hello world
+trim: [hi]
+repeat: ababab
+isBlank: true
+compareTo: -1,1,0
+equalsIgnoreCase: true
+concat-null threw NullPointerException
+valueOf-obj-null: null
+valueOf-int: 42
+valueOf-charr: xy
+join: a-b-c
+join-null-elem: a-null
+format1: 42-x
+format2: 00042
+format3: 3.14
+format4: ff
+format5: ab    |
+format-bad threw UnknownFormatConversionException
+getChars-oob threw StringIndexOutOfBoundsException
+sb-delete-mid: adef
+sb-delete-clamp: ab
+sb-delete-rev threw StringIndexOutOfBoundsException
+sb-setCharAt-oob threw StringIndexOutOfBoundsException
+sb-setLength-neg threw StringIndexOutOfBoundsException
+sb-reverse: cba
+sb-append-null: null
+sb-capacity: true
+sb-toString: abcdef

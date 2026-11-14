@@ -1,0 +1,44 @@
+find: 123-456 g1=123 g2=456 at 4-11 gc=2
+find: 78-90 g1=78 g2=90 at 16-21 gc=2
+matches full: true false
+lookingAt: false
+lookingAt2: true matches: false
+split: a|b|c|d
+split limit: a|b22c333d
+split2: boo|and:foo
+split trail: 2
+split trail -1: 4
+replaceAll: hell0 w0rld
+replaceAll groups: 14/11/2023
+replaceFirst: baa
+replace literal: a-b-c
+replaceAll dollar: $5
+replace bad group threw IndexOutOfBoundsException
+append: a<1>b<22>c<333>
+quote: \Qa.b*c\E matches: true
+quoteReplacement: \$5\\x
+case: true
+dotall: true
+multiline count: 2
+lazy: true
+lazy groups: a,b,
+greedy: a><b
+classes: true true true
+boundaries: true false
+anchors: true
+named: 2023/11
+alternation: true
+quantifiers: true false true
+escape in class: true
+empty match find: true group=[]
+flags: 34
+pattern str: (\d+)-(\d+)
+group before find threw IllegalStateException
+start after find: 1
+bad pattern threw PatternSyntaxException
+bad group name threw IllegalArgumentException
+reset: true
+region-less hitEnd: true
+unicode class: true
+posix: true
+tags: one;two;
