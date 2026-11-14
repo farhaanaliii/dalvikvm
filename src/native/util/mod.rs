@@ -3620,6 +3620,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/List", "listIterator")
         | ("java/util/ArrayList", "iterator")
         | ("java/util/ArrayList", "listIterator")
+        | ("java/util/Vector", "listIterator")
+        | ("java/util/Stack", "listIterator")
         | ("java/util/LinkedList", "iterator")
         | ("java/util/LinkedList", "listIterator")
         | ("java/util/Set", "iterator")
@@ -3640,6 +3642,30 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut iter_fields = std::collections::HashMap::new();
             iter_fields.insert("target".to_string(), this_id);
             iter_fields.insert("cursor".to_string(), start_cursor);
+            iter_fields.insert("lastret".to_string(), u32::MAX);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/Iterator;".to_string(),
+                fields: iter_fields,
+            });
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/util/AbstractList", "listIterator") => {
+            let this_id = ctx.this();
+            let start_cursor = if ctx.args.len() > 1 { ctx.arg(1) } else { 0 };
+            let class_name = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+                _ => String::new(),
+            };
+            if ctx.vm.find_method(&class_name, "listIterator", Some("(I)Ljava/util/ListIterator;")).is_some() {
+                match invoke_instance_method(ctx.vm, this_id, "listIterator", &[start_cursor]) {
+                    Ok(v) => return Some(Ok(Some(v))),
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+            let mut iter_fields = std::collections::HashMap::new();
+            iter_fields.insert("target".to_string(), this_id);
+            iter_fields.insert("cursor".to_string(), start_cursor);
+            iter_fields.insert("lastret".to_string(), u32::MAX);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/Iterator;".to_string(),
                 fields: iter_fields,
