@@ -6,6 +6,23 @@ sdf bad parse threw ParseException
 sdf4 doy: 2023-318
 tz id: UTC offset: 0
 tz display: GMT+02:00
+tz America/New_York raw: -18000000 jan: -18000000 jul: -14400000
+tz cal jan America/New_York: 7 zo=-18000000 dst=0
+tz cal jul America/New_York: 8 zo=-18000000 dst=3600000
+tz sdf America/New_York: 2024-01-15 07:00:00 | 2024-07-15 08:00:00
+tz Europe/London raw: 0 jan: 0 jul: 3600000
+tz cal jan Europe/London: 12 zo=0 dst=0
+tz cal jul Europe/London: 13 zo=0 dst=3600000
+tz sdf Europe/London: 2024-01-15 12:00:00 | 2024-07-15 13:00:00
+tz Asia/Karachi raw: 18000000 jan: 18000000 jul: 18000000
+tz cal jan Asia/Karachi: 17 zo=18000000 dst=0
+tz cal jul Asia/Karachi: 17 zo=18000000 dst=0
+tz sdf Asia/Karachi: 2024-01-15 17:00:00 | 2024-07-15 17:00:00
+tz Australia/Sydney raw: 36000000 jan: 39600000 jul: 36000000
+tz cal jan Australia/Sydney: 23 zo=36000000 dst=3600000
+tz cal jul Australia/Sydney: 22 zo=36000000 dst=0
+tz sdf Australia/Sydney: 2024-01-15 23:00:00 | 2024-07-15 22:00:00
+tz getInstance ny jul: 8 dst=3600000
 cal: 2023-11-14 22:13:20 dow=3 doy=318
 cal add: 2023-12-24 22:13:20
 cal add2: 2022-10-24 22:13:20

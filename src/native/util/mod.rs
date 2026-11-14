@@ -875,7 +875,68 @@ fn tz_parse(id: &str) -> (i32, String) {
             }
         }
     }
+    if let Ok(tz) = id.parse::<chrono_tz::Tz>() {
+        if let Some(raw) = iana_raw_offset(tz) {
+            return (raw, id.to_string());
+        }
+    }
     (0, "GMT".to_string())
+}
+
+pub(crate) fn iana_offsets_at(id: &str, ms: i64) -> Option<(i32, i32)> {
+    let tz: chrono_tz::Tz = id.parse().ok()?;
+    iana_offsets_for(tz, ms)
+}
+
+fn iana_offsets_for(tz: chrono_tz::Tz, ms: i64) -> Option<(i32, i32)> {
+    use chrono::TimeZone as _;
+    use chrono_tz::OffsetComponents as _;
+    let dt = tz.timestamp_millis_opt(ms).single()?;
+    let off = dt.offset();
+    Some((off.base_utc_offset().num_milliseconds() as i32, off.dst_offset().num_milliseconds() as i32))
+}
+
+fn iana_raw_offset(tz: chrono_tz::Tz) -> Option<i32> {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    iana_offsets_for(tz, now_ms).map(|(raw, _)| raw)
+}
+
+fn cal_tz_id(vm: &Vm, id: u32) -> Option<String> {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => {
+            let sid = fields.get("tz_id").copied().unwrap_or(0);
+            if sid != 0 {
+                vm.heap.get_string(sid).map(|s| s.to_string())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn cal_effective_offset(vm: &Vm, id: u32, ms: i64) -> (i64, i64, i64) {
+    if let Some(zid) = cal_tz_id(vm, id) {
+        if let Some((raw, dst)) = iana_offsets_at(&zid, ms) {
+            return ((raw + dst) as i64, raw as i64, dst as i64);
+        }
+    }
+    let stored = cal_get_offset(vm, id);
+    (stored, stored, 0)
+}
+
+fn cal_parts_to_ms(vm: &Vm, id: u32, year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32, millis: u32, base_off: i64) -> i64 {
+    let mut ms = cal_ms_from_parts(year, month, day, hour, min, sec, millis, base_off);
+    if cal_tz_id(vm, id).is_some() {
+        let (total, _, _) = cal_effective_offset(vm, id, ms);
+        if total != base_off {
+            ms = cal_ms_from_parts(year, month, day, hour, min, sec, millis, total);
+        }
+    }
+    ms
 }
 
 fn format_throwable(vm: &Vm, tr_id: u32) -> String {
@@ -2073,12 +2134,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(0);
             let mut tz_offset = 0i32;
+            let mut tz_sid = 0u32;
             for i in 0..ctx.args.len() {
                 let a = ctx.args[i];
                 if a != 0 {
                     if let Some(DalvikObject::Instance { class_name, fields }) = ctx.vm.heap.get(a) {
                         if class_name.contains("TimeZone") {
                             tz_offset = fields.get("raw_offset").copied().unwrap_or(0) as i32;
+                            tz_sid = fields.get("tz_id").copied().unwrap_or(0);
                         }
                     }
                 }
@@ -2087,6 +2150,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("time_low".to_string(), ms as u32);
             fields.insert("time_high".to_string(), (ms >> 32) as u32);
             fields.insert("tz_offset".to_string(), tz_offset as u32);
+            if tz_sid != 0 {
+                fields.insert("tz_id".to_string(), tz_sid);
+            }
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/GregorianCalendar;".to_string(),
                 fields,
@@ -2096,12 +2162,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/Calendar", "<init>") | ("java/util/GregorianCalendar", "<init>") => {
             let this_id = ctx.this();
             let mut tz_offset = 0i32;
+            let mut tz_sid = 0u32;
             let mut numeric: Vec<i32> = Vec::new();
             let sig = ctx.sig.unwrap_or("");
             if sig.contains("TimeZone") {
                 let a = ctx.arg(1);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(a) {
                     tz_offset = fields.get("raw_offset").copied().unwrap_or(0) as i32;
+                    tz_sid = fields.get("tz_id").copied().unwrap_or(0);
                 }
             } else if !sig.contains('L') {
                 for i in 1..ctx.args.len() {
@@ -2123,6 +2191,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields.insert("time_low".to_string(), ms as u32);
                 fields.insert("time_high".to_string(), (ms >> 32) as u32);
                 fields.insert("tz_offset".to_string(), tz_offset as u32);
+                if tz_sid != 0 {
+                    fields.insert("tz_id".to_string(), tz_sid);
+                }
             }
             Some(ctx.ok_void())
         }
@@ -2176,11 +2247,35 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/util/TimeZone", "getOffset") => {
             let this_id = ctx.this();
+            if ctx.sig == Some("(J)I") {
+                if let Some(zid) = cal_tz_id(ctx.vm, this_id) {
+                    if let Some((raw, dst)) = iana_offsets_at(&zid, ctx.arg_u64(1) as i64) {
+                        return Some(ctx.ok_val((raw + dst) as u32 as u64));
+                    }
+                }
+            }
             let off = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("raw_offset").copied().unwrap_or(0),
                 _ => 0,
             };
             Some(ctx.ok_val(off as u64))
+        }
+        ("java/util/Calendar", "setTimeZone") | ("java/util/GregorianCalendar", "setTimeZone") => {
+            let this_id = ctx.this();
+            let tz_arg = ctx.arg(1);
+            let (off, sid) = match ctx.vm.heap.get(tz_arg) {
+                Some(DalvikObject::Instance { fields, .. }) => (fields.get("raw_offset").copied().unwrap_or(0), fields.get("tz_id").copied().unwrap_or(0)),
+                _ => (0, 0),
+            };
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("tz_offset".to_string(), off);
+                if sid != 0 {
+                    fields.insert("tz_id".to_string(), sid);
+                } else {
+                    fields.remove("tz_id");
+                }
+            }
+            Some(ctx.ok_void())
         }
         ("java/util/TimeZone", "setRawOffset") => {
             let this_id = ctx.this();
@@ -2268,7 +2363,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             }
             let ms = cal_get_millis(ctx.vm, this_id);
-            let off = cal_get_offset(ctx.vm, this_id);
+            let (off, raw, dst) = cal_effective_offset(ctx.vm, this_id, ms);
             let p = cal_parts(ms, off);
             let val: u32 = match field {
                 0 => 1,
@@ -2283,15 +2378,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 12 => p.min,
                 13 => p.sec,
                 14 => p.millis,
-                15 => off as u32,
-                16 => 0,
+                15 => raw as u32,
+                16 => dst as u32,
                 _ => 0,
             };
             Some(ctx.ok_val(val as u64))
         }
         ("java/util/Calendar", "set") | ("java/util/GregorianCalendar", "set") => {
             let this_id = ctx.this();
-            let off = cal_get_offset(ctx.vm, this_id);
+            let (off, _, _) = cal_effective_offset(ctx.vm, this_id, cal_get_millis(ctx.vm, this_id));
             let ms = cal_get_millis(ctx.vm, this_id);
             let p = cal_parts(ms, off);
             let (mut year, mut month, mut day, mut hour, mut min, mut sec, mut millis) = (p.year, p.month, p.day, p.hour, p.min, p.sec, p.millis);
@@ -2329,7 +2424,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     sec = ctx.arg(6);
                 }
             }
-            let new_ms = cal_ms_from_parts(year, month, day, hour, min, sec, millis, off);
+            let new_ms = cal_parts_to_ms(ctx.vm, this_id, year, month, day, hour, min, sec, millis, off);
             cal_store_millis(ctx.vm, this_id, new_ms);
             Some(ctx.ok_void())
         }
@@ -2337,21 +2432,21 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let field = ctx.arg(1);
             let amount = ctx.arg(2) as i32;
-            let off = cal_get_offset(ctx.vm, this_id);
             let ms = cal_get_millis(ctx.vm, this_id);
+            let (off, _, _) = cal_effective_offset(ctx.vm, this_id, ms);
             let p = cal_parts(ms, off);
             let new_ms = match field {
                 1 => {
                     let y = p.year + amount;
                     let d = p.day.min(month_len(y, p.month));
-                    cal_ms_from_parts(y, p.month, d, p.hour, p.min, p.sec, p.millis, off)
+                    cal_parts_to_ms(ctx.vm, this_id, y, p.month, d, p.hour, p.min, p.sec, p.millis, off)
                 }
                 2 => {
                     let total = p.year as i64 * 12 + p.month as i64 + amount as i64;
                     let y = total.div_euclid(12) as i32;
                     let m0 = total.rem_euclid(12) as u32;
                     let d = p.day.min(month_len(y, m0));
-                    cal_ms_from_parts(y, m0, d, p.hour, p.min, p.sec, p.millis, off)
+                    cal_parts_to_ms(ctx.vm, this_id, y, m0, d, p.hour, p.min, p.sec, p.millis, off)
                 }
                 3 => ms + amount as i64 * 7 * 86400000,
                 5 | 6 | 7 => ms + amount as i64 * 86400000,
@@ -2369,35 +2464,35 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let field = ctx.arg(1);
             let amount = ctx.arg(2) as i32;
-            let off = cal_get_offset(ctx.vm, this_id);
             let ms = cal_get_millis(ctx.vm, this_id);
+            let (off, _, _) = cal_effective_offset(ctx.vm, this_id, ms);
             let p = cal_parts(ms, off);
             let new_ms = match field {
                 1 => {
                     let y = p.year + amount;
                     let d = p.day.min(month_len(y, p.month));
-                    cal_ms_from_parts(y, p.month, d, p.hour, p.min, p.sec, p.millis, off)
+                    cal_parts_to_ms(ctx.vm, this_id, y, p.month, d, p.hour, p.min, p.sec, p.millis, off)
                 }
                 2 => {
                     let m0 = (p.month as i64 + amount as i64).rem_euclid(12) as u32;
                     let d = p.day.min(month_len(p.year, m0));
-                    cal_ms_from_parts(p.year, m0, d, p.hour, p.min, p.sec, p.millis, off)
+                    cal_parts_to_ms(ctx.vm, this_id, p.year, m0, d, p.hour, p.min, p.sec, p.millis, off)
                 }
                 5 => {
                     let ml = month_len(p.year, p.month) as i64;
                     let d = ((p.day as i64 - 1 + amount as i64).rem_euclid(ml) + 1) as u32;
-                    cal_ms_from_parts(p.year, p.month, d, p.hour, p.min, p.sec, p.millis, off)
+                    cal_parts_to_ms(ctx.vm, this_id, p.year, p.month, d, p.hour, p.min, p.sec, p.millis, off)
                 }
                 6 => {
                     let yl = if is_leap_year(p.year) { 366 } else { 365 };
                     let doy = ((p.doy as i64 - 1 + amount as i64).rem_euclid(yl) + 1) as u32;
                     let days = days_from_civil(p.year, 0, 1) + (doy as i64 - 1);
                     let (_, m2, d2) = civil_from_days(days);
-                    cal_ms_from_parts(p.year, m2, d2, p.hour, p.min, p.sec, p.millis, off)
+                    cal_parts_to_ms(ctx.vm, this_id, p.year, m2, d2, p.hour, p.min, p.sec, p.millis, off)
                 }
-                11 => cal_ms_from_parts(p.year, p.month, p.day, (p.hour as i64 + amount as i64).rem_euclid(24) as u32, p.min, p.sec, p.millis, off),
-                12 => cal_ms_from_parts(p.year, p.month, p.day, p.hour, (p.min as i64 + amount as i64).rem_euclid(60) as u32, p.sec, p.millis, off),
-                13 => cal_ms_from_parts(p.year, p.month, p.day, p.hour, p.min, (p.sec as i64 + amount as i64).rem_euclid(60) as u32, p.millis, off),
+                11 => cal_parts_to_ms(ctx.vm, this_id, p.year, p.month, p.day, (p.hour as i64 + amount as i64).rem_euclid(24) as u32, p.min, p.sec, p.millis, off),
+                12 => cal_parts_to_ms(ctx.vm, this_id, p.year, p.month, p.day, p.hour, (p.min as i64 + amount as i64).rem_euclid(60) as u32, p.sec, p.millis, off),
+                13 => cal_parts_to_ms(ctx.vm, this_id, p.year, p.month, p.day, p.hour, p.min, (p.sec as i64 + amount as i64).rem_euclid(60) as u32, p.millis, off),
                 _ => ms,
             };
             cal_store_millis(ctx.vm, this_id, new_ms);
@@ -2414,7 +2509,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/Calendar", "getActualMaximum") | ("java/util/GregorianCalendar", "getActualMaximum") => {
             let this_id = ctx.this();
             let field = ctx.arg(1);
-            let p = cal_parts(cal_get_millis(ctx.vm, this_id), cal_get_offset(ctx.vm, this_id));
+            let max_ms = cal_get_millis(ctx.vm, this_id);
+            let (max_off, _, _) = cal_effective_offset(ctx.vm, this_id, max_ms);
+            let p = cal_parts(max_ms, max_off);
             let val: u32 = match field {
                 5 => month_len(p.year, p.month),
                 6 => if is_leap_year(p.year) { 366 } else { 365 },

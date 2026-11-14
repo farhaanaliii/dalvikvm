@@ -34,6 +34,25 @@ public class TextBehavior {
         System.out.println("tz id: " + utc.getID() + " offset: " + utc.getOffset(1700000000000L));
         System.out.println("tz display: " + TimeZone.getTimeZone("GMT+02:00").getID());
 
+        long jan = 1705320000000L;
+        long jul = 1721044800000L;
+        String[] zones = {"America/New_York", "Europe/London", "Asia/Karachi", "Australia/Sydney"};
+        for (String zid : zones) {
+            TimeZone z = TimeZone.getTimeZone(zid);
+            System.out.println("tz " + zid + " raw: " + z.getRawOffset() + " jan: " + z.getOffset(jan) + " jul: " + z.getOffset(jul));
+            GregorianCalendar zc = new GregorianCalendar(z);
+            zc.setTimeInMillis(jan);
+            System.out.println("tz cal jan " + zid + ": " + zc.get(Calendar.HOUR_OF_DAY) + " zo=" + zc.get(Calendar.ZONE_OFFSET) + " dst=" + zc.get(Calendar.DST_OFFSET));
+            zc.setTimeInMillis(jul);
+            System.out.println("tz cal jul " + zid + ": " + zc.get(Calendar.HOUR_OF_DAY) + " zo=" + zc.get(Calendar.ZONE_OFFSET) + " dst=" + zc.get(Calendar.DST_OFFSET));
+            SimpleDateFormat zf = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US);
+            zf.setTimeZone(z);
+            System.out.println("tz sdf " + zid + ": " + zf.format(new Date(jan)) + " | " + zf.format(new Date(jul)));
+        }
+        Calendar nyc = Calendar.getInstance(TimeZone.getTimeZone("America/New_York"), Locale.US);
+        nyc.setTimeInMillis(jul);
+        System.out.println("tz getInstance ny jul: " + nyc.get(Calendar.HOUR_OF_DAY) + " dst=" + nyc.get(Calendar.DST_OFFSET));
+
         Calendar cal = Calendar.getInstance(utc, Locale.US);
         cal.setTime(d);
         System.out.println("cal: " + cal.get(Calendar.YEAR) + "-" + (cal.get(Calendar.MONTH) + 1) + "-" + cal.get(Calendar.DAY_OF_MONTH) + " " + cal.get(Calendar.HOUR_OF_DAY) + ":" + cal.get(Calendar.MINUTE) + ":" + cal.get(Calendar.SECOND) + " dow=" + cal.get(Calendar.DAY_OF_WEEK) + " doy=" + cal.get(Calendar.DAY_OF_YEAR));

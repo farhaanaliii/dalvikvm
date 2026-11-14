@@ -1,5 +1,5 @@
 use super::context::NativeContext;
-use super::util::{civil_from_days, days_from_civil};
+use super::util::{civil_from_days, days_from_civil, iana_offsets_at};
 use crate::vm::{DalvikObject, Vm};
 
 const MONTHS_SHORT: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -645,6 +645,18 @@ fn tz_offset_of(vm: &Vm, id: u32) -> i64 {
     get_field(vm, id, "tz_offset") as i32 as i64
 }
 
+fn tz_offset_at(vm: &Vm, id: u32, ms: i64) -> i64 {
+    let zid = get_field(vm, id, "tz_id");
+    if zid != 0 {
+        if let Some(zs) = vm.heap.get_string(zid) {
+            if let Some((raw, dst)) = iana_offsets_at(zs, ms) {
+                return (raw + dst) as i64;
+            }
+        }
+    }
+    tz_offset_of(vm, id)
+}
+
 fn date_millis(vm: &Vm, id: u32) -> Option<i64> {
     match vm.heap.get(id) {
         Some(DalvikObject::Instance { fields, .. }) => {
@@ -753,12 +765,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         (c, "setTimeZone") if c == "java/text/DateFormat" || c == "java/text/SimpleDateFormat" => {
             let this_id = ctx.this();
-            let tz_id = ctx.arg(1);
-            let off = match ctx.vm.heap.get(tz_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("raw_offset").copied().unwrap_or(0),
-                _ => 0,
+            let tz_arg = ctx.arg(1);
+            let (off, zsid) = match ctx.vm.heap.get(tz_arg) {
+                Some(DalvikObject::Instance { fields, .. }) => (fields.get("raw_offset").copied().unwrap_or(0), fields.get("tz_id").copied().unwrap_or(0)),
+                _ => (0, 0),
             };
             set_field(ctx.vm, this_id, "tz_offset", off);
+            set_field(ctx.vm, this_id, "tz_id", zsid);
             Some(ctx.ok_void())
         }
         ("java/text/DecimalFormat", "<init>") => {
@@ -818,7 +831,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             if rcv_class.contains("SimpleDateFormat") || class == "java/text/DateFormat" || class == "java/text/SimpleDateFormat" {
                 let pattern = pattern_of(ctx.vm, this_id, "yyyy-MM-dd");
-                let offset = tz_offset_of(ctx.vm, this_id);
                 let arg_id = ctx.arg(1);
                 let ms = match date_millis(ctx.vm, arg_id) {
                     Some(ms) => ms,
@@ -828,6 +840,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         None => return Some(Err("java.lang.IllegalArgumentException: Cannot format given Object as a Date".to_string())),
                     },
                 };
+                let offset = tz_offset_at(ctx.vm, this_id, ms);
                 let s = sdf_format(&pattern, ms, offset);
                 if ctx.sig.map_or(false, |sg| sg.contains("Ljava/lang/StringBuffer;")) {
                     let sb_id = ctx.arg(2);
@@ -874,7 +887,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let pattern = pattern_of(ctx.vm, this_id, "yyyy-MM-dd");
                 let offset = tz_offset_of(ctx.vm, this_id);
                 return match sdf_parse(&pattern, &text, offset) {
-                    Ok(ms) => {
+                    Ok(ms0) => {
+                        let total = tz_offset_at(ctx.vm, this_id, ms0);
+                        let ms = if total != offset { ms0 + offset - total } else { ms0 };
                         let id = make_date(ctx.vm, ms);
                         Some(ctx.ok_val(id as u64))
                     }
