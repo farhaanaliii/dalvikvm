@@ -2984,6 +2984,24 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     items_to_add.push(next_val as u32);
                 }
             }
+            let is_set = ctx.class.contains("Set") || ctx.vm.native_sets.contains_key(&this_id);
+            if is_set {
+                let mut changed = false;
+                for item in items_to_add {
+                    if ctx.vm.set_add(this_id, item) {
+                        changed = true;
+                    }
+                }
+                if ctx.class == "java/util/TreeSet" {
+                    let comp_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                        fields.get("comparator").copied().unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    sort_list(ctx.vm, this_id, comp_id);
+                }
+                return Some(Ok(Some(if changed { 1 } else { 0 })));
+            }
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 let size = fields.get("_size").copied().unwrap_or(0) as usize;
                 let k = items_to_add.len();
