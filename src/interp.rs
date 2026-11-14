@@ -482,6 +482,50 @@ fn execute_method_internal(
                                         }
                                     }
                                 }
+                                ArrayData::Boolean(v) => {
+                                    for i in 0..size {
+                                        let unit = frame.code.insns[data_start + i / 2];
+                                        let byte = if i % 2 == 0 { unit & 0xff } else { unit >> 8 };
+                                        if i < v.len() {
+                                            v[i] = byte as u8;
+                                        }
+                                    }
+                                }
+                                ArrayData::Char(v) => {
+                                    for (i, item) in v.iter_mut().enumerate().take(size) {
+                                        *item = frame.code.insns[data_start + i];
+                                    }
+                                }
+                                ArrayData::Short(v) => {
+                                    for (i, item) in v.iter_mut().enumerate().take(size) {
+                                        *item = frame.code.insns[data_start + i] as i16;
+                                    }
+                                }
+                                ArrayData::Float(v) => {
+                                    for (i, item) in v.iter_mut().enumerate().take(size) {
+                                        let low = frame.code.insns[data_start + i * 2] as u32;
+                                        let high = frame.code.insns[data_start + i * 2 + 1] as u32;
+                                        *item = f32::from_bits(low | (high << 16));
+                                    }
+                                }
+                                ArrayData::Long(v) => {
+                                    for (i, item) in v.iter_mut().enumerate().take(size) {
+                                        let mut bits = 0u64;
+                                        for k in 0..4 {
+                                            bits |= (frame.code.insns[data_start + i * 4 + k] as u64) << (16 * k);
+                                        }
+                                        *item = bits as i64;
+                                    }
+                                }
+                                ArrayData::Double(v) => {
+                                    for (i, item) in v.iter_mut().enumerate().take(size) {
+                                        let mut bits = 0u64;
+                                        for k in 0..4 {
+                                            bits |= (frame.code.insns[data_start + i * 4 + k] as u64) << (16 * k);
+                                        }
+                                        *item = f64::from_bits(bits);
+                                    }
+                                }
                                 _ => {}
                             }
                         }
@@ -715,6 +759,7 @@ fn execute_method_internal(
                             ArrayData::Byte(v) => (v.get(idx).copied().unwrap_or(0) as i32) as u32,
                             ArrayData::Char(v) => v.get(idx).copied().unwrap_or(0) as u32,
                             ArrayData::Short(v) => (v.get(idx).copied().unwrap_or(0) as i32) as u32,
+                            ArrayData::Float(v) => v.get(idx).copied().map_or(0, f32::to_bits),
                             ArrayData::Object(v) => v.get(idx).copied().unwrap_or(0),
                             _ => 0,
                         },
@@ -753,6 +798,7 @@ fn execute_method_internal(
                             ArrayData::Byte(v) => if idx < v.len() { v[idx] = val as i8; },
                             ArrayData::Char(v) => if idx < v.len() { v[idx] = val as u16; },
                             ArrayData::Short(v) => if idx < v.len() { v[idx] = val as i16; },
+                            ArrayData::Float(v) => if idx < v.len() { v[idx] = f32::from_bits(val); },
                             ArrayData::Object(v) => if idx < v.len() { v[idx] = val; },
                             _ => {}
                         }
