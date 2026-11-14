@@ -1443,6 +1443,42 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             Some(ctx.ok_bool(matches))
         }
+        ("java/lang/String", "regionMatches") => {
+            let this_id = ctx.arg(0);
+            let (ignore_case, toffset, other_id, ooffset, len) = if ctx.args.len() >= 6 {
+                (ctx.arg(1) != 0, ctx.arg(2) as i64, ctx.arg(3), ctx.arg(4) as i64, ctx.arg(5) as i64)
+            } else {
+                (false, ctx.arg(1) as i64, ctx.arg(2), ctx.arg(3) as i64, ctx.arg(4) as i64)
+            };
+            let a: Vec<u16> = ctx.vm.heap.get_string(this_id).map(|s| s.encode_utf16().collect()).unwrap_or_default();
+            let b: Vec<u16> = ctx.vm.heap.get_string(other_id).map(|s| s.encode_utf16().collect()).unwrap_or_default();
+            let mut matches = false;
+            if toffset >= 0 && ooffset >= 0 && len >= 0 && toffset + len <= a.len() as i64 && ooffset + len <= b.len() as i64 {
+                matches = true;
+                for k in 0..len as usize {
+                    let ca = a[toffset as usize + k];
+                    let cb = b[ooffset as usize + k];
+                    if ca == cb {
+                        continue;
+                    }
+                    if !ignore_case {
+                        matches = false;
+                        break;
+                    }
+                    let fa = char::from_u32(ca as u32);
+                    let fb = char::from_u32(cb as u32);
+                    let eq = match (fa, fb) {
+                        (Some(x), Some(y)) => x.to_uppercase().to_string() == y.to_uppercase().to_string() || x.to_lowercase().to_string() == y.to_lowercase().to_string(),
+                        _ => false,
+                    };
+                    if !eq {
+                        matches = false;
+                        break;
+                    }
+                }
+            }
+            Some(ctx.ok_bool(matches))
+        }
         ("java/lang/String", "endsWith") => {
             let this_id = ctx.arg(0);
             let suffix_id = ctx.arg(1);
@@ -1565,21 +1601,51 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.arg(0);
             let pattern_id = ctx.arg(1);
             let replacement_id = ctx.arg(2);
-            let res = match (
+            let (s, pattern) = match (
                 ctx.vm.heap.get_string(this_id),
                 ctx.vm.heap.get_string(pattern_id),
             ) {
-                (Some(s), Some(pattern)) => {
-                    let replacement = ctx.vm.heap.get_string(replacement_id).unwrap_or("");
-                    match regex::Regex::new(pattern) {
-                        Ok(re) => re.replace_all(s, replacement).into_owned(),
-                        Err(_) => s.to_string(),
-                    }
-                }
-                _ => String::new(),
+                (Some(s), Some(pattern)) => (s.to_string(), pattern.to_string()),
+                _ => return Some(ctx.ok_val(0)),
             };
-            let id = ctx.vm.heap.alloc_string(&res);
-            Some(ctx.ok_val(id as u64))
+            let replacement = ctx.vm.heap.get_string(replacement_id).unwrap_or("").to_string();
+            let translated = crate::native::common::java_regex_translate(&pattern);
+            let re = match regex::Regex::new(&translated) {
+                Ok(re) => re,
+                Err(e) => return Some(Err(format!("java.util.regex.PatternSyntaxException: {}", e))),
+            };
+            match crate::native::common::regex_replace_java(&re, &s, &replacement, false) {
+                Ok(res) => {
+                    let id = ctx.vm.heap.alloc_string(&res);
+                    Some(ctx.ok_val(id as u64))
+                }
+                Err(e) => Some(Err(e)),
+            }
+        }
+        ("java/lang/String", "replaceFirst") => {
+            let this_id = ctx.arg(0);
+            let pattern_id = ctx.arg(1);
+            let replacement_id = ctx.arg(2);
+            let (s, pattern) = match (
+                ctx.vm.heap.get_string(this_id),
+                ctx.vm.heap.get_string(pattern_id),
+            ) {
+                (Some(s), Some(pattern)) => (s.to_string(), pattern.to_string()),
+                _ => return Some(ctx.ok_val(0)),
+            };
+            let replacement = ctx.vm.heap.get_string(replacement_id).unwrap_or("").to_string();
+            let translated = crate::native::common::java_regex_translate(&pattern);
+            let re = match regex::Regex::new(&translated) {
+                Ok(re) => re,
+                Err(e) => return Some(Err(format!("java.util.regex.PatternSyntaxException: {}", e))),
+            };
+            match crate::native::common::regex_replace_java(&re, &s, &replacement, true) {
+                Ok(res) => {
+                    let id = ctx.vm.heap.alloc_string(&res);
+                    Some(ctx.ok_val(id as u64))
+                }
+                Err(e) => Some(Err(e)),
+            }
         }
         ("java/lang/String", "indexOf") => {
             let this_id = ctx.arg(0);
@@ -1654,7 +1720,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let regex_id = ctx.arg(1);
             let s = ctx.vm.heap.get_string(this_id).unwrap_or("");
             let re_str = ctx.vm.heap.get_string(regex_id).unwrap_or("");
-            let anchored = format!("^(?:{})$", re_str);
+            let anchored = format!("^(?:{})$", crate::native::common::java_regex_translate(re_str));
             match regex::Regex::new(&anchored) {
                 Ok(re) => Some(ctx.ok_bool(re.is_match(s))),
                 Err(e) => Some(Err(format!("java.util.regex.PatternSyntaxException: {}", e))),
@@ -1666,9 +1732,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let s = ctx.vm.heap.get_string(this_id).unwrap_or("").to_string();
             let delim = ctx.vm.heap.get_string(delim_id).unwrap_or("");
             let limit = if ctx.args.len() > 2 { ctx.arg_i32(2) } else { 0 };
+            let translated = crate::native::common::java_regex_translate(delim);
             let parts: Vec<String> = if delim.is_empty() {
                 vec![s]
-            } else if let Ok(re) = regex::Regex::new(delim) {
+            } else if let Ok(re) = regex::Regex::new(&translated) {
                 if limit > 0 {
                     re.splitn(&s, limit as usize).map(|p| p.to_string()).collect()
                 } else {

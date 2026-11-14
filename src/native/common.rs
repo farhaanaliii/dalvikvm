@@ -685,6 +685,192 @@ pub fn string_arg(vm: &Vm, id: u32) -> String {
     }
 }
 
+fn java_posix_class(name: &str) -> Option<&'static str> {
+    match name {
+        "Lower" => Some("a-z"),
+        "Upper" => Some("A-Z"),
+        "Alpha" => Some("A-Za-z"),
+        "Digit" => Some("0-9"),
+        "Alnum" => Some("A-Za-z0-9"),
+        "XDigit" => Some("A-Fa-f0-9"),
+        "Space" => Some(" \t\n\u{b}\u{c}\r"),
+        "Blank" => Some(" \t"),
+        "Cntrl" => Some("\u{0}-\u{1f}\u{7f}"),
+        "Graph" => Some("\u{21}-\u{7e}"),
+        "Print" => Some("\u{20}-\u{7e}"),
+        "Punct" => Some("!-/:-@\\[-`{-~"),
+        "ASCII" => Some("\u{0}-\u{7f}"),
+        _ => None,
+    }
+}
+
+pub fn java_regex_translate(pattern: &str) -> String {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' && i + 1 < chars.len() {
+            let n = chars[i + 1];
+            if n == 'Q' {
+                let mut lit = String::new();
+                i += 2;
+                while i < chars.len() {
+                    if chars[i] == '\\' && i + 1 < chars.len() && chars[i + 1] == 'E' {
+                        i += 2;
+                        break;
+                    }
+                    lit.push(chars[i]);
+                    i += 1;
+                }
+                out.push_str(&regex::escape(&lit));
+                continue;
+            }
+            if (n == 'p' || n == 'P') && i + 2 < chars.len() && chars[i + 2] == '{' {
+                let mut j = i + 3;
+                let mut name = String::new();
+                while j < chars.len() && chars[j] != '}' {
+                    name.push(chars[j]);
+                    j += 1;
+                }
+                if j < chars.len() {
+                    if let Some(body) = java_posix_class(&name) {
+                        out.push('[');
+                        if n == 'P' {
+                            out.push('^');
+                        }
+                        out.push_str(body);
+                        out.push(']');
+                    } else {
+                        out.push_str(&chars[i..=j].iter().collect::<String>());
+                    }
+                    i = j + 1;
+                    continue;
+                }
+            }
+            out.push(c);
+            out.push(n);
+            i += 2;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+pub fn expand_java_replacement(repl: &str, group_count: usize, group: impl Fn(usize) -> Option<String>, named: impl Fn(&str) -> Option<usize>) -> Result<String, String> {
+    let chars: Vec<char> = repl.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        i += 1;
+        if c == '\\' {
+            if i >= chars.len() {
+                return Err("java.lang.IllegalArgumentException: character to be escaped is missing".to_string());
+            }
+            out.push(chars[i]);
+            i += 1;
+        } else if c == '$' {
+            if i >= chars.len() {
+                return Err("java.lang.IllegalArgumentException: Illegal group reference: group index is missing".to_string());
+            }
+            let n = chars[i];
+            if n == '{' {
+                i += 1;
+                let start = i;
+                while i < chars.len() && chars[i] != '}' {
+                    i += 1;
+                }
+                if i >= chars.len() {
+                    return Err("java.lang.IllegalArgumentException: missing closing brace in group name".to_string());
+                }
+                let name: String = chars[start..i].iter().collect();
+                i += 1;
+                match named(&name) {
+                    Some(idx) => {
+                        if let Some(v) = group(idx) {
+                            out.push_str(&v);
+                        }
+                    }
+                    None => return Err(format!("java.lang.IllegalArgumentException: No group with name <{}>", name)),
+                }
+            } else if n.is_ascii_digit() {
+                let mut ref_num = n as usize - '0' as usize;
+                i += 1;
+                while i < chars.len() && chars[i].is_ascii_digit() {
+                    let new_ref = ref_num * 10 + (chars[i] as usize - '0' as usize);
+                    if new_ref > group_count {
+                        break;
+                    }
+                    ref_num = new_ref;
+                    i += 1;
+                }
+                if ref_num > group_count {
+                    return Err(format!("java.lang.IndexOutOfBoundsException: No group {}", ref_num));
+                }
+                if let Some(v) = group(ref_num) {
+                    out.push_str(&v);
+                }
+            } else {
+                return Err("java.lang.IllegalArgumentException: Illegal group reference".to_string());
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
+pub fn capture_index_of(re: &regex::Regex, name: &str) -> Option<usize> {
+    re.capture_names().position(|n| n == Some(name))
+}
+
+pub fn regex_replace_java(re: &regex::Regex, text: &str, repl: &str, first_only: bool) -> Result<String, String> {
+    let mut result = String::new();
+    let mut last = 0;
+    for caps in re.captures_iter(text) {
+        let m = caps.get(0).unwrap();
+        result.push_str(&text[last..m.start()]);
+        let expanded = expand_java_replacement(repl, caps.len() - 1, |idx| caps.get(idx).map(|g| g.as_str().to_string()), |name| capture_index_of(re, name))?;
+        result.push_str(&expanded);
+        last = m.end();
+        if first_only {
+            break;
+        }
+    }
+    result.push_str(&text[last..]);
+    Ok(result)
+}
+
+pub fn java_pattern_quote(s: &str) -> String {
+    if !s.contains("\\E") {
+        return format!("\\Q{}\\E", s);
+    }
+    let mut out = String::from("\\Q");
+    let mut rest = s;
+    while let Some(idx) = rest.find("\\E") {
+        out.push_str(&rest[..idx]);
+        out.push_str("\\E\\\\E\\Q");
+        rest = &rest[idx + 2..];
+    }
+    out.push_str(rest);
+    out.push_str("\\E");
+    out
+}
+
+pub fn java_quote_replacement(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if c == '\\' || c == '$' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 pub fn char_array_arg(vm: &Vm, id: u32) -> Vec<u16> {
     match vm.heap.get(id) {
         Some(DalvikObject::Array {

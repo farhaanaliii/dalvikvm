@@ -373,7 +373,8 @@ fn get_matcher_regex_and_text(
         _ => ("".to_string(), 0),
     };
     let text = super::common::string_arg(vm, text_id);
-    let mut builder = regex::RegexBuilder::new(&pattern_str);
+    let translated = super::common::java_regex_translate(&pattern_str);
+    let mut builder = regex::RegexBuilder::new(&translated);
     builder.case_insensitive((flags & 0x02) != 0);
     builder.multi_line((flags & 0x08) != 0);
     builder.dot_matches_new_line((flags & 0x20) != 0);
@@ -757,7 +758,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             let regex_str = ctx.string_arg(0);
             let flags = ctx.args.get(1).copied().unwrap_or(0);
-            let mut builder = regex::RegexBuilder::new(&regex_str);
+            let translated = super::common::java_regex_translate(&regex_str);
+            let mut builder = regex::RegexBuilder::new(&translated);
             builder.case_insensitive((flags & 0x02) != 0);
             builder.multi_line((flags & 0x08) != 0);
             builder.dot_matches_new_line((flags & 0x20) != 0);
@@ -785,6 +787,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             m_fields.insert("cursor".to_string(), 0);
             m_fields.insert("matched".to_string(), 0);
             m_fields.insert("group_count".to_string(), 0);
+            m_fields.insert("append_pos".to_string(), 0);
+            m_fields.insert("hit_end".to_string(), 0);
             let mid = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/regex/Matcher;".to_string(),
                 fields: m_fields,
@@ -814,11 +818,23 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/regex/Pattern", "matches") => {
             let regex_str = ctx.string_arg(0);
             let text = ctx.string_arg(1);
-            let anchored = format!("^(?:{})$", regex_str);
+            let anchored = format!("^(?:{})$", super::common::java_regex_translate(&regex_str));
             match regex::Regex::new(&anchored) {
                 Ok(re) => Some(ctx.ok_bool(re.is_match(&text))),
                 Err(e) => Some(Err(format!("java.util.regex.PatternSyntaxException: {}", e))),
             }
+        }
+        ("java/util/regex/Pattern", "quote") => {
+            let s = ctx.string_arg(0);
+            let quoted = super::common::java_pattern_quote(&s);
+            let id = ctx.vm.heap.alloc_string(&quoted);
+            Some(ctx.ok_val(id as u64))
+        }
+        ("java/util/regex/Matcher", "quoteReplacement") => {
+            let s = ctx.string_arg(0);
+            let quoted = super::common::java_quote_replacement(&s);
+            let id = ctx.vm.heap.alloc_string(&quoted);
+            Some(ctx.ok_val(id as u64))
         }
         ("java/util/regex/Pattern", "split") => {
             let this_id = ctx.this();
@@ -833,7 +849,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
                 _ => ("".to_string(), 0),
             };
-            let mut builder = regex::RegexBuilder::new(&pattern_str);
+            let translated = super::common::java_regex_translate(&pattern_str);
+            let mut builder = regex::RegexBuilder::new(&translated);
             builder.case_insensitive((flags & 0x02) != 0);
             let re = match builder.build() {
                 Ok(r) => r,
@@ -922,6 +939,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     fields.insert("start".to_string(), match_start as u32);
                     fields.insert("end".to_string(), match_end as u32);
                     fields.insert("cursor".to_string(), next_cursor as u32);
+                    fields.insert("hit_end".to_string(), if match_end == text.len() { 1 } else { 0 });
                     fields.insert("group_count".to_string(), group_count as u32);
                     for (i, (&gid, (&st, &en))) in group_ids
                         .iter()
@@ -937,6 +955,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                     fields.insert("matched".to_string(), 0);
+                    fields.insert("hit_end".to_string(), 1);
                     fields.insert("cursor".to_string(), text.len() as u32 + 1);
                 }
                 Some(ctx.ok_bool(false))
@@ -1046,6 +1065,30 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/util/regex/Matcher", "group") => {
             let this_id = ctx.this();
+            if ctx.sig == Some("(Ljava/lang/String;)Ljava/lang/String;") {
+                let name_id = ctx.arg(1);
+                let is_matched = match ctx.vm.heap.get(this_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get("matched").copied().unwrap_or(0) != 0,
+                    _ => false,
+                };
+                if !is_matched {
+                    return Some(Err("java.lang.IllegalStateException: No match found".to_string()));
+                }
+                let name = ctx.vm.heap.get_string(name_id).map(|s| s.to_string()).unwrap_or_default();
+                let (re, _) = match get_matcher_regex_and_text(ctx.vm, this_id) {
+                    Ok(pair) => pair,
+                    Err(e) => return Some(Err(e)),
+                };
+                let idx = match super::common::capture_index_of(&re, &name) {
+                    Some(i) => i,
+                    None => return Some(Err(format!("java.lang.IllegalArgumentException: No group with name <{}>", name))),
+                };
+                let gid = match ctx.vm.heap.get(this_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get(&format!("group_{}", idx)).copied().unwrap_or(0),
+                    _ => 0,
+                };
+                return Some(ctx.ok_val(gid as u64));
+            }
             let group_idx = ctx.args.get(1).copied().unwrap_or(0);
             let (is_matched, count) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => (
@@ -1142,9 +1185,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Ok(pair) => pair,
                 Err(e) => return Some(Err(e)),
             };
-            let res = re.replace_all(&text, repl.as_str());
-            let id = ctx.vm.heap.alloc_string(&res);
-            Some(ctx.ok_val(id as u64))
+            match super::common::regex_replace_java(&re, &text, &repl, false) {
+                Ok(res) => {
+                    let id = ctx.vm.heap.alloc_string(&res);
+                    Some(ctx.ok_val(id as u64))
+                }
+                Err(e) => Some(Err(e)),
+            }
         }
         ("java/util/regex/Matcher", "replaceFirst") => {
             let this_id = ctx.this();
@@ -1153,9 +1200,105 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Ok(pair) => pair,
                 Err(e) => return Some(Err(e)),
             };
-            let res = re.replace(&text, repl.as_str());
-            let id = ctx.vm.heap.alloc_string(&res);
-            Some(ctx.ok_val(id as u64))
+            match super::common::regex_replace_java(&re, &text, &repl, true) {
+                Ok(res) => {
+                    let id = ctx.vm.heap.alloc_string(&res);
+                    Some(ctx.ok_val(id as u64))
+                }
+                Err(e) => Some(Err(e)),
+            }
+        }
+        ("java/util/regex/Matcher", "appendReplacement") => {
+            let this_id = ctx.this();
+            let sb_id = ctx.arg(1);
+            let repl_id = ctx.arg(2);
+            let (matched, append_pos, start0, end0, group_count) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("matched").copied().unwrap_or(0) != 0,
+                    fields.get("append_pos").copied().unwrap_or(0) as usize,
+                    fields.get("start_0").copied().unwrap_or(0) as usize,
+                    fields.get("end_0").copied().unwrap_or(0) as usize,
+                    fields.get("group_count").copied().unwrap_or(0) as usize,
+                ),
+                _ => (false, 0, 0, 0, 0),
+            };
+            if !matched {
+                return Some(Err("java.lang.IllegalStateException: No match found".to_string()));
+            }
+            let (re, text) = match get_matcher_regex_and_text(ctx.vm, this_id) {
+                Ok(pair) => pair,
+                Err(e) => return Some(Err(e)),
+            };
+            let repl = ctx.vm.heap.get_string(repl_id).map(|s| s.to_string()).unwrap_or_default();
+            let group_strings: Vec<Option<String>> = (0..=group_count)
+                .map(|i| match ctx.vm.heap.get(this_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => {
+                        let gid = fields.get(&format!("group_{}", i)).copied().unwrap_or(0);
+                        if gid != 0 { ctx.vm.heap.get_string(gid).map(|s| s.to_string()) } else { None }
+                    }
+                    _ => None,
+                })
+                .collect();
+            let expanded = match super::common::expand_java_replacement(&repl, group_count, |idx| group_strings.get(idx).cloned().unwrap_or(None), |name| super::common::capture_index_of(&re, name)) {
+                Ok(s) => s,
+                Err(e) => return Some(Err(e)),
+            };
+            let mut addition = String::new();
+            if append_pos <= start0 && start0 <= text.len() {
+                addition.push_str(&text[append_pos..start0]);
+            }
+            addition.push_str(&expanded);
+            let cur = match ctx.vm.heap.get(sb_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let vid = fields.get("value").copied().unwrap_or(0);
+                    ctx.vm.heap.get_string(vid).map(|s| s.to_string()).unwrap_or_default()
+                }
+                _ => String::new(),
+            };
+            let new_id = ctx.vm.heap.alloc_string(&format!("{}{}", cur, addition));
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(sb_id) {
+                fields.insert("value".to_string(), new_id);
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("append_pos".to_string(), end0 as u32);
+            }
+            Some(ctx.ok_val(sb_id as u64))
+        }
+        ("java/util/regex/Matcher", "appendTail") => {
+            let this_id = ctx.this();
+            let sb_id = ctx.arg(1);
+            let append_pos = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("append_pos").copied().unwrap_or(0) as usize,
+                _ => 0,
+            };
+            let text = match get_matcher_regex_and_text(ctx.vm, this_id) {
+                Ok(pair) => pair.1,
+                Err(e) => return Some(Err(e)),
+            };
+            let tail = if append_pos <= text.len() { text[append_pos..].to_string() } else { String::new() };
+            let cur = match ctx.vm.heap.get(sb_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let vid = fields.get("value").copied().unwrap_or(0);
+                    ctx.vm.heap.get_string(vid).map(|s| s.to_string()).unwrap_or_default()
+                }
+                _ => String::new(),
+            };
+            let new_id = ctx.vm.heap.alloc_string(&format!("{}{}", cur, tail));
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(sb_id) {
+                fields.insert("value".to_string(), new_id);
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("append_pos".to_string(), text.len() as u32);
+            }
+            Some(ctx.ok_val(sb_id as u64))
+        }
+        ("java/util/regex/Matcher", "hitEnd") => {
+            let this_id = ctx.this();
+            let hit = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("hit_end").copied().unwrap_or(0),
+                _ => 0,
+            };
+            Some(ctx.ok_bool(hit != 0))
         }
         ("java/util/regex/Matcher", "reset") => {
             let this_id = ctx.this();
@@ -1166,6 +1309,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
                 fields.insert("cursor".to_string(), 0);
                 fields.insert("matched".to_string(), 0);
+                fields.insert("append_pos".to_string(), 0);
+                fields.insert("hit_end".to_string(), 0);
             }
             Some(ctx.ok_val(this_id as u64))
         }
