@@ -1491,6 +1491,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let mut efields = std::collections::HashMap::new();
                 efields.insert("key".to_string(), k);
                 efields.insert("value".to_string(), v);
+                efields.insert("map_id".to_string(), this_id);
                 ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: "Ljava/util/AbstractMap$SimpleEntry;".to_string(),
                     fields: efields,
@@ -1672,7 +1673,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             Some(Ok(Some(ctx.vm.map_size(this_id) as u64)))
         }
-        ("java/util/Map", "entrySet")
+        ("java/util/AbstractMap", "entrySet")
+        | ("java/util/Hashtable", "entrySet")
+        | ("java/util/Map", "entrySet")
         | ("java/util/SortedMap", "entrySet")
         | ("java/util/NavigableMap", "entrySet")
         | ("java/util/HashMap", "entrySet")
@@ -1694,6 +1697,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let mut efields = std::collections::HashMap::new();
                 efields.insert("key".to_string(), k);
                 efields.insert("value".to_string(), v);
+                efields.insert("map_id".to_string(), this_id);
                 let eid = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: "Ljava/util/AbstractMap$SimpleEntry;".to_string(),
                     fields: efields,
@@ -2233,6 +2237,31 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Ok(Some(fields.get("value").copied().unwrap_or(0) as u64)));
             }
             Some(Ok(Some(0)))
+        }
+        ("java/util/AbstractMap$SimpleImmutableEntry", "setValue") => {
+            Some(Err("java.lang.UnsupportedOperationException".to_string()))
+        }
+        ("java/util/AbstractMap$SimpleEntry", "setValue")
+        | ("java/util/Map$Entry", "setValue") => {
+            let this_id = ctx.this();
+            if this_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let new_val = ctx.arg(1);
+            let (old_val, map_id, key_id) = match ctx.vm.heap.get_mut(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let old = fields.get("value").copied().unwrap_or(0);
+                    fields.insert("value".to_string(), new_val);
+                    let mid = fields.get("map_id").copied().unwrap_or(0);
+                    let kid = fields.get("key").copied().unwrap_or(0);
+                    (old, mid, kid)
+                }
+                _ => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
+            if map_id != 0 {
+                ctx.vm.map_put(map_id, key_id, new_val);
+            }
+            Some(Ok(Some(old_val as u64)))
         }
         ("java/security/Provider", "isEmpty")
         | ("java/util/Properties", "isEmpty")
