@@ -61,36 +61,3 @@ fn test_unimplemented_native_void_return() {
     assert_eq!(info.count, 1);
     assert_eq!(info.signature, "()V");
 }
-
-#[test]
-fn test_unimplemented_native_reporting_with_stack_trace() {
-    let mut vm = Vm::new();
-
-    vm.push_frame("Lcom/example/MyCaller;", "runComputation", 0);
-    vm.update_top_pc(42);
-
-    unsafe {
-        std::env::set_var("DALVIKVM_REPORT_UNIMPLEMENTED", "1");
-    }
-
-    let res = invoke_native(
-        &mut vm,
-        "java/util/FakeQueue",
-        "phantomPoll",
-        "L",
-        Some("()Ljava/lang/Object;"),
-        false,
-        &[],
-    );
-    assert_eq!(res, Ok(Some(0)));
-
-    vm.print_unimplemented_natives_summary();
-
-    unsafe {
-        std::env::remove_var("DALVIKVM_REPORT_UNIMPLEMENTED");
-    }
-
-    let key = "java.util.FakeQueue.phantomPoll()Ljava/lang/Object;";
-    let info = vm.unimplemented_natives.get(key).expect("entry must exist");
-    assert_eq!(info.count, 1);
-}

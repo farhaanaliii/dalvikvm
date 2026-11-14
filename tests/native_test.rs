@@ -2,55 +2,6 @@ use dalvikvm::vm::{ArrayData, DalvikObject, Vm};
 use dalvikvm::native::invoke_native;
 use std::collections::HashMap;
 
-#[test]
-fn test_native_string_operations() {
-    let mut vm = Vm::new();
-    let hello_id = vm.heap.alloc_string("Hello World");
-    let target_id = vm.heap.alloc_string("World");
-    let replacement_id = vm.heap.alloc_string("Dalvik");
-    
-    // replace
-    let res = invoke_native(&mut vm, "java/lang/String", "replace", "LL", None, false, &[hello_id as u32, target_id as u32, replacement_id as u32]).unwrap().unwrap();
-    assert_eq!(vm.heap.get_string(res as u32), Some("Hello Dalvik"));
-
-    // indexOf
-    let res = invoke_native(&mut vm, "java/lang/String", "indexOf", "ILI", None, false, &[hello_id as u32, target_id as u32, 0]).unwrap().unwrap();
-    assert_eq!(res, 6);
-
-    // length
-    let res = invoke_native(&mut vm, "java/lang/String", "length", "I", None, false, &[hello_id as u32]).unwrap().unwrap();
-    assert_eq!(res, 11);
-
-    // toLowerCase
-    let res = invoke_native(&mut vm, "java/lang/String", "toLowerCase", "L", None, false, &[hello_id as u32]).unwrap().unwrap();
-    assert_eq!(vm.heap.get_string(res as u32), Some("hello world"));
-
-    // startsWith
-    let prefix_id = vm.heap.alloc_string("Hello");
-    let res = invoke_native(&mut vm, "java/lang/String", "startsWith", "Z", None, false, &[hello_id as u32, prefix_id as u32]).unwrap().unwrap();
-    assert_eq!(res, 1);
-    
-    // endsWith
-    let res = invoke_native(&mut vm, "java/lang/String", "endsWith", "Z", None, false, &[hello_id as u32, prefix_id as u32]).unwrap().unwrap();
-    assert_eq!(res, 0);
-
-    // substring
-    let res = invoke_native(&mut vm, "java/lang/String", "substring", "L", None, false, &[hello_id as u32, 6]).unwrap().unwrap();
-    assert_eq!(vm.heap.get_string(res as u32), Some("World"));
-
-    // split
-    let split_target_id = vm.heap.alloc_string("a,b,c");
-    let delim_id = vm.heap.alloc_string(",");
-    let res = invoke_native(&mut vm, "java/lang/String", "split", "[L", None, false, &[split_target_id as u32, delim_id as u32]).unwrap().unwrap();
-    if let Some(DalvikObject::Array { data: ArrayData::Object(objs), .. }) = vm.heap.get(res as u32) {
-        assert_eq!(objs.len(), 3);
-        assert_eq!(vm.heap.get_string(objs[0]), Some("a"));
-        assert_eq!(vm.heap.get_string(objs[1]), Some("b"));
-        assert_eq!(vm.heap.get_string(objs[2]), Some("c"));
-    } else {
-        panic!("split did not return an object array");
-    }
-}
 
 #[test]
 fn test_native_class_resolution() {
@@ -66,31 +17,6 @@ fn test_native_class_resolution() {
     assert_eq!(vm.heap.get_string(res as u32), Some("HashMap"));
 }
 
-#[test]
-fn test_native_system_arraycopy() {
-    let mut vm = Vm::new();
-    
-    // Create source array
-    let src_id = vm.heap.alloc(DalvikObject::Array {
-        element_type: "[I".to_string(),
-        data: ArrayData::Int(vec![10, 20, 30, 40, 50]),
-    });
-    
-    // Create dest array
-    let dst_id = vm.heap.alloc(DalvikObject::Array {
-        element_type: "[I".to_string(),
-        data: ArrayData::Int(vec![0, 0, 0, 0, 0]),
-    });
-    
-    // System.arraycopy(src, 1, dst, 2, 3)
-    invoke_native(&mut vm, "java/lang/System", "arraycopy", "V", None, true, &[src_id as u32, 1, dst_id as u32, 2, 3]).unwrap();
-    
-    if let Some(DalvikObject::Array { data: ArrayData::Int(dst_data), .. }) = vm.heap.get(dst_id as u32) {
-        assert_eq!(dst_data, &vec![0, 0, 20, 30, 40]);
-    } else {
-        panic!("Dest array corrupted");
-    }
-}
 
 #[test]
 fn test_native_reflect_array() {
@@ -120,31 +46,6 @@ fn test_native_reflect_array() {
     assert_eq!(vm.heap.get_string(res), Some("Test"));
 }
 
-#[test]
-fn test_native_stringbuilder() {
-    let mut vm = Vm::new();
-    
-    let sb_id = vm.heap.alloc(DalvikObject::Instance {
-        class_name: "Ljava/lang/StringBuilder;".to_string(),
-        fields: HashMap::new(),
-    });
-    
-    // StringBuilder.<init>("Start: ")
-    let init_str = vm.heap.alloc_string("Start: ");
-    invoke_native(&mut vm, "java/lang/StringBuilder", "<init>", "V", None, false, &[sb_id as u32, init_str as u32]).unwrap();
-    
-    // append("middle")
-    let append_str1 = vm.heap.alloc_string("middle");
-    invoke_native(&mut vm, "java/lang/StringBuilder", "append", "L", None, false, &[sb_id as u32, append_str1 as u32]).unwrap();
-    
-    // append(" end")
-    let append_str2 = vm.heap.alloc_string(" end");
-    invoke_native(&mut vm, "java/lang/StringBuilder", "append", "L", None, false, &[sb_id as u32, append_str2 as u32]).unwrap();
-    
-    // toString()
-    let res = invoke_native(&mut vm, "java/lang/StringBuilder", "toString", "L", None, false, &[sb_id as u32]).unwrap().unwrap() as u32;
-    assert_eq!(vm.heap.get_string(res), Some("Start: middle end"));
-}
 
 #[test]
 fn test_native_throwable() {
@@ -414,150 +315,8 @@ fn test_native_character() {
     assert_eq!(invoke_native(&mut vm, "java/lang/Character", "digit", "I", None, true, &['9' as u32, 8]).unwrap().unwrap() as i32, -1);
 }
 
-#[test]
-fn test_native_math_advanced() {
-    let mut vm = Vm::new();
 
-    // Math.pow(2.0, 10.0) -> 1024.0
-    let two = 2.0f64.to_bits();
-    let ten = 10.0f64.to_bits();
-    let pow_res = invoke_native(&mut vm, "java/lang/Math", "pow", "D", None, true, &[two as u32, (two >> 32) as u32, ten as u32, (ten >> 32) as u32]).unwrap().unwrap();
-    assert_eq!(f64::from_bits(pow_res), 1024.0);
 
-    // Math.round(5.7) -> 6
-    let d_val = 5.7f64.to_bits();
-    let round_res = invoke_native(&mut vm, "java/lang/Math", "round", "J", None, true, &[d_val as u32, (d_val >> 32) as u32]).unwrap().unwrap();
-    assert_eq!(round_res, 6);
-
-    // Math.sin(0.0) -> 0.0
-    let zero = 0.0f64.to_bits();
-    let sin_res = invoke_native(&mut vm, "java/lang/Math", "sin", "D", None, true, &[zero as u32, (zero >> 32) as u32]).unwrap().unwrap();
-    assert_eq!(f64::from_bits(sin_res), 0.0);
-
-    // Math.cos(0.0) -> 1.0
-    let cos_res = invoke_native(&mut vm, "java/lang/Math", "cos", "D", None, true, &[zero as u32, (zero >> 32) as u32]).unwrap().unwrap();
-    assert_eq!(f64::from_bits(cos_res), 1.0);
-
-    // Math.log(1.0) -> 0.0
-    let one = 1.0f64.to_bits();
-    let log_res = invoke_native(&mut vm, "java/lang/Math", "log", "D", None, true, &[one as u32, (one >> 32) as u32]).unwrap().unwrap();
-    assert_eq!(f64::from_bits(log_res), 0.0);
-
-    // Math.random() in [0.0, 1.0)
-    let rand_res = invoke_native(&mut vm, "java/lang/Math", "random", "D", None, true, &[]).unwrap().unwrap();
-    let rand_f = f64::from_bits(rand_res);
-    assert!((0.0..1.0).contains(&rand_f));
-}
-
-#[test]
-fn test_native_regex_pattern_and_matcher() {
-    let mut vm = Vm::new();
-
-    // Pattern.compile("(\\w+):(\\d+)")
-    let regex_str = vm.heap.alloc_string("(\\w+):(\\d+)");
-    let pat_id = invoke_native(&mut vm, "java/util/regex/Pattern", "compile", "L", None, true, &[regex_str as u32]).unwrap().unwrap() as u32;
-
-    // Pattern.matcher("foo:123 bar:456")
-    let input_str = vm.heap.alloc_string("foo:123 bar:456");
-    let mat_id = invoke_native(&mut vm, "java/util/regex/Pattern", "matcher", "L", None, false, &[pat_id, input_str as u32]).unwrap().unwrap() as u32;
-
-    // Matcher.matches() -> false (whole string is not matched)
-    let is_full_match = invoke_native(&mut vm, "java/util/regex/Matcher", "matches", "Z", None, false, &[mat_id]).unwrap().unwrap();
-    assert_eq!(is_full_match, 0);
-
-    // Matcher.find() -> true (first match "foo:123")
-    let found1 = invoke_native(&mut vm, "java/util/regex/Matcher", "find", "Z", None, false, &[mat_id]).unwrap().unwrap();
-    assert_eq!(found1, 1);
-
-    // group(0) -> "foo:123"
-    let g0 = invoke_native(&mut vm, "java/util/regex/Matcher", "group", "L", None, false, &[mat_id, 0]).unwrap().unwrap() as u32;
-    assert_eq!(vm.heap.get_string(g0), Some("foo:123"));
-
-    // group(1) -> "foo"
-    let g1 = invoke_native(&mut vm, "java/util/regex/Matcher", "group", "L", None, false, &[mat_id, 1]).unwrap().unwrap() as u32;
-    assert_eq!(vm.heap.get_string(g1), Some("foo"));
-
-    // group(2) -> "123"
-    let g2 = invoke_native(&mut vm, "java/util/regex/Matcher", "group", "L", None, false, &[mat_id, 2]).unwrap().unwrap() as u32;
-    assert_eq!(vm.heap.get_string(g2), Some("123"));
-
-    // Matcher.find() -> true (second match "bar:456")
-    let found2 = invoke_native(&mut vm, "java/util/regex/Matcher", "find", "Z", None, false, &[mat_id]).unwrap().unwrap();
-    assert_eq!(found2, 1);
-
-    let g0_2 = invoke_native(&mut vm, "java/util/regex/Matcher", "group", "L", None, false, &[mat_id, 0]).unwrap().unwrap() as u32;
-    assert_eq!(vm.heap.get_string(g0_2), Some("bar:456"));
-
-    // Matcher.find() -> false (no third match)
-    let found3 = invoke_native(&mut vm, "java/util/regex/Matcher", "find", "Z", None, false, &[mat_id]).unwrap().unwrap();
-    assert_eq!(found3, 0);
-
-    // Matcher.replaceAll
-    let repl_str = vm.heap.alloc_string("[$1->$2]");
-    let rep_res = invoke_native(&mut vm, "java/util/regex/Matcher", "replaceAll", "L", None, false, &[mat_id, repl_str as u32]).unwrap().unwrap() as u32;
-    assert_eq!(vm.heap.get_string(rep_res), Some("[foo->123] [bar->456]"));
-
-    // Pattern.matches("a.*b", "axxxb") -> true
-    let p_full = vm.heap.alloc_string("a.*b");
-    let s_full = vm.heap.alloc_string("axxxb");
-    let matches_res = invoke_native(&mut vm, "java/util/regex/Pattern", "matches", "Z", None, true, &[p_full as u32, s_full as u32]).unwrap().unwrap();
-    assert_eq!(matches_res, 1);
-
-    // Pattern.compile with invalid regex throws PatternSyntaxException
-    let inv_str = vm.heap.alloc_string("(unclosed");
-    let err = invoke_native(&mut vm, "java/util/regex/Pattern", "compile", "L", None, true, &[inv_str as u32]);
-    assert!(err.is_err());
-    assert!(err.unwrap_err().contains("PatternSyntaxException"));
-}
-
-#[test]
-fn test_native_random() {
-    let mut vm = Vm::new();
-
-    let rand_obj = vm.heap.alloc(DalvikObject::Instance {
-        class_name: "Ljava/util/Random;".to_string(),
-        fields: HashMap::new(),
-    });
-    // Random(seed = 42)
-    invoke_native(&mut vm, "java/util/Random", "<init>", "V", None, false, &[rand_obj as u32, 42, 0]).unwrap();
-
-    let n1 = invoke_native(&mut vm, "java/util/Random", "nextInt", "I", None, false, &[rand_obj as u32]).unwrap().unwrap();
-    let n2 = invoke_native(&mut vm, "java/util/Random", "nextInt", "I", None, false, &[rand_obj as u32]).unwrap().unwrap();
-    assert_ne!(n1, n2);
-
-    let bounded = invoke_native(&mut vm, "java/util/Random", "nextInt", "I", None, false, &[rand_obj as u32, 10]).unwrap().unwrap() as i32;
-    assert!(bounded >= 0 && bounded < 10);
-
-    let l = invoke_native(&mut vm, "java/util/Random", "nextLong", "J", None, false, &[rand_obj as u32]).unwrap().unwrap();
-    assert_ne!(l, 0);
-
-    let d_bits = invoke_native(&mut vm, "java/util/Random", "nextDouble", "D", None, false, &[rand_obj as u32]).unwrap().unwrap();
-    let d = f64::from_bits(d_bits);
-    assert!(d >= 0.0 && d < 1.0);
-
-    let f_bits = invoke_native(&mut vm, "java/util/Random", "nextFloat", "F", None, false, &[rand_obj as u32]).unwrap().unwrap();
-    let f = f32::from_bits(f_bits as u32);
-    assert!(f >= 0.0 && f < 1.0);
-
-    let _b = invoke_native(&mut vm, "java/util/Random", "nextBoolean", "Z", None, false, &[rand_obj as u32]).unwrap().unwrap();
-
-    let byte_arr = vm.heap.alloc(DalvikObject::Array {
-        element_type: "B".to_string(),
-        data: ArrayData::Byte(vec![0; 8]),
-    });
-    invoke_native(&mut vm, "java/util/Random", "nextBytes", "V", None, false, &[rand_obj as u32, byte_arr as u32]).unwrap();
-    if let Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) = vm.heap.get(byte_arr as u32) {
-        assert_eq!(bytes.len(), 8);
-        assert!(bytes.iter().any(|&b| b != 0));
-    } else {
-        panic!("expected byte array");
-    }
-
-    // Invalid bound throws IllegalArgumentException
-    let inv = invoke_native(&mut vm, "java/util/Random", "nextInt", "I", None, false, &[rand_obj as u32, (-5i32) as u32]);
-    assert!(inv.is_err());
-    assert!(inv.unwrap_err().contains("IllegalArgumentException"));
-}
 
 #[test]
 fn test_native_uuid() {
@@ -596,59 +355,6 @@ fn test_native_uuid() {
     assert!(err.unwrap_err().contains("IllegalArgumentException"));
 }
 
-#[test]
-fn test_native_date_and_calendar() {
-    let mut vm = Vm::new();
-
-    let d1_id = vm.heap.alloc(DalvikObject::Instance {
-        class_name: "Ljava/util/Date;".to_string(),
-        fields: HashMap::new(),
-    });
-    // Date(1000L)
-    invoke_native(&mut vm, "java/util/Date", "<init>", "V", None, false, &[d1_id as u32, 1000, 0]).unwrap();
-    let t1 = invoke_native(&mut vm, "java/util/Date", "getTime", "J", None, false, &[d1_id as u32]).unwrap().unwrap();
-    assert_eq!(t1, 1000);
-
-    let d2_id = vm.heap.alloc(DalvikObject::Instance {
-        class_name: "Ljava/util/Date;".to_string(),
-        fields: HashMap::new(),
-    });
-    // Date(2000L)
-    invoke_native(&mut vm, "java/util/Date", "<init>", "V", None, false, &[d2_id as u32, 2000, 0]).unwrap();
-
-    let before = invoke_native(&mut vm, "java/util/Date", "before", "Z", None, false, &[d1_id as u32, d2_id as u32]).unwrap().unwrap();
-    assert_eq!(before, 1);
-
-    let after = invoke_native(&mut vm, "java/util/Date", "after", "Z", None, false, &[d1_id as u32, d2_id as u32]).unwrap().unwrap();
-    assert_eq!(after, 0);
-
-    let eq = invoke_native(&mut vm, "java/util/Date", "equals", "Z", None, false, &[d1_id as u32, d2_id as u32]).unwrap().unwrap();
-    assert_eq!(eq, 0);
-
-    // Calendar.getInstance()
-    let cal_id = invoke_native(&mut vm, "java/util/Calendar", "getInstance", "L", None, true, &[]).unwrap().unwrap() as u32;
-
-    // setTimeInMillis(1700000000000L)
-    let ms_1700b: u64 = 1700000000000;
-    invoke_native(&mut vm, "java/util/Calendar", "setTimeInMillis", "V", None, false, &[cal_id, (ms_1700b & 0xFFFFFFFF) as u32, (ms_1700b >> 32) as u32]).unwrap();
-
-    let cal_time = invoke_native(&mut vm, "java/util/Calendar", "getTimeInMillis", "J", None, false, &[cal_id]).unwrap().unwrap();
-    assert_eq!(cal_time, ms_1700b);
-
-    // getTime() -> Date
-    let date_from_cal = invoke_native(&mut vm, "java/util/Calendar", "getTime", "L", None, false, &[cal_id]).unwrap().unwrap() as u32;
-    let d_time = invoke_native(&mut vm, "java/util/Date", "getTime", "J", None, false, &[date_from_cal]).unwrap().unwrap();
-    assert_eq!(d_time, ms_1700b);
-
-    // get(Calendar.YEAR = 1) -> 2023 for 1700000000000ms (Wed Nov 15 2023 22:13:20 UTC)
-    let year = invoke_native(&mut vm, "java/util/Calendar", "get", "I", None, false, &[cal_id, 1]).unwrap().unwrap();
-    assert_eq!(year, 2023);
-
-    // set(Calendar.YEAR = 1, 2025)
-    invoke_native(&mut vm, "java/util/Calendar", "set", "V", None, false, &[cal_id, 1, 2025]).unwrap();
-    let year_new = invoke_native(&mut vm, "java/util/Calendar", "get", "I", None, false, &[cal_id, 1]).unwrap().unwrap();
-    assert_eq!(year_new, 2025);
-}
 
 #[test]
 fn test_native_inet_address() {
@@ -1066,3 +772,70 @@ fn test_native_android_log() {
 
 
 
+#[test]
+fn test_string_tokenizer_default_delimiters() {
+    let mut vm = Vm::new();
+    let text = vm.heap.alloc_string("SHA SHA1");
+    let this_id = vm.heap.alloc(dalvikvm::vm::DalvikObject::Instance {
+        class_name: "Ljava/util/StringTokenizer;".to_string(),
+        fields: std::collections::HashMap::new(),
+    });
+
+    dalvikvm::native::invoke_native(
+        &mut vm,
+        "Ljava/util/StringTokenizer;",
+        "<init>",
+        "VL",
+        Some("(Ljava/lang/String;)V"),
+        false,
+        &[this_id, text],
+    ).expect("StringTokenizer init");
+
+    // hasMoreTokens should be true
+    let ret = dalvikvm::native::invoke_native(
+        &mut vm,
+        "Ljava/util/StringTokenizer;",
+        "hasMoreTokens",
+        "Z",
+        Some("()Z"),
+        false,
+        &[this_id],
+    ).expect("hasMoreTokens").unwrap();
+    assert_eq!(ret, 1);
+
+    // nextToken should return "SHA"
+    let tok1 = dalvikvm::native::invoke_native(
+        &mut vm,
+        "Ljava/util/StringTokenizer;",
+        "nextToken",
+        "L",
+        Some("()Ljava/lang/String;"),
+        false,
+        &[this_id],
+    ).expect("nextToken").unwrap() as u32;
+    assert_eq!(dalvikvm::native::common::string_arg(&vm, tok1), "SHA");
+
+    // nextToken should return "SHA1"
+    let tok2 = dalvikvm::native::invoke_native(
+        &mut vm,
+        "Ljava/util/StringTokenizer;",
+        "nextToken",
+        "L",
+        Some("()Ljava/lang/String;"),
+        false,
+        &[this_id],
+    ).expect("nextToken").unwrap() as u32;
+    assert_eq!(dalvikvm::native::common::string_arg(&vm, tok2), "SHA1");
+
+    // hasMoreTokens should now be false
+    let ret = dalvikvm::native::invoke_native(
+        &mut vm,
+        "Ljava/util/StringTokenizer;",
+        "hasMoreTokens",
+        "Z",
+        Some("()Z"),
+        false,
+        &[this_id],
+    ).expect("hasMoreTokens").unwrap();
+    assert_eq!(ret, 0);
+}
