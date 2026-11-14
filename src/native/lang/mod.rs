@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::interp::invoke_instance_method;
 use crate::native::common::to_i8_vec;
 use crate::native::context::NativeContext;
-use crate::vm::{ArrayData, DalvikObject};
+use crate::vm::{ArrayData, DalvikObject, Vm};
 use crate::native::common::clean_class_name;
 
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
@@ -225,14 +225,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/lang/Class", "getSimpleName") => {
             let this_id = ctx.arg(0);
             let name = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Class(desc)) => {
-                    let clean_desc = clean_class_name(desc).replace('/', ".");
-                    clean_desc
-                        .split('.')
-                        .last()
-                        .unwrap_or(&clean_desc)
-                        .to_string()
-                }
+                Some(DalvikObject::Class(desc)) => simple_name_for_desc(desc),
                 _ => "Object".to_string(),
             };
             let id = ctx.vm.heap.alloc_string(&name);
@@ -385,8 +378,30 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             Some(ctx.ok_bool(is_arr))
         }
-        ("java/lang/Class", "isInstance") | ("java/lang/Class", "isAssignableFrom") => {
-            Some(ctx.ok_val(1))
+        ("java/lang/Class", "isInstance") => {
+            let class_id = ctx.this();
+            let obj_id = ctx.arg(1);
+            let target_desc = match ctx.vm.heap.get(class_id) {
+                Some(DalvikObject::Class(d)) => d.clone(),
+                _ => return Some(ctx.ok_val(0)),
+            };
+            if obj_id == 0 || is_primitive_desc(&target_desc) {
+                return Some(ctx.ok_val(0));
+            }
+            Some(ctx.ok_bool(crate::interp::is_instance_of(ctx.vm, obj_id, &target_desc)))
+        }
+        ("java/lang/Class", "isAssignableFrom") => {
+            let class_id = ctx.this();
+            let other_id = ctx.arg(1);
+            let to_desc = match ctx.vm.heap.get(class_id) {
+                Some(DalvikObject::Class(d)) => d.clone(),
+                _ => return Some(ctx.ok_val(0)),
+            };
+            let from_desc = match ctx.vm.heap.get(other_id) {
+                Some(DalvikObject::Class(d)) => d.clone(),
+                _ => return Some(ctx.ok_val(0)),
+            };
+            Some(ctx.ok_bool(class_assignable(ctx.vm, &from_desc, &to_desc)))
         }
         ("java/lang/Class", "getField") | ("java/lang/Class", "getDeclaredField") => {
             let class_id = ctx.this();
@@ -2017,4 +2032,70 @@ fn get_embedded_resource(path: &str) -> Option<&'static [u8]> {
         }
         _ => None,
     }
+}
+
+fn is_primitive_desc(desc: &str) -> bool {
+    desc.len() == 1 && "ZBCSIJFDV".contains(desc)
+}
+
+fn primitive_simple_name(desc: &str) -> Option<&'static str> {
+    match desc {
+        "Z" => Some("boolean"),
+        "B" => Some("byte"),
+        "C" => Some("char"),
+        "S" => Some("short"),
+        "I" => Some("int"),
+        "J" => Some("long"),
+        "F" => Some("float"),
+        "D" => Some("double"),
+        "V" => Some("void"),
+        _ => None,
+    }
+}
+
+fn simple_name_for_desc(desc: &str) -> String {
+    let dims = desc.chars().take_while(|&c| c == '[').count();
+    if dims > 0 {
+        let base = simple_name_for_desc(&desc[dims..]);
+        return format!("{}{}", base, "[]".repeat(dims));
+    }
+    if let Some(name) = primitive_simple_name(desc) {
+        return name.to_string();
+    }
+    let dotted = clean_class_name(desc).replace('/', ".");
+    let segment = dotted.rsplit('.').next().unwrap_or(&dotted);
+    if let Some(idx) = segment.rfind('$') {
+        let tail = &segment[idx + 1..];
+        let stripped = tail.trim_start_matches(|c: char| c.is_ascii_digit());
+        if stripped.is_empty() {
+            return String::new();
+        }
+        return stripped.to_string();
+    }
+    segment.to_string()
+}
+
+fn class_assignable(vm: &Vm, from: &str, to: &str) -> bool {
+    if from == to {
+        return true;
+    }
+    if is_primitive_desc(from) || is_primitive_desc(to) {
+        return false;
+    }
+    if let Some(from_comp) = from.strip_prefix('[') {
+        if to == "Ljava/lang/Object;" || to == "Ljava/lang/Cloneable;" || to == "Ljava/io/Serializable;" {
+            return true;
+        }
+        if let Some(to_comp) = to.strip_prefix('[') {
+            if is_primitive_desc(from_comp) || is_primitive_desc(to_comp) {
+                return from_comp == to_comp;
+            }
+            return class_assignable(vm, from_comp, to_comp);
+        }
+        return false;
+    }
+    if to.starts_with('[') {
+        return false;
+    }
+    crate::interp::is_type_compatible(vm, from, to)
 }

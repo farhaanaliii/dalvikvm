@@ -76,6 +76,71 @@ fn wrapper_prim(vm: &Vm, val_id: u32) -> Option<char> {
     }
 }
 
+fn param_descs_of(vm: &Vm, executable_id: u32) -> Vec<String> {
+    let arr_id = match vm.heap.get(executable_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("parameterTypes").copied().unwrap_or(0),
+        _ => 0,
+    };
+    match vm.heap.get(arr_id) {
+        Some(DalvikObject::Array { data: ArrayData::Object(elems), .. }) => elems.iter().map(|&cid| match vm.heap.get(cid) {
+            Some(DalvikObject::Class(d)) => d.clone(),
+            _ => "Ljava/lang/Object;".to_string(),
+        }).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn return_desc_of(vm: &Vm, method_id: u32) -> String {
+    let ret_id = match vm.heap.get(method_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("returnType").copied().unwrap_or(0),
+        _ => 0,
+    };
+    match vm.heap.get(ret_id) {
+        Some(DalvikObject::Class(d)) => d.clone(),
+        _ => "V".to_string(),
+    }
+}
+
+fn unbox_args(vm: &Vm, param_descs: &[String], args: &[u32]) -> Vec<u32> {
+    args.iter().enumerate().map(|(i, &a)| {
+        match param_descs.get(i) {
+            Some(d) if d.len() == 1 => match vm.heap.get(a) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(a),
+                _ => a,
+            },
+            _ => a,
+        }
+    }).collect()
+}
+
+fn box_result(vm: &mut Vm, ret_desc: &str, raw: u64) -> u64 {
+    let class_name = match ret_desc {
+        "Z" => "Ljava/lang/Boolean;",
+        "B" => "Ljava/lang/Byte;",
+        "C" => "Ljava/lang/Character;",
+        "S" => "Ljava/lang/Short;",
+        "I" => "Ljava/lang/Integer;",
+        "F" => "Ljava/lang/Float;",
+        "J" => "Ljava/lang/Long;",
+        "D" => "Ljava/lang/Double;",
+        _ => return raw,
+    };
+    let low = match ret_desc {
+        "Z" => (raw as u32) & 1,
+        "B" => (raw as u32 as i8 as u8) as u32,
+        "S" => (raw as u32 as i16 as u16) as u32,
+        "C" => (raw as u32) as u16 as u32,
+        _ => raw as u32,
+    };
+    let mut f = HashMap::new();
+    f.insert("value".to_string(), low);
+    if ret_desc == "J" || ret_desc == "D" {
+        f.insert("value_high".to_string(), (raw >> 32) as u32);
+    }
+    let boxed = vm.heap.alloc(DalvikObject::Instance { class_name: class_name.to_string(), fields: f });
+    boxed as u64
+}
+
 fn prim_widens_to(from: char, to: char) -> bool {
     if from == to {
         return true;
@@ -620,6 +685,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             Some(ctx.ok_val(pid as u64))
         }
+        ("java/lang/reflect/Constructor", "getParameterCount") | ("java/lang/reflect/Method", "getParameterCount") => {
+            let this_id = ctx.this();
+            let count = param_descs_of(ctx.vm, this_id).len();
+            Some(ctx.ok_val(count as u64))
+        }
         ("java/lang/reflect/Constructor", "setAccessible") => Some(ctx.ok_void()),
         ("java/lang/reflect/Constructor", "isAccessible") => Some(ctx.ok_val(1)),
         ("java/lang/reflect/Constructor", "newInstance") => {
@@ -635,13 +705,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(DalvikObject::Class(desc)) => desc.clone(),
                 _ => "Ljava/lang/Object;".to_string(),
             };
-            let call_args: Vec<u32> = match ctx.vm.heap.get(args_arr_id) {
+            let raw_args: Vec<u32> = match ctx.vm.heap.get(args_arr_id) {
                 Some(DalvikObject::Array {
                     data: ArrayData::Object(elems),
                     ..
                 }) => elems.clone(),
                 _ => Vec::new(),
             };
+            let param_descs = param_descs_of(ctx.vm, this_id);
+            let call_args = unbox_args(ctx.vm, &param_descs, &raw_args);
             let num_slots = ctx.vm.get_class_instance_field_count(&class_desc);
             let new_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: class_desc.clone(),
@@ -768,19 +840,23 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if method_name.is_empty() {
                 return Some(ctx.ok_val(0));
             }
-            let call_args: Vec<u32> = match ctx.vm.heap.get(args_arr_id) {
+            let raw_args: Vec<u32> = match ctx.vm.heap.get(args_arr_id) {
                 Some(DalvikObject::Array {
                     data: ArrayData::Object(elems),
                     ..
                 }) => elems.clone(),
                 _ => Vec::new(),
             };
+            let param_descs = param_descs_of(ctx.vm, this_id);
+            let ret_desc = return_desc_of(ctx.vm, this_id);
+            let call_args = unbox_args(ctx.vm, &param_descs, &raw_args);
             if target_obj != 0 {
                 let res = match invoke_instance_method(ctx.vm, target_obj, &method_name, &call_args) {
                     Ok(v) => v,
                     Err(e) => return Some(Err(e)),
                 };
-                Some(ctx.ok_val(res))
+                let boxed = box_result(ctx.vm, &ret_desc, res);
+                Some(ctx.ok_val(boxed))
             } else if declaring_class_id != 0 {
                 let class_desc = match ctx.vm.heap.get(declaring_class_id) {
                     Some(DalvikObject::Class(desc)) => desc.clone(),
@@ -804,7 +880,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                                 Ok(v) => v,
                                 Err(e) => return Some(Err(e)),
                             };
-                            return Some(ctx.ok_val(res));
+                            let proto_ret = target_dex.get_type_name(proto.return_type_idx).map(|s| s.to_string()).unwrap_or_else(|| "V".to_string());
+                            let boxed = box_result(ctx.vm, &proto_ret, res);
+                            return Some(ctx.ok_val(boxed));
                         }
                     }
                 }
