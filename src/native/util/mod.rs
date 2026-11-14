@@ -3719,6 +3719,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let target_id = fields.get("target").copied().unwrap_or(0);
                 let cursor = fields.get("cursor").copied().unwrap_or(0);
                 fields.insert("cursor".to_string(), cursor + 1);
+                fields.insert("lastret".to_string(), cursor);
                 if let Some(set) = ctx.vm.native_sets.get(&target_id) {
                     if let Some(&val) = set.entries.get(cursor as usize) {
                         return Some(Ok(Some(val as u64)));
@@ -3754,6 +3755,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 if cursor > 0 {
                     let prev_idx = cursor - 1;
                     fields.insert("cursor".to_string(), prev_idx);
+                    fields.insert("lastret".to_string(), prev_idx);
                     if let Some(DalvikObject::Instance { fields: target_fields, .. }) = ctx.vm.heap.get(target_id) {
                         let val = target_fields.get(&format!("elem_{}", prev_idx)).copied().unwrap_or(0);
                         return Some(Ok(Some(val as u64)));
@@ -3781,15 +3783,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/Iterator", "set") | ("java/util/ListIterator", "set") => {
             let this_id = ctx.this();
             let val = ctx.arg(1);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let target_id = fields.get("target").copied().unwrap_or(0);
-                let cursor = fields.get("cursor").copied().unwrap_or(0);
-                if cursor > 0 {
-                    let idx = cursor - 1;
-                    if let Some(DalvikObject::Instance { fields: target_fields, .. }) = ctx.vm.heap.get_mut(target_id) {
-                        target_fields.insert(format!("elem_{}", idx), val);
-                    }
-                }
+            let (target_id, lastret) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                (fields.get("target").copied().unwrap_or(0), fields.get("lastret").copied().unwrap_or(u32::MAX))
+            } else {
+                (0, u32::MAX)
+            };
+            if lastret == u32::MAX {
+                return Some(Err("java.lang.IllegalStateException".to_string()));
+            }
+            if let Some(DalvikObject::Instance { fields: target_fields, .. }) = ctx.vm.heap.get_mut(target_id) {
+                target_fields.insert(format!("elem_{}", lastret), val);
             }
             Some(ctx.ok_void())
         }
@@ -3813,20 +3816,25 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("cursor".to_string(), cursor + 1);
+                fields.insert("lastret".to_string(), u32::MAX);
             }
             Some(ctx.ok_void())
         }
         ("java/util/Iterator", "remove") | ("java/util/ListIterator", "remove") => {
             let this_id = ctx.this();
-            let (target_id, cursor) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                (fields.get("target").copied().unwrap_or(0), fields.get("cursor").copied().unwrap_or(0))
+            let (target_id, lastret) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                (fields.get("target").copied().unwrap_or(0), fields.get("lastret").copied().unwrap_or(u32::MAX))
             } else {
-                (0, 0)
+                (0, u32::MAX)
             };
-            if cursor > 0 {
-                let remove_idx = cursor - 1;
+            if lastret == u32::MAX {
+                return Some(Err("java.lang.IllegalStateException".to_string()));
+            }
+            {
+                let remove_idx = lastret;
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                     fields.insert("cursor".to_string(), remove_idx);
+                    fields.insert("lastret".to_string(), u32::MAX);
                 }
                 if let Some(set) = ctx.vm.native_sets.get(&target_id) {
                     if let Some(&elem) = set.entries.get(remove_idx as usize) {
@@ -4043,6 +4051,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut iter_fields = std::collections::HashMap::new();
             iter_fields.insert("target".to_string(), coll_id);
             iter_fields.insert("cursor".to_string(), 0);
+            iter_fields.insert("lastret".to_string(), u32::MAX);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/Iterator;".to_string(),
                 fields: iter_fields,
