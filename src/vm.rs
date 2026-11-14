@@ -1262,6 +1262,51 @@ impl Vm {
             enum_values.insert(class.to_string(), ids);
         }
 
+        for (field, val) in [("ZERO", 0i8), ("ONE", 1i8), ("TEN", 10i8)] {
+            let arr_id = heap.alloc(DalvikObject::Array {
+                element_type: "B".to_string(),
+                data: ArrayData::Byte(vec![val]),
+            });
+            let mut fields = HashMap::new();
+            fields.insert("bytes".to_string(), arr_id);
+            let id = heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/math/BigInteger;".to_string(),
+                fields,
+            });
+            set_static("Ljava/math/BigInteger;", field, id as u64);
+        }
+
+        for (field, val) in [("ZERO", 0i8), ("ONE", 1i8), ("TEN", 10i8)] {
+            let arr_id = heap.alloc(DalvikObject::Array {
+                element_type: "B".to_string(),
+                data: ArrayData::Byte(vec![val]),
+            });
+            let mut fields = HashMap::new();
+            fields.insert("unscaled_bytes".to_string(), arr_id);
+            fields.insert("scale".to_string(), 0);
+            let id = heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/math/BigDecimal;".to_string(),
+                fields,
+            });
+            set_static("Ljava/math/BigDecimal;", field, id as u64);
+        }
+
+        let rounding_modes = enum_values.get("Ljava/math/RoundingMode;").cloned().unwrap_or_default();
+        for (field, precision, mode_name) in [("DECIMAL32", 7u32, "HALF_EVEN"), ("DECIMAL64", 16, "HALF_EVEN"), ("DECIMAL128", 34, "HALF_EVEN"), ("UNLIMITED", 0, "HALF_UP")] {
+            let mode_id = match mode_name {
+                "HALF_UP" => rounding_modes.get(4).copied().unwrap_or(0),
+                _ => rounding_modes.get(6).copied().unwrap_or(0),
+            };
+            let mut fields = HashMap::new();
+            fields.insert("precision".to_string(), precision);
+            fields.insert("roundingMode".to_string(), mode_id as u32);
+            let id = heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/math/MathContext;".to_string(),
+                fields,
+            });
+            set_static("Ljava/math/MathContext;", field, id as u64);
+        }
+
         let sep_id = heap.alloc_string(&std::path::MAIN_SEPARATOR.to_string());
         set_static("Ljava/io/File;", "separator", sep_id as u64);
         set_static("Ljava/io/File;", "separatorChar", std::path::MAIN_SEPARATOR as u64);

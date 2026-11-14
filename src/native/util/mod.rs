@@ -1209,7 +1209,19 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 if bound <= 0 {
                     return Some(Err("java.lang.IllegalArgumentException: bound must be positive".to_string()));
                 }
-                let r = (lcg_next(&mut seed, 31) as i32).rem_euclid(bound);
+                let mut r = lcg_next(&mut seed, 31) as i32;
+                if (bound & (bound - 1)) == 0 {
+                    r = ((bound as i64 * r as i64) >> 31) as i32;
+                } else {
+                    let mut u = r;
+                    loop {
+                        r = u % bound;
+                        if u - r + (bound - 1) >= 0 {
+                            break;
+                        }
+                        u = lcg_next(&mut seed, 31) as i32;
+                    }
+                }
                 r as u32
             } else {
                 lcg_next(&mut seed, 32)
@@ -1220,10 +1232,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/Random", "nextLong") => {
             let this_id = ctx.this();
             let mut seed = get_random_seed(ctx.vm, this_id);
-            let high = lcg_next(&mut seed, 32) as u64;
-            let low = lcg_next(&mut seed, 32) as u64;
+            let high = lcg_next(&mut seed, 32) as i32 as i64;
+            let low = lcg_next(&mut seed, 32) as i32 as i64;
             set_random_seed(ctx.vm, this_id, seed);
-            Some(ctx.ok_val(low | (high << 32)))
+            Some(ctx.ok_val(((high << 32) + low) as u64))
         }
         ("java/util/Random", "nextDouble") => {
             let this_id = ctx.this();
@@ -1256,16 +1268,33 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
             let mut seed = get_random_seed(ctx.vm, this_id);
+            let len = match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                Some(DalvikObject::Array { data: ArrayData::Boolean(b), .. }) => b.len(),
+                _ => 0,
+            };
+            let mut filled: Vec<i8> = Vec::with_capacity(len);
+            let mut i = 0;
+            while i < len {
+                let mut rnd = lcg_next(&mut seed, 32) as i32;
+                let mut n = (len - i).min(4);
+                while n > 0 {
+                    filled.push((rnd & 0xff) as i8);
+                    rnd >>= 8;
+                    n -= 1;
+                    i += 1;
+                }
+            }
             if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get_mut(arr_id) {
                 match data {
                     ArrayData::Byte(b) => {
-                        for byte in b.iter_mut() {
-                            *byte = lcg_next(&mut seed, 8) as i8;
+                        for (dst, src) in b.iter_mut().zip(filled.iter()) {
+                            *dst = *src;
                         }
                     }
                     ArrayData::Boolean(b) => {
-                        for byte in b.iter_mut() {
-                            *byte = lcg_next(&mut seed, 8) as u8;
+                        for (dst, src) in b.iter_mut().zip(filled.iter()) {
+                            *dst = *src as u8;
                         }
                     }
                     _ => {}
