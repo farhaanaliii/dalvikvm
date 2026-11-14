@@ -47,32 +47,47 @@ pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>)
 
 fn fast_string_length(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
-    let len = vm.heap.get_string(this_id).map(|s| s.len()).unwrap_or(0);
+    let len = vm.heap.get_string(this_id).map(|s| s.encode_utf16().count()).unwrap_or(0);
     Ok(Some(len as u64))
 }
 
 fn fast_string_char_at(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
-    let idx = args.get(1).copied().unwrap_or(0) as usize;
+    let idx = args.get(1).copied().unwrap_or(0) as i32;
     let s = vm.heap.get_string(this_id).unwrap_or("");
-    let ch = if s.is_ascii() {
-        s.as_bytes().get(idx).copied().unwrap_or(0) as u32
-    } else {
-        s.chars().nth(idx).unwrap_or('\0') as u32
-    };
-    Ok(Some(ch as u64))
+    if s.is_ascii() {
+        if idx < 0 || idx as usize >= s.len() {
+            return Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx));
+        }
+        return Ok(Some(s.as_bytes()[idx as usize] as u64));
+    }
+    let units: Vec<u16> = s.encode_utf16().collect();
+    if idx < 0 || idx as usize >= units.len() {
+        return Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx));
+    }
+    Ok(Some(units[idx as usize] as u64))
 }
 
 fn fast_string_code_point_at(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
-    let idx = args.get(1).copied().unwrap_or(0) as usize;
-    let cp = vm
-        .heap
-        .get_string(this_id)
-        .and_then(|s| s.chars().nth(idx))
-        .map(|c| c as u32)
-        .unwrap_or(0);
-    Ok(Some(cp as u64))
+    let idx = args.get(1).copied().unwrap_or(0) as i32;
+    let s = vm.heap.get_string(this_id).unwrap_or("");
+    if s.is_ascii() {
+        if idx < 0 || idx as usize >= s.len() {
+            return Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx));
+        }
+        return Ok(Some(s.as_bytes()[idx as usize] as u64));
+    }
+    let units: Vec<u16> = s.encode_utf16().collect();
+    if idx < 0 || idx as usize >= units.len() {
+        return Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx));
+    }
+    let first = units[idx as usize];
+    if (0xD800..0xDC00).contains(&first) && idx as usize + 1 < units.len() && (0xDC00..0xE000).contains(&units[idx as usize + 1]) {
+        let cp = 0x10000 + (((first as u32 - 0xD800) << 10) | (units[idx as usize + 1] as u32 - 0xDC00));
+        return Ok(Some(cp as u64));
+    }
+    Ok(Some(first as u64))
 }
 
 fn fast_string_starts_with(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
@@ -240,7 +255,7 @@ fn fast_system_arraycopy(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Strin
     let dst_pos = args.get(3).copied().unwrap_or(0) as usize;
     let length = args.get(4).copied().unwrap_or(0) as usize;
 
-    vm.heap.arraycopy(src_id, src_pos, dst_id, dst_pos, length)?;
+    crate::native::common::arraycopy_checked(vm, src_id, src_pos, dst_id, dst_pos, length)?;
     Ok(None)
 }
 
