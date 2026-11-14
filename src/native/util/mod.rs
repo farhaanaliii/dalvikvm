@@ -692,10 +692,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let regex_str = ctx.string_arg(0);
             let text = ctx.string_arg(1);
             let anchored = format!("^(?:{})$", regex_str);
-            let is_match = regex::Regex::new(&anchored)
-                .map(|re| re.is_match(&text))
-                .unwrap_or(false);
-            Some(ctx.ok_bool(is_match))
+            match regex::Regex::new(&anchored) {
+                Ok(re) => Some(ctx.ok_bool(re.is_match(&text))),
+                Err(e) => Some(Err(format!("java.util.regex.PatternSyntaxException: {}", e))),
+            }
         }
         ("java/util/regex/Pattern", "split") => {
             let this_id = ctx.this();
