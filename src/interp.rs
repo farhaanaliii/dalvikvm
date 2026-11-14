@@ -194,15 +194,37 @@ pub fn invoke_instance_method(
             execute_method(vm, &dex, &target_class, method_name, &proto, code, &full_args)
         }
         None => {
-            if crate::native::is_native_class(&class_name) {
-                let clean = crate::native::common::clean_class_name(&class_name);
-                let mut full_args = vec![this_id];
-                full_args.extend_from_slice(args);
-                match crate::native::invoke_native(vm, &clean, method_name, "", None, false, &full_args) {
-                    Ok(Some(v)) => return Ok(v),
-                    Ok(None) => return Ok(0),
-                    Err(e) => return Err(e),
+            let mut cur = Some(class_name.clone());
+            let mut first = true;
+            while let Some(cname) = cur {
+                if crate::native::is_native_class(&cname) {
+                    let clean = crate::native::common::clean_class_name(&cname);
+                    let mut full_args = vec![this_id];
+                    full_args.extend_from_slice(args);
+                    match crate::native::invoke_native(vm, &clean, method_name, "", None, false, &full_args) {
+                        Ok(Some(v)) => return Ok(v),
+                        Ok(None) => {
+                            if first {
+                                return Ok(0);
+                            }
+                        }
+                        Err(e) => return Err(e),
+                    }
                 }
+                first = false;
+                let mut next = None;
+                for dex in &vm.dex_files {
+                    if let Some(def) = dex.find_class(&cname) {
+                        if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
+                            next = dex.get_type_name(def.superclass_idx).map(|s| s.to_string());
+                        }
+                        break;
+                    }
+                }
+                if next.is_none() && cname == "Ljava/lang/Enum;" {
+                    next = Some("Ljava/lang/Object;".to_string());
+                }
+                cur = next;
             }
             Err(format!("invoke_instance_method: {}.{} not found", class_name, method_name))
         }
