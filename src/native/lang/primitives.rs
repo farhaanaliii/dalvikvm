@@ -3,6 +3,30 @@ use std::collections::HashMap;
 use crate::native::context::NativeContext;
 use crate::vm::DalvikObject;
 
+fn float_compare(a: f32, b: f32) -> i32 {
+    if a < b {
+        return -1;
+    }
+    if a > b {
+        return 1;
+    }
+    let a_bits = if a.is_nan() { 0x7fc00000u32 as i32 } else { a.to_bits() as i32 };
+    let b_bits = if b.is_nan() { 0x7fc00000u32 as i32 } else { b.to_bits() as i32 };
+    a_bits.cmp(&b_bits) as i32
+}
+
+fn double_compare(a: f64, b: f64) -> i32 {
+    if a < b {
+        return -1;
+    }
+    if a > b {
+        return 1;
+    }
+    let a_bits = if a.is_nan() { 0x7ff8000000000000u64 as i64 } else { a.to_bits() as i64 };
+    let b_bits = if b.is_nan() { 0x7ff8000000000000u64 as i64 } else { b.to_bits() as i64 };
+    a_bits.cmp(&b_bits) as i32
+}
+
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     let clean = ctx.class.trim_matches(['L', ';']);
     match (clean, ctx.method) {
@@ -183,6 +207,153 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             let val = ctx.arg_i32(0);
             Some(ctx.ok_string(&val.to_string()))
+        }
+
+        ("java/lang/Integer", "compareTo") => {
+            let this_id = ctx.arg(0);
+            let other_id = ctx.arg(1);
+            let a = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as i32,
+                _ => 0,
+            };
+            let b = match ctx.vm.heap.get(other_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as i32,
+                _ => 0,
+            };
+            Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
+        }
+        ("java/lang/Integer", "compare") => {
+            let a = ctx.arg_i32(0);
+            let b = ctx.arg_i32(1);
+            Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
+        }
+        ("java/lang/Long", "compareTo") => {
+            let read = |vm: &crate::vm::Vm, id: u32| -> i64 {
+                match vm.heap.get(id) {
+                    Some(DalvikObject::Instance { fields, .. }) => {
+                        let low = fields.get("value").copied().unwrap_or(0) as u64;
+                        let high = fields.get("value_high").copied().unwrap_or(0) as u64;
+                        (low | (high << 32)) as i64
+                    }
+                    _ => 0,
+                }
+            };
+            let a = read(ctx.vm, ctx.arg(0));
+            let b = read(ctx.vm, ctx.arg(1));
+            Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
+        }
+        ("java/lang/Long", "compare") => {
+            let a = ctx.arg_u64(0) as i64;
+            let b = ctx.arg_u64(2) as i64;
+            Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
+        }
+        ("java/lang/Byte", "compareTo") => {
+            let this_id = ctx.arg(0);
+            let other_id = ctx.arg(1);
+            let a = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as u8 as i8 as i32,
+                _ => 0,
+            };
+            let b = match ctx.vm.heap.get(other_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as u8 as i8 as i32,
+                _ => 0,
+            };
+            Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
+        }
+        ("java/lang/Byte", "compare") => {
+            let a = ctx.arg_i32(0);
+            let b = ctx.arg_i32(1);
+            Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
+        }
+        ("java/lang/Short", "compareTo") => {
+            let this_id = ctx.arg(0);
+            let other_id = ctx.arg(1);
+            let a = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as u16 as i16 as i32,
+                _ => 0,
+            };
+            let b = match ctx.vm.heap.get(other_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as u16 as i16 as i32,
+                _ => 0,
+            };
+            Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
+        }
+        ("java/lang/Short", "compare") => {
+            let a = ctx.arg_i32(0);
+            let b = ctx.arg_i32(1);
+            Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
+        }
+        ("java/lang/Character", "compareTo") => {
+            let this_id = ctx.arg(0);
+            let other_id = ctx.arg(1);
+            let a = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as u16,
+                _ => 0,
+            };
+            let b = match ctx.vm.heap.get(other_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as u16,
+                _ => 0,
+            };
+            Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
+        }
+        ("java/lang/Character", "compare") => {
+            let a = ctx.arg(0) as u16;
+            let b = ctx.arg(1) as u16;
+            Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
+        }
+        ("java/lang/Boolean", "compareTo") => {
+            let this_id = ctx.arg(0);
+            let other_id = ctx.arg(1);
+            let a = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) != 0,
+                _ => false,
+            };
+            let b = match ctx.vm.heap.get(other_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) != 0,
+                _ => false,
+            };
+            Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
+        }
+        ("java/lang/Boolean", "compare") => {
+            let a = ctx.arg(0) != 0;
+            let b = ctx.arg(1) != 0;
+            Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
+        }
+        ("java/lang/Float", "compareTo") => {
+            let read = |vm: &crate::vm::Vm, id: u32| -> f32 {
+                match vm.heap.get(id) {
+                    Some(DalvikObject::Instance { fields, .. }) => f32::from_bits(fields.get("value").copied().unwrap_or(0)),
+                    _ => 0.0,
+                }
+            };
+            let a = read(ctx.vm, ctx.arg(0));
+            let b = read(ctx.vm, ctx.arg(1));
+            Some(ctx.ok_val((float_compare(a, b)) as u32 as u64))
+        }
+        ("java/lang/Float", "compare") => {
+            let a = f32::from_bits(ctx.arg(0));
+            let b = f32::from_bits(ctx.arg(1));
+            Some(ctx.ok_val((float_compare(a, b)) as u32 as u64))
+        }
+        ("java/lang/Double", "compareTo") => {
+            let read = |vm: &crate::vm::Vm, id: u32| -> f64 {
+                match vm.heap.get(id) {
+                    Some(DalvikObject::Instance { fields, .. }) => {
+                        let low = fields.get("value").copied().unwrap_or(0) as u64;
+                        let high = fields.get("value_high").copied().unwrap_or(0) as u64;
+                        f64::from_bits(low | (high << 32))
+                    }
+                    _ => 0.0,
+                }
+            };
+            let a = read(ctx.vm, ctx.arg(0));
+            let b = read(ctx.vm, ctx.arg(1));
+            Some(ctx.ok_val((double_compare(a, b)) as u32 as u64))
+        }
+        ("java/lang/Double", "compare") => {
+            let a = f64::from_bits(ctx.arg_u64(0));
+            let b = f64::from_bits(ctx.arg_u64(2));
+            Some(ctx.ok_val((double_compare(a, b)) as u32 as u64))
         }
 
         ("java/lang/Long", "numberOfLeadingZeros") => {
