@@ -174,6 +174,102 @@ fn sort_list(vm: &mut Vm, list_id: u32, comp_id: u32) {
     }
 }
 
+fn collection_elements(vm: &Vm, coll_id: u32) -> Vec<u32> {
+    if let Some(state) = vm.native_sets.get(&coll_id) {
+        return state.entries.clone();
+    }
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(coll_id) {
+        let size = fields.get("_size").copied().unwrap_or(0);
+        return (0..size).map(|i| fields.get(&format!("elem_{}", i)).copied().unwrap_or(0)).collect();
+    }
+    Vec::new()
+}
+
+fn map_entries(vm: &Vm, map_id: u32) -> Vec<(u32, u32)> {
+    if let Some(state) = vm.native_maps.get(&map_id) {
+        return state.entries.clone();
+    }
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(map_id) {
+        let size = fields.get("_size").copied().unwrap_or(0);
+        return (0..size).map(|i| (fields.get(&format!("key_{}", i)).copied().unwrap_or(0), fields.get(&format!("val_{}", i)).copied().unwrap_or(0))).collect();
+    }
+    Vec::new()
+}
+
+pub(crate) fn value_to_string(vm: &mut Vm, id: u32) -> String {
+    if id == 0 {
+        return "null".to_string();
+    }
+    match vm.heap.get(id).cloned() {
+        Some(DalvikObject::String(_)) => vm.heap.get_string(id).unwrap_or("").to_string(),
+        Some(DalvikObject::Instance { class_name, .. }) => {
+            match invoke_instance_method(vm, id, "toString", &[]) {
+                Ok(s_id) if s_id != 0 => vm.heap.get_string(s_id as u32).unwrap_or("").to_string(),
+                _ => format!("{}@{:x}", clean_class_name(&class_name).replace('/', "."), id),
+            }
+        }
+        Some(DalvikObject::Array { element_type, .. }) => {
+            let desc = if element_type.starts_with('[') || element_type.starts_with('L') { element_type } else { format!("[{}", element_type) };
+            format!("{}@{:x}", clean_class_name(&desc).replace('/', "."), id)
+        }
+        Some(DalvikObject::Class(name)) => format!("class {}", clean_class_name(&name).replace('/', ".")),
+        _ => format!("object@{:x}", id),
+    }
+}
+
+fn primitive_array_string(data: &ArrayData) -> Option<String> {
+    let parts: Vec<String> = match data {
+        ArrayData::Boolean(v) => v.iter().map(|&x| if x != 0 { "true".to_string() } else { "false".to_string() }).collect(),
+        ArrayData::Byte(v) => v.iter().map(|&x| x.to_string()).collect(),
+        ArrayData::Char(v) => v.iter().map(|&x| char::from_u32(x as u32).unwrap_or('\u{FFFD}').to_string()).collect(),
+        ArrayData::Short(v) => v.iter().map(|&x| x.to_string()).collect(),
+        ArrayData::Int(v) => v.iter().map(|&x| x.to_string()).collect(),
+        ArrayData::Long(v) => v.iter().map(|&x| x.to_string()).collect(),
+        ArrayData::Float(v) => v.iter().map(|&x| crate::native::common::format_java_float(x)).collect(),
+        ArrayData::Double(v) => v.iter().map(|&x| crate::native::common::format_java_double(x)).collect(),
+        ArrayData::Object(_) => return None,
+    };
+    Some(format!("[{}]", parts.join(", ")))
+}
+
+fn deep_array_string(vm: &mut Vm, arr_id: u32, seen: &mut Vec<u32>) -> String {
+    if seen.contains(&arr_id) {
+        return "[...]".to_string();
+    }
+    seen.push(arr_id);
+    let result = match vm.heap.get(arr_id).cloned() {
+        Some(DalvikObject::Array { data: ArrayData::Object(elems), .. }) => {
+            let mut parts: Vec<String> = Vec::new();
+            for e in elems {
+                if e == 0 {
+                    parts.push("null".to_string());
+                } else if let Some(DalvikObject::Array { data, .. }) = vm.heap.get(e).cloned() {
+                    match data {
+                        ArrayData::Object(_) => parts.push(deep_array_string(vm, e, seen)),
+                        ref prim => parts.push(primitive_array_string(prim).unwrap_or_default()),
+                    }
+                } else {
+                    parts.push(value_to_string(vm, e));
+                }
+            }
+            format!("[{}]", parts.join(", "))
+        }
+        Some(DalvikObject::Array { data, .. }) => primitive_array_string(&data).unwrap_or_default(),
+        _ => value_to_string(vm, arr_id),
+    };
+    seen.pop();
+    result
+}
+
+fn check_modifiable(vm: &Vm, this_id: u32) -> Option<String> {
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+        if fields.get("_unmodifiable").copied().unwrap_or(0) != 0 {
+            return Some("java.lang.UnsupportedOperationException".to_string());
+        }
+    }
+    None
+}
+
 fn collection_is_backed(vm: &Vm, coll_id: u32) -> bool {
     if vm.native_sets.contains_key(&coll_id) || vm.native_maps.contains_key(&coll_id) {
         return true;
@@ -1607,6 +1703,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/jar/Attributes", "put")
         | ("java/util/jar/Attributes", "putValue") => {
             let this_id = ctx.this();
+            if let Some(e) = check_modifiable(ctx.vm, this_id) {
+                return Some(Err(e));
+            }
             let key_id = ctx.arg(1);
             let val_id = ctx.arg(2);
             let old = ctx.vm.map_put(this_id, key_id, val_id);
@@ -2181,6 +2280,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut fields = std::collections::HashMap::new();
             fields.insert("_size".to_string(), 1);
             fields.insert("elem_0".to_string(), item);
+            fields.insert("_unmodifiable".to_string(), 1);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/ArrayList;".to_string(),
                 fields,
@@ -2192,6 +2292,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut fields = std::collections::HashMap::new();
             fields.insert("_size".to_string(), 1);
             fields.insert("elem_0".to_string(), item);
+            fields.insert("_unmodifiable".to_string(), 1);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/HashSet;".to_string(),
                 fields,
@@ -2393,6 +2494,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/ConcurrentHashMap", "clear")
         | ("java/util/jar/Attributes", "clear") => {
             let this_id = ctx.this();
+            if let Some(e) = check_modifiable(ctx.vm, this_id) {
+                return Some(Err(e));
+            }
             ctx.vm.map_clear(this_id);
             Some(Ok(None))
         }
@@ -2739,6 +2843,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/ConcurrentLinkedQueue", "add") => {
             let this_id = ctx.this();
             let item_id = ctx.arg(1);
+            if let Some(e) = check_modifiable(ctx.vm, this_id) {
+                return Some(Err(e));
+            }
             let is_set = ctx.class.contains("Set") || ctx.vm.native_sets.contains_key(&this_id);
             if is_set {
                 let added = ctx.vm.set_add(this_id, item_id);
@@ -3185,6 +3292,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/LinkedList", "set")
         | ("java/util/AbstractList", "set") => {
             let this_id = ctx.this();
+            if let Some(e) = check_modifiable(ctx.vm, this_id) {
+                return Some(Err(e));
+            }
             let idx = ctx.arg(1);
             let elem = ctx.arg(2);
             let size = match ctx.vm.heap.get(this_id) {
@@ -3472,6 +3582,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let arg1 = ctx.arg(1);
             let is_index = ctx.sig.map(|s| s.contains("(I)L")).unwrap_or(false);
+            if let Some(e) = check_modifiable(ctx.vm, this_id) {
+                return Some(Err(e));
+            }
             if !is_index && (ctx.class.contains("Set") || ctx.vm.native_sets.contains_key(&this_id)) {
                 let removed = ctx.vm.set_remove(this_id, arg1);
                 return Some(Ok(Some(if removed { 1 } else { 0 })));
@@ -3481,9 +3594,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let size = fields.get("_size").copied().unwrap_or(0) as usize;
                 if is_index {
                     let idx = arg1 as usize;
-                    if idx < size {
-                        remove_idx = Some(idx);
+                    if idx >= size {
+                        return Some(Err(format!("java.lang.IndexOutOfBoundsException: Index {} out of bounds for length {}", idx, size)));
                     }
+                    remove_idx = Some(idx);
                 } else {
                     for i in 0..size {
                         if let Some(&val) = fields.get(&format!("elem_{}", i)) {
@@ -3705,6 +3819,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/LinkedList", "clear")
         | ("java/util/PriorityQueue", "clear") => {
             let this_id = ctx.this();
+            if let Some(e) = check_modifiable(ctx.vm, this_id) {
+                return Some(Err(e));
+            }
             if ctx.class.contains("Set") || ctx.vm.native_sets.contains_key(&this_id) {
                 ctx.vm.set_clear(this_id);
                 return Some(Ok(None));
@@ -4943,6 +5060,19 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             sort_list(ctx.vm, this_id, comp_id);
             Some(ctx.ok_void())
         }
+        ("java/util/Collections", "reverse") => {
+            let list_id = ctx.arg(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(list_id) {
+                let size = fields.get("_size").copied().unwrap_or(0) as usize;
+                for i in 0..size / 2 {
+                    let a = fields.get(&format!("elem_{}", i)).copied().unwrap_or(0);
+                    let b = fields.get(&format!("elem_{}", size - 1 - i)).copied().unwrap_or(0);
+                    fields.insert(format!("elem_{}", i), b);
+                    fields.insert(format!("elem_{}", size - 1 - i), a);
+                }
+            }
+            Some(Ok(None))
+        }
         ("java/util/Collections", "sort") => {
             let list_id = ctx.arg(0);
             let comp_id = if ctx.args.len() > 1 { ctx.arg(1) } else { 0 };
@@ -5297,6 +5427,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     fields.insert(format!("elem_{}", i), val);
                 }
                 fields.insert("_size".to_string(), obj_ids.len() as u32);
+                fields.insert("_unmodifiable".to_string(), 1);
             }
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/ArrayList;".to_string(),
@@ -5342,6 +5473,173 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     Some(Ok(Some(id as u64)))
                 }
             }
+        }
+        ("java/util/ArrayList", "toString")
+        | ("java/util/LinkedList", "toString")
+        | ("java/util/Vector", "toString")
+        | ("java/util/Stack", "toString")
+        | ("java/util/ArrayDeque", "toString")
+        | ("java/util/HashSet", "toString")
+        | ("java/util/LinkedHashSet", "toString")
+        | ("java/util/TreeSet", "toString")
+        | ("java/util/PriorityQueue", "toString")
+        | ("java/util/AbstractCollection", "toString")
+        | ("java/util/AbstractList", "toString")
+        | ("java/util/AbstractSet", "toString")
+        | ("java/util/Collection", "toString")
+        | ("java/util/List", "toString")
+        | ("java/util/Set", "toString") => {
+            let this_id = ctx.this();
+            let elems = collection_elements(ctx.vm, this_id);
+            let mut out = String::from("[");
+            for (i, e) in elems.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                if *e == this_id {
+                    out.push_str("(this Collection)");
+                } else {
+                    out.push_str(&value_to_string(ctx.vm, *e));
+                }
+            }
+            out.push(']');
+            let id = ctx.vm.heap.alloc_string(&out);
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/util/HashMap", "toString")
+        | ("java/util/LinkedHashMap", "toString")
+        | ("java/util/TreeMap", "toString")
+        | ("java/util/Hashtable", "toString")
+        | ("java/util/Properties", "toString")
+        | ("java/util/EnumMap", "toString")
+        | ("java/util/IdentityHashMap", "toString")
+        | ("java/util/concurrent/ConcurrentHashMap", "toString")
+        | ("java/util/AbstractMap", "toString")
+        | ("java/util/Map", "toString") => {
+            let this_id = ctx.this();
+            let entries = map_entries(ctx.vm, this_id);
+            let mut out = String::from("{");
+            for (i, (k, v)) in entries.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                if *k == this_id {
+                    out.push_str("(this Map)");
+                } else {
+                    out.push_str(&value_to_string(ctx.vm, *k));
+                }
+                out.push('=');
+                if *v == this_id {
+                    out.push_str("(this Map)");
+                } else {
+                    out.push_str(&value_to_string(ctx.vm, *v));
+                }
+            }
+            out.push('}');
+            let id = ctx.vm.heap.alloc_string(&out);
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/util/Arrays", "toString") => {
+            let arr_id = ctx.this();
+            if arr_id == 0 {
+                let id = ctx.vm.heap.alloc_string("null");
+                return Some(Ok(Some(id as u64)));
+            }
+            let out = match ctx.vm.heap.get(arr_id).cloned() {
+                Some(DalvikObject::Array { data: ArrayData::Object(elems), .. }) => {
+                    let parts: Vec<String> = elems.iter().map(|&e| value_to_string(ctx.vm, e)).collect();
+                    format!("[{}]", parts.join(", "))
+                }
+                Some(DalvikObject::Array { data, .. }) => primitive_array_string(&data).unwrap_or_default(),
+                _ => "null".to_string(),
+            };
+            let id = ctx.vm.heap.alloc_string(&out);
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/util/Arrays", "deepToString") => {
+            let arr_id = ctx.this();
+            if arr_id == 0 {
+                let id = ctx.vm.heap.alloc_string("null");
+                return Some(Ok(Some(id as u64)));
+            }
+            let out = deep_array_string(ctx.vm, arr_id, &mut Vec::new());
+            let id = ctx.vm.heap.alloc_string(&out);
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/util/Objects", "toString") => {
+            let obj_id = ctx.arg(0);
+            if obj_id == 0 {
+                let def = if ctx.args.len() > 1 {
+                    ctx.vm.heap.get_string(ctx.arg(1)).unwrap_or("null").to_string()
+                } else {
+                    "null".to_string()
+                };
+                let id = ctx.vm.heap.alloc_string(&def);
+                return Some(Ok(Some(id as u64)));
+            }
+            let out = value_to_string(ctx.vm, obj_id);
+            let id = ctx.vm.heap.alloc_string(&out);
+            Some(Ok(Some(id as u64)))
+        }
+        ("java/util/Objects", "requireNonNull") => {
+            let obj_id = ctx.arg(0);
+            if obj_id == 0 {
+                if ctx.sig.map_or(false, |s| s.contains("Supplier")) {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
+                let msg = if ctx.args.len() > 1 {
+                    ctx.vm.heap.get_string(ctx.arg(1)).unwrap_or("").to_string()
+                } else {
+                    String::new()
+                };
+                return Some(Err(format!("java.lang.NullPointerException: {}", msg)));
+            }
+            Some(Ok(Some(obj_id as u64)))
+        }
+        ("java/util/Collections", "max") | ("java/util/Collections", "min") => {
+            let coll_id = ctx.arg(0);
+            let comp_id = if ctx.args.len() > 1 { ctx.arg(1) } else { 0 };
+            let elems = collection_elements(ctx.vm, coll_id);
+            if elems.is_empty() {
+                return Some(Err("java.util.NoSuchElementException".to_string()));
+            }
+            let want_max = ctx.method == "max";
+            let mut best = elems[0];
+            for &e in &elems[1..] {
+                let ord = compare_objects(ctx.vm, comp_id, e, best);
+                if (want_max && ord == std::cmp::Ordering::Greater) || (!want_max && ord == std::cmp::Ordering::Less) {
+                    best = e;
+                }
+            }
+            Some(Ok(Some(best as u64)))
+        }
+        ("java/util/Collections", "frequency") => {
+            let coll_id = ctx.arg(0);
+            let target = ctx.arg(1);
+            let count = collection_elements(ctx.vm, coll_id).iter().filter(|&&e| e == target || objects_equal(ctx.vm, e, target)).count();
+            Some(Ok(Some(count as u64)))
+        }
+        ("java/util/Collections", "binarySearch") => {
+            let list_id = ctx.arg(0);
+            let key = ctx.arg(1);
+            let comp_id = if ctx.args.len() > 2 { ctx.arg(2) } else { 0 };
+            let elems = collection_elements(ctx.vm, list_id);
+            let mut lo: i32 = 0;
+            let mut hi: i32 = elems.len() as i32 - 1;
+            let mut found: Option<i32> = None;
+            while lo <= hi {
+                let mid = (lo + hi) / 2;
+                match compare_objects(ctx.vm, comp_id, elems[mid as usize], key) {
+                    std::cmp::Ordering::Less => lo = mid + 1,
+                    std::cmp::Ordering::Greater => hi = mid - 1,
+                    std::cmp::Ordering::Equal => {
+                        found = Some(mid);
+                        break;
+                    }
+                }
+            }
+            let result = found.unwrap_or(-lo - 1);
+            Some(Ok(Some(result as u32 as u64)))
         }
         ("java/util/Arrays", "equals") => {
             let a_id = ctx.this();
