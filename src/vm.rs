@@ -51,6 +51,7 @@ pub enum NativeResource {
     Stream(Vec<u32>),
     IntStream(Vec<u32>),
     LongStream(Vec<u64>),
+    DoubleStream(Vec<u64>),
     Crc32(crc32fast::Hasher),
     Deflater(std::sync::Arc<std::sync::Mutex<flate2::Compress>>),
     Inflater(std::sync::Arc<std::sync::Mutex<flate2::Decompress>>),

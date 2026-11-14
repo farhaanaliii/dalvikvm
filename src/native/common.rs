@@ -501,6 +501,9 @@ pub fn format_arg(vm: &Vm, shorty: &str, args: &[u32]) -> String {
                     Some(DalvikObject::Native(NativeResource::LongStream(s))) => {
                         format!("LongStream(len={})@{:x}", s.len(), id)
                     }
+                    Some(DalvikObject::Native(NativeResource::DoubleStream(s))) => {
+                        format!("DoubleStream(len={})@{:x}", s.len(), id)
+                    }
                     Some(DalvikObject::Native(NativeResource::Crc32(_))) => {
                         format!("CRC32@{:x}", id)
                     }
