@@ -48,8 +48,8 @@ duplicates a behavior fixture should be deleted, not kept alongside it.
 
 Small tests that pin VM-level decisions and bookkeeping: static-field name
 canonicalization, classpath splitting, exception formatting, the rule that
-`MessageFormat.format` resolves to dex bytecode rather than a native
-override, and the tracking/dedup contract for unimplemented natives.
+`MessageFormat.format` resolves to the native implementation rather than
+dex bytecode, and the tracking/dedup contract for unimplemented natives.
 
 ## Fixture tooling
 
