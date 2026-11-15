@@ -1,4 +1,4 @@
-use dalvikvm::vm::{DalvikObject, Heap, Vm};
+use dalvikvm::vm::{DalvikObject, Vm};
 
 #[test]
 fn test_vm_static_field_canonicalization() {

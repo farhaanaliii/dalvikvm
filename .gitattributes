@@ -1,0 +1,6 @@
+* text=auto eol=lf
+tests/fixtures/*.expected text eol=lf
+*.dex binary
+*.jar binary
+*.so binary
+*.class binary

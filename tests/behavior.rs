@@ -6,7 +6,9 @@ fn check(name: &str) {
     let expected = std::fs::read_to_string(dir.join(format!("{name}.expected"))).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_dalvikvm")).arg("-cp").arg(dir.join(format!("{name}.dex"))).arg(name).output().unwrap();
     assert!(output.status.success(), "{name} exited with {}", output.status);
-    assert_eq!(String::from_utf8(output.stdout).unwrap(), expected, "{name} output diverged from the JDK");
+    let actual = String::from_utf8(output.stdout).unwrap().replace("\r\n", "\n");
+    let expected = expected.replace("\r\n", "\n");
+    assert_eq!(actual, expected, "{name} output diverged from the JDK");
 }
 
 #[test]
