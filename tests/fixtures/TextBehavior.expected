@@ -43,5 +43,48 @@ pf: 86%
 mf: bob has 5 messages, bob!
 mf2: 1,234.6 kg
 mf quote: it's ok
+mf plain date: 11/14/23, 10:13 PM
+mf plain double: 1,234.56
+mf plain null: null
+mf typed null: null
+mf number on string threw IllegalArgumentException
+mf num styles: 1,234 $1,234.50 123,450%
+mf date styles: 11/14/23 November 14, 2023 Tuesday, November 14, 2023
+mf time styles: 10:13 PM 10:13:20 PM 10:13:20 PM UTC
+mf date pat: on 2023-11-14
+mf missing: only and {2}
+mf static: 1,234,567 files on disk
+mf choice: none,none,one,many,none
+mf choice nested: Z zero
+mf choice quote: it's none
+cf: none,one,many,many
+cf pattern: 0.0#none|1.0#one|1.0<many
+cf next prev: 1.0000000000000002 0.9999999999999999
+cf limits: 3 1.0000000000000002 formats: 3
+cf2: small,big pat=0.0#small|1.0#big
+mf topat: {0} has {1,number,#,##0.0} kg
+mf topat quote: it''s {0}
+mf topat brace: '{'0} is {1}
+mf topat choice: {0,choice,0.0#none|1.0#one|1.0<many}
+mf quoted lit: {0}
+mf quoted q: 'x'
+mf formats: 4 DecimalFormat SimpleDateFormat null ChoiceFormat
+mf byarg: 4 DecimalFormat SimpleDateFormat null ChoiceFormat
+mf setbyarg: 5.00 total
+mf setformat: 5.000 total
+mf setformat oob threw ArrayIndexOutOfBoundsException
+mf equals: true false hash: 1112 true
+mf clone: true false
+mf as format: val=43
+mf three: pre-a+b same: true
+mf locale: en_US
+mf applypattern: AP applied pat: {0} applied
+fp: 3 2 9
+pp: 5 -1
+pp2: 7 3
+mf bad type threw IllegalArgumentException
+mf bad unclosed threw IllegalArgumentException
+mf bad nonnum threw IllegalArgumentException
+mf parseobj: 1699920000000 12.5
 pattern roundtrip: yyyy-MM-dd
 gc leap 2024: true false true false

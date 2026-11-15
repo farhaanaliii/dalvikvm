@@ -34,7 +34,12 @@ pub fn is_native_override_class(class_name: &str) -> bool {
             | "java/text/NumberFormat"
             | "java/text/DecimalFormat"
             | "java/text/DecimalFormatSymbols"
-            | "java/text/DateFormatSymbols")
+            | "java/text/DateFormatSymbols"
+            | "java/text/Format"
+            | "java/text/MessageFormat"
+            | "java/text/ChoiceFormat"
+            | "java/text/FieldPosition"
+            | "java/text/ParsePosition")
 }
 
 pub fn invoke_native(
