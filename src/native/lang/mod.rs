@@ -2015,21 +2015,11 @@ fn java_ieee_remainder(x: f64, y: f64) -> f64 {
 
 fn get_embedded_resource(path: &str) -> Option<&'static [u8]> {
     match path.trim_start_matches('/') {
-        "com/android/apksigner/help.txt" => {
-            Some(include_bytes!("../../resources/com/android/apksigner/help.txt"))
-        }
-        "com/android/apksigner/help_lineage.txt" => {
-            Some(include_bytes!("../../resources/com/android/apksigner/help_lineage.txt"))
-        }
-        "com/android/apksigner/help_rotate.txt" => {
-            Some(include_bytes!("../../resources/com/android/apksigner/help_rotate.txt"))
-        }
-        "com/android/apksigner/help_sign.txt" => {
-            Some(include_bytes!("../../resources/com/android/apksigner/help_sign.txt"))
-        }
-        "com/android/apksigner/help_verify.txt" => {
-            Some(include_bytes!("../../resources/com/android/apksigner/help_verify.txt"))
-        }
+        "com/android/apksigner/help.txt" => Some(crate::embedded_texts::APKSIGNER_HELP.as_bytes()),
+        "com/android/apksigner/help_lineage.txt" => Some(crate::embedded_texts::APKSIGNER_HELP_LINEAGE.as_bytes()),
+        "com/android/apksigner/help_rotate.txt" => Some(crate::embedded_texts::APKSIGNER_HELP_ROTATE.as_bytes()),
+        "com/android/apksigner/help_sign.txt" => Some(crate::embedded_texts::APKSIGNER_HELP_SIGN.as_bytes()),
+        "com/android/apksigner/help_verify.txt" => Some(crate::embedded_texts::APKSIGNER_HELP_VERIFY.as_bytes()),
         _ => None,
     }
 }
