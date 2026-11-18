@@ -303,12 +303,7 @@ fn main() {
     }
     vm.properties.insert("java.class.path".to_string(), classpath.clone());
 
-    if bootclasspath.is_empty() {
-        if let Err(err) = vm.load_default_bootclasspath() {
-            eprintln!("dalvikvm: Failed to load default bootclasspath: {}", err);
-            process::exit(1);
-        }
-    } else {
+    if !bootclasspath.is_empty() {
         for entry in split_paths(&bootclasspath) {
             match load_dex_from_path(entry, vm.verbose.class) {
                 Ok(dex_list) => {

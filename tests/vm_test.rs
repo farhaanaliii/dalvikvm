@@ -77,12 +77,8 @@ fn test_exception_formatting_with_cause_chain() {
 }
 
 #[test]
-fn test_default_bootclasspath_preloading_and_message_format() {
+fn test_message_format_resolves_to_native() {
     let mut vm = Vm::new();
-    assert!(vm.dex_files.is_empty());
-    vm.load_default_bootclasspath().expect("Default bootclasspath should load");
-    assert!(!vm.dex_files.is_empty(), "Default bootclasspath should add DEX file");
-
     let target = vm.resolve_method_target(
         "Ljava/text/MessageFormat;",
         "Ljava/text/MessageFormat;",
@@ -90,8 +86,8 @@ fn test_default_bootclasspath_preloading_and_message_format() {
         Some("(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;"),
     );
     assert!(
-        matches!(target, dalvikvm::vm::ResolvedMethodTarget::Dex { .. }),
-        "MessageFormat.format must resolve to DEX bytecode"
+        matches!(target, dalvikvm::vm::ResolvedMethodTarget::Native(_)),
+        "MessageFormat.format must resolve to the native implementation"
     );
 }
 

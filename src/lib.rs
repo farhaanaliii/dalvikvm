@@ -1,3 +1,4 @@
+pub mod embedded_texts;
 pub mod dex;
 pub mod opcode;
 pub mod vm;
