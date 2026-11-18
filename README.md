@@ -6,8 +6,8 @@ An independent, high-performance Dalvik Virtual Machine runtime implemented from
 Execute Android `classes.dex`, `.apk`, and `.jar` binaries directly on bare metal with zero dependencies on Java or Android.
 
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.80%2B-orange.svg)](https://www.rust-lang.org)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)](#)
+[![Rust](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](https://www.rust-lang.org)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey.svg)](#)
 [![Spec](https://img.shields.io/badge/spec-DEX%20035%20%7C%20037%20%7C%20038%20%7C%20039-brightgreen.svg)](#)
 [![Tests](https://img.shields.io/badge/tests-105%20passed%20%7C%200%20failed-success.svg)](#)
 
@@ -15,7 +15,7 @@ Execute Android `classes.dex`, `.apk`, and `.jar` binaries directly on bare meta
 
 ## Overview
 
-dalvikvm is an independent execution engine designed to eliminate the heavy JVM and Android OS requirement when running Android bytecode. Engineered in pure Rust, it runs Dalvik bytecode from standard executables (`classes.dex`), Java archives (`.jar`), and Android packages (`.apk`) natively on Windows, Linux, and macOS.
+dalvikvm is an independent execution engine designed to eliminate the heavy JVM and Android OS requirement when running Android bytecode. Engineered in pure Rust, it runs Dalvik bytecode from standard executables (`classes.dex`), Java archives (`.jar`), and Android packages (`.apk`) natively on Windows and Linux.
 
 Instead of launching a multi-hundred-megabyte Java Virtual Machine or an Android emulator, dalvikvm directly parses DEX binary structures, executes 16-bit Dalvik register bytecode, and powers core runtime APIs through a high-performance Rust native kernel.
 
@@ -24,11 +24,10 @@ Instead of launching a multi-hundred-megabyte Java Virtual Machine or an Android
 
 | Characteristic | Traditional JVM / Android Runtime | dalvikvm (Rust) |
 | :--- | :--- | :--- |
-| Runtime Requirement | Full JRE/JDK (300MB+) or Android Emulator (GBs) | Standalone single binary (~15MB) |
-| Cold Startup Time | 400ms - 1.2s | Under 5ms |
-| Base Memory Footprint | 60MB - 120MB | Under 8MB |
-| Host Environment | Requires Java or Android OS installation | Bare-metal Windows, Linux, and macOS |
-| Cryptography & I/O | Host JNI / OpenSSL / Native bindings | Pure Rust hardware-accelerated crypto |
+| Runtime Requirement | Full JRE/JDK (300MB+) or Android Emulator (GBs) | Standalone single binary (7.1 MB, measured) |
+| Cold Startup Time | 400ms - 1.2s | ~6 ms (measured) |
+| Host Environment | Requires Java or Android OS installation | Bare-metal Windows and Linux |
+| Cryptography & I/O | Host JNI / OpenSSL / Native bindings | Pure Rust cryptography |
 
 ## Real-World Showcases
 
@@ -77,7 +76,7 @@ Virtual and interface invocations in object-oriented bytecode are traditionally 
 High-frequency runtime calls (`System.arraycopy`, `Math.*`, `Object.*`, `Enum.*`, and `StringBuilder.append`) bypass standard interpreter call frame construction. Primitives are dispatched directly via native Rust function pointers, and array operations are performed through zero-copy memory slices.
 
 ### 3. Native Memory-Backed Collections
-Core `java.util` data structures (`HashMap`, `TreeMap`, `LinkedHashMap`, `HashSet`, `TreeSet`, and `EnumSet`) are backed directly by native Rust collection state rather than simulated Dalvik heap objects. Bucket indices and incremental write-drift healing guarantee identical Java hashing semantics with native hash table execution speeds.
+Core `java.util` data structures (`HashMap`, `TreeMap`, `LinkedHashMap`, `HashSet`, `TreeSet`, and `EnumSet`) are backed directly by native Rust collection state rather than simulated Dalvik heap objects. Bucket indices and incremental write-drift healing provide Java-compatible hashing with native hash table execution speeds.
 
 ### 4. Dense Instance Slot Indexing & In-Memory ZIP Cache
 32-bit instance fields utilize dense slot storage to eliminate hash map lookups on field access. ZIP, JAR, and APK central directories are parsed once and cached in memory, providing stateless, zero-allocation entry reading across all class loading and resource lookups.
@@ -86,7 +85,7 @@ Core `java.util` data structures (`HashMap`, `TreeMap`, `LinkedHashMap`, `HashSe
 
 ### Building
 
-Ensure a modern Rust toolchain (1.80+) is installed:
+Ensure a modern Rust toolchain (1.85+) is installed:
 
 ```bash
 cargo build --release
