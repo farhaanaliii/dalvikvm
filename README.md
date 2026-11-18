@@ -15,9 +15,12 @@ Execute Android `classes.dex`, `.apk`, and `.jar` binaries directly on bare meta
 
 ## Overview
 
-dalvikvm is an independent execution engine designed to eliminate the heavy JVM and Android OS requirement when running Android bytecode. Engineered in pure Rust, it runs standard Dalvik executables (`classes.dex`), Android packages (`.apk`), and Java archives (`.jar`) natively on Windows, Linux, and macOS.
+dalvikvm is an independent execution engine designed to eliminate the heavy JVM and Android OS requirement when running Android bytecode. Engineered in pure Rust, it runs Dalvik bytecode from standard executables (`classes.dex`), Java archives (`.jar`), and Android packages (`.apk`) natively on Windows, Linux, and macOS.
 
 Instead of launching a multi-hundred-megabyte Java Virtual Machine or an Android emulator, dalvikvm directly parses DEX binary structures, executes 16-bit Dalvik register bytecode, and powers core runtime APIs through a high-performance Rust native kernel.
+
+> [!NOTE]
+> dalvikvm is a headless bytecode execution engine built for developer tooling, command-line binaries, backend utilities, and test harnesses. It executes Dalvik classes directly out of `.dex`, `.jar`, and `.apk` archives via standard entry points—it is not an interactive Android OS GUI emulator or display server.
 
 | Characteristic | Traditional JVM / Android Runtime | dalvikvm (Rust) |
 | :--- | :--- | :--- |
@@ -99,10 +102,14 @@ Execute the `main` entry point from a `.dex` file:
 dalvikvm -cp classes.dex com.example.Main
 ```
 
-Execute an entry point from an archived `.jar` or `.apk`:
+Execute an entry point directly from an archived `.jar` or `.apk`:
 
 ```bash
+# Executing from a JAR
 dalvikvm -cp app.jar com.example.Main arg1 arg2
+
+# Executing classes.dex directly out of an APK
+dalvikvm -cp app.apk com.example.Main arg1 arg2
 ```
 
 Pass system properties directly to the runtime:
