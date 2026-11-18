@@ -142,6 +142,29 @@ The following standard options are supported:
   -XssN (stack size)
 ```
 
+## Use as a Library
+
+The same engine is exposed as a Rust library crate: DEX parsing (`dalvikvm::dex`), the virtual machine (`dalvikvm::vm`), and the interpreter (`dalvikvm::interp`). A program can parse dex bytes, load them into a `Vm`, and execute methods directly — the dex never has to exist as a file:
+
+```rust
+let bytes = dexbuild::build_example_dex();
+let dex = Arc::new(DexFile::parse(&bytes)?);
+
+let mut vm = Vm::new();
+vm.add_dex(Arc::clone(&dex));
+
+let (proto, code) = find_method(&dex, dexbuild::CLASS_DESC, "main");
+ensure_class_initialized(&mut vm, dexbuild::CLASS_DESC)?;
+execute_method(&mut vm, &dex, dexbuild::CLASS_DESC, "main", &proto, code, &[args_array_id])?;
+```
+
+The `examples/` directory shows the API end to end:
+
+- `inspect_dex` — print a dex file's structure (classes, methods, strings): `cargo run --release --example inspect_dex -- <file.dex>`
+- `run_dex` — run a dex file's `main` method with command-line arguments: `cargo run --release --example run_dex -- <file.dex> [args...]`
+- `embed_dex` — build a tiny dex in Rust code and run it, no dex file involved: `cargo run --release --example embed_dex`
+- `invoke_method` — call methods on a code-built dex from Rust, read `int` and `String` results back, and see Java exceptions surface as Rust errors: `cargo run --release --example invoke_method`
+
 ## JDK Parity & Verification
 
 dalvikvm maintains rigorous behavioral fidelity against the OpenJDK. The test suite includes 105 automated tests consisting of unit assertions, integration flows, and 27 end-to-end behavioral test programs that diff dalvikvm standard output directly against reference executions from the OpenJDK:
@@ -161,6 +184,25 @@ Test categories verified against reference JDK output include:
 - Text formatting, number patterns, and daylight saving time calculations
 
 For a complete breakdown of implemented classes and framework methods, see [COMPATIBILITY.md](COMPATIBILITY.md).
+
+## Benchmarks
+
+Measured figures, not estimates. The pipeline below builds the HelloApp sample end to end — ECJ compiles the Java sources, D8 dexes the classes, apksigner signs the packaged APK and verifies it — with every tool running under the runtime shown. Medians of 3 runs on an 8-OCPU cloud instance (vps-1), measured 2026-11-13 and 2026-11-15:
+
+| Phase | dalvikvm | Official Android runtime |
+| :--- | :--- | :--- |
+| ECJ compile | 0.62s | 0.42s |
+| D8 dex | 0.73s | 0.63s |
+| apksigner sign + verify | ~0.07s | 0.43s (0.22s sign, 0.21s verify) |
+| **Total** | **1.41s** | **1.48s** |
+
+The release binary is 7.12 MB, and `dalvikvm -version` starts in ~6 ms (median of 5 runs).
+
+## Limitations
+
+- Regular expression backreferences and lookarounds are not supported; the regex engine is a finite-automaton implementation.
+- `MathContext.hashCode()` is not implemented.
+- `HashMap` iteration order is insertion order, which can differ from OpenJDK's order; the Java specification does not specify an iteration order for `HashMap`.
 
 ## Author
 
