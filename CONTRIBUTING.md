@@ -54,15 +54,24 @@ VM, not something to paper over in the fixture.
 
 ## Examples
 
-Two runnable examples live in `examples/` and take command-line arguments:
+Four runnable examples live in `examples/`:
 
 ```sh
 cargo run --release --example inspect_dex -- <file.dex>
 cargo run --release --example run_dex -- <file.dex> <ClassName> [args...]
+cargo run --release --example embed_dex
+cargo run --release --example invoke_method
 ```
 
-`inspect_dex` parses a dex file and prints its header statistics and defined
-classes. `run_dex` executes a class's `main` method through the VM.
+- `inspect_dex` parses a dex file and prints its header statistics and
+  defined classes.
+- `run_dex` executes a class's `main` method through the VM.
+- `embed_dex` embeds the VM in a Rust program: it assembles a tiny dex in
+  code (see `examples/shared/dexbuild.rs`), loads it from memory, and runs
+  its `main` — no dex file, no arguments.
+- `invoke_method` calls individual methods of that same hand-built dex from
+  Rust and reads the results back: an int return, a String return, and a
+  thrown exception surfacing as an `Err`.
 
 ## Coding conventions
 
