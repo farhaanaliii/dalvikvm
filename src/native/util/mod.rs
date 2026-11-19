@@ -812,6 +812,41 @@ fn cal_parts(ms: i64, tz_offset: i64) -> CalParts {
     }
 }
 
+fn week_year_start_days(year: i32) -> i64 {
+    let jan1 = days_from_civil(year, 0, 1);
+    jan1 - (jan1 + 4).rem_euclid(7)
+}
+
+pub(crate) fn cal_week_of_year(year: i32, doy: u32) -> u32 {
+    let days = days_from_civil(year, 0, 1) + (doy as i64 - 1);
+    if days >= week_year_start_days(year + 1) {
+        return 1;
+    }
+    ((days - week_year_start_days(year)) / 7 + 1) as u32
+}
+
+pub(crate) fn cal_weeks_in_year(year: i32) -> u32 {
+    ((week_year_start_days(year + 1) - week_year_start_days(year)) / 7) as u32
+}
+
+pub(crate) fn cal_week_of_month(year: i32, month: u32, day: u32) -> u32 {
+    let first = days_from_civil(year, month, 1);
+    let start = first - (first + 4).rem_euclid(7);
+    ((first + (day as i64 - 1) - start) / 7 + 1) as u32
+}
+
+fn cal_actual_max_year(p: &CalParts, off: i64) -> u32 {
+    let mut y = 292278994i32;
+    loop {
+        let days = days_from_civil(y, p.month, 1) as i128 + (p.day as i128 - 1);
+        let ms = days * 86400000i128 + p.hour as i128 * 3600000 + p.min as i128 * 60000 + p.sec as i128 * 1000 + p.millis as i128 - off as i128;
+        if ms <= i64::MAX as i128 {
+            return y as u32;
+        }
+        y -= 1;
+    }
+}
+
 fn cal_ms_from_parts(year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32, millis: u32, tz_offset: i64) -> i64 {
     let total_months = year as i64 * 12 + month as i64;
     let y = total_months.div_euclid(12) as i32;
@@ -2369,9 +2404,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 0 => 1,
                 1 => p.year as u32,
                 2 => p.month,
+                3 => cal_week_of_year(p.year, p.doy),
+                4 => cal_week_of_month(p.year, p.month, p.day),
                 5 => p.day,
                 6 => p.doy,
                 7 => p.dow,
+                8 => (p.day - 1) / 7 + 1,
                 9 => if p.hour < 12 { 0 } else { 1 },
                 10 => p.hour % 12,
                 11 => p.hour,
@@ -2513,10 +2551,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let (max_off, _, _) = cal_effective_offset(ctx.vm, this_id, max_ms);
             let p = cal_parts(max_ms, max_off);
             let val: u32 = match field {
+                0 => 1,
+                1 => cal_actual_max_year(&p, max_off),
+                3 => cal_weeks_in_year(p.year),
+                4 => cal_week_of_month(p.year, p.month, month_len(p.year, p.month)),
                 5 => month_len(p.year, p.month),
                 6 => if is_leap_year(p.year) { 366 } else { 365 },
                 7 => 7,
-                1 => 9999,
+                8 => (month_len(p.year, p.month) - ((p.day - 1) % 7 + 1)) / 7 + 1,
                 11 => 23,
                 12 | 13 => 59,
                 14 => 999,

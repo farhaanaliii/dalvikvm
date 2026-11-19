@@ -150,3 +150,9 @@ fn known_reflection_basics() {
 fn format_float_behavior() {
     check("FormatFloatBehavior");
 }
+
+#[test]
+fn calendar_weeks_behavior() {
+    check("CalendarWeeksBehavior");
+}
+
