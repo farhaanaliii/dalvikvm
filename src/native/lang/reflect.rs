@@ -101,29 +101,94 @@ fn return_desc_of(vm: &Vm, method_id: u32) -> String {
     }
 }
 
-fn unbox_args(vm: &Vm, param_descs: &[String], args: &[u32]) -> Vec<u32> {
+fn unbox_args(vm: &Vm, param_descs: &[String], args: &[u32]) -> Result<Vec<u32>, String> {
     let mut out = Vec::with_capacity(args.len());
     for (i, &a) in args.iter().enumerate() {
-        let wide = matches!(param_descs.get(i).map(String::as_str), Some("J") | Some("D"));
-        match param_descs.get(i) {
-            Some(d) if d.len() == 1 => match vm.heap.get(a) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    out.push(fields.get("value").copied().unwrap_or(a));
-                    if wide {
-                        out.push(fields.get("value_high").copied().unwrap_or(0));
-                    }
-                }
-                _ => {
-                    out.push(a);
-                    if wide {
-                        out.push(0);
-                    }
-                }
-            },
-            _ => out.push(a),
+        let d = match param_descs.get(i) {
+            Some(d) => d.as_str(),
+            None => {
+                out.push(a);
+                continue;
+            }
+        };
+        if d.len() != 1 {
+            out.push(a);
+            continue;
+        }
+        let target = d.chars().next().unwrap_or('V');
+        if a == 0 {
+            return Err("java.lang.IllegalArgumentException".to_string());
+        }
+        let (from, v, vh) = match vm.heap.get(a) {
+            Some(DalvikObject::Instance { class_name, fields }) => {
+                let from = match class_name.as_str() {
+                    "Ljava/lang/Boolean;" => 'Z',
+                    "Ljava/lang/Byte;" => 'B',
+                    "Ljava/lang/Character;" => 'C',
+                    "Ljava/lang/Short;" => 'S',
+                    "Ljava/lang/Integer;" => 'I',
+                    "Ljava/lang/Long;" => 'J',
+                    "Ljava/lang/Float;" => 'F',
+                    "Ljava/lang/Double;" => 'D',
+                    _ => return Err("java.lang.IllegalArgumentException".to_string()),
+                };
+                (from, fields.get("value").copied().unwrap_or(0), fields.get("value_high").copied().unwrap_or(0))
+            }
+            _ => return Err("java.lang.IllegalArgumentException".to_string()),
+        };
+        if !prim_widens_to(from, target) {
+            return Err("java.lang.IllegalArgumentException".to_string());
+        }
+        let long_val: i64 = ((vh as u64) << 32 | v as u64) as i64;
+        match target {
+            'Z' => out.push(v & 1),
+            'B' => out.push(v as i8 as i32 as u32),
+            'C' => out.push(v & 0xffff),
+            'S' => out.push(v as i16 as i32 as u32),
+            'I' => out.push(v),
+            'J' => {
+                let val: i64 = match from {
+                    'B' => v as i8 as i64,
+                    'S' => v as i16 as i64,
+                    'C' => (v & 0xffff) as i64,
+                    'I' => v as i32 as i64,
+                    'J' => long_val,
+                    _ => return Err("java.lang.IllegalArgumentException".to_string()),
+                };
+                out.push(val as u32);
+                out.push((val >> 32) as u32);
+            }
+            'F' => {
+                let fval: f32 = match from {
+                    'B' => v as i8 as f32,
+                    'S' => v as i16 as f32,
+                    'C' => (v & 0xffff) as f32,
+                    'I' => v as i32 as f32,
+                    'J' => long_val as f32,
+                    'F' => f32::from_bits(v),
+                    _ => return Err("java.lang.IllegalArgumentException".to_string()),
+                };
+                out.push(fval.to_bits());
+            }
+            'D' => {
+                let dval: f64 = match from {
+                    'B' => v as i8 as f64,
+                    'S' => v as i16 as f64,
+                    'C' => (v & 0xffff) as f64,
+                    'I' => v as i32 as f64,
+                    'J' => long_val as f64,
+                    'F' => f32::from_bits(v) as f64,
+                    'D' => f64::from_bits(long_val as u64),
+                    _ => return Err("java.lang.IllegalArgumentException".to_string()),
+                };
+                let bits = dval.to_bits();
+                out.push(bits as u32);
+                out.push((bits >> 32) as u32);
+            }
+            _ => return Err("java.lang.IllegalArgumentException".to_string()),
         }
     }
-    out
+    Ok(out)
 }
 
 fn box_result(vm: &mut Vm, ret_desc: &str, raw: u64) -> u64 {
@@ -726,14 +791,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => Vec::new(),
             };
             let param_descs = param_descs_of(ctx.vm, this_id);
-            let call_args = unbox_args(ctx.vm, &param_descs, &raw_args);
+            let call_args = match unbox_args(ctx.vm, &param_descs, &raw_args) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
+            let sig = format!("({})V", param_descs.concat());
             let num_slots = ctx.vm.get_class_instance_field_count(&class_desc);
             let new_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: class_desc.clone(),
                 fields: HashMap::new(),
             });
             ctx.vm.heap.init_slots(new_id, num_slots);
-            if invoke_instance_method(ctx.vm, new_id, "<init>", &call_args).is_err() {
+            if crate::interp::invoke_instance_method_sig(ctx.vm, new_id, "<init>", &call_args, Some(&sig)).is_err() {
                 let mut native_args = Vec::with_capacity(call_args.len() + 1);
                 native_args.push(new_id);
                 native_args.extend_from_slice(&call_args);
@@ -742,7 +811,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     &class_desc,
                     "<init>",
                     "V",
-                    None,
+                    Some(&sig),
                     false,
                     &native_args,
                 );
@@ -862,9 +931,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             let param_descs = param_descs_of(ctx.vm, this_id);
             let ret_desc = return_desc_of(ctx.vm, this_id);
-            let call_args = unbox_args(ctx.vm, &param_descs, &raw_args);
+            let call_args = match unbox_args(ctx.vm, &param_descs, &raw_args) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
+            let sig = format!("({}){}", param_descs.concat(), ret_desc);
             if target_obj != 0 {
-                let res = match invoke_instance_method(ctx.vm, target_obj, &method_name, &call_args) {
+                let res = match crate::interp::invoke_instance_method_sig(ctx.vm, target_obj, &method_name, &call_args, Some(&sig)) {
                     Ok(v) => v,
                     Err(e) => return Some(Err(e)),
                 };
@@ -877,7 +950,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 };
                 if !class_desc.is_empty() {
                     if let Some((target_dex, _, enc_method, proto)) =
-                        ctx.vm.find_method(&class_desc, &method_name, None)
+                        ctx.vm.find_method(&class_desc, &method_name, Some(&sig))
                     {
                         if let Some(code) = enc_method.code.clone() {
                             let _ = crate::interp::ensure_class_initialized(ctx.vm, &class_desc);

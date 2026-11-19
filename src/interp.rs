@@ -90,6 +90,16 @@ pub fn invoke_instance_method(
     method_name: &str,
     args: &[u32],
 ) -> Result<u64, String> {
+    invoke_instance_method_sig(vm, this_id, method_name, args, None)
+}
+
+pub fn invoke_instance_method_sig(
+    vm: &mut Vm,
+    this_id: u32,
+    method_name: &str,
+    args: &[u32],
+    signature: Option<&str>,
+) -> Result<u64, String> {
     let class_name = match vm.heap.get(this_id) {
         Some(crate::vm::DalvikObject::Instance { class_name, fields, .. }) => {
             if fields.contains_key("_is_annotation") {
@@ -150,7 +160,7 @@ pub fn invoke_instance_method(
     full_args.push(this_id);
     full_args.extend_from_slice(args);
     let clean = crate::native::common::clean_class_name(&class_name);
-    if let Some(f) = crate::native::fast::find_fast_native(clean, method_name, None) {
+    if let Some(f) = crate::native::fast::find_fast_native(clean, method_name, signature) {
         match f(vm, &full_args) {
             Ok(Some(v)) => return Ok(v),
             Ok(None) => return Ok(0),
@@ -158,9 +168,9 @@ pub fn invoke_instance_method(
         }
     }
     if let crate::vm::ResolvedMethodTarget::Native(nat_class) =
-        vm.resolve_method_target(&class_name, &class_name, method_name, None)
+        vm.resolve_method_target(&class_name, &class_name, method_name, signature)
     {
-        match crate::native::invoke_native(vm, &nat_class, method_name, "", None, false, &full_args) {
+        match crate::native::invoke_native(vm, &nat_class, method_name, "", signature, false, &full_args) {
             Ok(Some(v)) => return Ok(v),
             Ok(None) => return Ok(0),
             Err(e) => return Err(e),
@@ -178,8 +188,14 @@ pub fn invoke_instance_method(
                     if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
                         if name == method_name {
                             name_matches += 1;
-                            let param_slots = proto.parameters.iter().map(|&t| match dex.get_type_name(t as u32) { Some("J") | Some("D") => 2, _ => 1 }).sum::<usize>();
-                            if param_slots + 1 == expected_arity {
+                            let matches = match signature {
+                                Some(sig) => dex.get_proto_signature(proto).as_deref() == Some(sig),
+                                None => {
+                                    let param_slots = proto.parameters.iter().map(|&t| match dex.get_type_name(t as u32) { Some("J") | Some("D") => 2, _ => 1 }).sum::<usize>();
+                                    param_slots + 1 == expected_arity
+                                }
+                            };
+                            if matches {
                                 if let Some(code) = m.code.clone() {
                                     found = Some((di, cname.clone(), proto.clone(), code));
                                     break;
@@ -203,10 +219,16 @@ pub fn invoke_instance_method(
         curr_class = next_super;
     }
     if found.is_none() && name_matches > 0 {
-        return Err(format!(
-            "invoke_instance_method: {}.{} found {} overload(s) but none with arity {}",
-            class_name, method_name, name_matches, expected_arity
-        ));
+        return Err(match signature {
+            Some(sig) => format!(
+                "invoke_instance_method: {}.{} found {} overload(s) but none with signature {}",
+                class_name, method_name, name_matches, sig
+            ),
+            None => format!(
+                "invoke_instance_method: {}.{} found {} overload(s) but none with arity {}",
+                class_name, method_name, name_matches, expected_arity
+            ),
+        });
     }
     match found {
         Some((di, target_class, proto, code)) => {
@@ -223,7 +245,7 @@ pub fn invoke_instance_method(
                     let clean = crate::native::common::clean_class_name(&cname);
                     let mut full_args = vec![this_id];
                     full_args.extend_from_slice(args);
-                    match crate::native::invoke_native(vm, &clean, method_name, "", None, false, &full_args) {
+                    match crate::native::invoke_native(vm, &clean, method_name, "", signature, false, &full_args) {
                         Ok(Some(v)) => return Ok(v),
                         Ok(None) => {
                             if first {

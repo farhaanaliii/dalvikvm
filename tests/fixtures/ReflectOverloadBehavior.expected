@@ -1,0 +1,23 @@
+pick(long) Integer 5 -> long:5
+pick(long) Integer -1 -> long:-1
+pick(long) Long 7 -> long:7
+pick(long) Byte 3 -> long:3
+pick(long) Short -2 -> long:-2
+pick(long) Character a -> long:97
+pick(int,int) 3,4 -> intint:7
+pick(int) Long 9 -> IllegalArgumentException
+pick(int) null -> IllegalArgumentException
+pick(int) String -> IllegalArgumentException
+dbl Integer 4 -> double:4.0
+dbl Float 1.5 -> double:1.5
+dbl Long 6 -> double:6.0
+flt Integer 2 -> float:2.0
+flt Double 2.5 -> IllegalArgumentException
+chr Character A -> chrint:65
+who(String) str -> string:hi
+who(Object) str -> object:hi
+newInstance(long) Integer 11 -> ctor-long:11
+newInstance(int,int) 1,2 -> ctor-intint:3
+newInstance(String) -> ctor-string:hey
+newInstance(long) Long 5 -> ok
+newInstance(int,int) Long -> IllegalArgumentException

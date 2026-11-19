@@ -179,31 +179,54 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => String::new(),
             };
+            let want_params: Option<Vec<String>> = match ctx.vm.heap.get(ctx.arg(2)) {
+                Some(DalvikObject::Array { data: ArrayData::Object(elems), .. }) => {
+                    let mut v = Vec::new();
+                    for &cid in elems {
+                        match ctx.vm.heap.get(cid) {
+                            Some(DalvikObject::Class(d)) => v.push(d.clone()),
+                            _ => v.push(String::new()),
+                        }
+                    }
+                    Some(v)
+                }
+                _ => None,
+            };
             let mut ret_desc = "V".to_string();
             let mut param_types = Vec::new();
             let mut access_flags = 0x0001;
+            let mut name_matches = 0usize;
+            let mut exact_found = false;
             for dex in &ctx.vm.dex_files {
                 if let Some(def) = dex.find_class(&class_desc) {
                     for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
                         if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
                             if name == method_name {
-                                access_flags = m.access_flags;
-                                if let Some(rtype) = dex.get_type_name(proto.return_type_idx) {
-                                    ret_desc = rtype.to_string();
-                                }
-                                for &pidx in &proto.parameters {
-                                    if let Some(ptype) = dex.get_type_name(pidx as u32) {
-                                        param_types.push(
-                                            ctx.vm.heap.get_or_create_class_object(ptype),
-                                        );
+                                name_matches += 1;
+                                let cand_params: Vec<String> = proto.parameters.iter().map(|&pidx| dex.get_type_name(pidx as u32).unwrap_or("").to_string()).collect();
+                                let is_exact = match &want_params {
+                                    Some(want) => *want == cand_params,
+                                    None => !exact_found && param_types.is_empty() && name_matches == 1,
+                                };
+                                if is_exact {
+                                    exact_found = true;
+                                    access_flags = m.access_flags;
+                                    if let Some(rtype) = dex.get_type_name(proto.return_type_idx) {
+                                        ret_desc = rtype.to_string();
+                                    }
+                                    param_types = cand_params.iter().map(|ptype| ctx.vm.heap.get_or_create_class_object(ptype)).collect();
+                                    if want_params.is_some() {
+                                        break;
                                     }
                                 }
-                                break;
                             }
                         }
                     }
                     break;
                 }
+            }
+            if want_params.is_some() && name_matches > 0 && !exact_found {
+                return Some(Err("java.lang.NoSuchMethodException".to_string()));
             }
             let ret_id = ctx.vm.get_or_create_class_object(&ret_desc);
             let param_arr = ctx.vm.heap.alloc(DalvikObject::Array {

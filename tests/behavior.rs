@@ -171,3 +171,8 @@ fn big_prime_behavior() {
     check("BigPrimeBehavior");
 }
 
+#[test]
+fn reflect_overload_behavior() {
+    check("ReflectOverloadBehavior");
+}
+
