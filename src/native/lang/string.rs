@@ -99,6 +99,171 @@ fn fmt_group_digits(int_part: &str) -> String {
     out
 }
 
+fn shortest_digits(v: f64) -> (String, i32) {
+    let s = crate::native::common::format_java_double(v);
+    let (mant, exp_part) = match s.split_once(['E', 'e']) {
+        Some((m, e)) => (m, e.parse::<i32>().unwrap_or(0)),
+        None => (s.as_str(), 0),
+    };
+    let (int_part, frac_part) = match mant.split_once('.') {
+        Some((a, b)) => (a, b),
+        None => (mant, ""),
+    };
+    let all = format!("{}{}", int_part, frac_part);
+    let bytes = all.as_bytes();
+    let mut first = 0usize;
+    while first < bytes.len() && bytes[first] == b'0' {
+        first += 1;
+    }
+    let mut digits = all[first..].to_string();
+    while digits.len() > 1 && digits.ends_with('0') {
+        digits.pop();
+    }
+    let exp = int_part.len() as i32 - 1 - first as i32 + exp_part;
+    (digits, exp)
+}
+
+fn round_half_up_digits(digits: &str, exp: i32, keep: usize) -> (String, i32) {
+    if digits.len() <= keep {
+        return (digits.to_string(), exp);
+    }
+    let kept = &digits[..keep];
+    if digits.as_bytes()[keep] < b'5' {
+        return (kept.to_string(), exp);
+    }
+    let mut out: Vec<u8> = kept.bytes().collect();
+    let mut pos = out.len();
+    let mut carry = true;
+    while carry && pos > 0 {
+        pos -= 1;
+        if out[pos] == b'9' {
+            out[pos] = b'0';
+        } else {
+            out[pos] += 1;
+            carry = false;
+        }
+    }
+    if carry {
+        return ("1".to_string(), exp + 1);
+    }
+    (String::from_utf8(out).unwrap(), exp)
+}
+
+fn render_fixed(digits: &str, exp: i32, frac_digits: usize) -> String {
+    let int_part: String;
+    let mut frac_part = String::new();
+    if exp >= 0 {
+        let int_len = (exp + 1) as usize;
+        if digits.len() >= int_len {
+            int_part = digits[..int_len].to_string();
+            frac_part = digits[int_len..].to_string();
+        } else {
+            let mut s = digits.to_string();
+            while s.len() < int_len {
+                s.push('0');
+            }
+            int_part = s;
+        }
+    } else {
+        int_part = "0".to_string();
+        for _ in 0..(-exp - 1) {
+            frac_part.push('0');
+        }
+        frac_part.push_str(digits);
+    }
+    while frac_part.len() < frac_digits {
+        frac_part.push('0');
+    }
+    frac_part.truncate(frac_digits);
+    if frac_digits == 0 {
+        int_part
+    } else {
+        format!("{}.{}", int_part, frac_part)
+    }
+}
+
+fn fmt_sign(v: f64, plus: bool, space: bool) -> &'static str {
+    if v.is_sign_negative() {
+        "-"
+    } else if plus {
+        "+"
+    } else if space {
+        " "
+    } else {
+        ""
+    }
+}
+
+fn double_hex_body(v: f64) -> String {
+    if v == 0.0 {
+        return "0.0p0".to_string();
+    }
+    let bits = v.to_bits();
+    let exp_field = ((bits >> 52) & 0x7ff) as i32;
+    let mant = bits & ((1u64 << 52) - 1);
+    let hex = format!("{:013x}", mant);
+    let hex = hex.trim_end_matches('0');
+    let frac = if hex.is_empty() { "0" } else { hex };
+    if exp_field == 0 {
+        format!("0.{}p-1022", frac)
+    } else {
+        format!("1.{}p{}", frac, exp_field - 1023)
+    }
+}
+
+fn hex_double(d: f64, prec: i32) -> String {
+    if d == 0.0 || prec == 0 || prec >= 13 {
+        return double_hex_body(d);
+    }
+    let mut dd = d;
+    let exp_field = ((dd.to_bits() >> 52) & 0x7ff) as i32;
+    let subnormal = exp_field == 0;
+    if subnormal {
+        dd *= 18014398509481984.0;
+    }
+    let precision_bits = 1 + prec * 4;
+    let shift = 53 - precision_bits;
+    let doppel = dd.to_bits();
+    let mut new_signif = (doppel & 0x7fff_ffff_ffff_ffff) >> shift;
+    let rounding_bits = doppel & ((1u64 << shift) - 1);
+    let least_zero = new_signif & 1 == 0;
+    let round = ((1u64 << (shift - 1)) & rounding_bits) != 0;
+    let sticky = shift > 1 && ((!(1u64 << (shift - 1))) & rounding_bits) != 0;
+    if (least_zero && round && sticky) || (!least_zero && round) {
+        new_signif += 1;
+    }
+    let result = f64::from_bits(new_signif << shift);
+    if result.is_infinite() {
+        return "1.0p1024".to_string();
+    }
+    let res = double_hex_body(result);
+    if !subnormal {
+        return res;
+    }
+    let (mant_part, exp_part) = res.split_once('p').unwrap();
+    let e: i32 = exp_part.parse().unwrap();
+    format!("{}p{}", mant_part, e - 54)
+}
+
+fn hex_format_a(v: f64, precision: Option<usize>) -> String {
+    let prec: i32 = match precision {
+        None => 0,
+        Some(0) => 1,
+        Some(p) => p as i32,
+    };
+    let s = hex_double(v, prec);
+    if prec == 0 {
+        return s;
+    }
+    let (mant_part, exp_part) = s.split_once('p').unwrap();
+    let (ip, fp) = mant_part.split_once('.').unwrap();
+    let mut frac = fp.to_string();
+    while (frac.len() as i32) < prec {
+        frac.push('0');
+    }
+    format!("{}.{}p{}", ip, frac, exp_part)
+}
+
 fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
     let chars: Vec<char> = fmt.chars().collect();
     let mut out = String::new();
@@ -264,28 +429,37 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
                     let body = if v < 0.0 { "-Infinity" } else if plus { "+Infinity" } else if space { " Infinity" } else { "Infinity" };
                     fmt_pad(body, width, left, false)
                 } else {
-                    let raw = format!("{:.*}", precision.unwrap_or(6), v);
-                    let raw = if group {
-                        let (ip, fp) = raw.split_once('.').unwrap_or((&raw, ""));
-                        let neg = ip.starts_with('-');
-                        let digits = ip.trim_start_matches('-');
-                        let grouped = fmt_group_digits(digits);
-                        if fp.is_empty() {
-                            format!("{}{}", if neg { "-" } else { "" }, grouped)
+                    let p = precision.unwrap_or(6);
+                    let body = if v == 0.0 {
+                        render_fixed("0", 0, p)
+                    } else {
+                        let (digits, exp) = shortest_digits(v.abs());
+                        let keep = exp + 1 + p as i32;
+                        let (rdigits, rexp) = if keep < 0 {
+                            ("0".to_string(), 0)
+                        } else if keep == 0 {
+                            if digits.as_bytes()[0] >= b'5' {
+                                ("1".to_string(), exp + 1)
+                            } else {
+                                ("0".to_string(), 0)
+                            }
                         } else {
-                            format!("{}{}.{}", if neg { "-" } else { "" }, grouped, fp)
+                            round_half_up_digits(&digits, exp, keep as usize)
+                        };
+                        render_fixed(&rdigits, rexp, p)
+                    };
+                    let body = if group {
+                        let (ip, fp) = body.split_once('.').unwrap_or((&body, ""));
+                        let grouped = fmt_group_digits(ip);
+                        if fp.is_empty() {
+                            grouped
+                        } else {
+                            format!("{}.{}", grouped, fp)
                         }
                     } else {
-                        raw
+                        body
                     };
-                    let raw = if v >= 0.0 && plus && !raw.starts_with('-') {
-                        format!("+{}", raw)
-                    } else if v >= 0.0 && space && !raw.starts_with('-') {
-                        format!(" {}", raw)
-                    } else {
-                        raw
-                    };
-                    fmt_pad(&raw, width, left, zero && !group)
+                    fmt_pad(&format!("{}{}", fmt_sign(v, plus, space), body), width, left, zero && !group)
                 }
             }
             'e' | 'E' => {
@@ -299,15 +473,19 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
                     let body = if v < 0.0 { "-Infinity" } else if plus { "+Infinity" } else if space { " Infinity" } else { "Infinity" };
                     fmt_pad(body, width, left, false)
                 } else {
-                    let raw = format!("{:.*e}", precision.unwrap_or(6), v);
-                    let (mant, exp) = raw.split_once('e').unwrap();
-                    let exp_v: i32 = exp.parse().unwrap_or(0);
-                    let mut body = format!("{}e{:+03}", mant, exp_v);
-                    if v >= 0.0 && plus {
-                        body = format!("+{}", body);
-                    } else if v >= 0.0 && space {
-                        body = format!(" {}", body);
+                    let p = precision.unwrap_or(6);
+                    let (digits, exp) = if v == 0.0 { ("0".to_string(), 0) } else { shortest_digits(v.abs()) };
+                    let (rdigits, rexp) = round_half_up_digits(&digits, exp, p + 1);
+                    let mut mant = rdigits[..1].to_string();
+                    if p > 0 {
+                        mant.push('.');
+                        let frac = if rdigits.len() > 1 { &rdigits[1..] } else { "" };
+                        mant.push_str(frac);
+                        for _ in frac.len()..p {
+                            mant.push('0');
+                        }
                     }
+                    let mut body = format!("{}{}e{:+03}", fmt_sign(v, plus, space), mant, rexp);
                     if conv == 'E' {
                         body = body.to_uppercase();
                     }
@@ -325,45 +503,35 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
                     let body = if v < 0.0 { "-Infinity" } else if plus { "+Infinity" } else { "Infinity" };
                     fmt_pad(body, width, left, false)
                 } else {
-                    let p = precision.unwrap_or(6).max(1);
-                    let raw = format!("{:.*e}", p - 1, v);
-                    let (mant, exp_s) = raw.split_once('e').unwrap();
-                    let exp_v: i32 = exp_s.parse().unwrap_or(0);
-                    let neg = mant.starts_with('-');
-                    let digits: String = mant.trim_start_matches('-').chars().filter(|c| *c != '.').collect();
-                    let sign = if neg { "-" } else if plus { "+" } else if space { " " } else { "" };
-                    let body = if exp_v >= -4 && (exp_v as usize) < p {
-                        let mut plain = String::new();
-                        if exp_v >= 0 {
-                            let int_len = (exp_v + 1) as usize;
-                            if digits.len() > int_len {
-                                plain.push_str(&digits[..int_len]);
-                                plain.push('.');
-                                plain.push_str(&digits[int_len..]);
-                            } else {
-                                plain.push_str(&digits);
-                                for _ in 0..(int_len - digits.len()) {
-                                    plain.push('0');
-                                }
-                                plain.push('.');
-                                for _ in 0..(p - int_len) {
-                                    plain.push('0');
-                                }
-                            }
-                        } else {
-                            plain.push_str("0.");
-                            for _ in 0..(-exp_v - 1) {
-                                plain.push('0');
-                            }
-                            plain.push_str(&digits);
-                        }
-                        format!("{}{}", sign, plain)
-                    } else {
-                        let frac = if digits.len() > 1 { digits[1..].to_string() } else { "0".repeat(p - 1) };
-                        let lead = if digits.is_empty() { "0".to_string() } else { digits[..1].to_string() };
-                        format!("{}{}.{}e{:+03}", sign, lead, frac, exp_v)
+                    let p = match precision {
+                        None => 6,
+                        Some(0) => 1,
+                        Some(p) => p,
                     };
-                    let body = if conv == 'G' { body.to_uppercase() } else { body };
+                    let body = if v == 0.0 {
+                        render_fixed("0", 0, p - 1)
+                    } else {
+                        let (digits, exp) = shortest_digits(v.abs());
+                        let (rdigits, rexp) = round_half_up_digits(&digits, exp, p);
+                        if rexp >= -4 && rexp < p as i32 {
+                            render_fixed(&rdigits, rexp, (p as i32 - 1 - rexp) as usize)
+                        } else {
+                            let mut mant = rdigits[..1].to_string();
+                            if p > 1 {
+                                mant.push('.');
+                                let frac = if rdigits.len() > 1 { &rdigits[1..] } else { "" };
+                                mant.push_str(frac);
+                                for _ in frac.len()..(p - 1) {
+                                    mant.push('0');
+                                }
+                            }
+                            format!("{}e{:+03}", mant, rexp)
+                        }
+                    };
+                    let mut body = format!("{}{}", fmt_sign(v, plus, space), body);
+                    if conv == 'G' {
+                        body = body.to_uppercase();
+                    }
                     fmt_pad(&body, width, left, zero)
                 }
             }
@@ -375,22 +543,9 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
                 let body = if v.is_nan() {
                     "NaN".to_string()
                 } else if v.is_infinite() {
-                    if v < 0.0 { "-Infinity".to_string() } else { "Infinity".to_string() }
-                } else if v == 0.0 {
-                    if v.is_sign_negative() { "-0x0.0p0".to_string() } else { "0x0.0p0".to_string() }
+                    if v < 0.0 { "-Infinity".to_string() } else if plus { "+Infinity".to_string() } else { "Infinity".to_string() }
                 } else {
-                    let bits = v.to_bits();
-                    let sign = if bits >> 63 != 0 { "-" } else { "" };
-                    let exp_field = ((bits >> 52) & 0x7FF) as i32;
-                    let mant = bits & ((1u64 << 52) - 1);
-                    let hex = format!("{:013x}", mant);
-                    let hex = hex.trim_end_matches('0');
-                    let frac = if hex.is_empty() { "0".to_string() } else { hex.to_string() };
-                    if exp_field == 0 {
-                        format!("{}0x0.{}p-1022", sign, frac)
-                    } else {
-                        format!("{}0x1.{}p{}", sign, frac, exp_field - 1023)
-                    }
+                    format!("{}0x{}", fmt_sign(v, plus, space), hex_format_a(v.abs(), precision))
                 };
                 let body = if conv == 'A' { body.to_uppercase() } else { body };
                 fmt_pad(&body, width, left, false)

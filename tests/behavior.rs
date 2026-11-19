@@ -145,3 +145,8 @@ fn known_files_write_iterable() {
 fn known_reflection_basics() {
     check("KnownReflectionBasics");
 }
+
+#[test]
+fn format_float_behavior() {
+    check("FormatFloatBehavior");
+}
