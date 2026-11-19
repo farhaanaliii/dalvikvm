@@ -1,0 +1,45 @@
+ipp(0) c1=false c5=false c100=false c0=true cNeg=true
+ipp(1) c1=false c5=false c100=false c0=true cNeg=true
+ipp(2) c1=true c5=true c100=true c0=true cNeg=true
+ipp(3) c1=true c5=true c100=true c0=true cNeg=true
+ipp(4) c1=false c5=false c100=false c0=true cNeg=true
+ipp(5) c1=true c5=true c100=true c0=true cNeg=true
+ipp(6) c1=false c5=false c100=false c0=true cNeg=true
+ipp(7) c1=true c5=true c100=true c0=true cNeg=true
+ipp(9) c1=false c5=false c100=false c0=true cNeg=true
+ipp(25) c1=false c5=false c100=false c0=true cNeg=true
+ipp(97) c1=true c5=true c100=true c0=true cNeg=true
+ipp(561) c1=false c5=false c100=false c0=true cNeg=true
+ipp(1105) c1=false c5=false c100=false c0=true cNeg=true
+ipp(100) c1=false c5=false c100=false c0=true cNeg=true
+ipp(1000000007) c1=true c5=true c100=true c0=true cNeg=true
+ipp(1000000009) c1=true c5=true c100=true c0=true cNeg=true
+ipp(999999999989) c1=true c5=true c100=true c0=true cNeg=true
+ipp(2305843009213693951) c1=true c5=true c100=true c0=true cNeg=true
+ipp(170141183460469231731687303715884105727) c1=true c5=true c100=true c0=true cNeg=true
+ipp(18446744073709551615) c1=false c5=false c100=false c0=true cNeg=true
+ipp(18446744073709551557) c1=true c5=true c100=true c0=true cNeg=true
+ipp(-7) c1=true c5=true c100=true c0=true cNeg=true
+ipp(-561) c1=false c5=false c100=false c0=true cNeg=true
+ipp(100000000000000000000000000000000000000001) c1=false c5=false c100=false c0=true cNeg=true
+ipp(2047) c5=false c100=false
+ipp(3277) c5=false c100=false
+ipp(4033) c5=false c100=false
+ipp(3215031751) c100=false
+ipp(341550071728321) c100=false
+ipp(3825123056546413051) c100=false
+probablePrime(2,seed42)=3
+probablePrime(3,seed42)=5
+probablePrime(16,seed42)=49193
+probablePrime(32,seed42)=2958143087
+probablePrime(64,seed42)=17659383477925775737
+probablePrime(128,seed42)=241406791013533034871151936668549793039
+probablePrime(256,seed42)=82146474236873358310743188506279129062594221951901256610699966876769677815441
+ctor(16,5,seed7)=45161
+ctor(32,5,seed7)=2529597437
+ctor(64,5,seed7)=15648551892967508573
+probablePrime(64,seed123)=18208766171626615931
+ctor(512,100,seed99)=12935406135704929377369158436770356844196520376418558881483941462305621113587710136876322957111116189700737713885265519759623271116197624493955305284335781
+ctor(1024,100,seed99)=173435440963332678415602748883534793717190796948696077096009010106223614868919356586115267739909615321826393388360331251519387849528346157071238934161770134791002925662665582523484688765490848162276693866040472235968574640768639997395494674567222805373780692954062462662757528430483879173770929661513411746047
+probablePrime(1): ArithmeticException
+ctor(1,5): ArithmeticException

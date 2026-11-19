@@ -159,6 +159,392 @@ fn mod_inverse(a: &BigInt, m: &BigInt) -> Option<BigInt> {
     Some(inv)
 }
 
+fn bmod(a: &BigInt, n: &BigInt) -> BigInt {
+    ((a % n) + n) % n
+}
+
+fn rnd_next_int(vm: &mut Vm, rnd_id: u32) -> Result<i32, String> {
+    let v = crate::interp::invoke_instance_method(vm, rnd_id, "nextInt", &[])?;
+    Ok(v as i32)
+}
+
+fn rnd_next_bytes(vm: &mut Vm, rnd_id: u32, num_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut bytes = vec![0u8; num_bytes];
+    let mut i = 0usize;
+    while i < num_bytes {
+        let mut bits = rnd_next_int(vm, rnd_id)?;
+        for _ in 0..4 {
+            if i >= num_bytes {
+                break;
+            }
+            bytes[i] = (bits & 0xff) as u8;
+            i += 1;
+            bits >>= 8;
+        }
+    }
+    Ok(bytes)
+}
+
+fn random_bits_bigint(vm: &mut Vm, rnd_id: u32, num_bits: i32) -> Result<BigInt, String> {
+    let num_bytes = ((num_bits + 7) / 8) as usize;
+    let mut bytes = rnd_next_bytes(vm, rnd_id, num_bytes)?;
+    if num_bytes > 0 {
+        let excess = 8 * num_bytes as i32 - num_bits;
+        bytes[0] &= ((1u32 << (8 - excess)) - 1) as u8;
+    }
+    Ok(BigInt::from_bytes_be(Sign::Plus, &bytes))
+}
+
+fn prime_rounds(certainty: i32, size_bits: u64) -> i32 {
+    let n = (certainty.min(i32::MAX - 1) + 1) / 2;
+    let table = if size_bits < 100 {
+        50
+    } else if size_bits < 256 {
+        27
+    } else if size_bits < 512 {
+        15
+    } else if size_bits < 768 {
+        8
+    } else if size_bits < 1024 {
+        4
+    } else {
+        2
+    };
+    n.min(table)
+}
+
+fn miller_rabin_pass(w: &BigInt, m: &BigInt, a: u32, base: &BigInt) -> bool {
+    let w_minus_one = w - 1;
+    let one = BigInt::from(1);
+    let mut j = 0i32;
+    let mut z = base.modpow(m, w);
+    loop {
+        if (j == 0 && z == one) || z == w_minus_one {
+            return true;
+        }
+        if j > 0 && z == one {
+            return false;
+        }
+        j += 1;
+        if j == a as i32 {
+            return false;
+        }
+        z = (&z * &z) % w;
+    }
+}
+
+fn mr_decompose(w: &BigInt) -> (BigInt, u32) {
+    let w_minus_one = w.clone() - BigInt::from(1);
+    let mut a = 0u32;
+    while !w_minus_one.bit(a as u64) {
+        a += 1;
+    }
+    (w_minus_one >> a, a)
+}
+
+fn passes_miller_rabin_rnd(vm: &mut Vm, w: &BigInt, iterations: i32, rnd_id: u32) -> Result<bool, String> {
+    let (m, a) = mr_decompose(w);
+    let one = BigInt::from(1);
+    for _ in 0..iterations {
+        let mut b = random_bits_bigint(vm, rnd_id, w.bits() as i32)?;
+        while b <= one || b >= *w {
+            b = random_bits_bigint(vm, rnd_id, w.bits() as i32)?;
+        }
+        if !miller_rabin_pass(w, &m, a, &b) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn passes_miller_rabin_det(w: &BigInt, iterations: i32) -> bool {
+    let (m, a) = mr_decompose(w);
+    let mut primes: Vec<i64> = vec![2];
+    let mut cand = 3i64;
+    while (primes.len() as i32) < iterations {
+        if primes.iter().all(|&q| cand % q != 0) {
+            primes.push(cand);
+        }
+        cand += 2;
+    }
+    for base in primes {
+        let b = BigInt::from(base);
+        if b >= *w {
+            continue;
+        }
+        if !miller_rabin_pass(w, &m, a, &b) {
+            return false;
+        }
+    }
+    true
+}
+
+fn jacobi_symbol(p_in: i32, n: &BigInt) -> i32 {
+    let mut p = p_in;
+    if p == 0 {
+        return 0;
+    }
+    let mut j: i32 = 1;
+    let mut u: i32 = n.to_u32_digits().1.first().copied().unwrap_or(0) as i32;
+    if p < 0 {
+        p = -p;
+        let n8 = u & 7;
+        if n8 == 3 || n8 == 7 {
+            j = -j;
+        }
+    }
+    while (p & 3) == 0 {
+        p >>= 2;
+    }
+    if (p & 1) == 0 {
+        p >>= 1;
+        if ((u ^ (u >> 1)) & 2) != 0 {
+            j = -j;
+        }
+    }
+    if p == 1 {
+        return j;
+    }
+    if (p & u & 2) != 0 {
+        j = -j;
+    }
+    u = (n % BigInt::from(p)).to_i32().unwrap_or(0);
+    while u != 0 {
+        while (u & 3) == 0 {
+            u >>= 2;
+        }
+        if (u & 1) == 0 {
+            u >>= 1;
+            if ((p ^ (p >> 1)) & 2) != 0 {
+                j = -j;
+            }
+        }
+        if u == 1 {
+            return j;
+        }
+        std::mem::swap(&mut u, &mut p);
+        if (u & p & 2) != 0 {
+            j = -j;
+        }
+        u %= p;
+    }
+    0
+}
+
+fn lucas_lehmer_sequence(z: i32, k: &BigInt, n: &BigInt) -> BigInt {
+    let d = BigInt::from(z);
+    let mut u = BigInt::from(1);
+    let mut v = BigInt::from(1);
+    let mut i = k.bits() as i64 - 2;
+    while i >= 0 {
+        let mut u2 = bmod(&(&u * &v), n);
+        let mut v2 = bmod(&(&v * &v + &d * (&u * &u)), n);
+        if v2.bit(0) {
+            v2 -= n;
+        }
+        v2 >>= 1;
+        u = u2;
+        v = v2;
+        if k.bit(i as u64) {
+            u2 = bmod(&(&u + &v), n);
+            if u2.bit(0) {
+                u2 -= n;
+            }
+            u2 >>= 1;
+            v2 = bmod(&(&v + &d * &u), n);
+            if v2.bit(0) {
+                v2 -= n;
+            }
+            v2 >>= 1;
+            u = u2;
+            v = v2;
+        }
+        i -= 1;
+    }
+    u
+}
+
+fn passes_lucas_lehmer(w: &BigInt) -> bool {
+    let w_plus_one = w + 1;
+    let mut d = 5i32;
+    while jacobi_symbol(d, w) != -1 {
+        d = if d < 0 { d.abs() + 2 } else { -(d + 2) };
+    }
+    let u = lucas_lehmer_sequence(d, &w_plus_one, w);
+    bmod(&u, w) == BigInt::from(0)
+}
+
+fn prime_to_certainty_det(w: &BigInt, certainty: i32) -> bool {
+    let size = w.bits();
+    if !passes_miller_rabin_det(w, prime_rounds(certainty, size)) {
+        return false;
+    }
+    size < 100 || passes_lucas_lehmer(w)
+}
+
+fn prime_to_certainty_rnd(vm: &mut Vm, w: &BigInt, certainty: i32, rnd_id: u32) -> Result<bool, String> {
+    let size = w.bits();
+    if !passes_miller_rabin_rnd(vm, w, prime_rounds(certainty, size), rnd_id)? {
+        return Ok(false);
+    }
+    if size < 100 {
+        return Ok(true);
+    }
+    Ok(passes_lucas_lehmer(w))
+}
+
+const SMALL_PRIMES: [i64; 12] = [3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41];
+
+fn small_prime(vm: &mut Vm, bit_length: i32, certainty: i32, rnd_id: u32) -> Result<BigInt, String> {
+    let mag_len = ((bit_length + 31) >> 5) as usize;
+    let high_bit: i32 = 1i32 << ((bit_length + 31) & 0x1f);
+    let high_mask: i32 = (high_bit << 1) - 1;
+    let product = BigInt::from(152125131763605i64);
+    loop {
+        let mut temp: Vec<i32> = Vec::with_capacity(mag_len);
+        for _ in 0..mag_len {
+            temp.push(rnd_next_int(vm, rnd_id)?);
+        }
+        temp[0] = (temp[0] & high_mask) | high_bit;
+        if bit_length > 2 {
+            let last = mag_len - 1;
+            temp[last] |= 1;
+        }
+        let mut bytes = Vec::with_capacity(mag_len * 4);
+        for t in &temp {
+            bytes.extend_from_slice(&t.to_be_bytes());
+        }
+        let p = BigInt::from_bytes_be(Sign::Plus, &bytes);
+        if bit_length > 6 {
+            let r = (&p % &product).to_i64().unwrap_or(0);
+            if SMALL_PRIMES.iter().any(|&q| r % q == 0) {
+                continue;
+            }
+        }
+        if bit_length < 4 {
+            return Ok(p);
+        }
+        if prime_to_certainty_rnd(vm, &p, certainty, rnd_id)? {
+            return Ok(p);
+        }
+    }
+}
+
+fn sieve_search(bits: &[u64], limit: usize, start: usize) -> Option<usize> {
+    if start >= limit {
+        return None;
+    }
+    let mut index = start;
+    loop {
+        if bits[index >> 6] & (1u64 << (index & 63)) == 0 {
+            return Some(index);
+        }
+        index += 1;
+        if index >= limit - 1 {
+            return None;
+        }
+    }
+}
+
+fn small_sieve_bits() -> Vec<u64> {
+    let length = 150 * 64usize;
+    let mut bits = vec![0u64; (length - 1) / 64 + 1];
+    bits[0] |= 1;
+    let mut next_index = 1usize;
+    let mut next_prime = 3i32;
+    loop {
+        let mut s = next_index + next_prime as usize;
+        while s < length {
+            bits[s >> 6] |= 1u64 << (s & 63);
+            s += next_prime as usize;
+        }
+        match sieve_search(&bits, length, next_index + 1) {
+            Some(idx) => {
+                next_index = idx;
+                next_prime = 2 * idx as i32 + 1;
+                if next_prime >= length as i32 {
+                    break;
+                }
+            }
+            None => break,
+        }
+    }
+    bits
+}
+
+fn bit_sieve(base: &BigInt, search_len: i32, small_bits: &[u64]) -> Vec<u64> {
+    let mut bits = vec![0u64; (((search_len - 1) >> 6) + 1) as usize];
+    let mut step = sieve_search(small_bits, 150 * 64, 0);
+    while let Some(idx) = step {
+        let prime = 2 * idx as i64 + 1;
+        let rem = (base % BigInt::from(prime)).to_i64().unwrap_or(0);
+        let mut start = prime - rem;
+        if start % 2 == 0 {
+            start += prime;
+        }
+        let mut bit_idx = (start - 1) / 2;
+        while bit_idx < search_len as i64 {
+            bits[(bit_idx >> 6) as usize] |= 1u64 << (bit_idx & 63);
+            bit_idx += prime;
+        }
+        step = sieve_search(small_bits, 150 * 64, idx + 1);
+    }
+    bits
+}
+
+fn bit_sieve_retrieve(vm: &mut Vm, bits: &[u64], init: &BigInt, certainty: i32, rnd_id: u32) -> Result<Option<BigInt>, String> {
+    let mut offset: i64 = 1;
+    for unit in bits {
+        let mut next_long = !unit;
+        for _ in 0..64 {
+            if next_long & 1 == 1 {
+                let candidate = init + BigInt::from(offset);
+                if prime_to_certainty_rnd(vm, &candidate, certainty, rnd_id)? {
+                    return Ok(Some(candidate));
+                }
+            }
+            next_long >>= 1;
+            offset += 2;
+        }
+    }
+    Ok(None)
+}
+
+fn large_prime(vm: &mut Vm, bit_length: i32, certainty: i32, rnd_id: u32) -> Result<BigInt, String> {
+    let small_bits = small_sieve_bits();
+    let search_len = bit_length / 20 * 64;
+    let mut p = random_bits_bigint(vm, rnd_id, bit_length)?;
+    p |= BigInt::from(1) << ((bit_length - 1) as usize);
+    if p.bit(0) {
+        p -= 1;
+    }
+    loop {
+        let sieve = bit_sieve(&p, search_len, &small_bits);
+        let candidate = bit_sieve_retrieve(vm, &sieve, &p, certainty, rnd_id)?;
+        if let Some(c) = &candidate {
+            if c.bits() == bit_length as u64 {
+                return Ok(c.clone());
+            }
+        }
+        p += BigInt::from(2 * search_len);
+        if p.bits() != bit_length as u64 {
+            p = random_bits_bigint(vm, rnd_id, bit_length)?;
+            p |= BigInt::from(1) << ((bit_length - 1) as usize);
+        }
+        if p.bit(0) {
+            p -= 1;
+        }
+    }
+}
+
+fn prime_with_certainty(vm: &mut Vm, bit_length: i32, certainty: i32, rnd_id: u32) -> Result<BigInt, String> {
+    if bit_length < 95 {
+        small_prime(vm, bit_length, certainty, rnd_id)
+    } else {
+        large_prime(vm, bit_length, certainty, rnd_id)
+    }
+}
+
 fn store_bigdecimal(vm: &mut Vm, this_id: u32, unscaled: &BigInt, scale: i32) {
     let arr_id = alloc_byte_array(vm, &unscaled.to_signed_bytes_be());
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
@@ -543,40 +929,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 if num_bits < 0 {
                     Err("java.lang.ArithmeticException".to_string())
                 } else {
-                    let rnd_id = ctx.arg(2);
-                    let num_bytes = ((num_bits + 7) / 8) as usize;
-                    let mut bytes = vec![0u8; num_bytes];
-                    let mut i = 0usize;
-                    let mut gen_err: Option<String> = None;
-                    while i < num_bytes {
-                        match crate::interp::invoke_instance_method(ctx.vm, rnd_id, "nextInt", &[]) {
-                            Ok(v) => {
-                                let mut bits = v as i32;
-                                for _ in 0..4 {
-                                    if i >= num_bytes {
-                                        break;
-                                    }
-                                    bytes[i] = (bits & 0xff) as u8;
-                                    i += 1;
-                                    bits >>= 8;
-                                }
-                            }
-                            Err(e) => {
-                                gen_err = Some(e);
-                                break;
-                            }
-                        }
-                    }
-                    match gen_err {
-                        Some(e) => Err(e),
-                        None => {
-                            if num_bytes > 0 {
-                                let excess = 8 * num_bytes as i32 - num_bits;
-                                bytes[0] &= ((1u32 << (8 - excess)) - 1) as u8;
-                            }
-                            Ok(BigInt::from_bytes_be(Sign::Plus, &bytes))
-                        }
-                    }
+                    random_bits_bigint(ctx.vm, ctx.arg(2), num_bits)
+                }
+            } else if sig == "(IILjava/util/Random;)V" {
+                let bit_length = ctx.arg_i32(1);
+                let certainty = ctx.arg_i32(2);
+                if bit_length < 2 {
+                    Err("java.lang.ArithmeticException".to_string())
+                } else {
+                    prime_with_certainty(ctx.vm, bit_length, certainty, ctx.arg(3))
                 }
             } else if sig == "(Ljava/lang/String;)V" {
                 parse_bigint(&ctx.string_arg(1), 10)
@@ -595,6 +956,32 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let val = ctx.arg_u64(0) as i64;
             let id = alloc_bigint(ctx.vm, &BigInt::from(val));
             Some(Ok(Some(id as u64)))
+        }
+        ("java/math/BigInteger", "probablePrime") => {
+            let bit_length = ctx.arg_i32(0);
+            if bit_length < 2 {
+                return Some(Err("java.lang.ArithmeticException".to_string()));
+            }
+            match prime_with_certainty(ctx.vm, bit_length, 100, ctx.arg(1)) {
+                Ok(p) => Some(Ok(Some(alloc_bigint(ctx.vm, &p) as u64))),
+                Err(e) => Some(Err(e)),
+            }
+        }
+        ("java/math/BigInteger", "isProbablePrime") => {
+            let certainty = ctx.arg_i32(1);
+            if certainty <= 0 {
+                return Some(Ok(Some(1)));
+            }
+            let bi = load_bigint(ctx.vm, ctx.this());
+            let w = if bi < BigInt::from(0) { -bi } else { bi };
+            let result = if w == BigInt::from(2) {
+                true
+            } else if !w.bit(0) || w == BigInt::from(1) {
+                false
+            } else {
+                prime_to_certainty_det(&w, certainty)
+            };
+            Some(Ok(Some(if result { 1 } else { 0 })))
         }
         ("java/math/BigInteger", "add") => {
             let r = load_bigint(ctx.vm, ctx.this()) + load_bigint(ctx.vm, ctx.arg(1));

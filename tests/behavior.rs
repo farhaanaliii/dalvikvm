@@ -166,3 +166,8 @@ fn array_copy_store_behavior() {
     check("ArrayCopyStoreBehavior");
 }
 
+#[test]
+fn big_prime_behavior() {
+    check("BigPrimeBehavior");
+}
+
