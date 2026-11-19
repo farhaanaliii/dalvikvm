@@ -156,3 +156,8 @@ fn calendar_weeks_behavior() {
     check("CalendarWeeksBehavior");
 }
 
+#[test]
+fn sdf_week_behavior() {
+    check("SdfWeekBehavior");
+}
+

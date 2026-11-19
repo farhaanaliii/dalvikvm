@@ -157,8 +157,8 @@ fn sdf_format(pattern: &str, ms: i64, offset: i64) -> String {
                     }
                 }
                 'G' => out.push_str(if p.year > 0 { "AD" } else { "BC" }),
-                'w' => out.push_str(&pad_num((p.doy - 1) / 7 + 1, count)),
-                'W' => out.push_str(&pad_num((p.day - 1) / 7 + 1, count)),
+                'w' => out.push_str(&pad_num(crate::native::util::cal_week_of_year(p.year, p.doy), count)),
+                'W' => out.push_str(&pad_num(crate::native::util::cal_week_of_month(p.year, p.month, p.day), count)),
                 'F' => out.push_str(&pad_num((p.day - 1) / 7 + 1, count)),
                 'u' => out.push_str(&pad_num(if p.dow == 0 { 7 } else { p.dow as u32 }, count)),
                 'z' => {
