@@ -161,3 +161,8 @@ fn sdf_week_behavior() {
     check("SdfWeekBehavior");
 }
 
+#[test]
+fn array_copy_store_behavior() {
+    check("ArrayCopyStoreBehavior");
+}
+

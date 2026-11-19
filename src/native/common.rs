@@ -378,12 +378,35 @@ fn store_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
     !reached_object
 }
 
+fn array_elem_assignable(vm: &Vm, actual: &str, target: &str) -> bool {
+    if actual == target {
+        return true;
+    }
+    if target.starts_with('[') {
+        if !actual.starts_with('[') {
+            return false;
+        }
+        let a_comp = &actual[1..];
+        let t_comp = &target[1..];
+        if a_comp.len() == 1 || t_comp.len() == 1 {
+            return a_comp == t_comp;
+        }
+        return array_elem_assignable(vm, a_comp, t_comp);
+    }
+    if actual.starts_with('[') {
+        let t = clean_class_name(target);
+        return t == "java/lang/Object" || t == "java/lang/Cloneable" || t == "java/io/Serializable";
+    }
+    store_compatible(vm, actual, target)
+}
+
 pub fn arraycopy_checked(vm: &mut Vm, src_id: u32, src_pos: usize, dst_id: u32, dst_pos: usize, length: usize) -> Result<(), String> {
     if src_id != 0 && dst_id != 0 && length > 0 {
         let store_check = match (vm.heap.get(src_id), vm.heap.get(dst_id)) {
             (Some(DalvikObject::Array { element_type: src_elem, data: ArrayData::Object(src_items), .. }), Some(DalvikObject::Array { element_type: dst_elem, data: ArrayData::Object(_), .. })) if src_elem != dst_elem => {
                 let component = dst_elem.strip_prefix('[').unwrap_or(dst_elem);
-                if component.starts_with('L') && component != "Ljava/lang/Object;" {
+                let needs_check = (component.starts_with('L') && component != "Ljava/lang/Object;") || component.starts_with('[');
+                if needs_check {
                     let range_end = (src_pos + length).min(src_items.len());
                     Some((src_items[src_pos.min(src_items.len())..range_end].to_vec(), component.to_string()))
                 } else {
@@ -400,14 +423,15 @@ pub fn arraycopy_checked(vm: &mut Vm, src_id: u32, src_pos: usize, dst_id: u32, 
                     continue;
                 }
                 let actual = match vm.heap.get(el) {
-                    Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+                    Some(DalvikObject::Instance { class_name, .. }) => format!("L{};", clean_class_name(class_name)),
                     Some(DalvikObject::String(_)) => "Ljava/lang/String;".to_string(),
+                    Some(DalvikObject::Array { element_type, .. }) => element_type.clone(),
                     _ => continue,
                 };
                 let ok = match verdicts.get(&actual) {
                     Some(&v) => v,
                     None => {
-                        let v = store_compatible(vm, &actual, &dst_elem);
+                        let v = array_elem_assignable(vm, &actual, &dst_elem);
                         verdicts.insert(actual, v);
                         v
                     }
