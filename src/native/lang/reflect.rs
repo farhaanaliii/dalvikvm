@@ -41,12 +41,14 @@ fn read_field_val(vm: &Vm, obj_id: u32, fname: &str, dclass: &str, mods: u32) ->
                 let mut low = 0;
                 let mut slot_found = false;
                 if let Some(layout) = vm.class_field_layouts.get(class_name.as_str()) {
-                    if let Some(&slot) = layout.get(fname) {
+                    let key = format!("{}#{}", dclass, fname);
+
+                    if let Some(&slot) = layout.get(&key) {
                         low = vm.heap.get_slot(obj_id, slot as usize).unwrap_or(0);
                         slot_found = true;
                     }
                 }
-                if !slot_found || low == 0 {
+                if !slot_found {
                     if let Some(&v) = fields.get(fname) {
                         low = v;
                     }
@@ -311,7 +313,9 @@ fn write_field_val(
             _ => None,
         };
         if let Some(cname) = class_name {
-            if let Some(slot) = vm.get_or_compute_field_slot(&cname, fname) {
+            let slot_class = if dclass.is_empty() { cname.as_str() } else { dclass };
+
+            if let Some(slot) = vm.get_or_compute_field_slot(slot_class, fname) {
                 vm.heap.set_slot(obj_id, slot as usize, low);
             }
         }

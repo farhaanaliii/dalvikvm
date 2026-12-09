@@ -945,7 +945,7 @@ fn execute_method_internal(
                         0
                     };
 
-                    if val == 0 {
+                    if val == 0 && slot == u32::MAX {
                         if let Some((_, _, field_name)) = dex.get_field(insn.index) {
                             if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
                                 if let Some(&fval) = fields.get(field_name) {

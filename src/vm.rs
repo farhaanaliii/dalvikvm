@@ -2351,18 +2351,42 @@ impl Vm {
 
     pub fn get_or_compute_field_slot(&mut self, class_name: &str, field_name: &str) -> Option<u32> {
         let desc = if class_name.starts_with('L') && class_name.ends_with(';') {
-            std::borrow::Cow::Borrowed(class_name)
+            class_name.to_string()
         } else {
             let clean = clean_class_name(class_name);
-            std::borrow::Cow::Owned(format!("L{};", clean.replace('.', "/")))
+            format!("L{};", clean.replace('.', "/"))
         };
-        if let Some(slot_map) = self.class_field_layouts.get(desc.as_ref()) {
-            return slot_map.get(field_name).copied();
+
+        self.compute_class_field_layout(&desc);
+
+        let mut current = desc.clone();
+
+        loop {
+            let key = format!("{}#{}", current, field_name);
+
+            if let Some(slot) = self.class_field_layouts.get(&desc).and_then(|m| m.get(&key).copied()) {
+                return Some(slot);
+            }
+
+            let mut superclass_name = None;
+
+            for dex in &self.dex_files {
+                if let Some(def) = dex.find_class(&current) {
+                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
+                        if let Some(sname) = dex.get_type_name(def.superclass_idx) {
+                            superclass_name = Some(sname.to_string());
+                        }
+                    }
+
+                    break;
+                }
+            }
+
+            match superclass_name {
+                Some(sname) if sname != "Ljava/lang/Object;" => current = sname,
+                _ => return None,
+            }
         }
-        self.compute_class_field_layout(desc.as_ref());
-        self.class_field_layouts
-            .get(desc.as_ref())
-            .and_then(|m| m.get(field_name).copied())
     }
 
     pub fn get_class_instance_field_count(&mut self, class_name: &str) -> usize {
@@ -2422,7 +2446,9 @@ impl Vm {
         }
 
         for fname in declared_fields {
-            slot_map.entry(fname).or_insert_with(|| {
+            let key = format!("{}#{}", class_name, fname);
+
+            slot_map.entry(key).or_insert_with(|| {
                 let slot = current_slot;
                 current_slot += 1;
                 slot
