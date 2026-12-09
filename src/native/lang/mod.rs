@@ -891,6 +891,27 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             Some(ctx.ok_val(msg_id as u64))
         }
+        (cls, "toString")
+            if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
+            let this_id = ctx.arg(0);
+            let (class_name, msg_id) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { class_name, fields }) => {
+                    let msg_id = fields.get("detailMessage").or_else(|| fields.get("message")).copied().unwrap_or(0);
+
+                    (class_name.clone(), msg_id)
+                }
+                _ => (format!("L{};", cls), 0),
+            };
+
+            let name = clean_class_name(&class_name).replace('/', ".");
+            let text = match ctx.vm.heap.get_string(msg_id) {
+                Some(msg) => format!("{}: {}", name, msg),
+                None => name,
+            };
+            let id = ctx.vm.heap.alloc_string(&text);
+
+            Some(ctx.ok_val(id as u64))
+        }
         (cls, "getCause")
             if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
             let this_id = ctx.arg(0);
