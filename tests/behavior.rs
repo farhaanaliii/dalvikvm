@@ -181,3 +181,8 @@ fn reflect_overload_behavior() {
 fn collection_and_field_behavior() {
     check("CollectionAndFieldBehavior");
 }
+
+#[test]
+fn abstract_collection_add_all_behavior() {
+    check("AbstractCollectionAddAllBehavior");
+}

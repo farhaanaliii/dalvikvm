@@ -4454,6 +4454,25 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     items_to_add.push(next_val as u32);
                 }
             }
+            let receiver_class = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { class_name, .. }) => clean_class_name(class_name).to_string(),
+                _ => String::new(),
+            };
+            let template_add_all = matches!(ctx.class, "java/util/Collection" | "java/util/AbstractCollection" | "java/util/AbstractSet" | "java/util/Set");
+            if insert_idx.is_none() && template_add_all && !receiver_class.starts_with("java/") && !ctx.vm.native_sets.contains_key(&this_id) {
+                let mut changed = false;
+                for item in items_to_add {
+                    match invoke_instance_method(ctx.vm, this_id, "add", &[item]) {
+                        Ok(v) => {
+                            if v != 0 {
+                                changed = true;
+                            }
+                        }
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+                return Some(Ok(Some(if changed { 1 } else { 0 })));
+            }
             let is_set = ctx.class.contains("Set") || ctx.vm.native_sets.contains_key(&this_id);
             if is_set {
                 let mut changed = false;
@@ -7637,7 +7656,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/List", "toString")
         | ("java/util/Set", "toString") => {
             let this_id = ctx.this();
-            let elems = collection_elements(ctx.vm, this_id);
+            let elems = if collection_is_backed(ctx.vm, this_id) {
+                collection_elements(ctx.vm, this_id)
+            } else {
+                get_collection_items(ctx.vm, this_id)
+            };
             let mut out = String::from("[");
             for (i, e) in elems.iter().enumerate() {
                 if i > 0 {
