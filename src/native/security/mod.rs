@@ -650,6 +650,19 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 .alloc(DalvikObject::Native(NativeResource::Hasher(algo, Vec::new())));
             Some(Ok(Some(id as u64)))
         }
+        ("java/security/MessageDigest", "clone") => {
+            let this_id = ctx.this();
+            let cloned = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Native(NativeResource::Hasher(algo, buffer))) => {
+                    DalvikObject::Native(NativeResource::Hasher(algo.clone(), buffer.clone()))
+                }
+                _ => return Some(Err("java.lang.CloneNotSupportedException".to_string())),
+            };
+
+            let id = ctx.vm.heap.alloc(cloned);
+
+            Some(Ok(Some(id as u64)))
+        }
         ("java/security/MessageDigest", "update") => {
             let this_id = ctx.this();
             let arg1 = ctx.arg(1);
