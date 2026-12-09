@@ -1,0 +1,14 @@
+[z, a, b, c]
+[z, a, b, c]
+java.lang.IndexOutOfBoundsException
+true
+true
+1
+2 0 sub null
+20 10
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+a52d159f262b2c6ddb724a61840befc36eb30c88877a4030b65cbe86298449c9
+SHA-256
+java.lang.RuntimeException: boom
+java.lang.RuntimeException
+java.lang.NullPointerException: missing
