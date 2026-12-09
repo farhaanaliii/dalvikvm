@@ -186,3 +186,8 @@ fn collection_and_field_behavior() {
 fn abstract_collection_add_all_behavior() {
     check("AbstractCollectionAddAllBehavior");
 }
+
+#[test]
+fn unmodifiable_custom_list_view_behavior() {
+    check("UnmodifiableCustomListViewBehavior");
+}

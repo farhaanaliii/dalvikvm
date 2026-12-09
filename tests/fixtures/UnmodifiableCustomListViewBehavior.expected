@@ -1,0 +1,6 @@
+backing size=3 get1=b
+view size=3 isEmpty=false get1=b containsB=true indexOfB=1
+view iter=abc
+view toString=[a, b, c]
+add blocked
+iterator remove blocked

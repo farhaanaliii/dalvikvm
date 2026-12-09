@@ -581,6 +581,13 @@ fn collection_is_backed(vm: &Vm, coll_id: u32) -> bool {
     }
 }
 
+fn has_dex_method(vm: &Vm, id: u32, name: &str) -> bool {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Instance { class_name, .. }) => vm.find_method(class_name, name, None).is_some(),
+        _ => false,
+    }
+}
+
 fn get_collection_items(vm: &mut Vm, coll_id: u32) -> Vec<u32> {
     let coll_id = resolve_view(vm, coll_id);
     if let Some(set) = vm.native_sets.get(&coll_id) {
@@ -1180,6 +1187,17 @@ fn write_manifest_line(out: &mut Vec<u8>, line: &str) {
 }
 
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+    ctx.class = match ctx.class {
+        "java/util/Collections$UnmodifiableList" | "java/util/Collections$SynchronizedList" => "java/util/List",
+        "java/util/Collections$UnmodifiableSet" | "java/util/Collections$SynchronizedSet" => "java/util/Set",
+        "java/util/Collections$UnmodifiableMap" | "java/util/Collections$SynchronizedMap" => "java/util/Map",
+        "java/util/Collections$UnmodifiableCollection" | "java/util/Collections$SynchronizedCollection" => "java/util/Collection",
+        "java/util/Collections$UnmodifiableSortedSet" | "java/util/Collections$SynchronizedSortedSet" => "java/util/SortedSet",
+        "java/util/Collections$UnmodifiableNavigableSet" | "java/util/Collections$SynchronizedNavigableSet" => "java/util/NavigableSet",
+        "java/util/Collections$UnmodifiableSortedMap" | "java/util/Collections$SynchronizedSortedMap" => "java/util/SortedMap",
+        "java/util/Collections$UnmodifiableNavigableMap" | "java/util/Collections$SynchronizedNavigableMap" => "java/util/NavigableMap",
+        other => other,
+    };
     if !ctx.is_static {
         let target = resolve_view(ctx.vm, ctx.raw_this());
         if target != ctx.raw_this() {
@@ -3464,10 +3482,28 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Collections", "synchronizedSortedMap")
         | ("java/util/Collections", "synchronizedNavigableMap") => {
             let src = ctx.this();
-            let class_name = match ctx.vm.heap.get(src) {
-                Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
-                _ => return Some(Ok(Some(src as u64))),
-            };
+            if !matches!(ctx.vm.heap.get(src), Some(DalvikObject::Instance { .. })) {
+                return Some(Ok(Some(src as u64)));
+            }
+            let class_name = match ctx.method {
+                "unmodifiableList" => "Ljava/util/Collections$UnmodifiableList;",
+                "unmodifiableSet" => "Ljava/util/Collections$UnmodifiableSet;",
+                "unmodifiableMap" => "Ljava/util/Collections$UnmodifiableMap;",
+                "unmodifiableCollection" => "Ljava/util/Collections$UnmodifiableCollection;",
+                "unmodifiableSortedSet" => "Ljava/util/Collections$UnmodifiableSortedSet;",
+                "unmodifiableNavigableSet" => "Ljava/util/Collections$UnmodifiableNavigableSet;",
+                "unmodifiableSortedMap" => "Ljava/util/Collections$UnmodifiableSortedMap;",
+                "unmodifiableNavigableMap" => "Ljava/util/Collections$UnmodifiableNavigableMap;",
+                "synchronizedList" => "Ljava/util/Collections$SynchronizedList;",
+                "synchronizedSet" => "Ljava/util/Collections$SynchronizedSet;",
+                "synchronizedMap" => "Ljava/util/Collections$SynchronizedMap;",
+                "synchronizedCollection" => "Ljava/util/Collections$SynchronizedCollection;",
+                "synchronizedSortedSet" => "Ljava/util/Collections$SynchronizedSortedSet;",
+                "synchronizedNavigableSet" => "Ljava/util/Collections$SynchronizedNavigableSet;",
+                "synchronizedSortedMap" => "Ljava/util/Collections$SynchronizedSortedMap;",
+                _ => "Ljava/util/Collections$SynchronizedNavigableMap;",
+            }
+            .to_string();
             let mut fields = std::collections::HashMap::new();
             fields.insert("_view_of".to_string(), src);
             if ctx.method.starts_with("unmodifiable") {
@@ -4530,6 +4566,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/LinkedList", "get") => {
             let this_id = ctx.this();
             let idx = ctx.arg(1);
+            if !collection_is_backed(ctx.vm, this_id) && has_dex_method(ctx.vm, this_id, "get") {
+                return Some(match invoke_instance_method(ctx.vm, this_id, "get", &[idx]) {
+                    Ok(v) => Ok(Some(v)),
+                    Err(e) => Err(e),
+                });
+            }
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 let size = fields.get("_size").copied().unwrap_or(0);
                 if idx >= size {
@@ -4810,7 +4852,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 if let Some(&size) = fields.get("_size") {
                     return Some(Ok(Some(size as u64)));
                 }
-                if !class_name.starts_with("Ljava/util/") {
+                if !class_name.starts_with("Ljava/util/") && has_dex_method(ctx.vm, this_id, "size") {
                     if let Ok(size) = invoke_instance_method(ctx.vm, this_id, "size", &[]) {
                         return Some(Ok(Some(size)));
                     }
@@ -5057,7 +5099,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 if let Some(&size) = fields.get("_size") {
                     return Some(Ok(Some(if size == 0 { 1 } else { 0 })));
                 }
-                if !class_name.starts_with("Ljava/util/") {
+                if !class_name.starts_with("Ljava/util/") && has_dex_method(ctx.vm, this_id, "size") {
                     if let Ok(size) = invoke_instance_method(ctx.vm, this_id, "size", &[]) {
                         return Some(Ok(Some(if size == 0 { 1 } else { 0 })));
                     }
@@ -5175,6 +5217,61 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/ConcurrentLinkedQueue", "iterator") => {
             let this_id = ctx.this();
             let start_cursor = if ctx.args.len() > 1 { ctx.arg(1) } else { 0 };
+            if !collection_is_backed(ctx.vm, this_id) && !has_dex_method(ctx.vm, this_id, "iterator") {
+                let size = match invoke_instance_method(ctx.vm, this_id, "size", &[]) {
+                    Ok(v) => v as u32,
+                    Err(e) => return Some(Err(e)),
+                };
+                let mut snap_fields = std::collections::HashMap::new();
+                snap_fields.insert("_size".to_string(), size);
+                for i in 0..size {
+                    match invoke_instance_method(ctx.vm, this_id, "get", &[i]) {
+                        Ok(v) => {
+                            snap_fields.insert(format!("elem_{}", i), v as u32);
+                        }
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+                let snap_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "Ljava/util/ArrayList;".to_string(),
+                    fields: snap_fields,
+                });
+                let mut iter_fields = std::collections::HashMap::new();
+                iter_fields.insert("target".to_string(), snap_id);
+                iter_fields.insert("cursor".to_string(), start_cursor);
+                iter_fields.insert("lastret".to_string(), u32::MAX);
+                if is_unmodifiable(ctx.vm, ctx.raw_this()) {
+                    iter_fields.insert("_unmodifiable".to_string(), 1);
+                }
+                let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "Ljava/util/Iterator;".to_string(),
+                    fields: iter_fields,
+                });
+                return Some(Ok(Some(id as u64)));
+            }
+            if !collection_is_backed(ctx.vm, this_id) {
+                let delegate = match invoke_instance_method(ctx.vm, this_id, "iterator", &[]) {
+                    Ok(v) => v as u32,
+                    Err(e) => return Some(Err(e)),
+                };
+                for _ in 0..start_cursor {
+                    if let Err(e) = invoke_instance_method(ctx.vm, delegate, "next", &[]) {
+                        return Some(Err(e));
+                    }
+                }
+                let mut iter_fields = std::collections::HashMap::new();
+                iter_fields.insert("_delegate_iter".to_string(), delegate);
+                iter_fields.insert("cursor".to_string(), start_cursor);
+                iter_fields.insert("lastret".to_string(), u32::MAX);
+                if is_unmodifiable(ctx.vm, ctx.raw_this()) {
+                    iter_fields.insert("_unmodifiable".to_string(), 1);
+                }
+                let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: "Ljava/util/Iterator;".to_string(),
+                    fields: iter_fields,
+                });
+                return Some(Ok(Some(id as u64)));
+            }
             let mut iter_fields = std::collections::HashMap::new();
             iter_fields.insert("target".to_string(), this_id);
             iter_fields.insert("cursor".to_string(), start_cursor);
@@ -5239,6 +5336,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/Iterator", "hasNext") | ("java/util/ListIterator", "hasNext") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                if let Some(&delegate) = fields.get("_delegate_iter") {
+                    return Some(match invoke_instance_method(ctx.vm, delegate, "hasNext", &[]) {
+                        Ok(v) => Ok(Some(v)),
+                        Err(e) => Err(e),
+                    });
+                }
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 let target_id = fields.get("target").copied().unwrap_or(0);
                 let cursor = fields.get("cursor").copied().unwrap_or(0);
                 if let Some(set) = ctx.vm.native_sets.get(&target_id) {
@@ -5257,6 +5362,21 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/util/Iterator", "next") | ("java/util/ListIterator", "next") => {
             let this_id = ctx.this();
+            let delegate = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("_delegate_iter").copied(),
+                _ => None,
+            };
+            if let Some(delegate) = delegate {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    let cursor = fields.get("cursor").copied().unwrap_or(0);
+                    fields.insert("cursor".to_string(), cursor + 1);
+                    fields.insert("lastret".to_string(), cursor);
+                }
+                return Some(match invoke_instance_method(ctx.vm, delegate, "next", &[]) {
+                    Ok(v) => Ok(Some(v)),
+                    Err(e) => Err(e),
+                });
+            }
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 let target_id = fields.get("target").copied().unwrap_or(0);
                 let cursor = fields.get("cursor").copied().unwrap_or(0);
