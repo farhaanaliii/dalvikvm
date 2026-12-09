@@ -4046,10 +4046,38 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/LinkedList", "add")
         | ("java/util/concurrent/ConcurrentLinkedQueue", "add") => {
             let this_id = ctx.this();
-            let item_id = ctx.arg(1);
+
             if let Some(e) = check_modifiable(ctx) {
                 return Some(Err(e));
             }
+
+            if ctx.args.len() >= 3 {
+                let idx = ctx.arg(1) as usize;
+                let item_id = ctx.arg(2);
+                let size = match ctx.vm.heap.get(this_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get("_size").copied().unwrap_or(0) as usize,
+                    _ => 0,
+                };
+
+                if idx > size {
+                    return Some(Err(format!("java.lang.IndexOutOfBoundsException: Index {} out of bounds for length {}", idx, size)));
+                }
+
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    for i in (idx..size).rev() {
+                        if let Some(&val) = fields.get(&format!("elem_{}", i)) {
+                            fields.insert(format!("elem_{}", i + 1), val);
+                        }
+                    }
+
+                    fields.insert(format!("elem_{}", idx), item_id);
+                    fields.insert("_size".to_string(), (size + 1) as u32);
+                }
+
+                return Some(Ok(None));
+            }
+
+            let item_id = ctx.arg(1);
             let is_set = ctx.class.contains("Set") || ctx.vm.native_sets.contains_key(&this_id);
             if is_set {
                 let added = ctx.vm.set_add(this_id, item_id);
@@ -4800,6 +4828,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Ok(Some(if removed { 1 } else { 0 })));
             }
             let mut remove_idx = None;
+            let mut elems = Vec::new();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 let size = fields.get("_size").copied().unwrap_or(0) as usize;
                 if is_index {
@@ -4810,12 +4839,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     remove_idx = Some(idx);
                 } else {
                     for i in 0..size {
-                        if let Some(&val) = fields.get(&format!("elem_{}", i)) {
-                            if objects_equal(ctx.vm, val, arg1) {
-                                remove_idx = Some(i);
-                                break;
-                            }
-                        }
+                        elems.push(fields.get(&format!("elem_{}", i)).copied().unwrap_or(0));
+                    }
+                }
+            }
+
+            if !is_index {
+                for (i, val) in elems.into_iter().enumerate() {
+                    if collection_contains_value(ctx.vm, arg1, val) {
+                        remove_idx = Some(i);
+                        break;
                     }
                 }
             }
