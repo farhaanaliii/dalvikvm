@@ -106,7 +106,7 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
             fields.insert("detailMessage".to_string(), msg_id);
             let ex_id = vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/ExceptionInInitializerError;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             vm.record_exception_trace(ex_id);
             vm.caught_exception = Some(ex_id);
@@ -523,7 +523,7 @@ fn execute_method_internal(
                     let num_slots = vm.get_class_instance_field_count(type_name);
                     let id = vm.heap.alloc(DalvikObject::Instance {
                         class_name: type_name.to_string(),
-                        fields: crate::fast_hash::FastHashMap::default(),
+                        fields: crate::fast_hash::FastHashMap::default().into(),
                     });
                     vm.heap.init_slots(id, num_slots);
                     frame.set_reg(insn.va, id);
@@ -1009,7 +1009,7 @@ fn execute_method_internal(
                     } else {
                         0
                     };
-                    let slot_dirty = slot < 64 && vm.heap.dirty_masks.get(obj_id as usize).map_or(false, |m| m & (1u64 << slot) != 0);
+                    let slot_dirty = vm.heap.slot_dirty(obj_id, slot);
                     if val == 0 && !slot_dirty {
                         if let Some((_, _, field_name)) = dex.get_field(insn.index) {
                             if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
@@ -2033,7 +2033,7 @@ fn execute_target(
                     fields.insert("detailMessage".to_string(), msg_id);
                     let ex_id = vm.heap.alloc(DalvikObject::Instance {
                         class_name: dex_name.clone(),
-                        fields,
+                        fields: fields.into(),
                     });
                     vm.record_exception_trace(ex_id);
                     vm.caught_exception = Some(ex_id);
@@ -2074,7 +2074,7 @@ fn execute_target(
                     fields.insert("detailMessage".to_string(), msg_id);
                     let ex_id = vm.heap.alloc(DalvikObject::Instance {
                         class_name: dex_name.clone(),
-                        fields,
+                        fields: fields.into(),
                     });
                     vm.caught_exception = Some(ex_id);
                     let invoke_pc = frame.pc.saturating_sub(insn.length);
@@ -2166,7 +2166,7 @@ fn dispatch_invoke(
         fields.insert("detailMessage".to_string(), msg_id);
         let ex_id = vm.heap.alloc(DalvikObject::Instance {
             class_name: "Ljava/lang/NullPointerException;".to_string(),
-            fields,
+            fields: fields.into(),
         });
         vm.caught_exception = Some(ex_id);
         if let Some(target_pc) = find_catch_handler(dex, frame.code, invoke_pc, "Ljava/lang/NullPointerException;") {
@@ -2346,7 +2346,7 @@ fn throw_new_exception(
     fields.insert("detailMessage".to_string(), msg_id);
     let ex_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: ex_desc.to_string(),
-        fields,
+        fields: fields.into(),
     });
     vm.update_top_pc(pc_before);
     vm.caught_exception = Some(ex_id);

@@ -267,7 +267,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("value_high".to_string(), high);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Double;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             Some(ctx.ok_val(id as u64))
         }
@@ -339,7 +339,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("value".to_string(), bits);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Float;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             Some(ctx.ok_val(id as u64))
         }
@@ -400,7 +400,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("value".to_string(), val);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Integer;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             if (-128..=127).contains(&(val as i32)) {
                 ctx.vm.heap.valueof_cache.insert(cache_key, id);
@@ -730,7 +730,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("value_high".to_string(), high);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Long;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             if (-128..=127).contains(&(bits as i64)) {
                 ctx.vm.heap.valueof_cache.insert(cache_key, id);
@@ -779,7 +779,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("value".to_string(), val);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Boolean;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             ctx.vm.heap.valueof_cache.insert(cache_key, id);
             Some(ctx.ok_val(id as u64))
@@ -829,7 +829,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("value".to_string(), b);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Byte;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             ctx.vm.heap.valueof_cache.insert(cache_key, id);
             Some(ctx.ok_val(id as u64))
@@ -890,7 +890,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("value".to_string(), s_val);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Short;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             if cacheable {
                 ctx.vm.heap.valueof_cache.insert(cache_key, id);
@@ -1063,7 +1063,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("value".to_string(), val);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Character;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             if val <= 127 {
                 ctx.vm.heap.valueof_cache.insert(cache_key, id);

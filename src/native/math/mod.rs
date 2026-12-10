@@ -34,7 +34,7 @@ fn alloc_bigint(vm: &mut Vm, bi: &BigInt) -> u32 {
     fields.insert("bytes".to_string(), arr_id);
     vm.heap.alloc(DalvikObject::Instance {
         class_name: "Ljava/math/BigInteger;".to_string(),
-        fields,
+        fields: fields.into(),
     })
 }
 
@@ -560,7 +560,7 @@ fn alloc_bigdecimal(vm: &mut Vm, unscaled: &BigInt, scale: i32) -> u32 {
     fields.insert("scale".to_string(), scale as u32);
     vm.heap.alloc(DalvikObject::Instance {
         class_name: "Ljava/math/BigDecimal;".to_string(),
-        fields,
+        fields: fields.into(),
     })
 }
 

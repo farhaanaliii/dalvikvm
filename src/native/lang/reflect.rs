@@ -218,7 +218,7 @@ fn box_result(vm: &mut Vm, ret_desc: &str, raw: u64) -> u64 {
     if ret_desc == "J" || ret_desc == "D" {
         f.insert("value_high".to_string(), (raw >> 32) as u32);
     }
-    let boxed = vm.heap.alloc(DalvikObject::Instance { class_name: class_name.to_string(), fields: f });
+    let boxed = vm.heap.alloc(DalvikObject::Instance { class_name: class_name.to_string(), fields: f.into() });
     boxed as u64
 }
 
@@ -544,7 +544,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     f.insert("value".to_string(), low);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
                         class_name: "Ljava/lang/Boolean;".to_string(),
-                        fields: f,
+                        fields: f.into(),
                     }) as u64
                 }
                 "B" | "byte" => {
@@ -552,7 +552,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     f.insert("value".to_string(), (low as i8 as u8) as u32);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
                         class_name: "Ljava/lang/Byte;".to_string(),
-                        fields: f,
+                        fields: f.into(),
                     }) as u64
                 }
                 "S" | "short" => {
@@ -560,7 +560,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     f.insert("value".to_string(), (low as i16 as u16) as u32);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
                         class_name: "Ljava/lang/Short;".to_string(),
-                        fields: f,
+                        fields: f.into(),
                     }) as u64
                 }
                 "C" | "char" => {
@@ -568,7 +568,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     f.insert("value".to_string(), (low as u16) as u32);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
                         class_name: "Ljava/lang/Character;".to_string(),
-                        fields: f,
+                        fields: f.into(),
                     }) as u64
                 }
                 "I" | "int" => {
@@ -576,7 +576,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     f.insert("value".to_string(), low);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
                         class_name: "Ljava/lang/Integer;".to_string(),
-                        fields: f,
+                        fields: f.into(),
                     }) as u64
                 }
                 "J" | "long" => {
@@ -585,7 +585,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     f.insert("value_high".to_string(), high);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
                         class_name: "Ljava/lang/Long;".to_string(),
-                        fields: f,
+                        fields: f.into(),
                     }) as u64
                 }
                 "F" | "float" => {
@@ -593,7 +593,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     f.insert("value".to_string(), low);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
                         class_name: "Ljava/lang/Float;".to_string(),
-                        fields: f,
+                        fields: f.into(),
                     }) as u64
                 }
                 "D" | "double" => {
@@ -602,7 +602,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     f.insert("value_high".to_string(), high);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
                         class_name: "Ljava/lang/Double;".to_string(),
-                        fields: f,
+                        fields: f.into(),
                     }) as u64
                 }
                 _ => low as u64,
@@ -807,7 +807,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let num_slots = ctx.vm.get_class_instance_field_count(&class_desc);
             let new_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: class_desc.clone(),
-                fields: crate::fast_hash::FastHashMap::default(),
+                fields: crate::fast_hash::FastHashMap::default().into(),
             });
             ctx.vm.heap.init_slots(new_id, num_slots);
             if crate::interp::invoke_instance_method_sig(ctx.vm, new_id, "<init>", &call_args, Some(&sig)).is_err() {

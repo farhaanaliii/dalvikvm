@@ -13,7 +13,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/security/KeyFactory", "getInstance") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/security/KeyFactory;".to_string(),
-                fields: crate::fast_hash::FastHashMap::default(),
+                fields: crate::fast_hash::FastHashMap::default().into(),
             });
             Some(Ok(Some(id as u64)))
         }
@@ -55,7 +55,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("keyBytes".to_string(), key_bytes_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/security/interfaces/RSAPrivateKey;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
         }
@@ -75,7 +75,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("encoded".to_string(), key_bytes_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/security/interfaces/RSAPublicKey;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
         }
@@ -94,7 +94,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("algorithm".to_string(), alg_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/security/Signature;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
         }
@@ -321,7 +321,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/security/cert/CertificateFactory", "getInstance") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/security/cert/CertificateFactory;".to_string(),
-                fields: crate::fast_hash::FastHashMap::default(),
+                fields: crate::fast_hash::FastHashMap::default().into(),
             });
             Some(Ok(Some(id as u64)))
         }
@@ -366,7 +366,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let cert_id = crate::crypto::alloc_x509_from_stream(ctx.vm, in_id);
             let list_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/ArrayList;".to_string(),
-                fields: crate::fast_hash::FastHashMap::default(),
+                fields: crate::fast_hash::FastHashMap::default().into(),
             });
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(list_id) {
                 fields.insert("_size".to_string(), 1);
@@ -598,7 +598,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields.insert("bytes".to_string(), arr_id);
                 let bi_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: "Ljava/math/BigInteger;".to_string(),
-                    fields,
+                    fields: fields.into(),
                 });
                 if let Some(DalvikObject::Instance { fields: this_fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                     this_fields.insert("modulus".to_string(), bi_id);
@@ -635,7 +635,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields.insert("bytes".to_string(), arr_id);
                 let bi_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: "Ljava/math/BigInteger;".to_string(),
-                    fields,
+                    fields: fields.into(),
                 });
                 return Some(Ok(Some(bi_id as u64)));
             }
@@ -829,7 +829,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("algorithm".to_string(), algo_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/security/SecureRandom;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
         }
@@ -988,7 +988,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("buffer".to_string(), buf_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljavax/crypto/Cipher;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
         }
@@ -1219,7 +1219,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("buffer".to_string(), buf_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljavax/crypto/Mac;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
         }
@@ -1475,7 +1475,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("keysize".to_string(), 128);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljavax/crypto/KeyGenerator;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
         }
@@ -1515,7 +1515,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             spec_fields.insert("algorithm".to_string(), algo_id);
             let spec_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljavax/crypto/spec/SecretKeySpec;".to_string(),
-                fields: spec_fields,
+                fields: spec_fields.into(),
             });
             Some(Ok(Some(spec_id as u64)))
         }
@@ -1525,7 +1525,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("algorithm".to_string(), algo_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljavax/crypto/SecretKeyFactory;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
         }
@@ -1545,7 +1545,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields.insert("keyLength".to_string(), ctx.arg(4));
             }
             if let Some(DalvikObject::Instance { fields: f, .. }) = ctx.vm.heap.get_mut(this_id) {
-                *f = fields;
+                *f = fields.into();
             }
             Some(Ok(None))
         }

@@ -108,7 +108,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
                 let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("name".to_string(), sub_id);
                 f.insert("encoded".to_string(), sub_der_id);
-                f
+                f.into()
             },
         });
         fields.insert("subjectDN".to_string(), sub_principal);
@@ -125,7 +125,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
                 let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("name".to_string(), iss_id);
                 f.insert("encoded".to_string(), iss_der_id);
-                f
+                f.into()
             },
         });
         fields.insert("issuerDN".to_string(), iss_principal);
@@ -140,7 +140,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
             fields: {
                 let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("encoded".to_string(), spki_id);
-                f
+                f.into()
             },
         });
         fields.insert("publicKey".to_string(), pubkey_id);
@@ -158,14 +158,14 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
             fields: {
                 let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("bytes".to_string(), serial_arr_id);
-                f
+                f.into()
             },
         });
         fields.insert("serialNumber".to_string(), serial_obj);
     }
     vm.heap.alloc(DalvikObject::Instance {
         class_name: "Ljava/security/cert/X509Certificate;".to_string(),
-        fields,
+        fields: fields.into(),
     })
 }
 

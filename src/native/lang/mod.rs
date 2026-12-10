@@ -56,7 +56,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Package;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             Some(ctx.ok_val(id as u64))
         }
@@ -335,7 +335,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("name".to_string(), name_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Package;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             Some(ctx.ok_val(id as u64))
         }
@@ -409,7 +409,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("modifiers".to_string(), access_flags);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/reflect/Method;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             Some(ctx.ok_val(id as u64))
         }
@@ -425,7 +425,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/lang/Class", "getClassLoader") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/ClassLoader;".to_string(),
-                fields: crate::fast_hash::FastHashMap::default(),
+                fields: crate::fast_hash::FastHashMap::default().into(),
             });
             Some(ctx.ok_val(id as u64))
         }
@@ -530,7 +530,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 stream_fields.insert("count".to_string(), len as u32);
                 let stream_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: "Ljava/io/ByteArrayInputStream;".to_string(),
-                    fields: stream_fields,
+                    fields: stream_fields.into(),
                 });
                 return Some(ctx.ok_val(stream_id as u64));
             }
@@ -630,7 +630,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 pfields.insert("rawType".to_string(), type_id);
                 ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: "Ljava/lang/reflect/ParameterizedType;".to_string(),
-                    fields: pfields,
+                    fields: pfields.into(),
                 })
             } else {
                 type_id
@@ -643,7 +643,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             f_fields.insert("modifiers".to_string(), access_flags);
             let fid = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/reflect/Field;".to_string(),
-                fields: f_fields,
+                fields: f_fields.into(),
             });
             Some(ctx.ok_val(fid as u64))
         }
@@ -675,7 +675,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                                 pfields.insert("rawType".to_string(), type_id);
                                 ctx.vm.heap.alloc(DalvikObject::Instance {
                                     class_name: "Ljava/lang/reflect/ParameterizedType;".to_string(),
-                                    fields: pfields,
+                                    fields: pfields.into(),
                                 })
                             } else {
                                 type_id
@@ -688,7 +688,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             f_fields.insert("modifiers".to_string(), f.access_flags);
                             let fid = ctx.vm.heap.alloc(DalvikObject::Instance {
                                 class_name: "Ljava/lang/reflect/Field;".to_string(),
-                                fields: f_fields,
+                                fields: f_fields.into(),
                             });
                             field_ids.push(fid);
                         }
@@ -718,7 +718,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             let cid = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/reflect/Constructor;".to_string(),
-                fields: c_fields,
+                fields: c_fields.into(),
             });
             Some(ctx.ok_val(cid as u64))
         }
@@ -755,7 +755,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                                 c_fields.insert("parameterTypes".to_string(), param_arr);
                                 let cid = ctx.vm.heap.alloc(DalvikObject::Instance {
                                     class_name: "Ljava/lang/reflect/Constructor;".to_string(),
-                                    fields: c_fields,
+                                    fields: c_fields.into(),
                                 });
                                 ctor_ids.push(cid);
                             }
@@ -775,7 +775,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 c_fields.insert("parameterTypes".to_string(), empty_arr);
                 let cid = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: "Ljava/lang/reflect/Constructor;".to_string(),
-                    fields: c_fields,
+                    fields: c_fields.into(),
                 });
                 ctor_ids.push(cid);
             }
@@ -828,7 +828,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             m_fields.insert("modifiers".to_string(), m.access_flags);
                             let mid = ctx.vm.heap.alloc(DalvikObject::Instance {
                                 class_name: "Ljava/lang/reflect/Method;".to_string(),
-                                fields: m_fields,
+                                fields: m_fields.into(),
                             });
                             method_ids.push(mid);
                         }
@@ -850,7 +850,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             let new_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: class_desc.clone(),
-                fields: crate::fast_hash::FastHashMap::default(),
+                fields: crate::fast_hash::FastHashMap::default().into(),
             });
             if invoke_instance_method(ctx.vm, new_id, "<init>", &[]).is_err() {
                 let _ = crate::native::invoke_native(
@@ -982,7 +982,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/lang/ClassLoader", "getSystemClassLoader") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/ClassLoader;".to_string(),
-                fields: crate::fast_hash::FastHashMap::default(),
+                fields: crate::fast_hash::FastHashMap::default().into(),
             });
             Some(ctx.ok_val(id as u64))
         }
@@ -1156,7 +1156,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields.insert("lineNumber".to_string(), line_val);
                 let elem_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: "Ljava/lang/StackTraceElement;".to_string(),
-                    fields,
+                    fields: fields.into(),
                 });
                 elem_ids.push(elem_id);
             }
@@ -1357,7 +1357,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("_size".to_string(), size);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/Properties;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             Some(ctx.ok_val(id as u64))
         }
@@ -1433,7 +1433,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/lang/Runtime", "getRuntime") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Runtime;".to_string(),
-                fields: crate::fast_hash::FastHashMap::default(),
+                fields: crate::fast_hash::FastHashMap::default().into(),
             });
             Some(ctx.ok_val(id as u64))
         }
@@ -1504,7 +1504,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields.insert("daemon".to_string(), 0);
                 id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: "Ljava/lang/Thread;".to_string(),
-                    fields,
+                    fields: fields.into(),
                 });
                 ctx.vm.set_static_field("java/lang/Thread", "__currentThread", id as u64);
                 crate::threading::set_current_thread(id);
@@ -1577,7 +1577,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/lang/Thread", "getContextClassLoader") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/ClassLoader;".to_string(),
-                fields: crate::fast_hash::FastHashMap::default(),
+                fields: crate::fast_hash::FastHashMap::default().into(),
             });
             Some(ctx.ok_val(id as u64))
         }

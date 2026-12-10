@@ -417,7 +417,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/Executors", "newSingleThreadExecutor") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/concurrent/ExecutorService;".to_string(),
-                fields: crate::fast_hash::FastHashMap::default(),
+                fields: crate::fast_hash::FastHashMap::default().into(),
             });
             Some(Ok(Some(id as u64)))
         }
@@ -458,7 +458,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("done".to_string(), 1);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/concurrent/FutureTask;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
         }
@@ -506,7 +506,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/locks/ReentrantReadWriteLock", "writeLock") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/concurrent/locks/Lock;".to_string(),
-                fields: crate::fast_hash::FastHashMap::default(),
+                fields: crate::fast_hash::FastHashMap::default().into(),
             });
             Some(Ok(Some(id as u64)))
         }

@@ -51,7 +51,7 @@ fn test_native_throwable() {
     let mut vm = Vm::new();
     let ex_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: "Ljava/lang/RuntimeException;".to_string(),
-        fields: dalvikvm::fast_hash::FastHashMap::default(),
+        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
     });
     
     let msg_id = vm.heap.alloc_string("Something went wrong");
@@ -69,7 +69,7 @@ fn test_native_enum() {
     let mut vm = Vm::new();
     let enum_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: "Ljava/lang/Enum;".to_string(),
-        fields: dalvikvm::fast_hash::FastHashMap::default(),
+        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
     });
     
     let name_id = vm.heap.alloc_string("MY_ENUM_VALUE");
@@ -120,14 +120,14 @@ fn test_native_reflect_field() {
 
     let field_obj = vm.heap.alloc(DalvikObject::Instance {
         class_name: "Ljava/lang/reflect/Field;".to_string(),
-        fields: field_map,
+        fields: field_map.into(),
     });
 
     let mut target_fields = dalvikvm::fast_hash::FastHashMap::default();
     target_fields.insert("counter".to_string(), 42);
     let target_obj = vm.heap.alloc(DalvikObject::Instance {
         class_name: "Lcom/example/MyClass;".to_string(),
-        fields: target_fields,
+        fields: target_fields.into(),
     });
 
     // Field.getInt(target)
@@ -156,7 +156,7 @@ fn test_native_reflect_constructor() {
 
     let ctor_obj = vm.heap.alloc(DalvikObject::Instance {
         class_name: "Ljava/lang/reflect/Constructor;".to_string(),
-        fields: ctor_map,
+        fields: ctor_map.into(),
     });
 
     let empty_args = vm.heap.alloc(DalvikObject::Array {
@@ -179,7 +179,7 @@ fn test_native_object_wait_notify() {
     let mut vm = Vm::new();
     let obj_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: "Ljava/lang/Object;".to_string(),
-        fields: dalvikvm::fast_hash::FastHashMap::default(),
+        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
     });
 
     // notify and notifyAll
@@ -229,7 +229,7 @@ fn test_native_thread_concurrency() {
     // New thread instance
     let thread_obj = vm.heap.alloc(DalvikObject::Instance {
         class_name: "Ljava/lang/Thread;".to_string(),
-        fields: dalvikvm::fast_hash::FastHashMap::default(),
+        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
     });
     invoke_native(&mut vm, "java/lang/Thread", "<init>", "V", None, false, &[thread_obj as u32]).unwrap();
 
@@ -391,7 +391,7 @@ fn test_native_url_and_http_connection() {
     let spec_str = vm.heap.alloc_string("http://example.com:8080/api/v1?user=123#top");
     let url_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: "Ljava/net/URL;".to_string(),
-        fields: dalvikvm::fast_hash::FastHashMap::default(),
+        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
     });
     invoke_native(&mut vm, "java/net/URL", "<init>", "V", None, false, &[url_id as u32, spec_str as u32]).unwrap();
 
@@ -448,7 +448,7 @@ fn test_native_url_and_http_connection() {
     let bad_spec = vm.heap.alloc_string("no_protocol_here");
     let bad_url = vm.heap.alloc(DalvikObject::Instance {
         class_name: "Ljava/net/URL;".to_string(),
-        fields: dalvikvm::fast_hash::FastHashMap::default(),
+        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
     });
     let err = invoke_native(&mut vm, "java/net/URL", "<init>", "V", None, false, &[bad_url as u32, bad_spec as u32]);
     assert!(err.is_err());
@@ -462,7 +462,7 @@ fn test_native_socket_and_server_socket() {
     // ServerSocket(0) -> bind to ephemeral port
     let ss_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: "Ljava/net/ServerSocket;".to_string(),
-        fields: dalvikvm::fast_hash::FastHashMap::default(),
+        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
     });
     invoke_native(&mut vm, "java/net/ServerSocket", "<init>", "V", None, false, &[ss_id as u32, 0]).unwrap();
 
@@ -476,7 +476,7 @@ fn test_native_socket_and_server_socket() {
     let host_id = vm.heap.alloc_string("127.0.0.1");
     let client_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: "Ljava/net/Socket;".to_string(),
-        fields: dalvikvm::fast_hash::FastHashMap::default(),
+        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
     });
     invoke_native(&mut vm, "java/net/Socket", "<init>", "V", None, false, &[client_id as u32, host_id as u32, port as u32]).unwrap();
 
@@ -553,13 +553,13 @@ fn test_native_aes_cipher() {
     let algo_str = vm.heap.alloc_string("AES");
     let key_spec = vm.heap.alloc(DalvikObject::Instance {
         class_name: "Ljavax/crypto/spec/SecretKeySpec;".to_string(),
-        fields: dalvikvm::fast_hash::FastHashMap::default(),
+        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
     });
     invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "<init>", "V", None, false, &[key_spec as u32, key_arr as u32, algo_str as u32]).unwrap();
 
     let iv_spec = vm.heap.alloc(DalvikObject::Instance {
         class_name: "Ljavax/crypto/spec/IvParameterSpec;".to_string(),
-        fields: dalvikvm::fast_hash::FastHashMap::default(),
+        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
     });
     invoke_native(&mut vm, "javax/crypto/spec/IvParameterSpec", "<init>", "V", None, false, &[iv_spec as u32, iv_arr as u32]).unwrap();
 
@@ -625,7 +625,7 @@ fn test_native_hmac() {
 
     let key_spec = vm.heap.alloc(DalvikObject::Instance {
         class_name: "Ljavax/crypto/spec/SecretKeySpec;".to_string(),
-        fields: dalvikvm::fast_hash::FastHashMap::default(),
+        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
     });
     invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "<init>", "V", None, false, &[key_spec as u32, key_arr as u32, algo_str as u32]).unwrap();
 
@@ -665,7 +665,7 @@ fn test_native_crypto_specs_and_keygen() {
 
     let spec_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: "Ljavax/crypto/spec/SecretKeySpec;".to_string(),
-        fields: dalvikvm::fast_hash::FastHashMap::default(),
+        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
     });
     invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "<init>", "V", None, false, &[spec_id as u32, key_arr as u32, algo_str as u32]).unwrap();
 
@@ -686,7 +686,7 @@ fn test_native_crypto_specs_and_keygen() {
     });
     let iv_spec = vm.heap.alloc(DalvikObject::Instance {
         class_name: "Ljavax/crypto/spec/IvParameterSpec;".to_string(),
-        fields: dalvikvm::fast_hash::FastHashMap::default(),
+        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
     });
     invoke_native(&mut vm, "javax/crypto/spec/IvParameterSpec", "<init>", "V", None, false, &[iv_spec as u32, iv_arr as u32]).unwrap();
 
@@ -742,7 +742,7 @@ fn test_native_android_log() {
         fields: {
             let mut f = dalvikvm::fast_hash::FastHashMap::default();
             f.insert("detailMessage".to_string(), ex_msg as u32);
-            f
+            f.into()
         },
     });
 
@@ -777,7 +777,7 @@ fn test_string_tokenizer_default_delimiters() {
     let text = vm.heap.alloc_string("SHA SHA1");
     let this_id = vm.heap.alloc(dalvikvm::vm::DalvikObject::Instance {
         class_name: "Ljava/util/StringTokenizer;".to_string(),
-        fields: dalvikvm::fast_hash::FastHashMap::default(),
+        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
     });
 
     dalvikvm::native::invoke_native(

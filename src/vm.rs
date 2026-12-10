@@ -57,11 +57,64 @@ pub enum NativeResource {
     Inflater(std::sync::Arc<std::sync::Mutex<flate2::Decompress>>),
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct InstanceFields {
+    pub declared: Vec<u32>,
+    pub extra: FastHashMap<String, u32>,
+    pub dirty_mask: u64,
+}
+
+impl InstanceFields {
+    pub fn get_declared(&self, slot: usize) -> Option<u32> {
+        self.declared.get(slot).copied()
+    }
+
+    pub fn set_declared(&mut self, slot: usize, val: u32) {
+        if slot >= self.declared.len() {
+            self.declared.resize(slot + 1, 0);
+        }
+        self.declared[slot] = val;
+    }
+
+    pub fn init_declared(&mut self, num_slots: usize) {
+        if self.declared.len() < num_slots {
+            self.declared.resize(num_slots, 0);
+        }
+    }
+}
+
+impl From<FastHashMap<String, u32>> for InstanceFields {
+    fn from(extra: FastHashMap<String, u32>) -> Self {
+        Self { declared: Vec::new(), extra, dirty_mask: 0 }
+    }
+}
+
+impl FromIterator<(String, u32)> for InstanceFields {
+    fn from_iter<T: IntoIterator<Item = (String, u32)>>(iter: T) -> Self {
+        Self { declared: Vec::new(), extra: iter.into_iter().collect(), dirty_mask: 0 }
+    }
+}
+
+impl std::ops::Deref for InstanceFields {
+    type Target = FastHashMap<String, u32>;
+    fn deref(&self) -> &Self::Target { &self.extra }
+}
+
+impl std::ops::DerefMut for InstanceFields {
+    fn deref_mut(&mut self) -> &mut Self::Target { &mut self.extra }
+}
+
+impl<'a> IntoIterator for &'a InstanceFields {
+    type Item = (&'a String, &'a u32);
+    type IntoIter = std::collections::hash_map::Iter<'a, String, u32>;
+    fn into_iter(self) -> Self::IntoIter { self.extra.iter() }
+}
+
 #[derive(Debug, Clone)]
 pub enum DalvikObject {
     Instance {
         class_name: String,
-        fields: FastHashMap<String, u32>,
+        fields: InstanceFields,
     },
     Array {
         element_type: String,
@@ -74,8 +127,6 @@ pub enum DalvikObject {
 
 pub struct Heap {
     objects: Vec<Option<DalvikObject>>,
-    pub slots: Vec<Vec<u32>>,
-    pub dirty_masks: Vec<u64>,
     pub object_flags: Vec<u8>,
     pub class_objects: FastHashMap<String, ObjectId>,
     pub valueof_cache: FastHashMap<(&'static str, u64), ObjectId>,
@@ -91,8 +142,6 @@ impl Heap {
     pub fn new() -> Self {
         Self {
             objects: vec![None],
-            slots: vec![Vec::new()],
-            dirty_masks: vec![0],
             object_flags: vec![0],
             class_objects: FastHashMap::default(),
             valueof_cache: FastHashMap::default(),
@@ -125,16 +174,12 @@ impl Heap {
         let id = match self.free_list.pop() {
             Some(id) => {
                 self.objects[id as usize] = Some(obj);
-                self.slots[id as usize].clear();
-                self.dirty_masks[id as usize] = 0;
                 self.object_flags[id as usize] = 0;
                 id
             }
             None => {
                 let id = self.objects.len() as u32;
                 self.objects.push(Some(obj));
-                self.slots.push(Vec::new());
-                self.dirty_masks.push(0);
                 self.object_flags.push(0);
                 id
             }
@@ -148,15 +193,26 @@ impl Heap {
 
     #[inline(always)]
     pub fn get_slot(&self, id: ObjectId, slot: usize) -> Option<u32> {
-        self.slots.get(id as usize)?.get(slot).copied()
+        match self.get(id) {
+            Some(DalvikObject::Instance { fields, .. }) => fields.get_declared(slot),
+            _ => None,
+        }
+    }
+
+    pub fn slot_dirty(&self, id: ObjectId, slot: u32) -> bool {
+        slot < 64 && matches!(self.get(id), Some(DalvikObject::Instance { fields, .. }) if fields.dirty_mask & (1u64 << slot) != 0)
     }
 
     pub fn clone_slots(&mut self, src_id: ObjectId, dst_id: ObjectId) {
-        let src_idx = src_id as usize;
-        let dst_idx = dst_id as usize;
-        if src_idx < self.slots.len() && dst_idx < self.slots.len() {
-            self.slots[dst_idx] = self.slots[src_idx].clone();
-            self.object_flags[dst_idx] = self.object_flags[src_idx];
+        let declared = match self.get(src_id) {
+            Some(DalvikObject::Instance { fields, .. }) => fields.declared.clone(),
+            _ => return,
+        };
+        if let Some(DalvikObject::Instance { fields, .. }) = self.get_mut(dst_id) {
+            fields.declared = declared;
+        }
+        if (src_id as usize) < self.object_flags.len() && (dst_id as usize) < self.object_flags.len() {
+            self.object_flags[dst_id as usize] = self.object_flags[src_id as usize];
         }
     }
 
@@ -355,20 +411,15 @@ impl Heap {
 
     #[inline(always)]
     pub fn set_slot(&mut self, id: ObjectId, slot: usize, val: u32) {
-        if let Some(obj_slots) = self.slots.get_mut(id as usize) {
-            if slot >= obj_slots.len() {
-                obj_slots.resize(slot + 1, 0);
-            }
-            obj_slots[slot] = val;
+        if let Some(DalvikObject::Instance { fields, .. }) = self.get_mut(id) {
+            fields.set_declared(slot, val);
         }
     }
 
     #[inline(always)]
     pub fn init_slots(&mut self, id: ObjectId, num_slots: usize) {
-        if let Some(obj_slots) = self.slots.get_mut(id as usize) {
-            if obj_slots.len() < num_slots {
-                obj_slots.resize(num_slots, 0);
-            }
+        if let Some(DalvikObject::Instance { fields, .. }) = self.get_mut(id) {
+            fields.init_declared(num_slots);
         }
     }
 
@@ -431,7 +482,7 @@ impl Heap {
         fields.insert("ordinal".to_string(), ordinal);
         self.alloc(DalvikObject::Instance {
             class_name: class_name.to_string(),
-            fields,
+            fields: fields.into(),
         })
     }
 
@@ -1264,7 +1315,7 @@ impl Vm {
                 let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("_size".to_string(), 0);
                 f.insert("_unmodifiable".to_string(), 1);
-                f
+                f.into()
             },
         });
         set_static("Ljava/util/Collections;", "EMPTY_LIST", empty_list_id as u64);
@@ -1275,7 +1326,7 @@ impl Vm {
                 let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("_size".to_string(), 0);
                 f.insert("_unmodifiable".to_string(), 1);
-                f
+                f.into()
             },
         });
         set_static("Ljava/util/Collections;", "EMPTY_SET", empty_set_id as u64);
@@ -1286,24 +1337,24 @@ impl Vm {
                 let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("_size".to_string(), 0);
                 f.insert("_unmodifiable".to_string(), 1);
-                f
+                f.into()
             },
         });
         set_static("Ljava/util/Collections;", "EMPTY_MAP", empty_map_id as u64);
 
         let out_id = heap.alloc(DalvikObject::Instance {
             class_name: "Ljava/io/PrintStream;".to_string(),
-            fields: crate::fast_hash::FastHashMap::default(),
+            fields: crate::fast_hash::FastHashMap::default().into(),
         });
         let mut err_fields = crate::fast_hash::FastHashMap::default();
         err_fields.insert("is_err".to_string(), 1);
         let err_id = heap.alloc(DalvikObject::Instance {
             class_name: "Ljava/io/PrintStream;".to_string(),
-            fields: err_fields,
+            fields: err_fields.into(),
         });
         let in_id = heap.alloc(DalvikObject::Instance {
             class_name: "Ljava/io/InputStream;".to_string(),
-            fields: crate::fast_hash::FastHashMap::default(),
+            fields: crate::fast_hash::FastHashMap::default().into(),
         });
 
         for cls in &["Ljava/lang/System;"] {
@@ -1316,14 +1367,14 @@ impl Vm {
         bool_true_fields.insert("value".to_string(), 1);
         let bool_true_id = heap.alloc(DalvikObject::Instance {
             class_name: "Ljava/lang/Boolean;".to_string(),
-            fields: bool_true_fields,
+            fields: bool_true_fields.into(),
         });
 
         let mut bool_false_fields = crate::fast_hash::FastHashMap::default();
         bool_false_fields.insert("value".to_string(), 0);
         let bool_false_id = heap.alloc(DalvikObject::Instance {
             class_name: "Ljava/lang/Boolean;".to_string(),
-            fields: bool_false_fields,
+            fields: bool_false_fields.into(),
         });
 
         for cls in &["Ljava/lang/Boolean;"] {
@@ -1368,7 +1419,7 @@ impl Vm {
             fields.insert("bytes".to_string(), arr_id);
             let id = heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/math/BigInteger;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             set_static("Ljava/math/BigInteger;", field, id as u64);
         }
@@ -1383,7 +1434,7 @@ impl Vm {
             fields.insert("scale".to_string(), 0);
             let id = heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/math/BigDecimal;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             set_static("Ljava/math/BigDecimal;", field, id as u64);
         }
@@ -1399,7 +1450,7 @@ impl Vm {
             fields.insert("roundingMode".to_string(), mode_id as u32);
             let id = heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/math/MathContext;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             set_static("Ljava/math/MathContext;", field, id as u64);
         }
@@ -1418,7 +1469,7 @@ impl Vm {
             fields.insert("name".to_string(), name_id);
             let id = heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/nio/charset/Charset;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             set_static("Ljava/nio/charset/StandardCharsets;", field, id as u64);
         }
@@ -1429,7 +1480,7 @@ impl Vm {
             fields.insert("country".to_string(), heap.alloc_string(country));
             let id = heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/Locale;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             set_static("Ljava/util/Locale;", field, id as u64);
         }
@@ -1442,7 +1493,7 @@ impl Vm {
             fields.insert("name".to_string(), heap.alloc_string(name));
             let id = heap.alloc(DalvikObject::Instance {
                 class_name: class.to_string(),
-                fields,
+                fields: fields.into(),
             });
             set_static(class, field, id as u64);
         }
@@ -1455,7 +1506,7 @@ impl Vm {
         ] {
             let id = heap.alloc(DalvikObject::Instance {
                 class_name: class.to_string(),
-                fields: crate::fast_hash::FastHashMap::default(),
+                fields: crate::fast_hash::FastHashMap::default().into(),
             });
             set_static(class, field, id as u64);
         }
@@ -1535,11 +1586,11 @@ impl Vm {
         if slot >= 64 {
             return;
         }
-        if let Some(mask) = self.heap.dirty_masks.get_mut(id as usize) {
-            if *mask == 0 {
+        if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(id) {
+            if fields.dirty_mask == 0 {
                 self.dirty_objects.push(id);
             }
-            *mask |= 1u64 << slot;
+            fields.dirty_mask |= 1u64 << slot;
         }
     }
 
@@ -1549,13 +1600,13 @@ impl Vm {
         }
         let dirty = std::mem::take(&mut self.dirty_objects);
         for id in dirty {
-            let mask = match self.heap.dirty_masks.get_mut(id as usize) {
-                Some(mask) => {
-                    let value = *mask;
-                    *mask = 0;
+            let mask = match self.heap.get_mut(id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let value = fields.dirty_mask;
+                    fields.dirty_mask = 0;
                     value
                 }
-                None => 0,
+                _ => 0,
             };
             if mask == 0 {
                 continue;
@@ -1715,11 +1766,18 @@ impl Vm {
                     DalvikObject::Instance { class_name, fields } => {
                         let is_ref = weak_ref_set.contains(&id);
                         let is_weak_map = self.heap.object_flags.get(id as usize).map_or(false, |f| f & 2 != 0) || class_name.contains("WeakHashMap");
+                        let weak_referent = if is_ref { fields.get("referent").copied().unwrap_or(0) } else { 0 };
                         for (name, &child) in fields {
                             if is_ref && name == "referent" {
                                 continue;
                             }
                             if is_weak_map && name.starts_with("key_") {
+                                continue;
+                            }
+                            push(child, &mut stack, &mut marked);
+                        }
+                        for &child in &fields.declared {
+                            if child != 0 && child == weak_referent {
                                 continue;
                             }
                             push(child, &mut stack, &mut marked);
@@ -1736,20 +1794,6 @@ impl Vm {
                         }
                     }
                     _ => {}
-                }
-            }
-            if let Some(slots) = self.heap.slots.get(id as usize) {
-                let weak_referent = match &self.heap.objects[id as usize] {
-                    Some(DalvikObject::Instance { fields, .. }) if weak_ref_set.contains(&id) => {
-                        fields.get("referent").copied().unwrap_or(0)
-                    }
-                    _ => 0,
-                };
-                for &child in slots {
-                    if child != 0 && child == weak_referent {
-                        continue;
-                    }
-                    push(child, &mut stack, &mut marked);
                 }
             }
             if !self.native_maps.is_empty() {
@@ -1842,7 +1886,6 @@ impl Vm {
                 } else {
                     dead += 1;
                     self.heap.objects[id] = None;
-                    self.heap.slots[id].clear();
                     self.heap.free_list.push(id as u32);
                 }
             }

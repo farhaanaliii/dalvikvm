@@ -705,14 +705,14 @@ fn make_number(vm: &mut Vm, v: NumVal) -> u32 {
     let mut fields = crate::fast_hash::FastHashMap::default();
     fields.insert("value".to_string(), low);
     fields.insert("value_high".to_string(), high);
-    vm.heap.alloc(DalvikObject::Instance { class_name: class_name.to_string(), fields })
+    vm.heap.alloc(DalvikObject::Instance { class_name: class_name.to_string(), fields: fields.into() })
 }
 
 fn make_date(vm: &mut Vm, ms: i64) -> u32 {
     let mut fields = crate::fast_hash::FastHashMap::default();
     fields.insert("time_low".to_string(), ms as u32);
     fields.insert("time_high".to_string(), (ms >> 32) as u32);
-    vm.heap.alloc(DalvikObject::Instance { class_name: "Ljava/util/Date;".to_string(), fields })
+    vm.heap.alloc(DalvikObject::Instance { class_name: "Ljava/util/Date;".to_string(), fields: fields.into() })
 }
 
 fn append_to_buffer(ctx: &mut NativeContext, sb_id: u32, text: &str) {
@@ -731,7 +731,7 @@ fn alloc_with_pattern(ctx: &mut NativeContext, class_name: &str, pattern: &str) 
     let pid = ctx.vm.heap.alloc_string(pattern);
     let mut fields = crate::fast_hash::FastHashMap::default();
     fields.insert("pattern".to_string(), pid);
-    ctx.vm.heap.alloc(DalvikObject::Instance { class_name: class_name.to_string(), fields })
+    ctx.vm.heap.alloc(DalvikObject::Instance { class_name: class_name.to_string(), fields: fields.into() })
 }
 
 fn iae(msg: &str) -> String {
@@ -1222,24 +1222,24 @@ fn make_subformat(vm: &mut Vm, a: &MfArg) -> u32 {
             let pid = vm.heap.alloc_string(&pat);
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("pattern".to_string(), pid);
-            vm.heap.alloc(DalvikObject::Instance { class_name: "Ljava/text/DecimalFormat;".to_string(), fields })
+            vm.heap.alloc(DalvikObject::Instance { class_name: "Ljava/text/DecimalFormat;".to_string(), fields: fields.into() })
         }
         MfKind::Date => {
             let pat = mf_date_pattern(&a.style, false);
             let pid = vm.heap.alloc_string(&pat);
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("pattern".to_string(), pid);
-            vm.heap.alloc(DalvikObject::Instance { class_name: "Ljava/text/SimpleDateFormat;".to_string(), fields })
+            vm.heap.alloc(DalvikObject::Instance { class_name: "Ljava/text/SimpleDateFormat;".to_string(), fields: fields.into() })
         }
         MfKind::Time => {
             let pat = mf_date_pattern(&a.style, true);
             let pid = vm.heap.alloc_string(&pat);
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("pattern".to_string(), pid);
-            vm.heap.alloc(DalvikObject::Instance { class_name: "Ljava/text/SimpleDateFormat;".to_string(), fields })
+            vm.heap.alloc(DalvikObject::Instance { class_name: "Ljava/text/SimpleDateFormat;".to_string(), fields: fields.into() })
         }
         MfKind::Choice => {
-            let id = vm.heap.alloc(DalvikObject::Instance { class_name: "Ljava/text/ChoiceFormat;".to_string(), fields: crate::fast_hash::FastHashMap::default() });
+            let id = vm.heap.alloc(DalvikObject::Instance { class_name: "Ljava/text/ChoiceFormat;".to_string(), fields: crate::fast_hash::FastHashMap::default().into() });
             if let Ok(segs) = cf_parse(a.style.as_deref().unwrap_or("")) {
                 cf_store(vm, id, &segs);
             }
@@ -1349,7 +1349,7 @@ fn make_string_buffer(vm: &mut Vm) -> u32 {
     let empty = vm.heap.alloc_string("");
     let mut fields = crate::fast_hash::FastHashMap::default();
     fields.insert("value".to_string(), empty);
-    vm.heap.alloc(DalvikObject::Instance { class_name: "Ljava/lang/StringBuffer;".to_string(), fields })
+    vm.heap.alloc(DalvikObject::Instance { class_name: "Ljava/lang/StringBuffer;".to_string(), fields: fields.into() })
 }
 
 fn receiver_class(vm: &Vm, id: u32) -> String {
@@ -1511,7 +1511,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(DalvikObject::Instance { class_name, fields }) => (class_name.clone(), fields.clone()),
                 _ => return Some(ctx.ok_val(this_id as u64)),
             };
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance { class_name, fields });
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance { class_name, fields: fields.into() });
             Some(ctx.ok_val(id as u64))
         }
         ("java/text/ChoiceFormat", "<init>") => {
@@ -1746,7 +1746,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         (c, "getInstance") if c == "java/text/DecimalFormatSymbols" || c == "java/text/DateFormatSymbols" => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: format!("L{};", c),
-                fields: crate::fast_hash::FastHashMap::default(),
+                fields: crate::fast_hash::FastHashMap::default().into(),
             });
             Some(ctx.ok_val(id as u64))
         }
@@ -1934,7 +1934,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut pp_fields = crate::fast_hash::FastHashMap::default();
             pp_fields.insert("index".to_string(), 0);
             pp_fields.insert("error_index".to_string(), u32::MAX);
-            let pp_id = ctx.vm.heap.alloc(DalvikObject::Instance { class_name: "Ljava/text/ParsePosition;".to_string(), fields: pp_fields });
+            let pp_id = ctx.vm.heap.alloc(DalvikObject::Instance { class_name: "Ljava/text/ParsePosition;".to_string(), fields: pp_fields.into() });
             return match invoke_instance_method(ctx.vm, this_id, "parseObject", &[text_id, pp_id]) {
                 Ok(v) if v != 0 => Some(ctx.ok_val(v)),
                 Ok(_) => {

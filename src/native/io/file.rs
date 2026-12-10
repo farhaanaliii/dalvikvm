@@ -61,7 +61,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("raf".to_string(), this_id);
             let chan_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/nio/channels/FileChannel;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             Some(Ok(Some(chan_id as u64)))
         }
@@ -491,7 +491,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 f.insert("path".to_string(), id);
                 let f_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: "Ljava/io/File;".to_string(),
-                    fields: f,
+                    fields: f.into(),
                 });
                 Some(Ok(Some(f_id as u64)))
             } else {
@@ -511,7 +511,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 f.insert("path".to_string(), id);
                 let f_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: "Ljava/io/File;".to_string(),
-                    fields: f,
+                    fields: f.into(),
                 });
                 Some(Ok(Some(f_id as u64)))
             } else {
@@ -541,7 +541,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 f.insert("path".to_string(), id);
                 let f_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: "Ljava/io/File;".to_string(),
-                    fields: f,
+                    fields: f.into(),
                 });
                 Some(Ok(Some(f_id as u64)))
             }
@@ -591,7 +591,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     f.insert("path".to_string(), pid);
                     let fid = ctx.vm.heap.alloc(DalvikObject::Instance {
                         class_name: "Ljava/io/File;".to_string(),
-                        fields: f,
+                        fields: f.into(),
                     });
                     file_ids.push(fid);
                 }
@@ -625,7 +625,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             f.insert("path".to_string(), path_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/nio/file/Path;".to_string(),
-                fields: f,
+                fields: f.into(),
             });
             Some(Ok(Some(id as u64)))
         }
@@ -638,7 +638,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             f.insert("string".to_string(), uri_str_id);
             let uri_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/net/URI;".to_string(),
-                fields: f,
+                fields: f.into(),
             });
             Some(Ok(Some(uri_id as u64)))
         }
@@ -674,7 +674,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("path".to_string(), path_str_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/io/File;".to_string(),
-                fields,
+                fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
         }
