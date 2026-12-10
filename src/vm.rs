@@ -3286,7 +3286,7 @@ impl Vm {
         class_name: &str,
         method_name: &str,
         signature: Option<&str>,
-    ) -> Option<(Arc<DexFile>, crate::dex::ClassDef, crate::dex::EncodedMethod, ProtoId)> {
+    ) -> Option<(Arc<DexFile>, crate::dex::EncodedMethod, ProtoId)> {
         use std::borrow::Cow;
         let curr_desc = if class_name.starts_with('L') && class_name.ends_with(';') {
             Cow::Borrowed(class_name)
@@ -3294,16 +3294,18 @@ impl Vm {
             Cow::Owned(format!("L{};", class_name.replace('.', "/")))
         };
 
-        let mut queue = std::collections::VecDeque::new();
-        queue.push_back(curr_desc);
-
-        let mut visited = std::collections::HashSet::new();
+        let mut queue = vec![curr_desc];
+        let mut queue_idx = 0;
+        let mut visited: Vec<Cow<str>> = Vec::new();
         let mut fallback = None;
 
-        while let Some(desc) = queue.pop_front() {
-            if !visited.insert(desc.clone()) {
+        while queue_idx < queue.len() {
+            let desc = queue[queue_idx].clone();
+            queue_idx += 1;
+            if visited.iter().any(|seen| seen.as_ref() == desc.as_ref()) {
                 continue;
             }
+            visited.push(desc.clone());
             for dex in &self.dex_files {
                 if let Some(def) = dex.find_class(desc.as_ref()) {
                     for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
@@ -3317,9 +3319,9 @@ impl Vm {
                                     }
                                 }
                                 if m.code.is_some() {
-                                    return Some((Arc::clone(dex), def.clone(), m.clone(), proto.clone()));
+                                    return Some((Arc::clone(dex), m.clone(), proto.clone()));
                                 } else if fallback.is_none() {
-                                    fallback = Some((Arc::clone(dex), def.clone(), m.clone(), proto.clone()));
+                                    fallback = Some((Arc::clone(dex), m.clone(), proto.clone()));
                                 }
                             }
                         }
@@ -3328,14 +3330,14 @@ impl Vm {
                     if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
                         if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
                             if super_name != "Ljava/lang/Object;" {
-                                queue.push_back(Cow::Borrowed(super_name));
+                                queue.push(Cow::Borrowed(super_name));
                             }
                         }
                     }
 
                     for &iface_idx in &def.interfaces {
                         if let Some(iface_name) = dex.get_type_name(iface_idx as u32) {
-                            queue.push_back(Cow::Borrowed(iface_name));
+                            queue.push(Cow::Borrowed(iface_name));
                         }
                     }
                     break;
@@ -3405,7 +3407,7 @@ impl Vm {
                 }
             });
 
-        if let Some((dex, _, m, proto)) = dex_res {
+        if let Some((dex, m, proto)) = dex_res {
             if let Some(code) = m.code {
                 let res = ResolvedMethodTarget::Dex {
                     dex,

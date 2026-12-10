@@ -959,7 +959,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     _ => String::new(),
                 };
                 if !class_desc.is_empty() {
-                    if let Some((target_dex, _, enc_method, proto)) =
+                    if let Some((target_dex, enc_method, proto)) =
                         ctx.vm.find_method(&class_desc, &method_name, Some(&sig))
                     {
                         if let Some(code) = enc_method.code.clone() {
