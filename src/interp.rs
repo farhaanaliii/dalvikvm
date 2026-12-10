@@ -503,7 +503,28 @@ fn execute_method_internal(
                     let obj_id = frame.get_reg(insn.vb);
                     let target_type = dex.get_type_name(insn.index)
                         .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
-                    let is_inst = is_instance_of(vm, obj_id, target_type);
+                    let mut is_inst = None;
+                    if let Some(DalvikObject::Instance { class_name, .. }) = vm.heap.get(obj_id) {
+                        use std::hash::Hasher;
+                        let mut hasher = crate::fast_hash::FxHasher::default();
+                        hasher.write(class_name.as_bytes());
+                        hasher.write_u32(insn.index);
+                        let key = hasher.finish() | 1;
+                        if let Some((cell_key, cell_val)) = pre.type_caches.get(insn_idx) {
+                            if cell_key.load(std::sync::atomic::Ordering::Relaxed) == key {
+                                is_inst = Some(cell_val.load(std::sync::atomic::Ordering::Relaxed));
+                            } else {
+                                let result = is_instance_of(vm, obj_id, target_type);
+                                cell_val.store(result, std::sync::atomic::Ordering::Relaxed);
+                                cell_key.store(key, std::sync::atomic::Ordering::Relaxed);
+                                is_inst = Some(result);
+                            }
+                        }
+                    }
+                    let is_inst = match is_inst {
+                        Some(v) => v,
+                        None => is_instance_of(vm, obj_id, target_type),
+                    };
                     frame.set_reg(insn.va, if is_inst { 1 } else { 0 });
                 }
 

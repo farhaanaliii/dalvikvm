@@ -1256,6 +1256,7 @@ pub struct PredecodedCode {
     pub pc_to_idx: Vec<u32>,
     pub static_targets: Box<[std::sync::OnceLock<crate::vm::InlineTarget>]>,
     pub callsite_caches: Box<[CallsiteCache]>,
+    pub type_caches: Box<[(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicBool)]>,
 }
 
 pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
@@ -1288,10 +1289,12 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
     let count = decoded.len();
     let static_targets = (0..count).map(|_| std::sync::OnceLock::new()).collect();
     let callsite_caches = (0..count).map(|_| CallsiteCache::new()).collect();
+    let type_caches = (0..count).map(|_| (std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicBool::new(false))).collect();
     PredecodedCode {
         insns: decoded,
         pc_to_idx,
         static_targets,
         callsite_caches,
+        type_caches,
     }
 }
