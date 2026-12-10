@@ -2141,6 +2141,39 @@ fn apply_target_result(frame: &mut CallFrame, res: Result<Option<usize>, String>
     }
 }
 
+#[cold]
+#[inline(never)]
+fn native_error_target(vm: &mut Vm, dex: &DexFile, caller_pc: usize, caller_code: &CodeItem, caller_class: &str, caller_method: &str, insn: &DecodedInsn, err: String, record_before_catch: bool) -> Result<Option<usize>, String> {
+    let (class_name, msg) = match err.split_once(':') {
+        Some((c, m)) => (c.trim(), m.trim()),
+        None => (err.as_str(), ""),
+    };
+    let dex_name = format!("L{};", class_name.replace('.', "/"));
+    let msg_id = vm.heap.alloc_string(msg);
+    let mut fields = crate::fast_hash::FastHashMap::default();
+    fields.insert("detailMessage".to_string(), msg_id);
+    let ex_id = vm.alloc_instance(&dex_name, fields.into());
+    if record_before_catch {
+        vm.record_exception_trace(ex_id);
+    }
+    vm.caught_exception = Some(ex_id);
+    let invoke_pc = caller_pc.saturating_sub(insn.length as usize);
+    if let Some(target_pc) = find_catch_handler(dex, caller_code, invoke_pc, &dex_name) {
+        return Ok(Some(target_pc));
+    }
+    if !record_before_catch {
+        vm.record_exception_trace(ex_id);
+    }
+    let formatted = vm.format_exception(ex_id);
+    Err(if !formatted.is_empty() {
+        formatted
+    } else if record_before_catch {
+        format!("{}: {} at {}.{} (pc {})\n{}", class_name, msg, caller_class, caller_method, invoke_pc, vm.format_stack_trace())
+    } else {
+        format!("{}: {}\n{}", class_name, msg, vm.format_stack_trace())
+    })
+}
+
 fn execute_target(
     vm: &mut Vm,
     dex: &DexFile,
@@ -2213,29 +2246,7 @@ fn execute_target(
                     }
                     Ok(None)
                 }
-                Err(err) => {
-                    let (class_name, msg) = match err.split_once(':') {
-                        Some((c, m)) => (c.trim(), m.trim()),
-                        None => (err.as_str(), ""),
-                    };
-                    let dex_name = format!("L{};", class_name.replace('.', "/"));
-                    let msg_id = vm.heap.alloc_string(msg);
-                    let mut fields = crate::fast_hash::FastHashMap::default();
-                    fields.insert("detailMessage".to_string(), msg_id);
-                    let ex_id = vm.alloc_instance(&dex_name, fields.into());
-                    vm.record_exception_trace(ex_id);
-                    vm.caught_exception = Some(ex_id);
-                    let invoke_pc = caller_pc.saturating_sub(insn.length as usize);
-                    if let Some(target_pc) = find_catch_handler(dex, caller_code, invoke_pc, &dex_name) {
-                        return Ok(Some(target_pc));
-                    }
-                    let formatted = vm.format_exception(ex_id);
-                    Err(if !formatted.is_empty() {
-                        formatted
-                    } else {
-                        format!("{}: {} at {}.{} (pc {})\n{}", class_name, msg, caller_class, caller_method, invoke_pc, vm.format_stack_trace())
-                    })
-                }
+                Err(err) => native_error_target(vm, dex, caller_pc, caller_code, caller_class, caller_method, insn, err, true)
             }
         }
         InlineTarget::Native(nat_class, route) => {
@@ -2250,29 +2261,7 @@ fn execute_target(
                     }
                     Ok(None)
                 }
-                Err(err) => {
-                    let (class_name, msg) = match err.split_once(':') {
-                        Some((c, m)) => (c.trim(), m.trim()),
-                        None => (err.as_str(), ""),
-                    };
-                    let dex_name = format!("L{};", class_name.replace('.', "/"));
-                    let msg_id = vm.heap.alloc_string(msg);
-                    let mut fields = crate::fast_hash::FastHashMap::default();
-                    fields.insert("detailMessage".to_string(), msg_id);
-                    let ex_id = vm.alloc_instance(&dex_name, fields.into());
-                    vm.caught_exception = Some(ex_id);
-                    let invoke_pc = caller_pc.saturating_sub(insn.length as usize);
-                    if let Some(target_pc) = find_catch_handler(dex, caller_code, invoke_pc, &dex_name) {
-                        return Ok(Some(target_pc));
-                    }
-                    vm.record_exception_trace(ex_id);
-                    let formatted = vm.format_exception(ex_id);
-                    Err(if !formatted.is_empty() {
-                        formatted
-                    } else {
-                        format!("{}: {}\n{}", class_name, msg, vm.format_stack_trace())
-                    })
-                }
+                Err(err) => native_error_target(vm, dex, caller_pc, caller_code, caller_class, caller_method, insn, err, false)
             }
         }
     }
