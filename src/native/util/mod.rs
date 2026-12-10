@@ -233,6 +233,15 @@ fn dex_map_entries(vm: &mut Vm, map_id: u32) -> Result<Vec<(u32, u32)>, String> 
     Ok(entries)
 }
 
+fn source_map_entries(vm: &mut Vm, source: u32) -> Result<Vec<(u32, u32)>, String> {
+    let source = resolve_view(vm, source);
+    if is_dex_map_receiver(vm, source) {
+        dex_map_entries(vm, source)
+    } else {
+        Ok(map_entries(vm, source))
+    }
+}
+
 fn stream_elems(vm: &Vm, id: u32) -> Vec<u32> {
     match vm.heap.get(id) {
         Some(DalvikObject::Native(NativeResource::Stream(e))) => e.clone(),
@@ -2653,6 +2662,125 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             Some(Ok(Some(res)))
         }
+        ("java/util/HashMap", "<init>")
+        | ("java/util/LinkedHashMap", "<init>")
+        | ("java/util/WeakHashMap", "<init>")
+        | ("java/util/IdentityHashMap", "<init>")
+        | ("java/util/concurrent/ConcurrentHashMap", "<init>")
+        | ("java/util/Hashtable", "<init>")
+        | ("java/util/EnumMap", "<init>") => {
+            let this_id = ctx.this();
+            ctx.vm.ensure_map(this_id);
+            let sig = ctx.sig.unwrap_or("");
+            if sig.contains("Map;") {
+                let source = ctx.arg(1);
+                if source == 0 {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
+                let pairs = match source_map_entries(ctx.vm, source) {
+                    Ok(entries) => entries,
+                    Err(e) => return Some(Err(e)),
+                };
+                for (k, v) in pairs {
+                    ctx.vm.map_put(this_id, k, v);
+                }
+            }
+            Some(Ok(None))
+        }
+        ("java/util/StringJoiner", "<init>") => {
+            let this_id = ctx.this();
+            let delim = ctx.arg(1);
+            let (prefix, suffix) = if ctx.args.len() > 3 {
+                (ctx.arg(2), ctx.arg(3))
+            } else {
+                (0, 0)
+            };
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("delimiter".to_string(), delim);
+                fields.insert("prefix".to_string(), prefix);
+                fields.insert("suffix".to_string(), suffix);
+                fields.insert("empty_value".to_string(), 0);
+                fields.insert("_size".to_string(), 0);
+            }
+            Some(Ok(None))
+        }
+        ("java/util/StringJoiner", "add") => {
+            let this_id = ctx.this();
+            let part = value_to_string(ctx.vm, ctx.arg(1));
+            let part_id = ctx.vm.heap.alloc_string(&part);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                fields.insert(format!("part_{}", size), part_id);
+                fields.insert("_size".to_string(), size + 1);
+            }
+            Some(Ok(Some(this_id as u64)))
+        }
+        ("java/util/StringJoiner", "merge") => {
+            let this_id = ctx.this();
+            let other = ctx.arg(1);
+            if other == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let (other_delim_id, part_ids) = match ctx.vm.heap.get(other) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let size = fields.get("_size").copied().unwrap_or(0);
+                    (
+                        fields.get("delimiter").copied().unwrap_or(0),
+                        (0..size).map(|i| fields.get(&format!("part_{}", i)).copied().unwrap_or(0)).collect::<Vec<u32>>(),
+                    )
+                }
+                _ => (0, Vec::new()),
+            };
+            if !part_ids.is_empty() {
+                let other_delim = ctx.vm.heap.get_string(other_delim_id).unwrap_or("").to_string();
+                let parts: Vec<String> = part_ids.iter().map(|&id| ctx.vm.heap.get_string(id).unwrap_or("").to_string()).collect();
+                let merged_id = ctx.vm.heap.alloc_string(&parts.join(&other_delim));
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    let size = fields.get("_size").copied().unwrap_or(0);
+                    fields.insert(format!("part_{}", size), merged_id);
+                    fields.insert("_size".to_string(), size + 1);
+                }
+            }
+            Some(Ok(Some(this_id as u64)))
+        }
+        ("java/util/StringJoiner", "setEmptyValue") => {
+            let this_id = ctx.this();
+            let empty_value = ctx.arg(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("empty_value".to_string(), empty_value);
+            }
+            Some(Ok(Some(this_id as u64)))
+        }
+        ("java/util/StringJoiner", "length") | ("java/util/StringJoiner", "toString") => {
+            let this_id = ctx.this();
+            let (delim_id, prefix_id, suffix_id, empty_id, part_ids) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let size = fields.get("_size").copied().unwrap_or(0);
+                    (
+                        fields.get("delimiter").copied().unwrap_or(0),
+                        fields.get("prefix").copied().unwrap_or(0),
+                        fields.get("suffix").copied().unwrap_or(0),
+                        fields.get("empty_value").copied().unwrap_or(0),
+                        (0..size).map(|i| fields.get(&format!("part_{}", i)).copied().unwrap_or(0)).collect::<Vec<u32>>(),
+                    )
+                }
+                _ => (0, 0, 0, 0, Vec::new()),
+            };
+            let joined = if part_ids.is_empty() && empty_id != 0 {
+                ctx.vm.heap.get_string(empty_id).unwrap_or("").to_string()
+            } else {
+                let delim = ctx.vm.heap.get_string(delim_id).unwrap_or("").to_string();
+                let prefix = ctx.vm.heap.get_string(prefix_id).unwrap_or("").to_string();
+                let suffix = ctx.vm.heap.get_string(suffix_id).unwrap_or("").to_string();
+                let parts: Vec<String> = part_ids.iter().map(|&id| ctx.vm.heap.get_string(id).unwrap_or("").to_string()).collect();
+                format!("{}{}{}", prefix, parts.join(&delim), suffix)
+            };
+            if ctx.method == "length" {
+                Some(Ok(Some(joined.chars().count() as u64)))
+            } else {
+                Some(Ok(Some(ctx.vm.heap.alloc_string(&joined) as u64)))
+            }
+        }
         ("java/util/TreeMap", "<init>") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -2680,9 +2808,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         for (k, v) in pairs {
                             ctx.vm.map_put(this_id, k, v);
                         }
-                    } else if arg_class.contains("Map") {
-                        ctx.vm.ensure_map(arg);
-                        let pairs: Vec<(u32, u32)> = ctx.vm.native_maps.get(&arg).map(|m| m.entries.clone()).unwrap_or_default();
+                    } else if !ctx.sig.unwrap_or("").contains("Comparator") && (arg_class.contains("Map") || is_dex_map_receiver(ctx.vm, arg)) {
+                        let pairs = match source_map_entries(ctx.vm, arg) {
+                            Ok(entries) => entries,
+                            Err(e) => return Some(Err(e)),
+                        };
                         for (k, v) in pairs {
                             ctx.vm.map_put(this_id, k, v);
                         }
@@ -2992,7 +3122,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             ctx.vm.set_extend_exact(set_id, &entry_ids);
             Some(Ok(Some(set_id as u64)))
         }
-        ("java/security/Provider", "keySet")
+        ("java/util/AbstractMap", "keySet")
+        | ("java/security/Provider", "keySet")
         | ("java/util/Properties", "keySet")
         | ("java/util/Hashtable", "keySet")
         | ("java/util/Map", "keySet")
@@ -3008,11 +3139,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/jar/Attributes", "keySet")
         | ("java/util/Properties", "stringPropertyNames") => {
             let this_id = ctx.this();
-            ctx.vm.ensure_map(this_id);
-            let keys: Vec<u32> = if let Some(map) = ctx.vm.native_maps.get(&this_id) {
-                map.entries.iter().map(|&(k, _)| k).collect()
+            let keys: Vec<u32> = if is_dex_map_receiver(ctx.vm, this_id) {
+                match dex_map_entries(ctx.vm, this_id) {
+                    Ok(entries) => entries.iter().map(|&(k, _)| k).collect(),
+                    Err(e) => return Some(Err(e)),
+                }
             } else {
-                Vec::new()
+                ctx.vm.ensure_map(this_id);
+                if let Some(map) = ctx.vm.native_maps.get(&this_id) {
+                    map.entries.iter().map(|&(k, _)| k).collect()
+                } else {
+                    Vec::new()
+                }
             };
             let mut set_fields = std::collections::HashMap::new();
             set_fields.insert("map_id".to_string(), this_id);
@@ -3631,6 +3769,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             });
             Some(Ok(Some(id as u64)))
         }
+        ("java/util/Collections", "singletonMap") => {
+            let key = ctx.this();
+            let value = ctx.arg(1);
+            let mut fields = std::collections::HashMap::new();
+            fields.insert("_unmodifiable".to_string(), 1);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: "Ljava/util/HashMap;".to_string(),
+                fields,
+            });
+            ctx.vm.map_put(id, key, value);
+            Some(Ok(Some(id as u64)))
+        }
         ("java/util/Collections", "addAll") => {
             let coll_id = ctx.arg(0);
             let arr_id = ctx.arg(1);
@@ -3692,6 +3842,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/LinkedHashMap", "putAll")
         | ("java/util/TreeMap", "putAll")
         | ("java/util/EnumMap", "putAll")
+        | ("java/util/IdentityHashMap", "putAll")
         | ("java/util/Hashtable", "putAll")
         | ("java/util/Properties", "putAll")
         | ("java/util/concurrent/ConcurrentHashMap", "putAll")
@@ -3702,18 +3853,20 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
-            ctx.vm.ensure_map(other_id);
-            let pairs: Vec<(u32, u32)> = if let Some(map) = ctx.vm.native_maps.get(&other_id) {
-                map.entries.clone()
-            } else {
-                Vec::new()
+            if other_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let pairs = match source_map_entries(ctx.vm, other_id) {
+                Ok(entries) => entries,
+                Err(e) => return Some(Err(e)),
             };
             for (k, v) in pairs {
                 ctx.vm.map_put(this_id, k, v);
             }
             Some(Ok(None))
         }
-        ("java/security/Provider", "values")
+        ("java/util/AbstractMap", "values")
+        | ("java/security/Provider", "values")
         | ("java/util/Properties", "values")
         | ("java/util/Hashtable", "values")
         | ("java/util/Map", "values")
@@ -3728,11 +3881,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/ConcurrentHashMap", "values")
         | ("java/util/jar/Attributes", "values") => {
             let this_id = ctx.this();
-            ctx.vm.ensure_map(this_id);
-            let vals: Vec<u32> = if let Some(map) = ctx.vm.native_maps.get(&this_id) {
-                map.entries.iter().map(|&(_, v)| v).collect()
+            let vals: Vec<u32> = if is_dex_map_receiver(ctx.vm, this_id) {
+                match dex_map_entries(ctx.vm, this_id) {
+                    Ok(entries) => entries.iter().map(|&(_, v)| v).collect(),
+                    Err(e) => return Some(Err(e)),
+                }
             } else {
-                Vec::new()
+                ctx.vm.ensure_map(this_id);
+                if let Some(map) = ctx.vm.native_maps.get(&this_id) {
+                    map.entries.iter().map(|&(_, v)| v).collect()
+                } else {
+                    Vec::new()
+                }
             };
             let mut sfields = std::collections::HashMap::new();
             for (n, v) in vals.iter().enumerate() {
@@ -3800,6 +3960,60 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(Some(old_val as u64)))
         }
+        ("java/util/AbstractMap$SimpleImmutableEntry", "toString")
+        | ("java/util/AbstractMap$SimpleEntry", "toString")
+        | ("java/util/Map$Entry", "toString") => {
+            let this_id = ctx.this();
+            let (key, value) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("key").copied().unwrap_or(0),
+                    fields.get("value").copied().unwrap_or(0),
+                ),
+                _ => (0, 0),
+            };
+            let text = format!("{}={}", value_to_string(ctx.vm, key), value_to_string(ctx.vm, value));
+            Some(Ok(Some(ctx.vm.heap.alloc_string(&text) as u64)))
+        }
+        ("java/util/AbstractMap$SimpleImmutableEntry", "hashCode")
+        | ("java/util/AbstractMap$SimpleEntry", "hashCode")
+        | ("java/util/Map$Entry", "hashCode") => {
+            let this_id = ctx.this();
+            let (key, value) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("key").copied().unwrap_or(0),
+                    fields.get("value").copied().unwrap_or(0),
+                ),
+                _ => (0, 0),
+            };
+            let hash = crate::native::common::object_hash(ctx.vm, key) ^ crate::native::common::object_hash(ctx.vm, value);
+            Some(Ok(Some(hash as u64)))
+        }
+        ("java/util/AbstractMap$SimpleImmutableEntry", "equals")
+        | ("java/util/AbstractMap$SimpleEntry", "equals")
+        | ("java/util/Map$Entry", "equals") => {
+            let this_id = ctx.this();
+            let other = ctx.arg(1);
+            if other == 0 {
+                return Some(ctx.ok_bool(false));
+            }
+            let (key, value) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("key").copied().unwrap_or(0),
+                    fields.get("value").copied().unwrap_or(0),
+                ),
+                _ => (0, 0),
+            };
+            let other_key = match invoke_instance_method(ctx.vm, other, "getKey", &[]) {
+                Ok(v) => v as u32,
+                Err(_) => return Some(ctx.ok_bool(false)),
+            };
+            let other_value = match invoke_instance_method(ctx.vm, other, "getValue", &[]) {
+                Ok(v) => v as u32,
+                Err(_) => return Some(ctx.ok_bool(false)),
+            };
+            let equal = objects_equal(ctx.vm, key, other_key) && objects_equal(ctx.vm, value, other_value);
+            Some(ctx.ok_bool(equal))
+        }
         ("java/security/Provider", "isEmpty")
         | ("java/util/Properties", "isEmpty")
         | ("java/util/Hashtable", "isEmpty")
@@ -3816,6 +4030,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/ConcurrentHashMap", "isEmpty")
         | ("java/util/jar/Attributes", "isEmpty") => {
             let this_id = ctx.this();
+            if is_dex_map_receiver(ctx.vm, this_id) {
+                let entries = match dex_map_entries(ctx.vm, this_id) {
+                    Ok(entries) => entries,
+                    Err(e) => return Some(Err(e)),
+                };
+                return Some(Ok(Some(if entries.is_empty() { 1 } else { 0 })));
+            }
             Some(Ok(Some(if ctx.vm.map_size(this_id) == 0 { 1 } else { 0 })))
         }
         ("java/security/Provider", "clear")
@@ -5667,15 +5888,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/TreeSet", "stream")
         | ("java/util/TreeSet", "parallelStream") => {
             let this_id = ctx.this();
-            let mut elems = Vec::new();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
-                for i in 0..size {
-                    if let Some(&eid) = fields.get(&format!("elem_{}", i)) {
-                        elems.push(eid);
-                    }
-                }
-            }
+            let elems = get_collection_items(ctx.vm, this_id);
             let id = ctx
                 .vm
                 .heap
