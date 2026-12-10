@@ -58,10 +58,35 @@ pub enum NativeResource {
 }
 
 #[derive(Debug, Clone, Default)]
+pub struct FieldLayout {
+    pub name_slots: FastHashMap<Box<str>, u32>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CollState {
+    pub elems: Vec<u32>,
+    pub keys: Vec<u32>,
+    pub vals: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct InstanceFields {
     pub declared: Vec<u32>,
     pub extra: FastHashMap<String, u32>,
-    pub dirty_mask: u64,
+    pub layout: Option<Arc<FieldLayout>>,
+    pub coll: Option<Box<CollState>>,
+}
+
+fn coll_index(name: &str) -> Option<(u8, usize)> {
+    for (kind, prefix) in [(0u8, "elem_"), (1, "key_"), (2, "val_")] {
+        if let Some(rest) = name.strip_prefix(prefix) {
+            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+                return rest.parse().ok().map(|i| (kind, i));
+            }
+            return None;
+        }
+    }
+    None
 }
 
 impl InstanceFields {
@@ -81,27 +106,171 @@ impl InstanceFields {
             self.declared.resize(num_slots, 0);
         }
     }
+
+    fn layout_slot(&self, name: &str) -> Option<usize> {
+        self.layout.as_ref().and_then(|l| l.name_slots.get(name).copied()).map(|s| s as usize)
+    }
+
+    fn coll_vec(&self, kind: u8) -> Option<&Vec<u32>> {
+        self.coll.as_ref().map(|c| match kind { 0 => &c.elems, 1 => &c.keys, _ => &c.vals })
+    }
+
+    fn coll_vec_mut(&mut self, kind: u8) -> &mut Vec<u32> {
+        let coll = self.coll.get_or_insert_with(|| Box::new(CollState::default()));
+        match kind { 0 => &mut coll.elems, 1 => &mut coll.keys, _ => &mut coll.vals }
+    }
+
+    pub fn get(&self, name: &str) -> Option<&u32> {
+        if let Some((kind, idx)) = coll_index(name) {
+            return self.coll_vec(kind).and_then(|v| v.get(idx));
+        }
+        if let Some(val) = self.extra.get(name) {
+            return Some(val);
+        }
+        if let Some(slot) = self.layout_slot(name) {
+            return self.declared.get(slot);
+        }
+        None
+    }
+
+    pub fn get_mut(&mut self, name: &str) -> Option<&mut u32> {
+        if let Some((kind, idx)) = coll_index(name) {
+            return self.coll.as_mut().and_then(|c| match kind { 0 => c.elems.get_mut(idx), 1 => c.keys.get_mut(idx), _ => c.vals.get_mut(idx) });
+        }
+        if self.extra.contains_key(name) {
+            return self.extra.get_mut(name);
+        }
+        if let Some(slot) = self.layout_slot(name) {
+            return self.declared.get_mut(slot);
+        }
+        None
+    }
+
+    pub fn insert(&mut self, name: String, val: u32) -> Option<u32> {
+        if let Some((kind, idx)) = coll_index(&name) {
+            let vec = self.coll_vec_mut(kind);
+            if idx >= vec.len() {
+                vec.resize(idx + 1, 0);
+                vec[idx] = val;
+                return None;
+            }
+            return Some(std::mem::replace(&mut vec[idx], val));
+        }
+        if let Some(slot) = self.layout_slot(&name) {
+            let old = self.declared.get(slot).copied();
+            self.set_declared(slot, val);
+            return old;
+        }
+        self.extra.insert(name, val)
+    }
+
+    pub fn remove(&mut self, name: &str) -> Option<u32> {
+        if let Some((kind, idx)) = coll_index(name) {
+            let vec = self.coll.as_mut().map(|c| match kind { 0 => &mut c.elems, 1 => &mut c.keys, _ => &mut c.vals })?;
+            if idx >= vec.len() {
+                return None;
+            }
+            let old = vec[idx];
+            if idx + 1 == vec.len() {
+                vec.pop();
+            } else {
+                vec[idx] = 0;
+            }
+            return Some(old);
+        }
+        if let Some(slot) = self.layout_slot(name) {
+            let old = self.declared.get(slot).copied()?;
+            self.declared[slot] = 0;
+            return Some(old);
+        }
+        self.extra.remove(name)
+    }
+
+    pub fn contains_key(&self, name: &str) -> bool {
+        if let Some((kind, idx)) = coll_index(name) {
+            return self.coll_vec(kind).map_or(false, |v| idx < v.len());
+        }
+        if self.layout_slot(name).is_some() {
+            return true;
+        }
+        self.extra.contains_key(name)
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.extra.keys()
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &u32> {
+        self.extra.values()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &u32)> {
+        self.extra.iter()
+    }
+
+    pub fn clear(&mut self) {
+        self.extra.clear();
+        if let Some(coll) = &mut self.coll {
+            coll.elems.clear();
+            coll.keys.clear();
+            coll.vals.clear();
+        }
+    }
+
+    pub fn retain<F: FnMut(&String, &mut u32) -> bool>(&mut self, f: F) {
+        self.extra.retain(f);
+    }
+
+    pub fn clear_coll_pairs(&mut self) {
+        if let Some(coll) = &mut self.coll {
+            coll.keys.clear();
+            coll.vals.clear();
+        }
+    }
+
+    pub fn attach_layout(&mut self, layout: Arc<FieldLayout>, num_slots: usize) {
+        self.init_declared(num_slots);
+        let migrated: Vec<(String, u32)> = self.extra.iter().filter(|(name, _)| layout.name_slots.contains_key(name.as_str())).map(|(n, v)| (n.clone(), *v)).collect();
+        self.layout = Some(layout);
+        for (name, val) in migrated {
+            self.extra.remove(&name);
+            self.insert(name, val);
+        }
+    }
+}
+
+impl std::ops::Index<&str> for InstanceFields {
+    type Output = u32;
+    fn index(&self, name: &str) -> &u32 {
+        self.get(name).expect("no entry found for key")
+    }
+}
+
+impl std::ops::Index<&String> for InstanceFields {
+    type Output = u32;
+    fn index(&self, name: &String) -> &u32 {
+        self.get(name).expect("no entry found for key")
+    }
 }
 
 impl From<FastHashMap<String, u32>> for InstanceFields {
     fn from(extra: FastHashMap<String, u32>) -> Self {
-        Self { declared: Vec::new(), extra, dirty_mask: 0 }
+        let mut fields = Self::default();
+        for (name, val) in extra {
+            fields.insert(name, val);
+        }
+        fields
     }
 }
 
 impl FromIterator<(String, u32)> for InstanceFields {
     fn from_iter<T: IntoIterator<Item = (String, u32)>>(iter: T) -> Self {
-        Self { declared: Vec::new(), extra: iter.into_iter().collect(), dirty_mask: 0 }
+        let mut fields = Self::default();
+        for (name, val) in iter {
+            fields.insert(name, val);
+        }
+        fields
     }
-}
-
-impl std::ops::Deref for InstanceFields {
-    type Target = FastHashMap<String, u32>;
-    fn deref(&self) -> &Self::Target { &self.extra }
-}
-
-impl std::ops::DerefMut for InstanceFields {
-    fn deref_mut(&mut self) -> &mut Self::Target { &mut self.extra }
 }
 
 impl<'a> IntoIterator for &'a InstanceFields {
@@ -197,10 +366,6 @@ impl Heap {
             Some(DalvikObject::Instance { fields, .. }) => fields.get_declared(slot),
             _ => None,
         }
-    }
-
-    pub fn slot_dirty(&self, id: ObjectId, slot: u32) -> bool {
-        slot < 64 && matches!(self.get(id), Some(DalvikObject::Instance { fields, .. }) if fields.dirty_mask & (1u64 << slot) != 0)
     }
 
     pub fn clone_slots(&mut self, src_id: ObjectId, dst_id: ObjectId) {
@@ -425,56 +590,42 @@ impl Heap {
 
     pub fn coll_is_backed(&self, id: ObjectId) -> bool {
         match self.get(id) {
-            Some(DalvikObject::Instance { fields, .. }) => fields.contains_key("_size"),
+            Some(DalvikObject::Instance { fields, .. }) => fields.extra.contains_key("_size") || fields.coll.is_some(),
             _ => false,
         }
     }
 
     pub fn coll_len(&self, id: ObjectId) -> Option<usize> {
         match self.get(id) {
-            Some(DalvikObject::Instance { fields, .. }) => fields.get("_size").map(|v| *v as usize),
+            Some(DalvikObject::Instance { fields, .. }) => fields.extra.get("_size").map(|v| *v as usize),
             _ => None,
         }
     }
 
     pub fn coll_get(&self, id: ObjectId, idx: usize) -> Option<u32> {
         match self.get(id) {
-            Some(DalvikObject::Instance { fields, .. }) => {
-                let mut buf = [0u8; 16];
-                let key = {
-                    use std::io::Write;
-                    let mut cursor = std::io::Cursor::new(&mut buf[..]);
-                    let _ = write!(cursor, "elem_{}", idx);
-                    let len = cursor.position() as usize;
-                    std::str::from_utf8(&buf[..len]).unwrap_or("")
-                };
-                Some(fields.get(key).copied().unwrap_or(0))
-            }
+            Some(DalvikObject::Instance { fields, .. }) => Some(fields.coll.as_ref().and_then(|c| c.elems.get(idx).copied()).unwrap_or(0)),
             _ => None,
         }
     }
 
     pub fn coll_elems(&self, id: ObjectId) -> Option<Vec<u32>> {
         let len = self.coll_len(id)?;
-        Some((0..len).map(|i| self.coll_get(id, i).unwrap_or(0)).collect())
+        match self.get(id) {
+            Some(DalvikObject::Instance { fields, .. }) => {
+                let elems = fields.coll.as_ref().map(|c| &c.elems);
+                Some((0..len).map(|i| elems.and_then(|e| e.get(i).copied()).unwrap_or(0)).collect())
+            }
+            _ => None,
+        }
     }
 
     pub fn coll_replace(&mut self, id: ObjectId, elems: &[u32]) {
         if let Some(DalvikObject::Instance { fields, .. }) = self.get_mut(id) {
-            let old_len = fields.get("_size").copied().unwrap_or(0) as usize;
-            for i in elems.len()..old_len {
-                fields.remove(&format!("elem_{}", i));
-            }
-            for (i, &val) in elems.iter().enumerate() {
-                match fields.get_mut(&format!("elem_{}", i)) {
-                    Some(entry) => *entry = val,
-                    None => { fields.insert(format!("elem_{}", i), val); }
-                }
-            }
-            match fields.get_mut("_size") {
-                Some(entry) => *entry = elems.len() as u32,
-                None => { fields.insert("_size".to_string(), elems.len() as u32); }
-            }
+            let coll = fields.coll.get_or_insert_with(|| Box::new(CollState::default()));
+            coll.elems.clear();
+            coll.elems.extend_from_slice(elems);
+            fields.extra.insert("_size".to_string(), elems.len() as u32);
         }
     }
 
@@ -1223,7 +1374,7 @@ pub struct Vm {
     pub unimplemented_natives: FastHashMap<String, UnimplementedNativeInfo>,
     pub class_field_layouts: FastHashMap<String, FastHashMap<String, u32>>,
     pub class_slot_names: FastHashMap<String, Vec<std::sync::Arc<str>>>,
-    pub dirty_objects: Vec<ObjectId>,
+    pub class_layouts: FastHashMap<String, Arc<FieldLayout>>,
     pub class_instance_field_counts: FastHashMap<String, usize>,
     pub native_maps: FastHashMap<ObjectId, NativeMapState>,
     pub key_override_cache: FastHashMap<String, (bool, bool)>,
@@ -1616,7 +1767,7 @@ impl Vm {
             unimplemented_natives: crate::fast_hash::FastHashMap::default(),
             class_field_layouts: FastHashMap::default(),
             class_slot_names: FastHashMap::default(),
-            dirty_objects: Vec::new(),
+            class_layouts: FastHashMap::default(),
             class_instance_field_counts: FastHashMap::default(),
             native_maps: FastHashMap::default(),
             key_override_cache: FastHashMap::default(),
@@ -1631,65 +1782,6 @@ impl Vm {
             gc_suppress: 0,
             gc_mark_buf: Vec::new(),
             gc_stack_buf: Vec::new(),
-        }
-    }
-
-    #[inline(always)]
-    pub fn mark_field_dirty(&mut self, id: ObjectId, slot: u32) {
-        if slot >= 64 {
-            return;
-        }
-        if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(id) {
-            if fields.dirty_mask == 0 {
-                self.dirty_objects.push(id);
-            }
-            fields.dirty_mask |= 1u64 << slot;
-        }
-    }
-
-    pub fn materialize_dirty_fields(&mut self) {
-        if self.dirty_objects.is_empty() {
-            return;
-        }
-        let dirty = std::mem::take(&mut self.dirty_objects);
-        for id in dirty {
-            let mask = match self.heap.get_mut(id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let value = fields.dirty_mask;
-                    fields.dirty_mask = 0;
-                    value
-                }
-                _ => 0,
-            };
-            if mask == 0 {
-                continue;
-            }
-            let class_name = match self.heap.get(id) {
-                Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
-                _ => continue,
-            };
-            self.compute_class_field_layout(&class_name);
-            let names = match self.class_slot_names.get(&class_name) {
-                Some(names) => names.clone(),
-                None => continue,
-            };
-            let mut remaining = mask;
-            while remaining != 0 {
-                let slot = remaining.trailing_zeros() as usize;
-                remaining &= remaining - 1;
-                let name = match names.get(slot) {
-                    Some(name) if !name.is_empty() => name.clone(),
-                    _ => continue,
-                };
-                let val = self.heap.get_slot(id, slot).unwrap_or(0);
-                if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(id) {
-                    if let Some(entry) = fields.get_mut(name.as_ref()) {
-                        *entry = val;
-                    } else {
-                        fields.insert(name.to_string(), val);
-                    }
-                }
-            }
         }
     }
 
@@ -1835,6 +1927,19 @@ impl Vm {
                             }
                             push(child, &mut stack, &mut marked);
                         }
+                        if let Some(coll) = &fields.coll {
+                            for &child in &coll.elems {
+                                push(child, &mut stack, &mut marked);
+                            }
+                            if !is_weak_map {
+                                for &child in &coll.keys {
+                                    push(child, &mut stack, &mut marked);
+                                }
+                            }
+                            for &child in &coll.vals {
+                                push(child, &mut stack, &mut marked);
+                            }
+                        }
                     }
                     DalvikObject::Array { data: ArrayData::Object(ids), .. } => {
                         for &child in ids {
@@ -1921,7 +2026,7 @@ impl Vm {
                 state.miss_hashes.clear();
                 let kept = state.entries.clone();
                 if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(*map_id) {
-                    fields.retain(|name, _| !name.starts_with("key_") && !name.starts_with("val_"));
+                    fields.clear_coll_pairs();
                     for (i, (k, v)) in kept.iter().enumerate() {
                         fields.insert(format!("key_{}", i), *k);
                         fields.insert(format!("val_{}", i), *v);
@@ -3026,6 +3131,46 @@ impl Vm {
         crate::threading::release_registers(regs);
     }
 
+    pub fn alloc_instance(&mut self, class_name: &str, fields: InstanceFields) -> ObjectId {
+        let desc = if class_name.starts_with('L') && class_name.ends_with(';') {
+            class_name.to_string()
+        } else {
+            format!("L{};", clean_class_name(class_name).replace('.', "/"))
+        };
+        self.compute_class_field_layout(&desc);
+        let layout = self.class_layouts.get(&desc).cloned();
+        let num_slots = self.class_instance_field_counts.get(&desc).copied().unwrap_or(0);
+        let mut fields = fields;
+        if let Some(layout) = layout {
+            if !layout.name_slots.is_empty() {
+                fields.attach_layout(layout, num_slots);
+            } else {
+                fields.init_declared(num_slots);
+            }
+        }
+        self.heap.alloc(DalvikObject::Instance { class_name: class_name.to_string(), fields })
+    }
+
+    pub fn attach_layout(&mut self, id: ObjectId) {
+        let class_name = match self.heap.get(id) {
+            Some(DalvikObject::Instance { class_name, fields }) if fields.layout.is_none() => class_name.clone(),
+            _ => return,
+        };
+        let desc = if class_name.starts_with('L') && class_name.ends_with(';') {
+            class_name
+        } else {
+            format!("L{};", clean_class_name(&class_name).replace('.', "/"))
+        };
+        self.compute_class_field_layout(&desc);
+        let layout = self.class_layouts.get(&desc).cloned();
+        let num_slots = self.class_instance_field_counts.get(&desc).copied().unwrap_or(0);
+        if let Some(layout) = layout {
+            if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(id) {
+                fields.attach_layout(layout, num_slots);
+            }
+        }
+    }
+
     pub fn get_or_compute_field_slot(&mut self, class_name: &str, field_name: &str) -> Option<u32> {
         let desc = if class_name.starts_with('L') && class_name.ends_with(';') {
             class_name.to_string()
@@ -3143,6 +3288,13 @@ impl Vm {
         }
 
         let total_slots = current_slot as usize;
+        let mut name_slots = FastHashMap::default();
+        for (slot, name) in slot_names.iter().enumerate() {
+            if !name.is_empty() {
+                name_slots.insert(Box::from(name.as_ref()), slot as u32);
+            }
+        }
+        self.class_layouts.insert(class_name.to_string(), Arc::new(FieldLayout { name_slots }));
         self.class_field_layouts.insert(class_name.to_string(), slot_map);
         self.class_slot_names.insert(class_name.to_string(), slot_names);
         self.class_instance_field_counts.insert(class_name.to_string(), total_slots);

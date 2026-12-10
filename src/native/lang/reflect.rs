@@ -804,12 +804,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Err(e) => return Some(Err(e)),
             };
             let sig = format!("({})V", param_descs.concat());
-            let num_slots = ctx.vm.get_class_instance_field_count(&class_desc);
-            let new_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: class_desc.clone(),
-                fields: crate::fast_hash::FastHashMap::default().into(),
-            });
-            ctx.vm.heap.init_slots(new_id, num_slots);
+            let new_id = ctx.vm.alloc_instance(&class_desc, crate::vm::InstanceFields::default());
             if crate::interp::invoke_instance_method_sig(ctx.vm, new_id, "<init>", &call_args, Some(&sig)).is_err() {
                 let mut native_args = Vec::with_capacity(call_args.len() + 1);
                 native_args.push(new_id);

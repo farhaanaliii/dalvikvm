@@ -541,12 +541,7 @@ fn execute_method_internal(
                     let type_name = dex.get_type_name(insn.index)
                         .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
                     let _ = ensure_class_initialized(vm, type_name);
-                    let num_slots = vm.get_class_instance_field_count(type_name);
-                    let id = vm.heap.alloc(DalvikObject::Instance {
-                        class_name: type_name.to_string(),
-                        fields: crate::fast_hash::FastHashMap::default().into(),
-                    });
-                    vm.heap.init_slots(id, num_slots);
+                    let id = vm.alloc_instance(type_name, crate::vm::InstanceFields::default());
                     frame.set_reg(insn.va, id);
                 }
 
@@ -672,8 +667,7 @@ fn execute_method_internal(
                 }
 
                 Opcode::Throw => {
-                    vm.materialize_dirty_fields();
-                    let ex_id = frame.get_reg(insn.va);
+                                    let ex_id = frame.get_reg(insn.va);
                     vm.update_top_pc(pc_before);
                     vm.caught_exception = Some(ex_id);
                     vm.record_exception_trace(ex_id);
@@ -1030,8 +1024,7 @@ fn execute_method_internal(
                     } else {
                         0
                     };
-                    let slot_dirty = vm.heap.slot_dirty(obj_id, slot);
-                    if val == 0 && !slot_dirty {
+                    if val == 0 {
                         if let Some((_, _, field_name)) = dex.get_field(insn.index) {
                             if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
                                 let low = fields.get(field_name).copied().unwrap_or(0) as u64;
@@ -1055,11 +1048,7 @@ fn execute_method_internal(
 
                     if slot != u32::MAX {
                         vm.heap.set_slot(obj_id, slot as usize, val);
-                        if slot < 64 {
-                            vm.mark_field_dirty(obj_id, slot);
-                        }
-                    }
-                    if slot >= 64 {
+                    } else {
                         if let Some((_, _, field_name)) = dex.get_field(insn.index) {
                             if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
                                 if let Some(entry) = fields.get_mut(field_name) {
@@ -1076,11 +1065,9 @@ fn execute_method_internal(
                     let val = frame.get_wide(insn.va);
                     let obj_id = frame.get_reg(insn.vb);
                     let slot = field_slot(vm, dex, insn.index)?;
-                    if slot != u32::MAX && slot < 63 {
+                    if slot != u32::MAX {
                         vm.heap.set_slot(obj_id, slot as usize, val as u32);
                         vm.heap.set_slot(obj_id, slot as usize + 1, (val >> 32) as u32);
-                        vm.mark_field_dirty(obj_id, slot);
-                        vm.mark_field_dirty(obj_id, slot + 1);
                     } else if let Some((_, _, field_name)) = dex.get_field(insn.index) {
                     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
                         let low = (val & 0xffffffff) as u32;
@@ -1934,11 +1921,10 @@ fn try_inline_tiny(vm: &mut Vm, dex: &DexFile, code: &CodeItem, call_args: &[u32
                     Ok(s) => s,
                     Err(e) => return Some(Err(e)),
                 };
-                if slot == u32::MAX || slot >= 64 {
+                if slot == u32::MAX {
                     return None;
                 }
                 vm.heap.set_slot(obj_id, slot as usize, regs[insn.va as usize]);
-                vm.mark_field_dirty(obj_id, slot);
             }
             Opcode::IputWide => {
                 let obj_id = regs[insn.vb as usize];
@@ -1946,13 +1932,11 @@ fn try_inline_tiny(vm: &mut Vm, dex: &DexFile, code: &CodeItem, call_args: &[u32
                     Ok(s) => s,
                     Err(e) => return Some(Err(e)),
                 };
-                if slot == u32::MAX || slot >= 63 {
+                if slot == u32::MAX {
                     return None;
                 }
                 vm.heap.set_slot(obj_id, slot as usize, regs[insn.va as usize]);
                 vm.heap.set_slot(obj_id, slot as usize + 1, regs[insn.va as usize + 1]);
-                vm.mark_field_dirty(obj_id, slot);
-                vm.mark_field_dirty(obj_id, slot + 1);
             }
             Opcode::Sget | Opcode::SgetObject | Opcode::SgetBoolean | Opcode::SgetByte | Opcode::SgetChar | Opcode::SgetShort => {
                 match sget_value(vm, dex, insn.index) {

@@ -848,10 +848,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => "Ljava/lang/Object;".to_string(),
             };
-            let new_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: class_desc.clone(),
-                fields: crate::fast_hash::FastHashMap::default().into(),
-            });
+            let new_id = ctx.vm.alloc_instance(&class_desc, crate::vm::InstanceFields::default());
             if invoke_instance_method(ctx.vm, new_id, "<init>", &[]).is_err() {
                 let _ = crate::native::invoke_native(
                     ctx.vm,
