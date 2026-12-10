@@ -440,7 +440,7 @@ pub fn execute_method(
     crate::threading::acquire();
     crate::vm::exec_enter(vm);
 
-    if vm.call_depth > vm.max_stack_depth {
+    if vm.call_stack.len() > vm.max_stack_depth {
         crate::vm::exec_exit();
         crate::threading::release();
         return Err(format!("StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name));
@@ -448,7 +448,7 @@ pub fn execute_method(
     let debug_info_off = code.debug_info_off;
     vm.push_frame(class_name, method_name, debug_info_off);
     if vm.verbose.class {
-        eprintln!("[Invoke {} {}.{}]", vm.call_depth, class_name, method_name);
+        eprintln!("[Invoke {} {}.{}]", vm.call_stack.len(), class_name, method_name);
     }
     let res = execute_method_internal(vm, dex, class_name, method_name, proto, code, CallArgs::Contiguous(args), None);
     vm.pop_frame();
@@ -468,12 +468,12 @@ fn execute_method_nested(
     args: CallArgs,
     pre: Option<&crate::opcode::PredecodedCode>,
 ) -> Result<u64, String> {
-    if vm.call_depth > vm.max_stack_depth {
+    if vm.call_stack.len() > vm.max_stack_depth {
         return Err(format!("StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name));
     }
     vm.push_frame(class_name, method_name, code.debug_info_off);
     if vm.verbose.class {
-        eprintln!("[Invoke {} {}.{}]", vm.call_depth, class_name, method_name);
+        eprintln!("[Invoke {} {}.{}]", vm.call_stack.len(), class_name, method_name);
     }
     let res = execute_method_internal(vm, dex, class_name, method_name, proto, code, args, pre);
     vm.pop_frame();
@@ -518,16 +518,15 @@ fn execute_method_internal(
             }
         }
     }
-    vm.reg_stacks.push((frame.registers.as_ptr() as usize, frame.registers.len()));
+    if let Some(top) = vm.call_stack.last_mut() {
+        top.reg_ptr = frame.registers.as_ptr() as usize;
+        top.reg_len = frame.registers.len();
+    }
     let mut fault_pc = 0usize;
     let result = (|| -> Result<u64, String> {
-        let mut insn_idx = if frame.pc < pre.pc_to_idx.len() {
-            pre.pc_to_idx[frame.pc] as usize
-        } else {
-            0
-        };
+        let mut insn_idx = 0usize;
         let mut gc_counter = 8192u32;
-        let mut pc = frame.pc;
+        let mut pc = 0usize;
         let profiling = vm.profiling;
         while insn_idx < pre.insns.len() {
             gc_counter -= 1;
@@ -1905,13 +1904,6 @@ fn execute_method_internal(
         }
         res => res,
     };
-    let own = (frame.registers.as_ptr() as usize, frame.registers.len());
-
-    if vm.reg_stacks.last() == Some(&own) {
-        vm.reg_stacks.pop();
-    } else if let Some(pos) = vm.reg_stacks.iter().rposition(|&p| p == own) {
-        vm.reg_stacks.remove(pos);
-    }
     let regs = std::mem::take(&mut frame.registers);
     vm.release_registers(regs);
     res
@@ -2097,6 +2089,15 @@ fn try_inline_tiny(vm: &mut Vm, dex: &DexFile, code: &CodeItem, baked_pre: Optio
         Some(pre) => pre,
         None => code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns)),
     };
+    let bucket = match code.registers_size {
+        0..=8 => 8,
+        9..=16 => 16,
+        17..=32 => 32,
+        _ => 64,
+    };
+    if pre.max_reg as usize + 1 >= bucket {
+        return None;
+    }
     if let Some(plan) = pre.tiny_plan.get().filter(|plan| plan.generation == vm.cache_tag) {
         if !plan.supported {
             return None;
@@ -2385,10 +2386,7 @@ fn execute_target(
                 call_args,
                 target_pre,
             ) {
-                Ok(res) => {
-                    vm.return_val = res;
-                    Ok(None)
-                }
+                Ok(_) => Ok(None),
                 Err(err) => {
                     if let Some(ex_id) = vm.caught_exception {
                         let ex_class = match vm.heap.get(ex_id) {

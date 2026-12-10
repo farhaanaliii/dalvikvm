@@ -1141,17 +1141,17 @@ impl<'a> CallFrame<'a> {
     // Register allocation is padded past the highest register operand in
     // the predecoded code, so operand registers are always in bounds.
     #[inline(always)]
-    pub fn get_reg(&self, reg: impl Into<u32>) -> u32 {
+    pub(crate) fn get_reg(&self, reg: impl Into<u32>) -> u32 {
         unsafe { *self.registers.get_unchecked(reg.into() as usize) }
     }
 
     #[inline(always)]
-    pub fn set_reg(&mut self, reg: impl Into<u32>, val: u32) {
+    pub(crate) fn set_reg(&mut self, reg: impl Into<u32>, val: u32) {
         unsafe { *self.registers.get_unchecked_mut(reg.into() as usize) = val; }
     }
 
     #[inline(always)]
-    pub fn get_wide(&self, reg: impl Into<u32>) -> u64 {
+    pub(crate) fn get_wide(&self, reg: impl Into<u32>) -> u64 {
         let r = reg.into() as usize;
         let low = unsafe { *self.registers.get_unchecked(r) } as u64;
         let high = unsafe { *self.registers.get_unchecked(r + 1) } as u64;
@@ -1159,7 +1159,7 @@ impl<'a> CallFrame<'a> {
     }
 
     #[inline(always)]
-    pub fn set_wide(&mut self, reg: impl Into<u32>, val: u64) {
+    pub(crate) fn set_wide(&mut self, reg: impl Into<u32>, val: u64) {
         let r = reg.into() as usize;
         unsafe {
             *self.registers.get_unchecked_mut(r) = val as u32;
@@ -1182,6 +1182,8 @@ pub struct CallStackFrame {
     pub method_name: *const str,
     pub pc: usize,
     pub debug_info_off: u32,
+    pub reg_ptr: usize,
+    pub reg_len: usize,
 }
 
 impl CallStackFrame {
@@ -1734,7 +1736,6 @@ impl AsRef<[u8]> for SharedBytes {
 #[derive(Default)]
 pub struct ExecState {
     pub call_stack: Vec<CallStackFrame>,
-    pub call_depth: usize,
     pub return_val: u64,
     pub caught_exception: Option<ObjectId>,
 }
@@ -1774,7 +1775,6 @@ pub struct Vm {
     pub return_val: u64,
     pub caught_exception: Option<ObjectId>,
     pub stdout_buffer: Option<String>,
-    pub call_depth: usize,
     pub max_stack_depth: usize,
     pub max_heap_bytes: usize,
     pub verbose: VerboseFlags,
@@ -1804,7 +1804,6 @@ pub struct Vm {
     pub zip_dirs: FastHashMap<String, Option<Arc<ZipDir>>>,
     pub profiling: bool,
     pub profiler: VmProfiler,
-    pub reg_stacks: Vec<(usize, usize)>,
     pub monitors: FastHashMap<ObjectId, (u64, u32)>,
     pub weak_refs: Vec<ObjectId>,
     pub gc_suppress: usize,
@@ -2213,7 +2212,6 @@ impl Vm {
             return_val: 0,
             caught_exception: None,
             stdout_buffer: None,
-            call_depth: 0,
             max_stack_depth: 1000,
             max_heap_bytes: 256 * 1024 * 1024,
             verbose: VerboseFlags::default(),
@@ -2243,7 +2241,6 @@ impl Vm {
             zip_dirs: FastHashMap::default(),
             profiling: std::env::var("DALVIKVM_PROFILE").is_ok(),
             profiler: VmProfiler::default(),
-            reg_stacks: Vec::new(),
             monitors: FastHashMap::default(),
             weak_refs: Vec::new(),
             gc_suppress: 0,
@@ -2260,7 +2257,6 @@ impl Vm {
         if self.exec_owner != 0 {
             let state = ExecState {
                 call_stack: std::mem::take(&mut self.call_stack),
-                call_depth: self.call_depth,
                 return_val: self.return_val,
                 caught_exception: self.caught_exception.take(),
             };
@@ -2268,12 +2264,10 @@ impl Vm {
         }
         if let Some(state) = self.exec_states.remove(&me) {
             self.call_stack = state.call_stack;
-            self.call_depth = state.call_depth;
             self.return_val = state.return_val;
             self.caught_exception = state.caught_exception;
         } else {
             self.call_stack = Vec::new();
-            self.call_depth = 0;
             self.return_val = 0;
             self.caught_exception = None;
         }
@@ -2400,8 +2394,11 @@ impl Vm {
         for &id in &self.heap.recent {
             push(id, &mut stack, &mut marked);
         }
-        for &(ptr, len) in &self.reg_stacks {
-            let regs = unsafe { std::slice::from_raw_parts(ptr as *const u32, len) };
+        for frame in self.call_stack.iter().chain(self.exec_states.values().flat_map(|state| state.call_stack.iter())) {
+            if frame.reg_len == 0 {
+                continue;
+            }
+            let regs = unsafe { std::slice::from_raw_parts(frame.reg_ptr as *const u32, frame.reg_len) };
             for &id in regs {
                 push(id, &mut stack, &mut marked);
             }
@@ -3085,15 +3082,15 @@ impl Vm {
     }
 
     #[inline(always)]
-    #[inline(always)]
     pub fn push_frame(&mut self, class_name: &str, method_name: &str, debug_info_off: u32) {
         self.call_stack.push(CallStackFrame {
             class_name: class_name as *const str,
             method_name: method_name as *const str,
             pc: 0,
             debug_info_off,
+            reg_ptr: 0,
+            reg_len: 0,
         });
-        self.call_depth += 1;
     }
 
     #[inline(always)]
@@ -3106,7 +3103,6 @@ impl Vm {
     #[inline(always)]
     pub fn pop_frame(&mut self) {
         self.call_stack.pop();
-        self.call_depth -= 1;
     }
 
     pub fn record_exception_trace(&mut self, ex_id: ObjectId) {
