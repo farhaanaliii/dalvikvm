@@ -289,10 +289,12 @@ fn coll_index(name: &str) -> Option<(u8, usize)> {
 }
 
 impl InstanceFields {
+    #[inline(always)]
     pub fn get_declared(&self, slot: usize) -> Option<u32> {
         self.declared.get(slot).copied()
     }
 
+    #[inline(always)]
     pub fn set_declared(&mut self, slot: usize, val: u32) {
         if slot >= self.declared.len() {
             self.declared.resize(slot + 1, 0);
@@ -650,6 +652,7 @@ impl Heap {
     }
 
     #[inline(always)]
+    #[inline(always)]
     pub fn get_slot(&self, id: ObjectId, slot: usize) -> Option<u32> {
         match self.get(id) {
             Some(DalvikObject::Instance { fields, .. }) => fields.get_declared(slot),
@@ -896,6 +899,7 @@ impl Heap {
         Ok(())
     }
 
+    #[inline(always)]
     #[inline(always)]
     pub fn set_slot(&mut self, id: ObjectId, slot: usize, val: u32) {
         if let Some(DalvikObject::Instance { fields, .. }) = self.get_mut(id) {
@@ -3095,6 +3099,7 @@ impl Vm {
     }
 
     #[inline(always)]
+    #[inline(always)]
     pub fn push_frame(&mut self, class_name: &str, method_name: &str, debug_info_off: u32) {
         self.call_stack.push(CallStackFrame {
             class_name: class_name as *const str,
@@ -3102,7 +3107,7 @@ impl Vm {
             pc: 0,
             debug_info_off,
         });
-        self.call_depth = self.call_stack.len();
+        self.call_depth += 1;
     }
 
     #[inline(always)]
@@ -3115,7 +3120,7 @@ impl Vm {
     #[inline(always)]
     pub fn pop_frame(&mut self) {
         self.call_stack.pop();
-        self.call_depth = self.call_stack.len();
+        self.call_depth -= 1;
     }
 
     pub fn record_exception_trace(&mut self, ex_id: ObjectId) {
