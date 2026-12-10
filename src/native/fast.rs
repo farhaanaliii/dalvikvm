@@ -7,8 +7,9 @@ pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>)
         ("java/lang/Object", "<init>") => Some(fast_object_init),
         ("java/lang/Object", "getClass") => Some(fast_object_get_class),
         ("java/lang/System", "arraycopy") => Some(fast_system_arraycopy),
-        ("java/lang/Enum", "compareTo") => Some(fast_enum_compare_to),
-        ("java/lang/Enum", "ordinal") => Some(fast_enum_ordinal),
+        ("java/lang/Enum", "compareTo") if sig == Some("(Ljava/lang/Enum;)I") => Some(fast_enum_compare_to),
+        ("java/lang/Enum", "ordinal") if sig == Some("()I") => Some(fast_enum_ordinal),
+        ("java/lang/Enum", "name") | ("java/lang/Enum", "toString") if sig == Some("()Ljava/lang/String;") => Some(fast_enum_name),
         ("java/lang/Math", "min") if sig == Some("(II)I") => Some(fast_math_min_int),
         ("java/lang/Math", "max") if sig == Some("(II)I") => Some(fast_math_max_int),
         ("java/lang/Math", "abs") if sig == Some("(I)I") => Some(fast_math_abs_int),
@@ -109,6 +110,20 @@ pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>)
         ("java/lang/Integer", "valueOf") if sig == Some("(I)Ljava/lang/Integer;") => Some(fast_integer_value_of),
         ("java/lang/Integer", "compareTo") if sig == Some("(Ljava/lang/Integer;)I") => Some(fast_integer_compare_to),
         ("java/lang/Integer", "intValue") if sig == Some("()I") => Some(fast_integer_int_value),
+        ("java/lang/Long", "valueOf") if sig == Some("(J)Ljava/lang/Long;") => Some(fast_long_value_of),
+        ("java/lang/Long", "longValue") if sig == Some("()J") => Some(fast_long_long_value),
+        ("java/lang/Boolean", "valueOf") if sig == Some("(Z)Ljava/lang/Boolean;") => Some(fast_boolean_value_of),
+        ("java/lang/Boolean", "booleanValue") if sig == Some("()Z") => Some(fast_wrapper_value),
+        ("java/lang/Byte", "valueOf") if sig == Some("(B)Ljava/lang/Byte;") => Some(fast_byte_value_of),
+        ("java/lang/Byte", "byteValue") if sig == Some("()B") => Some(fast_byte_byte_value),
+        ("java/lang/Short", "valueOf") if sig == Some("(S)Ljava/lang/Short;") => Some(fast_short_value_of),
+        ("java/lang/Short", "shortValue") if sig == Some("()S") => Some(fast_short_short_value),
+        ("java/lang/Character", "valueOf") if sig == Some("(C)Ljava/lang/Character;") => Some(fast_character_value_of),
+        ("java/lang/Character", "charValue") if sig == Some("()C") => Some(fast_character_char_value),
+        ("java/lang/Float", "valueOf") if sig == Some("(F)Ljava/lang/Float;") => Some(fast_float_value_of),
+        ("java/lang/Float", "floatValue") if sig == Some("()F") => Some(fast_wrapper_value),
+        ("java/lang/Double", "valueOf") if sig == Some("(D)Ljava/lang/Double;") => Some(fast_double_value_of),
+        ("java/lang/Double", "doubleValue") if sig == Some("()D") => Some(fast_long_long_value),
         ("java/util/BitSet", "get") if sig == Some("(I)Z") => Some(fast_bit_set_get),
         ("java/util/Collections", "unmodifiableList") if sig == Some("(Ljava/util/List;)Ljava/util/List;") => Some(fast_unmodifiable_list),
         ("java/util/Collections$UnmodifiableList", "size") if sig == Some("()I") => Some(fast_unmodifiable_list_size),
@@ -329,6 +344,100 @@ fn fast_integer_compare_to(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Str
 fn fast_integer_int_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     match vm.heap.get(args.first().copied().unwrap_or(0)) {
         Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.get("value").copied().unwrap_or(0) as u64)),
+        _ => Ok(Some(0)),
+    }
+}
+
+fn wrapper_value_of(vm: &mut Vm, class: &'static str, low: u32, high: Option<u32>, cacheable: bool) -> Result<Option<u64>, String> {
+    let bits = (low as u64) | ((high.unwrap_or(0) as u64) << 32);
+    let cache_key = (class, bits);
+    if cacheable {
+        if let Some(&cached) = vm.heap.valueof_cache.get(&cache_key) {
+            return Ok(Some(cached as u64));
+        }
+    }
+    let id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name(class),
+        fields: InstanceFields::wrapper(low, high),
+    });
+    if cacheable {
+        vm.heap.valueof_cache.insert(cache_key, id);
+    }
+    Ok(Some(id as u64))
+}
+
+fn fast_long_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let low = args.first().copied().unwrap_or(0);
+    let high = args.get(1).copied().unwrap_or(0);
+    let bits = (low as u64) | ((high as u64) << 32);
+    wrapper_value_of(vm, "Ljava/lang/Long;", low, Some(high), (-128..=127).contains(&(bits as i64)))
+}
+
+fn fast_boolean_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let val = if args.first().copied().unwrap_or(0) != 0 { 1 } else { 0 };
+    wrapper_value_of(vm, "Ljava/lang/Boolean;", val, None, true)
+}
+
+fn fast_byte_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let val = (args.first().copied().unwrap_or(0) as i8 as u8) as u32;
+    wrapper_value_of(vm, "Ljava/lang/Byte;", val, None, true)
+}
+
+fn fast_short_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let val = (args.first().copied().unwrap_or(0) as i16 as u16) as u32;
+    wrapper_value_of(vm, "Ljava/lang/Short;", val, None, val <= 127 || val >= 65408)
+}
+
+fn fast_character_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let val = args.first().copied().unwrap_or(0);
+    wrapper_value_of(vm, "Ljava/lang/Character;", val, None, val <= 127)
+}
+
+fn fast_float_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    wrapper_value_of(vm, "Ljava/lang/Float;", args.first().copied().unwrap_or(0), None, false)
+}
+
+fn fast_double_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let low = args.first().copied().unwrap_or(0);
+    let high = args.get(1).copied().unwrap_or(0);
+    wrapper_value_of(vm, "Ljava/lang/Double;", low, Some(high), false)
+}
+
+fn fast_wrapper_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    match vm.heap.get(args.first().copied().unwrap_or(0)) {
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.get("value").copied().unwrap_or(0) as u64)),
+        _ => Ok(Some(0)),
+    }
+}
+
+fn fast_long_long_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    match vm.heap.get(args.first().copied().unwrap_or(0)) {
+        Some(DalvikObject::Instance { fields, .. }) => {
+            let low = fields.get("value").copied().unwrap_or(0) as u64;
+            let high = fields.get("value_high").copied().unwrap_or(0) as u64;
+            Ok(Some(low | (high << 32)))
+        }
+        _ => Ok(Some(0)),
+    }
+}
+
+fn fast_byte_byte_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    match vm.heap.get(args.first().copied().unwrap_or(0)) {
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some((fields.get("value").copied().unwrap_or(0) as u8) as u64)),
+        _ => Ok(Some(0)),
+    }
+}
+
+fn fast_short_short_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    match vm.heap.get(args.first().copied().unwrap_or(0)) {
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some((fields.get("value").copied().unwrap_or(0) as i16 as u16) as u64)),
+        _ => Ok(Some(0)),
+    }
+}
+
+fn fast_character_char_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    match vm.heap.get(args.first().copied().unwrap_or(0)) {
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some((fields.get("value").copied().unwrap_or(0) as u16) as u64)),
         _ => Ok(Some(0)),
     }
 }
@@ -968,6 +1077,15 @@ fn fast_enum_compare_to(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String
         _ => 0,
     };
     Ok(Some((a_ord - b_ord) as u32 as u64))
+}
+
+fn fast_enum_name(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let name = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("name").copied().unwrap_or(0),
+        _ => 0,
+    };
+    Ok(Some(name as u64))
 }
 
 fn fast_enum_ordinal(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
