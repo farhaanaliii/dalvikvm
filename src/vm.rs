@@ -98,32 +98,75 @@ fn class_name_table() -> &'static std::sync::RwLock<FastHashMap<Arc<str>, u32>> 
     TABLE.get_or_init(|| std::sync::RwLock::new(FastHashMap::default()))
 }
 
+thread_local! {
+    static CLASS_INTERN_CACHE: std::cell::RefCell<Box<[Option<(Arc<str>, u32)>; 256]>> = std::cell::RefCell::new(Box::new([const { None }; 256]));
+    static STRING_INTERN_CACHE: std::cell::RefCell<Box<[Option<Arc<str>>; 256]>> = std::cell::RefCell::new(Box::new([const { None }; 256]));
+}
+
+#[inline(always)]
+fn intern_cache_idx(name: &str) -> usize {
+    ((name.as_ptr() as usize >> 4) ^ name.len().wrapping_mul(0x9e3779b1)) & 255
+}
+
 pub fn intern_class_id(name: &str) -> u32 {
+    let idx = intern_cache_idx(name);
+    if let Some(id) = CLASS_INTERN_CACHE.with(|cache| {
+        let cache = cache.borrow();
+        match &cache[idx] {
+            Some((stored, id)) if &**stored == name => Some(*id),
+            _ => None,
+        }
+    }) {
+        return id;
+    }
     let table = class_name_table();
-    if let Some(&id) = table.read().unwrap().get(name) {
-        return id;
-    }
-    let mut write = table.write().unwrap();
-    if let Some(&id) = write.get(name) {
-        return id;
-    }
-    let id = write.len() as u32 + 1;
-    write.insert(Arc::from(name), id);
+    let (stored, id) = {
+        if let Some((stored, &id)) = table.read().unwrap().get_key_value(name) {
+            (stored.clone(), id)
+        } else {
+            let mut write = table.write().unwrap();
+            if let Some((stored, &id)) = write.get_key_value(name) {
+                (stored.clone(), id)
+            } else {
+                let stored: Arc<str> = Arc::from(name);
+                let id = write.len() as u32 + 1;
+                write.insert(stored.clone(), id);
+                (stored, id)
+            }
+        }
+    };
+    CLASS_INTERN_CACHE.with(|cache| cache.borrow_mut()[idx] = Some((stored, id)));
     id
 }
 
 pub fn intern_class_name(name: &str) -> Arc<str> {
+    let idx = intern_cache_idx(name);
+    if let Some(stored) = CLASS_INTERN_CACHE.with(|cache| {
+        let cache = cache.borrow();
+        match &cache[idx] {
+            Some((stored, _)) if &**stored == name => Some(stored.clone()),
+            _ => None,
+        }
+    }) {
+        return stored;
+    }
     let table = class_name_table();
-    if let Some((stored, _)) = table.read().unwrap().get_key_value(name) {
-        return stored.clone();
-    }
-    let mut write = table.write().unwrap();
-    if let Some((stored, _)) = write.get_key_value(name) {
-        return stored.clone();
-    }
-    let stored: Arc<str> = Arc::from(name);
-    let id = write.len() as u32 + 1;
-    write.insert(stored.clone(), id);
+    let (stored, id) = {
+        if let Some((stored, &id)) = table.read().unwrap().get_key_value(name) {
+            (stored.clone(), id)
+        } else {
+            let mut write = table.write().unwrap();
+            if let Some((stored, &id)) = write.get_key_value(name) {
+                (stored.clone(), id)
+            } else {
+                let stored: Arc<str> = Arc::from(name);
+                let id = write.len() as u32 + 1;
+                write.insert(stored.clone(), id);
+                (stored, id)
+            }
+        }
+    };
+    CLASS_INTERN_CACHE.with(|cache| cache.borrow_mut()[idx] = Some((stored.clone(), id)));
     stored
 }
 
@@ -133,16 +176,32 @@ fn string_table() -> &'static std::sync::RwLock<FastHashMap<Arc<str>, ()>> {
 }
 
 pub fn intern_string(name: &str) -> Arc<str> {
+    let idx = intern_cache_idx(name);
+    if let Some(stored) = STRING_INTERN_CACHE.with(|cache| {
+        let cache = cache.borrow();
+        match &cache[idx] {
+            Some(stored) if &**stored == name => Some(stored.clone()),
+            _ => None,
+        }
+    }) {
+        return stored;
+    }
     let table = string_table();
-    if let Some((stored, _)) = table.read().unwrap().get_key_value(name) {
-        return stored.clone();
-    }
-    let mut write = table.write().unwrap();
-    if let Some((stored, _)) = write.get_key_value(name) {
-        return stored.clone();
-    }
-    let stored: Arc<str> = Arc::from(name);
-    write.insert(stored.clone(), ());
+    let stored = {
+        if let Some((stored, _)) = table.read().unwrap().get_key_value(name) {
+            stored.clone()
+        } else {
+            let mut write = table.write().unwrap();
+            if let Some((stored, _)) = write.get_key_value(name) {
+                stored.clone()
+            } else {
+                let stored: Arc<str> = Arc::from(name);
+                write.insert(stored.clone(), ());
+                stored
+            }
+        }
+    };
+    STRING_INTERN_CACHE.with(|cache| cache.borrow_mut()[idx] = Some(stored.clone()));
     stored
 }
 
@@ -548,7 +607,19 @@ impl Heap {
                     static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
                     *ID.get_or_init(|| intern_class_id("Ljava/lang/Class;"))
                 }
-                DalvikObject::Array { element_type, .. } => intern_class_id(&format!("[{}", element_type)),
+                DalvikObject::Array { element_type, .. } => match &**element_type {
+                    "B" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[B")) }
+                    "C" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[C")) }
+                    "I" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[I")) }
+                    "J" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[J")) }
+                    "Z" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[Z")) }
+                    "S" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[S")) }
+                    "F" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[F")) }
+                    "D" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[D")) }
+                    "Ljava/lang/String;" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[Ljava/lang/String;")) }
+                    "Ljava/lang/Object;" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[Ljava/lang/Object;")) }
+                    _ => intern_class_id(&format!("[{}", element_type)),
+                },
                 _ => 0,
             }
         };
