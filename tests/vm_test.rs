@@ -47,7 +47,7 @@ fn test_exception_formatting_with_cause_chain() {
     vm.push_frame("Ljava/io/FileInputStream;", "open", 0);
     vm.update_top_pc(12);
     let cause_msg = vm.heap.alloc_string("file not found");
-    let mut cause_fields = std::collections::HashMap::new();
+    let mut cause_fields = dalvikvm::fast_hash::FastHashMap::default();
     cause_fields.insert("detailMessage".to_string(), cause_msg);
     let cause_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: "Ljava/io/FileNotFoundException;".to_string(),
@@ -60,7 +60,7 @@ fn test_exception_formatting_with_cause_chain() {
     vm.push_frame("Lcom/android/apksigner/ApkSignerTool;", "main", 0);
     vm.update_top_pc(88);
     let outer_msg = vm.heap.alloc_string("failed to sign");
-    let mut outer_fields = std::collections::HashMap::new();
+    let mut outer_fields = dalvikvm::fast_hash::FastHashMap::default();
     outer_fields.insert("detailMessage".to_string(), outer_msg);
     outer_fields.insert("cause".to_string(), cause_id);
     let outer_id = vm.heap.alloc(DalvikObject::Instance {
