@@ -407,7 +407,9 @@ fn execute_method_internal(
     args: &[u32],
 ) -> Result<u64, String> {
     let reg_count = code.registers_size as usize;
-    let registers = vm.acquire_registers(reg_count);
+    let ins_count = code.ins_size as usize;
+    let start_reg = reg_count.saturating_sub(ins_count);
+    let registers = vm.acquire_registers_zero_locals(reg_count, start_reg);
     let mut frame = CallFrame::new(
         class_name,
         method_name,
@@ -416,13 +418,13 @@ fn execute_method_internal(
         registers,
     );
 
-    let ins_count = frame.code.ins_size as usize;
-    let start_reg = reg_count.saturating_sub(ins_count);
-
     for (i, &arg) in args.iter().enumerate() {
         if start_reg + i < reg_count {
             frame.registers[start_reg + i] = arg;
         }
+    }
+    if start_reg + args.len() < reg_count {
+        frame.registers[start_reg + args.len()..reg_count].fill(0);
     }
 
     vm.reg_stacks.push((frame.registers.as_ptr() as usize, frame.registers.len()));

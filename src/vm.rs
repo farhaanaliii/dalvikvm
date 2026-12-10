@@ -3329,6 +3329,10 @@ impl Vm {
         crate::threading::acquire_registers(size)
     }
 
+    pub fn acquire_registers_zero_locals(&mut self, size: usize, zero_count: usize) -> crate::threading::RegSlice {
+        crate::threading::acquire_registers_zero_locals(size, zero_count)
+    }
+
     #[inline]
     pub fn release_registers(&mut self, regs: crate::threading::RegSlice) {
         crate::threading::release_registers(regs);

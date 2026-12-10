@@ -30,7 +30,7 @@ impl RegisterArena {
         Self { chunks: Vec::new(), used: Vec::new(), cur: 0 }
     }
 
-    fn acquire(&mut self, size: usize) -> RegSlice {
+    fn acquire(&mut self, size: usize, zero_count: usize) -> RegSlice {
         if size == 0 {
             return RegSlice::default();
         }
@@ -50,7 +50,7 @@ impl RegisterArena {
         let start = self.used[self.cur];
         self.used[self.cur] += size;
         let ptr = unsafe { self.chunks[self.cur].as_mut_ptr().add(start) };
-        unsafe { std::ptr::write_bytes(ptr, 0, size) };
+        unsafe { std::ptr::write_bytes(ptr, 0, zero_count.min(size)) };
         RegSlice { ptr, len: size }
     }
 
@@ -105,7 +105,11 @@ impl std::ops::DerefMut for RegSlice {
 }
 
 pub fn acquire_registers(size: usize) -> RegSlice {
-    REGISTER_ARENA.with(|arena| arena.borrow_mut().acquire(size))
+    REGISTER_ARENA.with(|arena| arena.borrow_mut().acquire(size, size))
+}
+
+pub fn acquire_registers_zero_locals(size: usize, zero_count: usize) -> RegSlice {
+    REGISTER_ARENA.with(|arena| arena.borrow_mut().acquire(size, zero_count))
 }
 
 pub fn release_registers(regs: RegSlice) {
