@@ -1046,12 +1046,13 @@ pub struct Vm {
     pub verbose: VerboseFlags,
     pub properties: HashMap<String, String>,
     pub initialized_classes: FastHashSet<String>,
+    pub initialized_cache: Box<[Option<Arc<str>>; 512]>,
     pub enum_values: HashMap<String, Vec<ObjectId>>,
     pub call_stack: Vec<CallStackFrame>,
     pub exception_traces: FastHashMap<ObjectId, Vec<StackFrameInfo>>,
     pub inline_cache: FastHashMap<(usize, usize), InlineCacheEntry>,
     pub register_pool: Vec<Vec<u32>>,
-    pub method_cache: FastHashMap<(String, String, String, Option<String>), ResolvedMethodTarget>,
+    pub method_cache: FastHashMap<u64, Vec<(String, String, String, Option<String>, ResolvedMethodTarget)>>,
     pub open_files: FastHashMap<u32, std::fs::File>,
     pub interned_strings: FastHashMap<String, ObjectId>,
     pub unimplemented_natives: FastHashMap<String, UnimplementedNativeInfo>,
@@ -1432,6 +1433,7 @@ impl Vm {
             verbose: VerboseFlags::default(),
             properties: props,
             initialized_classes: FastHashSet::default(),
+            initialized_cache: Box::new(std::array::from_fn(|_| None)),
             enum_values,
             call_stack: Vec::new(),
             exception_traces: FastHashMap::default(),
@@ -2600,14 +2602,37 @@ impl Vm {
         if self.profiling {
             self.profiler.resolve_method_calls += 1;
         }
+        let key_hash = {
+            use std::hash::Hasher;
+            let mut hasher = crate::fast_hash::FxHasher::default();
+            hasher.write(class_name.as_bytes());
+            hasher.write_u8(0xff);
+            hasher.write(target_class.as_bytes());
+            hasher.write_u8(0xff);
+            hasher.write(method_name.as_bytes());
+            hasher.write_u8(0xff);
+            if let Some(sig) = signature {
+                hasher.write(sig.as_bytes());
+            }
+            hasher.finish()
+        };
+        if let Some(entries) = self.method_cache.get(&key_hash) {
+            for entry in entries {
+                if entry.0 == class_name && entry.1 == target_class && entry.2 == method_name && entry.3.as_deref() == signature {
+                    return entry.4.clone();
+                }
+            }
+        }
         let key = (
             class_name.to_string(),
             target_class.to_string(),
             method_name.to_string(),
             signature.map(|s| s.to_string()),
         );
-        if let Some(target) = self.method_cache.get(&key) {
-            return target.clone();
+        macro_rules! cache_insert {
+            ($res:expr) => {
+                self.method_cache.entry(key_hash).or_default().push((key.0.clone(), key.1.clone(), key.2.clone(), key.3.clone(), $res))
+            };
         }
 
         let override_class = if crate::native::is_native_override_class(class_name) {
@@ -2619,7 +2644,7 @@ impl Vm {
         };
         if let Some(oc) = override_class {
             let res = ResolvedMethodTarget::Native(oc.to_string());
-            self.method_cache.insert(key, res.clone());
+            cache_insert!(res.clone());
             return res;
         }
 
@@ -2640,7 +2665,7 @@ impl Vm {
                     code,
                     proto: Arc::new(proto),
                 };
-                self.method_cache.insert(key, res.clone());
+                cache_insert!(res.clone());
                 return res;
             }
         }
@@ -2648,20 +2673,20 @@ impl Vm {
         let clean = crate::native::common::clean_class_name(class_name);
         if let Some(fast_fn) = crate::native::fast::find_fast_native(clean, method_name, signature) {
             let res = ResolvedMethodTarget::FastNative(fast_fn);
-            self.method_cache.insert(key, res.clone());
+            cache_insert!(res.clone());
             return res;
         }
 
         if crate::native::is_native_class(class_name) {
             let res = ResolvedMethodTarget::Native(class_name.to_string());
-            self.method_cache.insert(key, res.clone());
+            cache_insert!(res.clone());
             return res;
         }
         if crate::native::common::clean_class_name(target_class) != "java/lang/Object"
             && crate::native::is_native_class(target_class)
         {
             let res = ResolvedMethodTarget::Native(target_class.to_string());
-            self.method_cache.insert(key, res.clone());
+            cache_insert!(res.clone());
             return res;
         }
 
@@ -2671,7 +2696,7 @@ impl Vm {
         while visited.insert(curr_check.to_string()) {
             if crate::native::is_native_class(curr_check.as_ref()) {
                 let res = ResolvedMethodTarget::Native(curr_check.to_string());
-                self.method_cache.insert(key, res.clone());
+                cache_insert!(res.clone());
                 return res;
             }
             let mut next_super = None;
@@ -2703,12 +2728,12 @@ impl Vm {
 
         if crate::native::is_native_class(target_class) {
             let res = ResolvedMethodTarget::Native(target_class.to_string());
-            self.method_cache.insert(key, res.clone());
+            cache_insert!(res.clone());
             return res;
         }
 
         let res = ResolvedMethodTarget::NotFound;
-        self.method_cache.insert(key, res.clone());
+        cache_insert!(res.clone());
         res
     }
 
