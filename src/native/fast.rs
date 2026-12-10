@@ -12,6 +12,28 @@ pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>)
         ("java/lang/Math", "min") if sig == Some("(II)I") => Some(fast_math_min_int),
         ("java/lang/Math", "max") if sig == Some("(II)I") => Some(fast_math_max_int),
         ("java/lang/Math", "abs") if sig == Some("(I)I") => Some(fast_math_abs_int),
+        ("java/lang/Math", "min") if sig == Some("(JJ)J") => Some(fast_math_min_long),
+        ("java/lang/Math", "max") if sig == Some("(JJ)J") => Some(fast_math_max_long),
+        ("java/lang/Math", "abs") if sig == Some("(J)J") => Some(fast_math_abs_long),
+        ("java/lang/Math", "min") if sig == Some("(FF)F") => Some(fast_math_min_float),
+        ("java/lang/Math", "max") if sig == Some("(FF)F") => Some(fast_math_max_float),
+        ("java/lang/Math", "abs") if sig == Some("(F)F") => Some(fast_math_abs_float),
+        ("java/lang/Math", "min") if sig == Some("(DD)D") => Some(fast_math_min_double),
+        ("java/lang/Math", "max") if sig == Some("(DD)D") => Some(fast_math_max_double),
+        ("java/lang/Math", "abs") if sig == Some("(D)D") => Some(fast_math_abs_double),
+        ("java/lang/Math", "sqrt") if sig == Some("(D)D") => Some(fast_math_sqrt),
+        ("java/lang/Math", "ceil") if sig == Some("(D)D") => Some(fast_math_ceil),
+        ("java/lang/Math", "floor") if sig == Some("(D)D") => Some(fast_math_floor),
+        ("java/lang/Math", "round") if sig == Some("(F)I") => Some(fast_math_round_float),
+        ("java/lang/Math", "round") if sig == Some("(D)J") => Some(fast_math_round_double),
+        ("java/util/Objects", "isNull") if sig == Some("(Ljava/lang/Object;)Z") => Some(fast_objects_is_null),
+        ("java/util/Objects", "nonNull") if sig == Some("(Ljava/lang/Object;)Z") => Some(fast_objects_non_null),
+        ("java/util/Objects", "requireNonNull") if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some(fast_objects_require_non_null),
+        ("java/util/Objects", "equals") if sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Z") => Some(fast_objects_equals),
+        ("java/util/Objects", "hashCode") if sig == Some("(Ljava/lang/Object;)I") => Some(fast_objects_hash_code),
+        ("java/lang/System", "identityHashCode") if sig == Some("(Ljava/lang/Object;)I") => Some(fast_system_identity_hash_code),
+        ("java/lang/System", "currentTimeMillis") if sig == Some("()J") => Some(fast_system_current_time_millis),
+        ("java/lang/System", "nanoTime") if sig == Some("()J") => Some(fast_system_nano_time),
         ("java/util/Arrays", "equals") => Some(fast_arrays_equals),
         ("java/lang/String", "length") => Some(fast_string_length),
         ("java/lang/String", "charAt") => Some(fast_string_char_at),
@@ -789,6 +811,163 @@ fn fast_math_max_int(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> 
 fn fast_math_abs_int(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let a = args.first().copied().unwrap_or(0) as i32;
     Ok(Some(a.wrapping_abs() as u32 as u64))
+}
+
+fn arg_i64(args: &[u32], idx: usize) -> i64 {
+    let low = args.get(idx).copied().unwrap_or(0) as u64;
+    let high = args.get(idx + 1).copied().unwrap_or(0) as u64;
+    (low | (high << 32)) as i64
+}
+
+fn arg_f64(args: &[u32], idx: usize) -> f64 {
+    f64::from_bits(arg_i64(args, idx) as u64)
+}
+
+fn java_min_f64(a: f64, b: f64) -> f64 {
+    if a.is_nan() { return a; }
+    if b.is_nan() { return b; }
+    if a == b {
+        if a == 0.0 { return if a.is_sign_negative() { a } else { b }; }
+        return a;
+    }
+    if a < b { a } else { b }
+}
+
+fn java_max_f64(a: f64, b: f64) -> f64 {
+    if a.is_nan() { return a; }
+    if b.is_nan() { return b; }
+    if a == b {
+        if a == 0.0 { return if a.is_sign_negative() { b } else { a }; }
+        return a;
+    }
+    if a > b { a } else { b }
+}
+
+fn java_min_f32(a: f32, b: f32) -> f32 {
+    if a.is_nan() { return a; }
+    if b.is_nan() { return b; }
+    if a == b {
+        if a == 0.0 { return if a.is_sign_negative() { a } else { b }; }
+        return a;
+    }
+    if a < b { a } else { b }
+}
+
+fn java_max_f32(a: f32, b: f32) -> f32 {
+    if a.is_nan() { return a; }
+    if b.is_nan() { return b; }
+    if a == b {
+        if a == 0.0 { return if a.is_sign_negative() { b } else { a }; }
+        return a;
+    }
+    if a > b { a } else { b }
+}
+
+fn fast_math_min_long(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(arg_i64(args, 0).min(arg_i64(args, 2)) as u64))
+}
+
+fn fast_math_max_long(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(arg_i64(args, 0).max(arg_i64(args, 2)) as u64))
+}
+
+fn fast_math_abs_long(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(arg_i64(args, 0).wrapping_abs() as u64))
+}
+
+fn fast_math_min_float(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = f32::from_bits(args.first().copied().unwrap_or(0));
+    let b = f32::from_bits(args.get(1).copied().unwrap_or(0));
+    Ok(Some(java_min_f32(a, b).to_bits() as u64))
+}
+
+fn fast_math_max_float(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = f32::from_bits(args.first().copied().unwrap_or(0));
+    let b = f32::from_bits(args.get(1).copied().unwrap_or(0));
+    Ok(Some(java_max_f32(a, b).to_bits() as u64))
+}
+
+fn fast_math_abs_float(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = f32::from_bits(args.first().copied().unwrap_or(0));
+    Ok(Some(a.abs().to_bits() as u64))
+}
+
+fn fast_math_min_double(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(java_min_f64(arg_f64(args, 0), arg_f64(args, 2)).to_bits()))
+}
+
+fn fast_math_max_double(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(java_max_f64(arg_f64(args, 0), arg_f64(args, 2)).to_bits()))
+}
+
+fn fast_math_abs_double(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(arg_f64(args, 0).abs().to_bits()))
+}
+
+fn fast_math_sqrt(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(arg_f64(args, 0).sqrt().to_bits()))
+}
+
+fn fast_math_ceil(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(arg_f64(args, 0).ceil().to_bits()))
+}
+
+fn fast_math_floor(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(arg_f64(args, 0).floor().to_bits()))
+}
+
+fn fast_math_round_float(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = f32::from_bits(args.first().copied().unwrap_or(0));
+    let res = if a.is_nan() { 0i32 } else { (a + 0.5f32).floor() as i32 };
+    Ok(Some(res as u32 as u64))
+}
+
+fn fast_math_round_double(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = arg_f64(args, 0);
+    let res = if a.is_nan() { 0i64 } else { (a + 0.5f64).floor() as i64 };
+    Ok(Some(res as u64))
+}
+
+fn fast_objects_is_null(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(if args.first().copied().unwrap_or(0) == 0 { 1 } else { 0 }))
+}
+
+fn fast_objects_non_null(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(if args.first().copied().unwrap_or(0) != 0 { 1 } else { 0 }))
+}
+
+fn fast_objects_require_non_null(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let obj = args.first().copied().unwrap_or(0);
+    if obj == 0 {
+        return Err("java.lang.NullPointerException: ".to_string());
+    }
+    Ok(Some(obj as u64))
+}
+
+fn fast_objects_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = args.first().copied().unwrap_or(0);
+    let b = args.get(1).copied().unwrap_or(0);
+    Ok(Some(if crate::native::common::objects_equal(vm, a, b) { 1 } else { 0 }))
+}
+
+fn fast_objects_hash_code(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let obj = args.first().copied().unwrap_or(0);
+    let h = if obj == 0 { 0 } else { crate::native::common::object_hash(vm, obj) };
+    Ok(Some(h as u64))
+}
+
+fn fast_system_identity_hash_code(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(args.first().copied().unwrap_or(0) as u64))
+}
+
+fn fast_system_current_time_millis(_vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    Ok(Some(ms))
+}
+
+fn fast_system_nano_time(_vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
+    let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
+    Ok(Some(ns))
 }
 
 fn fast_arrays_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
