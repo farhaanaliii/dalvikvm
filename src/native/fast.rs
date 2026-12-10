@@ -53,6 +53,19 @@ pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>)
         ("java/util/HashSet", "contains") if sig == Some("(Ljava/lang/Object;)Z") => Some(fast_hash_set_contains),
         ("java/util/Iterator", "hasNext") | ("java/util/ListIterator", "hasNext") if sig == Some("()Z") => Some(fast_iterator_has_next),
         ("java/util/Iterator", "next") | ("java/util/ListIterator", "next") if sig == Some("()Ljava/lang/Object;") => Some(fast_iterator_next),
+        ("java/util/Iterator", "hasPrevious") | ("java/util/ListIterator", "hasPrevious") if sig == Some("()Z") => Some(fast_iterator_has_previous),
+        ("java/util/Iterator", "previous") | ("java/util/ListIterator", "previous") if sig == Some("()Ljava/lang/Object;") => Some(fast_iterator_previous),
+        ("java/util/Iterator", "previousIndex") | ("java/util/ListIterator", "previousIndex") if sig == Some("()I") => Some(fast_iterator_previous_index),
+        ("java/util/Iterator", "nextIndex") | ("java/util/ListIterator", "nextIndex") if sig == Some("()I") => Some(fast_iterator_next_index),
+        ("java/util/ArrayList", "iterator") | ("java/util/LinkedList", "iterator") | ("java/util/HashSet", "iterator") | ("java/util/Collections$UnmodifiableList", "iterator") if sig == Some("()Ljava/util/Iterator;") => Some(fast_collection_iterator),
+        ("java/util/ArrayList", "listIterator") | ("java/util/LinkedList", "listIterator") if sig == Some("()Ljava/util/ListIterator;") || sig == Some("(I)Ljava/util/ListIterator;") => Some(fast_collection_iterator),
+        ("java/util/LinkedList", "size") | ("java/util/ArrayDeque", "size") if sig == Some("()I") => Some(fast_array_list_size),
+        ("java/util/LinkedList", "isEmpty") | ("java/util/ArrayDeque", "isEmpty") if sig == Some("()Z") => Some(fast_array_list_is_empty),
+        ("java/util/LinkedList", "get") if sig == Some("(I)Ljava/lang/Object;") => Some(fast_array_list_get),
+        ("java/lang/Integer", "valueOf") if sig == Some("(I)Ljava/lang/Integer;") => Some(fast_integer_value_of),
+        ("java/lang/Integer", "compareTo") if sig == Some("(Ljava/lang/Integer;)I") => Some(fast_integer_compare_to),
+        ("java/lang/Integer", "intValue") if sig == Some("()I") => Some(fast_integer_int_value),
+        ("java/util/BitSet", "get") if sig == Some("(I)Z") => Some(fast_bit_set_get),
         ("java/util/Collections", "unmodifiableList") if sig == Some("(Ljava/util/List;)Ljava/util/List;") => Some(fast_unmodifiable_list),
         ("java/util/Collections$UnmodifiableList", "size") if sig == Some("()I") => Some(fast_unmodifiable_list_size),
         ("java/util/Collections$UnmodifiableList", "isEmpty") if sig == Some("()Z") => Some(fast_unmodifiable_list_is_empty),
@@ -143,6 +156,186 @@ fn fast_iterator_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> 
         };
         return Ok(Some(fields.get(key).copied().unwrap_or(0) as u64));
     }
+    Ok(Some(0))
+}
+
+fn fast_iterator_has_previous(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+
+    let cursor = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("cursor").copied().unwrap_or(0),
+        _ => return Ok(Some(0)),
+    };
+
+    Ok(Some(if cursor > 0 { 1 } else { 0 }))
+}
+
+fn fast_iterator_previous(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+
+    let (target_id, cursor) = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => (fields.get("target").copied().unwrap_or(0), fields.get("cursor").copied().unwrap_or(0)),
+        _ => return Ok(Some(0)),
+    };
+
+    if cursor == 0 {
+        return Ok(Some(0));
+    }
+
+    let prev_idx = cursor - 1;
+
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        match fields.get_mut("cursor") { Some(v) => *v = prev_idx, None => { fields.insert("cursor".to_string(), prev_idx); } }
+        match fields.get_mut("lastret") { Some(v) => *v = prev_idx, None => { fields.insert("lastret".to_string(), prev_idx); } }
+    }
+
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(target_id) {
+        let mut buf = [0u8; 16];
+        let key = {
+            use std::io::Write;
+            let mut cursor_buf = std::io::Cursor::new(&mut buf[..]);
+            let _ = write!(cursor_buf, "elem_{}", prev_idx);
+            let len = cursor_buf.position() as usize;
+            std::str::from_utf8(&buf[..len]).unwrap_or("")
+        };
+
+        return Ok(Some(fields.get(key).copied().unwrap_or(0) as u64));
+    }
+
+    Ok(Some(0))
+}
+
+fn fast_iterator_previous_index(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+
+    match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => {
+            let cursor = fields.get("cursor").copied().unwrap_or(0) as i32;
+
+            Ok(Some((cursor - 1) as u32 as u64))
+        }
+        _ => Ok(Some((-1i32) as u32 as u64)),
+    }
+}
+
+fn fast_iterator_next_index(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+
+    match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.get("cursor").copied().unwrap_or(0) as u64)),
+        _ => Ok(Some(0)),
+    }
+}
+
+fn fast_collection_iterator(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let raw_id = args.first().copied().unwrap_or(0);
+    let this_id = resolve_view_id(vm, raw_id);
+    let start_cursor = if args.len() > 1 { args[1] } else { 0 };
+
+    let backed = vm.native_sets.contains_key(&this_id) || vm.native_maps.contains_key(&this_id) || match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.contains_key("_size"),
+        Some(DalvikObject::Array { .. }) => true,
+        _ => false,
+    };
+
+    if !backed {
+        let class_name = match vm.heap.get(raw_id) {
+            Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+            _ => return Ok(Some(0)),
+        };
+        let clean = crate::native::common::clean_class_name(&class_name).to_string();
+        let sig = if args.len() > 1 { "(I)Ljava/util/ListIterator;" } else { "()Ljava/util/Iterator;" };
+
+        return crate::native::invoke_native(vm, &clean, if args.len() > 1 { "listIterator" } else { "iterator" }, "", Some(sig), false, args);
+    }
+
+    let unmodifiable = match vm.heap.get(raw_id) {
+        Some(DalvikObject::Instance { class_name, fields, .. }) => class_name.contains("$Unmodifiable") || fields.get("_unmodifiable").copied().unwrap_or(0) != 0,
+        _ => false,
+    };
+
+    let mut iter_fields = crate::fast_hash::FastHashMap::default();
+    iter_fields.insert("target".to_string(), this_id);
+    iter_fields.insert("cursor".to_string(), start_cursor);
+    iter_fields.insert("lastret".to_string(), u32::MAX);
+
+    if unmodifiable {
+        iter_fields.insert("_unmodifiable".to_string(), 1);
+    }
+
+    let id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/Iterator;".to_string(),
+        fields: iter_fields,
+    });
+
+    Ok(Some(id as u64))
+}
+
+fn fast_integer_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let val = args.first().copied().unwrap_or(0);
+    let cache_key = ("Ljava/lang/Integer;", val as u64);
+
+    if (-128..=127).contains(&(val as i32)) {
+        if let Some(&cached) = vm.heap.valueof_cache.get(&cache_key) {
+            return Ok(Some(cached as u64));
+        }
+    }
+
+    let mut fields = crate::fast_hash::FastHashMap::default();
+    fields.insert("value".to_string(), val);
+
+    let id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/lang/Integer;".to_string(),
+        fields,
+    });
+
+    if (-128..=127).contains(&(val as i32)) {
+        vm.heap.valueof_cache.insert(cache_key, id);
+    }
+
+    Ok(Some(id as u64))
+}
+
+fn fast_integer_compare_to(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = match vm.heap.get(args.first().copied().unwrap_or(0)) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as i32,
+        _ => 0,
+    };
+    let b = match vm.heap.get(args.get(1).copied().unwrap_or(0)) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as i32,
+        _ => 0,
+    };
+
+    Ok(Some((a.cmp(&b) as i32) as u32 as u64))
+}
+
+fn fast_integer_int_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    match vm.heap.get(args.first().copied().unwrap_or(0)) {
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.get("value").copied().unwrap_or(0) as u64)),
+        _ => Ok(Some(0)),
+    }
+}
+
+fn fast_bit_set_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    let bit_idx = args.get(1).copied().unwrap_or(0) as usize;
+    let word_idx = bit_idx / 32;
+    let bit_off = bit_idx % 32;
+
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+        let mut buf = [0u8; 16];
+        let key = {
+            use std::io::Write;
+            let mut cursor_buf = std::io::Cursor::new(&mut buf[..]);
+            let _ = write!(cursor_buf, "word_{}", word_idx);
+            let len = cursor_buf.position() as usize;
+            std::str::from_utf8(&buf[..len]).unwrap_or("")
+        };
+        let word = fields.get(key).copied().unwrap_or(0);
+
+        return Ok(Some(((word >> bit_off) & 1) as u64));
+    }
+
     Ok(Some(0))
 }
 
