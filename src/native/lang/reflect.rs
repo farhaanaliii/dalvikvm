@@ -324,9 +324,11 @@ fn write_field_val(
             }
         }
         if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
-            fields.insert(fname.to_string(), low);
-            if is_wide {
-                fields.insert(format!("{}_high", fname), high);
+            if !fields.layout.as_ref().map_or(false, |l| l.name_slots.contains_key(fname)) {
+                fields.insert(fname.to_string(), low);
+                if is_wide {
+                    fields.insert(format!("{}_high", fname), high);
+                }
             }
         }
     }

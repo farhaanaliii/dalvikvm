@@ -244,6 +244,18 @@ impl InstanceFields {
         }
     }
 
+    pub fn named_entries(&self) -> Vec<(String, u32)> {
+        let mut out: Vec<(String, u32)> = self.extra.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        if let Some(layout) = &self.layout {
+            for (name, slot) in &layout.name_slots {
+                if !self.extra.contains_key(name.as_ref()) {
+                    out.push((name.to_string(), self.declared.get(*slot as usize).copied().unwrap_or(0)));
+                }
+            }
+        }
+        out
+    }
+
     pub fn attach_layout(&mut self, layout: Arc<FieldLayout>, num_slots: usize) {
         self.init_declared(num_slots);
         let migrated: Vec<(String, u32)> = self.extra.iter().filter(|(name, _)| layout.name_slots.contains_key(name.as_str())).map(|(n, v)| (n.clone(), *v)).collect();
@@ -2862,6 +2874,10 @@ impl Vm {
             eprintln!("[Loaded DEX: {} classes]", dex.class_defs.len());
         }
         self.dex_files.push(dex);
+        self.class_field_layouts.clear();
+        self.class_slot_names.clear();
+        self.class_instance_field_counts.clear();
+        self.class_layouts.clear();
     }
 
     pub fn describe_register_val(&self, r: u32) -> String {

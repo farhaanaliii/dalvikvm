@@ -896,7 +896,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             }
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("value".to_string(), new_str_id);
+                if !fields.layout.as_ref().map_or(false, |l| l.name_slots.contains_key("value")) {
+                    fields.insert("value".to_string(), new_str_id);
+                }
             }
             Some(ctx.ok_val(this_id as u64))
         }

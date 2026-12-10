@@ -995,7 +995,8 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
                     return s.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c.to_ascii_lowercase() as i32)) as u32;
                 }
             }
-            let mut keys: Vec<&String> = fields.keys().filter(|k| !matches!(k.as_str(), "a" | "hash" | "hashCode" | "cachedHashCode") && fields[*k] != 0).collect();
+            let entries = fields.named_entries();
+            let mut keys: Vec<&String> = entries.iter().map(|(k, _)| k).filter(|k| !matches!(k.as_str(), "a" | "hash" | "hashCode" | "cachedHashCode") && fields[k.as_str()] != 0).collect();
             keys.sort();
             let mut h = if depth == 0 {
                 1i32
@@ -1004,7 +1005,7 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
             };
             for k in keys {
                 h = h.wrapping_mul(31).wrapping_add(k.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32)));
-                h = h.wrapping_mul(31).wrapping_add(field_value_hash(heap, fields[k], depth) as i32);
+                h = h.wrapping_mul(31).wrapping_add(field_value_hash(heap, fields[k.as_str()], depth) as i32);
             }
             h as u32
         }

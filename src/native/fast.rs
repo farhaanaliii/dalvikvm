@@ -676,10 +676,12 @@ fn set_builder_value(vm: &mut Vm, this_id: u32, new_str_id: u32) {
         }
     }
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-        if let Some(entry) = fields.get_mut("value") {
-            *entry = new_str_id;
-        } else {
-            fields.insert("value".to_string(), new_str_id);
+        if !fields.layout.as_ref().map_or(false, |l| l.name_slots.contains_key("value")) {
+            if let Some(entry) = fields.get_mut("value") {
+                *entry = new_str_id;
+            } else {
+                fields.insert("value".to_string(), new_str_id);
+            }
         }
     }
 }
