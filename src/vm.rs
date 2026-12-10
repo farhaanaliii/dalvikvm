@@ -272,7 +272,11 @@ pub struct InstanceFields {
     pub coll: Option<Box<CollState>>,
 }
 
+#[inline(always)]
 fn coll_index(name: &str) -> Option<(u8, usize)> {
+    if !matches!(name.as_bytes().first(), Some(b'e' | b'k' | b'v')) {
+        return None;
+    }
     for (kind, prefix) in [(0u8, "elem_"), (1, "key_"), (2, "val_")] {
         if let Some(rest) = name.strip_prefix(prefix) {
             if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
@@ -3469,18 +3473,22 @@ impl Vm {
         let key_hash = {
             use std::hash::Hasher;
             let mut hasher = crate::fast_hash::FxHasher::default();
-            hasher.write(class_name.as_bytes());
-            hasher.write_u8(0xff);
+            hasher.write_usize(class_name.as_ptr() as usize);
+            hasher.write_usize(class_name.len());
             if std::ptr::eq(class_name, target_class) {
-                hasher.write_u8(0xfe);
+                hasher.write_usize(0xfe);
             } else {
-                hasher.write(target_class.as_bytes());
+                hasher.write_usize(target_class.as_ptr() as usize);
+                hasher.write_usize(target_class.len());
             }
-            hasher.write_u8(0xff);
-            hasher.write(method_name.as_bytes());
-            hasher.write_u8(0xff);
-            if let Some(sig) = signature {
-                hasher.write(sig.as_bytes());
+            hasher.write_usize(method_name.as_ptr() as usize);
+            hasher.write_usize(method_name.len());
+            match signature {
+                Some(sig) => {
+                    hasher.write_usize(sig.as_ptr() as usize);
+                    hasher.write_usize(sig.len());
+                }
+                None => hasher.write_usize(0),
             }
             hasher.finish()
         };
