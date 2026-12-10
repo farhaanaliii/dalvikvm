@@ -121,8 +121,23 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(obj) => obj.clone(),
                 None => return Some(Err("NullPointerException in clone".to_string())),
             };
+            let builder_value = match &cloned {
+                DalvikObject::Instance { class_name, fields }
+                    if class_name == "Ljava/lang/StringBuilder;" || class_name == "Ljava/lang/StringBuffer;" =>
+                {
+                    fields.get("value").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
             let new_id = ctx.vm.heap.alloc(cloned);
             ctx.vm.heap.clone_slots(this_id, new_id);
+            if builder_value != 0 {
+                let text = ctx.vm.heap.get_string(builder_value).unwrap_or("").to_string();
+                let copy_id = ctx.vm.heap.alloc_string(&text);
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(new_id) {
+                    fields.insert("value".to_string(), copy_id);
+                }
+            }
             Some(ctx.ok_val(new_id as u64))
         }
         ("java/lang/ref/Reference", "<init>")

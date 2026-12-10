@@ -367,6 +367,39 @@ impl Heap {
         self.alloc(DalvikObject::String(s.to_string()))
     }
 
+    pub fn append_to_string(&mut self, dst_id: ObjectId, src_id: ObjectId) -> bool {
+        if dst_id == 0 {
+            return false;
+        }
+        if src_id == dst_id {
+            if let Some(DalvikObject::String(s)) = self.get_mut(dst_id) {
+                let copy = s.clone();
+                s.push_str(&copy);
+                return true;
+            }
+            return false;
+        }
+        let src = match self.get(src_id) {
+            Some(DalvikObject::String(s)) => s.as_str() as *const str,
+            _ => return false,
+        };
+        if let Some(DalvikObject::String(s)) = self.get_mut(dst_id) {
+            s.push_str(unsafe { &*src });
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn push_to_string(&mut self, dst_id: ObjectId, ch: char) -> bool {
+        if let Some(DalvikObject::String(s)) = self.get_mut(dst_id) {
+            s.push(ch);
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn alloc_enum(&mut self, class_name: &str, name: &str, ordinal: u32) -> ObjectId {
         let name_id = self.alloc_string(name);
         let mut fields = crate::fast_hash::FastHashMap::default();

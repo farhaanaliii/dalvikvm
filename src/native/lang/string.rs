@@ -810,18 +810,22 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 format_arg(ctx.vm, ctx.shorty, rest_args)
             };
 
-            let mut current = String::new();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&str_id) = fields.get("value") {
-                    if let Some(s) = ctx.vm.heap.get_string(str_id) {
-                        current = s.to_string();
-                    }
+            let value_id = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0),
+                _ => 0,
+            };
+            let mut done = false;
+            if value_id != 0 {
+                if let Some(DalvikObject::String(s)) = ctx.vm.heap.get_mut(value_id) {
+                    s.push_str(&append_str);
+                    done = true;
                 }
             }
-            current.push_str(&append_str);
-            let new_str_id = ctx.vm.heap.alloc_string(&current);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("value".to_string(), new_str_id);
+            if !done {
+                let new_str_id = ctx.vm.heap.alloc_string(&append_str);
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    fields.insert("value".to_string(), new_str_id);
+                }
             }
             Some(ctx.ok_val(this_id as u64))
         }
@@ -1104,15 +1108,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/lang/StringBuilder", "toString") | ("java/lang/StringBuffer", "toString") => {
             let this_id = ctx.arg(0);
-            let mut result_id = 0;
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&str_id) = fields.get("value") {
-                    result_id = str_id;
-                }
-            }
-            if result_id == 0 {
-                result_id = ctx.vm.heap.alloc_string("");
-            }
+            let value_id = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0),
+                _ => 0,
+            };
+            let text = if value_id != 0 {
+                ctx.vm.heap.get_string(value_id).unwrap_or("").to_string()
+            } else {
+                String::new()
+            };
+            let result_id = ctx.vm.heap.alloc_string(&text);
             Some(ctx.ok_val(result_id as u64))
         }
         ("java/lang/StringBuilder", "appendCodePoint") | ("java/lang/StringBuffer", "appendCodePoint") => {
