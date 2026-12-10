@@ -423,6 +423,61 @@ impl Heap {
         }
     }
 
+    pub fn coll_is_backed(&self, id: ObjectId) -> bool {
+        match self.get(id) {
+            Some(DalvikObject::Instance { fields, .. }) => fields.contains_key("_size"),
+            _ => false,
+        }
+    }
+
+    pub fn coll_len(&self, id: ObjectId) -> Option<usize> {
+        match self.get(id) {
+            Some(DalvikObject::Instance { fields, .. }) => fields.get("_size").map(|v| *v as usize),
+            _ => None,
+        }
+    }
+
+    pub fn coll_get(&self, id: ObjectId, idx: usize) -> Option<u32> {
+        match self.get(id) {
+            Some(DalvikObject::Instance { fields, .. }) => {
+                let mut buf = [0u8; 16];
+                let key = {
+                    use std::io::Write;
+                    let mut cursor = std::io::Cursor::new(&mut buf[..]);
+                    let _ = write!(cursor, "elem_{}", idx);
+                    let len = cursor.position() as usize;
+                    std::str::from_utf8(&buf[..len]).unwrap_or("")
+                };
+                Some(fields.get(key).copied().unwrap_or(0))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn coll_elems(&self, id: ObjectId) -> Option<Vec<u32>> {
+        let len = self.coll_len(id)?;
+        Some((0..len).map(|i| self.coll_get(id, i).unwrap_or(0)).collect())
+    }
+
+    pub fn coll_replace(&mut self, id: ObjectId, elems: &[u32]) {
+        if let Some(DalvikObject::Instance { fields, .. }) = self.get_mut(id) {
+            let old_len = fields.get("_size").copied().unwrap_or(0) as usize;
+            for i in elems.len()..old_len {
+                fields.remove(&format!("elem_{}", i));
+            }
+            for (i, &val) in elems.iter().enumerate() {
+                match fields.get_mut(&format!("elem_{}", i)) {
+                    Some(entry) => *entry = val,
+                    None => { fields.insert(format!("elem_{}", i), val); }
+                }
+            }
+            match fields.get_mut("_size") {
+                Some(entry) => *entry = elems.len() as u32,
+                None => { fields.insert("_size".to_string(), elems.len() as u32); }
+            }
+        }
+    }
+
     pub fn alloc_string(&mut self, s: &str) -> ObjectId {
         self.alloc(DalvikObject::String(s.to_string()))
     }

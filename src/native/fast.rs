@@ -121,10 +121,7 @@ fn fast_iterator_has_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Stri
     if let Some(set) = vm.native_sets.get(&target_id) {
         return Ok(Some(if (cursor as usize) < set.entries.len() { 1 } else { 0 }));
     }
-    let size = match vm.heap.get(target_id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get("_size").copied().unwrap_or(0),
-        _ => 0,
-    };
+    let size = vm.heap.coll_len(target_id).unwrap_or(0) as u32;
     Ok(Some(if cursor < size { 1 } else { 0 }))
 }
 
@@ -145,16 +142,8 @@ fn fast_iterator_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> 
             return Ok(Some(val as u64));
         }
     }
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(target_id) {
-        let mut buf = [0u8; 16];
-        let key = {
-            use std::io::Write;
-            let mut cursor_buf = std::io::Cursor::new(&mut buf[..]);
-            let _ = write!(cursor_buf, "elem_{}", cursor);
-            let len = cursor_buf.position() as usize;
-            std::str::from_utf8(&buf[..len]).unwrap_or("")
-        };
-        return Ok(Some(fields.get(key).copied().unwrap_or(0) as u64));
+    if let Some(val) = vm.heap.coll_get(target_id, cursor as usize) {
+        return Ok(Some(val as u64));
     }
     Ok(Some(0))
 }
@@ -189,17 +178,8 @@ fn fast_iterator_previous(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Stri
         match fields.get_mut("lastret") { Some(v) => *v = prev_idx, None => { fields.insert("lastret".to_string(), prev_idx); } }
     }
 
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(target_id) {
-        let mut buf = [0u8; 16];
-        let key = {
-            use std::io::Write;
-            let mut cursor_buf = std::io::Cursor::new(&mut buf[..]);
-            let _ = write!(cursor_buf, "elem_{}", prev_idx);
-            let len = cursor_buf.position() as usize;
-            std::str::from_utf8(&buf[..len]).unwrap_or("")
-        };
-
-        return Ok(Some(fields.get(key).copied().unwrap_or(0) as u64));
+    if let Some(val) = vm.heap.coll_get(target_id, prev_idx as usize) {
+        return Ok(Some(val as u64));
     }
 
     Ok(Some(0))
@@ -232,11 +212,7 @@ fn fast_collection_iterator(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, St
     let this_id = resolve_view_id(vm, raw_id);
     let start_cursor = if args.len() > 1 { args[1] } else { 0 };
 
-    let backed = vm.native_sets.contains_key(&this_id) || vm.native_maps.contains_key(&this_id) || match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.contains_key("_size"),
-        Some(DalvikObject::Array { .. }) => true,
-        _ => false,
-    };
+    let backed = vm.native_sets.contains_key(&this_id) || vm.native_maps.contains_key(&this_id) || vm.heap.coll_is_backed(this_id) || matches!(vm.heap.get(this_id), Some(DalvikObject::Array { .. }));
 
     if !backed {
         let class_name = match vm.heap.get(raw_id) {
@@ -357,10 +333,7 @@ fn backing_is_native_list(vm: &Vm, backing_id: u32) -> bool {
     if vm.native_sets.contains_key(&backing_id) {
         return true;
     }
-    match vm.heap.get(backing_id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.contains_key("_size"),
-        _ => false,
-    }
+    vm.heap.coll_is_backed(backing_id)
 }
 
 fn fast_unmodifiable_list_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
@@ -391,11 +364,7 @@ fn fast_array_list_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String
     if vm.native_sets.contains_key(&this_id) {
         return Ok(Some(vm.set_size(this_id) as u64));
     }
-    let size = match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get("_size").copied().unwrap_or(0),
-        _ => 0,
-    };
-    Ok(Some(size as u64))
+    Ok(Some(vm.heap.coll_len(this_id).unwrap_or(0) as u64))
 }
 
 fn fast_array_list_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
@@ -405,20 +374,11 @@ fn fast_array_list_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, St
 fn fast_array_list_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
     let idx = args.get(1).copied().unwrap_or(0);
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-        let size = fields.get("_size").copied().unwrap_or(0);
-        if idx >= size {
+    if let Some(size) = vm.heap.coll_len(this_id) {
+        if idx as usize >= size {
             return Err(format!("java.lang.IndexOutOfBoundsException: Index {} out of bounds for length {}", idx, size));
         }
-        let mut buf = [0u8; 16];
-        let key = {
-            use std::io::Write;
-            let mut cursor = std::io::Cursor::new(&mut buf[..]);
-            let _ = write!(cursor, "elem_{}", idx);
-            let len = cursor.position() as usize;
-            std::str::from_utf8(&buf[..len]).unwrap_or("")
-        };
-        return Ok(Some(fields.get(key).copied().unwrap_or(0) as u64));
+        return Ok(Some(vm.heap.coll_get(this_id, idx as usize).unwrap_or(0) as u64));
     }
     Ok(Some(0))
 }

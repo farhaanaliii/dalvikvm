@@ -157,21 +157,9 @@ fn sort_list(vm: &mut Vm, list_id: u32, comp_id: u32) {
         vm.set_extend_exact(list_id, &entries);
         return;
     }
-    let mut items = Vec::new();
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(list_id) {
-        let size = fields.get("_size").copied().unwrap_or(0);
-        for i in 0..size {
-            if let Some(&val) = fields.get(&format!("elem_{}", i)) {
-                items.push(val);
-            }
-        }
-    }
+    let mut items = vm.heap.coll_elems(list_id).unwrap_or_default();
     merge_sort_objects(vm, comp_id, &mut items);
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(list_id) {
-        for (i, &val) in items.iter().enumerate() {
-            fields.insert(format!("elem_{}", i), val);
-        }
-    }
+    vm.heap.coll_replace(list_id, &items);
 }
 
 fn collection_elements(vm: &Vm, coll_id: u32) -> Vec<u32> {
@@ -179,11 +167,7 @@ fn collection_elements(vm: &Vm, coll_id: u32) -> Vec<u32> {
     if let Some(state) = vm.native_sets.get(&coll_id) {
         return state.entries.clone();
     }
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(coll_id) {
-        let size = fields.get("_size").copied().unwrap_or(0);
-        return (0..size).map(|i| fields.get(&format!("elem_{}", i)).copied().unwrap_or(0)).collect();
-    }
-    Vec::new()
+    vm.heap.coll_elems(coll_id).unwrap_or_default()
 }
 
 fn map_entries(vm: &Vm, map_id: u32) -> Vec<(u32, u32)> {
