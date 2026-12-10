@@ -1682,7 +1682,7 @@ pub struct Vm {
     pub exec_states: FastHashMap<u64, ExecState>,
     pub exception_traces: FastHashMap<ObjectId, Vec<StackFrameInfo>>,
     pub inline_cache: FastHashMap<(usize, usize), InlineCacheEntry>,
-    pub method_cache: FastHashMap<u64, Vec<(String, String, String, Option<String>, ResolvedMethodTarget)>>,
+    pub method_cache: FastHashMap<u64, Vec<(Arc<str>, Arc<str>, Arc<str>, Option<Arc<str>>, ResolvedMethodTarget)>>,
     pub type_compat_cache: std::cell::RefCell<FastHashMap<u64, Vec<(String, String, bool)>>>,
     pub open_files: FastHashMap<u32, std::fs::File>,
     pub interned_strings: FastHashMap<String, ObjectId>,
@@ -1769,7 +1769,7 @@ pub enum ResolvedMethodTarget {
         proto: Arc<ProtoId>,
     },
     FastNative(crate::native::FastNativeFn),
-    Native(String),
+    Native(Arc<str>),
     NotFound,
 }
 
@@ -3371,20 +3371,14 @@ impl Vm {
         };
         if let Some(entries) = self.method_cache.get(&key_hash) {
             for entry in entries {
-                if entry.0 == class_name && entry.1 == target_class && entry.2 == method_name && entry.3.as_deref() == signature {
+                if &*entry.0 == class_name && &*entry.1 == target_class && &*entry.2 == method_name && entry.3.as_deref() == signature {
                     return entry.4.clone();
                 }
             }
         }
-        let key = (
-            class_name.to_string(),
-            target_class.to_string(),
-            method_name.to_string(),
-            signature.map(|s| s.to_string()),
-        );
         macro_rules! cache_insert {
             ($res:expr) => {
-                self.method_cache.entry(key_hash).or_default().push((key.0.clone(), key.1.clone(), key.2.clone(), key.3.clone(), $res))
+                self.method_cache.entry(key_hash).or_default().push((Arc::from(class_name), Arc::from(target_class), Arc::from(method_name), signature.map(Arc::from), $res))
             };
         }
 
@@ -3396,7 +3390,7 @@ impl Vm {
             None
         };
         if let Some(oc) = override_class {
-            let res = ResolvedMethodTarget::Native(oc.to_string());
+            let res = ResolvedMethodTarget::Native(Arc::from(oc));
             cache_insert!(res.clone());
             return res;
         }
@@ -3463,24 +3457,25 @@ impl Vm {
         }
 
         if crate::native::is_native_class(class_name) {
-            let res = ResolvedMethodTarget::Native(class_name.to_string());
+            let res = ResolvedMethodTarget::Native(Arc::from(class_name));
             cache_insert!(res.clone());
             return res;
         }
         if crate::native::common::clean_class_name(target_class) != "java/lang/Object"
             && crate::native::is_native_class(target_class)
         {
-            let res = ResolvedMethodTarget::Native(target_class.to_string());
+            let res = ResolvedMethodTarget::Native(Arc::from(target_class));
             cache_insert!(res.clone());
             return res;
         }
 
         use std::borrow::Cow;
         let mut curr_check = Cow::Borrowed(class_name);
-        let mut visited = std::collections::HashSet::new();
-        while visited.insert(curr_check.to_string()) {
+        let mut visited: Vec<Cow<str>> = Vec::new();
+        while !visited.iter().any(|seen| seen.as_ref() == curr_check.as_ref()) {
+            visited.push(curr_check.clone());
             if crate::native::is_native_class(curr_check.as_ref()) {
-                let res = ResolvedMethodTarget::Native(curr_check.to_string());
+                let res = ResolvedMethodTarget::Native(Arc::from(curr_check.as_ref()));
                 cache_insert!(res.clone());
                 return res;
             }
@@ -3512,7 +3507,7 @@ impl Vm {
         }
 
         if crate::native::is_native_class(target_class) {
-            let res = ResolvedMethodTarget::Native(target_class.to_string());
+            let res = ResolvedMethodTarget::Native(Arc::from(target_class));
             cache_insert!(res.clone());
             return res;
         }
