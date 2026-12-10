@@ -1485,6 +1485,24 @@ impl Vm {
             }
         }
 
+        for (&id, state) in &self.native_maps {
+            push(id, &mut stack, &mut marked);
+            push(state.comparator, &mut stack, &mut marked);
+            for &(k, v) in &state.entries {
+                push(k, &mut stack, &mut marked);
+                push(v, &mut stack, &mut marked);
+            }
+        }
+        for (&id, state) in &self.native_sets {
+            push(id, &mut stack, &mut marked);
+            push(state.comparator, &mut stack, &mut marked);
+            for &e in &state.entries {
+                push(e, &mut stack, &mut marked);
+            }
+        }
+        for &id in self.exception_traces.keys() {
+            push(id, &mut stack, &mut marked);
+        }
         for &id in self.open_files.keys() {
             push(id, &mut stack, &mut marked);
         }
