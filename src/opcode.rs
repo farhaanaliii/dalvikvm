@@ -1398,8 +1398,30 @@ pub struct TinyPlan {
 }
 
 pub struct FieldSlotCell {
-    pub tag: std::sync::atomic::AtomicU64,
-    pub slot: std::sync::atomic::AtomicU32,
+    packed: std::sync::atomic::AtomicU64,
+}
+
+impl FieldSlotCell {
+    pub fn new() -> Self {
+        Self { packed: std::sync::atomic::AtomicU64::new(0) }
+    }
+
+    #[inline(always)]
+    pub fn load(&self, epoch: u32) -> Option<u32> {
+        let packed = self.packed.load(std::sync::atomic::Ordering::Relaxed);
+        if epoch != 0 && (packed >> 32) as u32 == epoch {
+            Some(packed as u32)
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    pub fn store(&self, epoch: u32, slot: u32) {
+        if epoch != 0 {
+            self.packed.store(((epoch as u64) << 32) | slot as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
 }
 
 impl std::fmt::Debug for FieldSlotCell {
@@ -1505,7 +1527,7 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
     let callsite_caches = (0..count).map(|_| CallsiteCache::new()).collect();
     let type_caches = (0..count).map(|_| TypeCache::new()).collect();
     let alloc_caches = (0..count).map(|_| BakedCell::new()).collect();
-    let field_slots = (0..count).map(|_| FieldSlotCell { tag: std::sync::atomic::AtomicU64::new(0), slot: std::sync::atomic::AtomicU32::new(u32::MAX) }).collect();
+    let field_slots = (0..count).map(|_| FieldSlotCell::new()).collect();
     PredecodedCode {
         insns: decoded,
         pc_to_idx,

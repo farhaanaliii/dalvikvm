@@ -1816,8 +1816,15 @@ fn exec_reacquire() {
     }
 }
 
+pub fn next_field_epoch() -> u32 {
+    static NEXT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let epoch = NEXT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if epoch > u32::MAX as u64 { 0 } else { epoch as u32 }
+}
+
 pub struct Vm {
     pub cache_tag: u64,
+    pub field_epoch: u32,
     pub dex_files: Vec<Arc<DexFile>>,
     pub heap: Heap,
     pub static_fields: FastHashMap<String, FastHashMap<String, u64>>,
@@ -2263,6 +2270,7 @@ impl Vm {
                 static NEXT_VM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
                 (NEXT_VM.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32) | 1
             },
+            field_epoch: next_field_epoch(),
             dex_files: Vec::new(),
             heap,
             static_fields,
@@ -3376,6 +3384,7 @@ impl Vm {
         }
         self.dex_files.push(dex);
         self.cache_tag += 1;
+        self.field_epoch = next_field_epoch();
         self.class_field_layouts.clear();
         self.class_slot_names.clear();
         self.class_instance_field_counts.clear();
@@ -3388,9 +3397,6 @@ impl Vm {
             cache.clear();
         }
         for d in &self.dex_files {
-            for cell in &d.instance_field_slots {
-                cell.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
-            }
             for cell in &d.static_field_slots {
                 cell.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
             }

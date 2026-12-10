@@ -2008,32 +2008,19 @@ fn resolve_static_field<'a>(
 
 #[inline(always)]
 fn field_slot(vm: &mut Vm, dex: &DexFile, field_idx: u32) -> Result<u32, String> {
-    if let Some(cell) = dex.instance_field_slots.get(field_idx as usize) {
-        let s = cell.load(std::sync::atomic::Ordering::Relaxed);
-        if s == u32::MAX - 1 {
-            return Ok(u32::MAX);
-        }
-        if s != u32::MAX {
-            return Ok(s);
-        }
-        let (cls, _, name) = dex.get_field(field_idx)
-            .ok_or_else(|| format!("Invalid field index {}", field_idx))?;
-        let s = vm.get_or_compute_field_slot(cls, name).unwrap_or(u32::MAX - 1);
-        cell.store(s, std::sync::atomic::Ordering::Relaxed);
-        return Ok(if s == u32::MAX - 1 { u32::MAX } else { s });
-    }
-    Ok(u32::MAX)
+    let (cls, _, name) = dex.get_field(field_idx)
+        .ok_or_else(|| format!("Invalid field index {}", field_idx))?;
+    Ok(vm.get_or_compute_field_slot(cls, name).unwrap_or(u32::MAX))
 }
 
 #[inline(always)]
 fn baked_field_slot(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Result<u32, String> {
     let cell = unsafe { pre.field_slots.get_unchecked(insn_idx) };
-    if cell.tag.load(std::sync::atomic::Ordering::Relaxed) == vm.cache_tag {
-        return Ok(cell.slot.load(std::sync::atomic::Ordering::Relaxed));
+    if let Some(slot) = cell.load(vm.field_epoch) {
+        return Ok(slot);
     }
     let slot = field_slot(vm, dex, insn.index)?;
-    cell.slot.store(slot, std::sync::atomic::Ordering::Relaxed);
-    cell.tag.store(vm.cache_tag, std::sync::atomic::Ordering::Relaxed);
+    cell.store(vm.field_epoch, slot);
     Ok(slot)
 }
 
