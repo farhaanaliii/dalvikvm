@@ -1824,6 +1824,143 @@ fn sput_value(vm: &mut Vm, dex: &DexFile, field_idx: u32, val: u64) -> Result<()
 }
 
 #[inline(always)]
+fn try_inline_tiny(vm: &mut Vm, dex: &DexFile, code: &CodeItem, call_args: &[u32]) -> Option<Result<u64, String>> {
+    if !code.tries.is_empty() || code.registers_size > 64 {
+        return None;
+    }
+    let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns));
+    if pre.insns.is_empty() || pre.insns.len() > 4 {
+        return None;
+    }
+    let supported = pre.insns.iter().all(|insn| matches!(insn.opcode,
+        Opcode::Nop | Opcode::Move | Opcode::MoveObject | Opcode::MoveFrom16 | Opcode::MoveObjectFrom16
+        | Opcode::Move16 | Opcode::MoveObject16 | Opcode::MoveWide | Opcode::MoveWideFrom16 | Opcode::MoveWide16
+        | Opcode::Const4 | Opcode::Const16 | Opcode::Const | Opcode::ConstHigh16
+        | Opcode::ConstWide16 | Opcode::ConstWide32 | Opcode::ConstWide | Opcode::ConstWideHigh16
+        | Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort
+        | Opcode::IgetWide | Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte
+        | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide
+        | Opcode::Sget | Opcode::SgetObject | Opcode::SgetBoolean | Opcode::SgetByte | Opcode::SgetChar | Opcode::SgetShort
+        | Opcode::SgetWide | Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide));
+    if !supported || !matches!(pre.insns.last().map(|i| i.opcode), Some(Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide)) {
+        return None;
+    }
+    let mut regs = [0u32; 64];
+    let start = (code.registers_size as usize).saturating_sub(code.ins_size as usize);
+    for (i, &arg) in call_args.iter().enumerate() {
+        if start + i < 64 {
+            regs[start + i] = arg;
+        }
+    }
+    for insn in &pre.insns {
+        match insn.opcode {
+            Opcode::Nop => {}
+            Opcode::Move | Opcode::MoveObject | Opcode::MoveFrom16 | Opcode::MoveObjectFrom16 | Opcode::Move16 | Opcode::MoveObject16 => {
+                regs[insn.va as usize] = regs[insn.vb as usize];
+            }
+            Opcode::MoveWide | Opcode::MoveWideFrom16 | Opcode::MoveWide16 => {
+                regs[insn.va as usize] = regs[insn.vb as usize];
+                regs[insn.va as usize + 1] = regs[insn.vb as usize + 1];
+            }
+            Opcode::Const4 | Opcode::Const16 | Opcode::Const | Opcode::ConstHigh16 => {
+                regs[insn.va as usize] = insn.literal as u32;
+            }
+            Opcode::ConstWide16 | Opcode::ConstWide32 | Opcode::ConstWide | Opcode::ConstWideHigh16 => {
+                regs[insn.va as usize] = insn.literal as u32;
+                regs[insn.va as usize + 1] = (insn.literal >> 32) as u32;
+            }
+            Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort => {
+                let obj_id = regs[insn.vb as usize];
+                let slot = match field_slot(vm, dex, insn.index) {
+                    Ok(s) => s,
+                    Err(e) => return Some(Err(e)),
+                };
+                let mut val = if slot != u32::MAX { vm.heap.get_slot(obj_id, slot as usize).unwrap_or(0) } else { 0 };
+                if val == 0 && slot == u32::MAX {
+                    if let Some((_, _, field_name)) = dex.get_field(insn.index) {
+                        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
+                            val = fields.get(field_name).copied().unwrap_or(0);
+                        }
+                    }
+                }
+                regs[insn.va as usize] = val;
+            }
+            Opcode::IgetWide => {
+                let obj_id = regs[insn.vb as usize];
+                let slot = match field_slot(vm, dex, insn.index) {
+                    Ok(s) => s,
+                    Err(e) => return Some(Err(e)),
+                };
+                let (mut low, mut high) = if slot != u32::MAX {
+                    (vm.heap.get_slot(obj_id, slot as usize).unwrap_or(0), vm.heap.get_slot(obj_id, slot as usize + 1).unwrap_or(0))
+                } else {
+                    (0, 0)
+                };
+                if low == 0 && high == 0 {
+                    if let Some((_, _, field_name)) = dex.get_field(insn.index) {
+                        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
+                            low = fields.get(field_name).copied().unwrap_or(0);
+                            high = with_high_key(field_name, |k| fields.get(k).copied().unwrap_or(0));
+                        }
+                    }
+                }
+                regs[insn.va as usize] = low;
+                regs[insn.va as usize + 1] = high;
+            }
+            Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort => {
+                let obj_id = regs[insn.vb as usize];
+                let slot = match field_slot(vm, dex, insn.index) {
+                    Ok(s) => s,
+                    Err(e) => return Some(Err(e)),
+                };
+                if slot == u32::MAX || slot >= 64 {
+                    return None;
+                }
+                vm.heap.set_slot(obj_id, slot as usize, regs[insn.va as usize]);
+                vm.mark_field_dirty(obj_id, slot);
+            }
+            Opcode::IputWide => {
+                let obj_id = regs[insn.vb as usize];
+                let slot = match field_slot(vm, dex, insn.index) {
+                    Ok(s) => s,
+                    Err(e) => return Some(Err(e)),
+                };
+                if slot == u32::MAX || slot >= 63 {
+                    return None;
+                }
+                vm.heap.set_slot(obj_id, slot as usize, regs[insn.va as usize]);
+                vm.heap.set_slot(obj_id, slot as usize + 1, regs[insn.va as usize + 1]);
+                vm.mark_field_dirty(obj_id, slot);
+                vm.mark_field_dirty(obj_id, slot + 1);
+            }
+            Opcode::Sget | Opcode::SgetObject | Opcode::SgetBoolean | Opcode::SgetByte | Opcode::SgetChar | Opcode::SgetShort => {
+                match sget_value(vm, dex, insn.index) {
+                    Ok(v) => regs[insn.va as usize] = v as u32,
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+            Opcode::SgetWide => {
+                match sget_value(vm, dex, insn.index) {
+                    Ok(v) => {
+                        regs[insn.va as usize] = v as u32;
+                        regs[insn.va as usize + 1] = (v >> 32) as u32;
+                    }
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+            Opcode::ReturnVoid => return Some(Ok(0)),
+            Opcode::Return | Opcode::ReturnObject => return Some(Ok(regs[insn.va as usize] as u64)),
+            Opcode::ReturnWide => {
+                let low = regs[insn.va as usize] as u64;
+                let high = regs[insn.va as usize + 1] as u64;
+                return Some(Ok(low | (high << 32)));
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 fn execute_target(
     vm: &mut Vm,
     dex: &DexFile,
@@ -1839,6 +1976,10 @@ fn execute_target(
 ) -> Result<(), String> {
     match target {
         InlineTarget::Dex { dex: target_dex, code: target_code, proto: target_proto } => {
+            if let Some(res) = try_inline_tiny(vm, target_dex, target_code, call_args) {
+                vm.return_val = res?;
+                return Ok(());
+            }
             vm.update_top_pc(frame.pc.saturating_sub(insn.length));
             match execute_method(
                 vm,
