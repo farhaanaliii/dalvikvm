@@ -1500,7 +1500,8 @@ impl Vm {
     }
 
     pub fn maybe_collect(&mut self) {
-        if self.heap.allocs_since_gc < 100_000 || self.heap.live_count < 100_000 {
+        let threshold = self.heap.live_count.max(100_000);
+        if self.heap.allocs_since_gc < threshold || self.heap.live_count < 100_000 {
             return;
         }
         self.collect_garbage();
@@ -1536,24 +1537,6 @@ impl Vm {
             }
         }
 
-        for (&id, state) in &self.native_maps {
-            push(id, &mut stack, &mut marked);
-            push(state.comparator, &mut stack, &mut marked);
-            for &(k, v) in &state.entries {
-                push(k, &mut stack, &mut marked);
-                push(v, &mut stack, &mut marked);
-            }
-        }
-        for (&id, state) in &self.native_sets {
-            push(id, &mut stack, &mut marked);
-            push(state.comparator, &mut stack, &mut marked);
-            for &e in &state.entries {
-                push(e, &mut stack, &mut marked);
-            }
-        }
-        for &id in self.exception_traces.keys() {
-            push(id, &mut stack, &mut marked);
-        }
         for &id in self.open_files.keys() {
             push(id, &mut stack, &mut marked);
         }
@@ -1570,48 +1553,44 @@ impl Vm {
                 push(id, &mut stack, &mut marked);
             }
         }
-        loop {
-            while let Some(id) = stack.pop() {
-                let mut children: Vec<u32> = Vec::new();
-                if let Some(obj) = &self.heap.objects[id as usize] {
-                    match obj {
-                        DalvikObject::Instance { fields, .. } => children.extend(fields.values().copied()),
-                        DalvikObject::Array { data: ArrayData::Object(ids), .. } => children.extend(ids.iter().copied()),
-                        DalvikObject::Native(NativeResource::Stream(ids)) => children.extend(ids.iter().copied()),
-                        _ => {}
+        while let Some(id) = stack.pop() {
+            if let Some(obj) = &self.heap.objects[id as usize] {
+                match obj {
+                    DalvikObject::Instance { fields, .. } => {
+                        for &child in fields.values() {
+                            push(child, &mut stack, &mut marked);
+                        }
                     }
+                    DalvikObject::Array { data: ArrayData::Object(ids), .. } => {
+                        for &child in ids {
+                            push(child, &mut stack, &mut marked);
+                        }
+                    }
+                    DalvikObject::Native(NativeResource::Stream(ids)) => {
+                        for &child in ids {
+                            push(child, &mut stack, &mut marked);
+                        }
+                    }
+                    _ => {}
                 }
-                if let Some(slots) = self.heap.slots.get(id as usize) {
-                    children.extend(slots.iter().copied());
-                }
-                for child in children {
+            }
+            if let Some(slots) = self.heap.slots.get(id as usize) {
+                for &child in slots {
                     push(child, &mut stack, &mut marked);
                 }
             }
-            let mut grew = false;
-            for (&id, state) in &self.native_maps {
-                if marked.get(id as usize).copied().unwrap_or(false) {
-                    let before = stack.len();
-                    push(state.comparator, &mut stack, &mut marked);
-                    for &(k, v) in &state.entries {
-                        push(k, &mut stack, &mut marked);
-                        push(v, &mut stack, &mut marked);
-                    }
-                    grew |= stack.len() > before;
+            if let Some(state) = self.native_maps.get(&id) {
+                push(state.comparator, &mut stack, &mut marked);
+                for &(k, v) in &state.entries {
+                    push(k, &mut stack, &mut marked);
+                    push(v, &mut stack, &mut marked);
                 }
             }
-            for (&id, state) in &self.native_sets {
-                if marked.get(id as usize).copied().unwrap_or(false) {
-                    let before = stack.len();
-                    push(state.comparator, &mut stack, &mut marked);
-                    for &e in &state.entries {
-                        push(e, &mut stack, &mut marked);
-                    }
-                    grew |= stack.len() > before;
+            if let Some(state) = self.native_sets.get(&id) {
+                push(state.comparator, &mut stack, &mut marked);
+                for &e in &state.entries {
+                    push(e, &mut stack, &mut marked);
                 }
-            }
-            if !grew {
-                break;
             }
         }
         let mut live = 0usize;
@@ -1622,7 +1601,6 @@ impl Vm {
                 } else {
                     self.heap.objects[id] = None;
                     self.heap.slots[id].clear();
-                    self.heap.slots[id].shrink_to_fit();
                     self.heap.free_list.push(id as u32);
                 }
             }
