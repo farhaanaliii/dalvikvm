@@ -51,6 +51,7 @@ pub fn invoke_native(
     is_static: bool,
     args: &[u32],
 ) -> Result<Option<u64>, String> {
+    vm.materialize_dirty_fields();
     let clean_class = common::clean_class_name(class_name);
     if vm.profiling {
         *vm.profiler.native_counts.entry((clean_class.to_string(), method_name.to_string())).or_default() += 1;

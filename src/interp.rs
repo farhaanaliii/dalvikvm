@@ -651,6 +651,7 @@ fn execute_method_internal(
                 }
 
                 Opcode::Throw => {
+                    vm.materialize_dirty_fields();
                     let ex_id = frame.get_reg(insn.va);
                     vm.update_top_pc(pc_before);
                     vm.caught_exception = Some(ex_id);
@@ -1053,13 +1054,18 @@ fn execute_method_internal(
 
                     if slot != u32::MAX {
                         vm.heap.set_slot(obj_id, slot as usize, val);
+                        if slot < 64 {
+                            vm.mark_field_dirty(obj_id, slot);
+                        }
                     }
-                    if let Some((_, _, field_name)) = dex.get_field(insn.index) {
-                        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
-                            if let Some(entry) = fields.get_mut(field_name) {
-                                *entry = val;
-                            } else {
-                                fields.insert(field_name.to_string(), val);
+                    if slot >= 64 {
+                        if let Some((_, _, field_name)) = dex.get_field(insn.index) {
+                            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
+                                if let Some(entry) = fields.get_mut(field_name) {
+                                    *entry = val;
+                                } else {
+                                    fields.insert(field_name.to_string(), val);
+                                }
                             }
                         }
                     }

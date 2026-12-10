@@ -75,6 +75,7 @@ pub enum DalvikObject {
 pub struct Heap {
     objects: Vec<Option<DalvikObject>>,
     pub slots: Vec<Vec<u32>>,
+    pub dirty_masks: Vec<u64>,
     pub class_objects: FastHashMap<String, ObjectId>,
     pub valueof_cache: FastHashMap<(&'static str, u64), ObjectId>,
     free_list: Vec<ObjectId>,
@@ -90,6 +91,7 @@ impl Heap {
         Self {
             objects: vec![None],
             slots: vec![Vec::new()],
+            dirty_masks: vec![0],
             class_objects: FastHashMap::default(),
             valueof_cache: FastHashMap::default(),
             free_list: Vec::new(),
@@ -122,12 +124,14 @@ impl Heap {
             Some(id) => {
                 self.objects[id as usize] = Some(obj);
                 self.slots[id as usize].clear();
+                self.dirty_masks[id as usize] = 0;
                 id
             }
             None => {
                 let id = self.objects.len() as u32;
                 self.objects.push(Some(obj));
                 self.slots.push(Vec::new());
+                self.dirty_masks.push(0);
                 id
             }
         };
@@ -1093,6 +1097,8 @@ pub struct Vm {
     pub interned_strings: FastHashMap<String, ObjectId>,
     pub unimplemented_natives: FastHashMap<String, UnimplementedNativeInfo>,
     pub class_field_layouts: FastHashMap<String, FastHashMap<String, u32>>,
+    pub class_slot_names: FastHashMap<String, Vec<std::sync::Arc<str>>>,
+    pub dirty_objects: Vec<ObjectId>,
     pub class_instance_field_counts: FastHashMap<String, usize>,
     pub native_maps: FastHashMap<ObjectId, NativeMapState>,
     pub key_override_cache: FastHashMap<String, (bool, bool)>,
@@ -1483,6 +1489,8 @@ impl Vm {
             interned_strings: FastHashMap::default(),
             unimplemented_natives: crate::fast_hash::FastHashMap::default(),
             class_field_layouts: FastHashMap::default(),
+            class_slot_names: FastHashMap::default(),
+            dirty_objects: Vec::new(),
             class_instance_field_counts: FastHashMap::default(),
             native_maps: FastHashMap::default(),
             key_override_cache: FastHashMap::default(),
@@ -1495,6 +1503,65 @@ impl Vm {
             monitors: FastHashMap::default(),
             weak_refs: Vec::new(),
             gc_suppress: 0,
+        }
+    }
+
+    #[inline(always)]
+    pub fn mark_field_dirty(&mut self, id: ObjectId, slot: u32) {
+        if slot >= 64 {
+            return;
+        }
+        if let Some(mask) = self.heap.dirty_masks.get_mut(id as usize) {
+            if *mask == 0 {
+                self.dirty_objects.push(id);
+            }
+            *mask |= 1u64 << slot;
+        }
+    }
+
+    pub fn materialize_dirty_fields(&mut self) {
+        if self.dirty_objects.is_empty() {
+            return;
+        }
+        let dirty = std::mem::take(&mut self.dirty_objects);
+        for id in dirty {
+            let mask = match self.heap.dirty_masks.get_mut(id as usize) {
+                Some(mask) => {
+                    let value = *mask;
+                    *mask = 0;
+                    value
+                }
+                None => 0,
+            };
+            if mask == 0 {
+                continue;
+            }
+            let class_name = match self.heap.get(id) {
+                Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+                _ => continue,
+            };
+            self.compute_class_field_layout(&class_name);
+            let names = match self.class_slot_names.get(&class_name) {
+                Some(names) => names.clone(),
+                None => continue,
+            };
+            let mut remaining = mask;
+            while remaining != 0 {
+                let slot = remaining.trailing_zeros() as usize;
+                remaining &= remaining - 1;
+                let name = match names.get(slot) {
+                    Some(name) if !name.is_empty() => name.clone(),
+                    _ => continue,
+                };
+                let val = self.heap.get_slot(id, slot).unwrap_or(0);
+                if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(id) {
+                    if let Some(entry) = fields.get_mut(name.as_ref()) {
+                        *entry = val;
+                    } else {
+                        fields.insert(name.to_string(), val);
+                    }
+                }
+            }
         }
     }
 
@@ -2909,6 +2976,7 @@ impl Vm {
         }
 
         let mut slot_map = FastHashMap::default();
+        let mut slot_names: Vec<std::sync::Arc<str>> = Vec::new();
         let mut current_slot = 0u32;
 
         if let Some(sname) = superclass_name {
@@ -2916,6 +2984,9 @@ impl Vm {
                 self.compute_class_field_layout(&sname);
                 if let Some(super_map) = self.class_field_layouts.get(&sname) {
                     slot_map = super_map.clone();
+                }
+                if let Some(super_names) = self.class_slot_names.get(&sname) {
+                    slot_names = super_names.clone();
                 }
                 if let Some(&super_count) = self.class_instance_field_counts.get(&sname) {
                     current_slot = super_count as u32;
@@ -2925,16 +2996,19 @@ impl Vm {
 
         for fname in declared_fields {
             let key = format!("{}#{}", class_name, fname);
-
-            slot_map.entry(key).or_insert_with(|| {
-                let slot = current_slot;
+            if !slot_map.contains_key(&key) {
+                slot_map.insert(key, current_slot);
+                if slot_names.len() <= current_slot as usize {
+                    slot_names.resize(current_slot as usize + 1, std::sync::Arc::from(""));
+                }
+                slot_names[current_slot as usize] = std::sync::Arc::from(fname.as_str());
                 current_slot += 1;
-                slot
-            });
+            }
         }
 
         let total_slots = current_slot as usize;
         self.class_field_layouts.insert(class_name.to_string(), slot_map);
+        self.class_slot_names.insert(class_name.to_string(), slot_names);
         self.class_instance_field_counts.insert(class_name.to_string(), total_slots);
     }
 
