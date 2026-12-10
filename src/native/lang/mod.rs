@@ -100,6 +100,99 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             ctx.vm.heap.clone_slots(this_id, new_id);
             Some(ctx.ok_val(new_id as u64))
         }
+        ("java/lang/ref/Reference", "<init>")
+        | ("java/lang/ref/WeakReference", "<init>")
+        | ("java/lang/ref/SoftReference", "<init>")
+        | ("java/lang/ref/PhantomReference", "<init>") => {
+            let this_id = ctx.this();
+            let referent = ctx.arg(1);
+            let queue = ctx.arg(2);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("referent".to_string(), referent);
+                fields.insert("queue".to_string(), queue);
+                fields.insert("enqueued".to_string(), 0);
+            }
+            Some(ctx.ok_void())
+        }
+        ("java/lang/ref/Reference", "get")
+        | ("java/lang/ref/WeakReference", "get")
+        | ("java/lang/ref/SoftReference", "get") => {
+            let this_id = ctx.this();
+            let referent = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("referent").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_val(referent as u64))
+        }
+        ("java/lang/ref/PhantomReference", "get") => Some(ctx.ok_val(0)),
+        ("java/lang/ref/Reference", "clear")
+        | ("java/lang/ref/WeakReference", "clear")
+        | ("java/lang/ref/SoftReference", "clear")
+        | ("java/lang/ref/PhantomReference", "clear") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("referent".to_string(), 0);
+            }
+            Some(ctx.ok_void())
+        }
+        ("java/lang/ref/Reference", "enqueue")
+        | ("java/lang/ref/WeakReference", "enqueue")
+        | ("java/lang/ref/SoftReference", "enqueue")
+        | ("java/lang/ref/PhantomReference", "enqueue") => {
+            let this_id = ctx.this();
+            let (queue, enqueued) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("queue").copied().unwrap_or(0),
+                    fields.get("enqueued").copied().unwrap_or(0),
+                ),
+                _ => (0, 0),
+            };
+            if queue == 0 || enqueued != 0 {
+                return Some(ctx.ok_bool(false));
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(queue) {
+                let count = fields.get("queue_count").copied().unwrap_or(0);
+                fields.insert(format!("queue_{}", count), this_id);
+                fields.insert("queue_count".to_string(), count + 1);
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("enqueued".to_string(), 1);
+            }
+            Some(ctx.ok_bool(true))
+        }
+        ("java/lang/ref/Reference", "isEnqueued")
+        | ("java/lang/ref/WeakReference", "isEnqueued")
+        | ("java/lang/ref/SoftReference", "isEnqueued")
+        | ("java/lang/ref/PhantomReference", "isEnqueued") => {
+            let this_id = ctx.this();
+            let enqueued = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("enqueued").copied().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            Some(ctx.ok_bool(enqueued != 0))
+        }
+        ("java/lang/ref/ReferenceQueue", "<init>") => Some(ctx.ok_void()),
+        ("java/lang/ref/ReferenceQueue", "poll")
+        | ("java/lang/ref/ReferenceQueue", "remove") => {
+            let this_id = ctx.this();
+            let mut result = 0;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let count = fields.get("queue_count").copied().unwrap_or(0);
+                if count > 0 {
+                    result = fields.get("queue_0").copied().unwrap_or(0);
+                    for i in 1..count {
+                        let next = fields.get(&format!("queue_{}", i)).copied().unwrap_or(0);
+                        fields.insert(format!("queue_{}", i - 1), next);
+                    }
+                    fields.insert("queue_count".to_string(), count - 1);
+                }
+            }
+            Some(ctx.ok_val(result as u64))
+        }
         ("java/lang/Object", "wait") => {
             let this_id = ctx.this();
             if this_id == 0 {

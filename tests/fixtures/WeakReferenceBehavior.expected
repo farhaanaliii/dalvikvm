@@ -1,0 +1,12 @@
+weak same=true notNull=true
+weak afterClear=null
+soft same=true notNull=true
+queue pollEmpty=null
+phantom get=null referentHeld=true
+queued getSame=true enqueue=true
+queue pollSame=true pollAgain=null
+map putOne=null putTwo=null size=2
+map getOne=1 getTwo=2 containsOne=true containsMissing=false
+map removeOne=1 size=1 containsOne=false getOne=null getTwo=2
+map removeMissing=null size=1
+intern same=true equals=true literalSame=true

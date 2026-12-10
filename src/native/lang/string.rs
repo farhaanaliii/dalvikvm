@@ -1511,6 +1511,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             Some(ctx.ok_val(this_id as u64))
         }
+        ("java/lang/String", "intern") => {
+            let text = ctx.string_arg(0);
+            let id = ctx.vm.get_or_create_interned_string(&text);
+            Some(ctx.ok_val(id as u64))
+        }
         ("java/lang/String", "format") => {
             let (fmt_id, varargs_id) = if ctx.args.len() >= 3 && ctx.vm.heap.get_string(ctx.args[0]).is_none() {
                 (ctx.args[1], ctx.args[2])
