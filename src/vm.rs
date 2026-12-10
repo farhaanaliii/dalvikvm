@@ -2982,8 +2982,8 @@ impl Vm {
                     }
                 }
                 for f in &def.instance_fields {
-                    if let Some((_, _, name)) = dex.get_field(f.field_idx) {
-                        declared_fields.push(name.to_string());
+                    if let Some((_, ftype, name)) = dex.get_field(f.field_idx) {
+                        declared_fields.push((name.to_string(), matches!(ftype, "J" | "D")));
                     }
                 }
                 break;
@@ -3009,15 +3009,19 @@ impl Vm {
             }
         }
 
-        for fname in declared_fields {
+        for (fname, is_wide) in declared_fields {
             let key = format!("{}#{}", class_name, fname);
             if !slot_map.contains_key(&key) {
                 slot_map.insert(key, current_slot);
-                if slot_names.len() <= current_slot as usize {
-                    slot_names.resize(current_slot as usize + 1, std::sync::Arc::from(""));
+                let width = if is_wide { 2 } else { 1 };
+                if slot_names.len() <= (current_slot + width - 1) as usize {
+                    slot_names.resize((current_slot + width) as usize, std::sync::Arc::from(""));
                 }
                 slot_names[current_slot as usize] = std::sync::Arc::from(fname.as_str());
-                current_slot += 1;
+                if is_wide {
+                    slot_names[(current_slot + 1) as usize] = std::sync::Arc::from(format!("{}_high", fname).as_str());
+                }
+                current_slot += width;
             }
         }
 

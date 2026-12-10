@@ -38,12 +38,14 @@ fn read_field_val(vm: &Vm, obj_id: u32, fname: &str, dclass: &str, mods: u32) ->
         match vm.heap.get(obj_id) {
             Some(DalvikObject::Instance { class_name, fields }) => {
                 let mut low = 0;
+                let mut high_slot = 0;
                 let mut slot_found = false;
                 if let Some(layout) = vm.class_field_layouts.get(class_name.as_str()) {
                     let key = format!("{}#{}", dclass, fname);
 
                     if let Some(&slot) = layout.get(&key) {
                         low = vm.heap.get_slot(obj_id, slot as usize).unwrap_or(0);
+                        high_slot = vm.heap.get_slot(obj_id, slot as usize + 1).unwrap_or(0);
                         slot_found = true;
                     }
                 }
@@ -52,7 +54,7 @@ fn read_field_val(vm: &Vm, obj_id: u32, fname: &str, dclass: &str, mods: u32) ->
                         low = v;
                     }
                 }
-                let high = fields.get(&format!("{}_high", fname)).copied().unwrap_or(0);
+                let high = if high_slot != 0 { high_slot } else { fields.get(&format!("{}_high", fname)).copied().unwrap_or(0) };
                 (low, high)
             }
             _ => (0, 0),
@@ -316,6 +318,9 @@ fn write_field_val(
 
             if let Some(slot) = vm.get_or_compute_field_slot(slot_class, fname) {
                 vm.heap.set_slot(obj_id, slot as usize, low);
+                if is_wide {
+                    vm.heap.set_slot(obj_id, slot as usize + 1, high);
+                }
             }
         }
         if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
