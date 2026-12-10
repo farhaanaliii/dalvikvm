@@ -1,7 +1,6 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 use crate::dex::{CodeItem, DexFile, ProtoId};
-use crate::native::invoke_native;
 use crate::opcode::{DecodedInsn, Opcode};
 use crate::vm::{ArrayData, CallFrame, DalvikObject, InlineTarget, Vm, FAULT_REPORT_MARKER};
 use crate::native::common::clean_class_name;
