@@ -6,6 +6,18 @@ use crate::opcode::{DecodedInsn, Opcode};
 use crate::vm::{ArrayData, CallFrame, DalvikObject, InlineTarget, Vm, FAULT_REPORT_MARKER};
 use crate::native::common::clean_class_name;
 
+fn print_exception_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+    *ENABLED.get_or_init(|| std::env::var("DALVIKVM_PRINT_EX").is_ok())
+}
+
+fn debug_npe_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+    *ENABLED.get_or_init(|| std::env::var("DALVIKVM_DEBUG_NPE").is_ok())
+}
+
 #[inline]
 fn with_high_key<R>(field_name: &str, f: impl FnOnce(&str) -> R) -> R {
     if field_name.len() + 5 <= 64 {
@@ -412,7 +424,7 @@ fn execute_method_internal(
                 }
                 Opcode::MoveException => {
                     let ex = vm.caught_exception.take().unwrap_or(0);
-                    if std::env::var("DALVIKVM_PRINT_EX").is_ok() && ex != 0 {
+                    if print_exception_enabled() && ex != 0 {
                         let formatted = vm.format_exception(ex);
                         eprintln!("[ex] {}", formatted.trim_end());
                     }
@@ -1733,7 +1745,10 @@ fn execute_method_internal(
         res => res,
     };
     let own = &frame.registers as *const Vec<u32> as usize;
-    if let Some(pos) = vm.reg_stacks.iter().rposition(|&p| p == own) {
+
+    if vm.reg_stacks.last() == Some(&own) {
+        vm.reg_stacks.pop();
+    } else if let Some(pos) = vm.reg_stacks.iter().rposition(|&p| p == own) {
         vm.reg_stacks.remove(pos);
     }
     let regs = std::mem::take(&mut frame.registers);
@@ -1956,7 +1971,7 @@ fn dispatch_invoke(
             frame.method_name,
             invoke_pc,
         );
-        if std::env::var("DALVIKVM_DEBUG_NPE").is_ok() {
+        if debug_npe_enabled() {
             eprintln!("[NPE] {}", msg);
             eprintln!("{}", vm.format_stack_trace());
         }
