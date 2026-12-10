@@ -1070,6 +1070,8 @@ pub struct Vm {
     pub dex_files: Vec<Arc<DexFile>>,
     pub heap: Heap,
     pub static_fields: FastHashMap<String, FastHashMap<String, u64>>,
+    pub static_slots: Vec<u64>,
+    pub static_slot_ids: FastHashMap<String, u32>,
     pub return_val: u64,
     pub caught_exception: Option<ObjectId>,
     pub stdout_buffer: Option<String>,
@@ -1458,6 +1460,8 @@ impl Vm {
             dex_files: Vec::new(),
             heap,
             static_fields,
+            static_slots: Vec::new(),
+            static_slot_ids: FastHashMap::default(),
             return_val: 0,
             caught_exception: None,
             stdout_buffer: None,
@@ -1570,6 +1574,9 @@ impl Vm {
                 push(v as u32, &mut stack, &mut marked);
             }
         }
+        for &v in &self.static_slots {
+            push(v as u32, &mut stack, &mut marked);
+        }
         for &id in self.interned_strings.values() {
             push(id, &mut stack, &mut marked);
         }
@@ -1631,16 +1638,14 @@ impl Vm {
                 }
             }
             if let Some(slots) = self.heap.slots.get(id as usize) {
-                let weak_children: Vec<u32> = match &self.heap.objects[id as usize] {
-                    Some(DalvikObject::Instance { class_name, fields }) => {
-                        let is_ref = weak_ref_set.contains(&id);
-                        let is_weak_map = class_name.contains("WeakHashMap");
-                        fields.iter().filter(|(name, _)| (is_ref && name.as_str() == "referent") || (is_weak_map && name.starts_with("key_"))).map(|(_, &child)| child).collect()
+                let weak_referent = match &self.heap.objects[id as usize] {
+                    Some(DalvikObject::Instance { fields, .. }) if weak_ref_set.contains(&id) => {
+                        fields.get("referent").copied().unwrap_or(0)
                     }
-                    _ => Vec::new(),
+                    _ => 0,
                 };
                 for &child in slots {
-                    if weak_children.contains(&child) {
+                    if child != 0 && child == weak_referent {
                         continue;
                     }
                     push(child, &mut stack, &mut marked);
@@ -2987,11 +2992,33 @@ impl Vm {
         None
     }
 
+    pub fn static_slot_id(&mut self, decl_cls: &str, field_name: &str) -> u32 {
+        let key = format!("{}#{}", decl_cls, field_name);
+        if let Some(&slot) = self.static_slot_ids.get(&key) {
+            return slot;
+        }
+        let slot = self.static_slots.len() as u32;
+        let init = self.static_fields.get(decl_cls).and_then(|map| map.get(field_name)).copied().unwrap_or(0);
+        self.static_slots.push(init);
+        self.static_slot_ids.insert(key, slot);
+        slot
+    }
+
     pub fn get_static_field_resolved(&self, decl_cls: &str, field_name: &str) -> u64 {
+        let key = format!("{}#{}", decl_cls, field_name);
+        if let Some(&slot) = self.static_slot_ids.get(&key) {
+            return self.static_slots.get(slot as usize).copied().unwrap_or(0);
+        }
         self.static_fields.get(decl_cls).and_then(|map| map.get(field_name)).copied().unwrap_or(0)
     }
 
     pub fn set_static_field_resolved(&mut self, decl_cls: &str, field_name: &str, val: u64) {
+        let key = format!("{}#{}", decl_cls, field_name);
+        if let Some(&slot) = self.static_slot_ids.get(&key) {
+            if let Some(entry) = self.static_slots.get_mut(slot as usize) {
+                *entry = val;
+            }
+        }
         if let Some(map) = self.static_fields.get_mut(decl_cls) {
             if let Some(entry) = map.get_mut(field_name) {
                 *entry = val;
@@ -3002,47 +3029,19 @@ impl Vm {
     }
 
     pub fn get_static_field(&self, class_name: &str, field_name: &str) -> u64 {
-        let is_canonical = class_name.starts_with('L') && class_name.ends_with(';');
-        if is_canonical {
-            if let Some(map) = self.static_fields.get(class_name) {
-                if let Some(&val) = map.get(field_name) {
-                    return val;
-                }
-            }
-            if let Some(decl_cls) = self.find_static_field_declaring_class(class_name, field_name) {
-                if decl_cls != class_name {
-                    return self.get_static_field_resolved(&decl_cls, field_name);
-                }
-            }
-            return 0;
-        }
-        let clean = clean_class_name(class_name);
-        let canonical = format!("L{};", clean.replace('.', "/"));
-        if let Some(val) = self.static_fields
-            .get(&canonical)
-            .and_then(|map| map.get(field_name))
-            .copied()
-        {
-            return val;
-        }
-
+        let canonical = if class_name.starts_with('L') && class_name.ends_with(';') {
+            class_name.to_string()
+        } else {
+            let clean = clean_class_name(class_name);
+            format!("L{};", clean.replace('.', "/"))
+        };
         if let Some(decl_cls) = self.find_static_field_declaring_class(&canonical, field_name) {
-            if decl_cls != canonical {
-                return self.get_static_field_resolved(&decl_cls, field_name);
-            }
+            return self.get_static_field_resolved(&decl_cls, field_name);
         }
-        0
+        self.get_static_field_resolved(&canonical, field_name)
     }
 
     pub fn set_static_field(&mut self, class_name: &str, field_name: &str, val: u64) {
-        if class_name.starts_with('L') && class_name.ends_with(';') {
-            if let Some(map) = self.static_fields.get_mut(class_name) {
-                if let Some(entry) = map.get_mut(field_name) {
-                    *entry = val;
-                    return;
-                }
-            }
-        }
         let canonical = if class_name.starts_with('L') && class_name.ends_with(';') {
             class_name.to_string()
         } else {

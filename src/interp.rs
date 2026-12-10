@@ -1098,16 +1098,12 @@ fn execute_method_internal(
                 | Opcode::SgetByte
                 | Opcode::SgetChar
                 | Opcode::SgetShort => {
-                    let (decl_cls, field_name, found) = resolve_static_field(vm, dex, insn.index)?;
-                    let _ = ensure_class_initialized(vm, decl_cls);
-                    let val = if found { vm.get_static_field_resolved(decl_cls, field_name) } else { vm.get_static_field(decl_cls, field_name) };
+                    let val = sget_value(vm, dex, insn.index)?;
                     frame.set_reg(insn.va, val as u32);
                 }
 
                 Opcode::SgetWide => {
-                    let (decl_cls, field_name, found) = resolve_static_field(vm, dex, insn.index)?;
-                    let _ = ensure_class_initialized(vm, decl_cls);
-                    let val = if found { vm.get_static_field_resolved(decl_cls, field_name) } else { vm.get_static_field(decl_cls, field_name) };
+                    let val = sget_value(vm, dex, insn.index)?;
                     frame.set_wide(insn.va, val);
                 }
 
@@ -1118,16 +1114,12 @@ fn execute_method_internal(
                 | Opcode::SputChar
                 | Opcode::SputShort => {
                     let val = frame.get_reg(insn.va) as u64;
-                    let (decl_cls, field_name, found) = resolve_static_field(vm, dex, insn.index)?;
-                    let _ = ensure_class_initialized(vm, decl_cls);
-                    if found { vm.set_static_field_resolved(decl_cls, field_name, val); } else { vm.set_static_field(decl_cls, field_name, val); }
+                    sput_value(vm, dex, insn.index, val)?;
                 }
 
                 Opcode::SputWide => {
                     let val = frame.get_wide(insn.va);
-                    let (decl_cls, field_name, found) = resolve_static_field(vm, dex, insn.index)?;
-                    let _ = ensure_class_initialized(vm, decl_cls);
-                    if found { vm.set_static_field_resolved(decl_cls, field_name, val); } else { vm.set_static_field(decl_cls, field_name, val); }
+                    sput_value(vm, dex, insn.index, val)?;
                 }
 
                 Opcode::InvokeVirtual
@@ -1776,6 +1768,51 @@ fn resolve_static_field<'a>(
     } else {
         Ok((cls, field_name, false))
     }
+}
+
+#[inline(always)]
+fn sget_value(vm: &mut Vm, dex: &DexFile, field_idx: u32) -> Result<u64, String> {
+    if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
+        let slot = cell.load(std::sync::atomic::Ordering::Relaxed);
+        if slot != u32::MAX {
+            return Ok(vm.static_slots.get(slot as usize).copied().unwrap_or(0));
+        }
+    }
+    let (decl_cls, field_name, found) = resolve_static_field(vm, dex, field_idx)?;
+    let _ = ensure_class_initialized(vm, decl_cls);
+    let val = if found { vm.get_static_field_resolved(decl_cls, field_name) } else { vm.get_static_field(decl_cls, field_name) };
+    if found {
+        let slot = vm.static_slot_id(decl_cls, field_name);
+        if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
+            cell.store(slot, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    Ok(val)
+}
+
+#[inline(always)]
+fn sput_value(vm: &mut Vm, dex: &DexFile, field_idx: u32, val: u64) -> Result<(), String> {
+    if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
+        let slot = cell.load(std::sync::atomic::Ordering::Relaxed);
+        if slot != u32::MAX {
+            if let Some(entry) = vm.static_slots.get_mut(slot as usize) {
+                *entry = val;
+            }
+            return Ok(());
+        }
+    }
+    let (decl_cls, field_name, found) = resolve_static_field(vm, dex, field_idx)?;
+    let _ = ensure_class_initialized(vm, decl_cls);
+    if found {
+        vm.set_static_field_resolved(decl_cls, field_name, val);
+        let slot = vm.static_slot_id(decl_cls, field_name);
+        if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
+            cell.store(slot, std::sync::atomic::Ordering::Relaxed);
+        }
+    } else {
+        vm.set_static_field(decl_cls, field_name, val);
+    }
+    Ok(())
 }
 
 #[inline(always)]
