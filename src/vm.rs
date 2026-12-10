@@ -471,7 +471,7 @@ pub struct CallFrame<'a> {
     pub class_name: &'a str,
     pub method_name: &'a str,
     pub proto: &'a ProtoId,
-    pub code: Arc<CodeItem>,
+    pub code: &'a CodeItem,
 }
 
 impl<'a> CallFrame<'a> {
@@ -479,7 +479,7 @@ impl<'a> CallFrame<'a> {
         class_name: &'a str,
         method_name: &'a str,
         proto: &'a ProtoId,
-        code: Arc<CodeItem>,
+        code: &'a CodeItem,
         registers: Vec<u32>,
     ) -> Self {
         Self {
@@ -2917,7 +2917,19 @@ impl Vm {
 
     #[inline]
     pub fn acquire_registers(&mut self, size: usize) -> Vec<u32> {
-        if let Some(mut regs) = self.register_pool.pop() {
+        let mut best: Option<usize> = None;
+        for (i, regs) in self.register_pool.iter().enumerate() {
+            if regs.capacity() >= size {
+                best = Some(i);
+                break;
+            }
+        }
+        if let Some(i) = best {
+            let mut regs = self.register_pool.swap_remove(i);
+            regs.clear();
+            regs.resize(size, 0);
+            regs
+        } else if let Some(mut regs) = self.register_pool.pop() {
             regs.clear();
             regs.resize(size, 0);
             regs

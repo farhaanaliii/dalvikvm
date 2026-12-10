@@ -383,7 +383,7 @@ fn main() {
         &target_desc,
         "main",
         &proto,
-        code,
+        &code,
         &[args_arr_id],
     ) {
         if err.starts_with("Exception in thread \"main\"") {

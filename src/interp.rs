@@ -95,7 +95,7 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
     }
 
     if let Some((clinit_dex, proto, code)) = found_clinit {
-        if let Err(inner) = execute_method(vm, &clinit_dex, desc.as_ref(), "<clinit>", &proto, code, &[]) {
+        if let Err(inner) = execute_method(vm, &clinit_dex, desc.as_ref(), "<clinit>", &proto, &code, &[]) {
             let cause_id = vm.caught_exception.unwrap_or(0);
             let mut fields = crate::fast_hash::FastHashMap::default();
             if cause_id != 0 {
@@ -212,7 +212,7 @@ pub fn invoke_instance_method_sig(
             let param_slots = proto.parameters.iter().map(|&t| match dex.get_type_name(t as u32) { Some("J") | Some("D") => 2, _ => 1 }).sum::<usize>();
 
             if param_slots == args.len() {
-                return execute_method(vm, &dex, &class_name, method_name, &proto, code, &full_args);
+                return execute_method(vm, &dex, &class_name, method_name, &proto, &code, &full_args);
             }
         }
         _ => {}
@@ -276,7 +276,7 @@ pub fn invoke_instance_method_sig(
             let dex = vm.dex_files[di].clone();
             let mut full_args = vec![this_id];
             full_args.extend_from_slice(args);
-            execute_method(vm, &dex, &target_class, method_name, &proto, code, &full_args)
+            execute_method(vm, &dex, &target_class, method_name, &proto, &code, &full_args)
         }
         None => {
             let mut cur = Some(class_name.clone());
@@ -322,7 +322,7 @@ pub fn execute_method(
     class_name: &str,
     method_name: &str,
     proto: &ProtoId,
-    code: Arc<CodeItem>,
+    code: &CodeItem,
     args: &[u32],
 ) -> Result<u64, String> {
     crate::threading::acquire();
@@ -348,7 +348,7 @@ fn execute_method_internal(
     class_name: &str,
     method_name: &str,
     proto: &ProtoId,
-    code: Arc<CodeItem>,
+    code: &CodeItem,
     args: &[u32],
 ) -> Result<u64, String> {
     let reg_count = code.registers_size as usize;
@@ -372,7 +372,7 @@ fn execute_method_internal(
 
     vm.reg_stacks.push(&frame.registers as *const Vec<u32> as usize);
     let mut fault_pc = 0usize;
-    let code = Arc::clone(&frame.code);
+    let code = frame.code;
     let pre = code
         .predecoded
         .get_or_init(|| crate::opcode::predecode_code(&code.insns));
@@ -668,7 +668,7 @@ fn execute_method_internal(
                         _ => ("Ljava/lang/Throwable;".to_string(), String::new()),
                     };
 
-                    if let Some(target_pc) = find_catch_handler(dex, &frame.code, pc_before, &ex_class) {
+                    if let Some(target_pc) = find_catch_handler(dex, frame.code, pc_before, &ex_class) {
                         frame.pc = target_pc;
                         insn_idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
                         continue;
@@ -1987,7 +1987,7 @@ fn execute_target(
                 actual_class,
                 target_method,
                 target_proto,
-                Arc::clone(target_code),
+                target_code,
                 call_args,
             ) {
                 Ok(res) => {
@@ -2001,7 +2001,7 @@ fn execute_target(
                             _ => "Ljava/lang/Throwable;".to_string(),
                         };
                         let invoke_pc = frame.pc.saturating_sub(insn.length);
-                        if let Some(target_pc) = find_catch_handler(dex, &frame.code, invoke_pc, &ex_class) {
+                        if let Some(target_pc) = find_catch_handler(dex, frame.code, invoke_pc, &ex_class) {
                             frame.pc = target_pc;
                             return Ok(());
                         }
@@ -2038,7 +2038,7 @@ fn execute_target(
                     vm.record_exception_trace(ex_id);
                     vm.caught_exception = Some(ex_id);
                     let invoke_pc = frame.pc.saturating_sub(insn.length);
-                    if let Some(target_pc) = find_catch_handler(dex, &frame.code, invoke_pc, &dex_name) {
+                    if let Some(target_pc) = find_catch_handler(dex, frame.code, invoke_pc, &dex_name) {
                         frame.pc = target_pc;
                         return Ok(());
                     }
@@ -2078,7 +2078,7 @@ fn execute_target(
                     });
                     vm.caught_exception = Some(ex_id);
                     let invoke_pc = frame.pc.saturating_sub(insn.length);
-                    if let Some(target_pc) = find_catch_handler(dex, &frame.code, invoke_pc, &dex_name) {
+                    if let Some(target_pc) = find_catch_handler(dex, frame.code, invoke_pc, &dex_name) {
                         frame.pc = target_pc;
                         return Ok(());
                     }
@@ -2169,7 +2169,7 @@ fn dispatch_invoke(
             fields,
         });
         vm.caught_exception = Some(ex_id);
-        if let Some(target_pc) = find_catch_handler(dex, &frame.code, invoke_pc, "Ljava/lang/NullPointerException;") {
+        if let Some(target_pc) = find_catch_handler(dex, frame.code, invoke_pc, "Ljava/lang/NullPointerException;") {
             frame.pc = target_pc;
             return Ok(());
         }
@@ -2351,7 +2351,7 @@ fn throw_new_exception(
     vm.update_top_pc(pc_before);
     vm.caught_exception = Some(ex_id);
     vm.record_exception_trace(ex_id);
-    if let Some(target_pc) = find_catch_handler(dex, &frame.code, pc_before, ex_desc) {
+    if let Some(target_pc) = find_catch_handler(dex, frame.code, pc_before, ex_desc) {
         frame.pc = target_pc;
         return Ok(pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize);
     }

@@ -968,7 +968,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                                 &class_desc,
                                 &method_name,
                                 &proto,
-                                code,
+                                &code,
                                 &call_args,
                             ) {
                                 Ok(v) => v,
