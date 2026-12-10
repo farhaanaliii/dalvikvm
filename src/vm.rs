@@ -1135,8 +1135,8 @@ impl<'a> CallFrame<'a> {
     }
 
     #[inline(always)]
-    pub fn get_reg(&self, reg: u32) -> u32 {
-        let r = reg as usize;
+    pub fn get_reg(&self, reg: impl Into<u32>) -> u32 {
+        let r = reg.into() as usize;
         if r < self.registers.len() {
             unsafe { *self.registers.get_unchecked(r) }
         } else {
@@ -1145,16 +1145,16 @@ impl<'a> CallFrame<'a> {
     }
 
     #[inline(always)]
-    pub fn set_reg(&mut self, reg: u32, val: u32) {
-        let r = reg as usize;
+    pub fn set_reg(&mut self, reg: impl Into<u32>, val: u32) {
+        let r = reg.into() as usize;
         if r < self.registers.len() {
             unsafe { *self.registers.get_unchecked_mut(r) = val; }
         }
     }
 
     #[inline(always)]
-    pub fn get_wide(&self, reg: u32) -> u64 {
-        let r = reg as usize;
+    pub fn get_wide(&self, reg: impl Into<u32>) -> u64 {
+        let r = reg.into() as usize;
         if r + 1 < self.registers.len() {
             let low = unsafe { *self.registers.get_unchecked(r) } as u64;
             let high = unsafe { *self.registers.get_unchecked(r + 1) } as u64;
@@ -1167,8 +1167,8 @@ impl<'a> CallFrame<'a> {
     }
 
     #[inline(always)]
-    pub fn set_wide(&mut self, reg: u32, val: u64) {
-        let r = reg as usize;
+    pub fn set_wide(&mut self, reg: impl Into<u32>, val: u64) {
+        let r = reg.into() as usize;
         if r + 1 < self.registers.len() {
             unsafe {
                 *self.registers.get_unchecked_mut(r) = val as u32;

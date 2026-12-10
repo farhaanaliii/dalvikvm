@@ -453,12 +453,11 @@ impl Opcode {
 #[derive(Debug, Clone, Copy)]
 pub struct DecodedInsn {
     pub literal: i64,
-    pub va: u32,
-    pub vb: u32,
-    pub vc: u32,
     pub index: u32,
-    pub target_pc: u32,
     pub target_idx: u32,
+    pub va: u16,
+    pub vb: u16,
+    pub vc: u16,
     pub arg_regs: [u16; 5],
     pub result_reg: u16,
     pub opcode: Opcode,
@@ -467,18 +466,17 @@ pub struct DecodedInsn {
     pub result_kind: u8,
 }
 
-const _: () = assert!(std::mem::size_of::<DecodedInsn>() <= 48);
+const _: () = assert!(std::mem::size_of::<DecodedInsn>() == 40);
 
 impl DecodedInsn {
     #[inline(always)]
-    pub fn new(opcode: Opcode, length: usize, va: u32, vb: u32, vc: u32) -> Self {
+    pub fn new(opcode: Opcode, length: usize, va: u16, vb: u16, vc: u16) -> Self {
         Self {
             literal: 0,
             va,
             vb,
             vc,
             index: 0,
-            target_pc: 0,
             target_idx: u32::MAX,
             arg_regs: [0; 5],
             result_reg: 0,
@@ -547,9 +545,9 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
     let opcode = Opcode::from_u8(op_byte)
         .ok_or_else(|| format!("Unknown opcode: 0x{:02x} at pc {}", op_byte, pc))?;
 
-    let aa = ((unit0 >> 8) & 0xff) as u32;
-    let a = ((unit0 >> 8) & 0x0f) as u32;
-    let b = ((unit0 >> 12) & 0x0f) as u32;
+    let aa = ((unit0 >> 8) & 0xff) as u16;
+    let a = ((unit0 >> 8) & 0x0f) as u16;
+    let b = ((unit0 >> 12) & 0x0f) as u16;
 
     match opcode {
         Opcode::Nop => Ok(DecodedInsn::new(opcode, 1, 0, 0, 0)),
@@ -616,13 +614,13 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
         | Opcode::MoveWideFrom16
         | Opcode::MoveObjectFrom16 => {
             let unit1 = insns.get(pc + 1).ok_or("Incomplete instruction")?;
-            Ok(DecodedInsn::new(opcode, 2, aa, *unit1 as u32, 0))
+            Ok(DecodedInsn::new(opcode, 2, aa, *unit1, 0))
         }
 
         Opcode::Move16 | Opcode::MoveWide16 | Opcode::MoveObject16 => {
             let unit1 = insns.get(pc + 1).ok_or("Incomplete instruction")?;
             let unit2 = insns.get(pc + 2).ok_or("Incomplete instruction")?;
-            Ok(DecodedInsn::new(opcode, 3, *unit1 as u32, *unit2 as u32, 0))
+            Ok(DecodedInsn::new(opcode, 3, *unit1, *unit2, 0))
         }
 
         Opcode::MoveResult
@@ -827,8 +825,8 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
         | Opcode::DivDouble
         | Opcode::RemDouble => {
             let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")?;
-            let vb = (unit1 & 0xff) as u32;
-            let vc = ((unit1 >> 8) & 0xff) as u32;
+            let vb = (unit1 & 0xff) as u16;
+            let vc = ((unit1 >> 8) & 0xff) as u16;
             Ok(DecodedInsn::new(opcode, 2, aa, vb, vc))
         }
 
@@ -856,7 +854,7 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
         | Opcode::ShrIntLit8
         | Opcode::UshrIntLit8 => {
             let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")?;
-            let vb = (unit1 & 0xff) as u32;
+            let vb = (unit1 & 0xff) as u16;
             let lit = ((unit1 >> 8) as u8 as i8) as i64;
             Ok(DecodedInsn::new(opcode, 2, aa, vb, 0).with_lit(lit))
         }
@@ -877,7 +875,7 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
             let f = ((unit2 >> 12) & 0x0f) as u16;
             let g = a as u16;
 
-            Ok(DecodedInsn::new(opcode, 3, count as u32, 0, 0)
+            Ok(DecodedInsn::new(opcode, 3, count as u16, 0, 0)
                 .with_idx(meth_idx)
                 .with_args(count, [c, d, e, f, g]))
         }
@@ -889,12 +887,12 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
         | Opcode::InvokeInterfaceRange
         | Opcode::FilledNewArrayRange => {
             let meth_idx = *insns.get(pc + 1).ok_or("Incomplete instruction")? as u32;
-            let start_reg = *insns.get(pc + 2).ok_or("Incomplete instruction")? as u32;
+            let start_reg = *insns.get(pc + 2).ok_or("Incomplete instruction")?;
             let count = aa as u8;
 
-            Ok(DecodedInsn::new(opcode, 3, count as u32, start_reg, 0)
+            Ok(DecodedInsn::new(opcode, 3, count as u16, start_reg, 0)
                 .with_idx(meth_idx)
-                .with_range(count, start_reg as u16))
+                .with_range(count, start_reg))
         }
     }
 }
@@ -960,7 +958,7 @@ pub fn describe_insn(dex: &DexFile, insn: &DecodedInsn) -> String {
         | Opcode::InvokeDirectRange
         | Opcode::InvokeStaticRange
         | Opcode::InvokeInterfaceRange => {
-            let last = insn.vb + insn.va.saturating_sub(1);
+            let last = insn.vb as u32 + (insn.va as u32).saturating_sub(1);
             let range = if insn.va == 1 {
                 format!("v{}", insn.vb)
             } else {
@@ -1018,7 +1016,7 @@ pub fn describe_insn(dex: &DexFile, insn: &DecodedInsn) -> String {
         }
         Opcode::FilledNewArray => format!("{{{}}}, {}", reg_list(&insn.arg_list()), type_target()),
         Opcode::FilledNewArrayRange => {
-            let last = insn.vb + insn.va.saturating_sub(1);
+            let last = insn.vb as u32 + (insn.va as u32).saturating_sub(1);
             format!("{{v{}..v{}}}, {}", insn.vb, last, type_target())
         }
         Opcode::Const4 | Opcode::Const16 | Opcode::Const | Opcode::ConstHigh16 => {
@@ -1427,7 +1425,9 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
     for (i, insn) in decoded.iter_mut().enumerate() {
         let cur_pc = insn_pcs[i];
         let target_pc = (cur_pc as i64 + insn.literal) as usize;
-        insn.target_pc = target_pc as u32;
+        if matches!(insn.opcode, Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 | Opcode::IfEq | Opcode::IfNe | Opcode::IfLt | Opcode::IfGe | Opcode::IfGt | Opcode::IfLe | Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez) {
+            insn.index = target_pc as u32;
+        }
         if target_pc < pc_to_idx.len() {
             insn.target_idx = pc_to_idx[target_pc];
         } else {
@@ -1459,7 +1459,7 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
                 Opcode::MoveResultWide => 3,
                 _ => 0,
             };
-            decoded[i].result_reg = next.va as u16;
+            decoded[i].result_reg = next.va;
         }
     }
 
