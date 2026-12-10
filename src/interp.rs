@@ -2191,7 +2191,7 @@ fn dispatch_invoke(
         match vm.heap.get(this_id) {
             Some(DalvikObject::Instance { fields, class_name, .. }) => {
                 actual_ptr = class_name.as_str() as *const str;
-                if (target_class == class_name.as_str() || matches!(target_method, "annotationType" | "toString" | "hashCode" | "equals")) && fields.contains_key("_is_annotation") {
+                if (target_class == class_name.as_str() || matches!(target_method, "annotationType" | "toString" | "hashCode" | "equals")) && vm.heap.object_flags.get(this_id as usize).map_or(false, |f| f & 1 != 0) {
                     if target_method == "annotationType" {
                         let ann_cls = fields.get("_ann_class").copied().unwrap_or(0);
                         vm.return_val = ann_cls as u64;

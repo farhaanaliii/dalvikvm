@@ -76,6 +76,7 @@ pub struct Heap {
     objects: Vec<Option<DalvikObject>>,
     pub slots: Vec<Vec<u32>>,
     pub dirty_masks: Vec<u64>,
+    pub object_flags: Vec<u8>,
     pub class_objects: FastHashMap<String, ObjectId>,
     pub valueof_cache: FastHashMap<(&'static str, u64), ObjectId>,
     free_list: Vec<ObjectId>,
@@ -92,6 +93,7 @@ impl Heap {
             objects: vec![None],
             slots: vec![Vec::new()],
             dirty_masks: vec![0],
+            object_flags: vec![0],
             class_objects: FastHashMap::default(),
             valueof_cache: FastHashMap::default(),
             free_list: Vec::new(),
@@ -125,6 +127,7 @@ impl Heap {
                 self.objects[id as usize] = Some(obj);
                 self.slots[id as usize].clear();
                 self.dirty_masks[id as usize] = 0;
+                self.object_flags[id as usize] = 0;
                 id
             }
             None => {
@@ -132,6 +135,7 @@ impl Heap {
                 self.objects.push(Some(obj));
                 self.slots.push(Vec::new());
                 self.dirty_masks.push(0);
+                self.object_flags.push(0);
                 id
             }
         };
@@ -152,6 +156,7 @@ impl Heap {
         let dst_idx = dst_id as usize;
         if src_idx < self.slots.len() && dst_idx < self.slots.len() {
             self.slots[dst_idx] = self.slots[src_idx].clone();
+            self.object_flags[dst_idx] = self.object_flags[src_idx];
         }
     }
 
@@ -1709,7 +1714,7 @@ impl Vm {
                 match obj {
                     DalvikObject::Instance { class_name, fields } => {
                         let is_ref = weak_ref_set.contains(&id);
-                        let is_weak_map = class_name.as_bytes().contains(&b'W') && class_name.contains("WeakHashMap");
+                        let is_weak_map = self.heap.object_flags.get(id as usize).map_or(false, |f| f & 2 != 0) || class_name.contains("WeakHashMap");
                         for (name, &child) in fields {
                             if is_ref && name == "referent" {
                                 continue;
