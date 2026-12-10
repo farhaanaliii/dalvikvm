@@ -2283,7 +2283,7 @@ fn native_error_target(vm: &mut Vm, dex: &DexFile, caller_pc: usize, caller_code
 #[derive(Clone, Copy)]
 enum CallArgs<'a> {
     Contiguous(&'a [u32]),
-    Scattered { regs: &'a [u32], arg_regs: [u16; 5], count: usize },
+    Scattered { regs: &'a [u32], arg_regs: u32, count: usize },
 }
 
 impl<'a> CallArgs<'a> {
@@ -2308,7 +2308,7 @@ impl<'a> CallArgs<'a> {
                 if idx >= *count {
                     None
                 } else {
-                    Some(regs.get(arg_regs[idx] as usize).copied().unwrap_or(0))
+                    Some(regs.get(((arg_regs >> (4 * idx)) & 0xf) as usize).copied().unwrap_or(0))
                 }
             }
         }
@@ -2434,7 +2434,7 @@ fn dispatch_invoke(
     let count = insn.arg_count as usize;
     let is_static = insn.result_kind & 4 != 0;
     let is_polymorphic = insn.result_kind & 8 != 0;
-    let range_start = insn.arg_regs[0] as usize;
+    let range_start = (insn.arg_regs & 0xffff) as usize;
     let mut call_args_vec;
     let call_args: CallArgs = if insn.result_kind & 16 != 0 && range_start + count <= frame.registers.len() {
         CallArgs::Contiguous(&frame.registers[range_start..range_start + count])

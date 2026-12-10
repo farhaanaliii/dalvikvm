@@ -455,10 +455,10 @@ pub struct DecodedInsn {
     pub literal: i64,
     pub index: u32,
     pub target_idx: u32,
+    pub arg_regs: u32,
     pub va: u16,
     pub vb: u16,
     pub vc: u16,
-    pub arg_regs: [u16; 5],
     pub result_reg: u16,
     pub opcode: Opcode,
     pub length: u8,
@@ -466,7 +466,7 @@ pub struct DecodedInsn {
     pub result_kind: u8,
 }
 
-const _: () = assert!(std::mem::size_of::<DecodedInsn>() == 40);
+const _: () = assert!(std::mem::size_of::<DecodedInsn>() == 32);
 
 impl DecodedInsn {
     #[inline(always)]
@@ -478,7 +478,7 @@ impl DecodedInsn {
             vc,
             index: 0,
             target_idx: u32::MAX,
-            arg_regs: [0; 5],
+            arg_regs: 0,
             result_reg: 0,
             opcode,
             length: length as u8,
@@ -509,7 +509,10 @@ impl DecodedInsn {
     #[inline(always)]
     pub fn with_args(mut self, count: u8, regs: [u16; 5]) -> Self {
         self.arg_count = count;
-        self.arg_regs = regs;
+        self.arg_regs = regs.iter().enumerate().fold(0u32, |acc, (i, r)| {
+            assert!(*r <= 15);
+            acc | ((*r as u32) << (4 * i))
+        });
         self
     }
 
@@ -517,16 +520,16 @@ impl DecodedInsn {
     pub fn with_range(mut self, count: u8, start_reg: u16) -> Self {
         self.result_kind |= 16;
         self.arg_count = count;
-        self.arg_regs[0] = start_reg;
+        self.arg_regs = start_reg as u32;
         self
     }
 
     #[inline(always)]
     pub fn get_arg(&self, idx: usize) -> u32 {
         if self.result_kind & 16 != 0 {
-            (self.arg_regs[0] as u32) + (idx as u32)
+            (self.arg_regs & 0xffff) + (idx as u32)
         } else {
-            self.arg_regs[idx] as u32
+            (self.arg_regs >> (4 * idx)) & 0xf
         }
     }
 
