@@ -326,8 +326,10 @@ pub fn execute_method(
     args: &[u32],
 ) -> Result<u64, String> {
     crate::threading::acquire();
+    crate::vm::exec_enter(vm);
 
     if vm.call_depth > vm.max_stack_depth {
+        crate::vm::exec_exit();
         crate::threading::release();
         return Err(format!("StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name));
     }
@@ -338,6 +340,7 @@ pub fn execute_method(
     }
     let res = execute_method_internal(vm, dex, class_name, method_name, proto, code, args);
     vm.pop_frame();
+    crate::vm::exec_exit();
     crate::threading::release();
     res
 }

@@ -179,6 +179,12 @@ pub fn release_all() -> usize {
     depth
 }
 
+static REACQUIRE_HOOK: OnceLock<fn()> = OnceLock::new();
+
+pub fn set_reacquire_hook(hook: fn()) {
+    let _ = REACQUIRE_HOOK.set(hook);
+}
+
 pub fn reacquire(depth: usize) {
     if depth == 0 {
         return;
@@ -186,6 +192,9 @@ pub fn reacquire(depth: usize) {
 
     acquire();
     GIL_DEPTH.with(|cell| cell.set(depth));
+    if let Some(hook) = REACQUIRE_HOOK.get() {
+        hook();
+    }
 }
 
 pub fn sleep_releasing(duration: Duration) {

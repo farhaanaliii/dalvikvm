@@ -1412,6 +1412,39 @@ impl AsRef<[u8]> for SharedBytes {
     }
 }
 
+#[derive(Default)]
+pub struct ExecState {
+    pub call_stack: Vec<CallStackFrame>,
+    pub call_depth: usize,
+    pub return_val: u64,
+    pub caught_exception: Option<ObjectId>,
+}
+
+thread_local! {
+    static CURRENT_VM: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static EXEC_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub fn exec_enter(vm: &mut Vm) {
+    crate::threading::set_reacquire_hook(exec_reacquire);
+    CURRENT_VM.with(|c| c.set(vm as *mut Vm as usize));
+    let depth = EXEC_DEPTH.with(|c| { let d = c.get() + 1; c.set(d); d });
+    if depth == 1 {
+        vm.swap_exec_to_current();
+    }
+}
+
+pub fn exec_exit() {
+    EXEC_DEPTH.with(|c| c.set(c.get().saturating_sub(1)));
+}
+
+fn exec_reacquire() {
+    let ptr = CURRENT_VM.with(|c| c.get());
+    if ptr != 0 {
+        unsafe { (*(ptr as *mut Vm)).swap_exec_to_current() };
+    }
+}
+
 pub struct Vm {
     pub dex_files: Vec<Arc<DexFile>>,
     pub heap: Heap,
@@ -1430,6 +1463,8 @@ pub struct Vm {
     pub initialized_cache: Box<[Option<Arc<str>>; 512]>,
     pub enum_values: HashMap<String, Vec<ObjectId>>,
     pub call_stack: Vec<CallStackFrame>,
+    pub exec_owner: u64,
+    pub exec_states: FastHashMap<u64, ExecState>,
     pub exception_traces: FastHashMap<ObjectId, Vec<StackFrameInfo>>,
     pub inline_cache: FastHashMap<(usize, usize), InlineCacheEntry>,
     pub method_cache: FastHashMap<u64, Vec<(String, String, String, Option<String>, ResolvedMethodTarget)>>,
@@ -1823,6 +1858,8 @@ impl Vm {
             initialized_cache: Box::new(std::array::from_fn(|_| None)),
             enum_values,
             call_stack: Vec::new(),
+            exec_owner: 0,
+            exec_states: FastHashMap::default(),
             exception_traces: FastHashMap::default(),
             inline_cache: FastHashMap::default(),
             method_cache: FastHashMap::default(),
@@ -1848,6 +1885,34 @@ impl Vm {
             gc_mark_buf: Vec::new(),
             gc_stack_buf: Vec::new(),
         }
+    }
+
+    pub fn swap_exec_to_current(&mut self) {
+        let me = crate::threading::thread_key();
+        if self.exec_owner == me {
+            return;
+        }
+        if self.exec_owner != 0 {
+            let state = ExecState {
+                call_stack: std::mem::take(&mut self.call_stack),
+                call_depth: self.call_depth,
+                return_val: self.return_val,
+                caught_exception: self.caught_exception.take(),
+            };
+            self.exec_states.insert(self.exec_owner, state);
+        }
+        if let Some(state) = self.exec_states.remove(&me) {
+            self.call_stack = state.call_stack;
+            self.call_depth = state.call_depth;
+            self.return_val = state.return_val;
+            self.caught_exception = state.caught_exception;
+        } else {
+            self.call_stack = Vec::new();
+            self.call_depth = 0;
+            self.return_val = 0;
+            self.caught_exception = None;
+        }
+        self.exec_owner = me;
     }
 
     pub fn monitor_enter(&mut self, id: ObjectId) {
@@ -1961,6 +2026,12 @@ impl Vm {
             push(id, &mut stack, &mut marked);
         }
         push(self.return_val as u32, &mut stack, &mut marked);
+        for state in self.exec_states.values() {
+            if let Some(id) = state.caught_exception {
+                push(id, &mut stack, &mut marked);
+            }
+            push(state.return_val as u32, &mut stack, &mut marked);
+        }
         for &id in &self.heap.recent {
             push(id, &mut stack, &mut marked);
         }
