@@ -370,7 +370,7 @@ fn execute_method_internal(
         }
     }
 
-    vm.reg_stacks.push(&frame.registers as *const Vec<u32> as usize);
+    vm.reg_stacks.push((frame.registers.as_ptr() as usize, frame.registers.len()));
     let mut fault_pc = 0usize;
     let code = frame.code;
     let pre = code
@@ -1736,7 +1736,7 @@ fn execute_method_internal(
         }
         res => res,
     };
-    let own = &frame.registers as *const Vec<u32> as usize;
+    let own = (frame.registers.as_ptr() as usize, frame.registers.len());
 
     if vm.reg_stacks.last() == Some(&own) {
         vm.reg_stacks.pop();

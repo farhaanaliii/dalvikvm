@@ -728,7 +728,7 @@ impl Heap {
 }
 
 pub struct CallFrame<'a> {
-    pub registers: Vec<u32>,
+    pub registers: crate::threading::RegSlice,
     pub pc: usize,
     pub class_name: &'a str,
     pub method_name: &'a str,
@@ -742,7 +742,7 @@ impl<'a> CallFrame<'a> {
         method_name: &'a str,
         proto: &'a ProtoId,
         code: &'a CodeItem,
-        registers: Vec<u32>,
+        registers: crate::threading::RegSlice,
     ) -> Self {
         Self {
             registers,
@@ -1383,7 +1383,7 @@ pub struct Vm {
     pub zip_dirs: FastHashMap<String, Option<Arc<ZipDir>>>,
     pub profiling: bool,
     pub profiler: VmProfiler,
-    pub reg_stacks: Vec<usize>,
+    pub reg_stacks: Vec<(usize, usize)>,
     pub monitors: FastHashMap<ObjectId, (u64, u32)>,
     pub weak_refs: Vec<ObjectId>,
     pub gc_suppress: usize,
@@ -1899,8 +1899,8 @@ impl Vm {
         for &id in &self.heap.recent {
             push(id, &mut stack, &mut marked);
         }
-        for &ptr in &self.reg_stacks {
-            let regs = unsafe { &*(ptr as *const Vec<u32>) };
+        for &(ptr, len) in &self.reg_stacks {
+            let regs = unsafe { std::slice::from_raw_parts(ptr as *const u32, len) };
             for &id in regs {
                 push(id, &mut stack, &mut marked);
             }
@@ -3122,12 +3122,12 @@ impl Vm {
     }
 
     #[inline]
-    pub fn acquire_registers(&mut self, size: usize) -> Vec<u32> {
+    pub fn acquire_registers(&mut self, size: usize) -> crate::threading::RegSlice {
         crate::threading::acquire_registers(size)
     }
 
     #[inline]
-    pub fn release_registers(&mut self, regs: Vec<u32>) {
+    pub fn release_registers(&mut self, regs: crate::threading::RegSlice) {
         crate::threading::release_registers(regs);
     }
 

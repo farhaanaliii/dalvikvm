@@ -16,41 +16,100 @@ thread_local! {
     static GIL_DEPTH: Cell<usize> = const { Cell::new(0) };
     static CURRENT_THREAD: Cell<u32> = const { Cell::new(0) };
     static THREAD_KEY: Cell<u64> = const { Cell::new(0) };
-    static REGISTER_POOL: RefCell<Vec<Vec<u32>>> = const { RefCell::new(Vec::new()) };
+    static REGISTER_ARENA: RefCell<RegisterArena> = const { RefCell::new(RegisterArena::new()) };
 }
 
-pub fn acquire_registers(size: usize) -> Vec<u32> {
-    REGISTER_POOL.with(|pool| {
-        let mut pool = pool.borrow_mut();
-        let mut best: Option<usize> = None;
-        for (i, regs) in pool.iter().enumerate() {
-            if regs.capacity() >= size {
-                best = Some(i);
-                break;
+struct RegisterArena {
+    chunks: Vec<Box<[u32]>>,
+    used: Vec<usize>,
+    cur: usize,
+}
+
+impl RegisterArena {
+    const fn new() -> Self {
+        Self { chunks: Vec::new(), used: Vec::new(), cur: 0 }
+    }
+
+    fn acquire(&mut self, size: usize) -> RegSlice {
+        if size == 0 {
+            return RegSlice::default();
+        }
+        if self.chunks.is_empty() {
+            self.chunks.push(vec![0; size.max(65536)].into_boxed_slice());
+            self.used.push(0);
+            self.cur = 0;
+        }
+        if self.chunks[self.cur].len() - self.used[self.cur] < size {
+            self.cur += 1;
+            if self.cur == self.chunks.len() {
+                self.chunks.push(vec![0; size.max(65536)].into_boxed_slice());
+                self.used.push(0);
+            }
+            self.used[self.cur] = 0;
+        }
+        let start = self.used[self.cur];
+        self.used[self.cur] += size;
+        let ptr = unsafe { self.chunks[self.cur].as_mut_ptr().add(start) };
+        unsafe { std::ptr::write_bytes(ptr, 0, size) };
+        RegSlice { ptr, len: size }
+    }
+
+    fn release(&mut self, regs: RegSlice) {
+        if regs.len == 0 {
+            return;
+        }
+        for idx in (0..self.chunks.len()).rev() {
+            let base = self.chunks[idx].as_ptr();
+            let end = unsafe { base.add(self.chunks[idx].len()) };
+            if regs.ptr >= base as *mut u32 && regs.ptr < end as *mut u32 {
+                let start = regs.ptr as usize - base as usize;
+                let start = start / std::mem::size_of::<u32>();
+                if start + regs.len == self.used[idx] {
+                    self.used[idx] = start;
+                    self.cur = idx;
+                }
+                return;
             }
         }
-        if let Some(i) = best {
-            let mut regs = pool.swap_remove(i);
-            regs.clear();
-            regs.resize(size, 0);
-            regs
-        } else if let Some(mut regs) = pool.pop() {
-            regs.clear();
-            regs.resize(size, 0);
-            regs
-        } else {
-            vec![0; size]
-        }
-    })
+    }
 }
 
-pub fn release_registers(regs: Vec<u32>) {
-    REGISTER_POOL.with(|pool| {
-        let mut pool = pool.borrow_mut();
-        if pool.len() < 128 {
-            pool.push(regs);
-        }
-    });
+pub struct RegSlice {
+    ptr: *mut u32,
+    len: usize,
+}
+
+impl Default for RegSlice {
+    fn default() -> Self {
+        Self { ptr: std::ptr::NonNull::dangling().as_ptr(), len: 0 }
+    }
+}
+
+impl RegSlice {
+    pub fn as_ptr(&self) -> *const u32 {
+        self.ptr
+    }
+}
+
+impl std::ops::Deref for RegSlice {
+    type Target = [u32];
+    fn deref(&self) -> &[u32] {
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+impl std::ops::DerefMut for RegSlice {
+    fn deref_mut(&mut self) -> &mut [u32] {
+        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
+    }
+}
+
+pub fn acquire_registers(size: usize) -> RegSlice {
+    REGISTER_ARENA.with(|arena| arena.borrow_mut().acquire(size))
+}
+
+pub fn release_registers(regs: RegSlice) {
+    REGISTER_ARENA.with(|arena| arena.borrow_mut().release(regs));
 }
 
 pub fn thread_key() -> u64 {
