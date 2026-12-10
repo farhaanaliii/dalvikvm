@@ -72,6 +72,9 @@ fn resolve_view_id(vm: &Vm, mut id: u32) -> u32 {
 
 fn fast_array_list_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    if vm.native_sets.contains_key(&this_id) {
+        return Ok(Some(vm.set_size(this_id) as u64));
+    }
     let size = match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => fields.get("_size").copied().unwrap_or(0),
         _ => 0,
