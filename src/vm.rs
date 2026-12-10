@@ -115,9 +115,61 @@ pub struct CollState {
     pub vals: Vec<u32>,
 }
 
+#[derive(Debug, Clone)]
+pub enum DeclaredSlots {
+    Inline { buf: [u32; 4], len: u8 },
+    Heap(Vec<u32>),
+}
+
+impl Default for DeclaredSlots {
+    fn default() -> Self {
+        DeclaredSlots::Inline { buf: [0; 4], len: 0 }
+    }
+}
+
+impl DeclaredSlots {
+    pub fn resize(&mut self, new_len: usize, value: u32) {
+        match self {
+            DeclaredSlots::Inline { buf, len } => {
+                if new_len <= 4 {
+                    if new_len > *len as usize {
+                        buf[*len as usize..new_len].fill(value);
+                    }
+                    *len = new_len as u8;
+                } else {
+                    let mut vec = buf[..*len as usize].to_vec();
+                    vec.resize(new_len, value);
+                    *self = DeclaredSlots::Heap(vec);
+                }
+            }
+            DeclaredSlots::Heap(vec) => vec.resize(new_len, value),
+        }
+    }
+}
+
+impl std::ops::Deref for DeclaredSlots {
+    type Target = [u32];
+
+    fn deref(&self) -> &[u32] {
+        match self {
+            DeclaredSlots::Inline { buf, len } => &buf[..*len as usize],
+            DeclaredSlots::Heap(vec) => vec,
+        }
+    }
+}
+
+impl std::ops::DerefMut for DeclaredSlots {
+    fn deref_mut(&mut self) -> &mut [u32] {
+        match self {
+            DeclaredSlots::Inline { buf, len } => &mut buf[..*len as usize],
+            DeclaredSlots::Heap(vec) => vec,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct InstanceFields {
-    pub declared: Vec<u32>,
+    pub declared: DeclaredSlots,
     pub extra: FastHashMap<String, u32>,
     pub layout: Option<Arc<FieldLayout>>,
     pub coll: Option<Box<CollState>>,
@@ -285,6 +337,10 @@ impl InstanceFields {
 
     pub fn attach_layout(&mut self, layout: Arc<FieldLayout>, num_slots: usize) {
         self.init_declared(num_slots);
+        if self.extra.is_empty() {
+            self.layout = Some(layout);
+            return;
+        }
         let migrated: Vec<(String, u32)> = self.extra.iter().filter(|(name, _)| layout.name_slots.contains_key(name.as_str())).map(|(n, v)| (n.clone(), *v)).collect();
         self.layout = Some(layout);
         for (name, val) in migrated {
@@ -2226,7 +2282,7 @@ impl Vm {
                             }
                             push(child, &mut stack, &mut marked);
                         }
-                        for &child in &fields.declared {
+                        for &child in &*fields.declared {
                             if child != 0 && child == weak_referent {
                                 continue;
                             }
