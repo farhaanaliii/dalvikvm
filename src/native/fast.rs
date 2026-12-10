@@ -1,4 +1,4 @@
-use crate::vm::{DalvikObject, InstanceFields, Vm};
+use crate::vm::{ArrayData, DalvikObject, InstanceFields, Vm};
 
 pub type FastNativeFn = fn(&mut Vm, &[u32]) -> Result<Option<u64>, String>;
 
@@ -36,6 +36,11 @@ pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>)
         ("java/lang/System", "currentTimeMillis") if sig == Some("()J") => Some(fast_system_current_time_millis),
         ("java/lang/System", "nanoTime") if sig == Some("()J") => Some(fast_system_nano_time),
         ("java/util/Arrays", "equals") => Some(fast_arrays_equals),
+        ("java/util/Arrays", "hashCode") if matches!(sig, Some("([Ljava/lang/Object;)I") | Some("([Z)I") | Some("([B)I") | Some("([C)I") | Some("([S)I") | Some("([I)I") | Some("([J)I") | Some("([F)I") | Some("([D)I")) => Some(fast_arrays_hash_code),
+        ("java/util/concurrent/atomic/AtomicReference", "get") if sig == Some("()Ljava/lang/Object;") => Some(fast_atomic_reference_get),
+        ("java/util/concurrent/atomic/AtomicReference", "set") | ("java/util/concurrent/atomic/AtomicReference", "lazySet") if sig == Some("(Ljava/lang/Object;)V") => Some(fast_atomic_reference_set),
+        ("java/util/concurrent/atomic/AtomicReference", "getAndSet") if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some(fast_atomic_reference_get_and_set),
+        ("java/util/concurrent/atomic/AtomicReference", "compareAndSet") | ("java/util/concurrent/atomic/AtomicReference", "weakCompareAndSet") if sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Z") => Some(fast_atomic_reference_compare_and_set),
         ("java/lang/String", "length") => Some(fast_string_length),
         ("java/lang/String", "charAt") => Some(fast_string_char_at),
         ("java/lang/String", "codePointAt") => Some(fast_string_code_point_at),
@@ -1045,6 +1050,71 @@ fn fast_system_current_time_millis(_vm: &mut Vm, _args: &[u32]) -> Result<Option
 fn fast_system_nano_time(_vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
     let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
     Ok(Some(ns))
+}
+
+fn fast_atomic_reference_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let val = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0),
+        _ => 0,
+    };
+    Ok(Some(val as u64))
+}
+
+fn fast_atomic_reference_set(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let val = args.get(1).copied().unwrap_or(0);
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        match fields.get_mut("value") { Some(v) => *v = val, None => { fields.insert("value".to_string(), val); } }
+    }
+    Ok(None)
+}
+
+fn fast_atomic_reference_get_and_set(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let val = args.get(1).copied().unwrap_or(0);
+    let mut old = 0;
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        old = fields.get("value").copied().unwrap_or(0);
+        match fields.get_mut("value") { Some(v) => *v = val, None => { fields.insert("value".to_string(), val); } }
+    }
+    Ok(Some(old as u64))
+}
+
+fn fast_atomic_reference_compare_and_set(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let expect = args.get(1).copied().unwrap_or(0);
+    let update = args.get(2).copied().unwrap_or(0);
+    let mut swapped = false;
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        if fields.get("value").copied().unwrap_or(0) == expect {
+            match fields.get_mut("value") { Some(v) => *v = update, None => { fields.insert("value".to_string(), update); } }
+            swapped = true;
+        }
+    }
+    Ok(Some(if swapped { 1 } else { 0 }))
+}
+
+fn fast_arrays_hash_code(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let arr_id = args.first().copied().unwrap_or(0);
+    if arr_id == 0 {
+        return Ok(Some(0));
+    }
+    let hash = match vm.heap.get(arr_id) {
+        Some(DalvikObject::Array { data, .. }) => match data {
+            ArrayData::Byte(b) => b.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v as i32)),
+            ArrayData::Char(c) => c.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v as i32)),
+            ArrayData::Short(s) => s.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add((v as u16) as i32)),
+            ArrayData::Int(ints) => ints.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v)),
+            ArrayData::Long(l) => l.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add((v ^ ((v as u64 >> 32) as i64)) as i32)),
+            ArrayData::Boolean(bools) => bools.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(if v != 0 { 1231 } else { 1237 })),
+            ArrayData::Float(f) => f.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v.to_bits() as i32)),
+            ArrayData::Double(d) => d.iter().fold(1i32, |r, &v| { let bits = v.to_bits(); r.wrapping_mul(31).wrapping_add((bits ^ (bits >> 32)) as i32) }),
+            ArrayData::Object(objs) => objs.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(crate::native::common::object_hash(vm, v) as i32)),
+        },
+        _ => 0,
+    };
+    Ok(Some(hash as u32 as u64))
 }
 
 fn fast_arrays_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
