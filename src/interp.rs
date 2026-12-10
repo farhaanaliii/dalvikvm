@@ -498,7 +498,9 @@ fn execute_method_internal(
         None => code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns)),
     };
     let alloc_count = reg_count.max(pre.max_reg as usize + 2);
-    let registers = vm.acquire_registers(alloc_count);
+    let copy_count = args.len().min(reg_count.saturating_sub(start_reg));
+    let zero_count = if copy_count >= ins_count { start_reg } else { reg_count };
+    let registers = vm.acquire_registers_zero_locals(alloc_count, zero_count);
     let mut frame = CallFrame::new(
         class_name,
         method_name,
@@ -506,8 +508,9 @@ fn execute_method_internal(
         code,
         registers,
     );
-
-    let copy_count = args.len().min(reg_count.saturating_sub(start_reg));
+    if alloc_count > reg_count {
+        frame.registers[reg_count..].fill(0);
+    }
     match args {
         CallArgs::Contiguous(slice) => {
             frame.registers[start_reg..start_reg + copy_count].copy_from_slice(&slice[..copy_count]);
@@ -2080,15 +2083,10 @@ fn alloc_baked_instance(vm: &mut Vm, entry: &crate::opcode::AllocEntry) -> u32 {
     vm.heap.alloc_with_class_id(DalvikObject::Instance { class_name: entry.type_name.clone(), fields }, entry.class_id)
 }
 
-#[inline(always)]
-fn try_inline_tiny(vm: &mut Vm, dex: &DexFile, code: &CodeItem, baked_pre: Option<&crate::opcode::PredecodedCode>, call_args: CallArgs) -> Option<Result<u64, String>> {
+fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode) -> Result<Option<crate::opcode::TinyPlan>, String> {
     if !code.tries.is_empty() || code.registers_size > 64 || code.insns.len() > 20 {
-        return None;
+        return Ok(None);
     }
-    let pre = match baked_pre {
-        Some(pre) => pre,
-        None => code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns)),
-    };
     let bucket = match code.registers_size {
         0..=8 => 8,
         9..=16 => 16,
@@ -2096,17 +2094,14 @@ fn try_inline_tiny(vm: &mut Vm, dex: &DexFile, code: &CodeItem, baked_pre: Optio
         _ => 64,
     };
     if pre.max_reg as usize + 1 >= bucket {
-        return None;
+        return Ok(None);
     }
     if let Some(plan) = pre.tiny_plan.get().filter(|plan| plan.generation == vm.cache_tag) {
-        if !plan.supported {
-            return None;
-        }
-        return run_tiny_plan(vm, dex, code, pre, plan, call_args);
+        return Ok(if plan.supported { Some(*plan) } else { None });
     }
     if pre.insns.is_empty() || pre.insns.len() > 4 {
         pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, slots: [u32::MAX; 4] });
-        return None;
+        return Ok(None);
     }
     let supported = pre.insns.iter().all(|insn| matches!(insn.opcode,
         Opcode::Nop | Opcode::Move | Opcode::MoveObject | Opcode::MoveFrom16 | Opcode::MoveObjectFrom16
@@ -2120,23 +2115,28 @@ fn try_inline_tiny(vm: &mut Vm, dex: &DexFile, code: &CodeItem, baked_pre: Optio
         | Opcode::SgetWide | Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide));
     if !supported || !matches!(pre.insns.last().map(|i| i.opcode), Some(Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide)) {
         pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, slots: [u32::MAX; 4] });
-        return None;
+        return Ok(None);
     }
     let mut slots = [u32::MAX; 4];
     for (i, insn) in pre.insns.iter().enumerate() {
         if matches!(insn.opcode, Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort | Opcode::IgetWide | Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide) {
-            match field_slot(vm, dex, insn.index) {
-                Ok(slot) => slots[i] = slot,
-                Err(e) => return Some(Err(e)),
-            }
+            slots[i] = field_slot(vm, dex, insn.index)?;
             if slots[i] == u32::MAX && matches!(insn.opcode, Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide) {
                 pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, slots });
-                return None;
+                return Ok(None);
             }
         }
     }
-    let plan = pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: true, slots });
-    run_tiny_plan(vm, dex, code, pre, plan, call_args)
+    let plan = crate::opcode::TinyPlan { generation: vm.cache_tag, supported: true, slots };
+    pre.tiny_plan.store(plan);
+    Ok(Some(plan))
+}
+
+fn bake_dex_target(vm: &mut Vm, dex: std::sync::Arc<DexFile>, code: std::sync::Arc<CodeItem>, proto: std::sync::Arc<ProtoId>) -> Result<InlineTarget, String> {
+    let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns));
+    let tiny = bake_tiny_plan(vm, &dex, &code, pre)?;
+    let pre_ptr = pre as *const crate::opcode::PredecodedCode;
+    Ok(InlineTarget::Dex { dex, code, proto, pre: crate::vm::BakedPre(pre_ptr), tiny })
 }
 
 #[inline(always)]
@@ -2362,18 +2362,20 @@ fn execute_target(
     call_args: CallArgs,
 ) -> Result<Option<usize>, String> {
     match target {
-        InlineTarget::Dex { dex: target_dex, code: target_code, proto: target_proto } => {
+        InlineTarget::Dex { dex: target_dex, code: target_code, proto: target_proto, pre: baked_pre, tiny } => {
             if vm.profiling {
                 vm.profiler.dex_invocations += 1;
             }
 
-            let target_pre = target_code.predecoded.get();
-            if let Some(res) = try_inline_tiny(vm, target_dex, target_code, target_pre, call_args) {
-                if vm.profiling {
-                    vm.profiler.tiny_inline_hits += 1;
+            let target_pre = unsafe { &*baked_pre.0 };
+            if let Some(plan) = tiny {
+                if let Some(res) = run_tiny_plan(vm, target_dex, target_code, target_pre, plan, call_args) {
+                    if vm.profiling {
+                        vm.profiler.tiny_inline_hits += 1;
+                    }
+                    vm.return_val = res?;
+                    return Ok(None);
                 }
-                vm.return_val = res?;
-                return Ok(None);
             }
             vm.update_top_pc(caller_pc.saturating_sub(insn.length as usize));
             match execute_method_nested(
@@ -2384,7 +2386,7 @@ fn execute_target(
                 target_proto,
                 target_code,
                 call_args,
-                target_pre,
+                Some(target_pre),
             ) {
                 Ok(_) => Ok(None),
                 Err(err) => {
@@ -2656,7 +2658,7 @@ fn dispatch_invoke_miss(
         let resolved = vm.resolve_method_target(target_class, target_class, target_method, target_sig);
         let inline_target = match resolved {
             crate::vm::ResolvedMethodTarget::Dex { dex: d, code: c, proto: p } => {
-                Some(InlineTarget::Dex { dex: d, code: c, proto: p })
+                Some(bake_dex_target(vm, d, c, p)?)
             }
             crate::vm::ResolvedMethodTarget::FastNative(func) => {
                 Some(InlineTarget::FastNative(func))
@@ -2708,7 +2710,7 @@ fn dispatch_invoke_miss(
     let resolved = vm.resolve_method_target(actual_class, target_class, target_method, target_sig);
     let inline_target = match resolved {
         crate::vm::ResolvedMethodTarget::Dex { dex: d, code: c, proto: p } => {
-            Some(InlineTarget::Dex { dex: d, code: c, proto: p })
+            Some(bake_dex_target(vm, d, c, p)?)
         }
         crate::vm::ResolvedMethodTarget::FastNative(func) => {
             Some(InlineTarget::FastNative(func))

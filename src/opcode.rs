@@ -1390,7 +1390,7 @@ pub struct AllocEntry {
     pub array_kind: u8,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct TinyPlan {
     pub generation: u64,
     pub supported: bool,

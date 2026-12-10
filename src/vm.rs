@@ -267,7 +267,7 @@ impl std::ops::DerefMut for DeclaredSlots {
 #[derive(Debug, Clone, Default)]
 pub struct InstanceFields {
     pub declared: DeclaredSlots,
-    pub extra: Option<Box<FastHashMap<String, u32>>>,
+    pub extra: FastHashMap<String, u32>,
     pub layout: Option<Arc<FieldLayout>>,
     pub coll: Option<Box<CollState>>,
 }
@@ -347,7 +347,7 @@ impl InstanceFields {
     #[inline]
     pub fn get(&self, name: &str) -> Option<&u32> {
         if name.as_bytes().first() == Some(&b'_') {
-            if let Some(val) = self.extra.as_ref().and_then(|m| m.get(name)) {
+            if let Some(val) = self.extra.get(name) {
                 return Some(val);
             }
         }
@@ -359,7 +359,7 @@ impl InstanceFields {
                 return Some(val);
             }
         }
-        self.extra.as_ref().and_then(|m| m.get(name))
+        self.extra.get(name)
     }
 
     #[inline]
@@ -371,7 +371,7 @@ impl InstanceFields {
             self.init_declared(slot + 1);
             return self.declared.get_mut(slot);
         }
-        self.extra.as_mut().and_then(|m| m.get_mut(name))
+        self.extra.get_mut(name)
     }
 
     #[inline]
@@ -390,7 +390,7 @@ impl InstanceFields {
             self.set_declared(slot, val);
             return old;
         }
-        self.extra.get_or_insert_with(|| Box::new(FastHashMap::default())).insert(name, val)
+        self.extra.insert(name, val)
     }
 
     pub fn remove(&mut self, name: &str) -> Option<u32> {
@@ -412,11 +412,11 @@ impl InstanceFields {
             self.declared[slot] = 0;
             return Some(old);
         }
-        self.extra.as_mut().and_then(|m| m.remove(name))
+        self.extra.remove(name)
     }
 
     pub fn remove_extra(&mut self, name: &str) -> Option<u32> {
-        self.extra.as_mut().and_then(|m| m.remove(name))
+        self.extra.remove(name)
     }
 
     #[inline]
@@ -427,23 +427,23 @@ impl InstanceFields {
         if self.layout_slot(name).is_some() {
             return true;
         }
-        self.extra.as_ref().map_or(false, |m| m.contains_key(name))
+        self.extra.contains_key(name)
     }
 
     pub fn keys(&self) -> impl Iterator<Item = &String> {
-        self.extra.iter().flat_map(|m| m.keys())
+        self.extra.keys()
     }
 
     pub fn values(&self) -> impl Iterator<Item = &u32> {
-        self.extra.iter().flat_map(|m| m.values())
+        self.extra.values()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&String, &u32)> {
-        self.extra.iter().flat_map(|m| m.iter())
+        self.extra.iter()
     }
 
     pub fn clear(&mut self) {
-        if let Some(m) = &mut self.extra { m.clear(); }
+        self.extra.clear();
         if let Some(coll) = &mut self.coll {
             coll.elems.clear();
             coll.keys.clear();
@@ -452,7 +452,7 @@ impl InstanceFields {
     }
 
     pub fn retain<F: FnMut(&String, &mut u32) -> bool>(&mut self, f: F) {
-        if let Some(m) = &mut self.extra { m.retain(f); }
+        self.extra.retain(f);
     }
 
     pub fn clear_coll_pairs(&mut self) {
@@ -463,10 +463,10 @@ impl InstanceFields {
     }
 
     pub fn named_entries(&self) -> Vec<(String, u32)> {
-        let mut out: Vec<(String, u32)> = self.extra.iter().flat_map(|m| m.iter()).map(|(k, v)| (k.clone(), *v)).collect();
+        let mut out: Vec<(String, u32)> = self.extra.iter().map(|(k, v)| (k.clone(), *v)).collect();
         if let Some(layout) = &self.layout {
             for (name, slot) in &layout.name_slots {
-                if !self.extra.as_ref().map_or(false, |m| m.contains_key(name.as_ref())) {
+                if !self.extra.contains_key(name.as_ref()) {
                     out.push((name.to_string(), self.declared.get(*slot as usize).copied().unwrap_or(0)));
                 }
             }
@@ -476,14 +476,14 @@ impl InstanceFields {
 
     pub fn attach_layout(&mut self, layout: Arc<FieldLayout>, num_slots: usize) {
         self.init_declared(num_slots);
-        if self.extra.as_ref().map_or(true, |m| m.is_empty()) {
+        if self.extra.is_empty() {
             self.layout = Some(layout);
             return;
         }
-        let migrated: Vec<(String, u32)> = self.extra.iter().flat_map(|m| m.iter()).filter(|(name, _)| layout.name_slots.contains_key(name.as_str())).map(|(n, v)| (n.clone(), *v)).collect();
+        let migrated: Vec<(String, u32)> = self.extra.iter().filter(|(name, _)| layout.name_slots.contains_key(name.as_str())).map(|(n, v)| (n.clone(), *v)).collect();
         self.layout = Some(layout);
         for (name, val) in migrated {
-            if let Some(m) = &mut self.extra { m.remove(&name); }
+            self.extra.remove(&name);
             self.insert(name, val);
         }
     }
@@ -1940,12 +1940,20 @@ impl std::fmt::Debug for ResolvedMethodTarget {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct BakedPre(pub *const crate::opcode::PredecodedCode);
+
+unsafe impl Send for BakedPre {}
+unsafe impl Sync for BakedPre {}
+
 #[derive(Clone)]
 pub enum InlineTarget {
     Dex {
         dex: Arc<DexFile>,
         code: Arc<CodeItem>,
         proto: Arc<ProtoId>,
+        pre: BakedPre,
+        tiny: Option<crate::opcode::TinyPlan>,
     },
     FastNative(crate::native::FastNativeFn),
     Native(Arc<str>, u8),
@@ -3637,7 +3645,15 @@ impl Vm {
         }
 
         let clean = crate::native::common::clean_class_name(class_name);
-        if let Some(fast_fn) = crate::native::fast::find_fast_native(clean, method_name, signature) {
+        let fast_fn = crate::native::fast::find_fast_native(clean, method_name, signature)
+            .or_else(|| {
+                if crate::native::common::clean_class_name(target_class) == "java/lang/Enum" {
+                    crate::native::fast::find_fast_native("java/lang/Enum", method_name, signature)
+                } else {
+                    None
+                }
+            });
+        if let Some(fast_fn) = fast_fn {
             let res = ResolvedMethodTarget::FastNative(fast_fn);
             cache_insert!(res.clone());
             return res;
