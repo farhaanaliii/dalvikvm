@@ -61,7 +61,7 @@ pub enum NativeResource {
 pub enum DalvikObject {
     Instance {
         class_name: String,
-        fields: HashMap<String, u32>,
+        fields: FastHashMap<String, u32>,
     },
     Array {
         element_type: String,
@@ -367,7 +367,7 @@ impl Heap {
 
     pub fn alloc_enum(&mut self, class_name: &str, name: &str, ordinal: u32) -> ObjectId {
         let name_id = self.alloc_string(name);
-        let mut fields = HashMap::new();
+        let mut fields = crate::fast_hash::FastHashMap::default();
         fields.insert("name".to_string(), name_id);
         fields.insert("ordinal".to_string(), ordinal);
         self.alloc(DalvikObject::Instance {
@@ -1045,13 +1045,13 @@ pub struct Vm {
     pub initialized_classes: FastHashSet<String>,
     pub enum_values: HashMap<String, Vec<ObjectId>>,
     pub call_stack: Vec<CallStackFrame>,
-    pub exception_traces: HashMap<ObjectId, Vec<StackFrameInfo>>,
+    pub exception_traces: FastHashMap<ObjectId, Vec<StackFrameInfo>>,
     pub inline_cache: FastHashMap<(usize, usize), InlineCacheEntry>,
     pub register_pool: Vec<Vec<u32>>,
     pub method_cache: FastHashMap<(String, String, String, Option<String>), ResolvedMethodTarget>,
-    pub open_files: HashMap<u32, std::fs::File>,
+    pub open_files: FastHashMap<u32, std::fs::File>,
     pub interned_strings: FastHashMap<String, ObjectId>,
-    pub unimplemented_natives: HashMap<String, UnimplementedNativeInfo>,
+    pub unimplemented_natives: FastHashMap<String, UnimplementedNativeInfo>,
     pub class_field_layouts: FastHashMap<String, FastHashMap<String, u32>>,
     pub class_instance_field_counts: FastHashMap<String, usize>,
     pub native_maps: FastHashMap<ObjectId, NativeMapState>,
@@ -1062,7 +1062,7 @@ pub struct Vm {
     pub profiling: bool,
     pub profiler: VmProfiler,
     pub reg_stacks: Vec<usize>,
-    pub monitors: HashMap<ObjectId, (u64, u32)>,
+    pub monitors: FastHashMap<ObjectId, (u64, u32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -1191,7 +1191,7 @@ impl Vm {
         let empty_list_id = heap.alloc(DalvikObject::Instance {
             class_name: "Ljava/util/ArrayList;".to_string(),
             fields: {
-                let mut f = HashMap::new();
+                let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("_size".to_string(), 0);
                 f.insert("_unmodifiable".to_string(), 1);
                 f
@@ -1202,7 +1202,7 @@ impl Vm {
         let empty_set_id = heap.alloc(DalvikObject::Instance {
             class_name: "Ljava/util/HashSet;".to_string(),
             fields: {
-                let mut f = HashMap::new();
+                let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("_size".to_string(), 0);
                 f.insert("_unmodifiable".to_string(), 1);
                 f
@@ -1213,7 +1213,7 @@ impl Vm {
         let empty_map_id = heap.alloc(DalvikObject::Instance {
             class_name: "Ljava/util/HashMap;".to_string(),
             fields: {
-                let mut f = HashMap::new();
+                let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("_size".to_string(), 0);
                 f.insert("_unmodifiable".to_string(), 1);
                 f
@@ -1223,9 +1223,9 @@ impl Vm {
 
         let out_id = heap.alloc(DalvikObject::Instance {
             class_name: "Ljava/io/PrintStream;".to_string(),
-            fields: HashMap::new(),
+            fields: crate::fast_hash::FastHashMap::default(),
         });
-        let mut err_fields = HashMap::new();
+        let mut err_fields = crate::fast_hash::FastHashMap::default();
         err_fields.insert("is_err".to_string(), 1);
         let err_id = heap.alloc(DalvikObject::Instance {
             class_name: "Ljava/io/PrintStream;".to_string(),
@@ -1233,7 +1233,7 @@ impl Vm {
         });
         let in_id = heap.alloc(DalvikObject::Instance {
             class_name: "Ljava/io/InputStream;".to_string(),
-            fields: HashMap::new(),
+            fields: crate::fast_hash::FastHashMap::default(),
         });
 
         for cls in &["Ljava/lang/System;"] {
@@ -1242,14 +1242,14 @@ impl Vm {
             set_static(cls, "in", in_id as u64);
         }
 
-        let mut bool_true_fields = HashMap::new();
+        let mut bool_true_fields = crate::fast_hash::FastHashMap::default();
         bool_true_fields.insert("value".to_string(), 1);
         let bool_true_id = heap.alloc(DalvikObject::Instance {
             class_name: "Ljava/lang/Boolean;".to_string(),
             fields: bool_true_fields,
         });
 
-        let mut bool_false_fields = HashMap::new();
+        let mut bool_false_fields = crate::fast_hash::FastHashMap::default();
         bool_false_fields.insert("value".to_string(), 0);
         let bool_false_id = heap.alloc(DalvikObject::Instance {
             class_name: "Ljava/lang/Boolean;".to_string(),
@@ -1294,7 +1294,7 @@ impl Vm {
                 element_type: "B".to_string(),
                 data: ArrayData::Byte(vec![val]),
             });
-            let mut fields = HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("bytes".to_string(), arr_id);
             let id = heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/math/BigInteger;".to_string(),
@@ -1308,7 +1308,7 @@ impl Vm {
                 element_type: "B".to_string(),
                 data: ArrayData::Byte(vec![val]),
             });
-            let mut fields = HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("unscaled_bytes".to_string(), arr_id);
             fields.insert("scale".to_string(), 0);
             let id = heap.alloc(DalvikObject::Instance {
@@ -1324,7 +1324,7 @@ impl Vm {
                 "HALF_UP" => rounding_modes.get(4).copied().unwrap_or(0),
                 _ => rounding_modes.get(6).copied().unwrap_or(0),
             };
-            let mut fields = HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("precision".to_string(), precision);
             fields.insert("roundingMode".to_string(), mode_id as u32);
             let id = heap.alloc(DalvikObject::Instance {
@@ -1344,7 +1344,7 @@ impl Vm {
 
         for (field, charset) in [("UTF_8", "UTF-8"), ("US_ASCII", "US-ASCII")] {
             let name_id = heap.alloc_string(charset);
-            let mut fields = HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("name".to_string(), name_id);
             let id = heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/nio/charset/Charset;".to_string(),
@@ -1354,7 +1354,7 @@ impl Vm {
         }
 
         for (field, language, country) in [("US", "en", "US"), ("ROOT", "", "")] {
-            let mut fields = HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("language".to_string(), heap.alloc_string(language));
             fields.insert("country".to_string(), heap.alloc_string(country));
             let id = heap.alloc(DalvikObject::Instance {
@@ -1368,7 +1368,7 @@ impl Vm {
             ("Ljava/util/jar/Attributes$Name;", "MANIFEST_VERSION", "Manifest-Version"),
             ("Ljava/util/jar/Attributes$Name;", "SIGNATURE_VERSION", "Signature-Version"),
         ] {
-            let mut fields = HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("name".to_string(), heap.alloc_string(name));
             let id = heap.alloc(DalvikObject::Instance {
                 class_name: class.to_string(),
@@ -1385,7 +1385,7 @@ impl Vm {
         ] {
             let id = heap.alloc(DalvikObject::Instance {
                 class_name: class.to_string(),
-                fields: HashMap::new(),
+                fields: crate::fast_hash::FastHashMap::default(),
             });
             set_static(class, field, id as u64);
         }
@@ -1429,13 +1429,13 @@ impl Vm {
             initialized_classes: FastHashSet::default(),
             enum_values,
             call_stack: Vec::new(),
-            exception_traces: HashMap::new(),
+            exception_traces: FastHashMap::default(),
             inline_cache: FastHashMap::default(),
             register_pool: Vec::with_capacity(64),
             method_cache: FastHashMap::default(),
-            open_files: HashMap::new(),
+            open_files: FastHashMap::default(),
             interned_strings: FastHashMap::default(),
-            unimplemented_natives: HashMap::new(),
+            unimplemented_natives: crate::fast_hash::FastHashMap::default(),
             class_field_layouts: FastHashMap::default(),
             class_instance_field_counts: FastHashMap::default(),
             native_maps: FastHashMap::default(),
@@ -1446,7 +1446,7 @@ impl Vm {
             profiling: std::env::var("DALVIKVM_PROFILE").is_ok(),
             profiler: VmProfiler::default(),
             reg_stacks: Vec::new(),
-            monitors: HashMap::new(),
+            monitors: FastHashMap::default(),
         }
     }
 

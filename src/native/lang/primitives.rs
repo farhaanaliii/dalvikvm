@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 
 use crate::native::context::NativeContext;
 use crate::vm::DalvikObject;
@@ -263,7 +262,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 (ctx.arg(0), ctx.arg(1))
             };
-            let mut fields = HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("value".to_string(), low);
             fields.insert("value_high".to_string(), high);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -336,7 +335,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 ctx.arg(0)
             };
-            let mut fields = HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("value".to_string(), bits);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Float;".to_string(),
@@ -397,7 +396,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     return Some(ctx.ok_val(cached as u64));
                 }
             }
-            let mut fields = HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("value".to_string(), val);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Integer;".to_string(),
@@ -726,7 +725,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     return Some(ctx.ok_val(cached as u64));
                 }
             }
-            let mut fields = HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("value".to_string(), low);
             fields.insert("value_high".to_string(), high);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -776,7 +775,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if let Some(&cached) = ctx.vm.heap.valueof_cache.get(&cache_key) {
                 return Some(ctx.ok_val(cached as u64));
             }
-            let mut fields = HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("value".to_string(), val);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Boolean;".to_string(),
@@ -826,7 +825,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if let Some(&cached) = ctx.vm.heap.valueof_cache.get(&cache_key) {
                 return Some(ctx.ok_val(cached as u64));
             }
-            let mut fields = HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("value".to_string(), b);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Byte;".to_string(),
@@ -887,7 +886,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     return Some(ctx.ok_val(cached as u64));
                 }
             }
-            let mut fields = HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("value".to_string(), s_val);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Short;".to_string(),
@@ -1060,7 +1059,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     return Some(ctx.ok_val(cached as u64));
                 }
             }
-            let mut fields = HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("value".to_string(), val);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Character;".to_string(),

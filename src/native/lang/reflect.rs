@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 
 use crate::interp::{execute_method, invoke_instance_method};
 use crate::native::context::NativeContext;
@@ -212,7 +211,7 @@ fn box_result(vm: &mut Vm, ret_desc: &str, raw: u64) -> u64 {
         "C" => (raw as u32) as u16 as u32,
         _ => raw as u32,
     };
-    let mut f = HashMap::new();
+    let mut f = crate::fast_hash::FastHashMap::default();
     f.insert("value".to_string(), low);
     if ret_desc == "J" || ret_desc == "D" {
         f.insert("value_high".to_string(), (raw >> 32) as u32);
@@ -536,7 +535,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let (low, high) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
             let res_id = match type_desc.as_str() {
                 "Z" | "boolean" => {
-                    let mut f = HashMap::new();
+                    let mut f = crate::fast_hash::FastHashMap::default();
                     f.insert("value".to_string(), low);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
                         class_name: "Ljava/lang/Boolean;".to_string(),
@@ -544,7 +543,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     }) as u64
                 }
                 "B" | "byte" => {
-                    let mut f = HashMap::new();
+                    let mut f = crate::fast_hash::FastHashMap::default();
                     f.insert("value".to_string(), (low as i8 as u8) as u32);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
                         class_name: "Ljava/lang/Byte;".to_string(),
@@ -552,7 +551,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     }) as u64
                 }
                 "S" | "short" => {
-                    let mut f = HashMap::new();
+                    let mut f = crate::fast_hash::FastHashMap::default();
                     f.insert("value".to_string(), (low as i16 as u16) as u32);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
                         class_name: "Ljava/lang/Short;".to_string(),
@@ -560,7 +559,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     }) as u64
                 }
                 "C" | "char" => {
-                    let mut f = HashMap::new();
+                    let mut f = crate::fast_hash::FastHashMap::default();
                     f.insert("value".to_string(), (low as u16) as u32);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
                         class_name: "Ljava/lang/Character;".to_string(),
@@ -568,7 +567,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     }) as u64
                 }
                 "I" | "int" => {
-                    let mut f = HashMap::new();
+                    let mut f = crate::fast_hash::FastHashMap::default();
                     f.insert("value".to_string(), low);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
                         class_name: "Ljava/lang/Integer;".to_string(),
@@ -576,7 +575,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     }) as u64
                 }
                 "J" | "long" => {
-                    let mut f = HashMap::new();
+                    let mut f = crate::fast_hash::FastHashMap::default();
                     f.insert("value".to_string(), low);
                     f.insert("value_high".to_string(), high);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -585,7 +584,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     }) as u64
                 }
                 "F" | "float" => {
-                    let mut f = HashMap::new();
+                    let mut f = crate::fast_hash::FastHashMap::default();
                     f.insert("value".to_string(), low);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
                         class_name: "Ljava/lang/Float;".to_string(),
@@ -593,7 +592,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     }) as u64
                 }
                 "D" | "double" => {
-                    let mut f = HashMap::new();
+                    let mut f = crate::fast_hash::FastHashMap::default();
                     f.insert("value".to_string(), low);
                     f.insert("value_high".to_string(), high);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -803,7 +802,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let num_slots = ctx.vm.get_class_instance_field_count(&class_desc);
             let new_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: class_desc.clone(),
-                fields: HashMap::new(),
+                fields: crate::fast_hash::FastHashMap::default(),
             });
             ctx.vm.heap.init_slots(new_id, num_slots);
             if crate::interp::invoke_instance_method_sig(ctx.vm, new_id, "<init>", &call_args, Some(&sig)).is_err() {

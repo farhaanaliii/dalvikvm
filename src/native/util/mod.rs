@@ -315,7 +315,7 @@ fn double_array_vals(vm: &Vm, arr_id: u32) -> Vec<u64> {
 }
 
 fn make_optional(vm: &mut Vm, val: Option<u32>) -> u32 {
-    let mut fields = std::collections::HashMap::new();
+    let mut fields = crate::fast_hash::FastHashMap::default();
     if let Some(v) = val {
         fields.insert("present".to_string(), 1);
         fields.insert("value".to_string(), v);
@@ -324,7 +324,7 @@ fn make_optional(vm: &mut Vm, val: Option<u32>) -> u32 {
 }
 
 fn make_optional_int(vm: &mut Vm, val: Option<i32>) -> u32 {
-    let mut fields = std::collections::HashMap::new();
+    let mut fields = crate::fast_hash::FastHashMap::default();
     if let Some(v) = val {
         fields.insert("present".to_string(), 1);
         fields.insert("value".to_string(), v as u32);
@@ -333,7 +333,7 @@ fn make_optional_int(vm: &mut Vm, val: Option<i32>) -> u32 {
 }
 
 fn make_optional_long(vm: &mut Vm, val: Option<i64>) -> u32 {
-    let mut fields = std::collections::HashMap::new();
+    let mut fields = crate::fast_hash::FastHashMap::default();
     if let Some(v) = val {
         fields.insert("present".to_string(), 1);
         fields.insert("value".to_string(), v as u32);
@@ -343,7 +343,7 @@ fn make_optional_long(vm: &mut Vm, val: Option<i64>) -> u32 {
 }
 
 fn make_optional_double(vm: &mut Vm, val: Option<f64>) -> u32 {
-    let mut fields = std::collections::HashMap::new();
+    let mut fields = crate::fast_hash::FastHashMap::default();
     if let Some(v) = val {
         let bits = v.to_bits();
         fields.insert("present".to_string(), 1);
@@ -402,7 +402,7 @@ fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> Result<u32,
         _ => String::new(),
     };
     if collector_class == "Ljava/util/stream/Collectors$ToList;" {
-        let mut fields = std::collections::HashMap::new();
+        let mut fields = crate::fast_hash::FastHashMap::default();
         for (i, eid) in elems.iter().enumerate() {
             fields.insert(format!("elem_{}", i), *eid);
         }
@@ -420,7 +420,7 @@ fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> Result<u32,
             ),
             _ => (0, 0),
         };
-        let mut fields = std::collections::HashMap::new();
+        let mut fields = crate::fast_hash::FastHashMap::default();
         let mut size = 0u32;
         for &eid in elems {
             let k = invoke_instance_method(vm, key_fn, "apply", &[eid])? as u32;
@@ -456,7 +456,7 @@ fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> Result<u32,
     }
     if collector_class == "Ljava/util/stream/Collectors$Counting;" {
         let n = elems.len() as i64;
-        let mut fields = std::collections::HashMap::new();
+        let mut fields = crate::fast_hash::FastHashMap::default();
         fields.insert("value".to_string(), n as u32);
         fields.insert("value_high".to_string(), (n >> 32) as u32);
         return Ok(vm.heap.alloc(DalvikObject::Instance {
@@ -495,10 +495,10 @@ fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> Result<u32,
         } else {
             vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/stream/Collectors$ToList;".to_string(),
-                fields: std::collections::HashMap::new(),
+                fields: crate::fast_hash::FastHashMap::default(),
             })
         };
-        let mut fields = std::collections::HashMap::new();
+        let mut fields = crate::fast_hash::FastHashMap::default();
         let mut size = 0u32;
         for (key, group_elems) in &groups {
             let v = apply_collector(vm, downstream_id, group_elems)?;
@@ -512,7 +512,7 @@ fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> Result<u32,
             fields,
         }));
     }
-    let mut fields = std::collections::HashMap::new();
+    let mut fields = crate::fast_hash::FastHashMap::default();
     for (i, eid) in elems.iter().enumerate() {
         fields.insert(format!("elem_{}", i), *eid);
     }
@@ -1326,7 +1326,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if let Err(e) = builder.build() {
                 return Some(Err(format!("java.util.regex.PatternSyntaxException: {}", e)));
             }
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("pattern".to_string(), regex_id);
             fields.insert("flags".to_string(), flags);
             let pid = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -1341,7 +1341,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if input_id == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
-            let mut m_fields = std::collections::HashMap::new();
+            let mut m_fields = crate::fast_hash::FastHashMap::default();
             m_fields.insert("pattern".to_string(), this_id);
             m_fields.insert("text".to_string(), input_id);
             m_fields.insert("cursor".to_string(), 0);
@@ -2023,7 +2023,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/util/UUID", "randomUUID") => {
             let (msb, lsb) = generate_random_uuid(ctx.vm);
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("mostSigBits_low".to_string(), msb as u32);
             fields.insert("mostSigBits_high".to_string(), (msb >> 32) as u32);
             fields.insert("leastSigBits_low".to_string(), lsb as u32);
@@ -2044,7 +2044,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Ok(pair) => pair,
                 Err(e) => return Some(Err(e)),
             };
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("mostSigBits_low".to_string(), msb as u32);
             fields.insert("mostSigBits_high".to_string(), (msb >> 32) as u32);
             fields.insert("leastSigBits_low".to_string(), lsb as u32);
@@ -2243,7 +2243,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     }
                 }
             }
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("time_low".to_string(), ms as u32);
             fields.insert("time_high".to_string(), (ms >> 32) as u32);
             fields.insert("tz_offset".to_string(), tz_offset as u32);
@@ -2302,7 +2302,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let id_str = ctx.string_arg(0);
             let (offset, out_id) = tz_parse(&id_str);
             let sid = ctx.vm.heap.alloc_string(&out_id);
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("tz_id".to_string(), sid);
             fields.insert("raw_offset".to_string(), offset as u32);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -2313,7 +2313,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/util/TimeZone", "getDefault") => {
             let sid = ctx.vm.heap.alloc_string("GMT");
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("tz_id".to_string(), sid);
             fields.insert("raw_offset".to_string(), 0);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -2425,7 +2425,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
                 _ => 0,
             };
-            let mut d_fields = std::collections::HashMap::new();
+            let mut d_fields = crate::fast_hash::FastHashMap::default();
             d_fields.insert("time_low".to_string(), ms as u32);
             d_fields.insert("time_high".to_string(), (ms >> 32) as u32);
             let d_id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -2848,7 +2848,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             });
             let entry_id = pair.map(|(k, v)| {
-                let mut efields = std::collections::HashMap::new();
+                let mut efields = crate::fast_hash::FastHashMap::default();
                 efields.insert("key".to_string(), k);
                 efields.insert("value".to_string(), v);
                 efields.insert("map_id".to_string(), this_id);
@@ -3103,7 +3103,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             let mut entry_ids = Vec::with_capacity(pairs.len());
             for (k, v) in pairs {
-                let mut efields = std::collections::HashMap::new();
+                let mut efields = crate::fast_hash::FastHashMap::default();
                 efields.insert("key".to_string(), k);
                 efields.insert("value".to_string(), v);
                 efields.insert("map_id".to_string(), this_id);
@@ -3113,7 +3113,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 });
                 entry_ids.push(eid);
             }
-            let mut set_fields = std::collections::HashMap::new();
+            let mut set_fields = crate::fast_hash::FastHashMap::default();
             set_fields.insert("map_id".to_string(), this_id);
             let set_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/HashSet;".to_string(),
@@ -3152,7 +3152,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     Vec::new()
                 }
             };
-            let mut set_fields = std::collections::HashMap::new();
+            let mut set_fields = crate::fast_hash::FastHashMap::default();
             set_fields.insert("map_id".to_string(), this_id);
             let set_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/HashSet;".to_string(),
@@ -3313,7 +3313,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/Optional", "empty") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/Optional;".to_string(),
-                fields: std::collections::HashMap::new(),
+                fields: crate::fast_hash::FastHashMap::default(),
             });
             Some(Ok(Some(id as u64)))
         }
@@ -3323,7 +3323,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
             let is_present = if val_id == 0 { 0 } else { 1 };
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("present".to_string(), is_present);
             fields.insert("value".to_string(), val_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -3475,13 +3475,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/OptionalInt", "empty") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/OptionalInt;".to_string(),
-                fields: std::collections::HashMap::new(),
+                fields: crate::fast_hash::FastHashMap::default(),
             });
             Some(Ok(Some(id as u64)))
         }
         ("java/util/OptionalInt", "of") => {
             let val = ctx.this();
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("present".to_string(), 1);
             fields.insert("value".to_string(), val);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -3737,7 +3737,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => "Ljava/util/Collections$SynchronizedNavigableMap;",
             }
             .to_string();
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("_view_of".to_string(), src);
             if ctx.method.starts_with("unmodifiable") {
                 fields.insert("_unmodifiable".to_string(), 1);
@@ -3747,7 +3747,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/util/Collections", "singletonList") => {
             let item = ctx.this();
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("_size".to_string(), 1);
             fields.insert("elem_0".to_string(), item);
             fields.insert("_unmodifiable".to_string(), 1);
@@ -3759,7 +3759,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/util/Collections", "singleton") => {
             let item = ctx.this();
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("_size".to_string(), 1);
             fields.insert("elem_0".to_string(), item);
             fields.insert("_unmodifiable".to_string(), 1);
@@ -3772,7 +3772,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/Collections", "singletonMap") => {
             let key = ctx.this();
             let value = ctx.arg(1);
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("_unmodifiable".to_string(), 1);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/HashMap;".to_string(),
@@ -3894,7 +3894,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     Vec::new()
                 }
             };
-            let mut sfields = std::collections::HashMap::new();
+            let mut sfields = crate::fast_hash::FastHashMap::default();
             for (n, v) in vals.iter().enumerate() {
                 sfields.insert(format!("elem_{}", n), *v);
             }
@@ -4083,7 +4083,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let new_fields = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 fields.clone()
             } else {
-                std::collections::HashMap::new()
+                crate::fast_hash::FastHashMap::default()
             };
             let new_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "java/util/jar/Attributes".to_string(),
@@ -4105,7 +4105,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let attr_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "java/util/jar/Attributes".to_string(),
                 fields: {
-                    let mut f = std::collections::HashMap::new();
+                    let mut f = crate::fast_hash::FastHashMap::default();
                     f.insert("_size".to_string(), 0);
                     f
                 },
@@ -4113,7 +4113,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let entries_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "java/util/HashMap".to_string(),
                 fields: {
-                    let mut f = std::collections::HashMap::new();
+                    let mut f = crate::fast_hash::FastHashMap::default();
                     f.insert("_size".to_string(), 0);
                     f
                 },
@@ -4149,7 +4149,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             let vid = ctx.vm.heap.alloc_string(&v);
                             sub_ids.push((kid, vid));
                         }
-                        let mut f = std::collections::HashMap::new();
+                        let mut f = crate::fast_hash::FastHashMap::default();
                         f.insert("_size".to_string(), sub_ids.len() as u32);
                         for (i, (kid, vid)) in sub_ids.into_iter().enumerate() {
                             f.insert(format!("key_{}", i), kid);
@@ -4236,7 +4236,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let new_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "java/util/jar/Manifest".to_string(),
                 fields: {
-                    let mut f = std::collections::HashMap::new();
+                    let mut f = crate::fast_hash::FastHashMap::default();
                     f.insert("mainAttributes".to_string(), new_main);
                     f.insert("entries".to_string(), new_entries);
                     f
@@ -4311,7 +4311,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/EnumSet", "of") | ("java/util/EnumSet", "allOf") | ("java/util/EnumSet", "noneOf") | ("java/util/EnumSet", "range") | ("java/util/EnumSet", "complementOf") | ("java/util/EnumSet", "copyOf") => {
             let set_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/EnumSet;".to_string(),
-                fields: std::collections::HashMap::new(),
+                fields: crate::fast_hash::FastHashMap::default(),
             });
             ctx.vm.ensure_set(set_id);
             let mut elems: Vec<u32> = Vec::new();
@@ -4935,7 +4935,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let from = ctx.arg(1) as usize;
             let to = ctx.arg(2) as usize;
-            let mut sub_fields = std::collections::HashMap::new();
+            let mut sub_fields = crate::fast_hash::FastHashMap::default();
             let mut sub_len = 0u32;
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 let size = fields.get("_size").copied().unwrap_or(0) as usize;
@@ -5542,7 +5542,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     Ok(v) => v as u32,
                     Err(e) => return Some(Err(e)),
                 };
-                let mut snap_fields = std::collections::HashMap::new();
+                let mut snap_fields = crate::fast_hash::FastHashMap::default();
                 snap_fields.insert("_size".to_string(), size);
                 for i in 0..size {
                     match invoke_instance_method(ctx.vm, this_id, "get", &[i]) {
@@ -5556,7 +5556,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     class_name: "Ljava/util/ArrayList;".to_string(),
                     fields: snap_fields,
                 });
-                let mut iter_fields = std::collections::HashMap::new();
+                let mut iter_fields = crate::fast_hash::FastHashMap::default();
                 iter_fields.insert("target".to_string(), snap_id);
                 iter_fields.insert("cursor".to_string(), start_cursor);
                 iter_fields.insert("lastret".to_string(), u32::MAX);
@@ -5579,7 +5579,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         return Some(Err(e));
                     }
                 }
-                let mut iter_fields = std::collections::HashMap::new();
+                let mut iter_fields = crate::fast_hash::FastHashMap::default();
                 iter_fields.insert("_delegate_iter".to_string(), delegate);
                 iter_fields.insert("cursor".to_string(), start_cursor);
                 iter_fields.insert("lastret".to_string(), u32::MAX);
@@ -5592,7 +5592,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 });
                 return Some(Ok(Some(id as u64)));
             }
-            let mut iter_fields = std::collections::HashMap::new();
+            let mut iter_fields = crate::fast_hash::FastHashMap::default();
             iter_fields.insert("target".to_string(), this_id);
             iter_fields.insert("cursor".to_string(), start_cursor);
             iter_fields.insert("lastret".to_string(), u32::MAX);
@@ -5618,7 +5618,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     Err(e) => return Some(Err(e)),
                 }
             }
-            let mut iter_fields = std::collections::HashMap::new();
+            let mut iter_fields = crate::fast_hash::FastHashMap::default();
             iter_fields.insert("target".to_string(), this_id);
             iter_fields.insert("cursor".to_string(), start_cursor);
             iter_fields.insert("lastret".to_string(), u32::MAX);
@@ -6059,7 +6059,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(DalvikObject::Native(NativeResource::Stream(e))) => e.clone(),
                 _ => Vec::new(),
             };
-            let mut coll_fields = std::collections::HashMap::new();
+            let mut coll_fields = crate::fast_hash::FastHashMap::default();
             for (i, &eid) in elems.iter().enumerate() {
                 coll_fields.insert(format!("elem_{}", i), eid);
             }
@@ -6068,7 +6068,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 class_name: "Ljava/util/ArrayList;".to_string(),
                 fields: coll_fields,
             });
-            let mut iter_fields = std::collections::HashMap::new();
+            let mut iter_fields = crate::fast_hash::FastHashMap::default();
             iter_fields.insert("target".to_string(), coll_id);
             iter_fields.insert("cursor".to_string(), 0);
             iter_fields.insert("lastret".to_string(), u32::MAX);
@@ -6256,7 +6256,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 1 => (ctx.string_arg(0), String::new(), String::new()),
                 _ => (ctx.string_arg(0), ctx.string_arg(1), ctx.string_arg(2)),
             };
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("delimiter".to_string(), ctx.vm.heap.alloc_string(&delim));
             fields.insert("prefix".to_string(), ctx.vm.heap.alloc_string(&prefix));
             fields.insert("suffix".to_string(), ctx.vm.heap.alloc_string(&suffix));
@@ -6273,7 +6273,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 2 => ctx.arg(1),
                 _ => ctx.arg(2),
             };
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("classifierFn".to_string(), classifier);
             fields.insert("downstream".to_string(), downstream);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -6285,28 +6285,28 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/stream/Collectors", "counting") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/stream/Collectors$Counting;".to_string(),
-                fields: std::collections::HashMap::new(),
+                fields: crate::fast_hash::FastHashMap::default(),
             });
             Some(Ok(Some(id as u64)))
         }
         ("java/util/stream/Collectors", "toList") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/stream/Collectors$ToList;".to_string(),
-                fields: std::collections::HashMap::new(),
+                fields: crate::fast_hash::FastHashMap::default(),
             });
             Some(Ok(Some(id as u64)))
         }
         ("java/util/stream/Collectors", "toSet") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/stream/Collectors$ToSet;".to_string(),
-                fields: std::collections::HashMap::new(),
+                fields: crate::fast_hash::FastHashMap::default(),
             });
             Some(Ok(Some(id as u64)))
         }
         ("java/util/stream/Collectors", "toMap") => {
             let key_fn = ctx.this();
             let val_fn = ctx.arg(1);
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("keyFn".to_string(), key_fn);
             fields.insert("valFn".to_string(), val_fn);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -6522,7 +6522,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let fields_copy = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 fields.clone()
             } else {
-                std::collections::HashMap::new()
+                crate::fast_hash::FastHashMap::default()
             };
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/BitSet;".to_string(),
@@ -6557,7 +6557,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/function/UnaryOperator", "identity") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/function/Function$Identity;".to_string(),
-                fields: std::collections::HashMap::new(),
+                fields: crate::fast_hash::FastHashMap::default(),
             });
             Some(Ok(Some(id as u64)))
         }
@@ -6570,7 +6570,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if after_id == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("first".to_string(), this_id);
             fields.insert("after".to_string(), after_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -6588,7 +6588,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if before_id == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("first".to_string(), before_id);
             fields.insert("after".to_string(), this_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -6627,7 +6627,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if after_id == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("first".to_string(), this_id);
             fields.insert("after".to_string(), after_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -6660,7 +6660,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if after_id == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("first".to_string(), this_id);
             fields.insert("after".to_string(), after_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -6693,7 +6693,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if other_id == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("first".to_string(), this_id);
             fields.insert("other".to_string(), other_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -6709,7 +6709,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if other_id == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("first".to_string(), this_id);
             fields.insert("other".to_string(), other_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -6721,7 +6721,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         (cls, "negate")
             if cls.starts_with("java/util/function/Predicate") => {
             let this_id = ctx.this();
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("target".to_string(), this_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/function/Predicate$Not;".to_string(),
@@ -6734,7 +6734,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if target_id == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("target".to_string(), target_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/function/Predicate$Not;".to_string(),
@@ -6840,7 +6840,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             let mut elems = Vec::with_capacity(vals.len());
             for val in vals {
-                let mut fields = std::collections::HashMap::new();
+                let mut fields = crate::fast_hash::FastHashMap::default();
                 fields.insert("value".to_string(), val);
                 let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: "Ljava/lang/Integer;".to_string(),
@@ -6888,7 +6888,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => Vec::new(),
             };
             if let Some(min_val) = vals.into_iter().map(|v| v as i32).min() {
-                let mut fields = std::collections::HashMap::new();
+                let mut fields = crate::fast_hash::FastHashMap::default();
                 fields.insert("present".to_string(), 1);
                 fields.insert("value".to_string(), min_val as u32);
                 let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -6899,7 +6899,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: "Ljava/util/OptionalInt;".to_string(),
-                    fields: std::collections::HashMap::new(),
+                    fields: crate::fast_hash::FastHashMap::default(),
                 });
                 Some(Ok(Some(id as u64)))
             }
@@ -7317,7 +7317,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let vals = long_stream_vals(ctx.vm, ctx.this());
             let mut elems = Vec::with_capacity(vals.len());
             for v in vals {
-                let mut fields = std::collections::HashMap::new();
+                let mut fields = crate::fast_hash::FastHashMap::default();
                 fields.insert("value".to_string(), v as u32);
                 fields.insert("value_high".to_string(), (v >> 32) as u32);
                 let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -7567,7 +7567,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let vals = double_stream_vals(ctx.vm, ctx.this());
             let mut elems = Vec::with_capacity(vals.len());
             for v in vals {
-                let mut fields = std::collections::HashMap::new();
+                let mut fields = crate::fast_hash::FastHashMap::default();
                 fields.insert("value".to_string(), v as u32);
                 fields.insert("value_high".to_string(), (v >> 32) as u32);
                 let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -7624,7 +7624,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/Collections", "nCopies") => {
             let n = ctx.this() as usize;
             let obj_id = ctx.arg(1);
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             for i in 0..n {
                 fields.insert(format!("elem_{}", i), obj_id);
             }
@@ -7638,7 +7638,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/Collections", "newSetFromMap") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/HashSet;".to_string(),
-                fields: std::collections::HashMap::new(),
+                fields: crate::fast_hash::FastHashMap::default(),
             });
             Some(Ok(Some(id as u64)))
         }
@@ -7794,7 +7794,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Comparator", "comparingInt")
         | ("java/util/Comparator", "comparingLong") => {
             let func_id = ctx.arg(0);
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("key_extractor".to_string(), func_id);
             if ctx.method == "comparingInt" {
                 fields.insert("is_int".to_string(), 1);
@@ -7810,14 +7810,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/Comparator", "naturalOrder") => {
             let comp_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/Comparator$NaturalOrder;".to_string(),
-                fields: std::collections::HashMap::new(),
+                fields: crate::fast_hash::FastHashMap::default(),
             });
             Some(Ok(Some(comp_id as u64)))
         }
         ("java/util/Comparator", "reverseOrder") => {
             let comp_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/util/Comparator$ReverseOrder;".to_string(),
-                fields: std::collections::HashMap::new(),
+                fields: crate::fast_hash::FastHashMap::default(),
             });
             Some(Ok(Some(comp_id as u64)))
         }
@@ -7929,7 +7929,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Comparator$ThenComparing", "thenComparing") => {
             let this_id = ctx.this();
             let other_arg = ctx.arg(1);
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("first".to_string(), this_id);
             fields.insert("second".to_string(), other_arg);
             let comp_id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -7983,7 +7983,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if elems.iter().any(|&e| e == 0) {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             for (i, &val) in elems.iter().enumerate() {
                 fields.insert(format!("elem_{}", i), val);
             }
@@ -7997,7 +7997,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/util/Arrays", "asList") => {
             let arr_id = ctx.this();
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             if let Some(DalvikObject::Array {
                 data: ArrayData::Object(obj_ids),
                 ..
@@ -8594,7 +8594,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/Locale", "getDefault") => {
             let lang_id = ctx.vm.heap.alloc_string("en");
             let country_id = ctx.vm.heap.alloc_string("US");
-            let mut f = std::collections::HashMap::new();
+            let mut f = crate::fast_hash::FastHashMap::default();
             f.insert("language".to_string(), lang_id);
             f.insert("country".to_string(), country_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -8624,7 +8624,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 .unwrap_or("")
                 .to_string();
             let rel_path = format!("{}.properties", bundle_name.replace('.', "/"));
-            let mut prop_fields = std::collections::HashMap::new();
+            let mut prop_fields = crate::fast_hash::FastHashMap::default();
 
             if let Some(cp) = ctx.vm.properties.get("java.class.path").cloned() {
                 for entry in crate::vm::split_paths(&cp) {
@@ -8706,7 +8706,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 element_type: "Ljava/lang/String;".to_string(),
                 data: ArrayData::Object(key_ids),
             });
-            let mut enum_fields = std::collections::HashMap::new();
+            let mut enum_fields = crate::fast_hash::FastHashMap::default();
             enum_fields.insert("elements".to_string(), arr_id);
             enum_fields.insert("cursor".to_string(), 0);
             let enum_id = ctx.vm.heap.alloc(DalvikObject::Instance {

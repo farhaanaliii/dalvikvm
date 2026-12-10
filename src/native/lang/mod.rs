@@ -3,7 +3,6 @@ pub mod primitives;
 pub mod reflect;
 pub mod string;
 
-use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::interp::invoke_instance_method;
@@ -51,7 +50,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(name_id as u64))
         }
         ("java/lang/Package", "getPackage") => {
-            let mut fields = HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             if let Some(&name_id) = ctx.args.first() {
                 fields.insert("name".to_string(), name_id);
             }
@@ -313,7 +312,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => String::new(),
             };
             let name_id = ctx.vm.heap.alloc_string(&pkg_name);
-            let mut fields = HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("name".to_string(), name_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Package;".to_string(),
@@ -383,7 +382,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 element_type: "Ljava/lang/Class;".to_string(),
                 data: ArrayData::Object(param_types),
             });
-            let mut fields = HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("name".to_string(), name_id);
             fields.insert("declaringClass".to_string(), class_id);
             fields.insert("returnType".to_string(), ret_id);
@@ -407,7 +406,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/lang/Class", "getClassLoader") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/ClassLoader;".to_string(),
-                fields: HashMap::new(),
+                fields: crate::fast_hash::FastHashMap::default(),
             });
             Some(ctx.ok_val(id as u64))
         }
@@ -506,7 +505,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     element_type: "B".to_string(),
                     data: ArrayData::Byte(to_i8_vec(&bytes)),
                 });
-                let mut stream_fields = HashMap::new();
+                let mut stream_fields = crate::fast_hash::FastHashMap::default();
                 stream_fields.insert("buf".to_string(), arr_id);
                 stream_fields.insert("pos".to_string(), 0);
                 stream_fields.insert("count".to_string(), len as u32);
@@ -607,7 +606,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let generic_type_id = if let Some(ref sig) = field_sig {
                 let formatted = annotation::sig_to_type_name(sig);
                 let tn_id = ctx.vm.heap.alloc_string(&formatted);
-                let mut pfields = HashMap::new();
+                let mut pfields = crate::fast_hash::FastHashMap::default();
                 pfields.insert("typeName".to_string(), tn_id);
                 pfields.insert("rawType".to_string(), type_id);
                 ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -617,7 +616,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 type_id
             };
-            let mut f_fields = HashMap::new();
+            let mut f_fields = crate::fast_hash::FastHashMap::default();
             f_fields.insert("name".to_string(), name_id);
             f_fields.insert("declaringClass".to_string(), class_id);
             f_fields.insert("type".to_string(), type_id);
@@ -652,7 +651,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             let generic_type_id = if let Some(ref sig) = field_sig {
                                 let formatted = annotation::sig_to_type_name(sig);
                                 let tn_id = ctx.vm.heap.alloc_string(&formatted);
-                                let mut pfields = HashMap::new();
+                                let mut pfields = crate::fast_hash::FastHashMap::default();
                                 pfields.insert("typeName".to_string(), tn_id);
                                 pfields.insert("rawType".to_string(), type_id);
                                 ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -662,7 +661,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             } else {
                                 type_id
                             };
-                            let mut f_fields = HashMap::new();
+                            let mut f_fields = crate::fast_hash::FastHashMap::default();
                             f_fields.insert("name".to_string(), name_id);
                             f_fields.insert("declaringClass".to_string(), class_id);
                             f_fields.insert("type".to_string(), type_id);
@@ -686,7 +685,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/lang/Class", "getConstructor") | ("java/lang/Class", "getDeclaredConstructor") => {
             let class_id = ctx.this();
-            let mut c_fields = HashMap::new();
+            let mut c_fields = crate::fast_hash::FastHashMap::default();
             c_fields.insert("declaringClass".to_string(), class_id);
             c_fields.insert("modifiers".to_string(), 0x0001);
             if let Some(&param_arr_id) = ctx.args.get(1) {
@@ -731,7 +730,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                                     element_type: "Ljava/lang/Class;".to_string(),
                                     data: ArrayData::Object(param_class_ids),
                                 });
-                                let mut c_fields = HashMap::new();
+                                let mut c_fields = crate::fast_hash::FastHashMap::default();
                                 c_fields.insert("declaringClass".to_string(), class_id);
                                 c_fields.insert("modifiers".to_string(), m.access_flags);
                                 c_fields.insert("parameterTypes".to_string(), param_arr);
@@ -751,7 +750,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     element_type: "Ljava/lang/Class;".to_string(),
                     data: ArrayData::Object(Vec::new()),
                 });
-                let mut c_fields = HashMap::new();
+                let mut c_fields = crate::fast_hash::FastHashMap::default();
                 c_fields.insert("declaringClass".to_string(), class_id);
                 c_fields.insert("modifiers".to_string(), 0x0001);
                 c_fields.insert("parameterTypes".to_string(), empty_arr);
@@ -802,7 +801,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                                 element_type: "Ljava/lang/Class;".to_string(),
                                 data: ArrayData::Object(param_class_ids),
                             });
-                            let mut m_fields = HashMap::new();
+                            let mut m_fields = crate::fast_hash::FastHashMap::default();
                             m_fields.insert("name".to_string(), name_id);
                             m_fields.insert("declaringClass".to_string(), class_id);
                             m_fields.insert("returnType".to_string(), ret_id);
@@ -832,7 +831,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             let new_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: class_desc.clone(),
-                fields: HashMap::new(),
+                fields: crate::fast_hash::FastHashMap::default(),
             });
             if invoke_instance_method(ctx.vm, new_id, "<init>", &[]).is_err() {
                 let _ = crate::native::invoke_native(
@@ -964,7 +963,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/lang/ClassLoader", "getSystemClassLoader") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/ClassLoader;".to_string(),
-                fields: HashMap::new(),
+                fields: crate::fast_hash::FastHashMap::default(),
             });
             Some(ctx.ok_val(id as u64))
         }
@@ -1131,7 +1130,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let (source_file, line_num) = ctx.vm.resolve_frame_location(f);
                 let file_str_id = ctx.vm.heap.alloc_string(&source_file);
                 let line_val = line_num.unwrap_or(0);
-                let mut fields = HashMap::new();
+                let mut fields = crate::fast_hash::FastHashMap::default();
                 fields.insert("declaringClass".to_string(), cls_str_id);
                 fields.insert("methodName".to_string(), meth_str_id);
                 fields.insert("fileName".to_string(), file_str_id);
@@ -1329,7 +1328,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(val_id as u64))
         }
         ("java/lang/System", "getProperties") => {
-            let mut fields = HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             let mut size = 0u32;
             for (k, v) in ctx.vm.properties.iter() {
                 fields.insert(format!("key_{}", size), ctx.vm.heap.alloc_string(k));
@@ -1415,7 +1414,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/lang/Runtime", "getRuntime") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/Runtime;".to_string(),
-                fields: HashMap::new(),
+                fields: crate::fast_hash::FastHashMap::default(),
             });
             Some(ctx.ok_val(id as u64))
         }
@@ -1474,7 +1473,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut id = current_thread_id(ctx.vm);
             if id == 0 || ctx.vm.heap.get(id).is_none() {
                 let name_id = ctx.vm.heap.alloc_string("main");
-                let mut fields = HashMap::new();
+                let mut fields = crate::fast_hash::FastHashMap::default();
                 fields.insert("name".to_string(), name_id);
                 fields.insert("started".to_string(), 1);
                 fields.insert("alive".to_string(), 1);
@@ -1556,7 +1555,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/lang/Thread", "getContextClassLoader") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/lang/ClassLoader;".to_string(),
-                fields: HashMap::new(),
+                fields: crate::fast_hash::FastHashMap::default(),
             });
             Some(ctx.ok_val(id as u64))
         }

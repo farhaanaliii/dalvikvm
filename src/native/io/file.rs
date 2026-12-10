@@ -57,7 +57,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/io/RandomAccessFile", "getChannel") => {
             let this_id = ctx.this();
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("raf".to_string(), this_id);
             let chan_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/nio/channels/FileChannel;".to_string(),
@@ -487,7 +487,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             let id = ctx.vm.heap.alloc_string(&resolved);
             if ctx.method == "getAbsoluteFile" {
-                let mut f = std::collections::HashMap::new();
+                let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("path".to_string(), id);
                 let f_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: "Ljava/io/File;".to_string(),
@@ -507,7 +507,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let clean = canonical.strip_prefix(r"\\?\").unwrap_or(&canonical).to_string();
             let id = ctx.vm.heap.alloc_string(&clean);
             if ctx.method == "getCanonicalFile" {
-                let mut f = std::collections::HashMap::new();
+                let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("path".to_string(), id);
                 let f_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: "Ljava/io/File;".to_string(),
@@ -537,7 +537,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(Ok(Some(0)))
             } else {
                 let id = ctx.vm.heap.alloc_string(parent);
-                let mut f = std::collections::HashMap::new();
+                let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("path".to_string(), id);
                 let f_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: "Ljava/io/File;".to_string(),
@@ -587,7 +587,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 for entry in entries.flatten() {
                     let p = entry.path().to_string_lossy().to_string();
                     let pid = ctx.vm.heap.alloc_string(&p);
-                    let mut f = std::collections::HashMap::new();
+                    let mut f = crate::fast_hash::FastHashMap::default();
                     f.insert("path".to_string(), pid);
                     let fid = ctx.vm.heap.alloc(DalvikObject::Instance {
                         class_name: "Ljava/io/File;".to_string(),
@@ -621,7 +621,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let path = get_file_path(ctx.vm, this_id).unwrap_or_default();
             let path_id = ctx.vm.heap.alloc_string(&path);
-            let mut f = std::collections::HashMap::new();
+            let mut f = crate::fast_hash::FastHashMap::default();
             f.insert("path".to_string(), path_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/nio/file/Path;".to_string(),
@@ -634,7 +634,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let path = get_file_path(ctx.vm, this_id).unwrap_or_default();
             let uri_str = format!("file:///{}", path.replace('\\', "/").trim_start_matches('/'));
             let uri_str_id = ctx.vm.heap.alloc_string(&uri_str);
-            let mut f = std::collections::HashMap::new();
+            let mut f = crate::fast_hash::FastHashMap::default();
             f.insert("string".to_string(), uri_str_id);
             let uri_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/net/URI;".to_string(),
@@ -670,7 +670,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let path_str = full_path.to_string_lossy().to_string();
             let path_str_id = ctx.vm.heap.alloc_string(&path_str);
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("path".to_string(), path_str_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/io/File;".to_string(),

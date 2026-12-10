@@ -6,7 +6,7 @@ use super::context::NativeContext;
 
 fn alloc_path(vm: &mut crate::vm::Vm, path_str: &str) -> u32 {
     let path_id = vm.heap.alloc_string(path_str);
-    let mut fields = std::collections::HashMap::new();
+    let mut fields = crate::fast_hash::FastHashMap::default();
     fields.insert("path".to_string(), path_id);
     vm.heap.alloc(DalvikObject::Instance {
         class_name: "Ljava/nio/file/Path;".to_string(),
@@ -112,7 +112,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 element_type: "B".to_string(),
                 data: ArrayData::Byte(vec![0i8; cap]),
             });
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("_array".to_string(), arr_id);
             fields.insert("_offset".to_string(), 0);
             fields.insert("_position".to_string(), 0);
@@ -139,7 +139,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 (0, len)
             };
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("_array".to_string(), arr_id);
             fields.insert("_offset".to_string(), 0);
             fields.insert("_position".to_string(), offset);
@@ -297,7 +297,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }) => s.len() as u32,
                 _ => 0,
             };
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("_array".to_string(), arr_id);
             fields.insert("_short_backed".to_string(), 1);
             fields.insert("_offset".to_string(), 0);
@@ -324,7 +324,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => return Some(Ok(Some(0))),
             };
             let short_cap = limit.saturating_sub(position) / 2;
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("_array".to_string(), arr_id);
             fields.insert("_short_backed".to_string(), 0);
             fields.insert("_offset".to_string(), offset + position);
@@ -708,7 +708,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => return Some(Ok(Some(0))),
             };
             let rem = limit.saturating_sub(position);
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("_array".to_string(), arr_id);
             fields.insert("_offset".to_string(), offset + position);
             fields.insert("_position".to_string(), 0);
@@ -734,7 +734,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 ),
                 _ => return Some(Ok(Some(0))),
             };
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("_array".to_string(), arr_id);
             fields.insert("_offset".to_string(), offset);
             fields.insert("_position".to_string(), position);
@@ -1173,7 +1173,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             }
             let path_id = ctx.vm.heap.alloc_string(&path_str);
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("path".to_string(), path_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/nio/file/Path;".to_string(),
@@ -1191,7 +1191,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let p = get_file_path(ctx.vm, this_id).unwrap_or_default();
             let path_id = ctx.vm.heap.alloc_string(&p);
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("path".to_string(), path_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/io/File;".to_string(),
@@ -1215,7 +1215,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 .and_then(|n| n.to_str())
                 .unwrap_or("");
             let path_id = ctx.vm.heap.alloc_string(fname);
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("path".to_string(), path_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/nio/file/Path;".to_string(),
@@ -1228,7 +1228,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let p = get_file_path(ctx.vm, this_id).unwrap_or_default();
             if let Some(parent) = Path::new(&p).parent().and_then(|n| n.to_str()) {
                 let path_id = ctx.vm.heap.alloc_string(parent);
-                let mut fields = std::collections::HashMap::new();
+                let mut fields = crate::fast_hash::FastHashMap::default();
                 fields.insert("path".to_string(), path_id);
                 let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: "Ljava/nio/file/Path;".to_string(),
@@ -1307,7 +1307,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Ok(Some(this_id as u64)));
             }
             let path_id = ctx.vm.heap.alloc_string(&resolved);
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("path".to_string(), path_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/nio/file/Path;".to_string(),
@@ -1357,7 +1357,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 element_type: "B".to_string(),
                 data: ArrayData::Byte(to_i8_vec(&bytes)),
             });
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("buf".to_string(), arr_id);
             fields.insert("pos".to_string(), 0);
             fields.insert("count".to_string(), bytes.len() as u32);
@@ -1381,7 +1381,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if normalized.is_empty() || normalized.ends_with('\n') {
                 lines.pop();
             }
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             for (i, line) in lines.iter().enumerate() {
                 let line_id = ctx.vm.heap.alloc_string(line);
                 fields.insert(format!("elem_{}", i), line_id);
@@ -1461,7 +1461,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 for ep in entry_paths {
                     if let Some(s) = ep.to_str() {
                         let str_id = ctx.vm.heap.alloc_string(s);
-                        let mut fields = std::collections::HashMap::new();
+                        let mut fields = crate::fast_hash::FastHashMap::default();
                         fields.insert("path".to_string(), str_id);
                         let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                             class_name: "Ljava/nio/file/Path;".to_string(),
@@ -1489,7 +1489,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             let _ = std::fs::File::create(&path_str);
             let str_id = ctx.vm.heap.alloc_string(&path_str);
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("path".to_string(), str_id);
             fields.insert("append".to_string(), 0);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -1566,7 +1566,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             }
             let name_id = ctx.vm.heap.alloc_string(cs_name);
-            let mut f = std::collections::HashMap::new();
+            let mut f = crate::fast_hash::FastHashMap::default();
             f.insert("name".to_string(), name_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/nio/charset/Charset;".to_string(),
@@ -1576,7 +1576,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/nio/charset/Charset", "forName") => {
             let name_id = ctx.this();
-            let mut f = std::collections::HashMap::new();
+            let mut f = crate::fast_hash::FastHashMap::default();
             f.insert("name".to_string(), name_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: "Ljava/nio/charset/Charset;".to_string(),
@@ -1622,7 +1622,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 element_type: "C".to_string(),
                 data: ArrayData::Char(chars.clone()),
             });
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("hb".to_string(), char_arr_id);
             fields.insert("offset".to_string(), 0);
             fields.insert("position".to_string(), 0);

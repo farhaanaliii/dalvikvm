@@ -40,7 +40,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             }
             if let Some((is_dir, size)) = found {
-                let mut f = std::collections::HashMap::new();
+                let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("name".to_string(), name_id);
                 f.insert("is_dir".to_string(), if is_dir { 1 } else { 0 });
                 f.insert("size_low".to_string(), size as u32);
@@ -90,7 +90,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     element_type: "B".to_string(),
                     data: ArrayData::Byte(to_i8_vec(&bytes)),
                 });
-                let mut stream_fields = std::collections::HashMap::new();
+                let mut stream_fields = crate::fast_hash::FastHashMap::default();
                 stream_fields.insert("buf".to_string(), arr_id);
                 stream_fields.insert("pos".to_string(), 0);
                 stream_fields.insert("count".to_string(), len as u32);
@@ -112,7 +112,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 for name in &names {
                     let is_dir = name.ends_with('/');
                     let name_id = ctx.vm.heap.alloc_string(name);
-                    let mut f = std::collections::HashMap::with_capacity(3);
+                    let mut f = crate::fast_hash::FastHashMap::default();
                     f.insert("name".to_string(), name_id);
                     f.insert("is_dir".to_string(), if is_dir { 1 } else { 0 });
                     f.insert("path".to_string(), path_id);
@@ -129,7 +129,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 for name in archive.file_names() {
                     let is_dir = name.ends_with('/');
                     let name_id = ctx.vm.heap.alloc_string(name);
-                    let mut f = std::collections::HashMap::with_capacity(3);
+                    let mut f = crate::fast_hash::FastHashMap::default();
                     f.insert("name".to_string(), name_id);
                     f.insert("is_dir".to_string(), if is_dir { 1 } else { 0 });
                     f.insert("path".to_string(), path_id);
@@ -144,7 +144,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 element_type: "Ljava/util/zip/ZipEntry;".to_string(),
                 data: ArrayData::Object(entry_ids),
             });
-            let mut enum_fields = std::collections::HashMap::new();
+            let mut enum_fields = crate::fast_hash::FastHashMap::default();
             enum_fields.insert("elements".to_string(), arr_id);
             enum_fields.insert("cursor".to_string(), 0);
             let enum_id = ctx.vm.heap.alloc(DalvikObject::Instance {
