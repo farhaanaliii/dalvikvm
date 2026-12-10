@@ -352,6 +352,11 @@ impl Heap {
 
     pub fn get_or_create_class_object(&mut self, desc: &str) -> ObjectId {
         let inner = desc.strip_prefix('L').and_then(|s| s.strip_suffix(';')).unwrap_or(desc);
+        if !inner.contains('.') {
+            if let Some(&id) = self.class_objects.get(inner) {
+                return id;
+            }
+        }
         let norm = inner.replace('.', "/");
         if let Some(&id) = self.class_objects.get(&norm) {
             return id;
@@ -422,6 +427,18 @@ impl Heap {
     pub fn get_slot(&self, id: ObjectId, slot: usize) -> Option<u32> {
         match self.get(id) {
             Some(DalvikObject::Instance { fields, .. }) => fields.get_declared(slot),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub fn get_slot_wide(&self, id: ObjectId, slot: usize) -> Option<u64> {
+        match self.get(id) {
+            Some(DalvikObject::Instance { fields, .. }) => {
+                let low = fields.get_declared(slot)? as u64;
+                let high = fields.get_declared(slot + 1).unwrap_or(0) as u64;
+                Some(low | (high << 32))
+            }
             _ => None,
         }
     }
@@ -641,6 +658,14 @@ impl Heap {
     pub fn set_slot(&mut self, id: ObjectId, slot: usize, val: u32) {
         if let Some(DalvikObject::Instance { fields, .. }) = self.get_mut(id) {
             fields.set_declared(slot, val);
+        }
+    }
+
+    #[inline(always)]
+    pub fn set_slot_wide(&mut self, id: ObjectId, slot: usize, val: u64) {
+        if let Some(DalvikObject::Instance { fields, .. }) = self.get_mut(id) {
+            fields.set_declared(slot, val as u32);
+            fields.set_declared(slot + 1, (val >> 32) as u32);
         }
     }
 

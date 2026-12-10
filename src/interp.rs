@@ -1080,14 +1080,9 @@ fn execute_method_internal(
                 Opcode::IgetWide => {
                     let obj_id = frame.get_reg(insn.vb);
                     let slot = field_slot(vm, dex, insn.index)?;
-                    let mut val = if slot != u32::MAX {
-                        let low = vm.heap.get_slot(obj_id, slot as usize).unwrap_or(0) as u64;
-                        let high = vm.heap.get_slot(obj_id, slot as usize + 1).unwrap_or(0) as u64;
-                        low | (high << 32)
-                    } else {
-                        0
-                    };
-                    if val == 0 {
+                    let slot_val = if slot != u32::MAX { vm.heap.get_slot_wide(obj_id, slot as usize) } else { None };
+                    let mut val = slot_val.unwrap_or(0);
+                    if slot_val.is_none() {
                         if let Some((_, _, field_name)) = dex.get_field(insn.index) {
                             if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
                                 let low = fields.get(field_name).copied().unwrap_or(0) as u64;
@@ -1129,8 +1124,7 @@ fn execute_method_internal(
                     let obj_id = frame.get_reg(insn.vb);
                     let slot = field_slot(vm, dex, insn.index)?;
                     if slot != u32::MAX {
-                        vm.heap.set_slot(obj_id, slot as usize, val as u32);
-                        vm.heap.set_slot(obj_id, slot as usize + 1, (val >> 32) as u32);
+                        vm.heap.set_slot_wide(obj_id, slot as usize, val);
                     } else if let Some((_, _, field_name)) = dex.get_field(insn.index) {
                     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
                         let low = (val & 0xffffffff) as u32;
@@ -1888,8 +1882,13 @@ fn sget_value(vm: &mut Vm, dex: &DexFile, field_idx: u32) -> Result<u64, String>
     let (decl_cls, field_name, found) = resolve_static_field(vm, dex, field_idx)?;
     let _ = ensure_class_initialized(vm, decl_cls);
     let val = if found { vm.get_static_field_resolved(decl_cls, field_name) } else { vm.get_static_field(decl_cls, field_name) };
-    if found {
+    {
         let slot = vm.static_slot_id(decl_cls, field_name);
+        if !found {
+            if let Some(entry) = vm.static_slots.get_mut(slot as usize) {
+                *entry = val;
+            }
+        }
         if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
             cell.store(slot, std::sync::atomic::Ordering::Relaxed);
         }
@@ -1912,12 +1911,15 @@ fn sput_value(vm: &mut Vm, dex: &DexFile, field_idx: u32, val: u64) -> Result<()
     let _ = ensure_class_initialized(vm, decl_cls);
     if found {
         vm.set_static_field_resolved(decl_cls, field_name, val);
-        let slot = vm.static_slot_id(decl_cls, field_name);
-        if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
-            cell.store(slot, std::sync::atomic::Ordering::Relaxed);
-        }
     } else {
         vm.set_static_field(decl_cls, field_name, val);
+    }
+    let slot = vm.static_slot_id(decl_cls, field_name);
+    if let Some(entry) = vm.static_slots.get_mut(slot as usize) {
+        *entry = val;
+    }
+    if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
+        cell.store(slot, std::sync::atomic::Ordering::Relaxed);
     }
     Ok(())
 }
@@ -2072,12 +2074,12 @@ fn run_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcod
             Opcode::IgetWide => {
                 let obj_id = regs[insn.vb as usize];
                 let slot = plan.slots[insn_idx];
-                let (mut low, mut high) = if slot != u32::MAX {
-                    (vm.heap.get_slot(obj_id, slot as usize).unwrap_or(0), vm.heap.get_slot(obj_id, slot as usize + 1).unwrap_or(0))
-                } else {
-                    (0, 0)
+                let slot_val = if slot != u32::MAX { vm.heap.get_slot_wide(obj_id, slot as usize) } else { None };
+                let (mut low, mut high) = match slot_val {
+                    Some(v) => (v as u32, (v >> 32) as u32),
+                    None => (0, 0),
                 };
-                if low == 0 && high == 0 {
+                if slot_val.is_none() {
                     if let Some((_, _, field_name)) = dex.get_field(insn.index) {
                         if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
                             low = fields.get(field_name).copied().unwrap_or(0);
@@ -2102,8 +2104,7 @@ fn run_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcod
                 if slot == u32::MAX {
                     return None;
                 }
-                vm.heap.set_slot(obj_id, slot as usize, regs[insn.va as usize]);
-                vm.heap.set_slot(obj_id, slot as usize + 1, regs[insn.va as usize + 1]);
+                vm.heap.set_slot_wide(obj_id, slot as usize, regs[insn.va as usize] as u64 | ((regs[insn.va as usize + 1] as u64) << 32));
             }
             Opcode::Sget | Opcode::SgetObject | Opcode::SgetBoolean | Opcode::SgetByte | Opcode::SgetChar | Opcode::SgetShort => {
                 match sget_value(vm, dex, insn.index) {
