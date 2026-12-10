@@ -77,6 +77,11 @@ pub struct Heap {
     pub slots: Vec<Vec<u32>>,
     pub class_objects: FastHashMap<String, ObjectId>,
     pub valueof_cache: FastHashMap<(&'static str, u64), ObjectId>,
+    free_list: Vec<ObjectId>,
+    recent: Vec<ObjectId>,
+    recent_idx: usize,
+    pub live_count: usize,
+    pub allocs_since_gc: usize,
 }
 
 impl Heap {
@@ -86,6 +91,11 @@ impl Heap {
             slots: vec![Vec::new()],
             class_objects: FastHashMap::default(),
             valueof_cache: FastHashMap::default(),
+            free_list: Vec::new(),
+            recent: vec![0; 8192],
+            recent_idx: 0,
+            live_count: 0,
+            allocs_since_gc: 0,
         }
     }
 
@@ -106,9 +116,23 @@ impl Heap {
     }
 
     pub fn alloc(&mut self, obj: DalvikObject) -> ObjectId {
-        let id = self.objects.len() as u32;
-        self.objects.push(Some(obj));
-        self.slots.push(Vec::new());
+        let id = match self.free_list.pop() {
+            Some(id) => {
+                self.objects[id as usize] = Some(obj);
+                self.slots[id as usize].clear();
+                id
+            }
+            None => {
+                let id = self.objects.len() as u32;
+                self.objects.push(Some(obj));
+                self.slots.push(Vec::new());
+                id
+            }
+        };
+        self.live_count += 1;
+        self.allocs_since_gc += 1;
+        self.recent[self.recent_idx] = id;
+        self.recent_idx = (self.recent_idx + 1) % self.recent.len();
         id
     }
 
@@ -1037,6 +1061,7 @@ pub struct Vm {
     pub zip_dirs: FastHashMap<String, Option<Arc<ZipDir>>>,
     pub profiling: bool,
     pub profiler: VmProfiler,
+    pub reg_stacks: Vec<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -1419,7 +1444,126 @@ impl Vm {
             zip_dirs: FastHashMap::default(),
             profiling: std::env::var("DALVIKVM_PROFILE").is_ok(),
             profiler: VmProfiler::default(),
+            reg_stacks: Vec::new(),
         }
+    }
+
+    pub fn maybe_collect(&mut self) {
+        if self.heap.allocs_since_gc < 100_000 || self.heap.live_count < 100_000 {
+            return;
+        }
+        self.collect_garbage();
+    }
+
+    pub fn collect_garbage(&mut self) {
+        let n = self.heap.objects.len();
+        let mut marked = vec![false; n];
+        let mut stack: Vec<ObjectId> = Vec::new();
+        let push = |id: u32, stack: &mut Vec<ObjectId>, marked: &mut Vec<bool>| {
+            if id != 0 && (id as usize) < n && !marked[id as usize] && self.heap.objects[id as usize].is_some() {
+                marked[id as usize] = true;
+                stack.push(id);
+            }
+        };
+        for fields in self.static_fields.values() {
+            for &v in fields.values() {
+                push(v as u32, &mut stack, &mut marked);
+            }
+        }
+        for &id in self.interned_strings.values() {
+            push(id, &mut stack, &mut marked);
+        }
+        for &id in self.heap.class_objects.values() {
+            push(id, &mut stack, &mut marked);
+        }
+        for &id in self.heap.valueof_cache.values() {
+            push(id, &mut stack, &mut marked);
+        }
+        for ids in self.enum_values.values() {
+            for &id in ids {
+                push(id, &mut stack, &mut marked);
+            }
+        }
+
+        for &id in self.open_files.keys() {
+            push(id, &mut stack, &mut marked);
+        }
+        if let Some(id) = self.caught_exception {
+            push(id, &mut stack, &mut marked);
+        }
+        push(self.return_val as u32, &mut stack, &mut marked);
+        for &id in &self.heap.recent {
+            push(id, &mut stack, &mut marked);
+        }
+        for &ptr in &self.reg_stacks {
+            let regs = unsafe { &*(ptr as *const Vec<u32>) };
+            for &id in regs {
+                push(id, &mut stack, &mut marked);
+            }
+        }
+        loop {
+            while let Some(id) = stack.pop() {
+                let mut children: Vec<u32> = Vec::new();
+                if let Some(obj) = &self.heap.objects[id as usize] {
+                    match obj {
+                        DalvikObject::Instance { fields, .. } => children.extend(fields.values().copied()),
+                        DalvikObject::Array { data: ArrayData::Object(ids), .. } => children.extend(ids.iter().copied()),
+                        DalvikObject::Native(NativeResource::Stream(ids)) => children.extend(ids.iter().copied()),
+                        _ => {}
+                    }
+                }
+                if let Some(slots) = self.heap.slots.get(id as usize) {
+                    children.extend(slots.iter().copied());
+                }
+                for child in children {
+                    push(child, &mut stack, &mut marked);
+                }
+            }
+            let mut grew = false;
+            for (&id, state) in &self.native_maps {
+                if marked.get(id as usize).copied().unwrap_or(false) {
+                    let before = stack.len();
+                    push(state.comparator, &mut stack, &mut marked);
+                    for &(k, v) in &state.entries {
+                        push(k, &mut stack, &mut marked);
+                        push(v, &mut stack, &mut marked);
+                    }
+                    grew |= stack.len() > before;
+                }
+            }
+            for (&id, state) in &self.native_sets {
+                if marked.get(id as usize).copied().unwrap_or(false) {
+                    let before = stack.len();
+                    push(state.comparator, &mut stack, &mut marked);
+                    for &e in &state.entries {
+                        push(e, &mut stack, &mut marked);
+                    }
+                    grew |= stack.len() > before;
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        let mut live = 0usize;
+        for id in 1..n {
+            if self.heap.objects[id].is_some() {
+                if marked[id] {
+                    live += 1;
+                } else {
+                    self.heap.objects[id] = None;
+                    self.heap.slots[id].clear();
+                    self.heap.slots[id].shrink_to_fit();
+                    self.heap.free_list.push(id as u32);
+                }
+            }
+        }
+        self.heap.live_count = live;
+        self.heap.allocs_since_gc = 0;
+        self.exception_traces.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
+        self.native_maps.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
+        self.native_sets.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
+        self.open_files.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
     }
 
     pub fn ensure_map(&mut self, id: ObjectId) {

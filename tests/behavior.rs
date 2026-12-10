@@ -201,3 +201,8 @@ fn thread_coordination_behavior() {
 fn array_instanceof_behavior() {
     check("ArrayInstanceofBehavior");
 }
+
+#[test]
+fn garbage_collection_behavior() {
+    check("GarbageCollectionBehavior");
+}

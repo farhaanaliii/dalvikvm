@@ -329,6 +329,7 @@ fn execute_method_internal(
         }
     }
 
+    vm.reg_stacks.push(&frame.registers as *const Vec<u32> as usize);
     let mut fault_pc = 0usize;
     let code = Arc::clone(&frame.code);
     let pre = code
@@ -340,7 +341,13 @@ fn execute_method_internal(
         } else {
             0
         };
+        let mut gc_counter = 0u32;
         while insn_idx < pre.insns.len() {
+            gc_counter += 1;
+            if gc_counter >= 8192 {
+                gc_counter = 0;
+                vm.maybe_collect();
+            }
             let insn = &pre.insns[insn_idx];
             let pc_before = frame.pc;
             fault_pc = pc_before;
@@ -1695,6 +1702,10 @@ fn execute_method_internal(
         }
         res => res,
     };
+    let own = &frame.registers as *const Vec<u32> as usize;
+    if let Some(pos) = vm.reg_stacks.iter().rposition(|&p| p == own) {
+        vm.reg_stacks.remove(pos);
+    }
     let regs = std::mem::take(&mut frame.registers);
     vm.release_registers(regs);
     res
