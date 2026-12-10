@@ -41,8 +41,103 @@ pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>)
         {
             Some(fast_string_builder_append_char)
         }
+        ("java/util/ArrayList", "size") if sig == Some("()I") => Some(fast_array_list_size),
+        ("java/util/ArrayList", "isEmpty") if sig == Some("()Z") => Some(fast_array_list_is_empty),
+        ("java/util/ArrayList", "get") if sig == Some("(I)Ljava/lang/Object;") => Some(fast_array_list_get),
+        ("java/util/HashMap", "size") if sig == Some("()I") => Some(fast_hash_map_size),
+        ("java/util/HashMap", "isEmpty") if sig == Some("()Z") => Some(fast_hash_map_is_empty),
+        ("java/util/HashMap", "get") if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some(fast_hash_map_get),
+        ("java/util/HashMap", "containsKey") if sig == Some("(Ljava/lang/Object;)Z") => Some(fast_hash_map_contains_key),
+        ("java/util/HashSet", "size") if sig == Some("()I") => Some(fast_hash_set_size),
+        ("java/util/HashSet", "isEmpty") if sig == Some("()Z") => Some(fast_hash_set_is_empty),
+        ("java/util/HashSet", "contains") if sig == Some("(Ljava/lang/Object;)Z") => Some(fast_hash_set_contains),
         _ => None,
     }
+}
+
+fn resolve_view_id(vm: &Vm, mut id: u32) -> u32 {
+    for _ in 0..16 {
+        match vm.heap.get(id) {
+            Some(DalvikObject::Instance { fields, .. }) => {
+                match fields.get("_view_of").copied() {
+                    Some(target) if target != 0 && target != id => id = target,
+                    _ => break,
+                }
+            }
+            _ => break,
+        }
+    }
+    id
+}
+
+fn fast_array_list_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    let size = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("_size").copied().unwrap_or(0),
+        _ => 0,
+    };
+    Ok(Some(size as u64))
+}
+
+fn fast_array_list_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(if fast_array_list_size(vm, args)? == Some(0) { 1 } else { 0 }))
+}
+
+fn fast_array_list_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    let idx = args.get(1).copied().unwrap_or(0);
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+        let size = fields.get("_size").copied().unwrap_or(0);
+        if idx >= size {
+            return Err(format!("java.lang.IndexOutOfBoundsException: Index {} out of bounds for length {}", idx, size));
+        }
+        let mut buf = [0u8; 16];
+        let key = {
+            use std::io::Write;
+            let mut cursor = std::io::Cursor::new(&mut buf[..]);
+            let _ = write!(cursor, "elem_{}", idx);
+            let len = cursor.position() as usize;
+            std::str::from_utf8(&buf[..len]).unwrap_or("")
+        };
+        return Ok(Some(fields.get(key).copied().unwrap_or(0) as u64));
+    }
+    Ok(Some(0))
+}
+
+fn fast_hash_map_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    Ok(Some(vm.map_size(this_id) as u64))
+}
+
+fn fast_hash_map_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(if fast_hash_map_size(vm, args)? == Some(0) { 1 } else { 0 }))
+}
+
+fn fast_hash_map_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    let key_id = args.get(1).copied().unwrap_or(0);
+    Ok(Some(vm.map_get(this_id, key_id).unwrap_or(0) as u64))
+}
+
+fn fast_hash_map_contains_key(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    let key_id = args.get(1).copied().unwrap_or(0);
+    Ok(Some(if vm.map_contains_key(this_id, key_id) { 1 } else { 0 }))
+}
+
+fn fast_hash_set_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    Ok(Some(vm.set_size(this_id) as u64))
+}
+
+fn fast_hash_set_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(if fast_hash_set_size(vm, args)? == Some(0) { 1 } else { 0 }))
+}
+
+fn fast_hash_set_contains(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    let elem_id = args.get(1).copied().unwrap_or(0);
+    Ok(Some(if vm.set_contains(this_id, elem_id) { 1 } else { 0 }))
 }
 
 fn fast_string_length(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
