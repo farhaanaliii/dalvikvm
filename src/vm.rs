@@ -530,6 +530,26 @@ pub struct Heap {
     pub allocs_since_gc: usize,
 }
 
+fn intern_wrapped_id(prefix: u8, body: &str, suffix: Option<u8>, dots_to_slashes: bool) -> u32 {
+    let mut buf = [0u8; 192];
+    let total = 1 + body.len() + suffix.is_some() as usize;
+    if total > buf.len() {
+        let body = if dots_to_slashes { body.replace('.', "/") } else { body.to_string() };
+        return match suffix {
+            Some(suffix) => intern_class_id(&format!("{}{}{}", prefix as char, body, suffix as char)),
+            None => intern_class_id(&format!("{}{}", prefix as char, body)),
+        };
+    }
+    buf[0] = prefix;
+    for (i, b) in body.bytes().enumerate() {
+        buf[1 + i] = if dots_to_slashes && b == b'.' { b'/' } else { b };
+    }
+    if let Some(suffix) = suffix {
+        buf[total - 1] = suffix;
+    }
+    intern_class_id(std::str::from_utf8(&buf[..total]).unwrap())
+}
+
 impl Heap {
     pub fn new() -> Self {
         Self {
@@ -594,6 +614,7 @@ impl Heap {
         Some(obj_id)
     }
 
+
     pub fn alloc(&mut self, obj: DalvikObject) -> ObjectId {
         self.alloc_with_class_id(obj, 0)
     }
@@ -609,7 +630,7 @@ impl Heap {
                     } else if class_name.starts_with('[') {
                         intern_class_id(class_name)
                     } else {
-                        intern_class_id(&format!("L{};", clean_class_name(class_name).replace('.', "/")))
+                        intern_wrapped_id(b'L', clean_class_name(class_name), Some(b';'), true)
                     }
                 }
                 DalvikObject::String(_) => {
@@ -631,7 +652,7 @@ impl Heap {
                     "D" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[D")) }
                     "Ljava/lang/String;" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[Ljava/lang/String;")) }
                     "Ljava/lang/Object;" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[Ljava/lang/Object;")) }
-                    _ => intern_class_id(&format!("[{}", element_type)),
+                    _ => intern_wrapped_id(b'[', element_type, None, false),
                 },
                 _ => 0,
             }

@@ -13,6 +13,7 @@ pub struct NativeContext<'a, 'b> {
 }
 
 impl<'a, 'b> NativeContext<'a, 'b> {
+    #[inline(always)]
     pub fn new(
         vm: &'a mut Vm,
         class: &'b str,
