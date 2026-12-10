@@ -493,7 +493,12 @@ fn execute_method_internal(
     let reg_count = code.registers_size as usize;
     let ins_count = code.ins_size as usize;
     let start_reg = reg_count.saturating_sub(ins_count);
-    let registers = vm.acquire_registers_zero_locals(reg_count, start_reg);
+    let pre = match baked_pre {
+        Some(pre) => pre,
+        None => code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns)),
+    };
+    let alloc_count = reg_count.max(pre.max_reg as usize + 2);
+    let registers = vm.acquire_registers(alloc_count);
     let mut frame = CallFrame::new(
         class_name,
         method_name,
@@ -513,17 +518,8 @@ fn execute_method_internal(
             }
         }
     }
-    if start_reg + copy_count < reg_count {
-        frame.registers[start_reg + copy_count..reg_count].fill(0);
-    }
-
     vm.reg_stacks.push((frame.registers.as_ptr() as usize, frame.registers.len()));
     let mut fault_pc = 0usize;
-    let code = frame.code;
-    let pre = match baked_pre {
-        Some(pre) => pre,
-        None => code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns)),
-    };
     let result = (|| -> Result<u64, String> {
         let mut insn_idx = if frame.pc < pre.pc_to_idx.len() {
             pre.pc_to_idx[frame.pc] as usize
@@ -539,7 +535,7 @@ fn execute_method_internal(
                 gc_counter = 8192;
                 vm.maybe_collect();
             }
-            let insn = &pre.insns[insn_idx];
+            let insn = unsafe { pre.insns.get_unchecked(insn_idx) };
             let pc_before = pc;
             fault_pc = pc_before;
             let next_pc = pc_before + insn.length as usize;

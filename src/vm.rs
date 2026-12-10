@@ -1138,46 +1138,32 @@ impl<'a> CallFrame<'a> {
         }
     }
 
+    // Register allocation is padded past the highest register operand in
+    // the predecoded code, so operand registers are always in bounds.
     #[inline(always)]
     pub fn get_reg(&self, reg: impl Into<u32>) -> u32 {
-        let r = reg.into() as usize;
-        if r < self.registers.len() {
-            unsafe { *self.registers.get_unchecked(r) }
-        } else {
-            0
-        }
+        unsafe { *self.registers.get_unchecked(reg.into() as usize) }
     }
 
     #[inline(always)]
     pub fn set_reg(&mut self, reg: impl Into<u32>, val: u32) {
-        let r = reg.into() as usize;
-        if r < self.registers.len() {
-            unsafe { *self.registers.get_unchecked_mut(r) = val; }
-        }
+        unsafe { *self.registers.get_unchecked_mut(reg.into() as usize) = val; }
     }
 
     #[inline(always)]
     pub fn get_wide(&self, reg: impl Into<u32>) -> u64 {
         let r = reg.into() as usize;
-        if r + 1 < self.registers.len() {
-            let low = unsafe { *self.registers.get_unchecked(r) } as u64;
-            let high = unsafe { *self.registers.get_unchecked(r + 1) } as u64;
-            low | (high << 32)
-        } else {
-            let low = self.registers.get(r).copied().unwrap_or(0) as u64;
-            let high = self.registers.get(r + 1).copied().unwrap_or(0) as u64;
-            low | (high << 32)
-        }
+        let low = unsafe { *self.registers.get_unchecked(r) } as u64;
+        let high = unsafe { *self.registers.get_unchecked(r + 1) } as u64;
+        low | (high << 32)
     }
 
     #[inline(always)]
     pub fn set_wide(&mut self, reg: impl Into<u32>, val: u64) {
         let r = reg.into() as usize;
-        if r + 1 < self.registers.len() {
-            unsafe {
-                *self.registers.get_unchecked_mut(r) = val as u32;
-                *self.registers.get_unchecked_mut(r + 1) = (val >> 32) as u32;
-            }
+        unsafe {
+            *self.registers.get_unchecked_mut(r) = val as u32;
+            *self.registers.get_unchecked_mut(r + 1) = (val >> 32) as u32;
         }
     }
 }
