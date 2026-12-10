@@ -42,6 +42,28 @@ pub fn is_native_override_class(class_name: &str) -> bool {
             | "java/text/ParsePosition")
 }
 
+pub fn native_route(clean_class: &str) -> u8 {
+    if clean_class.starts_with("java/lang/") {
+        1
+    } else if clean_class.starts_with("java/util/") || clean_class.starts_with("android/") {
+        2
+    } else if clean_class.starts_with("java/io/") {
+        3
+    } else if clean_class.starts_with("java/nio/") {
+        4
+    } else if clean_class.starts_with("java/security/") || clean_class.starts_with("javax/") {
+        5
+    } else if clean_class.starts_with("java/net/") || clean_class.starts_with("sun/net/") {
+        6
+    } else if clean_class.starts_with("java/text/") {
+        7
+    } else if clean_class.starts_with("java/math/") {
+        8
+    } else {
+        0
+    }
+}
+
 pub fn invoke_native(
     vm: &mut Vm,
     class_name: &str,
@@ -51,6 +73,20 @@ pub fn invoke_native(
     is_static: bool,
     args: &[u32],
 ) -> Result<Option<u64>, String> {
+    let route = native_route(common::clean_class_name(class_name));
+    invoke_native_routed(vm, class_name, method_name, shorty, sig, is_static, args, route)
+}
+
+pub fn invoke_native_routed(
+    vm: &mut Vm,
+    class_name: &str,
+    method_name: &str,
+    shorty: &str,
+    sig: Option<&str>,
+    is_static: bool,
+    args: &[u32],
+    route: u8,
+) -> Result<Option<u64>, String> {
     let clean_class = common::clean_class_name(class_name);
     if vm.profiling {
         vm.profiler.native_invocations += 1;
@@ -58,24 +94,16 @@ pub fn invoke_native(
     }
     let mut ctx = NativeContext::new(vm, clean_class, method_name, shorty, sig, is_static, args);
 
-    let result = if clean_class.starts_with("java/lang/") {
-        lang::invoke(&mut ctx).or_else(|| util::invoke(&mut ctx))
-    } else if clean_class.starts_with("java/util/") || clean_class.starts_with("android/") {
-        util::invoke(&mut ctx)
-    } else if clean_class.starts_with("java/io/") {
-        io::invoke(&mut ctx)
-    } else if clean_class.starts_with("java/nio/") {
-        nio::invoke(&mut ctx)
-    } else if clean_class.starts_with("java/security/") || clean_class.starts_with("javax/") {
-        security::invoke(&mut ctx)
-    } else if clean_class.starts_with("java/net/") || clean_class.starts_with("sun/net/") {
-        net::invoke(&mut ctx)
-    } else if clean_class.starts_with("java/text/") {
-        text::invoke(&mut ctx)
-    } else if clean_class.starts_with("java/math/") {
-        math::invoke(&mut ctx)
-    } else {
-        None
+    let result = match route {
+        1 => lang::invoke(&mut ctx).or_else(|| util::invoke(&mut ctx)),
+        2 => util::invoke(&mut ctx),
+        3 => io::invoke(&mut ctx),
+        4 => nio::invoke(&mut ctx),
+        5 => security::invoke(&mut ctx),
+        6 => net::invoke(&mut ctx),
+        7 => text::invoke(&mut ctx),
+        8 => math::invoke(&mut ctx),
+        _ => None,
     };
 
     if let Some(res) = result {

@@ -1580,7 +1580,7 @@ pub enum InlineTarget {
         proto: Arc<ProtoId>,
     },
     FastNative(crate::native::FastNativeFn),
-    Native(Arc<str>),
+    Native(Arc<str>, u8),
 }
 
 impl std::fmt::Debug for InlineTarget {
@@ -1588,7 +1588,7 @@ impl std::fmt::Debug for InlineTarget {
         match self {
             InlineTarget::Dex { .. } => write!(f, "Dex"),
             InlineTarget::FastNative(_) => write!(f, "FastNative"),
-            InlineTarget::Native(s) => write!(f, "Native({})", s),
+            InlineTarget::Native(s, _) => write!(f, "Native({})", s),
         }
     }
 }

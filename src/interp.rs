@@ -2205,12 +2205,12 @@ fn execute_target(
                 }
             }
         }
-        InlineTarget::Native(nat_class) => {
+        InlineTarget::Native(nat_class, route) => {
             if vm.profiling {
                 vm.profiler.generic_native_invocations += 1;
             }
             vm.update_top_pc(frame.pc.saturating_sub(insn.length));
-            match invoke_native(vm, nat_class, target_method, shorty, target_sig, is_static, call_args) {
+            match crate::native::invoke_native_routed(vm, nat_class, target_method, shorty, target_sig, is_static, call_args, *route) {
                 Ok(res) => {
                     if let Some(val) = res {
                         vm.return_val = val;
@@ -2439,7 +2439,7 @@ fn dispatch_invoke(
                 Some(InlineTarget::FastNative(func))
             }
             crate::vm::ResolvedMethodTarget::Native(nat_class) => {
-                Some(InlineTarget::Native(Arc::from(nat_class)))
+                Some(InlineTarget::Native(Arc::from(nat_class.as_str()), crate::native::native_route(crate::native::common::clean_class_name(&nat_class))))
             }
             crate::vm::ResolvedMethodTarget::NotFound => None,
         };
@@ -2489,7 +2489,7 @@ fn dispatch_invoke(
             Some(InlineTarget::FastNative(func))
         }
         crate::vm::ResolvedMethodTarget::Native(nat_class) => {
-            Some(InlineTarget::Native(Arc::from(nat_class)))
+            Some(InlineTarget::Native(Arc::from(nat_class.as_str()), crate::native::native_route(crate::native::common::clean_class_name(&nat_class))))
         }
         crate::vm::ResolvedMethodTarget::NotFound => None,
     };
