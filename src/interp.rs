@@ -2493,6 +2493,24 @@ fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, Strin
 }
 
 #[inline(always)]
+fn invoke_args<'a>(frame: &'a CallFrame, insn: &DecodedInsn, vec: &'a mut Vec<u32>) -> CallArgs<'a> {
+    let count = insn.arg_count as usize;
+    if insn.result_kind & 16 != 0 {
+        let range_start = (insn.arg_regs & 0xffff) as usize;
+        if range_start + count <= frame.registers.len() {
+            return CallArgs::Contiguous(&frame.registers[range_start..range_start + count]);
+        }
+    } else if count <= 5 {
+        return CallArgs::Scattered { regs: &frame.registers, arg_regs: insn.arg_regs, count };
+    }
+    vec.reserve(count);
+    for i in 0..count {
+        vec.push(frame.get_reg(insn.get_arg(i)));
+    }
+    CallArgs::Contiguous(vec)
+}
+
+#[inline(always)]
 fn dispatch_invoke(
     vm: &mut Vm,
     dex: &DexFile,
@@ -2501,30 +2519,14 @@ fn dispatch_invoke(
     insn_idx: usize,
     insn: &DecodedInsn,
 ) -> Result<Option<usize>, String> {
-    let count = insn.arg_count as usize;
     let is_static = insn.result_kind & 4 != 0;
     let is_polymorphic = insn.result_kind & 8 != 0;
-    let range_start = (insn.arg_regs & 0xffff) as usize;
-    let mut call_args_vec;
-    let call_args: CallArgs = if insn.result_kind & 16 != 0 && range_start + count <= frame.registers.len() {
-        CallArgs::Contiguous(&frame.registers[range_start..range_start + count])
-    } else if insn.result_kind & 16 == 0 && count <= 5 {
-        CallArgs::Scattered { regs: &frame.registers, arg_regs: insn.arg_regs, count }
-    } else {
-        call_args_vec = Vec::with_capacity(count);
-        if insn.result_kind & 16 != 0 && range_start + count <= frame.registers.len() {
-            call_args_vec.extend_from_slice(&frame.registers[range_start..range_start + count]);
-        } else {
-            for i in 0..count {
-                call_args_vec.push(frame.get_reg(insn.get_arg(i)));
-            }
-        }
-        CallArgs::Contiguous(&call_args_vec)
-    };
+    let mut call_args_vec = Vec::new();
+    let call_args = invoke_args(frame, insn, &mut call_args_vec);
 
     let mut callsite_checked = false;
     if !is_polymorphic {
-        if let Some(entry) = pre.static_targets.get(insn_idx).and_then(|cell| cell.get()).filter(|entry| entry.generation == vm.cache_tag) {
+        if let Some(entry) = unsafe { pre.static_targets.get_unchecked(insn_idx) }.get().filter(|entry| entry.generation == vm.cache_tag) {
 
             if vm.profiling {
                 vm.profiler.method_invocations += 1;
@@ -2540,7 +2542,7 @@ fn dispatch_invoke(
 
         if class_id != 0 && !is_annotation {
             callsite_checked = true;
-            if let Some(entry) = pre.callsite_caches.get(insn_idx).and_then(|cache| cache.lookup(class_id, vm.cache_tag)) {
+            if let Some(entry) = unsafe { pre.callsite_caches.get_unchecked(insn_idx) }.lookup(class_id, vm.cache_tag) {
                 if vm.profiling {
                     vm.profiler.method_invocations += 1;
                     vm.profiler.inline_cache_hits += 1;
@@ -2567,24 +2569,8 @@ fn dispatch_invoke_miss(
     is_polymorphic: bool,
     callsite_checked: bool,
 ) -> Result<Option<usize>, String> {
-    let count = insn.arg_count as usize;
-    let range_start = (insn.arg_regs & 0xffff) as usize;
-    let mut call_args_vec;
-    let call_args: CallArgs = if insn.result_kind & 16 != 0 && range_start + count <= frame.registers.len() {
-        CallArgs::Contiguous(&frame.registers[range_start..range_start + count])
-    } else if insn.result_kind & 16 == 0 && count <= 5 {
-        CallArgs::Scattered { regs: &frame.registers, arg_regs: insn.arg_regs, count }
-    } else {
-        call_args_vec = Vec::with_capacity(count);
-        if insn.result_kind & 16 != 0 && range_start + count <= frame.registers.len() {
-            call_args_vec.extend_from_slice(&frame.registers[range_start..range_start + count]);
-        } else {
-            for i in 0..count {
-                call_args_vec.push(frame.get_reg(insn.get_arg(i)));
-            }
-        }
-        CallArgs::Contiguous(&call_args_vec)
-    };
+    let mut call_args_vec = Vec::new();
+    let call_args = invoke_args(frame, insn, &mut call_args_vec);
 
     let (target_class, target_method, proto) = dex.get_method(insn.index)
         .ok_or_else(|| format!("Invalid method index {}", insn.index))?;
@@ -2716,7 +2702,8 @@ fn dispatch_invoke_miss(
             crate::vm::ResolvedMethodTarget::NotFound => None,
         };
         if let Some(ref t) = inline_target {
-            if let Some(cell) = pre.static_targets.get(insn_idx) {
+            {
+                let cell = unsafe { pre.static_targets.get_unchecked(insn_idx) };
                 let _ = cell.store(crate::opcode::StaticEntry {
                     generation: vm.cache_tag,
                     target_class: crate::vm::intern_class_name(target_class),
@@ -2737,7 +2724,8 @@ fn dispatch_invoke_miss(
     let actual_id = if actual_class_id != 0 { actual_class_id } else { crate::vm::intern_class_id(actual_class) };
 
     if !callsite_checked {
-        if let Some(cache) = pre.callsite_caches.get(insn_idx) {
+        {
+            let cache = unsafe { pre.callsite_caches.get_unchecked(insn_idx) };
             if let Some(entry) = cache.lookup(actual_id, vm.cache_tag) {
                 if vm.profiling {
                     vm.profiler.inline_cache_hits += 1;
@@ -2764,7 +2752,8 @@ fn dispatch_invoke_miss(
         crate::vm::ResolvedMethodTarget::NotFound => None,
     };
     if let Some(t) = inline_target {
-        if let Some(cache) = pre.callsite_caches.get(insn_idx) {
+        {
+            let cache = unsafe { pre.callsite_caches.get_unchecked(insn_idx) };
             if !cache.has_slot(actual_id, vm.cache_tag) {
                 return execute_target(vm, &TargetCall { dex, caller_pre: pre, caller_pc: frame.pc, caller_code: frame.code, caller_class: frame.class_name, caller_method: frame.method_name, insn, target: &t, actual_class: actual_class, target_method: target_method, shorty: shorty, target_sig: target_sig, is_static, args: call_args });
             }
@@ -2778,13 +2767,11 @@ fn dispatch_invoke_miss(
             signature: crate::vm::intern_string(target_sig.unwrap_or("")),
             target: t,
         };
-        if let Some(cache) = pre.callsite_caches.get(insn_idx) {
-            return match cache.store(entry) {
-                Ok(stored) => execute_target(vm, &TargetCall { dex, caller_pre: pre, caller_pc: frame.pc, caller_code: frame.code, caller_class: frame.class_name, caller_method: frame.method_name, insn, target: &stored.target, actual_class: actual_class, target_method: target_method, shorty: shorty, target_sig: target_sig, is_static, args: call_args }),
-                Err(entry) => execute_target(vm, &TargetCall { dex, caller_pre: pre, caller_pc: frame.pc, caller_code: frame.code, caller_class: frame.class_name, caller_method: frame.method_name, insn, target: &entry.target, actual_class: actual_class, target_method: target_method, shorty: shorty, target_sig: target_sig, is_static, args: call_args }),
-            };
-        }
-        return execute_target(vm, &TargetCall { dex, caller_pre: pre, caller_pc: frame.pc, caller_code: frame.code, caller_class: frame.class_name, caller_method: frame.method_name, insn, target: &entry.target, actual_class: actual_class, target_method: target_method, shorty: shorty, target_sig: target_sig, is_static, args: call_args });
+        let cache = unsafe { pre.callsite_caches.get_unchecked(insn_idx) };
+        return match cache.store(entry) {
+            Ok(stored) => execute_target(vm, &TargetCall { dex, caller_pre: pre, caller_pc: frame.pc, caller_code: frame.code, caller_class: frame.class_name, caller_method: frame.method_name, insn, target: &stored.target, actual_class: actual_class, target_method: target_method, shorty: shorty, target_sig: target_sig, is_static, args: call_args }),
+            Err(entry) => execute_target(vm, &TargetCall { dex, caller_pre: pre, caller_pc: frame.pc, caller_code: frame.code, caller_class: frame.class_name, caller_method: frame.method_name, insn, target: &entry.target, actual_class: actual_class, target_method: target_method, shorty: shorty, target_sig: target_sig, is_static, args: call_args }),
+        };
     }
 
     let trace = vm.format_stack_trace();
