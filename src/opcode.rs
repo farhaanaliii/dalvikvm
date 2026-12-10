@@ -1191,6 +1191,19 @@ pub fn describe_insn(dex: &DexFile, insn: &DecodedInsn) -> String {
 #[derive(Debug)]
 pub struct CallsiteEntry {
     pub class_id: u32,
+    pub actual_class: std::sync::Arc<str>,
+    pub target_method: std::sync::Arc<str>,
+    pub shorty: std::sync::Arc<str>,
+    pub signature: std::sync::Arc<str>,
+    pub target: crate::vm::InlineTarget,
+}
+
+#[derive(Debug)]
+pub struct StaticEntry {
+    pub target_class: std::sync::Arc<str>,
+    pub target_method: std::sync::Arc<str>,
+    pub shorty: std::sync::Arc<str>,
+    pub signature: std::sync::Arc<str>,
     pub target: crate::vm::InlineTarget,
 }
 
@@ -1260,7 +1273,7 @@ impl std::fmt::Debug for CallsiteCache {
 pub struct PredecodedCode {
     pub insns: Vec<DecodedInsn>,
     pub pc_to_idx: Vec<u32>,
-    pub static_targets: Box<[std::sync::OnceLock<crate::vm::InlineTarget>]>,
+    pub static_targets: Box<[std::sync::OnceLock<StaticEntry>]>,
     pub callsite_caches: Box<[CallsiteCache]>,
     pub type_caches: Box<[(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicBool)]>,
 }

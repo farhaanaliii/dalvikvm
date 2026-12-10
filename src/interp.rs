@@ -2165,12 +2165,6 @@ fn dispatch_invoke(
     insn_idx: usize,
     insn: &DecodedInsn,
 ) -> Result<(), String> {
-    let (target_class, target_method, proto) = dex.get_method(insn.index)
-        .ok_or_else(|| format!("Invalid method index {}", insn.index))?;
-
-    let shorty = dex.get_string(proto.shorty_idx)
-        .ok_or_else(|| "Missing shorty in proto".to_string())?;
-
     let count = insn.arg_count as usize;
     let mut call_args_buf = [0u32; 16];
     let mut call_args_vec;
@@ -2188,10 +2182,6 @@ fn dispatch_invoke(
     };
 
     let is_static = insn.opcode == Opcode::InvokeStatic || insn.opcode == Opcode::InvokeStaticRange;
-    if is_static {
-        ensure_class_initialized(vm, target_class)?;
-    }
-
     let is_polymorphic = matches!(
         insn.opcode,
         Opcode::InvokeVirtual
@@ -2199,6 +2189,50 @@ fn dispatch_invoke(
             | Opcode::InvokeInterface
             | Opcode::InvokeInterfaceRange
     );
+
+    if !is_polymorphic {
+        if let Some(entry) = pre.static_targets.get(insn_idx).and_then(|lock| lock.get()) {
+            if is_static {
+                ensure_class_initialized(vm, &entry.target_class)?;
+            }
+
+            if vm.profiling {
+                vm.profiler.method_invocations += 1;
+                vm.profiler.inline_cache_hits += 1;
+            }
+
+            return execute_target(
+                vm, dex, frame, insn, &entry.target, &entry.target_class, &entry.target_method, &entry.shorty, Some(&entry.signature), is_static, call_args,
+            );
+        }
+    } else if !call_args.is_empty() && call_args[0] != 0 {
+        let this_id = call_args[0];
+        let class_id = vm.heap.class_id(this_id);
+        let is_annotation = vm.heap.object_flags.get(this_id as usize).map_or(false, |f| f & 1 != 0);
+
+        if class_id != 0 && !is_annotation {
+            if let Some(entry) = pre.callsite_caches.get(insn_idx).and_then(|cache| cache.lookup(class_id)) {
+                if vm.profiling {
+                    vm.profiler.method_invocations += 1;
+                    vm.profiler.inline_cache_hits += 1;
+                }
+
+                return execute_target(
+                    vm, dex, frame, insn, &entry.target, &entry.actual_class, &entry.target_method, &entry.shorty, Some(&entry.signature), is_static, call_args,
+                );
+            }
+        }
+    }
+
+    let (target_class, target_method, proto) = dex.get_method(insn.index)
+        .ok_or_else(|| format!("Invalid method index {}", insn.index))?;
+
+    let shorty = dex.get_string(proto.shorty_idx)
+        .ok_or_else(|| "Missing shorty in proto".to_string())?;
+
+    if is_static {
+        ensure_class_initialized(vm, target_class)?;
+    }
 
     if is_polymorphic && !call_args.is_empty() && call_args[0] == 0 {
         let invoke_pc = frame.pc.saturating_sub(insn.length);
@@ -2304,15 +2338,6 @@ fn dispatch_invoke(
 
     // Fast path: non-polymorphic calls (Static & Direct)
     if !is_polymorphic {
-        if let Some(target) = pre.static_targets.get(insn_idx).and_then(|lock| lock.get()) {
-            if vm.profiling {
-                vm.profiler.inline_cache_hits += 1;
-            }
-            return execute_target(
-                vm, dex, frame, insn, target, target_class, target_method, shorty, target_sig, is_static, call_args,
-            );
-        }
-
         if vm.profiling {
             vm.profiler.inline_cache_misses += 1;
         }
@@ -2331,7 +2356,13 @@ fn dispatch_invoke(
         };
         if let Some(ref t) = inline_target {
             if let Some(lock) = pre.static_targets.get(insn_idx) {
-                let _ = lock.set(t.clone());
+                let _ = lock.set(crate::opcode::StaticEntry {
+                    target_class: Arc::from(target_class),
+                    target_method: Arc::from(target_method),
+                    shorty: Arc::from(shorty),
+                    signature: Arc::from(target_sig.unwrap_or("")),
+                    target: t.clone(),
+                });
             }
             return execute_target(
                 vm, dex, frame, insn, t, target_class, target_method, shorty, target_sig, is_static, call_args,
@@ -2375,6 +2406,10 @@ fn dispatch_invoke(
     if let Some(t) = inline_target {
         let entry = crate::opcode::CallsiteEntry {
             class_id: actual_id,
+            actual_class: Arc::from(actual_class),
+            target_method: Arc::from(target_method),
+            shorty: Arc::from(shorty),
+            signature: Arc::from(target_sig.unwrap_or("")),
             target: t,
         };
         if let Some(cache) = pre.callsite_caches.get(insn_idx) {
