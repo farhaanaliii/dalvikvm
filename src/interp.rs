@@ -368,7 +368,7 @@ pub fn execute_method(
     if vm.verbose.class {
         eprintln!("[Invoke {} {}.{}]", vm.call_depth, class_name, method_name);
     }
-    let res = execute_method_internal(vm, dex, class_name, method_name, proto, code, args);
+    let res = execute_method_internal(vm, dex, class_name, method_name, proto, code, args, None);
     vm.pop_frame();
     crate::vm::exec_exit();
     crate::threading::release();
@@ -384,6 +384,7 @@ fn execute_method_nested(
     proto: &ProtoId,
     code: &CodeItem,
     args: &[u32],
+    pre: Option<&crate::opcode::PredecodedCode>,
 ) -> Result<u64, String> {
     if vm.call_depth > vm.max_stack_depth {
         return Err(format!("StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name));
@@ -392,7 +393,7 @@ fn execute_method_nested(
     if vm.verbose.class {
         eprintln!("[Invoke {} {}.{}]", vm.call_depth, class_name, method_name);
     }
-    let res = execute_method_internal(vm, dex, class_name, method_name, proto, code, args);
+    let res = execute_method_internal(vm, dex, class_name, method_name, proto, code, args, pre);
     vm.pop_frame();
     res
 }
@@ -405,6 +406,7 @@ fn execute_method_internal(
     proto: &ProtoId,
     code: &CodeItem,
     args: &[u32],
+    baked_pre: Option<&crate::opcode::PredecodedCode>,
 ) -> Result<u64, String> {
     let reg_count = code.registers_size as usize;
     let ins_count = code.ins_size as usize;
@@ -430,9 +432,10 @@ fn execute_method_internal(
     vm.reg_stacks.push((frame.registers.as_ptr() as usize, frame.registers.len()));
     let mut fault_pc = 0usize;
     let code = frame.code;
-    let pre = code
-        .predecoded
-        .get_or_init(|| crate::opcode::predecode_code(&code.insns));
+    let pre = match baked_pre {
+        Some(pre) => pre,
+        None => code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns)),
+    };
     let result = (|| -> Result<u64, String> {
         let mut insn_idx = if frame.pc < pre.pc_to_idx.len() {
             pre.pc_to_idx[frame.pc] as usize
@@ -2151,6 +2154,7 @@ fn execute_target(
                 target_proto,
                 target_code,
                 call_args,
+                target_code.predecoded.get(),
             ) {
                 Ok(res) => {
                     vm.return_val = res;
