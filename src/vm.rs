@@ -140,26 +140,23 @@ impl InstanceFields {
         if let Some((kind, idx)) = coll_index(name) {
             return self.coll_vec(kind).and_then(|v| v.get(idx));
         }
-        if let Some(val) = self.extra.get(name) {
-            return Some(val);
-        }
         if let Some(slot) = self.layout_slot(name) {
-            return self.declared.get(slot);
+            if let Some(val) = self.declared.get(slot) {
+                return Some(val);
+            }
         }
-        None
+        self.extra.get(name)
     }
 
     pub fn get_mut(&mut self, name: &str) -> Option<&mut u32> {
         if let Some((kind, idx)) = coll_index(name) {
             return self.coll.as_mut().and_then(|c| match kind { 0 => c.elems.get_mut(idx), 1 => c.keys.get_mut(idx), _ => c.vals.get_mut(idx) });
         }
-        if self.extra.contains_key(name) {
-            return self.extra.get_mut(name);
-        }
         if let Some(slot) = self.layout_slot(name) {
+            self.init_declared(slot + 1);
             return self.declared.get_mut(slot);
         }
-        None
+        self.extra.get_mut(name)
     }
 
     pub fn insert(&mut self, name: String, val: u32) -> Option<u32> {
@@ -2949,6 +2946,13 @@ impl Vm {
         self.class_slot_names.clear();
         self.class_instance_field_counts.clear();
         self.class_layouts.clear();
+        self.method_cache.clear();
+        self.inline_cache.clear();
+        for d in &self.dex_files {
+            for cell in &d.instance_field_slots {
+                cell.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
     }
 
     pub fn describe_register_val(&self, r: u32) -> String {
@@ -3306,7 +3310,7 @@ impl Vm {
         self.compute_class_field_layout(&desc);
         let layout = self.class_layouts.get(&desc).cloned();
         let num_slots = self.class_instance_field_counts.get(&desc).copied().unwrap_or(0);
-        if let Some(layout) = layout {
+        if let Some(layout) = layout.filter(|l| !l.name_slots.is_empty()) {
             if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(id) {
                 fields.attach_layout(layout, num_slots);
             }

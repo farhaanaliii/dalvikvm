@@ -29,12 +29,13 @@ fn field_info(vm: &Vm, field_id: u32) -> (String, String, String, u32) {
     }
 }
 
-fn read_field_val(vm: &Vm, obj_id: u32, fname: &str, dclass: &str, mods: u32) -> (u32, u32) {
+fn read_field_val(vm: &mut Vm, obj_id: u32, fname: &str, dclass: &str, mods: u32) -> (u32, u32) {
     let is_static = (mods & 0x0008) != 0 || obj_id == 0;
     if is_static {
         let val = vm.get_static_field(dclass, fname);
         (val as u32, (val >> 32) as u32)
     } else {
+        vm.attach_layout(obj_id);
         match vm.heap.get(obj_id) {
             Some(DalvikObject::Instance { class_name, fields }) => {
                 let mut low = 0;
@@ -54,7 +55,7 @@ fn read_field_val(vm: &Vm, obj_id: u32, fname: &str, dclass: &str, mods: u32) ->
                         low = v;
                     }
                 }
-                let high = if high_slot != 0 { high_slot } else { fields.get(&format!("{}_high", fname)).copied().unwrap_or(0) };
+                let high = if slot_found { high_slot } else { fields.get(&format!("{}_high", fname)).copied().unwrap_or(0) };
                 (low, high)
             }
             _ => (0, 0),
@@ -309,22 +310,26 @@ fn write_field_val(
         let val = (low as u64) | ((high as u64) << 32);
         vm.set_static_field(dclass, fname, val);
     } else {
+        vm.attach_layout(obj_id);
         let class_name = match vm.heap.get(obj_id) {
             Some(DalvikObject::Instance { class_name, .. }) => Some(class_name.clone()),
             _ => None,
         };
+        let mut slot_found = false;
         if let Some(cname) = class_name {
             let slot_class = if dclass.is_empty() { cname.as_str() } else { dclass };
-
             if let Some(slot) = vm.get_or_compute_field_slot(slot_class, fname) {
                 vm.heap.set_slot(obj_id, slot as usize, low);
                 if is_wide {
                     vm.heap.set_slot(obj_id, slot as usize + 1, high);
                 }
+                slot_found = true;
             }
         }
         if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
-            if !fields.layout.as_ref().map_or(false, |l| l.name_slots.contains_key(fname)) {
+            fields.extra.remove(fname);
+            fields.extra.remove(&format!("{}_high", fname));
+            if !slot_found {
                 fields.insert(fname.to_string(), low);
                 if is_wide {
                     fields.insert(format!("{}_high", fname), high);

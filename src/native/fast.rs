@@ -666,20 +666,19 @@ fn builder_value_id(vm: &Vm, this_id: u32) -> u32 {
 }
 
 fn set_builder_value(vm: &mut Vm, this_id: u32, new_str_id: u32) {
+    vm.attach_layout(this_id);
     let class_name = match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { class_name, .. }) => Some(class_name.clone()),
         _ => None,
     };
-    if let Some(cname) = &class_name {
-        if let Some(slot) = vm.get_or_compute_field_slot(cname, "value") {
-            vm.heap.set_slot(this_id, slot as usize, new_str_id);
-        }
-    }
+    let slot = class_name.and_then(|c| vm.get_or_compute_field_slot(&c, "value"));
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-        if !fields.layout.as_ref().map_or(false, |l| l.name_slots.contains_key("value")) {
-            if let Some(entry) = fields.get_mut("value") {
-                *entry = new_str_id;
-            } else {
+        fields.extra.remove("value");
+    }
+    match slot {
+        Some(s) => vm.heap.set_slot(this_id, s as usize, new_str_id),
+        None => {
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
                 fields.insert("value".to_string(), new_str_id);
             }
         }

@@ -616,7 +616,9 @@ fn builder_string(ctx: &NativeContext, this_id: u32) -> String {
 
 fn set_builder_string(ctx: &mut NativeContext, this_id: u32, s: &str) {
     let str_id = ctx.vm.heap.alloc_string(s);
+    ctx.vm.attach_layout(this_id);
     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+        fields.extra.remove("value");
         fields.insert("value".to_string(), str_id);
     }
 }
