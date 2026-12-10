@@ -525,23 +525,14 @@ fn execute_method_internal(
         top.reg_ptr = frame.registers.as_ptr() as usize;
         top.reg_len = frame.registers.len();
     }
-    let mut fault_pc = 0usize;
+    let mut fault_idx = 0usize;
     let result = (|| -> Result<u64, String> {
         let mut insn_idx = 0usize;
-        let mut gc_counter = 8192u32;
-        let mut pc = 0usize;
+        let mut gc_counter = 1024u32;
         let profiling = vm.profiling;
         while insn_idx < pre.insns.len() {
-            gc_counter -= 1;
-            if gc_counter == 0 {
-                gc_counter = 8192;
-                vm.maybe_collect();
-            }
             let insn = unsafe { pre.insns.get_unchecked(insn_idx) };
-            let pc_before = pc;
-            fault_pc = pc_before;
-            let next_pc = pc_before + insn.length as usize;
-            pc = next_pc;
+            fault_idx = insn_idx;
 
             if profiling {
                 vm.profiler.instruction_count += 1;
@@ -746,7 +737,6 @@ fn execute_method_internal(
                             };
                             vm.profiler.opcode_counts[result_opcode as usize] += 1;
                         }
-                        pc = next_pc + insn.vc as usize;
                         insn_idx += 2;
                         continue;
                     }
@@ -754,7 +744,7 @@ fn execute_method_internal(
 
                 Opcode::FillArrayData => {
                     let arr_id = frame.get_reg(insn.va);
-                    let table_pc = (pc_before as i64 + insn.literal) as usize;
+                    let table_pc = (pre.insn_pcs[insn_idx] as i64 + insn.literal) as usize;
                     if table_pc + 4 <= frame.code.insns.len() {
                         let _elem_width = frame.code.insns[table_pc + 1] as usize;
                         let size = (frame.code.insns[table_pc + 2] as u32
@@ -829,7 +819,8 @@ fn execute_method_internal(
                 }
 
                 Opcode::Throw => {
-                                    let ex_id = frame.get_reg(insn.va);
+                    let ex_id = frame.get_reg(insn.va);
+                    let pc_before = pre.insn_pcs[insn_idx] as usize;
                     vm.update_top_pc(pc_before);
                     vm.caught_exception = Some(ex_id);
                     vm.record_exception_trace(ex_id);
@@ -847,7 +838,6 @@ fn execute_method_internal(
 
                     if let Some(target_pc) = find_catch_handler(dex, frame.code, pc_before, &ex_class) {
                         insn_idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
-                        pc = pre.insn_pcs.get(insn_idx).copied().unwrap_or(target_pc as u32) as usize;
                         continue;
                     }
 
@@ -860,14 +850,20 @@ fn execute_method_internal(
                 }
 
                 Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 => {
-                    pc = insn.index as usize;
+                    if (insn.target_idx as usize) <= insn_idx {
+                        gc_counter -= 1;
+                        if gc_counter == 0 {
+                            gc_counter = 1024;
+                            vm.maybe_collect();
+                        }
+                    }
                     insn_idx = insn.target_idx as usize;
                     continue;
                 }
 
                 Opcode::PackedSwitch => {
                     let test_val = frame.get_reg(insn.va) as i32;
-                    let table_pc = (pc_before as i64 + insn.literal) as usize;
+                    let table_pc = (pre.insn_pcs[insn_idx] as i64 + insn.literal) as usize;
                     let size = frame.code.insns[table_pc + 1] as usize;
                     let low = (frame.code.insns[table_pc + 2] as u32
                         | ((frame.code.insns[table_pc + 3] as u32) << 16)) as i32;
@@ -880,16 +876,15 @@ fn execute_method_internal(
                         0
                     };
                     if target_offset != 0 {
-                        let target_pc = (pc_before as i64 + target_offset as i64) as usize;
+                        let target_pc = (pre.insn_pcs[insn_idx] as i64 + target_offset as i64) as usize;
                         insn_idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
-                        pc = pre.insn_pcs.get(insn_idx).copied().unwrap_or(target_pc as u32) as usize;
                         continue;
                     }
                 }
 
                 Opcode::SparseSwitch => {
                     let test_val = frame.get_reg(insn.va) as i32;
-                    let table_pc = (pc_before as i64 + insn.literal) as usize;
+                    let table_pc = (pre.insn_pcs[insn_idx] as i64 + insn.literal) as usize;
                     let size = frame.code.insns[table_pc + 1] as usize;
                     let keys_start = table_pc + 2;
                     let targets_start = keys_start + size * 2;
@@ -913,9 +908,8 @@ fn execute_method_internal(
                         }
                     }
                     if let Some(target_offset) = matched_target {
-                        let target_pc = (pc_before as i64 + target_offset as i64) as usize;
+                        let target_pc = (pre.insn_pcs[insn_idx] as i64 + target_offset as i64) as usize;
                         insn_idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
-                        pc = pre.insn_pcs.get(insn_idx).copied().unwrap_or(target_pc as u32) as usize;
                         continue;
                     }
                 }
@@ -963,86 +957,158 @@ fn execute_method_internal(
 
                 Opcode::IfEq => {
                     if frame.get_reg(insn.va) == frame.get_reg(insn.vb) {
-                        pc = insn.index as usize;
-                        insn_idx = insn.target_idx as usize;
+                        if (insn.target_idx as usize) <= insn_idx {
+                        gc_counter -= 1;
+                        if gc_counter == 0 {
+                            gc_counter = 1024;
+                            vm.maybe_collect();
+                        }
+                    }
+                    insn_idx = insn.target_idx as usize;
                         continue;
                     }
                 }
                 Opcode::IfNe => {
                     if frame.get_reg(insn.va) != frame.get_reg(insn.vb) {
-                        pc = insn.index as usize;
-                        insn_idx = insn.target_idx as usize;
+                        if (insn.target_idx as usize) <= insn_idx {
+                        gc_counter -= 1;
+                        if gc_counter == 0 {
+                            gc_counter = 1024;
+                            vm.maybe_collect();
+                        }
+                    }
+                    insn_idx = insn.target_idx as usize;
                         continue;
                     }
                 }
                 Opcode::IfLt => {
                     if (frame.get_reg(insn.va) as i32) < (frame.get_reg(insn.vb) as i32) {
-                        pc = insn.index as usize;
-                        insn_idx = insn.target_idx as usize;
+                        if (insn.target_idx as usize) <= insn_idx {
+                        gc_counter -= 1;
+                        if gc_counter == 0 {
+                            gc_counter = 1024;
+                            vm.maybe_collect();
+                        }
+                    }
+                    insn_idx = insn.target_idx as usize;
                         continue;
                     }
                 }
                 Opcode::IfGe => {
                     if (frame.get_reg(insn.va) as i32) >= (frame.get_reg(insn.vb) as i32) {
-                        pc = insn.index as usize;
-                        insn_idx = insn.target_idx as usize;
+                        if (insn.target_idx as usize) <= insn_idx {
+                        gc_counter -= 1;
+                        if gc_counter == 0 {
+                            gc_counter = 1024;
+                            vm.maybe_collect();
+                        }
+                    }
+                    insn_idx = insn.target_idx as usize;
                         continue;
                     }
                 }
                 Opcode::IfGt => {
                     if (frame.get_reg(insn.va) as i32) > (frame.get_reg(insn.vb) as i32) {
-                        pc = insn.index as usize;
-                        insn_idx = insn.target_idx as usize;
+                        if (insn.target_idx as usize) <= insn_idx {
+                        gc_counter -= 1;
+                        if gc_counter == 0 {
+                            gc_counter = 1024;
+                            vm.maybe_collect();
+                        }
+                    }
+                    insn_idx = insn.target_idx as usize;
                         continue;
                     }
                 }
                 Opcode::IfLe => {
                     if (frame.get_reg(insn.va) as i32) <= (frame.get_reg(insn.vb) as i32) {
-                        pc = insn.index as usize;
-                        insn_idx = insn.target_idx as usize;
+                        if (insn.target_idx as usize) <= insn_idx {
+                        gc_counter -= 1;
+                        if gc_counter == 0 {
+                            gc_counter = 1024;
+                            vm.maybe_collect();
+                        }
+                    }
+                    insn_idx = insn.target_idx as usize;
                         continue;
                     }
                 }
 
                 Opcode::IfEqz => {
                     if frame.get_reg(insn.va) == 0 {
-                        pc = insn.index as usize;
-                        insn_idx = insn.target_idx as usize;
+                        if (insn.target_idx as usize) <= insn_idx {
+                        gc_counter -= 1;
+                        if gc_counter == 0 {
+                            gc_counter = 1024;
+                            vm.maybe_collect();
+                        }
+                    }
+                    insn_idx = insn.target_idx as usize;
                         continue;
                     }
                 }
                 Opcode::IfNez => {
                     if frame.get_reg(insn.va) != 0 {
-                        pc = insn.index as usize;
-                        insn_idx = insn.target_idx as usize;
+                        if (insn.target_idx as usize) <= insn_idx {
+                        gc_counter -= 1;
+                        if gc_counter == 0 {
+                            gc_counter = 1024;
+                            vm.maybe_collect();
+                        }
+                    }
+                    insn_idx = insn.target_idx as usize;
                         continue;
                     }
                 }
                 Opcode::IfLtz => {
                     if (frame.get_reg(insn.va) as i32) < 0 {
-                        pc = insn.index as usize;
-                        insn_idx = insn.target_idx as usize;
+                        if (insn.target_idx as usize) <= insn_idx {
+                        gc_counter -= 1;
+                        if gc_counter == 0 {
+                            gc_counter = 1024;
+                            vm.maybe_collect();
+                        }
+                    }
+                    insn_idx = insn.target_idx as usize;
                         continue;
                     }
                 }
                 Opcode::IfGez => {
                     if (frame.get_reg(insn.va) as i32) >= 0 {
-                        pc = insn.index as usize;
-                        insn_idx = insn.target_idx as usize;
+                        if (insn.target_idx as usize) <= insn_idx {
+                        gc_counter -= 1;
+                        if gc_counter == 0 {
+                            gc_counter = 1024;
+                            vm.maybe_collect();
+                        }
+                    }
+                    insn_idx = insn.target_idx as usize;
                         continue;
                     }
                 }
                 Opcode::IfGtz => {
                     if (frame.get_reg(insn.va) as i32) > 0 {
-                        pc = insn.index as usize;
-                        insn_idx = insn.target_idx as usize;
+                        if (insn.target_idx as usize) <= insn_idx {
+                        gc_counter -= 1;
+                        if gc_counter == 0 {
+                            gc_counter = 1024;
+                            vm.maybe_collect();
+                        }
+                    }
+                    insn_idx = insn.target_idx as usize;
                         continue;
                     }
                 }
                 Opcode::IfLez => {
                     if (frame.get_reg(insn.va) as i32) <= 0 {
-                        pc = insn.index as usize;
-                        insn_idx = insn.target_idx as usize;
+                        if (insn.target_idx as usize) <= insn_idx {
+                        gc_counter -= 1;
+                        if gc_counter == 0 {
+                            gc_counter = 1024;
+                            vm.maybe_collect();
+                        }
+                    }
+                    insn_idx = insn.target_idx as usize;
                         continue;
                     }
                 }
@@ -1067,9 +1133,9 @@ fn execute_method_internal(
                     };
                     match fetched {
                         Ok(val) => frame.set_reg(insn.va, val),
-                        Err(len) => match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArrayIndexOutOfBoundsException;", &format!("Index {} out of bounds for length {}", idx_signed, len)) {
+                        Err(len) => match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArrayIndexOutOfBoundsException;", &format!("Index {} out of bounds for length {}", idx_signed, len)) {
                             Ok(next_idx) => {
-                                insn_idx = next_idx; pc = frame.pc;
+                                insn_idx = next_idx;
                                 continue;
                             }
                             Err(e) => return Err(e),
@@ -1092,9 +1158,9 @@ fn execute_method_internal(
                     };
                     match fetched {
                         Ok(val) => frame.set_wide(insn.va, val),
-                        Err(len) => match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArrayIndexOutOfBoundsException;", &format!("Index {} out of bounds for length {}", idx_signed, len)) {
+                        Err(len) => match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArrayIndexOutOfBoundsException;", &format!("Index {} out of bounds for length {}", idx_signed, len)) {
                             Ok(next_idx) => {
-                                insn_idx = next_idx; pc = frame.pc;
+                                insn_idx = next_idx;
                                 continue;
                             }
                             Err(e) => return Err(e),
@@ -1280,19 +1346,21 @@ fn execute_method_internal(
                 | Opcode::InvokeDirectRange
                 | Opcode::InvokeStaticRange
                 | Opcode::InvokeInterfaceRange => {
-                    frame.pc = pc;
+                    gc_counter -= 1;
+                    if gc_counter == 0 {
+                        gc_counter = 1024;
+                        vm.maybe_collect();
+                    }
+                    let next_pc = pre.insn_pcs[insn_idx] as usize + insn.length as usize;
+                    frame.pc = next_pc;
                     dispatch_invoke(vm, dex, &mut frame, pre, insn_idx, &insn)?;
-                    pc = frame.pc;
-                    if pc != next_pc {
-                        if pc >= frame.code.insns.len() {
+                    if frame.pc != next_pc {
+                        if frame.pc >= frame.code.insns.len() {
                             break;
                         }
-                        insn_idx = pre.pc_to_idx.get(pc).copied().unwrap_or(u32::MAX) as usize;
-                        if insn_idx < pre.insn_pcs.len() {
-                            pc = pre.insn_pcs[insn_idx] as usize;
-                        }
+                        insn_idx = pre.pc_to_idx.get(frame.pc).copied().unwrap_or(u32::MAX) as usize;
                         if insn_idx >= pre.insns.len() {
-                            return Err(format!("PC out of bounds or invalid: {}", pc));
+                            return Err(format!("PC out of bounds or invalid: {}", frame.pc));
                         }
                         continue;
                     }
@@ -1310,7 +1378,6 @@ fn execute_method_internal(
                             };
                             vm.profiler.opcode_counts[result_opcode as usize] += 1;
                         }
-                        pc = next_pc + insn.vc as usize;
                         insn_idx += 2;
                         continue;
                     }
@@ -1421,9 +1488,9 @@ fn execute_method_internal(
                     let a = frame.get_reg(insn.vb) as i32;
                     let b = frame.get_reg(insn.vc) as i32;
                     if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
                             Ok(idx) => {
-                                insn_idx = idx; pc = frame.pc;
+                                insn_idx = idx;
                                 continue;
                             }
                             Err(e) => return Err(e),
@@ -1435,9 +1502,9 @@ fn execute_method_internal(
                     let a = frame.get_reg(insn.vb) as i32;
                     let b = frame.get_reg(insn.vc) as i32;
                     if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
                             Ok(idx) => {
-                                insn_idx = idx; pc = frame.pc;
+                                insn_idx = idx;
                                 continue;
                             }
                             Err(e) => return Err(e),
@@ -1489,9 +1556,9 @@ fn execute_method_internal(
                     let a = frame.get_wide(insn.vb) as i64;
                     let b = frame.get_wide(insn.vc) as i64;
                     if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
                             Ok(idx) => {
-                                insn_idx = idx; pc = frame.pc;
+                                insn_idx = idx;
                                 continue;
                             }
                             Err(e) => return Err(e),
@@ -1503,9 +1570,9 @@ fn execute_method_internal(
                     let a = frame.get_wide(insn.vb) as i64;
                     let b = frame.get_wide(insn.vc) as i64;
                     if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
                             Ok(idx) => {
-                                insn_idx = idx; pc = frame.pc;
+                                insn_idx = idx;
                                 continue;
                             }
                             Err(e) => return Err(e),
@@ -1609,9 +1676,9 @@ fn execute_method_internal(
                     let a = frame.get_reg(insn.va) as i32;
                     let b = frame.get_reg(insn.vb) as i32;
                     if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
                             Ok(idx) => {
-                                insn_idx = idx; pc = frame.pc;
+                                insn_idx = idx;
                                 continue;
                             }
                             Err(e) => return Err(e),
@@ -1623,9 +1690,9 @@ fn execute_method_internal(
                     let a = frame.get_reg(insn.va) as i32;
                     let b = frame.get_reg(insn.vb) as i32;
                     if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
                             Ok(idx) => {
-                                insn_idx = idx; pc = frame.pc;
+                                insn_idx = idx;
                                 continue;
                             }
                             Err(e) => return Err(e),
@@ -1677,9 +1744,9 @@ fn execute_method_internal(
                     let a = frame.get_wide(insn.va) as i64;
                     let b = frame.get_wide(insn.vb) as i64;
                     if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
                             Ok(idx) => {
-                                insn_idx = idx; pc = frame.pc;
+                                insn_idx = idx;
                                 continue;
                             }
                             Err(e) => return Err(e),
@@ -1691,9 +1758,9 @@ fn execute_method_internal(
                     let a = frame.get_wide(insn.va) as i64;
                     let b = frame.get_wide(insn.vb) as i64;
                     if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
                             Ok(idx) => {
-                                insn_idx = idx; pc = frame.pc;
+                                insn_idx = idx;
                                 continue;
                             }
                             Err(e) => return Err(e),
@@ -1794,9 +1861,9 @@ fn execute_method_internal(
                     let a = frame.get_reg(insn.vb) as i32;
                     let b = insn.literal as i32;
                     if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
                             Ok(idx) => {
-                                insn_idx = idx; pc = frame.pc;
+                                insn_idx = idx;
                                 continue;
                             }
                             Err(e) => return Err(e),
@@ -1808,9 +1875,9 @@ fn execute_method_internal(
                     let a = frame.get_reg(insn.vb) as i32;
                     let b = insn.literal as i32;
                     if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
                             Ok(idx) => {
-                                insn_idx = idx; pc = frame.pc;
+                                insn_idx = idx;
                                 continue;
                             }
                             Err(e) => return Err(e),
@@ -1844,9 +1911,9 @@ fn execute_method_internal(
                     let a = frame.get_reg(insn.vb) as i32;
                     let b = insn.literal as i32;
                     if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
                             Ok(idx) => {
-                                insn_idx = idx; pc = frame.pc;
+                                insn_idx = idx;
                                 continue;
                             }
                             Err(e) => return Err(e),
@@ -1858,9 +1925,9 @@ fn execute_method_internal(
                     let a = frame.get_reg(insn.vb) as i32;
                     let b = insn.literal as i32;
                     if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArithmeticException;", "/ by zero") {
+                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
                             Ok(idx) => {
-                                insn_idx = idx; pc = frame.pc;
+                                insn_idx = idx;
                                 continue;
                             }
                             Err(e) => return Err(e),
@@ -1902,6 +1969,7 @@ fn execute_method_internal(
 
     let res = match result {
         Err(msg) if !msg.contains(FAULT_REPORT_MARKER) => {
+            let fault_pc = pre.insn_pcs.get(fault_idx).copied().unwrap_or(0) as usize;
             vm.update_top_pc(fault_pc);
             Err(format!("{}\n{}", msg, vm.fault_report(dex, &frame, fault_pc)))
         }
