@@ -1996,37 +1996,54 @@ fn dispatch_invoke(
         });
     }
 
+    let mut actual_owned: Option<String> = None;
+    let mut actual_ptr: *const str = target_class as *const str;
+
     if is_polymorphic && !call_args.is_empty() {
         let this_id = call_args[0];
-        if let Some(DalvikObject::Instance { fields, class_name, .. }) = vm.heap.get(this_id) {
-            if (target_class == class_name.as_str() || matches!(target_method, "annotationType" | "toString" | "hashCode" | "equals")) && fields.contains_key("_is_annotation") {
-                if target_method == "annotationType" {
-                    let ann_cls = fields.get("_ann_class").copied().unwrap_or(0);
-                    vm.return_val = ann_cls as u64;
-                    return Ok(());
-                } else if target_method == "toString" {
-                    let s = format!("@{}", class_name);
-                    let str_id = vm.heap.alloc_string(&s);
-                    vm.return_val = str_id as u64;
-                    return Ok(());
-                } else if target_method == "hashCode" {
-                    vm.return_val = this_id as u64;
-                    return Ok(());
-                } else if target_method == "equals" {
-                    let other_id = call_args.get(1).copied().unwrap_or(0);
-                    vm.return_val = if this_id == other_id { 1 } else { 0 };
-                    return Ok(());
-                } else if let Some(&val) = fields.get(target_method) {
-                    let high = fields.get(&format!("{}_high", target_method)).copied().unwrap_or(0);
-                    vm.return_val = (val as u64) | ((high as u64) << 32);
-                    return Ok(());
+        match vm.heap.get(this_id) {
+            Some(DalvikObject::Instance { fields, class_name, .. }) => {
+                actual_ptr = class_name.as_str() as *const str;
+                if (target_class == class_name.as_str() || matches!(target_method, "annotationType" | "toString" | "hashCode" | "equals")) && fields.contains_key("_is_annotation") {
+                    if target_method == "annotationType" {
+                        let ann_cls = fields.get("_ann_class").copied().unwrap_or(0);
+                        vm.return_val = ann_cls as u64;
+                        return Ok(());
+                    } else if target_method == "toString" {
+                        let s = format!("@{}", class_name);
+                        let str_id = vm.heap.alloc_string(&s);
+                        vm.return_val = str_id as u64;
+                        return Ok(());
+                    } else if target_method == "hashCode" {
+                        vm.return_val = this_id as u64;
+                        return Ok(());
+                    } else if target_method == "equals" {
+                        let other_id = call_args.get(1).copied().unwrap_or(0);
+                        vm.return_val = if this_id == other_id { 1 } else { 0 };
+                        return Ok(());
+                    } else if let Some(&val) = fields.get(target_method) {
+                        let high = fields.get(&format!("{}_high", target_method)).copied().unwrap_or(0);
+                        vm.return_val = (val as u64) | ((high as u64) << 32);
+                        return Ok(());
+                    }
                 }
             }
-        } else if target_method == "toString" {
-            if let Some(DalvikObject::String(_)) = vm.heap.get(this_id) {
-                vm.return_val = this_id as u64;
-                return Ok(());
+            Some(DalvikObject::String(_)) => {
+                if target_method == "toString" {
+                    vm.return_val = this_id as u64;
+                    return Ok(());
+                }
+
+                actual_ptr = "Ljava/lang/String;" as *const str;
             }
+            Some(DalvikObject::Class(_)) => {
+                actual_ptr = "Ljava/lang/Class;" as *const str;
+            }
+            Some(DalvikObject::Array { element_type, .. }) => {
+                actual_owned = Some(format!("[{}", element_type));
+                actual_ptr = actual_owned.as_deref().unwrap() as *const str;
+            }
+            _ => {}
         }
     }
 
@@ -2075,26 +2092,6 @@ fn dispatch_invoke(
     }
 
     // Fast path: polymorphic calls (Virtual & Interface)
-    let actual_owned: Option<String> = if call_args.is_empty() {
-        None
-    } else {
-        match vm.heap.get(call_args[0]) {
-            Some(DalvikObject::Array { element_type, .. }) => Some(format!("[{}", element_type)),
-            _ => None,
-        }
-    };
-    let actual_ptr: *const str = if let Some(owned) = &actual_owned {
-        owned.as_str() as *const str
-    } else if call_args.is_empty() {
-        target_class as *const str
-    } else {
-        match vm.heap.get(call_args[0]) {
-            Some(DalvikObject::Instance { class_name, .. }) => class_name.as_str() as *const str,
-            Some(DalvikObject::String(_)) => "Ljava/lang/String;" as *const str,
-            Some(DalvikObject::Class(_)) => "Ljava/lang/Class;" as *const str,
-            _ => target_class as *const str,
-        }
-    };
     let actual_class: &str = unsafe { &*actual_ptr };
 
     if let Some(rw) = pre.callsite_caches.get(insn_idx) {
