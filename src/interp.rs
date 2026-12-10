@@ -64,7 +64,7 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
     if let Some((clinit_dex, proto, code)) = found_clinit {
         if let Err(inner) = execute_method(vm, &clinit_dex, desc.as_ref(), "<clinit>", &proto, code, &[]) {
             let cause_id = vm.caught_exception.unwrap_or(0);
-            let mut fields = std::collections::HashMap::new();
+            let mut fields = crate::fast_hash::FastHashMap::default();
             if cause_id != 0 {
                 fields.insert("cause".to_string(), cause_id);
                 fields.insert("exception".to_string(), cause_id);
@@ -482,7 +482,7 @@ fn execute_method_internal(
                     let num_slots = vm.get_class_instance_field_count(type_name);
                     let id = vm.heap.alloc(DalvikObject::Instance {
                         class_name: type_name.to_string(),
-                        fields: std::collections::HashMap::new(),
+                        fields: crate::fast_hash::FastHashMap::default(),
                     });
                     vm.heap.init_slots(id, num_slots);
                     frame.set_reg(insn.va, id);
@@ -1797,7 +1797,7 @@ fn execute_target(
                     };
                     let dex_name = format!("L{};", class_name.replace('.', "/"));
                     let msg_id = vm.heap.alloc_string(msg);
-                    let mut fields = std::collections::HashMap::new();
+                    let mut fields = crate::fast_hash::FastHashMap::default();
                     fields.insert("detailMessage".to_string(), msg_id);
                     let ex_id = vm.heap.alloc(DalvikObject::Instance {
                         class_name: dex_name.clone(),
@@ -1838,7 +1838,7 @@ fn execute_target(
                     };
                     let dex_name = format!("L{};", class_name.replace('.', "/"));
                     let msg_id = vm.heap.alloc_string(msg);
-                    let mut fields = std::collections::HashMap::new();
+                    let mut fields = crate::fast_hash::FastHashMap::default();
                     fields.insert("detailMessage".to_string(), msg_id);
                     let ex_id = vm.heap.alloc(DalvikObject::Instance {
                         class_name: dex_name.clone(),
@@ -1930,7 +1930,7 @@ fn dispatch_invoke(
             eprintln!("{}", vm.format_stack_trace());
         }
         let msg_id = vm.heap.alloc_string(&msg);
-        let mut fields = std::collections::HashMap::new();
+        let mut fields = crate::fast_hash::FastHashMap::default();
         fields.insert("detailMessage".to_string(), msg_id);
         let ex_id = vm.heap.alloc(DalvikObject::Instance {
             class_name: "Ljava/lang/NullPointerException;".to_string(),
@@ -2029,29 +2029,39 @@ fn dispatch_invoke(
     }
 
     // Fast path: polymorphic calls (Virtual & Interface)
-    let actual_class: Arc<str> = if call_args.is_empty() {
-        Arc::from(target_class)
+    let actual_owned: Option<String> = if call_args.is_empty() {
+        None
     } else {
         match vm.heap.get(call_args[0]) {
-            Some(DalvikObject::Instance { class_name, .. }) => Arc::from(class_name.as_str()),
-            Some(DalvikObject::String(_)) => Arc::from("Ljava/lang/String;"),
-            Some(DalvikObject::Array { element_type, .. }) => Arc::from(format!("[{}", element_type)),
-            Some(DalvikObject::Class(_)) => Arc::from("Ljava/lang/Class;"),
-            _ => Arc::from(target_class),
+            Some(DalvikObject::Array { element_type, .. }) => Some(format!("[{}", element_type)),
+            _ => None,
         }
     };
+    let actual_ptr: *const str = if let Some(owned) = &actual_owned {
+        owned.as_str() as *const str
+    } else if call_args.is_empty() {
+        target_class as *const str
+    } else {
+        match vm.heap.get(call_args[0]) {
+            Some(DalvikObject::Instance { class_name, .. }) => class_name.as_str() as *const str,
+            Some(DalvikObject::String(_)) => "Ljava/lang/String;" as *const str,
+            Some(DalvikObject::Class(_)) => "Ljava/lang/Class;" as *const str,
+            _ => target_class as *const str,
+        }
+    };
+    let actual_class: &str = unsafe { &*actual_ptr };
 
     if let Some(rw) = pre.callsite_caches.get(insn_idx) {
         if let Ok(guard) = rw.read() {
             if let Some(ref entry) = *guard {
-                if entry.class_name.as_ref() == actual_class.as_ref() {
+                if entry.class_name.as_ref() == actual_class {
                     if vm.profiling {
                         vm.profiler.inline_cache_hits += 1;
                     }
                     let target = entry.target.clone();
                     drop(guard);
                     return execute_target(
-                        vm, dex, frame, insn, &target, actual_class.as_ref(), target_method, shorty, target_sig, is_static, call_args,
+                        vm, dex, frame, insn, &target, actual_class, target_method, shorty, target_sig, is_static, call_args,
                     );
                 }
             }
@@ -2061,7 +2071,7 @@ fn dispatch_invoke(
     if vm.profiling {
         vm.profiler.inline_cache_misses += 1;
     }
-    let resolved = vm.resolve_method_target(actual_class.as_ref(), target_class, target_method, target_sig);
+    let resolved = vm.resolve_method_target(actual_class, target_class, target_method, target_sig);
     let inline_target = match resolved {
         crate::vm::ResolvedMethodTarget::Dex { dex: d, code: c, proto: p } => {
             Some(InlineTarget::Dex { dex: d, code: c, proto: p })
@@ -2078,13 +2088,13 @@ fn dispatch_invoke(
         if let Some(rw) = pre.callsite_caches.get(insn_idx) {
             if let Ok(mut guard) = rw.write() {
                 *guard = Some(crate::opcode::CallsiteEntry {
-                    class_name: Arc::clone(&actual_class),
+                    class_name: Arc::from(actual_class),
                     target: t.clone(),
                 });
             }
         }
         return execute_target(
-            vm, dex, frame, insn, t, actual_class.as_ref(), target_method, shorty, target_sig, is_static, call_args,
+            vm, dex, frame, insn, t, actual_class, target_method, shorty, target_sig, is_static, call_args,
         );
     }
 
@@ -2102,7 +2112,7 @@ fn throw_new_exception(
     message: &str,
 ) -> Result<usize, String> {
     let msg_id = vm.heap.alloc_string(message);
-    let mut fields = std::collections::HashMap::new();
+    let mut fields = crate::fast_hash::FastHashMap::default();
     fields.insert("detailMessage".to_string(), msg_id);
     let ex_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: ex_desc.to_string(),
