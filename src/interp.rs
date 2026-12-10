@@ -138,7 +138,7 @@ pub fn invoke_instance_method_sig(
 
     let class_name = match vm.heap.get(this_id) {
         Some(crate::vm::DalvikObject::Instance { class_name, fields, .. }) => {
-            if fields.contains_key("_is_annotation") {
+            if vm.heap.object_flags.get(this_id as usize).map_or(false, |f| f & 1 != 0) {
                 if method_name == "annotationType" {
                     let ann_cls = fields.get("_ann_class").copied().unwrap_or(0);
                     return Ok(ann_cls as u64);
