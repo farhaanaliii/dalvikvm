@@ -1,0 +1,19 @@
+hashCopy=3:2
+linkedCopy={backend=1, mode=2, version=3}
+treeCopy=3
+weakCopy=3
+identityCopy=3
+concurrentCopy=3
+hashtableCopy=3
+enumCopy={BACKEND=1, MODE=2}
+singleton={backend=dex}
+immutable size=3 empty=false
+immutable entries=[backend=dex, min-api=21, version=1]
+immutable keys=[backend, min-api, version]
+immutable values=[dex, 21, 1]
+immutable stream=3
+putAll={backend=dex, min-api=21, version=1}
+copyFromView={backend=dex, min-api=21, version=1}
+joiner=[a,b] length=5
+joinerEmpty=none
+joinerMerged=x-a,b

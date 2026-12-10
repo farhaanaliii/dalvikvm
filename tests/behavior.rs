@@ -226,3 +226,8 @@ fn arrays_fill_range_behavior() {
 fn custom_map_behavior() {
     check("CustomMapBehavior");
 }
+
+#[test]
+fn map_copy_behavior() {
+    check("MapCopyBehavior");
+}
