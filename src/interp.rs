@@ -420,13 +420,10 @@ fn execute_method_internal(
         registers,
     );
 
-    for (i, &arg) in args.iter().enumerate() {
-        if start_reg + i < reg_count {
-            frame.registers[start_reg + i] = arg;
-        }
-    }
-    if start_reg + args.len() < reg_count {
-        frame.registers[start_reg + args.len()..reg_count].fill(0);
+    let copy_count = args.len().min(reg_count.saturating_sub(start_reg));
+    frame.registers[start_reg..start_reg + copy_count].copy_from_slice(&args[..copy_count]);
+    if start_reg + copy_count < reg_count {
+        frame.registers[start_reg + copy_count..reg_count].fill(0);
     }
 
     vm.reg_stacks.push((frame.registers.as_ptr() as usize, frame.registers.len()));
