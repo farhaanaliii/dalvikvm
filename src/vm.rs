@@ -134,7 +134,7 @@ impl Heap {
         self.live_count += 1;
         self.allocs_since_gc += 1;
         self.recent[self.recent_idx] = id;
-        self.recent_idx = (self.recent_idx + 1) % self.recent.len();
+        self.recent_idx = (self.recent_idx + 1) & (self.recent.len() - 1);
         id
     }
 

@@ -1190,12 +1190,72 @@ pub struct CallsiteEntry {
     pub target: crate::vm::InlineTarget,
 }
 
+pub struct CallsiteCache {
+    entries: [std::sync::atomic::AtomicPtr<CallsiteEntry>; 2],
+}
+
+impl CallsiteCache {
+    fn new() -> Self {
+        Self {
+            entries: [
+                std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
+                std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
+            ],
+        }
+    }
+
+    #[inline(always)]
+    pub fn lookup(&self, class_name: &str) -> Option<&CallsiteEntry> {
+        for slot in &self.entries {
+            let ptr = slot.load(std::sync::atomic::Ordering::Relaxed);
+            if !ptr.is_null() {
+                let entry = unsafe { &*ptr };
+                if entry.class_name.as_ref() == class_name {
+                    return Some(entry);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn store(&self, entry: CallsiteEntry) -> Result<&CallsiteEntry, CallsiteEntry> {
+        for slot in &self.entries {
+            let ptr = slot.load(std::sync::atomic::Ordering::Relaxed);
+            if ptr.is_null() {
+                let leaked = Box::leak(Box::new(entry));
+                match slot.compare_exchange(
+                    std::ptr::null_mut(),
+                    leaked,
+                    std::sync::atomic::Ordering::Relaxed,
+                    std::sync::atomic::Ordering::Relaxed,
+                ) {
+                    Ok(_) => return Ok(leaked),
+                    Err(existing) => {
+                        let existing = unsafe { &*existing };
+                        if existing.class_name == leaked.class_name {
+                            return Ok(existing);
+                        }
+                        return Ok(leaked);
+                    }
+                }
+            }
+        }
+        Err(entry)
+    }
+}
+
+impl std::fmt::Debug for CallsiteCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallsiteCache").finish()
+    }
+}
+
 #[derive(Debug)]
 pub struct PredecodedCode {
     pub insns: Vec<DecodedInsn>,
     pub pc_to_idx: Vec<u32>,
     pub static_targets: Box<[std::sync::OnceLock<crate::vm::InlineTarget>]>,
-    pub callsite_caches: Box<[std::sync::RwLock<Option<CallsiteEntry>>]>,
+    pub callsite_caches: Box<[CallsiteCache]>,
 }
 
 pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
@@ -1227,7 +1287,7 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
     }
     let count = decoded.len();
     let static_targets = (0..count).map(|_| std::sync::OnceLock::new()).collect();
-    let callsite_caches = (0..count).map(|_| std::sync::RwLock::new(None)).collect();
+    let callsite_caches = (0..count).map(|_| CallsiteCache::new()).collect();
     PredecodedCode {
         insns: decoded,
         pc_to_idx,

@@ -2095,20 +2095,14 @@ fn dispatch_invoke(
     // Fast path: polymorphic calls (Virtual & Interface)
     let actual_class: &str = unsafe { &*actual_ptr };
 
-    if let Some(rw) = pre.callsite_caches.get(insn_idx) {
-        if let Ok(guard) = rw.read() {
-            if let Some(ref entry) = *guard {
-                if entry.class_name.as_ref() == actual_class {
-                    if vm.profiling {
-                        vm.profiler.inline_cache_hits += 1;
-                    }
-                    let target = entry.target.clone();
-                    drop(guard);
-                    return execute_target(
-                        vm, dex, frame, insn, &target, actual_class, target_method, shorty, target_sig, is_static, call_args,
-                    );
-                }
+    if let Some(cache) = pre.callsite_caches.get(insn_idx) {
+        if let Some(entry) = cache.lookup(actual_class) {
+            if vm.profiling {
+                vm.profiler.inline_cache_hits += 1;
             }
+            return execute_target(
+                vm, dex, frame, insn, &entry.target, actual_class, target_method, shorty, target_sig, is_static, call_args,
+            );
         }
     }
 
@@ -2128,17 +2122,23 @@ fn dispatch_invoke(
         }
         crate::vm::ResolvedMethodTarget::NotFound => None,
     };
-    if let Some(ref t) = inline_target {
-        if let Some(rw) = pre.callsite_caches.get(insn_idx) {
-            if let Ok(mut guard) = rw.write() {
-                *guard = Some(crate::opcode::CallsiteEntry {
-                    class_name: Arc::from(actual_class),
-                    target: t.clone(),
-                });
-            }
+    if let Some(t) = inline_target {
+        let entry = crate::opcode::CallsiteEntry {
+            class_name: Arc::from(actual_class),
+            target: t,
+        };
+        if let Some(cache) = pre.callsite_caches.get(insn_idx) {
+            return match cache.store(entry) {
+                Ok(stored) => execute_target(
+                    vm, dex, frame, insn, &stored.target, actual_class, target_method, shorty, target_sig, is_static, call_args,
+                ),
+                Err(entry) => execute_target(
+                    vm, dex, frame, insn, &entry.target, actual_class, target_method, shorty, target_sig, is_static, call_args,
+                ),
+            };
         }
         return execute_target(
-            vm, dex, frame, insn, t, actual_class, target_method, shorty, target_sig, is_static, call_args,
+            vm, dex, frame, insn, &entry.target, actual_class, target_method, shorty, target_sig, is_static, call_args,
         );
     }
 

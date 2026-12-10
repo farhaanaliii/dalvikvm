@@ -29,8 +29,14 @@ pub fn thread_key() -> u64 {
 }
 
 pub fn acquire() {
-    if GIL_DEPTH.with(|depth| depth.get()) > 0 {
-        GIL_DEPTH.with(|depth| depth.set(depth.get() + 1));
+    let depth = GIL_DEPTH.with(|depth| {
+        let current = depth.get();
+        if current > 0 {
+            depth.set(current + 1);
+        }
+        current
+    });
+    if depth > 0 {
         return;
     }
 
@@ -45,12 +51,16 @@ pub fn acquire() {
 }
 
 pub fn release() {
-    let depth = GIL_DEPTH.with(|depth| depth.get());
+    let depth = GIL_DEPTH.with(|cell| {
+        let current = cell.get();
+        if current > 0 {
+            cell.set(current - 1);
+        }
+        current
+    });
     if depth == 0 {
         return;
     }
-
-    GIL_DEPTH.with(|cell| cell.set(depth - 1));
     if depth > 1 {
         return;
     }
