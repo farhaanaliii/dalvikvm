@@ -1,6 +1,6 @@
 
 use crate::native::context::NativeContext;
-use crate::vm::DalvikObject;
+use crate::vm::{DalvikObject, InstanceFields};
 use crate::native::common::clean_class_name;
 
 fn float_compare(a: f32, b: f32) -> i32 {
@@ -262,12 +262,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 (ctx.arg(0), ctx.arg(1))
             };
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            fields.insert("value".to_string(), low);
-            fields.insert("value_high".to_string(), high);
+            let fields = InstanceFields::wrapper(low, Some(high));
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/Double;"),
-                fields: fields.into(),
+                fields,
             });
             Some(ctx.ok_val(id as u64))
         }
@@ -335,11 +333,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 ctx.arg(0)
             };
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            fields.insert("value".to_string(), bits);
+            let fields = InstanceFields::wrapper(bits, None);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/Float;"),
-                fields: fields.into(),
+                fields,
             });
             Some(ctx.ok_val(id as u64))
         }
@@ -396,11 +393,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     return Some(ctx.ok_val(cached as u64));
                 }
             }
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            fields.insert("value".to_string(), val);
+            let fields = InstanceFields::wrapper(val, None);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/Integer;"),
-                fields: fields.into(),
+                fields,
             });
             if (-128..=127).contains(&(val as i32)) {
                 ctx.vm.heap.valueof_cache.insert(cache_key, id);
@@ -725,12 +721,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     return Some(ctx.ok_val(cached as u64));
                 }
             }
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            fields.insert("value".to_string(), low);
-            fields.insert("value_high".to_string(), high);
+            let fields = InstanceFields::wrapper(low, Some(high));
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/Long;"),
-                fields: fields.into(),
+                fields,
             });
             if (-128..=127).contains(&(bits as i64)) {
                 ctx.vm.heap.valueof_cache.insert(cache_key, id);
@@ -775,11 +769,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if let Some(&cached) = ctx.vm.heap.valueof_cache.get(&cache_key) {
                 return Some(ctx.ok_val(cached as u64));
             }
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            fields.insert("value".to_string(), val);
+            let fields = InstanceFields::wrapper(val, None);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/Boolean;"),
-                fields: fields.into(),
+                fields,
             });
             ctx.vm.heap.valueof_cache.insert(cache_key, id);
             Some(ctx.ok_val(id as u64))
@@ -825,11 +818,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if let Some(&cached) = ctx.vm.heap.valueof_cache.get(&cache_key) {
                 return Some(ctx.ok_val(cached as u64));
             }
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            fields.insert("value".to_string(), b);
+            let fields = InstanceFields::wrapper(b, None);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/Byte;"),
-                fields: fields.into(),
+                fields,
             });
             ctx.vm.heap.valueof_cache.insert(cache_key, id);
             Some(ctx.ok_val(id as u64))
@@ -886,11 +878,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     return Some(ctx.ok_val(cached as u64));
                 }
             }
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            fields.insert("value".to_string(), s_val);
+            let fields = InstanceFields::wrapper(s_val, None);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/Short;"),
-                fields: fields.into(),
+                fields,
             });
             if cacheable {
                 ctx.vm.heap.valueof_cache.insert(cache_key, id);
@@ -1059,11 +1050,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     return Some(ctx.ok_val(cached as u64));
                 }
             }
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            fields.insert("value".to_string(), val);
+            let fields = InstanceFields::wrapper(val, None);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/Character;"),
-                fields: fields.into(),
+                fields,
             });
             if val <= 127 {
                 ctx.vm.heap.valueof_cache.insert(cache_key, id);

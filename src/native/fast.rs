@@ -1,4 +1,4 @@
-use crate::vm::{DalvikObject, Vm};
+use crate::vm::{DalvikObject, InstanceFields, Vm};
 
 pub type FastNativeFn = fn(&mut Vm, &[u32]) -> Result<Option<u64>, String>;
 
@@ -301,12 +301,9 @@ fn fast_integer_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Strin
         }
     }
 
-    let mut fields = crate::fast_hash::FastHashMap::default();
-    fields.insert("value".to_string(), val);
-
     let id = vm.heap.alloc(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name("Ljava/lang/Integer;"),
-        fields: fields.into(),
+        fields: InstanceFields::wrapper(val, None),
     });
 
     if (-128..=127).contains(&(val as i32)) {

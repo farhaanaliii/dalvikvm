@@ -308,6 +308,29 @@ impl InstanceFields {
         }
     }
 
+    pub fn wrapper(low: u32, high: Option<u32>) -> Self {
+        fn layout(wide: bool) -> Arc<FieldLayout> {
+            static NARROW: std::sync::OnceLock<Arc<FieldLayout>> = std::sync::OnceLock::new();
+            static WIDE: std::sync::OnceLock<Arc<FieldLayout>> = std::sync::OnceLock::new();
+            let cell = if wide { &WIDE } else { &NARROW };
+            cell.get_or_init(|| {
+                let mut name_slots = FastHashMap::default();
+                name_slots.insert(Box::from("value"), 0);
+                if wide {
+                    name_slots.insert(Box::from("value_high"), 1);
+                }
+                Arc::new(FieldLayout { name_slots, class_id: 0 })
+            }).clone()
+        }
+        let mut fields = Self::default();
+        fields.layout = Some(layout(high.is_some()));
+        fields.set_declared(0, low);
+        if let Some(high) = high {
+            fields.set_declared(1, high);
+        }
+        fields
+    }
+
     fn layout_slot(&self, name: &str) -> Option<usize> {
         self.layout.as_ref().and_then(|l| l.name_slots.get(name).copied()).map(|s| s as usize)
     }
