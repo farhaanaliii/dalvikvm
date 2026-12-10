@@ -60,6 +60,22 @@ pub enum NativeResource {
 #[derive(Debug, Clone, Default)]
 pub struct FieldLayout {
     pub name_slots: FastHashMap<Box<str>, u32>,
+    pub class_id: u32,
+}
+
+pub fn intern_class_id(name: &str) -> u32 {
+    static TABLE: std::sync::OnceLock<std::sync::RwLock<FastHashMap<Box<str>, u32>>> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| std::sync::RwLock::new(FastHashMap::default()));
+    if let Some(&id) = table.read().unwrap().get(name) {
+        return id;
+    }
+    let mut write = table.write().unwrap();
+    if let Some(&id) = write.get(name) {
+        return id;
+    }
+    let id = write.len() as u32 + 1;
+    write.insert(Box::from(name), id);
+    id
 }
 
 #[derive(Debug, Clone, Default)]
@@ -297,6 +313,7 @@ pub enum DalvikObject {
 pub struct Heap {
     objects: Vec<Option<DalvikObject>>,
     pub object_flags: Vec<u8>,
+    pub class_ids: Vec<u32>,
     pub class_objects: FastHashMap<String, ObjectId>,
     pub valueof_cache: FastHashMap<(&'static str, u64), ObjectId>,
     free_list: Vec<ObjectId>,
@@ -312,6 +329,7 @@ impl Heap {
         Self {
             objects: vec![None],
             object_flags: vec![0],
+            class_ids: vec![0],
             class_objects: FastHashMap::default(),
             valueof_cache: FastHashMap::default(),
             free_list: Vec::new(),
@@ -340,16 +358,22 @@ impl Heap {
     }
 
     pub fn alloc(&mut self, obj: DalvikObject) -> ObjectId {
+        self.alloc_with_class_id(obj, 0)
+    }
+
+    pub fn alloc_with_class_id(&mut self, obj: DalvikObject, class_id: u32) -> ObjectId {
         let id = match self.free_list.pop() {
             Some(id) => {
                 self.objects[id as usize] = Some(obj);
                 self.object_flags[id as usize] = 0;
+                self.class_ids[id as usize] = class_id;
                 id
             }
             None => {
                 let id = self.objects.len() as u32;
                 self.objects.push(Some(obj));
                 self.object_flags.push(0);
+                self.class_ids.push(class_id);
                 id
             }
         };
@@ -368,6 +392,10 @@ impl Heap {
         }
     }
 
+    pub fn class_id(&self, id: ObjectId) -> u32 {
+        self.class_ids.get(id as usize).copied().unwrap_or(0)
+    }
+
     pub fn clone_slots(&mut self, src_id: ObjectId, dst_id: ObjectId) {
         let declared = match self.get(src_id) {
             Some(DalvikObject::Instance { fields, .. }) => fields.declared.clone(),
@@ -378,6 +406,7 @@ impl Heap {
         }
         if (src_id as usize) < self.object_flags.len() && (dst_id as usize) < self.object_flags.len() {
             self.object_flags[dst_id as usize] = self.object_flags[src_id as usize];
+            self.class_ids[dst_id as usize] = self.class_ids[src_id as usize];
         }
     }
 
@@ -3141,14 +3170,16 @@ impl Vm {
         let layout = self.class_layouts.get(&desc).cloned();
         let num_slots = self.class_instance_field_counts.get(&desc).copied().unwrap_or(0);
         let mut fields = fields;
+        let mut class_id = 0;
         if let Some(layout) = layout {
+            class_id = layout.class_id;
             if !layout.name_slots.is_empty() {
                 fields.attach_layout(layout, num_slots);
             } else {
                 fields.init_declared(num_slots);
             }
         }
-        self.heap.alloc(DalvikObject::Instance { class_name: class_name.to_string(), fields })
+        self.heap.alloc_with_class_id(DalvikObject::Instance { class_name: class_name.to_string(), fields }, class_id)
     }
 
     pub fn attach_layout(&mut self, id: ObjectId) {
@@ -3294,7 +3325,7 @@ impl Vm {
                 name_slots.insert(Box::from(name.as_ref()), slot as u32);
             }
         }
-        self.class_layouts.insert(class_name.to_string(), Arc::new(FieldLayout { name_slots }));
+        self.class_layouts.insert(class_name.to_string(), Arc::new(FieldLayout { name_slots, class_id: intern_class_id(class_name) }));
         self.class_field_layouts.insert(class_name.to_string(), slot_map);
         self.class_slot_names.insert(class_name.to_string(), slot_names);
         self.class_instance_field_counts.insert(class_name.to_string(), total_slots);

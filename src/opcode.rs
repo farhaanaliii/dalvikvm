@@ -1186,7 +1186,7 @@ pub fn describe_insn(dex: &DexFile, insn: &DecodedInsn) -> String {
 
 #[derive(Debug)]
 pub struct CallsiteEntry {
-    pub class_name: std::sync::Arc<str>,
+    pub class_id: u32,
     pub target: crate::vm::InlineTarget,
 }
 
@@ -1205,12 +1205,12 @@ impl CallsiteCache {
     }
 
     #[inline(always)]
-    pub fn lookup(&self, class_name: &str) -> Option<&CallsiteEntry> {
+    pub fn lookup(&self, class_id: u32) -> Option<&CallsiteEntry> {
         for slot in &self.entries {
             let ptr = slot.load(std::sync::atomic::Ordering::Relaxed);
             if !ptr.is_null() {
                 let entry = unsafe { &*ptr };
-                if entry.class_name.as_ref() == class_name {
+                if entry.class_id == class_id {
                     return Some(entry);
                 }
             }
@@ -1232,7 +1232,7 @@ impl CallsiteCache {
                     Ok(_) => return Ok(leaked),
                     Err(existing) => {
                         let existing = unsafe { &*existing };
-                        if existing.class_name == leaked.class_name {
+                        if existing.class_id == leaked.class_id {
                             return Ok(existing);
                         }
                         return Ok(leaked);

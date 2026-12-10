@@ -505,11 +505,16 @@ fn execute_method_internal(
                         .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
                     let mut is_inst = None;
                     if let Some(DalvikObject::Instance { class_name, .. }) = vm.heap.get(obj_id) {
-                        use std::hash::Hasher;
-                        let mut hasher = crate::fast_hash::FxHasher::default();
-                        hasher.write(class_name.as_bytes());
-                        hasher.write_u32(insn.index);
-                        let key = hasher.finish() | 1;
+                        let cid = vm.heap.class_id(obj_id);
+                        let key = if cid != 0 {
+                            ((cid as u64) << 32) | (insn.index as u64) | 1
+                        } else {
+                            use std::hash::Hasher;
+                            let mut hasher = crate::fast_hash::FxHasher::default();
+                            hasher.write(class_name.as_bytes());
+                            hasher.write_u32(insn.index);
+                            hasher.finish() | 1
+                        };
                         if let Some((cell_key, cell_val)) = pre.type_caches.get(insn_idx) {
                             if cell_key.load(std::sync::atomic::Ordering::Relaxed) == key {
                                 is_inst = Some(cell_val.load(std::sync::atomic::Ordering::Relaxed));
@@ -2190,12 +2195,14 @@ fn dispatch_invoke(
     #[allow(unused_assignments)]
     let mut actual_owned: Option<String> = None;
     let mut actual_ptr: *const str = target_class as *const str;
+    let mut actual_class_id: u32 = 0;
 
     if is_polymorphic && !call_args.is_empty() {
         let this_id = call_args[0];
         match vm.heap.get(this_id) {
             Some(DalvikObject::Instance { fields, class_name, .. }) => {
                 actual_ptr = class_name.as_str() as *const str;
+                actual_class_id = vm.heap.class_id(this_id);
                 if (target_class == class_name.as_str() || matches!(target_method, "annotationType" | "toString" | "hashCode" | "equals")) && vm.heap.object_flags.get(this_id as usize).map_or(false, |f| f & 1 != 0) {
                     if target_method == "annotationType" {
                         let ann_cls = fields.get("_ann_class").copied().unwrap_or(0);
@@ -2285,9 +2292,10 @@ fn dispatch_invoke(
 
     // Fast path: polymorphic calls (Virtual & Interface)
     let actual_class: &str = unsafe { &*actual_ptr };
+    let actual_id = if actual_class_id != 0 { actual_class_id } else { crate::vm::intern_class_id(actual_class) };
 
     if let Some(cache) = pre.callsite_caches.get(insn_idx) {
-        if let Some(entry) = cache.lookup(actual_class) {
+        if let Some(entry) = cache.lookup(actual_id) {
             if vm.profiling {
                 vm.profiler.inline_cache_hits += 1;
             }
@@ -2315,7 +2323,7 @@ fn dispatch_invoke(
     };
     if let Some(t) = inline_target {
         let entry = crate::opcode::CallsiteEntry {
-            class_name: Arc::from(actual_class),
+            class_id: actual_id,
             target: t,
         };
         if let Some(cache) = pre.callsite_caches.get(insn_idx) {
