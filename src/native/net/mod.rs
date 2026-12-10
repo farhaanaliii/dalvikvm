@@ -290,7 +290,7 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
             .map_err(|e| format!("java.io.FileNotFoundException: {}", e))?;
         let len = bytes.len();
         let arr_id = vm.heap.alloc(DalvikObject::Array {
-            element_type: "[B".to_string(),
+            element_type: "B".to_string(),
             data: ArrayData::Byte(to_i8_vec(&bytes)),
         });
         let mut stream_fields = HashMap::new();
@@ -407,7 +407,7 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
         let msg_id = vm.heap.alloc_string(&msg);
         let body_len = body.len();
         let body_arr = vm.heap.alloc(DalvikObject::Array {
-            element_type: "[B".to_string(),
+            element_type: "B".to_string(),
             data: ArrayData::Byte(to_i8_vec(&body)),
         });
         let mut strm_fields = HashMap::new();
@@ -458,7 +458,7 @@ fn alloc_inet_address(vm: &mut Vm, host: &str, ip: IpAddr) -> u32 {
         IpAddr::V6(v6) => to_i8_vec(&v6.octets()),
     };
     let addr_arr_id = vm.heap.alloc(DalvikObject::Array {
-        element_type: "[B".to_string(),
+        element_type: "B".to_string(),
         data: ArrayData::Byte(raw_bytes),
     });
     let mut fields = HashMap::new();
@@ -532,7 +532,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             let elem_id = alloc_inet_address(ctx.vm, &host, ip);
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "[Ljava/net/InetAddress;".to_string(),
+                element_type: "Ljava/net/InetAddress;".to_string(),
                 data: ArrayData::Object(vec![elem_id]),
             });
             Some(ctx.ok_val(arr_id as u64))

@@ -404,7 +404,7 @@ pub fn arraycopy_checked(vm: &mut Vm, src_id: u32, src_pos: usize, dst_id: u32, 
     if src_id != 0 && dst_id != 0 && length > 0 {
         let store_check = match (vm.heap.get(src_id), vm.heap.get(dst_id)) {
             (Some(DalvikObject::Array { element_type: src_elem, data: ArrayData::Object(src_items), .. }), Some(DalvikObject::Array { element_type: dst_elem, data: ArrayData::Object(_), .. })) if src_elem != dst_elem => {
-                let component = dst_elem.strip_prefix('[').unwrap_or(dst_elem);
+                let component = dst_elem.as_str();
                 let needs_check = (component.starts_with('L') && component != "Ljava/lang/Object;") || component.starts_with('[');
                 if needs_check {
                     let range_end = (src_pos + length).min(src_items.len());
@@ -425,7 +425,7 @@ pub fn arraycopy_checked(vm: &mut Vm, src_id: u32, src_pos: usize, dst_id: u32, 
                 let actual = match vm.heap.get(el) {
                     Some(DalvikObject::Instance { class_name, .. }) => format!("L{};", clean_class_name(class_name)),
                     Some(DalvikObject::String(_)) => "Ljava/lang/String;".to_string(),
-                    Some(DalvikObject::Array { element_type, .. }) => element_type.clone(),
+                    Some(DalvikObject::Array { element_type, .. }) => format!("[{}", element_type),
                     _ => continue,
                 };
                 let ok = match verdicts.get(&actual) {

@@ -239,7 +239,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             let token_ids: Vec<u32> = tokens.iter().map(|t| ctx.vm.heap.alloc_string(t)).collect();
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "[Ljava/lang/String;".to_string(),
+                element_type: "Ljava/lang/String;".to_string(),
                 data: ArrayData::Object(token_ids),
             });
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {

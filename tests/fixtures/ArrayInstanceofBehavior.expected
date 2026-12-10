@@ -1,0 +1,12 @@
+string array true
+charseq array true
+object array true
+int array true
+int object array false
+byte array true
+nested array true
+nested charseq true
+nested object true
+byte class [B
+string class [Ljava.lang.String;
+class equal true

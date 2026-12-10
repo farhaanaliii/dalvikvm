@@ -279,7 +279,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if let Ok(bytes) = std::fs::read(&path_str) {
                 let len = bytes.len();
                 let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                    element_type: "[B".to_string(),
+                    element_type: "B".to_string(),
                     data: ArrayData::Byte(to_i8_vec(&bytes)),
                 });
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {

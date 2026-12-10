@@ -109,7 +109,7 @@ pub fn invoke_native(
             if timeout < 0 {
                 return Err("java.lang.IllegalArgumentException: timeout value is negative".to_string());
             }
-            let cur_thread = vm.get_static_field("java/lang/Thread", "__currentThread") as u32;
+            let cur_thread = { let id = crate::threading::current_thread(); if id != 0 { id } else { vm.get_static_field("java/lang/Thread", "__currentThread") as u32 } };
             if cur_thread != 0 {
                 if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(cur_thread) {
                     if fields.get("interrupted") == Some(&1) {
@@ -119,9 +119,9 @@ pub fn invoke_native(
                 }
             }
             if timeout > 0 {
-                std::thread::sleep(std::time::Duration::from_millis(timeout as u64));
+                crate::threading::sleep_releasing(std::time::Duration::from_millis(timeout as u64));
             } else {
-                std::thread::yield_now();
+                crate::threading::yield_releasing();
             }
             Ok(None)
         }

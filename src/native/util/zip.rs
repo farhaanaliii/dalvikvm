@@ -87,7 +87,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if let Some(bytes) = entry_bytes {
                 let len = bytes.len();
                 let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                    element_type: "[B".to_string(),
+                    element_type: "B".to_string(),
                     data: ArrayData::Byte(to_i8_vec(&bytes)),
                 });
                 let mut stream_fields = std::collections::HashMap::new();

@@ -284,8 +284,10 @@ pub fn execute_method(
     code: Arc<CodeItem>,
     args: &[u32],
 ) -> Result<u64, String> {
+    crate::threading::acquire();
 
     if vm.call_depth > vm.max_stack_depth {
+        crate::threading::release();
         return Err(format!("StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name));
     }
     let debug_info_off = code.debug_info_off;
@@ -295,6 +297,7 @@ pub fn execute_method(
     }
     let res = execute_method_internal(vm, dex, class_name, method_name, proto, code, args);
     vm.pop_frame();
+    crate::threading::release();
     res
 }
 
@@ -493,7 +496,7 @@ fn execute_method_internal(
                         _ => ArrayData::Object(vec![0; len]),
                     };
                     let id = vm.heap.alloc(DalvikObject::Array {
-                        element_type: type_name.to_string(),
+                        element_type: type_name.strip_prefix('[').unwrap_or(type_name).to_string(),
                         data,
                     });
                     frame.set_reg(insn.va, id);
@@ -516,7 +519,7 @@ fn execute_method_internal(
                         _ => ArrayData::Object((0..count).map(|i| arg(i)).collect()),
                     };
                     let id = vm.heap.alloc(DalvikObject::Array {
-                        element_type: type_name.to_string(),
+                        element_type: type_name.strip_prefix('[').unwrap_or(type_name).to_string(),
                         data,
                     });
                     vm.return_val = id as u64;
@@ -2201,6 +2204,23 @@ fn is_exception_subclass(ex: &str, target: &str) -> bool {
     false
 }
 
+fn array_element_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
+    if actual.starts_with('[') && target.starts_with('[') {
+        return array_element_compatible(vm, &actual[1..], &target[1..]);
+    }
+    if actual.starts_with('[') {
+        return target == "Ljava/lang/Object;" || target == "Ljava/lang/Cloneable;" || target == "Ljava/io/Serializable;";
+    }
+    if target.starts_with('[') {
+        return false;
+    }
+    if actual.len() == 1 && "ZBCDFIJS".contains(actual) {
+        return actual == target;
+    }
+
+    is_type_compatible(vm, actual, target)
+}
+
 pub(crate) fn is_instance_of(vm: &Vm, obj_id: u32, target_type: &str) -> bool {
     if obj_id == 0 {
         return false;
@@ -2216,7 +2236,7 @@ pub(crate) fn is_instance_of(vm: &Vm, obj_id: u32, target_type: &str) -> bool {
             target_type == "Ljava/lang/Object;"
                 || target_type == "Ljava/lang/Cloneable;"
                 || target_type == "Ljava/io/Serializable;"
-                || (target_type.starts_with('[') && is_type_compatible(vm, element_type, &target_type[1..]))
+                || (target_type.starts_with('[') && array_element_compatible(vm, element_type, &target_type[1..]))
         }
         Some(DalvikObject::String(_)) => {
             let t = clean_class_name(target_type).replace('/', ".");
@@ -2252,6 +2272,11 @@ pub(crate) fn is_type_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
         return true;
     }
 
+    if a_clean == "java.lang.String" {
+        if matches!(t_clean.as_str(), "java.lang.CharSequence" | "java.lang.Comparable" | "java.io.Serializable") {
+            return true;
+        }
+    }
     if a_clean.ends_with("List") || a_clean.contains("ArrayList") {
         if matches!(t_clean.as_str(), "java.util.List" | "java.util.Collection" | "java.lang.Iterable") {
             return true;

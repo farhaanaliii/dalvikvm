@@ -492,7 +492,7 @@ pub(crate) fn value_to_string(vm: &mut Vm, id: u32) -> String {
             }
         }
         Some(DalvikObject::Array { element_type, .. }) => {
-            let desc = if element_type.starts_with('[') || element_type.starts_with('L') { element_type } else { format!("[{}", element_type) };
+            let desc = format!("[{}", element_type);
             format!("{}@{:x}", clean_class_name(&desc).replace('/', "."), id)
         }
         Some(DalvikObject::Class(name)) => format!("class {}", clean_class_name(&name).replace('/', ".")),
@@ -5881,7 +5881,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     return Some(Ok(Some(arr_id as u64)));
                 }
             }
-            let id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: "[Ljava/lang/Object;".to_string(), data: ArrayData::Object(elems) });
+            let id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: "Ljava/lang/Object;".to_string(), data: ArrayData::Object(elems) });
             Some(Ok(Some(id as u64)))
         }
         ("java/util/stream/Stream", "allMatch") | ("java/util/stream/Stream", "noneMatch") => {
@@ -6743,7 +6743,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/stream/IntStream", "toArray") => {
             let vals = int_stream_vals(ctx.vm, ctx.this());
             let id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "[I".to_string(),
+                element_type: "I".to_string(),
                 data: ArrayData::Int(vals.into_iter().map(|v| v as i32).collect()),
             });
             Some(Ok(Some(id as u64)))
@@ -6975,7 +6975,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/stream/LongStream", "toArray") => {
             let vals = long_stream_vals(ctx.vm, ctx.this());
             let id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "[J".to_string(),
+                element_type: "J".to_string(),
                 data: ArrayData::Long(vals.into_iter().map(|v| v as i64).collect()),
             });
             Some(Ok(Some(id as u64)))
@@ -7225,7 +7225,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/stream/DoubleStream", "toArray") => {
             let vals = double_stream_vals(ctx.vm, ctx.this());
             let id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "[D".to_string(),
+                element_type: "D".to_string(),
                 data: ArrayData::Double(vals.into_iter().map(f64::from_bits).collect()),
             });
             Some(Ok(Some(id as u64)))

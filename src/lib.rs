@@ -6,3 +6,4 @@ pub mod interp;
 pub mod native;
 pub mod crypto;
 pub mod fast_hash;
+pub mod threading;

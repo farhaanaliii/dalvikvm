@@ -396,6 +396,7 @@ fn main() {
         process::exit(1);
     }
 
+    dalvikvm::threading::join_non_daemon();
     vm.print_unimplemented_natives_summary();
     vm.print_profile();
 }

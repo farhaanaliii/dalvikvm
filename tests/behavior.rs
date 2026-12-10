@@ -191,3 +191,13 @@ fn abstract_collection_add_all_behavior() {
 fn unmodifiable_custom_list_view_behavior() {
     check("UnmodifiableCustomListViewBehavior");
 }
+
+#[test]
+fn thread_coordination_behavior() {
+    check("ThreadCoordinationBehavior");
+}
+
+#[test]
+fn array_instanceof_behavior() {
+    check("ArrayInstanceofBehavior");
+}

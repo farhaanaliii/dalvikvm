@@ -1,0 +1,145 @@
+use std::cell::Cell;
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::thread::{JoinHandle, ThreadId};
+use std::time::Duration;
+
+struct GilState {
+    owner: Option<ThreadId>,
+}
+
+fn gil() -> &'static (Mutex<GilState>, Condvar) {
+    static GIL: OnceLock<(Mutex<GilState>, Condvar)> = OnceLock::new();
+    GIL.get_or_init(|| (Mutex::new(GilState { owner: None }), Condvar::new()))
+}
+
+thread_local! {
+    static GIL_DEPTH: Cell<usize> = const { Cell::new(0) };
+    static CURRENT_THREAD: Cell<u32> = const { Cell::new(0) };
+}
+
+pub fn acquire() {
+    if GIL_DEPTH.with(|depth| depth.get()) > 0 {
+        GIL_DEPTH.with(|depth| depth.set(depth.get() + 1));
+        return;
+    }
+
+    let (lock, ready) = gil();
+    let mut state = lock.lock().unwrap();
+    while state.owner.is_some() {
+        state = ready.wait(state).unwrap();
+    }
+
+    state.owner = Some(std::thread::current().id());
+    GIL_DEPTH.with(|depth| depth.set(1));
+}
+
+pub fn release() {
+    let depth = GIL_DEPTH.with(|depth| depth.get());
+    if depth == 0 {
+        return;
+    }
+
+    GIL_DEPTH.with(|cell| cell.set(depth - 1));
+    if depth > 1 {
+        return;
+    }
+
+    let (lock, ready) = gil();
+    let mut state = lock.lock().unwrap();
+    state.owner = None;
+    ready.notify_all();
+}
+
+pub fn release_all() -> usize {
+    let depth = GIL_DEPTH.with(|cell| cell.get());
+    if depth == 0 {
+        return 0;
+    }
+
+    GIL_DEPTH.with(|cell| cell.set(0));
+    let (lock, ready) = gil();
+    let mut state = lock.lock().unwrap();
+    state.owner = None;
+    ready.notify_all();
+    depth
+}
+
+pub fn reacquire(depth: usize) {
+    if depth == 0 {
+        return;
+    }
+
+    acquire();
+    GIL_DEPTH.with(|cell| cell.set(depth));
+}
+
+pub fn sleep_releasing(duration: Duration) {
+    let depth = release_all();
+    std::thread::sleep(duration);
+    reacquire(depth);
+}
+
+pub fn yield_releasing() {
+    if !has_spawned_threads() {
+        std::thread::yield_now();
+        return;
+    }
+
+    sleep_releasing(Duration::from_millis(1));
+}
+
+pub fn current_thread() -> u32 {
+    CURRENT_THREAD.with(|cell| cell.get())
+}
+
+pub fn set_current_thread(id: u32) {
+    CURRENT_THREAD.with(|cell| cell.set(id));
+}
+
+struct SpawnedThread {
+    daemon: bool,
+    handle: Option<JoinHandle<()>>,
+}
+
+fn spawned() -> &'static Mutex<Vec<SpawnedThread>> {
+    static SPAWNED: OnceLock<Mutex<Vec<SpawnedThread>>> = OnceLock::new();
+    SPAWNED.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+pub fn register(handle: JoinHandle<()>, daemon: bool) {
+    spawned().lock().unwrap().push(SpawnedThread {
+        daemon,
+        handle: Some(handle),
+    });
+}
+
+pub fn has_spawned_threads() -> bool {
+    spawned()
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|thread| thread.handle.as_ref().map_or(false, |handle| !handle.is_finished()))
+}
+
+pub fn join_non_daemon() {
+    loop {
+        let handle = {
+            let mut threads = spawned().lock().unwrap();
+            let mut taken = None;
+            for thread in threads.iter_mut() {
+                if !thread.daemon && thread.handle.is_some() {
+                    taken = thread.handle.take();
+                    break;
+                }
+            }
+            taken
+        };
+
+        match handle {
+            Some(handle) => {
+                let _ = handle.join();
+            }
+            None => return,
+        }
+    }
+}

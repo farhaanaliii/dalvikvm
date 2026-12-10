@@ -552,16 +552,73 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             Some(Ok(Some(val as i32 as i64 as u64)))
         }
+        ("java/util/concurrent/locks/LockSupport", "park") => {
+            crate::threading::yield_releasing();
+            Some(Ok(None))
+        }
+        ("java/util/concurrent/locks/LockSupport", "parkNanos") => {
+            let nanos = if ctx.sig.map_or(false, |sig| sig.contains("Object")) { ctx.arg_u64(1) as i64 } else if ctx.args.len() >= 2 { ctx.arg_u64(0) as i64 } else { 0 };
+            if nanos > 0 {
+                crate::threading::sleep_releasing(std::time::Duration::from_nanos(nanos as u64));
+            } else {
+                crate::threading::yield_releasing();
+            }
+            Some(Ok(None))
+        }
+        ("java/util/concurrent/locks/LockSupport", "parkUntil") => {
+            let deadline_ms = if ctx.sig.map_or(false, |sig| sig.contains("Object")) { ctx.arg_u64(1) as i64 } else if ctx.args.len() >= 2 { ctx.arg_u64(0) as i64 } else { 0 };
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            if deadline_ms > now_ms {
+                crate::threading::sleep_releasing(std::time::Duration::from_millis((deadline_ms - now_ms) as u64));
+            } else {
+                crate::threading::yield_releasing();
+            }
+            Some(Ok(None))
+        }
+        ("java/util/concurrent/locks/LockSupport", "unpark") => Some(Ok(None)),
         ("java/util/concurrent/CountDownLatch", "await") => {
-            if ctx.sig.map_or(false, |s| s.contains("TimeUnit")) {
-                let this_id = ctx.this();
+            let this_id = ctx.this();
+            let deadline = if ctx.sig.map_or(false, |s| s.contains("TimeUnit")) {
+                let timeout = ctx.arg_u64(1) as i64;
+                let unit_id = ctx.arg(3);
+                let ordinal = match ctx.vm.heap.get(unit_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(2),
+                    _ => 2,
+                };
+                let nanos_per_unit: u64 = match ordinal {
+                    0 => 1,
+                    1 => 1_000,
+                    2 => 1_000_000,
+                    3 => 1_000_000_000,
+                    4 => 60_000_000_000,
+                    5 => 3_600_000_000_000,
+                    _ => 86_400_000_000_000,
+                };
+                if timeout <= 0 {
+                    Some(std::time::Instant::now())
+                } else {
+                    Some(std::time::Instant::now() + std::time::Duration::from_nanos((timeout as u64).saturating_mul(nanos_per_unit)))
+                }
+            } else {
+                None
+            };
+            loop {
                 let val = match ctx.vm.heap.get(this_id) {
                     Some(DalvikObject::Instance { fields, .. }) => fields.get("count").copied().unwrap_or(0),
                     _ => 0,
                 };
-                Some(Ok(Some(if val == 0 { 1 } else { 0 })))
-            } else {
-                Some(Ok(None))
+                if val == 0 {
+                    return Some(Ok(Some(1)));
+                }
+                if let Some(deadline) = deadline {
+                    if std::time::Instant::now() >= deadline {
+                        return Some(Ok(Some(0)));
+                    }
+                }
+                crate::threading::sleep_releasing(std::time::Duration::from_millis(1));
             }
         }
         _ => None,
