@@ -1216,7 +1216,7 @@ fn write_manifest_line(out: &mut Vec<u8>, line: &str) {
     }
 }
 
-pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
     ctx.class = match ctx.class {
         "java/util/Collections$UnmodifiableList" | "java/util/Collections$SynchronizedList" => "java/util/List",
         "java/util/Collections$UnmodifiableSet" | "java/util/Collections$SynchronizedSet" => "java/util/Set",
@@ -1234,20 +1234,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             ctx.view_target = target;
         }
     }
-    if ctx.class.starts_with("java/util/Base64") || ctx.class == "java/util/StringTokenizer" || ctx.class == "java/util/logging/Logger" {
-        if let Some(res) = base64::invoke(ctx) {
-            return Some(res);
-        }
-    }
-    if ctx.class.starts_with("java/util/zip/") {
-        if let Some(res) = zip::invoke(ctx) {
-            return Some(res);
-        }
-    }
-    if ctx.class.starts_with("java/util/concurrent/") {
-        if let Some(res) = concurrent::invoke(ctx) {
-            return Some(res);
-        }
+    let sub_res = match sub {
+        1 => base64::invoke(ctx),
+        2 => zip::invoke(ctx),
+        3 => concurrent::invoke(ctx),
+        _ => None,
+    };
+    if let Some(res) = sub_res {
+        return Some(res);
     }
 
     let clean = crate::native::common::clean_class_name(ctx.class);

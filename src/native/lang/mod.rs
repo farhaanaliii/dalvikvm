@@ -20,23 +20,17 @@ fn current_thread_id(vm: &Vm) -> u32 {
     vm.get_static_field("java/lang/Thread", "__currentThread") as u32
 }
 
-pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
     let clean = clean_class_name(ctx.class);
 
-    if clean.starts_with("java/lang/reflect") {
-        if let Some(res) = reflect::invoke(ctx) {
-            return Some(res);
-        }
-    }
-    if clean == "java/lang/String" || clean == "java/lang/StringBuilder" || clean == "java/lang/StringBuffer" || clean == "java/lang/AbstractStringBuilder" {
-        if let Some(res) = string::invoke(ctx) {
-            return Some(res);
-        }
-    }
-    if matches!(clean, "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Double" | "java/lang/Float" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Short") {
-        if let Some(res) = primitives::invoke(ctx) {
-            return Some(res);
-        }
+    let sub_res = match sub {
+        1 => reflect::invoke(ctx),
+        2 => string::invoke(ctx),
+        3 => primitives::invoke(ctx),
+        _ => None,
+    };
+    if let Some(res) = sub_res {
+        return Some(res);
     }
 
     match (clean, ctx.method) {

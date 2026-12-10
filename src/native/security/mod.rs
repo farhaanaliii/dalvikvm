@@ -1620,7 +1620,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/security/Provider", "values")
         | ("java/security/Provider", "isEmpty")
         | ("java/security/Provider", "clear") => {
-            crate::native::util::invoke(ctx)
+            crate::native::util::invoke(ctx, 0)
         }
         ("java/security/AccessController", "doPrivileged") => {
             let action_id = ctx.arg(0);

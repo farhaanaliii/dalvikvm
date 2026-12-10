@@ -395,9 +395,11 @@ fn dis_read_bytes(ctx: &mut NativeContext, n: usize) -> Result<Vec<u8>, String> 
     Ok(out)
 }
 
-pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
-    if let Some(res) = file::invoke(ctx) {
-        return Some(res);
+pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
+    if sub == 1 {
+        if let Some(res) = file::invoke(ctx) {
+            return Some(res);
+        }
     }
 
     match (ctx.class, ctx.method) {

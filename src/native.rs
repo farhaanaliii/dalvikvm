@@ -48,8 +48,8 @@ pub fn is_native_override_class(class_name: &str) -> bool {
 }
 
 pub fn native_route(clean_class: &str) -> u8 {
-    if let Some(rest) = clean_class.strip_prefix("java/") {
-        return match rest.as_bytes().first() {
+    let top = if let Some(rest) = clean_class.strip_prefix("java/") {
+        match rest.as_bytes().first() {
             Some(b'l') if rest.starts_with("lang/") => 1,
             Some(b'u') if rest.starts_with("util/") => 2,
             Some(b'i') if rest.starts_with("io/") => 3,
@@ -59,14 +59,48 @@ pub fn native_route(clean_class: &str) -> u8 {
             Some(b't') if rest.starts_with("text/") => 7,
             Some(b'm') if rest.starts_with("math/") => 8,
             _ => 0,
-        };
-    }
-    match clean_class.as_bytes().first() {
-        Some(b'a') if clean_class.starts_with("android/") => 2,
-        Some(b'j') if clean_class.starts_with("javax/") => 5,
-        Some(b's') if clean_class.starts_with("sun/net/") => 6,
+        }
+    } else {
+        match clean_class.as_bytes().first() {
+            Some(b'a') if clean_class.starts_with("android/") => 2,
+            Some(b'j') if clean_class.starts_with("javax/") => 5,
+            Some(b's') if clean_class.starts_with("sun/net/") => 6,
+            _ => 0,
+        }
+    };
+    let sub = match top {
+        1 => {
+            if clean_class.starts_with("java/lang/reflect") {
+                1
+            } else if matches!(clean_class, "java/lang/String" | "java/lang/StringBuilder" | "java/lang/StringBuffer" | "java/lang/AbstractStringBuilder") {
+                2
+            } else if matches!(clean_class, "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Double" | "java/lang/Float" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Short") {
+                3
+            } else {
+                0
+            }
+        }
+        2 => {
+            if clean_class.starts_with("java/util/Base64") || clean_class == "java/util/StringTokenizer" || clean_class == "java/util/logging/Logger" {
+                1
+            } else if clean_class.starts_with("java/util/zip/") {
+                2
+            } else if clean_class.starts_with("java/util/concurrent/") {
+                3
+            } else {
+                0
+            }
+        }
+        3 => {
+            if matches!(clean_class, "java/io/File" | "java/io/FileInputStream" | "java/io/FileOutputStream" | "java/io/RandomAccessFile") {
+                1
+            } else {
+                0
+            }
+        }
         _ => 0,
-    }
+    };
+    top | (sub << 4)
 }
 
 pub fn invoke_native(
@@ -99,10 +133,11 @@ pub fn invoke_native_routed(
     }
     let mut ctx = NativeContext::new(vm, clean_class, method_name, shorty, sig, is_static, args);
 
-    let result = match route {
-        1 => lang::invoke(&mut ctx).or_else(|| if clean_class == "java/lang/Iterable" { util::invoke(&mut ctx) } else { None }),
-        2 => util::invoke(&mut ctx),
-        3 => io::invoke(&mut ctx),
+    let sub = route >> 4;
+    let result = match route & 0x0f {
+        1 => lang::invoke(&mut ctx, sub).or_else(|| if clean_class == "java/lang/Iterable" { util::invoke(&mut ctx, 0) } else { None }),
+        2 => util::invoke(&mut ctx, sub),
+        3 => io::invoke(&mut ctx, sub),
         4 => nio::invoke(&mut ctx),
         5 => security::invoke(&mut ctx),
         6 => net::invoke(&mut ctx),
