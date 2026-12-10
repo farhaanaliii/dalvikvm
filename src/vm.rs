@@ -2670,6 +2670,38 @@ impl Vm {
                 cache_insert!(res.clone());
                 return res;
             }
+        } else if method_name == "equals" && signature == Some("(Ljava/lang/Object;)Z") {
+            let mut eligible = class_name.starts_with('[');
+            let mut curr = class_name;
+            for _ in 0..64 {
+                if eligible {
+                    break;
+                }
+                let mut super_name = None;
+                for dex in &self.dex_files {
+                    if let Some(def) = dex.find_class(curr) {
+                        if def.superclass_idx == 0 || def.superclass_idx == 0xffffffff {
+                            eligible = true;
+                        } else if let Some(sname) = dex.get_type_name(def.superclass_idx) {
+                            if sname == "Ljava/lang/Object;" {
+                                eligible = true;
+                            } else {
+                                super_name = Some(sname);
+                            }
+                        }
+                        break;
+                    }
+                }
+                match super_name {
+                    Some(sname) => curr = sname,
+                    None => break,
+                }
+            }
+            if eligible {
+                let res = ResolvedMethodTarget::FastNative(crate::native::fast::fast_object_equals);
+                cache_insert!(res.clone());
+                return res;
+            }
         }
 
         let clean = crate::native::common::clean_class_name(class_name);

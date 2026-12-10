@@ -51,6 +51,9 @@ pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>)
         ("java/util/HashSet", "size") if sig == Some("()I") => Some(fast_hash_set_size),
         ("java/util/HashSet", "isEmpty") if sig == Some("()Z") => Some(fast_hash_set_is_empty),
         ("java/util/HashSet", "contains") if sig == Some("(Ljava/lang/Object;)Z") => Some(fast_hash_set_contains),
+        ("java/util/Iterator", "hasNext") | ("java/util/ListIterator", "hasNext") if sig == Some("()Z") => Some(fast_iterator_has_next),
+        ("java/util/Iterator", "next") | ("java/util/ListIterator", "next") if sig == Some("()Ljava/lang/Object;") => Some(fast_iterator_next),
+        (_, "getClass") if sig == Some("()Ljava/lang/Class;") => Some(fast_object_get_class),
         _ => None,
     }
 }
@@ -68,6 +71,74 @@ fn resolve_view_id(vm: &Vm, mut id: u32) -> u32 {
         }
     }
     id
+}
+
+pub fn fast_object_equals(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = args.first().copied().unwrap_or(0);
+    let b = args.get(1).copied().unwrap_or(0);
+    Ok(Some(if a == b { 1 } else { 0 }))
+}
+
+fn iterator_state(vm: &Vm, this_id: u32) -> Option<(Option<u32>, u32, u32)> {
+    match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => Some((
+            fields.get("_delegate_iter").copied(),
+            fields.get("target").copied().unwrap_or(0),
+            fields.get("cursor").copied().unwrap_or(0),
+        )),
+        _ => None,
+    }
+}
+
+fn fast_iterator_has_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let Some((delegate, target_id, cursor)) = iterator_state(vm, this_id) else {
+        return Ok(Some(0));
+    };
+    if let Some(delegate) = delegate {
+        return Ok(Some(crate::interp::invoke_instance_method(vm, delegate, "hasNext", &[])?));
+    }
+    let target_id = resolve_view_id(vm, target_id);
+    if let Some(set) = vm.native_sets.get(&target_id) {
+        return Ok(Some(if (cursor as usize) < set.entries.len() { 1 } else { 0 }));
+    }
+    let size = match vm.heap.get(target_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("_size").copied().unwrap_or(0),
+        _ => 0,
+    };
+    Ok(Some(if cursor < size { 1 } else { 0 }))
+}
+
+fn fast_iterator_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let Some((delegate, target_id, cursor)) = iterator_state(vm, this_id) else {
+        return Ok(Some(0));
+    };
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        match fields.get_mut("cursor") { Some(v) => *v = cursor + 1, None => { fields.insert("cursor".to_string(), cursor + 1); } }
+        match fields.get_mut("lastret") { Some(v) => *v = cursor, None => { fields.insert("lastret".to_string(), cursor); } }
+    }
+    if let Some(delegate) = delegate {
+        return Ok(Some(crate::interp::invoke_instance_method(vm, delegate, "next", &[])?));
+    }
+    let target_id = resolve_view_id(vm, target_id);
+    if let Some(set) = vm.native_sets.get(&target_id) {
+        if let Some(&val) = set.entries.get(cursor as usize) {
+            return Ok(Some(val as u64));
+        }
+    }
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(target_id) {
+        let mut buf = [0u8; 16];
+        let key = {
+            use std::io::Write;
+            let mut cursor_buf = std::io::Cursor::new(&mut buf[..]);
+            let _ = write!(cursor_buf, "elem_{}", cursor);
+            let len = cursor_buf.position() as usize;
+            std::str::from_utf8(&buf[..len]).unwrap_or("")
+        };
+        return Ok(Some(fields.get(key).copied().unwrap_or(0) as u64));
+    }
+    Ok(Some(0))
 }
 
 fn fast_array_list_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
