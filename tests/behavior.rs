@@ -211,3 +211,18 @@ fn garbage_collection_behavior() {
 fn tree_set_poll_behavior() {
     check("TreeSetPollBehavior");
 }
+
+#[test]
+fn weak_reference_behavior() {
+    check("WeakReferenceBehavior");
+}
+
+#[test]
+fn arrays_fill_range_behavior() {
+    check("ArraysFillRangeBehavior");
+}
+
+#[test]
+fn custom_map_behavior() {
+    check("CustomMapBehavior");
+}
