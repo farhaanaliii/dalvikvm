@@ -1953,6 +1953,27 @@ pub struct BakedPre(pub *const crate::opcode::PredecodedCode);
 unsafe impl Send for BakedPre {}
 unsafe impl Sync for BakedPre {}
 
+#[derive(Clone, Copy)]
+pub struct CalleeLayout {
+    pub reg_count: u32,
+    pub ins_count: u32,
+    pub start_reg: u32,
+    pub alloc_count: u32,
+}
+
+impl CalleeLayout {
+    pub fn compute(code: &CodeItem, pre: &crate::opcode::PredecodedCode) -> Self {
+        let reg_count = code.registers_size as u32;
+        let ins_count = code.ins_size as u32;
+        Self {
+            reg_count,
+            ins_count,
+            start_reg: reg_count.saturating_sub(ins_count),
+            alloc_count: reg_count.max(pre.max_reg + 2),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub enum InlineTarget {
     Dex {
@@ -1961,6 +1982,7 @@ pub enum InlineTarget {
         proto: Arc<ProtoId>,
         pre: BakedPre,
         tiny: Option<crate::opcode::TinyPlan>,
+        layout: CalleeLayout,
     },
     FastNative(crate::native::FastNativeFn),
     Native(Arc<str>, u8),

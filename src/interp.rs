@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use crate::dex::{CodeItem, DexFile, ProtoId};
 use crate::opcode::{DecodedInsn, Opcode};
-use crate::vm::{ArrayData, CallFrame, DalvikObject, InlineTarget, Vm, FAULT_REPORT_MARKER};
+use crate::vm::{ArrayData, CallFrame, CalleeLayout, DalvikObject, InlineTarget, Vm, FAULT_REPORT_MARKER};
 use crate::native::common::clean_class_name;
 
 fn print_exception_enabled() -> bool {
@@ -450,7 +450,9 @@ pub fn execute_method(
     if vm.verbose.class {
         eprintln!("[Invoke {} {}.{}]", vm.call_stack.len(), class_name, method_name);
     }
-    let res = execute_method_internal(vm, dex, class_name, method_name, proto, code, CallArgs::Contiguous(args), None);
+    let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns));
+    let layout = CalleeLayout::compute(code, pre);
+    let res = execute_method_internal(vm, dex, class_name, method_name, proto, code, CallArgs::Contiguous(args), pre, layout);
     vm.pop_frame();
     crate::vm::exec_exit();
     crate::threading::release();
@@ -466,7 +468,8 @@ fn execute_method_nested(
     proto: &ProtoId,
     code: &CodeItem,
     args: CallArgs,
-    pre: Option<&crate::opcode::PredecodedCode>,
+    pre: &crate::opcode::PredecodedCode,
+    layout: CalleeLayout,
 ) -> Result<u64, String> {
     if vm.call_stack.len() > vm.max_stack_depth {
         return Err(format!("StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name));
@@ -475,7 +478,7 @@ fn execute_method_nested(
     if vm.verbose.class {
         eprintln!("[Invoke {} {}.{}]", vm.call_stack.len(), class_name, method_name);
     }
-    let res = execute_method_internal(vm, dex, class_name, method_name, proto, code, args, pre);
+    let res = execute_method_internal(vm, dex, class_name, method_name, proto, code, args, pre, layout);
     vm.pop_frame();
     res
 }
@@ -488,18 +491,14 @@ fn execute_method_internal(
     proto: &ProtoId,
     code: &CodeItem,
     args: CallArgs,
-    baked_pre: Option<&crate::opcode::PredecodedCode>,
+    pre: &crate::opcode::PredecodedCode,
+    layout: CalleeLayout,
 ) -> Result<u64, String> {
-    let reg_count = code.registers_size as usize;
-    let ins_count = code.ins_size as usize;
-    let start_reg = reg_count.saturating_sub(ins_count);
-    let pre = match baked_pre {
-        Some(pre) => pre,
-        None => code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns)),
-    };
-    let alloc_count = reg_count.max(pre.max_reg as usize + 2);
-    let copy_count = args.len().min(reg_count.saturating_sub(start_reg));
-    let zero_count = if copy_count >= ins_count { start_reg } else { reg_count };
+    let reg_count = layout.reg_count as usize;
+    let start_reg = layout.start_reg as usize;
+    let alloc_count = layout.alloc_count as usize;
+    let copy_count = args.len().min(reg_count - start_reg);
+    let zero_count = if copy_count >= layout.ins_count as usize { start_reg } else { reg_count };
     let registers = vm.acquire_registers_zero_locals(alloc_count, zero_count);
     let mut frame = CallFrame::new(
         class_name,
@@ -508,9 +507,7 @@ fn execute_method_internal(
         code,
         registers,
     );
-    if alloc_count > reg_count {
-        frame.registers[reg_count..].fill(0);
-    }
+    frame.registers[reg_count..alloc_count].fill(0);
     match args {
         CallArgs::Contiguous(slice) => {
             frame.registers[start_reg..start_reg + copy_count].copy_from_slice(&slice[..copy_count]);
@@ -2191,7 +2188,8 @@ fn bake_dex_target(vm: &mut Vm, dex: std::sync::Arc<DexFile>, code: std::sync::A
     let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns));
     let tiny = bake_tiny_plan(vm, &dex, &code, pre)?;
     let pre_ptr = pre as *const crate::opcode::PredecodedCode;
-    Ok(InlineTarget::Dex { dex, code, proto, pre: crate::vm::BakedPre(pre_ptr), tiny })
+    let layout = CalleeLayout::compute(&code, pre);
+    Ok(InlineTarget::Dex { dex, code, proto, pre: crate::vm::BakedPre(pre_ptr), tiny, layout })
 }
 
 #[inline(always)]
@@ -2417,7 +2415,7 @@ fn execute_target(
     call_args: CallArgs,
 ) -> Result<Option<usize>, String> {
     match target {
-        InlineTarget::Dex { dex: target_dex, code: target_code, proto: target_proto, pre: baked_pre, tiny } => {
+        InlineTarget::Dex { dex: target_dex, code: target_code, proto: target_proto, pre: baked_pre, tiny, layout } => {
             if vm.profiling {
                 vm.profiler.dex_invocations += 1;
             }
@@ -2441,7 +2439,8 @@ fn execute_target(
                 target_proto,
                 target_code,
                 call_args,
-                Some(target_pre),
+                target_pre,
+                *layout,
             ) {
                 Ok(_) => Ok(None),
                 Err(err) => {
