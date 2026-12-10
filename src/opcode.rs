@@ -1227,11 +1227,16 @@ impl<T> std::fmt::Debug for BakedCell<T> {
 pub struct CallsiteEntry {
     pub generation: u64,
     pub class_id: u32,
+    pub target: crate::vm::InlineTarget,
     pub actual_class: std::sync::Arc<str>,
     pub target_method: std::sync::Arc<str>,
     pub shorty: std::sync::Arc<str>,
     pub signature: std::sync::Arc<str>,
-    pub target: crate::vm::InlineTarget,
+}
+
+#[inline(always)]
+fn packed_callsite_key(class_id: u32, generation: u64) -> u64 {
+    (((generation ^ (generation >> 32)) as u32 as u64) << 32) | class_id as u64
 }
 
 #[derive(Debug)]
@@ -1245,12 +1250,14 @@ pub struct StaticEntry {
 }
 
 pub struct CallsiteCache {
+    keys: [std::sync::atomic::AtomicU64; 4],
     entries: [std::sync::atomic::AtomicPtr<CallsiteEntry>; 4],
 }
 
 impl CallsiteCache {
     fn new() -> Self {
         Self {
+            keys: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
             entries: [
                 std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
                 std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
@@ -1263,9 +1270,13 @@ impl CallsiteCache {
     #[inline(always)]
     pub fn lookup(&self, class_id: u32, generation: u64) -> Option<&CallsiteEntry> {
         let preferred = (class_id as usize) & 3;
+        let packed = packed_callsite_key(class_id, generation);
         for offset in 0..4 {
-            let slot = &self.entries[(preferred + offset) & 3];
-            let ptr = slot.load(std::sync::atomic::Ordering::Relaxed);
+            let idx = (preferred + offset) & 3;
+            if self.keys[idx].load(std::sync::atomic::Ordering::Relaxed) != packed {
+                continue;
+            }
+            let ptr = self.entries[idx].load(std::sync::atomic::Ordering::Relaxed);
             if !ptr.is_null() {
                 let entry = unsafe { &*ptr };
                 if entry.class_id == class_id && entry.generation == generation {
@@ -1279,21 +1290,27 @@ impl CallsiteCache {
     pub fn store(&self, entry: CallsiteEntry) -> Result<&CallsiteEntry, CallsiteEntry> {
         let preferred = (entry.class_id as usize) & 3;
         for offset in 0..4 {
-            let slot = &self.entries[(preferred + offset) & 3];
+            let idx = (preferred + offset) & 3;
+            let slot = &self.entries[idx];
             let ptr = slot.load(std::sync::atomic::Ordering::Relaxed);
             let reclaim = ptr.is_null() || unsafe { (*ptr).generation != entry.generation || (*ptr).class_id == entry.class_id };
             if reclaim {
                 let leaked = Box::leak(Box::new(entry));
+                let packed = packed_callsite_key(leaked.class_id, leaked.generation);
                 match slot.compare_exchange(
                     ptr,
                     leaked,
                     std::sync::atomic::Ordering::Relaxed,
                     std::sync::atomic::Ordering::Relaxed,
                 ) {
-                    Ok(_) => return Ok(leaked),
+                    Ok(_) => {
+                        self.keys[idx].store(packed, std::sync::atomic::Ordering::Relaxed);
+                        return Ok(leaked);
+                    }
                     Err(existing) => {
                         let existing = unsafe { &*existing };
                         if existing.class_id == leaked.class_id && existing.generation == leaked.generation {
+                            self.keys[idx].store(packed, std::sync::atomic::Ordering::Relaxed);
                             return Ok(existing);
                         }
                         return Ok(leaked);
