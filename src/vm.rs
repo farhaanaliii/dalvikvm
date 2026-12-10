@@ -1798,6 +1798,7 @@ pub struct Vm {
     pub exception_traces: FastHashMap<ObjectId, Vec<StackFrameInfo>>,
     pub inline_cache: FastHashMap<(usize, usize), InlineCacheEntry>,
     pub method_cache: FastHashMap<u64, Vec<(Arc<str>, Arc<str>, Arc<str>, Option<Arc<str>>, ResolvedMethodTarget)>>,
+    pub callback_cache: FastHashMap<u64, Vec<CallbackEntry>>,
     pub type_compat_cache: std::cell::RefCell<FastHashMap<u64, Vec<(String, String, bool)>>>,
     pub open_files: FastHashMap<u32, std::fs::File>,
     pub interned_strings: FastHashMap<String, ObjectId>,
@@ -1924,6 +1925,27 @@ impl std::fmt::Debug for InlineTarget {
 pub struct InlineCacheEntry {
     pub class_name: Arc<str>,
     pub target: InlineTarget,
+}
+
+#[derive(Clone)]
+pub enum CallbackTarget {
+    Fast(crate::native::FastNativeFn),
+    Native(Arc<str>, u8),
+    Dex {
+        dex: Arc<DexFile>,
+        code: Arc<CodeItem>,
+        proto: Arc<ProtoId>,
+        param_slots: u16,
+        class_name: Arc<str>,
+    },
+}
+
+#[derive(Clone)]
+pub struct CallbackEntry {
+    pub class_id: u32,
+    pub method: Arc<str>,
+    pub signature: Option<Arc<str>>,
+    pub target: CallbackTarget,
 }
 
 impl Vm {
@@ -2215,6 +2237,7 @@ impl Vm {
             exception_traces: FastHashMap::default(),
             inline_cache: FastHashMap::default(),
             method_cache: FastHashMap::default(),
+            callback_cache: FastHashMap::default(),
             type_compat_cache: std::cell::RefCell::new(FastHashMap::default()),
             open_files: FastHashMap::default(),
             interned_strings: FastHashMap::default(),
@@ -3312,6 +3335,7 @@ impl Vm {
         self.class_instance_field_counts.clear();
         self.class_layouts.clear();
         self.method_cache.clear();
+        self.callback_cache.clear();
         self.inline_cache.clear();
         self.key_override_cache.clear();
         if let Ok(mut cache) = self.type_compat_cache.try_borrow_mut() {
