@@ -643,6 +643,24 @@ fn execute_method_internal(
                         data,
                     }, entry.class_id);
                     vm.return_val = id as u64;
+                    if insn.result_kind & 3 != 0 {
+                        match insn.result_kind & 3 {
+                            3 => frame.set_wide(insn.result_reg as u32, vm.return_val),
+                            _ => frame.set_reg(insn.result_reg as u32, vm.return_val as u32),
+                        }
+                        if profiling {
+                            vm.profiler.instruction_count += 1;
+                            let result_opcode = match insn.result_kind & 3 {
+                                2 => Opcode::MoveResultObject,
+                                3 => Opcode::MoveResultWide,
+                                _ => Opcode::MoveResult,
+                            };
+                            vm.profiler.opcode_counts[result_opcode as usize] += 1;
+                        }
+                        pc = next_pc + 1;
+                        insn_idx += 2;
+                        continue;
+                    }
                 }
 
                 Opcode::FillArrayData => {
@@ -1176,6 +1194,34 @@ fn execute_method_internal(
                     frame.pc = pc;
                     dispatch_invoke(vm, dex, &mut frame, pre, insn_idx, &insn)?;
                     pc = frame.pc;
+                    if pc != next_pc {
+                        if pc >= frame.code.insns.len() {
+                            break;
+                        }
+                        insn_idx = pre.pc_to_idx.get(pc).copied().unwrap_or(u32::MAX) as usize;
+                        if insn_idx >= pre.insns.len() {
+                            return Err(format!("PC out of bounds or invalid: {}", pc));
+                        }
+                        continue;
+                    }
+                    if insn.result_kind & 3 != 0 {
+                        match insn.result_kind & 3 {
+                            3 => frame.set_wide(insn.result_reg as u32, vm.return_val),
+                            _ => frame.set_reg(insn.result_reg as u32, vm.return_val as u32),
+                        }
+                        if profiling {
+                            vm.profiler.instruction_count += 1;
+                            let result_opcode = match insn.result_kind & 3 {
+                                2 => Opcode::MoveResultObject,
+                                3 => Opcode::MoveResultWide,
+                                _ => Opcode::MoveResult,
+                            };
+                            vm.profiler.opcode_counts[result_opcode as usize] += 1;
+                        }
+                        pc = next_pc + 1;
+                        insn_idx += 2;
+                        continue;
+                    }
                 }
 
                 Opcode::NegInt => {
@@ -1756,38 +1802,7 @@ fn execute_method_internal(
                 }
             }
 
-            if insn.result_kind & 3 != 0 && pc == next_pc {
-                match insn.result_kind & 3 {
-                    3 => frame.set_wide(insn.result_reg as u32, vm.return_val),
-                    _ => frame.set_reg(insn.result_reg as u32, vm.return_val as u32),
-                }
-
-                if profiling {
-                    vm.profiler.instruction_count += 1;
-                    let result_opcode = match insn.result_kind & 3 {
-                        2 => Opcode::MoveResultObject,
-                        3 => Opcode::MoveResultWide,
-                        _ => Opcode::MoveResult,
-                    };
-                    vm.profiler.opcode_counts[result_opcode as usize] += 1;
-                }
-
-                pc = next_pc + 1;
-                insn_idx += 2;
-                continue;
-            }
-
-            if pc == next_pc {
-                insn_idx += 1;
-            } else {
-                if pc >= frame.code.insns.len() {
-                    break;
-                }
-                insn_idx = pre.pc_to_idx.get(pc).copied().unwrap_or(u32::MAX) as usize;
-                if insn_idx >= pre.insns.len() {
-                    return Err(format!("PC out of bounds or invalid: {}", pc));
-                }
-            }
+            insn_idx += 1;
         }
 
         Ok(vm.return_val)
