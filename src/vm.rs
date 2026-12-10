@@ -1216,7 +1216,6 @@ pub struct Vm {
     pub call_stack: Vec<CallStackFrame>,
     pub exception_traces: FastHashMap<ObjectId, Vec<StackFrameInfo>>,
     pub inline_cache: FastHashMap<(usize, usize), InlineCacheEntry>,
-    pub register_pool: Vec<Vec<u32>>,
     pub method_cache: FastHashMap<u64, Vec<(String, String, String, Option<String>, ResolvedMethodTarget)>>,
     pub type_compat_cache: std::cell::RefCell<FastHashMap<u64, Vec<(String, String, bool)>>>,
     pub open_files: FastHashMap<u32, std::fs::File>,
@@ -1610,7 +1609,6 @@ impl Vm {
             call_stack: Vec::new(),
             exception_traces: FastHashMap::default(),
             inline_cache: FastHashMap::default(),
-            register_pool: Vec::with_capacity(64),
             method_cache: FastHashMap::default(),
             type_compat_cache: std::cell::RefCell::new(FastHashMap::default()),
             open_files: FastHashMap::default(),
@@ -3020,32 +3018,12 @@ impl Vm {
 
     #[inline]
     pub fn acquire_registers(&mut self, size: usize) -> Vec<u32> {
-        let mut best: Option<usize> = None;
-        for (i, regs) in self.register_pool.iter().enumerate() {
-            if regs.capacity() >= size {
-                best = Some(i);
-                break;
-            }
-        }
-        if let Some(i) = best {
-            let mut regs = self.register_pool.swap_remove(i);
-            regs.clear();
-            regs.resize(size, 0);
-            regs
-        } else if let Some(mut regs) = self.register_pool.pop() {
-            regs.clear();
-            regs.resize(size, 0);
-            regs
-        } else {
-            vec![0; size]
-        }
+        crate::threading::acquire_registers(size)
     }
 
     #[inline]
     pub fn release_registers(&mut self, regs: Vec<u32>) {
-        if self.register_pool.len() < 128 {
-            self.register_pool.push(regs);
-        }
+        crate::threading::release_registers(regs);
     }
 
     pub fn get_or_compute_field_slot(&mut self, class_name: &str, field_name: &str) -> Option<u32> {

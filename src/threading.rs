@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::thread::{JoinHandle, ThreadId};
 use std::time::Duration;
@@ -16,6 +16,41 @@ thread_local! {
     static GIL_DEPTH: Cell<usize> = const { Cell::new(0) };
     static CURRENT_THREAD: Cell<u32> = const { Cell::new(0) };
     static THREAD_KEY: Cell<u64> = const { Cell::new(0) };
+    static REGISTER_POOL: RefCell<Vec<Vec<u32>>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn acquire_registers(size: usize) -> Vec<u32> {
+    REGISTER_POOL.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        let mut best: Option<usize> = None;
+        for (i, regs) in pool.iter().enumerate() {
+            if regs.capacity() >= size {
+                best = Some(i);
+                break;
+            }
+        }
+        if let Some(i) = best {
+            let mut regs = pool.swap_remove(i);
+            regs.clear();
+            regs.resize(size, 0);
+            regs
+        } else if let Some(mut regs) = pool.pop() {
+            regs.clear();
+            regs.resize(size, 0);
+            regs
+        } else {
+            vec![0; size]
+        }
+    })
+}
+
+pub fn release_registers(regs: Vec<u32>) {
+    REGISTER_POOL.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        if pool.len() < 128 {
+            pool.push(regs);
+        }
+    });
 }
 
 pub fn thread_key() -> u64 {
