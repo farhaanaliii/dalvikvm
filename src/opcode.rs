@@ -452,39 +452,39 @@ impl Opcode {
 
 #[derive(Debug, Clone, Copy)]
 pub struct DecodedInsn {
-    pub opcode: Opcode,
-    pub length: usize,
-    pub arg_count: u8,
-    pub is_range: bool,
+    pub literal: i64,
     pub va: u32,
     pub vb: u32,
     pub vc: u32,
-    pub literal: i64,
     pub index: u32,
-    pub arg_regs: [u16; 5],
     pub target_pc: u32,
     pub target_idx: u32,
+    pub arg_regs: [u16; 5],
     pub result_reg: u16,
+    pub opcode: Opcode,
+    pub length: u8,
+    pub arg_count: u8,
     pub result_kind: u8,
 }
+
+const _: () = assert!(std::mem::size_of::<DecodedInsn>() <= 48);
 
 impl DecodedInsn {
     #[inline(always)]
     pub fn new(opcode: Opcode, length: usize, va: u32, vb: u32, vc: u32) -> Self {
         Self {
-            opcode,
-            length,
-            arg_count: 0,
-            is_range: false,
+            literal: 0,
             va,
             vb,
             vc,
-            literal: 0,
             index: 0,
-            arg_regs: [0; 5],
             target_pc: 0,
             target_idx: u32::MAX,
+            arg_regs: [0; 5],
             result_reg: 0,
+            opcode,
+            length: length as u8,
+            arg_count: 0,
             result_kind: match opcode {
                 Opcode::InvokeStatic => 4,
                 Opcode::InvokeStaticRange => 4 | 16,
@@ -517,7 +517,7 @@ impl DecodedInsn {
 
     #[inline(always)]
     pub fn with_range(mut self, count: u8, start_reg: u16) -> Self {
-        self.is_range = true;
+        self.result_kind |= 16;
         self.arg_count = count;
         self.arg_regs[0] = start_reg;
         self
@@ -525,7 +525,7 @@ impl DecodedInsn {
 
     #[inline(always)]
     pub fn get_arg(&self, idx: usize) -> u32 {
-        if self.is_range {
+        if self.result_kind & 16 != 0 {
             (self.arg_regs[0] as u32) + (idx as u32)
         } else {
             self.arg_regs[idx] as u32
@@ -1385,7 +1385,7 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
             Ok(insn) => {
                 pc_to_idx[pc] = decoded.len() as u32;
                 insn_pcs.push(pc);
-                let len = insn.length;
+                let len = insn.length as usize;
                 decoded.push(insn);
                 pc += len.max(1);
             }
@@ -1421,18 +1421,12 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
 
         if produces_result {
             let next = decoded[i + 1];
-            decoded[i].result_kind = match next.opcode {
+            decoded[i].result_kind = (decoded[i].result_kind & !3) | match next.opcode {
                 Opcode::MoveResult => 1,
                 Opcode::MoveResultObject => 2,
                 Opcode::MoveResultWide => 3,
                 _ => 0,
-            } | match decoded[i].opcode {
-                Opcode::InvokeStatic | Opcode::InvokeStaticRange => 4,
-                Opcode::InvokeVirtual | Opcode::InvokeInterface => 8,
-                Opcode::InvokeVirtualRange | Opcode::InvokeInterfaceRange => 8 | 16,
-                Opcode::InvokeDirectRange | Opcode::InvokeSuperRange => 16,
-                _ => 0,
-            } | if decoded[i].opcode == Opcode::InvokeStaticRange { 16 } else { 0 };
+            };
             decoded[i].result_reg = next.va as u16;
         }
     }

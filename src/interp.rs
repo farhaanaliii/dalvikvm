@@ -447,7 +447,7 @@ fn execute_method_internal(
             let insn = &pre.insns[insn_idx];
             let pc_before = frame.pc;
             fault_pc = pc_before;
-            let next_pc = pc_before + insn.length;
+            let next_pc = pc_before + insn.length as usize;
             frame.pc = next_pc;
 
             if vm.profiling {
@@ -2140,7 +2140,7 @@ fn execute_target(
                 vm.return_val = res?;
                 return Ok(());
             }
-            vm.update_top_pc(frame.pc.saturating_sub(insn.length));
+            vm.update_top_pc(frame.pc.saturating_sub(insn.length as usize));
             match execute_method_nested(
                 vm,
                 target_dex,
@@ -2160,7 +2160,7 @@ fn execute_target(
                             Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
                             _ => "Ljava/lang/Throwable;".to_string(),
                         };
-                        let invoke_pc = frame.pc.saturating_sub(insn.length);
+                        let invoke_pc = frame.pc.saturating_sub(insn.length as usize);
                         if let Some(target_pc) = find_catch_handler(dex, frame.code, invoke_pc, &ex_class) {
                             frame.pc = target_pc;
                             return Ok(());
@@ -2175,7 +2175,7 @@ fn execute_target(
                 vm.profiler.native_invocations += 1;
                 vm.profiler.fast_native_invocations += 1;
             }
-            vm.update_top_pc(frame.pc.saturating_sub(insn.length));
+            vm.update_top_pc(frame.pc.saturating_sub(insn.length as usize));
             match (func)(vm, call_args) {
                 Ok(res) => {
                     if let Some(val) = res {
@@ -2195,7 +2195,7 @@ fn execute_target(
                     let ex_id = vm.alloc_instance(&dex_name, fields.into());
                     vm.record_exception_trace(ex_id);
                     vm.caught_exception = Some(ex_id);
-                    let invoke_pc = frame.pc.saturating_sub(insn.length);
+                    let invoke_pc = frame.pc.saturating_sub(insn.length as usize);
                     if let Some(target_pc) = find_catch_handler(dex, frame.code, invoke_pc, &dex_name) {
                         frame.pc = target_pc;
                         return Ok(());
@@ -2213,7 +2213,7 @@ fn execute_target(
             if vm.profiling {
                 vm.profiler.generic_native_invocations += 1;
             }
-            vm.update_top_pc(frame.pc.saturating_sub(insn.length));
+            vm.update_top_pc(frame.pc.saturating_sub(insn.length as usize));
             match crate::native::invoke_native_routed(vm, nat_class, target_method, shorty, target_sig, is_static, call_args, *route) {
                 Ok(res) => {
                     if let Some(val) = res {
@@ -2232,7 +2232,7 @@ fn execute_target(
                     fields.insert("detailMessage".to_string(), msg_id);
                     let ex_id = vm.alloc_instance(&dex_name, fields.into());
                     vm.caught_exception = Some(ex_id);
-                    let invoke_pc = frame.pc.saturating_sub(insn.length);
+                    let invoke_pc = frame.pc.saturating_sub(insn.length as usize);
                     if let Some(target_pc) = find_catch_handler(dex, frame.code, invoke_pc, &dex_name) {
                         frame.pc = target_pc;
                         return Ok(());
@@ -2326,7 +2326,7 @@ fn dispatch_invoke(
     }
 
     if is_polymorphic && !call_args.is_empty() && call_args[0] == 0 {
-        let invoke_pc = frame.pc.saturating_sub(insn.length);
+        let invoke_pc = frame.pc.saturating_sub(insn.length as usize);
         vm.update_top_pc(invoke_pc);
         let clean_target_class = clean_class_name(target_class).replace('/', ".");
         let clean_caller_class = clean_class_name(frame.class_name).replace('/', ".");
