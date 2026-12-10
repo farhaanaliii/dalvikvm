@@ -371,6 +371,28 @@ pub fn execute_method(
     res
 }
 
+#[inline(always)]
+fn execute_method_nested(
+    vm: &mut Vm,
+    dex: &DexFile,
+    class_name: &str,
+    method_name: &str,
+    proto: &ProtoId,
+    code: &CodeItem,
+    args: &[u32],
+) -> Result<u64, String> {
+    if vm.call_depth > vm.max_stack_depth {
+        return Err(format!("StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name));
+    }
+    vm.push_frame(class_name, method_name, code.debug_info_off);
+    if vm.verbose.class {
+        eprintln!("[Invoke {} {}.{}]", vm.call_depth, class_name, method_name);
+    }
+    let res = execute_method_internal(vm, dex, class_name, method_name, proto, code, args);
+    vm.pop_frame();
+    res
+}
+
 fn execute_method_internal(
     vm: &mut Vm,
     dex: &DexFile,
@@ -1944,7 +1966,14 @@ fn try_inline_tiny(vm: &mut Vm, dex: &DexFile, code: &CodeItem, call_args: &[u32
         return None;
     }
     let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns));
+    if let Some(plan) = pre.tiny_plan.get().filter(|plan| plan.generation == vm.cache_tag) {
+        if !plan.supported {
+            return None;
+        }
+        return run_tiny_plan(vm, dex, code, pre, plan, call_args);
+    }
     if pre.insns.is_empty() || pre.insns.len() > 4 {
+        pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, slots: [u32::MAX; 4] });
         return None;
     }
     let supported = pre.insns.iter().all(|insn| matches!(insn.opcode,
@@ -1958,8 +1987,28 @@ fn try_inline_tiny(vm: &mut Vm, dex: &DexFile, code: &CodeItem, call_args: &[u32
         | Opcode::Sget | Opcode::SgetObject | Opcode::SgetBoolean | Opcode::SgetByte | Opcode::SgetChar | Opcode::SgetShort
         | Opcode::SgetWide | Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide));
     if !supported || !matches!(pre.insns.last().map(|i| i.opcode), Some(Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide)) {
+        pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, slots: [u32::MAX; 4] });
         return None;
     }
+    let mut slots = [u32::MAX; 4];
+    for (i, insn) in pre.insns.iter().enumerate() {
+        if matches!(insn.opcode, Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort | Opcode::IgetWide | Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide) {
+            match field_slot(vm, dex, insn.index) {
+                Ok(slot) => slots[i] = slot,
+                Err(e) => return Some(Err(e)),
+            }
+            if slots[i] == u32::MAX && matches!(insn.opcode, Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide) {
+                pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, slots });
+                return None;
+            }
+        }
+    }
+    let plan = pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: true, slots });
+    run_tiny_plan(vm, dex, code, pre, plan, call_args)
+}
+
+#[inline(always)]
+fn run_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode, plan: &crate::opcode::TinyPlan, call_args: &[u32]) -> Option<Result<u64, String>> {
     let mut regs = [0u32; 64];
     let start = (code.registers_size as usize).saturating_sub(code.ins_size as usize);
     for (i, &arg) in call_args.iter().enumerate() {
@@ -1967,7 +2016,7 @@ fn try_inline_tiny(vm: &mut Vm, dex: &DexFile, code: &CodeItem, call_args: &[u32
             regs[start + i] = arg;
         }
     }
-    for insn in &pre.insns {
+    for (insn_idx, insn) in pre.insns.iter().enumerate() {
         match insn.opcode {
             Opcode::Nop => {}
             Opcode::Move | Opcode::MoveObject | Opcode::MoveFrom16 | Opcode::MoveObjectFrom16 | Opcode::Move16 | Opcode::MoveObject16 => {
@@ -1986,10 +2035,7 @@ fn try_inline_tiny(vm: &mut Vm, dex: &DexFile, code: &CodeItem, call_args: &[u32
             }
             Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort => {
                 let obj_id = regs[insn.vb as usize];
-                let slot = match field_slot(vm, dex, insn.index) {
-                    Ok(s) => s,
-                    Err(e) => return Some(Err(e)),
-                };
+                let slot = plan.slots[insn_idx];
                 let mut val = if slot != u32::MAX { vm.heap.get_slot(obj_id, slot as usize).unwrap_or(0) } else { 0 };
                 if val == 0 && slot == u32::MAX {
                     if let Some((_, _, field_name)) = dex.get_field(insn.index) {
@@ -2002,10 +2048,7 @@ fn try_inline_tiny(vm: &mut Vm, dex: &DexFile, code: &CodeItem, call_args: &[u32
             }
             Opcode::IgetWide => {
                 let obj_id = regs[insn.vb as usize];
-                let slot = match field_slot(vm, dex, insn.index) {
-                    Ok(s) => s,
-                    Err(e) => return Some(Err(e)),
-                };
+                let slot = plan.slots[insn_idx];
                 let (mut low, mut high) = if slot != u32::MAX {
                     (vm.heap.get_slot(obj_id, slot as usize).unwrap_or(0), vm.heap.get_slot(obj_id, slot as usize + 1).unwrap_or(0))
                 } else {
@@ -2024,10 +2067,7 @@ fn try_inline_tiny(vm: &mut Vm, dex: &DexFile, code: &CodeItem, call_args: &[u32
             }
             Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort => {
                 let obj_id = regs[insn.vb as usize];
-                let slot = match field_slot(vm, dex, insn.index) {
-                    Ok(s) => s,
-                    Err(e) => return Some(Err(e)),
-                };
+                let slot = plan.slots[insn_idx];
                 if slot == u32::MAX {
                     return None;
                 }
@@ -2035,10 +2075,7 @@ fn try_inline_tiny(vm: &mut Vm, dex: &DexFile, code: &CodeItem, call_args: &[u32
             }
             Opcode::IputWide => {
                 let obj_id = regs[insn.vb as usize];
-                let slot = match field_slot(vm, dex, insn.index) {
-                    Ok(s) => s,
-                    Err(e) => return Some(Err(e)),
-                };
+                let slot = plan.slots[insn_idx];
                 if slot == u32::MAX {
                     return None;
                 }
@@ -2100,7 +2137,7 @@ fn execute_target(
                 return Ok(());
             }
             vm.update_top_pc(frame.pc.saturating_sub(insn.length));
-            match execute_method(
+            match execute_method_nested(
                 vm,
                 target_dex,
                 actual_class,
