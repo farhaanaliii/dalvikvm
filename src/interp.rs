@@ -748,7 +748,7 @@ fn execute_method_internal(
                             };
                             vm.profiler.opcode_counts[result_opcode as usize] += 1;
                         }
-                        pc = next_pc + 1;
+                        pc = next_pc + insn.vc as usize;
                         insn_idx += 2;
                         continue;
                     }
@@ -848,8 +848,8 @@ fn execute_method_internal(
                     };
 
                     if let Some(target_pc) = find_catch_handler(dex, frame.code, pc_before, &ex_class) {
-                        pc = target_pc;
                         insn_idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
+                        pc = pre.insn_pcs.get(insn_idx).copied().unwrap_or(target_pc as u32) as usize;
                         continue;
                     }
 
@@ -883,8 +883,8 @@ fn execute_method_internal(
                     };
                     if target_offset != 0 {
                         let target_pc = (pc_before as i64 + target_offset as i64) as usize;
-                        pc = target_pc;
                         insn_idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
+                        pc = pre.insn_pcs.get(insn_idx).copied().unwrap_or(target_pc as u32) as usize;
                         continue;
                     }
                 }
@@ -916,8 +916,8 @@ fn execute_method_internal(
                     }
                     if let Some(target_offset) = matched_target {
                         let target_pc = (pc_before as i64 + target_offset as i64) as usize;
-                        pc = target_pc;
                         insn_idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
+                        pc = pre.insn_pcs.get(insn_idx).copied().unwrap_or(target_pc as u32) as usize;
                         continue;
                     }
                 }
@@ -1290,6 +1290,9 @@ fn execute_method_internal(
                             break;
                         }
                         insn_idx = pre.pc_to_idx.get(pc).copied().unwrap_or(u32::MAX) as usize;
+                        if insn_idx < pre.insn_pcs.len() {
+                            pc = pre.insn_pcs[insn_idx] as usize;
+                        }
                         if insn_idx >= pre.insns.len() {
                             return Err(format!("PC out of bounds or invalid: {}", pc));
                         }
@@ -1309,7 +1312,7 @@ fn execute_method_internal(
                             };
                             vm.profiler.opcode_counts[result_opcode as usize] += 1;
                         }
-                        pc = next_pc + 1;
+                        pc = next_pc + insn.vc as usize;
                         insn_idx += 2;
                         continue;
                     }
@@ -2771,8 +2774,9 @@ fn throw_new_exception(
     vm.caught_exception = Some(ex_id);
     vm.record_exception_trace(ex_id);
     if let Some(target_pc) = find_catch_handler(dex, frame.code, pc_before, ex_desc) {
-        frame.pc = target_pc;
-        return Ok(pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize);
+        let idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
+        frame.pc = pre.insn_pcs.get(idx).copied().unwrap_or(target_pc as u32) as usize;
+        return Ok(idx);
     }
     let formatted = vm.format_exception(ex_id);
     Err(if !formatted.is_empty() {

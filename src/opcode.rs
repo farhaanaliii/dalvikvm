@@ -1417,36 +1417,50 @@ pub struct PredecodedCode {
     pub type_caches: Box<[TypeCache]>,
     pub alloc_caches: Box<[BakedCell<AllocEntry>]>,
     pub field_slots: Box<[FieldSlotCell]>,
+    pub insn_pcs: Box<[u32]>,
+    pub max_reg: u32,
     pub tiny_plan: BakedCell<TinyPlan>,
 }
 
 pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
-    let mut decoded = Vec::new();
+    let mut decoded: Vec<DecodedInsn> = Vec::new();
     let mut pc_to_idx = vec![u32::MAX; insns.len()];
-    let mut insn_pcs = Vec::new();
+    let mut insn_pcs: Vec<u32> = Vec::new();
     let mut pc = 0usize;
     while pc < insns.len() {
         match decode_insn(insns, pc) {
             Ok(insn) => {
-                pc_to_idx[pc] = decoded.len() as u32;
-                insn_pcs.push(pc);
                 let len = insn.length as usize;
-                decoded.push(insn);
+                if matches!(insn.opcode, Opcode::Nop | Opcode::CheckCast)
+                    && !decoded.is_empty()
+                    && decoded.last().unwrap().length as usize + len <= u8::MAX as usize
+                {
+                    pc_to_idx[pc] = decoded.len() as u32;
+                    decoded.last_mut().unwrap().length += insn.length;
+                } else {
+                    pc_to_idx[pc] = decoded.len() as u32;
+                    insn_pcs.push(pc as u32);
+                    decoded.push(insn);
+                }
                 pc += len.max(1);
             }
             Err(_) => break,
         }
     }
     for (i, insn) in decoded.iter_mut().enumerate() {
-        let cur_pc = insn_pcs[i];
+        let cur_pc = insn_pcs[i] as usize;
         let target_pc = (cur_pc as i64 + insn.literal) as usize;
-        if matches!(insn.opcode, Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 | Opcode::IfEq | Opcode::IfNe | Opcode::IfLt | Opcode::IfGe | Opcode::IfGt | Opcode::IfLe | Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez) {
-            insn.index = target_pc as u32;
-        }
         if target_pc < pc_to_idx.len() {
             insn.target_idx = pc_to_idx[target_pc];
         } else {
             insn.target_idx = u32::MAX;
+        }
+        if matches!(insn.opcode, Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 | Opcode::IfEq | Opcode::IfNe | Opcode::IfLt | Opcode::IfGe | Opcode::IfGt | Opcode::IfLe | Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez) {
+            insn.index = if (insn.target_idx as usize) < insn_pcs.len() {
+                insn_pcs[insn.target_idx as usize]
+            } else {
+                target_pc as u32
+            };
         }
     }
     for i in 0..decoded.len().saturating_sub(1) {
@@ -1475,6 +1489,14 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
                 _ => 0,
             };
             decoded[i].result_reg = next.va;
+            decoded[i].vc = next.length as u16;
+        }
+    }
+    let mut max_reg = 0u32;
+    for insn in &decoded {
+        max_reg = max_reg.max(insn.va as u32).max(insn.vb as u32).max(insn.vc as u32).max(insn.result_reg as u32);
+        for i in 0..insn.arg_count as usize {
+            max_reg = max_reg.max(insn.get_arg(i));
         }
     }
 
@@ -1492,6 +1514,8 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
         type_caches,
         alloc_caches,
         field_slots,
+        insn_pcs: insn_pcs.into_boxed_slice(),
+        max_reg,
         tiny_plan: BakedCell::new(),
     }
 }
