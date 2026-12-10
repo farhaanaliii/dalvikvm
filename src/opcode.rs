@@ -464,6 +464,8 @@ pub struct DecodedInsn {
     pub arg_regs: [u16; 5],
     pub target_pc: u32,
     pub target_idx: u32,
+    pub result_reg: u16,
+    pub result_kind: u8,
 }
 
 impl DecodedInsn {
@@ -482,6 +484,8 @@ impl DecodedInsn {
             arg_regs: [0; 5],
             target_pc: 0,
             target_idx: u32::MAX,
+            result_reg: 0,
+            result_kind: 0,
         }
     }
 
@@ -1288,6 +1292,35 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
             insn.target_idx = u32::MAX;
         }
     }
+    for i in 0..decoded.len().saturating_sub(1) {
+        let produces_result = matches!(
+            decoded[i].opcode,
+            Opcode::InvokeVirtual
+                | Opcode::InvokeSuper
+                | Opcode::InvokeDirect
+                | Opcode::InvokeStatic
+                | Opcode::InvokeInterface
+                | Opcode::InvokeVirtualRange
+                | Opcode::InvokeSuperRange
+                | Opcode::InvokeDirectRange
+                | Opcode::InvokeStaticRange
+                | Opcode::InvokeInterfaceRange
+                | Opcode::FilledNewArray
+                | Opcode::FilledNewArrayRange
+        );
+
+        if produces_result {
+            let next = decoded[i + 1];
+            decoded[i].result_kind = match next.opcode {
+                Opcode::MoveResult => 1,
+                Opcode::MoveResultObject => 2,
+                Opcode::MoveResultWide => 3,
+                _ => 0,
+            };
+            decoded[i].result_reg = next.va as u16;
+        }
+    }
+
     let count = decoded.len();
     let static_targets = (0..count).map(|_| std::sync::OnceLock::new()).collect();
     let callsite_caches = (0..count).map(|_| CallsiteCache::new()).collect();

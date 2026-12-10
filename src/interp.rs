@@ -1747,6 +1747,27 @@ fn execute_method_internal(
                 }
             }
 
+            if insn.result_kind != 0 && frame.pc == next_pc {
+                match insn.result_kind {
+                    3 => frame.set_wide(insn.result_reg as u32, vm.return_val),
+                    _ => frame.set_reg(insn.result_reg as u32, vm.return_val as u32),
+                }
+
+                if vm.profiling {
+                    vm.profiler.instruction_count += 1;
+                    let result_opcode = match insn.result_kind {
+                        2 => Opcode::MoveResultObject,
+                        3 => Opcode::MoveResultWide,
+                        _ => Opcode::MoveResult,
+                    };
+                    vm.profiler.opcode_counts[result_opcode as usize] += 1;
+                }
+
+                frame.pc = next_pc + 1;
+                insn_idx += 2;
+                continue;
+            }
+
             if frame.pc == next_pc {
                 insn_idx += 1;
             } else {
