@@ -723,7 +723,7 @@ fn append_to_buffer(ctx: &mut NativeContext, sb_id: u32, text: &str) {
         }
         _ => String::new(),
     };
-    let new_id = ctx.vm.heap.alloc_string(&format!("{}{}", cur, text));
+    let new_id = ctx.vm.heap.alloc_string_owned(format!("{}{}", cur, text));
     set_field(ctx.vm, sb_id, "value", new_id);
 }
 

@@ -1815,7 +1815,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 6 => "HALF_EVEN",
                 _ => "UNNECESSARY",
             };
-            let id = ctx.vm.heap.alloc_string(&format!("precision={} roundingMode={}", p, name));
+            let id = ctx.vm.heap.alloc_string_owned(format!("precision={} roundingMode={}", p, name));
             Some(Ok(Some(id as u64)))
         }
         ("java/math/MathContext", "equals") => {

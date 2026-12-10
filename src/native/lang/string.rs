@@ -887,7 +887,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let off = offset.min(chars.len());
             chars.splice(off..off, ins_chars);
             let new_str = String::from_utf16_lossy(&chars);
-            let new_str_id = ctx.vm.heap.alloc_string(&new_str);
+            let new_str_id = ctx.vm.heap.alloc_string_owned(new_str);
             let class_name = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { class_name, .. }) => Some(class_name.clone()),
                 _ => None,
@@ -979,7 +979,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 extended.resize(new_len, 0);
                 s = String::from_utf16_lossy(&extended);
             }
-            let str_id = ctx.vm.heap.alloc_string(&s);
+            let str_id = ctx.vm.heap.alloc_string_owned(s);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("value".to_string(), str_id);
             }
@@ -1024,7 +1024,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             units.drain(start as usize..end_clamped as usize);
             let s = String::from_utf16_lossy(&units);
-            let str_id = ctx.vm.heap.alloc_string(&s);
+            let str_id = ctx.vm.heap.alloc_string_owned(s);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("value".to_string(), str_id);
             }
@@ -1047,7 +1047,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             units.remove(index as usize);
             let s = String::from_utf16_lossy(&units);
-            let str_id = ctx.vm.heap.alloc_string(&s);
+            let str_id = ctx.vm.heap.alloc_string_owned(s);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("value".to_string(), str_id);
             }
@@ -1071,7 +1071,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             units[index as usize] = ch;
             let s = String::from_utf16_lossy(&units);
-            let str_id = ctx.vm.heap.alloc_string(&s);
+            let str_id = ctx.vm.heap.alloc_string_owned(s);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("value".to_string(), str_id);
             }
@@ -1223,7 +1223,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: begin {}, end {}, length {}", start, end, units.len())));
             }
             let s = String::from_utf16_lossy(&units[start as usize..end as usize]);
-            let str_id = ctx.vm.heap.alloc_string(&s);
+            let str_id = ctx.vm.heap.alloc_string_owned(s);
             Some(ctx.ok_val(str_id as u64))
         }
         ("java/lang/StringBuilder", "codePointAt") | ("java/lang/StringBuffer", "codePointAt") => {
@@ -1464,7 +1464,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         }
                         _ => String::new(),
                     };
-                    let id = ctx.vm.heap.alloc_string(&s);
+                    let id = ctx.vm.heap.alloc_string_owned(s);
                     return Some(ctx.ok_val(id as u64));
                 }
             }
@@ -1489,7 +1489,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     },
                     _ => String::new(),
                 };
-                let id = ctx.vm.heap.alloc_string(&s);
+                let id = ctx.vm.heap.alloc_string_owned(s);
                 return Some(ctx.ok_val(id as u64));
             }
             if ctx.shorty == "LL" || ctx.shorty.starts_with("LL") {

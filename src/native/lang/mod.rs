@@ -1475,7 +1475,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if name_id == 0 {
                 let count = ctx.vm.get_static_field("java/lang/Thread", "__threadCount") + 1;
                 ctx.vm.set_static_field("java/lang/Thread", "__threadCount", count);
-                name_id = ctx.vm.heap.alloc_string(&format!("Thread-{}", count));
+                name_id = ctx.vm.heap.alloc_string_owned(format!("Thread-{}", count));
             }
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("name".to_string(), name_id);

@@ -1807,7 +1807,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
                 _ => String::new(),
             };
-            let new_id = ctx.vm.heap.alloc_string(&format!("{}{}", cur, addition));
+            let new_id = ctx.vm.heap.alloc_string_owned(format!("{}{}", cur, addition));
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(sb_id) {
                 fields.insert("value".to_string(), new_id);
             }
@@ -1835,7 +1835,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
                 _ => String::new(),
             };
-            let new_id = ctx.vm.heap.alloc_string(&format!("{}{}", cur, tail));
+            let new_id = ctx.vm.heap.alloc_string_owned(format!("{}{}", cur, tail));
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(sb_id) {
                 fields.insert("value".to_string(), new_id);
             }
@@ -2726,7 +2726,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if !part_ids.is_empty() {
                 let other_delim = ctx.vm.heap.get_string(other_delim_id).unwrap_or("").to_string();
                 let parts: Vec<String> = part_ids.iter().map(|&id| ctx.vm.heap.get_string(id).unwrap_or("").to_string()).collect();
-                let merged_id = ctx.vm.heap.alloc_string(&parts.join(&other_delim));
+                let merged_id = ctx.vm.heap.alloc_string_owned(parts.join(&other_delim));
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                     let size = fields.get("_size").copied().unwrap_or(0);
                     fields.insert(format!("part_{}", size), merged_id);
