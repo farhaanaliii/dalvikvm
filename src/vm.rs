@@ -696,6 +696,10 @@ impl Heap {
         self.alloc(DalvikObject::String(s.to_string()))
     }
 
+    pub fn alloc_string_owned(&mut self, s: String) -> ObjectId {
+        self.alloc(DalvikObject::String(s))
+    }
+
     pub fn append_to_string(&mut self, dst_id: ObjectId, src_id: ObjectId) -> bool {
         if dst_id == 0 {
             return false;

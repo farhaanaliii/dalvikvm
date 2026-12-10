@@ -421,7 +421,7 @@ fn fast_hash_set_contains(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Stri
 
 fn fast_string_length(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
-    let len = vm.heap.get_string(this_id).map(|s| s.encode_utf16().count()).unwrap_or(0);
+    let len = vm.heap.get_string(this_id).map(|s| if s.is_ascii() { s.len() } else { s.encode_utf16().count() }).unwrap_or(0);
     Ok(Some(len as u64))
 }
 
@@ -435,11 +435,13 @@ fn fast_string_char_at(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String>
         }
         return Ok(Some(s.as_bytes()[idx as usize] as u64));
     }
-    let units: Vec<u16> = s.encode_utf16().collect();
-    if idx < 0 || idx as usize >= units.len() {
+    if idx < 0 {
         return Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx));
     }
-    Ok(Some(units[idx as usize] as u64))
+    match s.encode_utf16().nth(idx as usize) {
+        Some(unit) => Ok(Some(unit as u64)),
+        None => Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx)),
+    }
 }
 
 fn fast_string_code_point_at(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
@@ -452,14 +454,21 @@ fn fast_string_code_point_at(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, S
         }
         return Ok(Some(s.as_bytes()[idx as usize] as u64));
     }
-    let units: Vec<u16> = s.encode_utf16().collect();
-    if idx < 0 || idx as usize >= units.len() {
+    if idx < 0 {
         return Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx));
     }
-    let first = units[idx as usize];
-    if (0xD800..0xDC00).contains(&first) && idx as usize + 1 < units.len() && (0xDC00..0xE000).contains(&units[idx as usize + 1]) {
-        let cp = 0x10000 + (((first as u32 - 0xD800) << 10) | (units[idx as usize + 1] as u32 - 0xDC00));
-        return Ok(Some(cp as u64));
+    let mut units = s.encode_utf16().skip(idx as usize);
+    let first = match units.next() {
+        Some(unit) => unit,
+        None => return Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx)),
+    };
+    if (0xD800..0xDC00).contains(&first) {
+        if let Some(second) = units.next() {
+            if (0xDC00..0xE000).contains(&second) {
+                let cp = 0x10000 + (((first as u32 - 0xD800) << 10) | (second as u32 - 0xDC00));
+                return Ok(Some(cp as u64));
+            }
+        }
     }
     Ok(Some(first as u64))
 }
@@ -514,8 +523,14 @@ fn fast_string_hash_code(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Strin
     let h = match vm.heap.get_string(this_id) {
         Some(s) => {
             let mut hash: i32 = 0;
-            for ch in s.encode_utf16() {
-                hash = hash.wrapping_mul(31).wrapping_add(ch as i32);
+            if s.is_ascii() {
+                for &b in s.as_bytes() {
+                    hash = hash.wrapping_mul(31).wrapping_add(b as i32);
+                }
+            } else {
+                for ch in s.encode_utf16() {
+                    hash = hash.wrapping_mul(31).wrapping_add(ch as i32);
+                }
             }
             hash as u32
         }
@@ -558,7 +573,7 @@ fn fast_string_builder_length(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, 
     let this_id = args.first().copied().unwrap_or(0);
     let len = if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
         if let Some(&str_id) = fields.get("value") {
-            vm.heap.get_string(str_id).map(|s| s.encode_utf16().count()).unwrap_or(0)
+            vm.heap.get_string(str_id).map(|s| if s.is_ascii() { s.len() } else { s.encode_utf16().count() }).unwrap_or(0)
         } else {
             0
         }
@@ -576,7 +591,7 @@ fn fast_string_builder_to_string(vm: &mut Vm, args: &[u32]) -> Result<Option<u64
     } else {
         String::new()
     };
-    let result_id = vm.heap.alloc_string(&text);
+    let result_id = vm.heap.alloc_string_owned(text);
     Ok(Some(result_id as u64))
 }
 
@@ -709,7 +724,7 @@ fn fast_string_builder_append_string(vm: &mut Vm, args: &[u32]) -> Result<Option
     } else {
         "null".to_string()
     };
-    let new_str_id = vm.heap.alloc_string(&init);
+    let new_str_id = vm.heap.alloc_string_owned(init);
     set_builder_value(vm, this_id, new_str_id);
     Ok(Some(this_id as u64))
 }
@@ -729,7 +744,7 @@ fn fast_string_builder_append_char(vm: &mut Vm, args: &[u32]) -> Result<Option<u
 
     let mut s = String::with_capacity(4);
     s.push(ch);
-    let new_str_id = vm.heap.alloc_string(&s);
+    let new_str_id = vm.heap.alloc_string_owned(s);
     set_builder_value(vm, this_id, new_str_id);
     Ok(Some(this_id as u64))
 }

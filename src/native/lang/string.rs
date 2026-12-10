@@ -743,7 +743,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 16 + init_str.encode_utf16().count() as u32
             };
-            let str_id = ctx.vm.heap.alloc_string(&init_str);
+            let str_id = ctx.vm.heap.alloc_string_owned(init_str);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("value".to_string(), str_id);
                 fields.insert("_capacity".to_string(), capacity);
@@ -1089,7 +1089,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 String::new()
             };
             let reversed: String = cur.chars().rev().collect();
-            let str_id = ctx.vm.heap.alloc_string(&reversed);
+            let str_id = ctx.vm.heap.alloc_string_owned(reversed);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("value".to_string(), str_id);
             }
@@ -1121,7 +1121,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 String::new()
             };
-            let result_id = ctx.vm.heap.alloc_string(&text);
+            let result_id = ctx.vm.heap.alloc_string_owned(text);
             Some(ctx.ok_val(result_id as u64))
         }
         ("java/lang/StringBuilder", "appendCodePoint") | ("java/lang/StringBuffer", "appendCodePoint") => {
@@ -1419,7 +1419,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 String::new()
             };
-            let str_id = ctx.vm.heap.alloc_string(&init_str);
+            let str_id = ctx.vm.heap.alloc_string_owned(init_str);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("value".to_string(), str_id);
             }
@@ -1513,7 +1513,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             }
             let text = format_arg(ctx.vm, ctx.shorty, ctx.args);
-            let id = ctx.vm.heap.alloc_string(&text);
+            let id = ctx.vm.heap.alloc_string_owned(text);
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/String", "toString") => {
@@ -1543,7 +1543,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Ok(f) => f,
                 Err(e) => return Some(Err(e)),
             };
-            let id = ctx.vm.heap.alloc_string(&formatted);
+            let id = ctx.vm.heap.alloc_string_owned(formatted);
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/String", "codePointBefore") => {
@@ -1714,13 +1714,24 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/lang/String", "substring") => {
             let this_id = ctx.arg(0);
             let start = ctx.arg(1) as i32;
-            let units: Vec<u16> = ctx.vm.heap.get_string(this_id).map(|s| s.encode_utf16().collect()).unwrap_or_default();
+            let src = ctx.vm.heap.get_string(this_id).unwrap_or("");
+            if src.is_ascii() {
+                let len = src.len() as i32;
+                let end = if ctx.args.len() > 2 { ctx.arg(2) as i32 } else { len };
+                if start < 0 || end > len || start > end {
+                    return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: begin {}, end {}, length {}", start, end, len)));
+                }
+                let sub = src[start as usize..end as usize].to_string();
+                let id = ctx.vm.heap.alloc_string_owned(sub);
+                return Some(ctx.ok_val(id as u64));
+            }
+            let units: Vec<u16> = src.encode_utf16().collect();
             let end = if ctx.args.len() > 2 { ctx.arg(2) as i32 } else { units.len() as i32 };
             if start < 0 || end > units.len() as i32 || start > end {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: begin {}, end {}, length {}", start, end, units.len())));
             }
             let sub = String::from_utf16_lossy(&units[start as usize..end as usize]);
-            let id = ctx.vm.heap.alloc_string(&sub);
+            let id = ctx.vm.heap.alloc_string_owned(sub);
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/String", "getBytes") => {
@@ -1740,25 +1751,25 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 .get_string(this_id)
                 .map(|s| s.trim().to_string())
                 .unwrap_or_default();
-            let id = ctx.vm.heap.alloc_string(&trimmed);
+            let id = ctx.vm.heap.alloc_string_owned(trimmed);
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/String", "strip") => {
             let this_id = ctx.arg(0);
             let out = ctx.vm.heap.get_string(this_id).map(|s| s.trim_matches(|c: char| c.is_whitespace()).to_string()).unwrap_or_default();
-            let id = ctx.vm.heap.alloc_string(&out);
+            let id = ctx.vm.heap.alloc_string_owned(out);
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/String", "stripLeading") => {
             let this_id = ctx.arg(0);
             let out = ctx.vm.heap.get_string(this_id).map(|s| s.trim_start_matches(|c: char| c.is_whitespace()).to_string()).unwrap_or_default();
-            let id = ctx.vm.heap.alloc_string(&out);
+            let id = ctx.vm.heap.alloc_string_owned(out);
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/String", "stripTrailing") => {
             let this_id = ctx.arg(0);
             let out = ctx.vm.heap.get_string(this_id).map(|s| s.trim_end_matches(|c: char| c.is_whitespace()).to_string()).unwrap_or_default();
-            let id = ctx.vm.heap.alloc_string(&out);
+            let id = ctx.vm.heap.alloc_string_owned(out);
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/String", "concat") => {
@@ -1769,7 +1780,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             let base = ctx.vm.heap.get_string(this_id).unwrap_or("").to_string();
             let other = ctx.vm.heap.get_string(other_id).unwrap_or("");
-            let id = ctx.vm.heap.alloc_string(&format!("{}{}", base, other));
+            let id = ctx.vm.heap.alloc_string_owned(format!("{}{}", base, other));
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/String", "toLowerCase") => {
@@ -1780,7 +1791,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 .get_string(this_id)
                 .map(|s| s.to_lowercase())
                 .unwrap_or_default();
-            let id = ctx.vm.heap.alloc_string(&lower);
+            let id = ctx.vm.heap.alloc_string_owned(lower);
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/String", "toUpperCase") => {
@@ -1791,7 +1802,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 .get_string(this_id)
                 .map(|s| s.to_uppercase())
                 .unwrap_or_default();
-            let id = ctx.vm.heap.alloc_string(&upper);
+            let id = ctx.vm.heap.alloc_string_owned(upper);
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/String", "replace") => {
@@ -1814,7 +1825,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 String::new()
             };
-            let id = ctx.vm.heap.alloc_string(&res);
+            let id = ctx.vm.heap.alloc_string_owned(res);
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/String", "replaceAll") => {
@@ -1836,7 +1847,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             match crate::native::common::regex_replace_java(&re, &s, &replacement, false) {
                 Ok(res) => {
-                    let id = ctx.vm.heap.alloc_string(&res);
+                    let id = ctx.vm.heap.alloc_string_owned(res);
                     Some(ctx.ok_val(id as u64))
                 }
                 Err(e) => Some(Err(e)),
@@ -1861,7 +1872,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             match crate::native::common::regex_replace_java(&re, &s, &replacement, true) {
                 Ok(res) => {
-                    let id = ctx.vm.heap.alloc_string(&res);
+                    let id = ctx.vm.heap.alloc_string_owned(res);
                     Some(ctx.ok_val(id as u64))
                 }
                 Err(e) => Some(Err(e)),
