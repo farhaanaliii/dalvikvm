@@ -49,10 +49,7 @@ pub fn instantiate_annotation(vm: &mut Vm, ann: &EncodedAnnotation) -> u32 {
         }
     }
 
-    let id = vm.heap.alloc(DalvikObject::Instance {
-        class_name: cls_desc,
-        fields: fields.into(),
-    });
+    let id = vm.alloc_instance(&cls_desc, fields.into());
     if let Some(flag) = vm.heap.object_flags.get_mut(id as usize) {
         *flag |= 1;
     }
@@ -90,6 +87,7 @@ fn annotation_value_to_registers(vm: &mut Vm, v: &AnnotationValue) -> (u32, u32)
                 (val as u32, 0)
             } else {
                 let id = vm.heap.alloc_enum(&desc, name, 0);
+                vm.attach_layout(id);
                 (id, 0)
             }
         }

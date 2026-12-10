@@ -2041,10 +2041,7 @@ fn execute_target(
                     let msg_id = vm.heap.alloc_string(msg);
                     let mut fields = crate::fast_hash::FastHashMap::default();
                     fields.insert("detailMessage".to_string(), msg_id);
-                    let ex_id = vm.heap.alloc(DalvikObject::Instance {
-                        class_name: dex_name.clone(),
-                        fields: fields.into(),
-                    });
+                    let ex_id = vm.alloc_instance(&dex_name, fields.into());
                     vm.record_exception_trace(ex_id);
                     vm.caught_exception = Some(ex_id);
                     let invoke_pc = frame.pc.saturating_sub(insn.length);
@@ -2082,10 +2079,7 @@ fn execute_target(
                     let msg_id = vm.heap.alloc_string(msg);
                     let mut fields = crate::fast_hash::FastHashMap::default();
                     fields.insert("detailMessage".to_string(), msg_id);
-                    let ex_id = vm.heap.alloc(DalvikObject::Instance {
-                        class_name: dex_name.clone(),
-                        fields: fields.into(),
-                    });
+                    let ex_id = vm.alloc_instance(&dex_name, fields.into());
                     vm.caught_exception = Some(ex_id);
                     let invoke_pc = frame.pc.saturating_sub(insn.length);
                     if let Some(target_pc) = find_catch_handler(dex, frame.code, invoke_pc, &dex_name) {
@@ -2357,10 +2351,7 @@ fn throw_new_exception(
     let msg_id = vm.heap.alloc_string(message);
     let mut fields = crate::fast_hash::FastHashMap::default();
     fields.insert("detailMessage".to_string(), msg_id);
-    let ex_id = vm.heap.alloc(DalvikObject::Instance {
-        class_name: ex_desc.to_string(),
-        fields: fields.into(),
-    });
+    let ex_id = vm.alloc_instance(ex_desc, fields.into());
     vm.update_top_pc(pc_before);
     vm.caught_exception = Some(ex_id);
     vm.record_exception_trace(ex_id);
