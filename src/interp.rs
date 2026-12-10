@@ -536,16 +536,16 @@ fn execute_method_internal(
                     if let Some(DalvikObject::Instance { class_name, .. }) = vm.heap.get(obj_id) {
                         let cid = vm.heap.class_id(obj_id);
                         let key = if cid != 0 {
-                            ((cid as u64) << 32) | (insn.index as u64) | 1
+                            ((cid as u64) << 32) | (insn.index as u64)
                         } else {
                             use std::hash::Hasher;
                             let mut hasher = crate::fast_hash::FxHasher::default();
                             hasher.write(class_name.as_bytes());
                             hasher.write_u32(insn.index);
-                            hasher.finish() | 1
+                            hasher.finish()
                         };
                         if let Some((cell_key, cell_val)) = pre.type_caches.get(insn_idx) {
-                            if cell_key.load(std::sync::atomic::Ordering::Relaxed) == key {
+                            if key != 0 && cell_key.load(std::sync::atomic::Ordering::Relaxed) == key {
                                 is_inst = Some(cell_val.load(std::sync::atomic::Ordering::Relaxed));
                             } else {
                                 let result = is_instance_of(vm, obj_id, target_type);
