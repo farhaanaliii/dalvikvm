@@ -5769,6 +5769,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let id = alloc_stream(ctx.vm, if single == 0 { Vec::new() } else { vec![single] });
             Some(Ok(Some(id as u64)))
         }
+        ("java/util/stream/Stream", "concat") => {
+            let mut elems = stream_elems(ctx.vm, ctx.arg(0));
+            elems.extend(stream_elems(ctx.vm, ctx.arg(1)));
+            let id = alloc_stream(ctx.vm, elems);
+            Some(Ok(Some(id as u64)))
+        }
         ("java/util/stream/Stream", "empty") => {
             let id = alloc_stream(ctx.vm, Vec::new());
             Some(Ok(Some(id as u64)))

@@ -11,6 +11,7 @@ foreach: xyz
 joining-plain: banana,apple,cherry,avocado,berry
 sorted-joining: apple,avocado,banana,berry,cherry
 joining-affix: [banana,apple]
+concat: [a, b, c]
 of-count: 3
 of-single: 1
 reduce-opt: abc

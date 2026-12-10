@@ -20,6 +20,7 @@ public class StreamsBehavior {
         System.out.println("joining-plain: " + words.stream().collect(Collectors.joining(",")));
         System.out.println("sorted-joining: " + words.stream().sorted().collect(Collectors.joining(",")));
         System.out.println("joining-affix: " + words.stream().limit(2).collect(Collectors.joining(",", "[", "]")));
+        System.out.println("concat: " + Stream.concat(Stream.of("a", "b"), Stream.of("c")).collect(Collectors.toList()));
         System.out.println("of-count: " + Stream.of("a", "b", "c").count());
         System.out.println("of-single: " + Stream.of("solo").count());
         System.out.println("reduce-opt: " + Stream.of("a", "b", "c").reduce((a, b) -> a + b).orElse("none"));
