@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, UnsafeCell};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::thread::{JoinHandle, ThreadId};
 use std::time::Duration;
@@ -16,7 +16,7 @@ thread_local! {
     static GIL_DEPTH: Cell<usize> = const { Cell::new(0) };
     static CURRENT_THREAD: Cell<u32> = const { Cell::new(0) };
     static THREAD_KEY: Cell<u64> = const { Cell::new(0) };
-    static REGISTER_ARENA: RefCell<RegisterArena> = const { RefCell::new(RegisterArena::new()) };
+    static REGISTER_ARENA: UnsafeCell<RegisterArena> = const { UnsafeCell::new(RegisterArena::new()) };
 }
 
 struct RegisterArena {
@@ -100,15 +100,15 @@ impl std::ops::DerefMut for RegSlice {
 }
 
 pub fn acquire_registers(size: usize) -> RegSlice {
-    REGISTER_ARENA.with(|arena| arena.borrow_mut().acquire(size, size))
+    REGISTER_ARENA.with(|arena| unsafe { (*arena.get()).acquire(size, size) })
 }
 
 pub fn acquire_registers_zero_locals(size: usize, zero_count: usize) -> RegSlice {
-    REGISTER_ARENA.with(|arena| arena.borrow_mut().acquire(size, zero_count))
+    REGISTER_ARENA.with(|arena| unsafe { (*arena.get()).acquire(size, zero_count) })
 }
 
 pub fn release_registers(regs: RegSlice) {
-    REGISTER_ARENA.with(|arena| arena.borrow_mut().release(regs));
+    REGISTER_ARENA.with(|arena| unsafe { (*arena.get()).release(regs) });
 }
 
 pub fn thread_key() -> u64 {

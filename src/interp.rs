@@ -512,9 +512,9 @@ fn execute_method_internal(
         CallArgs::Contiguous(slice) => {
             frame.registers[start_reg..start_reg + copy_count].copy_from_slice(&slice[..copy_count]);
         }
-        CallArgs::Scattered { .. } => {
+        CallArgs::Scattered { regs, arg_regs, .. } => {
             for i in 0..copy_count {
-                frame.registers[start_reg + i] = args.get(i).unwrap_or(0);
+                frame.registers[start_reg + i] = unsafe { *regs.get_unchecked(((arg_regs >> (4 * i)) & 0xf) as usize) };
             }
         }
     }
@@ -2089,11 +2089,14 @@ fn alloc_baked_instance(vm: &mut Vm, entry: &crate::opcode::AllocEntry) -> u32 {
 }
 
 #[inline(always)]
-fn try_inline_tiny(vm: &mut Vm, dex: &DexFile, code: &CodeItem, call_args: CallArgs) -> Option<Result<u64, String>> {
+fn try_inline_tiny(vm: &mut Vm, dex: &DexFile, code: &CodeItem, baked_pre: Option<&crate::opcode::PredecodedCode>, call_args: CallArgs) -> Option<Result<u64, String>> {
     if !code.tries.is_empty() || code.registers_size > 64 || code.insns.len() > 20 {
         return None;
     }
-    let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns));
+    let pre = match baked_pre {
+        Some(pre) => pre,
+        None => code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns)),
+    };
     if let Some(plan) = pre.tiny_plan.get().filter(|plan| plan.generation == vm.cache_tag) {
         if !plan.supported {
             return None;
@@ -2320,7 +2323,7 @@ impl<'a> CallArgs<'a> {
                 if idx >= *count {
                     None
                 } else {
-                    Some(regs.get(((arg_regs >> (4 * idx)) & 0xf) as usize).copied().unwrap_or(0))
+                    Some(unsafe { *regs.get_unchecked(((arg_regs >> (4 * idx)) & 0xf) as usize) })
                 }
             }
         }
@@ -2363,7 +2366,8 @@ fn execute_target(
                 vm.profiler.dex_invocations += 1;
             }
 
-            if let Some(res) = try_inline_tiny(vm, target_dex, target_code, call_args) {
+            let target_pre = target_code.predecoded.get();
+            if let Some(res) = try_inline_tiny(vm, target_dex, target_code, target_pre, call_args) {
                 if vm.profiling {
                     vm.profiler.tiny_inline_hits += 1;
                 }
@@ -2379,7 +2383,7 @@ fn execute_target(
                 target_proto,
                 target_code,
                 call_args,
-                target_code.predecoded.get(),
+                target_pre,
             ) {
                 Ok(res) => {
                     vm.return_val = res;
@@ -2479,8 +2483,7 @@ fn dispatch_invoke(
                 vm, dex, frame.pc, frame.code, frame.class_name, frame.method_name, insn, &entry.target, &entry.target_class, &entry.target_method, &entry.shorty, Some(&entry.signature), is_static, call_args,
             ); apply_target_result(frame, res) };
         }
-    } else if call_args.get(0).unwrap_or(0) != 0 {
-        let this_id = call_args.get(0).unwrap_or(0);
+    } else if let Some(this_id) = call_args.get(0).filter(|id| *id != 0) {
         let receiver_word = vm.heap.receiver_word(this_id);
         let class_id = receiver_word as u32;
         let is_annotation = receiver_word >> 32 & 1 != 0;
