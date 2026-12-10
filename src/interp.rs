@@ -2528,6 +2528,13 @@ fn dispatch_invoke(
         crate::vm::ResolvedMethodTarget::NotFound => None,
     };
     if let Some(t) = inline_target {
+        if let Some(cache) = pre.callsite_caches.get(insn_idx) {
+            if !cache.has_slot(actual_id, vm.cache_tag) {
+                return { let res = execute_target(
+                    vm, dex, frame.pc, frame.code, frame.class_name, frame.method_name, insn, &t, actual_class, target_method, shorty, target_sig, is_static, call_args,
+                ); apply_target_result(frame, res) };
+            }
+        }
         let entry = crate::opcode::CallsiteEntry {
             generation: vm.cache_tag,
             class_id: actual_id,

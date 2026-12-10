@@ -1287,6 +1287,13 @@ impl CallsiteCache {
         None
     }
 
+    pub fn has_slot(&self, class_id: u32, generation: u64) -> bool {
+        self.entries.iter().any(|slot| {
+            let ptr = slot.load(std::sync::atomic::Ordering::Relaxed);
+            ptr.is_null() || unsafe { (*ptr).generation != generation || (*ptr).class_id == class_id }
+        })
+    }
+
     pub fn store(&self, entry: CallsiteEntry) -> Result<&CallsiteEntry, CallsiteEntry> {
         let preferred = (entry.class_id as usize) & 3;
         for offset in 0..4 {
