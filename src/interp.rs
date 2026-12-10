@@ -138,7 +138,7 @@ pub fn invoke_instance_method_sig(
 
     let class_name = match vm.heap.get(this_id) {
         Some(crate::vm::DalvikObject::Instance { class_name, fields, .. }) => {
-            if vm.heap.object_flags.get(this_id as usize).map_or(false, |f| f & 1 != 0) {
+            if vm.heap.has_object_flag(this_id, 1) {
                 if method_name == "annotationType" {
                     let ann_cls = fields.get("_ann_class").copied().unwrap_or(0);
                     return Ok(ann_cls as u64);
@@ -2326,8 +2326,9 @@ fn dispatch_invoke(
         }
     } else if !call_args.is_empty() && call_args[0] != 0 {
         let this_id = call_args[0];
-        let class_id = vm.heap.class_id(this_id);
-        let is_annotation = vm.heap.object_flags.get(this_id as usize).map_or(false, |f| f & 1 != 0);
+        let receiver_word = vm.heap.receiver_word(this_id);
+        let class_id = receiver_word as u32;
+        let is_annotation = receiver_word >> 32 & 1 != 0;
 
         if class_id != 0 && !is_annotation {
             callsite_checked = true;
@@ -2408,7 +2409,7 @@ fn dispatch_invoke(
         match vm.heap.get(this_id) {
             Some(DalvikObject::Instance { fields, class_name, .. }) => {
                 actual_ptr = class_name.as_str() as *const str;
-                if (target_class == class_name.as_str() || matches!(target_method, "annotationType" | "toString" | "hashCode" | "equals")) && vm.heap.object_flags.get(this_id as usize).map_or(false, |f| f & 1 != 0) {
+                if (target_class == class_name.as_str() || matches!(target_method, "annotationType" | "toString" | "hashCode" | "equals")) && vm.heap.has_object_flag(this_id, 1) {
                     if target_method == "annotationType" {
                         let ann_cls = fields.get("_ann_class").copied().unwrap_or(0);
                         vm.return_val = ann_cls as u64;

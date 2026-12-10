@@ -50,9 +50,7 @@ pub fn instantiate_annotation(vm: &mut Vm, ann: &EncodedAnnotation) -> u32 {
     }
 
     let id = vm.alloc_instance(&cls_desc, fields.into());
-    if let Some(flag) = vm.heap.object_flags.get_mut(id as usize) {
-        *flag |= 1;
-    }
+    vm.heap.set_object_flag(id, 1);
     id
 }
 

@@ -407,8 +407,7 @@ pub enum DalvikObject {
 
 pub struct Heap {
     objects: Vec<Option<DalvikObject>>,
-    pub object_flags: Vec<u8>,
-    pub class_ids: Vec<u32>,
+    receiver_words: Vec<u64>,
     pub class_objects: FastHashMap<String, ObjectId>,
     pub string_meta: Vec<Option<(u32, i32, bool)>>,
     pub class_object_by_id: Vec<ObjectId>,
@@ -425,8 +424,7 @@ impl Heap {
     pub fn new() -> Self {
         Self {
             objects: vec![None],
-            object_flags: vec![0],
-            class_ids: vec![0],
+            receiver_words: vec![0],
             class_objects: FastHashMap::default(),
             string_meta: vec![None],
             class_object_by_id: vec![0],
@@ -462,7 +460,7 @@ impl Heap {
     }
 
     pub fn class_object_for(&mut self, id: ObjectId) -> Option<ObjectId> {
-        let class_id = self.class_ids.get(id as usize).copied().unwrap_or(0);
+        let class_id = self.class_id(id);
         if class_id == 0 || self.get(id).is_none() {
             return None;
         }
@@ -519,16 +517,14 @@ impl Heap {
         let id = match self.free_list.pop() {
             Some(id) => {
                 self.objects[id as usize] = Some(obj);
-                self.object_flags[id as usize] = 0;
-                self.class_ids[id as usize] = class_id;
+                self.receiver_words[id as usize] = class_id as u64;
                 self.string_meta[id as usize] = None;
                 id
             }
             None => {
                 let id = self.objects.len() as u32;
                 self.objects.push(Some(obj));
-                self.object_flags.push(0);
-                self.class_ids.push(class_id);
+                self.receiver_words.push(class_id as u64);
                 self.string_meta.push(None);
                 id
             }
@@ -560,8 +556,25 @@ impl Heap {
         }
     }
 
+    #[inline(always)]
+    pub fn receiver_word(&self, id: ObjectId) -> u64 {
+        self.receiver_words.get(id as usize).copied().unwrap_or(0)
+    }
+
+    #[inline(always)]
     pub fn class_id(&self, id: ObjectId) -> u32 {
-        self.class_ids.get(id as usize).copied().unwrap_or(0)
+        self.receiver_word(id) as u32
+    }
+
+    #[inline(always)]
+    pub fn has_object_flag(&self, id: ObjectId, flag: u8) -> bool {
+        (self.receiver_word(id) >> 32) as u8 & flag != 0
+    }
+
+    pub fn set_object_flag(&mut self, id: ObjectId, flag: u8) {
+        if let Some(word) = self.receiver_words.get_mut(id as usize) {
+            *word |= (flag as u64) << 32;
+        }
     }
 
     pub fn clone_slots(&mut self, src_id: ObjectId, dst_id: ObjectId) {
@@ -572,9 +585,8 @@ impl Heap {
         if let Some(DalvikObject::Instance { fields, .. }) = self.get_mut(dst_id) {
             fields.declared = declared;
         }
-        if (src_id as usize) < self.object_flags.len() && (dst_id as usize) < self.object_flags.len() {
-            self.object_flags[dst_id as usize] = self.object_flags[src_id as usize];
-            self.class_ids[dst_id as usize] = self.class_ids[src_id as usize];
+        if (src_id as usize) < self.receiver_words.len() && (dst_id as usize) < self.receiver_words.len() {
+            self.receiver_words[dst_id as usize] = self.receiver_words[src_id as usize];
         }
     }
 
@@ -2271,7 +2283,7 @@ impl Vm {
                 match obj {
                     DalvikObject::Instance { class_name, fields } => {
                         let is_ref = weak_ref_set.contains(&id);
-                        let is_weak_map = self.heap.object_flags.get(id as usize).map_or(false, |f| f & 2 != 0) || class_name.contains("WeakHashMap");
+                        let is_weak_map = self.heap.has_object_flag(id, 2) || class_name.contains("WeakHashMap");
                         let weak_referent = if is_ref { fields.get("referent").copied().unwrap_or(0) } else { 0 };
                         for (name, &child) in fields {
                             if is_ref && name == "referent" {
