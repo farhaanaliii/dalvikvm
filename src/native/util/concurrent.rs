@@ -393,24 +393,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(Some(if swapped { 1 } else { 0 })))
         }
-        ("java/util/concurrent/ConcurrentLinkedQueue", "poll") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
-                if size > 0 {
-                    let val = fields.get("elem_0").copied().unwrap_or(0);
-                    for i in 1..size {
-                        if let Some(&v) = fields.get(&format!("elem_{}", i)) {
-                            fields.insert(format!("elem_{}", i - 1), v);
-                        }
-                    }
-                    fields.remove(&format!("elem_{}", size - 1));
-                    fields.insert("_size".to_string(), size - 1);
-                    return Some(Ok(Some(val as u64)));
-                }
-            }
-            Some(Ok(Some(0)))
-        }
         ("java/util/concurrent/Executors", "newWorkStealingPool")
         | ("java/util/concurrent/Executors", "newFixedThreadPool")
         | ("java/util/concurrent/Executors", "newCachedThreadPool")

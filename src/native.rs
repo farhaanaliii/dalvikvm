@@ -85,7 +85,7 @@ pub fn native_route(clean_class: &str) -> u8 {
                 1
             } else if clean_class.starts_with("java/util/zip/") {
                 2
-            } else if clean_class.starts_with("java/util/concurrent/") {
+            } else if clean_class.starts_with("java/util/concurrent/") && !matches!(clean_class, "java/util/concurrent/ConcurrentHashMap" | "java/util/concurrent/ConcurrentLinkedQueue") {
                 3
             } else {
                 0

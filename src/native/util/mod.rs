@@ -1217,35 +1217,55 @@ fn write_manifest_line(out: &mut Vec<u8>, line: &str) {
 }
 
 pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
-    ctx.class = match ctx.class {
-        "java/util/Collections$UnmodifiableList" | "java/util/Collections$SynchronizedList" => "java/util/List",
-        "java/util/Collections$UnmodifiableSet" | "java/util/Collections$SynchronizedSet" => "java/util/Set",
-        "java/util/Collections$UnmodifiableMap" | "java/util/Collections$SynchronizedMap" => "java/util/Map",
-        "java/util/Collections$UnmodifiableCollection" | "java/util/Collections$SynchronizedCollection" => "java/util/Collection",
-        "java/util/Collections$UnmodifiableSortedSet" | "java/util/Collections$SynchronizedSortedSet" => "java/util/SortedSet",
-        "java/util/Collections$UnmodifiableNavigableSet" | "java/util/Collections$SynchronizedNavigableSet" => "java/util/NavigableSet",
-        "java/util/Collections$UnmodifiableSortedMap" | "java/util/Collections$SynchronizedSortedMap" => "java/util/SortedMap",
-        "java/util/Collections$UnmodifiableNavigableMap" | "java/util/Collections$SynchronizedNavigableMap" => "java/util/NavigableMap",
-        other => other,
+    let (class, may_view) = match ctx.class {
+        "java/util/Collections$UnmodifiableList" | "java/util/Collections$SynchronizedList" => ("java/util/List", true),
+        "java/util/Collections$UnmodifiableSet" | "java/util/Collections$SynchronizedSet" => ("java/util/Set", true),
+        "java/util/Collections$UnmodifiableMap" | "java/util/Collections$SynchronizedMap" => ("java/util/Map", true),
+        "java/util/Collections$UnmodifiableCollection" | "java/util/Collections$SynchronizedCollection" => ("java/util/Collection", true),
+        "java/util/Collections$UnmodifiableSortedSet" | "java/util/Collections$SynchronizedSortedSet" => ("java/util/SortedSet", true),
+        "java/util/Collections$UnmodifiableNavigableSet" | "java/util/Collections$SynchronizedNavigableSet" => ("java/util/NavigableSet", true),
+        "java/util/Collections$UnmodifiableSortedMap" | "java/util/Collections$SynchronizedSortedMap" => ("java/util/SortedMap", true),
+        "java/util/Collections$UnmodifiableNavigableMap" | "java/util/Collections$SynchronizedNavigableMap" => ("java/util/NavigableMap", true),
+        "java/util/List" | "java/util/Set" | "java/util/Map" | "java/util/Collection" | "java/util/SortedSet" | "java/util/NavigableSet" | "java/util/SortedMap" | "java/util/NavigableMap" | "java/lang/Iterable" => (ctx.class, true),
+        other => (other, false),
     };
-    if !ctx.is_static {
+    ctx.class = class;
+    if may_view && !ctx.is_static {
         let target = resolve_view(ctx.vm, ctx.raw_this());
         if target != ctx.raw_this() {
             ctx.view_target = target;
         }
     }
-    let sub_res = match sub {
-        1 => base64::invoke(ctx),
-        2 => zip::invoke(ctx),
-        3 => concurrent::invoke(ctx),
-        _ => None,
-    };
-    if let Some(res) = sub_res {
-        return Some(res);
+    // Sub-routed classes are terminal here: no main-match arms exist for
+    // them, and ConcurrentHashMap/ConcurrentLinkedQueue route to sub 0.
+    if sub != 0 {
+        return match sub {
+            1 => base64::invoke(ctx),
+            2 => zip::invoke(ctx),
+            _ => concurrent::invoke(ctx),
+        };
     }
 
     let clean = crate::native::common::clean_class_name(ctx.class);
     match (clean, ctx.method) {
+        ("java/util/concurrent/ConcurrentLinkedQueue", "poll") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let size = fields.get("_size").copied().unwrap_or(0);
+                if size > 0 {
+                    let val = fields.get("elem_0").copied().unwrap_or(0);
+                    for i in 1..size {
+                        if let Some(&v) = fields.get(&format!("elem_{}", i)) {
+                            fields.insert(format!("elem_{}", i - 1), v);
+                        }
+                    }
+                    fields.remove(&format!("elem_{}", size - 1));
+                    fields.insert("_size".to_string(), size - 1);
+                    return Some(Ok(Some(val as u64)));
+                }
+            }
+            Some(Ok(Some(0)))
+        }
         ("android/util/Log", "v") => {
             let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
             let written = log_print(ctx.vm, 'V', ctx.arg(0), ctx.arg(1), tr_id);

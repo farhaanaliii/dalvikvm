@@ -23,14 +23,12 @@ fn current_thread_id(vm: &Vm) -> u32 {
 pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
     let clean = clean_class_name(ctx.class);
 
-    let sub_res = match sub {
-        1 => reflect::invoke(ctx),
-        2 => string::invoke(ctx),
-        3 => primitives::invoke(ctx),
-        _ => None,
-    };
-    if let Some(res) = sub_res {
-        return Some(res);
+    if sub != 0 {
+        return match sub {
+            1 => reflect::invoke(ctx),
+            2 => string::invoke(ctx),
+            _ => primitives::invoke(ctx),
+        };
     }
 
     match (clean, ctx.method) {
