@@ -33,8 +33,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             return Some(res);
         }
     }
-    if let Some(res) = primitives::invoke(ctx) {
-        return Some(res);
+    if matches!(clean, "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Double" | "java/lang/Float" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Short") {
+        if let Some(res) = primitives::invoke(ctx) {
+            return Some(res);
+        }
     }
 
     match (clean, ctx.method) {
