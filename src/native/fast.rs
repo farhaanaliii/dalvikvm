@@ -760,14 +760,10 @@ fn fast_object_get_class(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Strin
     if this_id == 0 {
         return Err("java.lang.NullPointerException".to_string());
     }
-    let class_str = match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
-        Some(DalvikObject::String(_)) => "Ljava/lang/String;".to_string(),
-        Some(DalvikObject::Class(_)) => "Ljava/lang/Class;".to_string(),
-        Some(DalvikObject::Array { element_type, .. }) => format!("[{}", element_type),
-        _ => "Ljava/lang/Object;".to_string(),
-    };
-    let id = vm.get_or_create_class_object(&class_str);
+    if let Some(id) = vm.heap.class_object_for(this_id) {
+        return Ok(Some(id as u64));
+    }
+    let id = vm.get_or_create_class_object("Ljava/lang/Object;");
     Ok(Some(id as u64))
 }
 

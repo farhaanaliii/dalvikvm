@@ -100,7 +100,7 @@ pub fn invoke_native_routed(
     let mut ctx = NativeContext::new(vm, clean_class, method_name, shorty, sig, is_static, args);
 
     let result = match route {
-        1 => lang::invoke(&mut ctx).or_else(|| util::invoke(&mut ctx)),
+        1 => lang::invoke(&mut ctx).or_else(|| if clean_class == "java/lang/Iterable" { util::invoke(&mut ctx) } else { None }),
         2 => util::invoke(&mut ctx),
         3 => io::invoke(&mut ctx),
         4 => nio::invoke(&mut ctx),
@@ -190,6 +190,9 @@ pub fn invoke_native_routed(
         }
         "getClass" => {
             let this_id = args.first().copied().unwrap_or(0);
+            if let Some(id) = vm.heap.class_object_for(this_id) {
+                return Ok(Some(id as u64));
+            }
             let class_str = match vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
                 Some(DalvikObject::String(_)) => "Ljava/lang/String;".to_string(),

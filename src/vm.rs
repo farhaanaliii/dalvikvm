@@ -355,6 +355,7 @@ pub struct Heap {
     pub class_ids: Vec<u32>,
     pub class_objects: FastHashMap<String, ObjectId>,
     pub string_meta: Vec<Option<(u32, i32, bool)>>,
+    pub class_object_by_id: Vec<ObjectId>,
     pub valueof_cache: FastHashMap<(&'static str, u64), ObjectId>,
     free_list: Vec<ObjectId>,
     recent: Vec<ObjectId>,
@@ -372,6 +373,7 @@ impl Heap {
             class_ids: vec![0],
             class_objects: FastHashMap::default(),
             string_meta: vec![None],
+            class_object_by_id: vec![0],
             valueof_cache: FastHashMap::default(),
             free_list: Vec::new(),
             recent: vec![0; 8192],
@@ -401,6 +403,31 @@ impl Heap {
         let id = self.alloc(DalvikObject::Class(formatted));
         self.class_objects.insert(norm, id);
         id
+    }
+
+    pub fn class_object_for(&mut self, id: ObjectId) -> Option<ObjectId> {
+        let class_id = self.class_ids.get(id as usize).copied().unwrap_or(0);
+        if class_id == 0 || self.get(id).is_none() {
+            return None;
+        }
+        if let Some(&cached) = self.class_object_by_id.get(class_id as usize) {
+            if cached != 0 {
+                return Some(cached);
+            }
+        }
+        let desc = match self.get(id) {
+            Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+            Some(DalvikObject::String(_)) => "Ljava/lang/String;".to_string(),
+            Some(DalvikObject::Class(_)) => "Ljava/lang/Class;".to_string(),
+            Some(DalvikObject::Array { element_type, .. }) => format!("[{}", element_type),
+            _ => return None,
+        };
+        let obj_id = self.get_or_create_class_object(&desc);
+        if class_id as usize >= self.class_object_by_id.len() {
+            self.class_object_by_id.resize(class_id as usize + 1, 0);
+        }
+        self.class_object_by_id[class_id as usize] = obj_id;
+        Some(obj_id)
     }
 
     pub fn alloc(&mut self, obj: DalvikObject) -> ObjectId {
