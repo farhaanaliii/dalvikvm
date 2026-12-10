@@ -2362,6 +2362,9 @@ pub(crate) fn is_type_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
                 break;
             }
         }
+        for parent in crate::native::common::native_parents(clean_class_name(&curr)) {
+            queue.push_back(format!("L{};", parent));
+        }
     }
 
     false

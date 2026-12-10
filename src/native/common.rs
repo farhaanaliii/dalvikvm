@@ -289,7 +289,7 @@ pub fn format_java_float(v: f32) -> String {
     render_java_float(v.is_sign_negative(), &digits, exp)
 }
 
-fn native_parents(clean: &str) -> &'static [&'static str] {
+pub(crate) fn native_parents(clean: &str) -> &'static [&'static str] {
     match clean {
         "java/lang/Integer" | "java/lang/Long" | "java/lang/Double" | "java/lang/Float" | "java/lang/Short" | "java/lang/Byte" => &["java/lang/Number", "java/lang/Comparable", "java/io/Serializable"],
         "java/lang/Number" => &["java/lang/Object", "java/io/Serializable"],

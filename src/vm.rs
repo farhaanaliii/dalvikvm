@@ -1048,7 +1048,7 @@ pub struct Vm {
     pub exception_traces: HashMap<ObjectId, Vec<StackFrameInfo>>,
     pub inline_cache: FastHashMap<(usize, usize), InlineCacheEntry>,
     pub register_pool: Vec<Vec<u32>>,
-    pub method_cache: FastHashMap<(String, String, Option<String>), ResolvedMethodTarget>,
+    pub method_cache: FastHashMap<(String, String, String, Option<String>), ResolvedMethodTarget>,
     pub open_files: HashMap<u32, std::fs::File>,
     pub interned_strings: FastHashMap<String, ObjectId>,
     pub unimplemented_natives: HashMap<String, UnimplementedNativeInfo>,
@@ -2508,6 +2508,7 @@ impl Vm {
         }
         let key = (
             class_name.to_string(),
+            target_class.to_string(),
             method_name.to_string(),
             signature.map(|s| s.to_string()),
         );
@@ -2562,7 +2563,9 @@ impl Vm {
             self.method_cache.insert(key, res.clone());
             return res;
         }
-        if crate::native::is_native_class(target_class) {
+        if crate::native::common::clean_class_name(target_class) != "java/lang/Object"
+            && crate::native::is_native_class(target_class)
+        {
             let res = ResolvedMethodTarget::Native(target_class.to_string());
             self.method_cache.insert(key, res.clone());
             return res;
@@ -2592,10 +2595,22 @@ impl Vm {
                     }
                 }
             }
+            if next_super.is_none() {
+                let clean = crate::native::common::clean_class_name(curr_check.as_ref());
+                if let Some(parent) = crate::native::common::native_parents(clean).first() {
+                    next_super = Some(Cow::Owned(format!("L{};", parent)));
+                }
+            }
             match next_super {
                 Some(s) => curr_check = s,
                 None => break,
             }
+        }
+
+        if crate::native::is_native_class(target_class) {
+            let res = ResolvedMethodTarget::Native(target_class.to_string());
+            self.method_cache.insert(key, res.clone());
+            return res;
         }
 
         let res = ResolvedMethodTarget::NotFound;

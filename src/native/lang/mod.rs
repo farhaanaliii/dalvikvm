@@ -83,7 +83,33 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/lang/Object", "toString") => {
             let this_id = ctx.arg(0);
-            let s = format!("java.lang.Object@{:x}", this_id);
+            let class_name = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { class_name, .. }) => {
+                    clean_class_name(class_name).replace('/', ".")
+                }
+                Some(DalvikObject::String(_)) => "java.lang.String".to_string(),
+                Some(DalvikObject::Array { element_type, .. }) => {
+                    format!("[{}", element_type.replace('/', "."))
+                }
+                Some(DalvikObject::Class(_)) => "java.lang.Class".to_string(),
+                _ => "java.lang.Object".to_string(),
+            };
+            let s = format!("{}@{:x}", class_name, this_id);
+            let id = ctx.vm.heap.alloc_string(&s);
+            Some(ctx.ok_val(id as u64))
+        }
+        ("java/lang/Class", "toString") => {
+            let this_id = ctx.arg(0);
+            let name = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Class(desc)) if desc.starts_with('[') => {
+                    desc.replace('/', ".")
+                }
+                Some(DalvikObject::Class(desc)) => {
+                    clean_class_name(desc).replace('/', ".")
+                }
+                _ => "java.lang.Object".to_string(),
+            };
+            let s = format!("class {}", name);
             let id = ctx.vm.heap.alloc_string(&s);
             Some(ctx.ok_val(id as u64))
         }
@@ -843,9 +869,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 && !class_desc.is_empty()
                 && !class_desc.starts_with('[')
             {
-                let id = ctx
-                    .vm
-                    .get_or_create_class_object("Ljava/lang/Object;");
+                let clean = crate::native::common::clean_class_name(&class_desc);
+                let super_desc = match crate::native::common::native_parents(clean).first() {
+                    Some(parent) => format!("L{};", parent),
+                    None => "Ljava/lang/Object;".to_string(),
+                };
+                let id = ctx.vm.get_or_create_class_object(&super_desc);
                 return Some(ctx.ok_val(id as u64));
             }
             Some(ctx.ok_val(0))
@@ -857,8 +886,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => String::new(),
             };
             let mut iface_ids = Vec::new();
+            let mut found_def = false;
             for dex in &ctx.vm.dex_files {
                 if let Some(def) = dex.find_class(&class_desc) {
+                    found_def = true;
                     for &iface_idx in &def.interfaces {
                         if let Some(iname) = dex.get_type_name(iface_idx as u32) {
                             iface_ids.push(
@@ -867,6 +898,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         }
                     }
                     break;
+                }
+            }
+            if !found_def {
+                let clean = crate::native::common::clean_class_name(&class_desc);
+                for parent in crate::native::common::native_parents(clean).iter().skip(1) {
+                    let desc = format!("L{};", parent);
+                    iface_ids.push(ctx.vm.get_or_create_class_object(&desc));
                 }
             }
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
