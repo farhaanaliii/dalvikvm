@@ -1996,14 +1996,14 @@ fn dispatch_invoke(
         });
     }
 
-    let mut actual_owned: Option<String>;
+    #[allow(unused_assignments)]
+    let mut actual_owned: Option<String> = None;
     let mut actual_ptr: *const str = target_class as *const str;
 
     if is_polymorphic && !call_args.is_empty() {
         let this_id = call_args[0];
         match vm.heap.get(this_id) {
             Some(DalvikObject::Instance { fields, class_name, .. }) => {
-                actual_owned = None;
                 actual_ptr = class_name.as_str() as *const str;
                 if (target_class == class_name.as_str() || matches!(target_method, "annotationType" | "toString" | "hashCode" | "equals")) && fields.contains_key("_is_annotation") {
                     if target_method == "annotationType" {
@@ -2035,23 +2035,17 @@ fn dispatch_invoke(
                     return Ok(());
                 }
 
-                actual_owned = None;
                 actual_ptr = "Ljava/lang/String;" as *const str;
             }
             Some(DalvikObject::Class(_)) => {
-                actual_owned = None;
                 actual_ptr = "Ljava/lang/Class;" as *const str;
             }
             Some(DalvikObject::Array { element_type, .. }) => {
                 actual_owned = Some(format!("[{}", element_type));
                 actual_ptr = actual_owned.as_deref().unwrap() as *const str;
             }
-            _ => {
-                actual_owned = None;
-            }
+            _ => {}
         }
-    } else {
-        actual_owned = None;
     }
 
     let target_sig = dex.get_proto_signature(proto);
