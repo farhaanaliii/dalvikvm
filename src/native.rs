@@ -118,11 +118,13 @@ pub fn invoke_native(
                     }
                 }
             }
+            let held = vm.release_monitors();
             if timeout > 0 {
                 crate::threading::sleep_releasing(std::time::Duration::from_millis(timeout as u64));
             } else {
                 crate::threading::yield_releasing();
             }
+            vm.reacquire_monitors(held);
             Ok(None)
         }
         "notify" | "notifyAll" => {

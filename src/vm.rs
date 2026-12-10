@@ -1062,6 +1062,7 @@ pub struct Vm {
     pub profiling: bool,
     pub profiler: VmProfiler,
     pub reg_stacks: Vec<usize>,
+    pub monitors: HashMap<ObjectId, (u64, u32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -1445,6 +1446,56 @@ impl Vm {
             profiling: std::env::var("DALVIKVM_PROFILE").is_ok(),
             profiler: VmProfiler::default(),
             reg_stacks: Vec::new(),
+            monitors: HashMap::new(),
+        }
+    }
+
+    pub fn monitor_enter(&mut self, id: ObjectId) {
+        if id == 0 {
+            return;
+        }
+        let key = crate::threading::thread_key();
+        loop {
+            match self.monitors.get_mut(&id) {
+                None => {
+                    self.monitors.insert(id, (key, 1));
+                    return;
+                }
+                Some((owner, count)) if *owner == key => {
+                    *count += 1;
+                    return;
+                }
+                _ => crate::threading::sleep_releasing(std::time::Duration::from_millis(1)),
+            }
+        }
+    }
+
+    pub fn monitor_exit(&mut self, id: ObjectId) {
+        let key = crate::threading::thread_key();
+        if let Some((owner, count)) = self.monitors.get_mut(&id) {
+            if *owner == key {
+                *count -= 1;
+                if *count == 0 {
+                    self.monitors.remove(&id);
+                }
+            }
+        }
+    }
+
+    pub fn release_monitors(&mut self) -> Vec<(ObjectId, u32)> {
+        let key = crate::threading::thread_key();
+        let held: Vec<(ObjectId, u32)> = self.monitors.iter().filter(|(_, (owner, _))| *owner == key).map(|(&id, &(_, count))| (id, count)).collect();
+        for (id, _) in &held {
+            self.monitors.remove(id);
+        }
+        held
+    }
+
+    pub fn reacquire_monitors(&mut self, held: Vec<(ObjectId, u32)>) {
+        for (id, count) in held {
+            for _ in 0..count {
+                self.monitor_enter(id);
+            }
         }
     }
 

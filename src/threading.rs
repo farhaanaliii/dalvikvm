@@ -15,6 +15,17 @@ fn gil() -> &'static (Mutex<GilState>, Condvar) {
 thread_local! {
     static GIL_DEPTH: Cell<usize> = const { Cell::new(0) };
     static CURRENT_THREAD: Cell<u32> = const { Cell::new(0) };
+    static THREAD_KEY: Cell<u64> = const { Cell::new(0) };
+}
+
+pub fn thread_key() -> u64 {
+    THREAD_KEY.with(|cell| {
+        if cell.get() == 0 {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            cell.set(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        }
+        cell.get()
+    })
 }
 
 pub fn acquire() {

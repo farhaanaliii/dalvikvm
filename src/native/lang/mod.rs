@@ -129,6 +129,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     }
                 }
             }
+            let held = ctx.vm.release_monitors();
             if timeout > 0 || nanos > 0 {
                 crate::threading::sleep_releasing(
                     std::time::Duration::from_millis(timeout as u64)
@@ -137,6 +138,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 crate::threading::yield_releasing();
             }
+            ctx.vm.reacquire_monitors(held);
             Some(ctx.ok_void())
         }
         ("java/lang/Object", "notify") | ("java/lang/Object", "notifyAll") => {

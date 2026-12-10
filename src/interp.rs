@@ -454,7 +454,8 @@ fn execute_method_internal(
                     frame.set_reg(insn.va, obj_id);
                 }
 
-                Opcode::MonitorEnter | Opcode::MonitorExit => {}
+                Opcode::MonitorEnter => vm.monitor_enter(frame.get_reg(insn.va)),
+                Opcode::MonitorExit => vm.monitor_exit(frame.get_reg(insn.va)),
 
                 Opcode::CheckCast => {}
                 Opcode::InstanceOf => {
