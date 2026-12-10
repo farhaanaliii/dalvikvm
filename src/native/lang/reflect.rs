@@ -327,8 +327,8 @@ fn write_field_val(
             }
         }
         if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
-            fields.extra.remove(fname);
-            fields.extra.remove(&format!("{}_high", fname));
+            fields.remove_extra(fname);
+            fields.remove_extra(&format!("{}_high", fname));
             if !slot_found {
                 fields.insert(fname.to_string(), low);
                 if is_wide {

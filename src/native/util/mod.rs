@@ -4056,7 +4056,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(other_id) {
                     let fields_clone = fields.clone();
                     if let Some(DalvikObject::Instance { fields: dst, .. }) = ctx.vm.heap.get_mut(this_id) {
-                        for (k, v) in &fields_clone {
+                        for (k, v) in fields_clone.iter() {
                             dst.insert(k.clone(), *v);
                         }
                     }

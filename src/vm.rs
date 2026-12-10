@@ -214,13 +214,13 @@ pub struct CollState {
 
 #[derive(Debug, Clone)]
 pub enum DeclaredSlots {
-    Inline { buf: [u32; 4], len: u8 },
+    Inline { buf: [u32; 7], len: u8 },
     Heap(Vec<u32>),
 }
 
 impl Default for DeclaredSlots {
     fn default() -> Self {
-        DeclaredSlots::Inline { buf: [0; 4], len: 0 }
+        DeclaredSlots::Inline { buf: [0; 7], len: 0 }
     }
 }
 
@@ -228,7 +228,7 @@ impl DeclaredSlots {
     pub fn resize(&mut self, new_len: usize, value: u32) {
         match self {
             DeclaredSlots::Inline { buf, len } => {
-                if new_len <= 4 {
+                if new_len <= 7 {
                     if new_len > *len as usize {
                         buf[*len as usize..new_len].fill(value);
                     }
@@ -267,7 +267,7 @@ impl std::ops::DerefMut for DeclaredSlots {
 #[derive(Debug, Clone, Default)]
 pub struct InstanceFields {
     pub declared: DeclaredSlots,
-    pub extra: FastHashMap<String, u32>,
+    pub extra: Option<Box<FastHashMap<String, u32>>>,
     pub layout: Option<Arc<FieldLayout>>,
     pub coll: Option<Box<CollState>>,
 }
@@ -321,7 +321,13 @@ impl InstanceFields {
         match kind { 0 => &mut coll.elems, 1 => &mut coll.keys, _ => &mut coll.vals }
     }
 
+    #[inline]
     pub fn get(&self, name: &str) -> Option<&u32> {
+        if name.as_bytes().first() == Some(&b'_') {
+            if let Some(val) = self.extra.as_ref().and_then(|m| m.get(name)) {
+                return Some(val);
+            }
+        }
         if let Some((kind, idx)) = coll_index(name) {
             return self.coll_vec(kind).and_then(|v| v.get(idx));
         }
@@ -330,9 +336,10 @@ impl InstanceFields {
                 return Some(val);
             }
         }
-        self.extra.get(name)
+        self.extra.as_ref().and_then(|m| m.get(name))
     }
 
+    #[inline]
     pub fn get_mut(&mut self, name: &str) -> Option<&mut u32> {
         if let Some((kind, idx)) = coll_index(name) {
             return self.coll.as_mut().and_then(|c| match kind { 0 => c.elems.get_mut(idx), 1 => c.keys.get_mut(idx), _ => c.vals.get_mut(idx) });
@@ -341,9 +348,10 @@ impl InstanceFields {
             self.init_declared(slot + 1);
             return self.declared.get_mut(slot);
         }
-        self.extra.get_mut(name)
+        self.extra.as_mut().and_then(|m| m.get_mut(name))
     }
 
+    #[inline]
     pub fn insert(&mut self, name: String, val: u32) -> Option<u32> {
         if let Some((kind, idx)) = coll_index(&name) {
             let vec = self.coll_vec_mut(kind);
@@ -359,7 +367,7 @@ impl InstanceFields {
             self.set_declared(slot, val);
             return old;
         }
-        self.extra.insert(name, val)
+        self.extra.get_or_insert_with(|| Box::new(FastHashMap::default())).insert(name, val)
     }
 
     pub fn remove(&mut self, name: &str) -> Option<u32> {
@@ -381,9 +389,14 @@ impl InstanceFields {
             self.declared[slot] = 0;
             return Some(old);
         }
-        self.extra.remove(name)
+        self.extra.as_mut().and_then(|m| m.remove(name))
     }
 
+    pub fn remove_extra(&mut self, name: &str) -> Option<u32> {
+        self.extra.as_mut().and_then(|m| m.remove(name))
+    }
+
+    #[inline]
     pub fn contains_key(&self, name: &str) -> bool {
         if let Some((kind, idx)) = coll_index(name) {
             return self.coll_vec(kind).map_or(false, |v| idx < v.len());
@@ -391,23 +404,23 @@ impl InstanceFields {
         if self.layout_slot(name).is_some() {
             return true;
         }
-        self.extra.contains_key(name)
+        self.extra.as_ref().map_or(false, |m| m.contains_key(name))
     }
 
     pub fn keys(&self) -> impl Iterator<Item = &String> {
-        self.extra.keys()
+        self.extra.iter().flat_map(|m| m.keys())
     }
 
     pub fn values(&self) -> impl Iterator<Item = &u32> {
-        self.extra.values()
+        self.extra.iter().flat_map(|m| m.values())
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&String, &u32)> {
-        self.extra.iter()
+        self.extra.iter().flat_map(|m| m.iter())
     }
 
     pub fn clear(&mut self) {
-        self.extra.clear();
+        if let Some(m) = &mut self.extra { m.clear(); }
         if let Some(coll) = &mut self.coll {
             coll.elems.clear();
             coll.keys.clear();
@@ -416,7 +429,7 @@ impl InstanceFields {
     }
 
     pub fn retain<F: FnMut(&String, &mut u32) -> bool>(&mut self, f: F) {
-        self.extra.retain(f);
+        if let Some(m) = &mut self.extra { m.retain(f); }
     }
 
     pub fn clear_coll_pairs(&mut self) {
@@ -427,10 +440,10 @@ impl InstanceFields {
     }
 
     pub fn named_entries(&self) -> Vec<(String, u32)> {
-        let mut out: Vec<(String, u32)> = self.extra.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        let mut out: Vec<(String, u32)> = self.extra.iter().flat_map(|m| m.iter()).map(|(k, v)| (k.clone(), *v)).collect();
         if let Some(layout) = &self.layout {
             for (name, slot) in &layout.name_slots {
-                if !self.extra.contains_key(name.as_ref()) {
+                if !self.extra.as_ref().map_or(false, |m| m.contains_key(name.as_ref())) {
                     out.push((name.to_string(), self.declared.get(*slot as usize).copied().unwrap_or(0)));
                 }
             }
@@ -440,14 +453,14 @@ impl InstanceFields {
 
     pub fn attach_layout(&mut self, layout: Arc<FieldLayout>, num_slots: usize) {
         self.init_declared(num_slots);
-        if self.extra.is_empty() {
+        if self.extra.as_ref().map_or(true, |m| m.is_empty()) {
             self.layout = Some(layout);
             return;
         }
-        let migrated: Vec<(String, u32)> = self.extra.iter().filter(|(name, _)| layout.name_slots.contains_key(name.as_str())).map(|(n, v)| (n.clone(), *v)).collect();
+        let migrated: Vec<(String, u32)> = self.extra.iter().flat_map(|m| m.iter()).filter(|(name, _)| layout.name_slots.contains_key(name.as_str())).map(|(n, v)| (n.clone(), *v)).collect();
         self.layout = Some(layout);
         for (name, val) in migrated {
-            self.extra.remove(&name);
+            if let Some(m) = &mut self.extra { m.remove(&name); }
             self.insert(name, val);
         }
     }
@@ -485,12 +498,6 @@ impl FromIterator<(String, u32)> for InstanceFields {
         }
         fields
     }
-}
-
-impl<'a> IntoIterator for &'a InstanceFields {
-    type Item = (&'a String, &'a u32);
-    type IntoIter = std::collections::hash_map::Iter<'a, String, u32>;
-    fn into_iter(self) -> Self::IntoIter { self.extra.iter() }
 }
 
 #[derive(Debug, Clone)]
@@ -924,14 +931,14 @@ impl Heap {
 
     pub fn coll_is_backed(&self, id: ObjectId) -> bool {
         match self.get(id) {
-            Some(DalvikObject::Instance { fields, .. }) => fields.extra.contains_key("_size") || fields.coll.is_some(),
+            Some(DalvikObject::Instance { fields, .. }) => fields.contains_key("_size") || fields.coll.is_some(),
             _ => false,
         }
     }
 
     pub fn coll_len(&self, id: ObjectId) -> Option<usize> {
         match self.get(id) {
-            Some(DalvikObject::Instance { fields, .. }) => fields.extra.get("_size").map(|v| *v as usize),
+            Some(DalvikObject::Instance { fields, .. }) => fields.get("_size").map(|v| *v as usize),
             _ => None,
         }
     }
@@ -959,7 +966,7 @@ impl Heap {
             let coll = fields.coll.get_or_insert_with(|| Box::new(CollState::default()));
             coll.elems.clear();
             coll.elems.extend_from_slice(elems);
-            fields.extra.insert("_size".to_string(), elems.len() as u32);
+            fields.insert("_size".to_string(), elems.len() as u32);
         }
     }
 
@@ -2410,7 +2417,7 @@ impl Vm {
                         let is_ref = weak_ref_set.contains(&id);
                         let is_weak_map = self.heap.has_object_flag(id, 2) || class_name.contains("WeakHashMap");
                         let weak_referent = if is_ref { fields.get("referent").copied().unwrap_or(0) } else { 0 };
-                        for (name, &child) in fields {
+                        for (name, &child) in fields.iter() {
                             if is_ref && name == "referent" {
                                 continue;
                             }

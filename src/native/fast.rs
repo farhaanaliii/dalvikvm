@@ -997,7 +997,7 @@ fn set_builder_value(vm: &mut Vm, this_id: u32, new_str_id: u32) {
     };
     let slot = class_name.and_then(|c| vm.get_or_compute_field_slot(&c, "value"));
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-        fields.extra.remove("value");
+        fields.remove_extra("value");
     }
     match slot {
         Some(s) => vm.heap.set_slot(this_id, s as usize, new_str_id),
