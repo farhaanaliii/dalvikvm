@@ -563,55 +563,51 @@ fn execute_method_internal(
                 }
 
                 Opcode::NewInstance => {
-                    let type_name = dex.get_type_name(insn.index)
-                        .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
-                    let _ = ensure_class_initialized(vm, type_name);
-                    let id = vm.alloc_instance(type_name, crate::vm::InstanceFields::default());
+                    let entry = bake_alloc(vm, dex, pre, insn_idx, insn)?;
+                    let id = alloc_baked_instance(vm, entry);
                     frame.set_reg(insn.va, id);
                 }
 
                 Opcode::NewArray => {
-                    let type_name = dex.get_type_name(insn.index)
-                        .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
+                    let entry = bake_alloc(vm, dex, pre, insn_idx, insn)?;
                     let len = frame.get_reg(insn.vb) as usize;
-                    let data = match type_name {
-                        "[Z" => ArrayData::Boolean(vec![0; len]),
-                        "[B" => ArrayData::Byte(vec![0; len]),
-                        "[C" => ArrayData::Char(vec![0; len]),
-                        "[S" => ArrayData::Short(vec![0; len]),
-                        "[I" => ArrayData::Int(vec![0; len]),
-                        "[J" => ArrayData::Long(vec![0; len]),
-                        "[F" => ArrayData::Float(vec![0.0; len]),
-                        "[D" => ArrayData::Double(vec![0.0; len]),
+                    let data = match entry.array_kind {
+                        1 => ArrayData::Boolean(vec![0; len]),
+                        2 => ArrayData::Byte(vec![0; len]),
+                        3 => ArrayData::Char(vec![0; len]),
+                        4 => ArrayData::Short(vec![0; len]),
+                        5 => ArrayData::Int(vec![0; len]),
+                        6 => ArrayData::Long(vec![0; len]),
+                        7 => ArrayData::Float(vec![0.0; len]),
+                        8 => ArrayData::Double(vec![0.0; len]),
                         _ => ArrayData::Object(vec![0; len]),
                     };
-                    let id = vm.heap.alloc(DalvikObject::Array {
-                        element_type: type_name.strip_prefix('[').unwrap_or(type_name).to_string(),
+                    let id = vm.heap.alloc_with_class_id(DalvikObject::Array {
+                        element_type: entry.type_name.to_string(),
                         data,
-                    });
+                    }, entry.class_id);
                     frame.set_reg(insn.va, id);
                 }
 
                 Opcode::FilledNewArray | Opcode::FilledNewArrayRange => {
-                    let type_name = dex.get_type_name(insn.index)
-                        .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
+                    let entry = bake_alloc(vm, dex, pre, insn_idx, insn)?;
                     let count = insn.arg_count as usize;
                     let arg = |i: usize| frame.get_reg(insn.get_arg(i));
-                    let data = match type_name {
-                        "[Z" => ArrayData::Boolean((0..count).map(|i| arg(i) as u8).collect()),
-                        "[B" => ArrayData::Byte((0..count).map(|i| arg(i) as i8).collect()),
-                        "[C" => ArrayData::Char((0..count).map(|i| arg(i) as u16).collect()),
-                        "[S" => ArrayData::Short((0..count).map(|i| arg(i) as i16).collect()),
-                        "[I" => ArrayData::Int((0..count).map(|i| arg(i) as i32).collect()),
-                        "[F" => ArrayData::Float((0..count).map(|i| f32::from_bits(arg(i))).collect()),
-                        "[J" => ArrayData::Long((0..count / 2).map(|i| (arg(2 * i) as u64 | ((arg(2 * i + 1) as u64) << 32)) as i64).collect()),
-                        "[D" => ArrayData::Double((0..count / 2).map(|i| f64::from_bits(arg(2 * i) as u64 | ((arg(2 * i + 1) as u64) << 32))).collect()),
+                    let data = match entry.array_kind {
+                        1 => ArrayData::Boolean((0..count).map(|i| arg(i) as u8).collect()),
+                        2 => ArrayData::Byte((0..count).map(|i| arg(i) as i8).collect()),
+                        3 => ArrayData::Char((0..count).map(|i| arg(i) as u16).collect()),
+                        4 => ArrayData::Short((0..count).map(|i| arg(i) as i16).collect()),
+                        5 => ArrayData::Int((0..count).map(|i| arg(i) as i32).collect()),
+                        7 => ArrayData::Float((0..count).map(|i| f32::from_bits(arg(i))).collect()),
+                        6 => ArrayData::Long((0..count / 2).map(|i| (arg(2 * i) as u64 | ((arg(2 * i + 1) as u64) << 32)) as i64).collect()),
+                        8 => ArrayData::Double((0..count / 2).map(|i| f64::from_bits(arg(2 * i) as u64 | ((arg(2 * i + 1) as u64) << 32))).collect()),
                         _ => ArrayData::Object((0..count).map(|i| arg(i)).collect()),
                     };
-                    let id = vm.heap.alloc(DalvikObject::Array {
-                        element_type: type_name.strip_prefix('[').unwrap_or(type_name).to_string(),
+                    let id = vm.heap.alloc_with_class_id(DalvikObject::Array {
+                        element_type: entry.type_name.to_string(),
                         data,
-                    });
+                    }, entry.class_id);
                     vm.return_val = id as u64;
                 }
 
@@ -1879,6 +1875,67 @@ fn sput_value(vm: &mut Vm, dex: &DexFile, field_idx: u32, val: u64) -> Result<()
         vm.set_static_field(decl_cls, field_name, val);
     }
     Ok(())
+}
+
+fn array_kind(type_name: &str) -> u8 {
+    match type_name {
+        "[Z" => 1,
+        "[B" => 2,
+        "[C" => 3,
+        "[S" => 4,
+        "[I" => 5,
+        "[J" => 6,
+        "[F" => 7,
+        "[D" => 8,
+        _ => 0,
+    }
+}
+
+fn bake_alloc<'a>(vm: &mut Vm, dex: &DexFile, pre: &'a crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Result<&'a crate::opcode::AllocEntry, String> {
+    if let Some(entry) = pre.alloc_caches.get(insn_idx).and_then(|cell| cell.get()).filter(|entry| entry.generation == vm.cache_tag) {
+        return Ok(entry);
+    }
+    let type_name = dex.get_type_name(insn.index)
+        .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
+    let entry = if insn.opcode == Opcode::NewInstance {
+        let _ = ensure_class_initialized(vm, type_name);
+        let (layout, num_slots) = vm.alloc_layout(type_name);
+        let class_id = layout.as_ref().map(|l| l.class_id).unwrap_or_else(|| crate::vm::intern_class_id(type_name));
+        crate::opcode::AllocEntry {
+            generation: vm.cache_tag,
+            class_id,
+            layout,
+            num_slots,
+            type_name: Arc::from(type_name),
+            array_kind: 0,
+        }
+    } else {
+        crate::opcode::AllocEntry {
+            generation: vm.cache_tag,
+            class_id: crate::vm::intern_class_id(type_name),
+            layout: None,
+            num_slots: 0,
+            type_name: Arc::from(type_name.strip_prefix('[').unwrap_or(type_name)),
+            array_kind: array_kind(type_name),
+        }
+    };
+    match pre.alloc_caches.get(insn_idx) {
+        Some(cell) => Ok(cell.store(entry)),
+        None => Err(format!("Invalid type index {}", insn.index)),
+    }
+}
+
+#[inline(always)]
+fn alloc_baked_instance(vm: &mut Vm, entry: &crate::opcode::AllocEntry) -> u32 {
+    let mut fields = crate::vm::InstanceFields::default();
+    if let Some(layout) = &entry.layout {
+        if !layout.name_slots.is_empty() {
+            fields.attach_layout(layout.clone(), entry.num_slots);
+        } else {
+            fields.init_declared(entry.num_slots);
+        }
+    }
+    vm.heap.alloc_with_class_id(DalvikObject::Instance { class_name: entry.type_name.to_string(), fields }, entry.class_id)
 }
 
 #[inline(always)]

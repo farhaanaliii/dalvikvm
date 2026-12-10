@@ -3338,6 +3338,18 @@ impl Vm {
         self.heap.alloc_with_class_id(DalvikObject::Instance { class_name: class_name.to_string(), fields }, class_id)
     }
 
+    pub fn alloc_layout(&mut self, class_name: &str) -> (Option<Arc<FieldLayout>>, usize) {
+        let desc = if class_name.starts_with('L') && class_name.ends_with(';') {
+            class_name.to_string()
+        } else {
+            format!("L{};", clean_class_name(class_name).replace('.', "/"))
+        };
+        self.compute_class_field_layout(&desc);
+        let layout = self.class_layouts.get(&desc).cloned();
+        let num_slots = self.class_instance_field_counts.get(&desc).copied().unwrap_or(0);
+        (layout, num_slots)
+    }
+
     pub fn attach_layout(&mut self, id: ObjectId) {
         let class_name = match self.heap.get(id) {
             Some(DalvikObject::Instance { class_name, fields }) if fields.layout.is_none() => class_name.clone(),
