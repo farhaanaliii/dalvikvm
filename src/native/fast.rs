@@ -53,6 +53,10 @@ pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>)
         ("java/util/HashSet", "contains") if sig == Some("(Ljava/lang/Object;)Z") => Some(fast_hash_set_contains),
         ("java/util/Iterator", "hasNext") | ("java/util/ListIterator", "hasNext") if sig == Some("()Z") => Some(fast_iterator_has_next),
         ("java/util/Iterator", "next") | ("java/util/ListIterator", "next") if sig == Some("()Ljava/lang/Object;") => Some(fast_iterator_next),
+        ("java/util/Collections", "unmodifiableList") if sig == Some("(Ljava/util/List;)Ljava/util/List;") => Some(fast_unmodifiable_list),
+        ("java/util/Collections$UnmodifiableList", "size") if sig == Some("()I") => Some(fast_unmodifiable_list_size),
+        ("java/util/Collections$UnmodifiableList", "isEmpty") if sig == Some("()Z") => Some(fast_unmodifiable_list_is_empty),
+        ("java/util/Collections$UnmodifiableList", "get") if sig == Some("(I)Ljava/lang/Object;") => Some(fast_unmodifiable_list_get),
         (_, "getClass") if sig == Some("()Ljava/lang/Class;") => Some(fast_object_get_class),
         _ => None,
     }
@@ -139,6 +143,53 @@ fn fast_iterator_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> 
         return Ok(Some(fields.get(key).copied().unwrap_or(0) as u64));
     }
     Ok(Some(0))
+}
+
+fn fast_unmodifiable_list(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let src = args.first().copied().unwrap_or(0);
+    if !matches!(vm.heap.get(src), Some(DalvikObject::Instance { .. })) {
+        return Ok(Some(src as u64));
+    }
+    let mut fields = crate::fast_hash::FastHashMap::default();
+    fields.insert("_view_of".to_string(), src);
+    let id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: "Ljava/util/Collections$UnmodifiableList;".to_string(),
+        fields,
+    });
+    Ok(Some(id as u64))
+}
+
+fn backing_is_native_list(vm: &Vm, backing_id: u32) -> bool {
+    if vm.native_sets.contains_key(&backing_id) {
+        return true;
+    }
+    match vm.heap.get(backing_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.contains_key("_size"),
+        _ => false,
+    }
+}
+
+fn fast_unmodifiable_list_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let backing_id = resolve_view_id(vm, this_id);
+    if backing_is_native_list(vm, backing_id) {
+        return fast_array_list_size(vm, args);
+    }
+    Ok(Some(crate::interp::invoke_instance_method(vm, backing_id, "size", &[])?))
+}
+
+fn fast_unmodifiable_list_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(if fast_unmodifiable_list_size(vm, args)? == Some(0) { 1 } else { 0 }))
+}
+
+fn fast_unmodifiable_list_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let backing_id = resolve_view_id(vm, this_id);
+    if backing_is_native_list(vm, backing_id) {
+        return fast_array_list_get(vm, args);
+    }
+    let idx = args.get(1).copied().unwrap_or(0);
+    Ok(Some(crate::interp::invoke_instance_method(vm, backing_id, "get", &[idx])?))
 }
 
 fn fast_array_list_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
