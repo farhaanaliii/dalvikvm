@@ -392,6 +392,7 @@ impl Heap {
                     static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
                     *ID.get_or_init(|| intern_class_id("Ljava/lang/Class;"))
                 }
+                DalvikObject::Array { element_type, .. } => intern_class_id(&format!("[{}", element_type)),
                 _ => 0,
             }
         };
@@ -1443,6 +1444,7 @@ fn exec_reacquire() {
 }
 
 pub struct Vm {
+    pub cache_tag: u64,
     pub dex_files: Vec<Arc<DexFile>>,
     pub heap: Heap,
     pub static_fields: FastHashMap<String, FastHashMap<String, u64>>,
@@ -1856,6 +1858,10 @@ impl Vm {
         set_static("Landroid/util/Log;", "ASSERT", 7);
 
         Self {
+            cache_tag: {
+                static NEXT_VM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                (NEXT_VM.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32) | 1
+            },
             dex_files: Vec::new(),
             heap,
             static_fields,
@@ -2969,14 +2975,22 @@ impl Vm {
             eprintln!("[Loaded DEX: {} classes]", dex.class_defs.len());
         }
         self.dex_files.push(dex);
+        self.cache_tag += 1;
         self.class_field_layouts.clear();
         self.class_slot_names.clear();
         self.class_instance_field_counts.clear();
         self.class_layouts.clear();
         self.method_cache.clear();
         self.inline_cache.clear();
+        self.key_override_cache.clear();
+        if let Ok(mut cache) = self.type_compat_cache.try_borrow_mut() {
+            cache.clear();
+        }
         for d in &self.dex_files {
             for cell in &d.instance_field_slots {
+                cell.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
+            }
+            for cell in &d.static_field_slots {
                 cell.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
             }
         }

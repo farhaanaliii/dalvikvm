@@ -334,7 +334,7 @@ pub struct DexFile {
     pub raw_bytes: Arc<Vec<u8>>,
     pub interned_string_ids: Box<[std::sync::atomic::AtomicU32]>,
     pub class_object_ids: Box<[std::sync::atomic::AtomicU32]>,
-    pub static_field_declaring_classes: Box<[std::sync::OnceLock<(String, bool)>]>,
+    pub static_field_declaring_classes: Box<[crate::opcode::BakedCell<(u64, String, bool)>]>,
     pub instance_field_slots: Box<[std::sync::atomic::AtomicU32]>,
     pub static_field_slots: Box<[std::sync::atomic::AtomicU32]>,
 }
@@ -653,8 +653,8 @@ impl DexFile {
             (0..strings.len()).map(|_| std::sync::atomic::AtomicU32::new(0)).collect();
         let class_object_ids: Box<[std::sync::atomic::AtomicU32]> =
             (0..types.len()).map(|_| std::sync::atomic::AtomicU32::new(0)).collect();
-        let static_field_declaring_classes: Box<[std::sync::OnceLock<(String, bool)>]> =
-            (0..fields.len()).map(|_| std::sync::OnceLock::new()).collect();
+        let static_field_declaring_classes: Box<[crate::opcode::BakedCell<(u64, String, bool)>]> =
+            (0..fields.len()).map(|_| crate::opcode::BakedCell::new()).collect();
         let instance_field_slots: Box<[std::sync::atomic::AtomicU32]> =
             (0..fields.len()).map(|_| std::sync::atomic::AtomicU32::new(u32::MAX)).collect();
         let static_field_slots: Box<[std::sync::atomic::AtomicU32]> =

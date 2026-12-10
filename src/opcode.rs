@@ -1188,8 +1188,37 @@ pub fn describe_insn(dex: &DexFile, insn: &DecodedInsn) -> String {
     }
 }
 
+pub struct BakedCell<T> {
+    ptr: std::sync::atomic::AtomicPtr<T>,
+}
+
+impl<T> BakedCell<T> {
+    pub fn new() -> Self {
+        Self { ptr: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()) }
+    }
+
+    #[inline(always)]
+    pub fn get(&self) -> Option<&T> {
+        let ptr = self.ptr.load(std::sync::atomic::Ordering::Relaxed);
+        if ptr.is_null() { None } else { Some(unsafe { &*ptr }) }
+    }
+
+    pub fn store(&self, entry: T) -> &T {
+        let leaked = Box::leak(Box::new(entry));
+        self.ptr.store(leaked, std::sync::atomic::Ordering::Relaxed);
+        leaked
+    }
+}
+
+impl<T> std::fmt::Debug for BakedCell<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BakedCell").finish()
+    }
+}
+
 #[derive(Debug)]
 pub struct CallsiteEntry {
+    pub generation: u64,
     pub class_id: u32,
     pub actual_class: std::sync::Arc<str>,
     pub target_method: std::sync::Arc<str>,
@@ -1200,6 +1229,7 @@ pub struct CallsiteEntry {
 
 #[derive(Debug)]
 pub struct StaticEntry {
+    pub generation: u64,
     pub target_class: std::sync::Arc<str>,
     pub target_method: std::sync::Arc<str>,
     pub shorty: std::sync::Arc<str>,
@@ -1224,12 +1254,12 @@ impl CallsiteCache {
     }
 
     #[inline(always)]
-    pub fn lookup(&self, class_id: u32) -> Option<&CallsiteEntry> {
+    pub fn lookup(&self, class_id: u32, generation: u64) -> Option<&CallsiteEntry> {
         for slot in &self.entries {
             let ptr = slot.load(std::sync::atomic::Ordering::Relaxed);
             if !ptr.is_null() {
                 let entry = unsafe { &*ptr };
-                if entry.class_id == class_id {
+                if entry.class_id == class_id && entry.generation == generation {
                     return Some(entry);
                 }
             }
@@ -1240,10 +1270,11 @@ impl CallsiteCache {
     pub fn store(&self, entry: CallsiteEntry) -> Result<&CallsiteEntry, CallsiteEntry> {
         for slot in &self.entries {
             let ptr = slot.load(std::sync::atomic::Ordering::Relaxed);
-            if ptr.is_null() {
+            let reclaim = ptr.is_null() || unsafe { (*ptr).generation != entry.generation || (*ptr).class_id == entry.class_id };
+            if reclaim {
                 let leaked = Box::leak(Box::new(entry));
                 match slot.compare_exchange(
-                    std::ptr::null_mut(),
+                    ptr,
                     leaked,
                     std::sync::atomic::Ordering::Relaxed,
                     std::sync::atomic::Ordering::Relaxed,
@@ -1251,7 +1282,7 @@ impl CallsiteCache {
                     Ok(_) => return Ok(leaked),
                     Err(existing) => {
                         let existing = unsafe { &*existing };
-                        if existing.class_id == leaked.class_id {
+                        if existing.class_id == leaked.class_id && existing.generation == leaked.generation {
                             return Ok(existing);
                         }
                         return Ok(leaked);
@@ -1269,13 +1300,72 @@ impl std::fmt::Debug for CallsiteCache {
     }
 }
 
+pub struct TypeCache {
+    entries: [(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU64, std::sync::atomic::AtomicBool); 4],
+}
+
+impl TypeCache {
+    fn new() -> Self {
+        Self { entries: std::array::from_fn(|_| (std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicBool::new(false))) }
+    }
+
+    #[inline(always)]
+    pub fn lookup(&self, key: u64, generation: u64) -> Option<bool> {
+        for (cell_key, cell_gen, cell_val) in &self.entries {
+            if cell_key.load(std::sync::atomic::Ordering::Relaxed) == key && cell_gen.load(std::sync::atomic::Ordering::Relaxed) == generation {
+                return Some(cell_val.load(std::sync::atomic::Ordering::Relaxed));
+            }
+        }
+        None
+    }
+
+    pub fn store(&self, key: u64, generation: u64, val: bool) {
+        let mut slot = &self.entries[(key as usize) & 3];
+        for entry in &self.entries {
+            let existing_key = entry.0.load(std::sync::atomic::Ordering::Relaxed);
+            if existing_key == 0 || existing_key == key || entry.1.load(std::sync::atomic::Ordering::Relaxed) != generation {
+                slot = entry;
+                break;
+            }
+        }
+        slot.2.store(val, std::sync::atomic::Ordering::Relaxed);
+        slot.1.store(generation, std::sync::atomic::Ordering::Relaxed);
+        slot.0.store(key, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl std::fmt::Debug for TypeCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TypeCache").finish()
+    }
+}
+
+#[derive(Debug)]
+pub struct AllocEntry {
+    pub generation: u64,
+    pub class_id: u32,
+    pub layout: Option<std::sync::Arc<crate::vm::FieldLayout>>,
+    pub num_slots: usize,
+    pub type_name: std::sync::Arc<str>,
+    pub array_kind: u8,
+}
+
+#[derive(Debug)]
+pub struct TinyPlan {
+    pub generation: u64,
+    pub supported: bool,
+    pub slots: [u32; 4],
+}
+
 #[derive(Debug)]
 pub struct PredecodedCode {
     pub insns: Vec<DecodedInsn>,
     pub pc_to_idx: Vec<u32>,
-    pub static_targets: Box<[std::sync::OnceLock<StaticEntry>]>,
+    pub static_targets: Box<[BakedCell<StaticEntry>]>,
     pub callsite_caches: Box<[CallsiteCache]>,
-    pub type_caches: Box<[(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicBool)]>,
+    pub type_caches: Box<[TypeCache]>,
+    pub alloc_caches: Box<[BakedCell<AllocEntry>]>,
+    pub tiny_plan: BakedCell<TinyPlan>,
 }
 
 pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
@@ -1335,14 +1425,17 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
     }
 
     let count = decoded.len();
-    let static_targets = (0..count).map(|_| std::sync::OnceLock::new()).collect();
+    let static_targets = (0..count).map(|_| BakedCell::new()).collect();
     let callsite_caches = (0..count).map(|_| CallsiteCache::new()).collect();
-    let type_caches = (0..count).map(|_| (std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicBool::new(false))).collect();
+    let type_caches = (0..count).map(|_| TypeCache::new()).collect();
+    let alloc_caches = (0..count).map(|_| BakedCell::new()).collect();
     PredecodedCode {
         insns: decoded,
         pc_to_idx,
         static_targets,
         callsite_caches,
         type_caches,
+        alloc_caches,
+        tiny_plan: BakedCell::new(),
     }
 }

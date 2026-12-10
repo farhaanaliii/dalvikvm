@@ -533,24 +533,15 @@ fn execute_method_internal(
                     let target_type = dex.get_type_name(insn.index)
                         .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
                     let mut is_inst = None;
-                    if let Some(DalvikObject::Instance { class_name, .. }) = vm.heap.get(obj_id) {
-                        let cid = vm.heap.class_id(obj_id);
-                        let key = if cid != 0 {
-                            ((cid as u64) << 32) | (insn.index as u64)
-                        } else {
-                            use std::hash::Hasher;
-                            let mut hasher = crate::fast_hash::FxHasher::default();
-                            hasher.write(class_name.as_bytes());
-                            hasher.write_u32(insn.index);
-                            hasher.finish()
-                        };
-                        if let Some((cell_key, cell_val)) = pre.type_caches.get(insn_idx) {
-                            if key != 0 && cell_key.load(std::sync::atomic::Ordering::Relaxed) == key {
-                                is_inst = Some(cell_val.load(std::sync::atomic::Ordering::Relaxed));
+                    let cid = if obj_id != 0 { vm.heap.class_id(obj_id) } else { 0 };
+                    if cid != 0 {
+                        let key = (cid as u64) << 32;
+                        if let Some(cache) = pre.type_caches.get(insn_idx) {
+                            if let Some(result) = cache.lookup(key, vm.cache_tag) {
+                                is_inst = Some(result);
                             } else {
                                 let result = is_instance_of(vm, obj_id, target_type);
-                                cell_val.store(result, std::sync::atomic::Ordering::Relaxed);
-                                cell_key.store(key, std::sync::atomic::Ordering::Relaxed);
+                                cache.store(key, vm.cache_tag, result);
                                 is_inst = Some(result);
                             }
                         }
@@ -1812,14 +1803,18 @@ fn resolve_static_field<'a>(
     let idx = field_idx as usize;
     let (cls, _, field_name) = dex.get_field(field_idx)
         .ok_or_else(|| format!("Invalid field index {}", field_idx))?;
-    if let Some(lock) = dex.static_field_declaring_classes.get(idx) {
-        let (decl, found) = lock.get_or_init(|| {
-            match vm.find_static_field_declaring_class(cls, field_name) {
-                Some(decl) => (decl, true),
-                None => (cls.to_string(), false),
+    if let Some(cell) = dex.static_field_declaring_classes.get(idx) {
+        if let Some((generation, decl, found)) = cell.get() {
+            if *generation == vm.cache_tag {
+                return Ok((decl.as_str(), field_name, *found));
             }
-        });
-        Ok((decl.as_str(), field_name, *found))
+        }
+        let (decl, found) = match vm.find_static_field_declaring_class(cls, field_name) {
+            Some(decl) => (decl, true),
+            None => (cls.to_string(), false),
+        };
+        let stored = cell.store((vm.cache_tag, decl, found));
+        Ok((stored.1.as_str(), field_name, stored.2))
     } else {
         Ok((cls, field_name, false))
     }
@@ -2191,7 +2186,7 @@ fn dispatch_invoke(
     );
 
     if !is_polymorphic {
-        if let Some(entry) = pre.static_targets.get(insn_idx).and_then(|lock| lock.get()) {
+        if let Some(entry) = pre.static_targets.get(insn_idx).and_then(|cell| cell.get()).filter(|entry| entry.generation == vm.cache_tag) {
             if is_static {
                 ensure_class_initialized(vm, &entry.target_class)?;
             }
@@ -2211,7 +2206,7 @@ fn dispatch_invoke(
         let is_annotation = vm.heap.object_flags.get(this_id as usize).map_or(false, |f| f & 1 != 0);
 
         if class_id != 0 && !is_annotation {
-            if let Some(entry) = pre.callsite_caches.get(insn_idx).and_then(|cache| cache.lookup(class_id)) {
+            if let Some(entry) = pre.callsite_caches.get(insn_idx).and_then(|cache| cache.lookup(class_id, vm.cache_tag)) {
                 if vm.profiling {
                     vm.profiler.method_invocations += 1;
                     vm.profiler.inline_cache_hits += 1;
@@ -2355,8 +2350,9 @@ fn dispatch_invoke(
             crate::vm::ResolvedMethodTarget::NotFound => None,
         };
         if let Some(ref t) = inline_target {
-            if let Some(lock) = pre.static_targets.get(insn_idx) {
-                let _ = lock.set(crate::opcode::StaticEntry {
+            if let Some(cell) = pre.static_targets.get(insn_idx) {
+                let _ = cell.store(crate::opcode::StaticEntry {
+                    generation: vm.cache_tag,
                     target_class: Arc::from(target_class),
                     target_method: Arc::from(target_method),
                     shorty: Arc::from(shorty),
@@ -2377,7 +2373,7 @@ fn dispatch_invoke(
     let actual_id = if actual_class_id != 0 { actual_class_id } else { crate::vm::intern_class_id(actual_class) };
 
     if let Some(cache) = pre.callsite_caches.get(insn_idx) {
-        if let Some(entry) = cache.lookup(actual_id) {
+        if let Some(entry) = cache.lookup(actual_id, vm.cache_tag) {
             if vm.profiling {
                 vm.profiler.inline_cache_hits += 1;
             }
@@ -2405,6 +2401,7 @@ fn dispatch_invoke(
     };
     if let Some(t) = inline_target {
         let entry = crate::opcode::CallsiteEntry {
+            generation: vm.cache_tag,
             class_id: actual_id,
             actual_class: Arc::from(actual_class),
             target_method: Arc::from(target_method),
