@@ -1126,6 +1126,8 @@ pub struct Vm {
     pub monitors: FastHashMap<ObjectId, (u64, u32)>,
     pub weak_refs: Vec<ObjectId>,
     pub gc_suppress: usize,
+    pub gc_mark_buf: Vec<bool>,
+    pub gc_stack_buf: Vec<ObjectId>,
 }
 
 #[derive(Debug, Clone)]
@@ -1518,6 +1520,8 @@ impl Vm {
             monitors: FastHashMap::default(),
             weak_refs: Vec::new(),
             gc_suppress: 0,
+            gc_mark_buf: Vec::new(),
+            gc_stack_buf: Vec::new(),
         }
     }
 
@@ -1642,9 +1646,19 @@ impl Vm {
 
     pub fn collect_garbage(&mut self) {
         let n = self.heap.objects.len();
-        let mut marked = vec![false; n];
-        let weak_ref_set: crate::fast_hash::FastHashSet<ObjectId> = self.weak_refs.iter().copied().collect();
-        let mut stack: Vec<ObjectId> = Vec::new();
+        let mut marked = std::mem::take(&mut self.gc_mark_buf);
+        marked.clear();
+        marked.resize(n, false);
+        let weak_ref_set: crate::fast_hash::FastHashSet<ObjectId> = if self.weak_refs.is_empty() {
+            crate::fast_hash::FastHashSet::default()
+        } else {
+            self.weak_refs.iter().copied().collect()
+        };
+        let mut stack: Vec<ObjectId> = std::mem::take(&mut self.gc_stack_buf);
+        stack.clear();
+        if stack.capacity() < self.heap.post_gc_live {
+            stack.reserve(self.heap.post_gc_live - stack.capacity());
+        }
         let push = |id: u32, stack: &mut Vec<ObjectId>, marked: &mut Vec<bool>| {
             if id != 0 && (id as usize) < n && !marked[id as usize] && self.heap.objects[id as usize].is_some() {
                 marked[id as usize] = true;
@@ -1695,7 +1709,7 @@ impl Vm {
                 match obj {
                     DalvikObject::Instance { class_name, fields } => {
                         let is_ref = weak_ref_set.contains(&id);
-                        let is_weak_map = class_name.contains("WeakHashMap");
+                        let is_weak_map = class_name.as_bytes().contains(&b'W') && class_name.contains("WeakHashMap");
                         for (name, &child) in fields {
                             if is_ref && name == "referent" {
                                 continue;
@@ -1733,6 +1747,7 @@ impl Vm {
                     push(child, &mut stack, &mut marked);
                 }
             }
+            if !self.native_maps.is_empty() {
             if let Some(state) = self.native_maps.get(&id) {
                 push(state.comparator, &mut stack, &mut marked);
                 for &(k, v) in &state.entries {
@@ -1742,11 +1757,14 @@ impl Vm {
                     push(v, &mut stack, &mut marked);
                 }
             }
+            }
+            if !self.native_sets.is_empty() {
             if let Some(state) = self.native_sets.get(&id) {
                 push(state.comparator, &mut stack, &mut marked);
                 for &e in &state.entries {
                     push(e, &mut stack, &mut marked);
                 }
+            }
             }
         }
         let weak_refs = std::mem::take(&mut self.weak_refs);
@@ -1811,11 +1829,13 @@ impl Vm {
             }
         }
         let mut live = 0usize;
+        let mut dead = 0usize;
         for id in 1..n {
             if self.heap.objects[id].is_some() {
                 if marked[id] {
                     live += 1;
                 } else {
+                    dead += 1;
                     self.heap.objects[id] = None;
                     self.heap.slots[id].clear();
                     self.heap.free_list.push(id as u32);
@@ -1825,11 +1845,15 @@ impl Vm {
         self.heap.live_count = live;
         self.heap.post_gc_live = live;
         self.heap.allocs_since_gc = 0;
-        self.exception_traces.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
-        self.native_maps.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
-        self.native_sets.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
-        self.open_files.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
-        self.monitors.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
+        if dead > 0 {
+            self.exception_traces.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
+            self.native_maps.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
+            self.native_sets.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
+            self.open_files.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
+            self.monitors.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
+        }
+        self.gc_mark_buf = marked;
+        self.gc_stack_buf = stack;
     }
 
     pub fn ensure_map(&mut self, id: ObjectId) {
