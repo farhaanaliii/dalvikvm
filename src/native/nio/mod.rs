@@ -109,7 +109,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/nio/ByteBuffer", "allocate") | ("java/nio/ByteBuffer", "allocateDirect") => {
             let cap = ctx.arg(0) as usize;
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "B".to_string(),
+                element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(vec![0i8; cap]),
             });
             let mut fields = crate::fast_hash::FastHashMap::default();
@@ -1344,7 +1344,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let p = get_file_path(ctx.vm, path_id).unwrap_or_default();
             let bytes = std::fs::read(&p).unwrap_or_default();
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "B".to_string(),
+                element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(to_i8_vec(&bytes)),
             });
             Some(Ok(Some(arr_id as u64)))
@@ -1354,7 +1354,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let p = get_file_path(ctx.vm, path_id).unwrap_or_default();
             let bytes = std::fs::read(&p).unwrap_or_default();
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "B".to_string(),
+                element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(to_i8_vec(&bytes)),
             });
             let mut fields = crate::fast_hash::FastHashMap::default();
@@ -1619,7 +1619,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let s = String::from_utf8_lossy(&bytes);
             let chars: Vec<u16> = s.encode_utf16().collect();
             let char_arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "C".to_string(),
+                element_type: crate::vm::intern_class_name("C"),
                 data: ArrayData::Char(chars.clone()),
             });
             let mut fields = crate::fast_hash::FastHashMap::default();

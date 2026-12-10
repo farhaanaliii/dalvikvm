@@ -91,7 +91,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
     if let Some(ci) = info {
         let der_i8: Vec<i8> = ci.raw_der.iter().map(|&b| b as i8).collect();
         let der_id = vm.heap.alloc(DalvikObject::Array {
-            element_type: "B".to_string(),
+            element_type: crate::vm::intern_class_name("B"),
             data: ArrayData::Byte(der_i8),
         });
         fields.insert("encoded".to_string(), der_id);
@@ -99,7 +99,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
         let sub_id = vm.heap.alloc_string(&ci.subject_dn);
         let sub_der_i8: Vec<i8> = ci.subject_der.iter().map(|&b| b as i8).collect();
         let sub_der_id = vm.heap.alloc(DalvikObject::Array {
-            element_type: "B".to_string(),
+            element_type: crate::vm::intern_class_name("B"),
             data: ArrayData::Byte(sub_der_i8),
         });
         let sub_principal = vm.heap.alloc(DalvikObject::Instance {
@@ -116,7 +116,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
         let iss_id = vm.heap.alloc_string(&ci.issuer_dn);
         let iss_der_i8: Vec<i8> = ci.issuer_der.iter().map(|&b| b as i8).collect();
         let iss_der_id = vm.heap.alloc(DalvikObject::Array {
-            element_type: "B".to_string(),
+            element_type: crate::vm::intern_class_name("B"),
             data: ArrayData::Byte(iss_der_i8),
         });
         let iss_principal = vm.heap.alloc(DalvikObject::Instance {
@@ -132,7 +132,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
 
         let spki_i8: Vec<i8> = ci.subject_public_key_info.iter().map(|&b| b as i8).collect();
         let spki_id = vm.heap.alloc(DalvikObject::Array {
-            element_type: "B".to_string(),
+            element_type: crate::vm::intern_class_name("B"),
             data: ArrayData::Byte(spki_i8),
         });
         let pubkey_id = vm.heap.alloc(DalvikObject::Instance {
@@ -150,7 +150,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
 
         let serial_i8: Vec<i8> = ci.serial_number.iter().map(|&b| b as i8).collect();
         let serial_arr_id = vm.heap.alloc(DalvikObject::Array {
-            element_type: "B".to_string(),
+            element_type: crate::vm::intern_class_name("B"),
             data: ArrayData::Byte(serial_i8),
         });
         let serial_obj = vm.heap.alloc(DalvikObject::Instance {

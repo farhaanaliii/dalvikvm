@@ -177,7 +177,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Vec::new()
             };
             let id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "B".to_string(),
+                element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(encoded_bytes),
             });
             Some(Ok(Some(id as u64)))
@@ -197,7 +197,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Vec::new()
             };
             let id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "B".to_string(),
+                element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(to_i8_vec(&raw_bytes)),
             });
             Some(Ok(Some(id as u64)))
@@ -239,7 +239,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             let token_ids: Vec<u32> = tokens.iter().map(|t| ctx.vm.heap.alloc_string(t)).collect();
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "Ljava/lang/String;".to_string(),
+                element_type: crate::vm::intern_class_name("Ljava/lang/String;"),
                 data: ArrayData::Object(token_ids),
             });
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {

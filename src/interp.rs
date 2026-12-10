@@ -617,7 +617,7 @@ fn execute_method_internal(
                         _ => ArrayData::Object(vec![0; len]),
                     };
                     let id = vm.heap.alloc_with_class_id(DalvikObject::Array {
-                        element_type: entry.type_name.to_string(),
+                        element_type: entry.type_name.clone(),
                         data,
                     }, entry.class_id);
                     frame.set_reg(insn.va, id);
@@ -639,7 +639,7 @@ fn execute_method_internal(
                         _ => ArrayData::Object((0..count).map(|i| arg(i)).collect()),
                     };
                     let id = vm.heap.alloc_with_class_id(DalvikObject::Array {
-                        element_type: entry.type_name.to_string(),
+                        element_type: entry.type_name.clone(),
                         data,
                     }, entry.class_id);
                     vm.return_val = id as u64;

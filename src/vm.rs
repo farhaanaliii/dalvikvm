@@ -416,7 +416,7 @@ pub enum DalvikObject {
         fields: InstanceFields,
     },
     Array {
-        element_type: String,
+        element_type: Arc<str>,
         data: ArrayData,
     },
     String(String),
@@ -1969,7 +1969,7 @@ impl Vm {
 
         for (field, val) in [("ZERO", 0i8), ("ONE", 1i8), ("TEN", 10i8)] {
             let arr_id = heap.alloc(DalvikObject::Array {
-                element_type: "B".to_string(),
+                element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(vec![val]),
             });
             let mut fields = crate::fast_hash::FastHashMap::default();
@@ -1983,7 +1983,7 @@ impl Vm {
 
         for (field, val) in [("ZERO", 0i8), ("ONE", 1i8), ("TEN", 10i8)] {
             let arr_id = heap.alloc(DalvikObject::Array {
-                element_type: "B".to_string(),
+                element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(vec![val]),
             });
             let mut fields = crate::fast_hash::FastHashMap::default();

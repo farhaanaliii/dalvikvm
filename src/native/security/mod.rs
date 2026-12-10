@@ -102,7 +102,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
             let buf_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "B".to_string(),
+                element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(Vec::new()),
             });
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -124,7 +124,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 arg1
             };
             let buf_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "B".to_string(),
+                element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(Vec::new()),
             });
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -253,7 +253,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             let sig_i8: Vec<i8> = sig_bytes.iter().map(|&b| b as i8).collect();
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "B".to_string(),
+                element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(sig_i8),
             });
             Some(Ok(Some(arr_id as u64)))
@@ -591,7 +591,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let n_bytes = key.n().to_bytes_be();
                 let i8_vec: Vec<i8> = n_bytes.into_iter().map(|b| b as i8).collect();
                 let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                    element_type: "B".to_string(),
+                    element_type: crate::vm::intern_class_name("B"),
                     data: ArrayData::Byte(i8_vec),
                 });
                 let mut fields = crate::fast_hash::FastHashMap::default();
@@ -628,7 +628,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let e_bytes = key.e().to_bytes_be();
                 let i8_vec: Vec<i8> = e_bytes.into_iter().map(|b| b as i8).collect();
                 let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                    element_type: "B".to_string(),
+                    element_type: crate::vm::intern_class_name("B"),
                     data: ArrayData::Byte(i8_vec),
                 });
                 let mut fields = crate::fast_hash::FastHashMap::default();
@@ -765,7 +765,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "B".to_string(),
+                element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(to_i8_vec(&result_bytes)),
             });
             Some(Ok(Some(arr_id as u64)))
@@ -972,7 +972,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             out.truncate(n);
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "B".to_string(),
+                element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(to_i8_vec(&out)),
             });
             Some(Ok(Some(arr_id as u64)))
@@ -982,7 +982,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("transformation".to_string(), trans_id);
             let buf_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "B".to_string(),
+                element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(Vec::new()),
             });
             fields.insert("buffer".to_string(), buf_id);
@@ -1025,7 +1025,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let iv_arr_id = if !final_iv.is_empty() {
                 ctx.vm.heap.alloc(DalvikObject::Array {
-                    element_type: "B".to_string(),
+                    element_type: crate::vm::intern_class_name("B"),
                     data: ArrayData::Byte(to_i8_vec(&final_iv)),
                 })
             } else {
@@ -1059,7 +1059,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(Ok(Some(0)))
             } else {
                 let empty_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                    element_type: "B".to_string(),
+                    element_type: crate::vm::intern_class_name("B"),
                     data: ArrayData::Byte(Vec::new()),
                 });
                 Some(Ok(Some(empty_id as u64)))
@@ -1157,7 +1157,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(Ok(Some(result.len() as u64)))
             } else {
                 let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                    element_type: "B".to_string(),
+                    element_type: crate::vm::intern_class_name("B"),
                     data: ArrayData::Byte(to_i8_vec(&result)),
                 });
                 Some(Ok(Some(arr_id as u64)))
@@ -1213,7 +1213,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("algorithm".to_string(), algo_id);
             let buf_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "B".to_string(),
+                element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(Vec::new()),
             });
             fields.insert("buffer".to_string(), buf_id);
@@ -1308,7 +1308,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(Ok(None))
             } else {
                 let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                    element_type: "B".to_string(),
+                    element_type: crate::vm::intern_class_name("B"),
                     data: ArrayData::Byte(to_i8_vec(&mac_result)),
                 });
                 Some(Ok(Some(arr_id as u64)))
@@ -1365,7 +1365,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 (get_array_slice(ctx.vm, key_id, 0, None), algo)
             };
             let key_arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "B".to_string(),
+                element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(to_i8_vec(&key_bytes)),
             });
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -1390,7 +1390,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let key_bytes = extract_key_bytes(&ctx.vm.heap, this_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "B".to_string(),
+                element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(to_i8_vec(&key_bytes)),
             });
             Some(Ok(Some(id as u64)))
@@ -1451,7 +1451,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 get_array_slice(ctx.vm, iv_id, 0, None)
             };
             let iv_arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "B".to_string(),
+                element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(to_i8_vec(&iv_bytes)),
             });
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -1463,7 +1463,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let iv_bytes = extract_iv_bytes(&ctx.vm.heap, this_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "B".to_string(),
+                element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(to_i8_vec(&iv_bytes)),
             });
             Some(Ok(Some(id as u64)))
@@ -1507,7 +1507,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 key_bytes.push((now >> 33) as u8);
             }
             let key_arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "B".to_string(),
+                element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(to_i8_vec(&key_bytes)),
             });
             let mut spec_fields = crate::fast_hash::FastHashMap::default();
@@ -1815,7 +1815,7 @@ fn sr_load(vm: &crate::vm::Vm, id: u32) -> SrState {
 fn sr_store(vm: &mut crate::vm::Vm, id: u32, st: &SrState) {
     let state_id = match &st.state {
         Some(bytes) => vm.heap.alloc(DalvikObject::Array {
-            element_type: "B".to_string(),
+            element_type: crate::vm::intern_class_name("B"),
             data: ArrayData::Byte(to_i8_vec(bytes)),
         }),
         None => 0,
@@ -1824,7 +1824,7 @@ fn sr_store(vm: &mut crate::vm::Vm, id: u32, st: &SrState) {
         0
     } else {
         vm.heap.alloc(DalvikObject::Array {
-            element_type: "B".to_string(),
+            element_type: crate::vm::intern_class_name("B"),
             data: ArrayData::Byte(to_i8_vec(&st.remainder)),
         })
     };

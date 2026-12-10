@@ -220,7 +220,7 @@ pub fn invoke_native_routed(
             let key = format!("L{};", clean_class);
             if let Some(ids) = vm.enum_values.get(&key).cloned() {
                 let id = vm.heap.alloc(DalvikObject::Array {
-                    element_type: key,
+                    element_type: crate::vm::intern_class_name(&key),
                     data: ArrayData::Object(ids),
                 });
                 return Ok(Some(id as u64));

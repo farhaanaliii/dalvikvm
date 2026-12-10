@@ -16,7 +16,7 @@ fn get_bytes(vm: &Vm, arr_id: u32) -> Vec<u8> {
 fn alloc_byte_array(vm: &mut Vm, bytes: &[u8]) -> u32 {
     let i8_vec: Vec<i8> = bytes.iter().map(|&b| b as i8).collect();
     vm.heap.alloc(DalvikObject::Array {
-        element_type: "B".to_string(),
+        element_type: crate::vm::intern_class_name("B"),
         data: ArrayData::Byte(i8_vec),
     })
 }
@@ -1020,7 +1020,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let q_id = alloc_bigint(ctx.vm, &(&a / &b));
             let r_id = alloc_bigint(ctx.vm, &(&a % &b));
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "Ljava/math/BigInteger;".to_string(),
+                element_type: crate::vm::intern_class_name("Ljava/math/BigInteger;"),
                 data: ArrayData::Object(vec![q_id, r_id]),
             });
             Some(Ok(Some(arr_id as u64)))
@@ -1487,7 +1487,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let int_id = alloc_bigdecimal(ctx.vm, &int_u, int_scale);
             let rem_id = alloc_bigdecimal(ctx.vm, &rem, scale);
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "Ljava/math/BigDecimal;".to_string(),
+                element_type: crate::vm::intern_class_name("Ljava/math/BigDecimal;"),
                 data: ArrayData::Object(vec![int_id, rem_id]),
             });
             Some(Ok(Some(arr_id as u64)))

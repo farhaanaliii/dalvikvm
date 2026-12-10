@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use dalvikvm::dex::DexFile;
 use dalvikvm::interp::execute_method;
-use dalvikvm::vm::{split_paths, ArrayData, DalvikObject, Vm};
+use dalvikvm::vm::{intern_class_name, split_paths, ArrayData, DalvikObject, Vm};
 
 const HELP_TEXT: &str = r#"dalvikvm: [options] class [argument ...]
 
@@ -339,7 +339,7 @@ fn main() {
         arg_ids.push(id);
     }
     let args_arr_id = vm.heap.alloc(DalvikObject::Array {
-        element_type: "Ljava/lang/String;".to_string(),
+        element_type: intern_class_name("Ljava/lang/String;"),
         data: ArrayData::Object(arg_ids),
     });
 

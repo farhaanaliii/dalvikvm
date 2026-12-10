@@ -279,7 +279,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if let Ok(bytes) = std::fs::read(&path_str) {
                 let len = bytes.len();
                 let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                    element_type: "B".to_string(),
+                    element_type: crate::vm::intern_class_name("B"),
                     data: ArrayData::Byte(to_i8_vec(&bytes)),
                 });
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -572,7 +572,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     name_ids.push(ctx.vm.heap.alloc_string(&name));
                 }
                 let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                    element_type: "Ljava/lang/String;".to_string(),
+                    element_type: crate::vm::intern_class_name("Ljava/lang/String;"),
                     data: ArrayData::Object(name_ids),
                 });
                 return Some(Ok(Some(arr_id as u64)));
@@ -596,7 +596,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     file_ids.push(fid);
                 }
                 let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                    element_type: "Ljava/io/File;".to_string(),
+                    element_type: crate::vm::intern_class_name("Ljava/io/File;"),
                     data: ArrayData::Object(file_ids),
                 });
                 return Some(Ok(Some(arr_id as u64)));

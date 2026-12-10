@@ -106,7 +106,7 @@ fn annotation_value_to_registers(vm: &mut Vm, v: &AnnotationValue) -> (u32, u32)
                 obj_ids.push(low);
             }
             let arr_id = vm.heap.alloc(DalvikObject::Array {
-                element_type: "Ljava/lang/Object;".to_string(),
+                element_type: crate::vm::intern_class_name("Ljava/lang/Object;"),
                 data: ArrayData::Object(obj_ids),
             });
             (arr_id, 0)
@@ -169,7 +169,7 @@ pub fn get_class_annotations_array(vm: &mut Vm, class_id: u32) -> u32 {
         anns.push(instantiate_annotation(vm, &ann));
     }
     vm.heap.alloc(DalvikObject::Array {
-        element_type: "Ljava/lang/annotation/Annotation;".to_string(),
+        element_type: crate::vm::intern_class_name("Ljava/lang/annotation/Annotation;"),
         data: ArrayData::Object(anns),
     })
 }
@@ -248,7 +248,7 @@ pub fn get_field_annotations_array(vm: &mut Vm, field_id: u32) -> u32 {
         anns.push(instantiate_annotation(vm, &ann));
     }
     vm.heap.alloc(DalvikObject::Array {
-        element_type: "Ljava/lang/annotation/Annotation;".to_string(),
+        element_type: crate::vm::intern_class_name("Ljava/lang/annotation/Annotation;"),
         data: ArrayData::Object(anns),
     })
 }
@@ -339,7 +339,7 @@ pub fn get_method_annotations_array(vm: &mut Vm, method_id: u32) -> u32 {
         anns.push(instantiate_annotation(vm, &ann));
     }
     vm.heap.alloc(DalvikObject::Array {
-        element_type: "Ljava/lang/annotation/Annotation;".to_string(),
+        element_type: crate::vm::intern_class_name("Ljava/lang/annotation/Annotation;"),
         data: ArrayData::Object(anns),
     })
 }

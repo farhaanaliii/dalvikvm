@@ -1738,7 +1738,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.arg(0);
             let bytes = to_i8_vec(ctx.vm.heap.get_string(this_id).unwrap_or("").as_bytes());
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "B".to_string(),
+                element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(bytes),
             });
             Some(ctx.ok_val(arr_id as u64))
@@ -1986,7 +1986,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 obj_ids.push(ctx.vm.heap.alloc_string(p));
             }
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "Ljava/lang/String;".to_string(),
+                element_type: crate::vm::intern_class_name("Ljava/lang/String;"),
                 data: ArrayData::Object(obj_ids),
             });
             Some(ctx.ok_val(arr_id as u64))
@@ -1996,7 +1996,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let s = ctx.vm.heap.get_string(this_id).unwrap_or("");
             let chars: Vec<u16> = s.encode_utf16().collect();
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "C".to_string(),
+                element_type: crate::vm::intern_class_name("C"),
                 data: ArrayData::Char(chars),
             });
             Some(ctx.ok_val(arr_id as u64))

@@ -108,7 +108,7 @@ pub(crate) fn write_stream_bytes(vm: &mut Vm, id: u32, bytes: &[u8]) {
         };
         match action {
             (0, handle) => {
-                let arr_id = vm.heap.alloc(DalvikObject::Array { element_type: "B".to_string(), data: ArrayData::Byte(bytes.iter().map(|&b| b as i8).collect()) });
+                let arr_id = vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("B"), data: ArrayData::Byte(bytes.iter().map(|&b| b as i8).collect()) });
                 let args = vec![0, arr_id, 0, bytes.len() as u32];
                 let _ = crate::native::net::write_socket_stream(vm, handle, &args);
                 return;
@@ -542,7 +542,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/io/PushbackInputStream", "<init>") => {
             let this_id = ctx.this();
             let in_id = ctx.arg(1);
-            let pb_id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: "B".to_string(), data: ArrayData::Byte(Vec::new()) });
+            let pb_id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("B"), data: ArrayData::Byte(Vec::new()) });
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("in".to_string(), in_id);
                 fields.insert("pb_buf".to_string(), pb_id);
@@ -1110,7 +1110,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/io/ByteArrayOutputStream", "<init>") => {
             let this_id = ctx.this();
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "B".to_string(),
+                element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(Vec::new()),
             });
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -1132,14 +1132,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     let actual_len = count.min(b.len());
                     let cloned = b[..actual_len].to_vec();
                     let new_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                        element_type: "B".to_string(),
+                        element_type: crate::vm::intern_class_name("B"),
                         data: ArrayData::Byte(cloned),
                     });
                     return Some(Ok(Some(new_id as u64)));
                 }
             }
             let empty_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "B".to_string(),
+                element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(Vec::new()),
             });
             Some(Ok(Some(empty_id as u64)))
@@ -1531,7 +1531,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 "UTF8".to_string()
             };
             let charset_id = ctx.vm.heap.alloc_string(&charset_name);
-            let units_id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: "C".to_string(), data: ArrayData::Char(Vec::new()) });
+            let units_id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("C"), data: ArrayData::Char(Vec::new()) });
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("in".to_string(), in_id);
                 fields.insert("charset".to_string(), charset_id);
@@ -1551,9 +1551,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             match std::fs::read(&path_str) {
                 Ok(bytes) => {
-                    let arr_id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: "B".to_string(), data: ArrayData::Byte(bytes.iter().map(|&b| b as i8).collect()) });
+                    let arr_id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("B"), data: ArrayData::Byte(bytes.iter().map(|&b| b as i8).collect()) });
                     let charset_id = ctx.vm.heap.alloc_string("UTF8");
-                    let units_id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: "C".to_string(), data: ArrayData::Char(Vec::new()) });
+                    let units_id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("C"), data: ArrayData::Char(Vec::new()) });
                     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                         fields.insert("buf".to_string(), arr_id);
                         fields.insert("pos".to_string(), 0);

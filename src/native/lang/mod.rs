@@ -400,7 +400,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             let ret_id = ctx.vm.get_or_create_class_object(&ret_desc);
             let param_arr = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "Ljava/lang/Class;".to_string(),
+                element_type: crate::vm::intern_class_name("Ljava/lang/Class;"),
                 data: ArrayData::Object(param_types),
             });
             let mut fields = crate::fast_hash::FastHashMap::default();
@@ -523,7 +523,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if let Some(bytes) = found_bytes {
                 let len = bytes.len();
                 let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                    element_type: "B".to_string(),
+                    element_type: crate::vm::intern_class_name("B"),
                     data: ArrayData::Byte(to_i8_vec(&bytes)),
                 });
                 let mut stream_fields = crate::fast_hash::FastHashMap::default();
@@ -699,7 +699,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             }
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "Ljava/lang/reflect/Field;".to_string(),
+                element_type: crate::vm::intern_class_name("Ljava/lang/reflect/Field;"),
                 data: ArrayData::Object(field_ids),
             });
             Some(ctx.ok_val(arr_id as u64))
@@ -713,7 +713,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 c_fields.insert("parameterTypes".to_string(), param_arr_id);
             } else {
                 let empty_arr = ctx.vm.heap.alloc(DalvikObject::Array {
-                    element_type: "Ljava/lang/Class;".to_string(),
+                    element_type: crate::vm::intern_class_name("Ljava/lang/Class;"),
                     data: ArrayData::Object(Vec::new()),
                 });
                 c_fields.insert("parameterTypes".to_string(), empty_arr);
@@ -748,7 +748,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                                     }
                                 }
                                 let param_arr = ctx.vm.heap.alloc(DalvikObject::Array {
-                                    element_type: "Ljava/lang/Class;".to_string(),
+                                    element_type: crate::vm::intern_class_name("Ljava/lang/Class;"),
                                     data: ArrayData::Object(param_class_ids),
                                 });
                                 let mut c_fields = crate::fast_hash::FastHashMap::default();
@@ -768,7 +768,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             if !found_any {
                 let empty_arr = ctx.vm.heap.alloc(DalvikObject::Array {
-                    element_type: "Ljava/lang/Class;".to_string(),
+                    element_type: crate::vm::intern_class_name("Ljava/lang/Class;"),
                     data: ArrayData::Object(Vec::new()),
                 });
                 let mut c_fields = crate::fast_hash::FastHashMap::default();
@@ -782,7 +782,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 ctor_ids.push(cid);
             }
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "Ljava/lang/reflect/Constructor;".to_string(),
+                element_type: crate::vm::intern_class_name("Ljava/lang/reflect/Constructor;"),
                 data: ArrayData::Object(ctor_ids),
             });
             Some(ctx.ok_val(arr_id as u64))
@@ -819,7 +819,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                                 }
                             }
                             let param_arr = ctx.vm.heap.alloc(DalvikObject::Array {
-                                element_type: "Ljava/lang/Class;".to_string(),
+                                element_type: crate::vm::intern_class_name("Ljava/lang/Class;"),
                                 data: ArrayData::Object(param_class_ids),
                             });
                             let mut m_fields = crate::fast_hash::FastHashMap::default();
@@ -839,7 +839,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             }
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "Ljava/lang/reflect/Method;".to_string(),
+                element_type: crate::vm::intern_class_name("Ljava/lang/reflect/Method;"),
                 data: ArrayData::Object(method_ids),
             });
             Some(ctx.ok_val(arr_id as u64))
@@ -925,7 +925,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             }
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "Ljava/lang/Class;".to_string(),
+                element_type: crate::vm::intern_class_name("Ljava/lang/Class;"),
                 data: ArrayData::Object(iface_ids),
             });
             Some(ctx.ok_val(arr_id as u64))
@@ -1160,7 +1160,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 elem_ids.push(elem_id);
             }
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "Ljava/lang/StackTraceElement;".to_string(),
+                element_type: crate::vm::intern_class_name("Ljava/lang/StackTraceElement;"),
                 data: ArrayData::Object(elem_ids),
             });
             Some(ctx.ok_val(arr_id as u64))
@@ -1198,7 +1198,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             }
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "Ljava/lang/Throwable;".to_string(),
+                element_type: crate::vm::intern_class_name("Ljava/lang/Throwable;"),
                 data: ArrayData::Object(list),
             });
             Some(ctx.ok_val(arr_id as u64))

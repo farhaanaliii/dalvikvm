@@ -1157,10 +1157,10 @@ fn cf_store(vm: &mut Vm, id: u32, segs: &[CfSeg]) {
     let orig: Vec<f64> = segs.iter().map(|s| s.limit).collect();
     let rel: Vec<i32> = segs.iter().map(|s| if s.less { 1 } else { 0 }).collect();
     let fmt_ids: Vec<u32> = segs.iter().map(|s| vm.heap.alloc_string(&s.format)).collect();
-    let eff_id = vm.heap.alloc(DalvikObject::Array { element_type: "D".to_string(), data: ArrayData::Double(eff) });
-    let orig_id = vm.heap.alloc(DalvikObject::Array { element_type: "D".to_string(), data: ArrayData::Double(orig) });
-    let rel_id = vm.heap.alloc(DalvikObject::Array { element_type: "I".to_string(), data: ArrayData::Int(rel) });
-    let fmt_id = vm.heap.alloc(DalvikObject::Array { element_type: "Ljava/lang/String;".to_string(), data: ArrayData::Object(fmt_ids) });
+    let eff_id = vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("D"), data: ArrayData::Double(eff) });
+    let orig_id = vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("D"), data: ArrayData::Double(orig) });
+    let rel_id = vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("I"), data: ArrayData::Int(rel) });
+    let fmt_id = vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("Ljava/lang/String;"), data: ArrayData::Object(fmt_ids) });
     set_field(vm, id, "cf_limits", eff_id);
     set_field(vm, id, "cf_orig", orig_id);
     set_field(vm, id, "cf_rel", rel_id);
@@ -1462,7 +1462,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     ids.push(make_subformat(ctx.vm, a));
                 }
             }
-            let arr = ctx.vm.heap.alloc(DalvikObject::Array { element_type: "Ljava/text/Format;".to_string(), data: ArrayData::Object(ids) });
+            let arr = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("Ljava/text/Format;"), data: ArrayData::Object(ids) });
             Some(ctx.ok_val(arr as u64))
         }
         ("java/text/MessageFormat", "getFormatsByArgumentIndex") => {
@@ -1480,7 +1480,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let f = if ovr != 0 { ovr } else { make_subformat(ctx.vm, a) };
                 ids[a.index] = f;
             }
-            let arr = ctx.vm.heap.alloc(DalvikObject::Array { element_type: "Ljava/text/Format;".to_string(), data: ArrayData::Object(ids) });
+            let arr = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("Ljava/text/Format;"), data: ArrayData::Object(ids) });
             Some(ctx.ok_val(arr as u64))
         }
         (c, "equals") if (c == "java/text/MessageFormat" || c == "java/text/Format") && receiver_class(ctx.vm, ctx.this()).contains("MessageFormat") => {
@@ -1562,13 +1562,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(DalvikObject::Array { data: ArrayData::Double(v), .. }) => v.clone(),
                 _ => Vec::new(),
             };
-            let arr = ctx.vm.heap.alloc(DalvikObject::Array { element_type: "D".to_string(), data: ArrayData::Double(limits) });
+            let arr = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("D"), data: ArrayData::Double(limits) });
             Some(ctx.ok_val(arr as u64))
         }
         ("java/text/ChoiceFormat", "getFormats") => {
             let this_id = ctx.this();
             let fmts = object_array_elems(ctx.vm, get_field(ctx.vm, this_id, "cf_formats"));
-            let arr = ctx.vm.heap.alloc(DalvikObject::Array { element_type: "Ljava/lang/String;".to_string(), data: ArrayData::Object(fmts) });
+            let arr = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("Ljava/lang/String;"), data: ArrayData::Object(fmts) });
             Some(ctx.ok_val(arr as u64))
         }
         ("java/text/ChoiceFormat", "setChoices") => {

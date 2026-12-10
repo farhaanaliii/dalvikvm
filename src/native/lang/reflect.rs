@@ -366,7 +366,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => ArrayData::Object(vec![0; length]),
             };
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: elem_type,
+                element_type: crate::vm::intern_class_name(&elem_type),
                 data,
             });
             Some(ctx.ok_val(arr_id as u64))
@@ -876,7 +876,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(ctx.ok_val(pid as u64))
             } else {
                 let empty = ctx.vm.heap.alloc(DalvikObject::Array {
-                    element_type: "Ljava/lang/Class;".to_string(),
+                    element_type: crate::vm::intern_class_name("Ljava/lang/Class;"),
                     data: ArrayData::Object(Vec::new()),
                 });
                 Some(ctx.ok_val(empty as u64))

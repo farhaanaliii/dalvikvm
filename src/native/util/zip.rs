@@ -87,7 +87,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if let Some(bytes) = entry_bytes {
                 let len = bytes.len();
                 let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                    element_type: "B".to_string(),
+                    element_type: crate::vm::intern_class_name("B"),
                     data: ArrayData::Byte(to_i8_vec(&bytes)),
                 });
                 let mut stream_fields = crate::fast_hash::FastHashMap::default();
@@ -141,7 +141,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             }
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "Ljava/util/zip/ZipEntry;".to_string(),
+                element_type: crate::vm::intern_class_name("Ljava/util/zip/ZipEntry;"),
                 data: ArrayData::Object(entry_ids),
             });
             let mut enum_fields = crate::fast_hash::FastHashMap::default();

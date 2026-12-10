@@ -404,7 +404,7 @@ pub fn arraycopy_checked(vm: &mut Vm, src_id: u32, src_pos: usize, dst_id: u32, 
     if src_id != 0 && dst_id != 0 && length > 0 {
         let store_check = match (vm.heap.get(src_id), vm.heap.get(dst_id)) {
             (Some(DalvikObject::Array { element_type: src_elem, data: ArrayData::Object(src_items), .. }), Some(DalvikObject::Array { element_type: dst_elem, data: ArrayData::Object(_), .. })) if src_elem != dst_elem => {
-                let component = dst_elem.as_str();
+                let component: &str = dst_elem;
                 let needs_check = (component.starts_with('L') && component != "Ljava/lang/Object;") || component.starts_with('[');
                 if needs_check {
                     let range_end = (src_pos + length).min(src_items.len());
@@ -493,7 +493,7 @@ pub fn format_arg(vm: &Vm, shorty: &str, args: &[u32]) -> String {
                     Some(DalvikObject::Instance { class_name, .. }) => {
                         format!("{}@{:x}", class_name, id)
                     }
-                    Some(DalvikObject::Array { element_type, data }) if element_type == "C" || element_type == "[C" => {
+                    Some(DalvikObject::Array { element_type, data }) if &**element_type == "C" || &**element_type == "[C" => {
                         match data {
                             ArrayData::Char(chars) => chars
                                 .iter()

@@ -1425,7 +1425,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 .map(|p| ctx.vm.heap.alloc_string(p))
                 .collect();
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "Ljava/lang/String;".to_string(),
+                element_type: crate::vm::intern_class_name("Ljava/lang/String;"),
                 data: ArrayData::Object(ids),
             });
             Some(ctx.ok_val(arr_id as u64))
@@ -5469,7 +5469,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         data: ArrayData::Object(obj_ids),
                         element_type,
                     }) => (obj_ids.len(), element_type.clone()),
-                    _ => (0, "Ljava/lang/Object;".to_string()),
+                    _ => (0, crate::vm::intern_class_name("Ljava/lang/Object;")),
                 };
                 if arr_len < items.len() {
                     let new_id = ctx.vm.heap.alloc(DalvikObject::Array {
@@ -5500,7 +5500,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             } else {
                 let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                    element_type: "Ljava/lang/Object;".to_string(),
+                    element_type: crate::vm::intern_class_name("Ljava/lang/Object;"),
                     data: ArrayData::Object(items),
                 });
                 Some(Ok(Some(arr_id as u64)))
@@ -6206,7 +6206,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     return Some(Ok(Some(arr_id as u64)));
                 }
             }
-            let id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: "Ljava/lang/Object;".to_string(), data: ArrayData::Object(elems) });
+            let id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("Ljava/lang/Object;"), data: ArrayData::Object(elems) });
             Some(Ok(Some(id as u64)))
         }
         ("java/util/stream/Stream", "allMatch") | ("java/util/stream/Stream", "noneMatch") => {
@@ -7068,7 +7068,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/stream/IntStream", "toArray") => {
             let vals = int_stream_vals(ctx.vm, ctx.this());
             let id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "I".to_string(),
+                element_type: crate::vm::intern_class_name("I"),
                 data: ArrayData::Int(vals.into_iter().map(|v| v as i32).collect()),
             });
             Some(Ok(Some(id as u64)))
@@ -7300,7 +7300,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/stream/LongStream", "toArray") => {
             let vals = long_stream_vals(ctx.vm, ctx.this());
             let id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "J".to_string(),
+                element_type: crate::vm::intern_class_name("J"),
                 data: ArrayData::Long(vals.into_iter().map(|v| v as i64).collect()),
             });
             Some(Ok(Some(id as u64)))
@@ -7550,7 +7550,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/stream/DoubleStream", "toArray") => {
             let vals = double_stream_vals(ctx.vm, ctx.this());
             let id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "D".to_string(),
+                element_type: crate::vm::intern_class_name("D"),
                 data: ArrayData::Double(vals.into_iter().map(f64::from_bits).collect()),
             });
             Some(Ok(Some(id as u64)))
@@ -8695,7 +8695,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             keys.sort();
             let key_ids: Vec<u32> = keys.iter().map(|k| ctx.vm.heap.alloc_string(k)).collect();
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: "Ljava/lang/String;".to_string(),
+                element_type: crate::vm::intern_class_name("Ljava/lang/String;"),
                 data: ArrayData::Object(key_ids),
             });
             let mut enum_fields = crate::fast_hash::FastHashMap::default();
