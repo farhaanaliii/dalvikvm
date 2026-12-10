@@ -79,6 +79,9 @@ fn resolve_view_id(vm: &Vm, mut id: u32) -> u32 {
 
 pub fn fast_object_equals(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let a = args.first().copied().unwrap_or(0);
+    if a == 0 {
+        return Err("java.lang.NullPointerException".to_string());
+    }
     let b = args.get(1).copied().unwrap_or(0);
     Ok(Some(if a == b { 1 } else { 0 }))
 }
@@ -102,7 +105,6 @@ fn fast_iterator_has_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Stri
     if let Some(delegate) = delegate {
         return Ok(Some(crate::interp::invoke_instance_method(vm, delegate, "hasNext", &[])?));
     }
-    let target_id = resolve_view_id(vm, target_id);
     if let Some(set) = vm.native_sets.get(&target_id) {
         return Ok(Some(if (cursor as usize) < set.entries.len() { 1 } else { 0 }));
     }
@@ -125,7 +127,6 @@ fn fast_iterator_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> 
     if let Some(delegate) = delegate {
         return Ok(Some(crate::interp::invoke_instance_method(vm, delegate, "next", &[])?));
     }
-    let target_id = resolve_view_id(vm, target_id);
     if let Some(set) = vm.native_sets.get(&target_id) {
         if let Some(&val) = set.entries.get(cursor as usize) {
             return Ok(Some(val as u64));
@@ -434,9 +435,13 @@ fn fast_object_init(_vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> 
 
 fn fast_object_get_class(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    if this_id == 0 {
+        return Err("java.lang.NullPointerException".to_string());
+    }
     let class_str = match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
         Some(DalvikObject::String(_)) => "Ljava/lang/String;".to_string(),
+        Some(DalvikObject::Class(_)) => "Ljava/lang/Class;".to_string(),
         Some(DalvikObject::Array { element_type, .. }) => format!("[{}", element_type),
         _ => "Ljava/lang/Object;".to_string(),
     };
