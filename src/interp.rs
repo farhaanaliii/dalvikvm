@@ -7,6 +7,18 @@ use crate::vm::{ArrayData, CallFrame, DalvikObject, InlineTarget, Vm, FAULT_REPO
 use crate::native::common::clean_class_name;
 
 #[inline]
+fn with_high_key<R>(field_name: &str, f: impl FnOnce(&str) -> R) -> R {
+    if field_name.len() + 5 <= 64 {
+        let mut buf = [0u8; 64];
+        buf[..field_name.len()].copy_from_slice(field_name.as_bytes());
+        buf[field_name.len()..field_name.len() + 5].copy_from_slice(b"_high");
+        f(std::str::from_utf8(&buf[..field_name.len() + 5]).unwrap())
+    } else {
+        f(&format!("{}_high", field_name))
+    }
+}
+
+#[inline]
 pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), String> {
     if vm.profiling {
         vm.profiler.class_init_checks += 1;
@@ -995,10 +1007,7 @@ fn execute_method_internal(
                     let val = match vm.heap.get(obj_id) {
                         Some(DalvikObject::Instance { fields, .. }) => {
                             let low = fields.get(field_name).copied().unwrap_or(0) as u64;
-                            let mut high_key = String::with_capacity(field_name.len() + 5);
-                            high_key.push_str(field_name);
-                            high_key.push_str("_high");
-                            let high = fields.get(&high_key).copied().unwrap_or(0) as u64;
+                            let high = with_high_key(field_name, |k| fields.get(k).copied().unwrap_or(0)) as u64;
                             low | (high << 32)
                         }
                         _ => 0,
@@ -1057,13 +1066,16 @@ fn execute_method_internal(
                         } else {
                             fields.insert(field_name.to_string(), low);
                         }
-                        let mut high_key = String::with_capacity(field_name.len() + 5);
-                        high_key.push_str(field_name);
-                        high_key.push_str("_high");
-                        if let Some(entry) = fields.get_mut(&high_key) {
-                            *entry = high;
-                        } else {
-                            fields.insert(high_key, high);
+                        let updated = with_high_key(field_name, |k| {
+                            if let Some(entry) = fields.get_mut(k) {
+                                *entry = high;
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        if !updated {
+                            fields.insert(format!("{}_high", field_name), high);
                         }
                     }
                 }
@@ -1074,16 +1086,16 @@ fn execute_method_internal(
                 | Opcode::SgetByte
                 | Opcode::SgetChar
                 | Opcode::SgetShort => {
-                    let (decl_cls, field_name) = resolve_static_field(vm, dex, insn.index)?;
+                    let (decl_cls, field_name, found) = resolve_static_field(vm, dex, insn.index)?;
                     let _ = ensure_class_initialized(vm, decl_cls);
-                    let val = vm.get_static_field(decl_cls, field_name);
+                    let val = if found { vm.get_static_field_resolved(decl_cls, field_name) } else { vm.get_static_field(decl_cls, field_name) };
                     frame.set_reg(insn.va, val as u32);
                 }
 
                 Opcode::SgetWide => {
-                    let (decl_cls, field_name) = resolve_static_field(vm, dex, insn.index)?;
+                    let (decl_cls, field_name, found) = resolve_static_field(vm, dex, insn.index)?;
                     let _ = ensure_class_initialized(vm, decl_cls);
-                    let val = vm.get_static_field(decl_cls, field_name);
+                    let val = if found { vm.get_static_field_resolved(decl_cls, field_name) } else { vm.get_static_field(decl_cls, field_name) };
                     frame.set_wide(insn.va, val);
                 }
 
@@ -1094,16 +1106,16 @@ fn execute_method_internal(
                 | Opcode::SputChar
                 | Opcode::SputShort => {
                     let val = frame.get_reg(insn.va) as u64;
-                    let (decl_cls, field_name) = resolve_static_field(vm, dex, insn.index)?;
+                    let (decl_cls, field_name, found) = resolve_static_field(vm, dex, insn.index)?;
                     let _ = ensure_class_initialized(vm, decl_cls);
-                    vm.set_static_field(decl_cls, field_name, val);
+                    if found { vm.set_static_field_resolved(decl_cls, field_name, val); } else { vm.set_static_field(decl_cls, field_name, val); }
                 }
 
                 Opcode::SputWide => {
                     let val = frame.get_wide(insn.va);
-                    let (decl_cls, field_name) = resolve_static_field(vm, dex, insn.index)?;
+                    let (decl_cls, field_name, found) = resolve_static_field(vm, dex, insn.index)?;
                     let _ = ensure_class_initialized(vm, decl_cls);
-                    vm.set_static_field(decl_cls, field_name, val);
+                    if found { vm.set_static_field_resolved(decl_cls, field_name, val); } else { vm.set_static_field(decl_cls, field_name, val); }
                 }
 
                 Opcode::InvokeVirtual
@@ -1734,18 +1746,20 @@ fn resolve_static_field<'a>(
     vm: &mut Vm,
     dex: &'a DexFile,
     field_idx: u32,
-) -> Result<(&'a str, &'a str), String> {
+) -> Result<(&'a str, &'a str, bool), String> {
     let idx = field_idx as usize;
     let (cls, _, field_name) = dex.get_field(field_idx)
         .ok_or_else(|| format!("Invalid field index {}", field_idx))?;
     if let Some(lock) = dex.static_field_declaring_classes.get(idx) {
-        let decl = lock.get_or_init(|| {
-            vm.find_static_field_declaring_class(cls, field_name)
-                .unwrap_or_else(|| cls.to_string())
+        let (decl, found) = lock.get_or_init(|| {
+            match vm.find_static_field_declaring_class(cls, field_name) {
+                Some(decl) => (decl, true),
+                None => (cls.to_string(), false),
+            }
         });
-        Ok((decl.as_str(), field_name))
+        Ok((decl.as_str(), field_name, *found))
     } else {
-        Ok((cls, field_name))
+        Ok((cls, field_name, false))
     }
 }
 

@@ -2922,6 +2922,20 @@ impl Vm {
         None
     }
 
+    pub fn get_static_field_resolved(&self, decl_cls: &str, field_name: &str) -> u64 {
+        self.static_fields.get(decl_cls).and_then(|map| map.get(field_name)).copied().unwrap_or(0)
+    }
+
+    pub fn set_static_field_resolved(&mut self, decl_cls: &str, field_name: &str, val: u64) {
+        if let Some(map) = self.static_fields.get_mut(decl_cls) {
+            if let Some(entry) = map.get_mut(field_name) {
+                *entry = val;
+                return;
+            }
+        }
+        self.static_fields.entry(decl_cls.to_string()).or_default().insert(field_name.to_string(), val);
+    }
+
     pub fn get_static_field(&self, class_name: &str, field_name: &str) -> u64 {
         let is_canonical = class_name.starts_with('L') && class_name.ends_with(';');
         if is_canonical {
@@ -2930,6 +2944,12 @@ impl Vm {
                     return val;
                 }
             }
+            if let Some(decl_cls) = self.find_static_field_declaring_class(class_name, field_name) {
+                if decl_cls != class_name {
+                    return self.get_static_field_resolved(&decl_cls, field_name);
+                }
+            }
+            return 0;
         }
         let clean = clean_class_name(class_name);
         let canonical = format!("L{};", clean.replace('.', "/"));
@@ -2943,11 +2963,7 @@ impl Vm {
 
         if let Some(decl_cls) = self.find_static_field_declaring_class(&canonical, field_name) {
             if decl_cls != canonical {
-                return self.static_fields
-                    .get(&decl_cls)
-                    .and_then(|map| map.get(field_name))
-                    .copied()
-                    .unwrap_or(0);
+                return self.get_static_field_resolved(&decl_cls, field_name);
             }
         }
         0
@@ -2970,10 +2986,7 @@ impl Vm {
         };
         let target_cls = self.find_static_field_declaring_class(&canonical, field_name)
             .unwrap_or(canonical);
-        self.static_fields
-            .entry(target_cls)
-            .or_default()
-            .insert(field_name.to_string(), val);
+        self.set_static_field_resolved(&target_cls, field_name, val);
     }
 }
 
