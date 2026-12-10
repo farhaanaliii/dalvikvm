@@ -2236,6 +2236,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
     None
 }
 
+#[inline(always)]
 fn apply_target_result(frame: &mut CallFrame, res: Result<Option<usize>, String>) -> Result<(), String> {
     match res {
         Ok(Some(pc)) => {
@@ -2328,6 +2329,7 @@ impl<'a> CallArgs<'a> {
     }
 }
 
+#[inline(never)]
 fn execute_target(
     vm: &mut Vm,
     dex: &DexFile,
@@ -2423,6 +2425,7 @@ fn execute_target(
     }
 }
 
+#[inline(always)]
 fn dispatch_invoke(
     vm: &mut Vm,
     dex: &DexFile,
@@ -2485,6 +2488,41 @@ fn dispatch_invoke(
             }
         }
     }
+
+    dispatch_invoke_miss(vm, dex, frame, pre, insn_idx, insn, is_static, is_polymorphic, callsite_checked)
+}
+
+#[cold]
+#[inline(never)]
+fn dispatch_invoke_miss(
+    vm: &mut Vm,
+    dex: &DexFile,
+    frame: &mut CallFrame,
+    pre: &crate::opcode::PredecodedCode,
+    insn_idx: usize,
+    insn: &DecodedInsn,
+    is_static: bool,
+    is_polymorphic: bool,
+    callsite_checked: bool,
+) -> Result<(), String> {
+    let count = insn.arg_count as usize;
+    let range_start = (insn.arg_regs & 0xffff) as usize;
+    let mut call_args_vec;
+    let call_args: CallArgs = if insn.result_kind & 16 != 0 && range_start + count <= frame.registers.len() {
+        CallArgs::Contiguous(&frame.registers[range_start..range_start + count])
+    } else if insn.result_kind & 16 == 0 && count <= 5 {
+        CallArgs::Scattered { regs: &frame.registers, arg_regs: insn.arg_regs, count }
+    } else {
+        call_args_vec = Vec::with_capacity(count);
+        if insn.result_kind & 16 != 0 && range_start + count <= frame.registers.len() {
+            call_args_vec.extend_from_slice(&frame.registers[range_start..range_start + count]);
+        } else {
+            for i in 0..count {
+                call_args_vec.push(frame.get_reg(insn.get_arg(i)));
+            }
+        }
+        CallArgs::Contiguous(&call_args_vec)
+    };
 
     let (target_class, target_method, proto) = dex.get_method(insn.index)
         .ok_or_else(|| format!("Invalid method index {}", insn.index))?;
