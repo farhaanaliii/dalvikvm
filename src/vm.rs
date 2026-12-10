@@ -127,6 +127,25 @@ pub fn intern_class_name(name: &str) -> Arc<str> {
     stored
 }
 
+fn string_table() -> &'static std::sync::RwLock<FastHashMap<Arc<str>, ()>> {
+    static TABLE: std::sync::OnceLock<std::sync::RwLock<FastHashMap<Arc<str>, ()>>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| std::sync::RwLock::new(FastHashMap::default()))
+}
+
+pub fn intern_string(name: &str) -> Arc<str> {
+    let table = string_table();
+    if let Some((stored, _)) = table.read().unwrap().get_key_value(name) {
+        return stored.clone();
+    }
+    let mut write = table.write().unwrap();
+    if let Some((stored, _)) = write.get_key_value(name) {
+        return stored.clone();
+    }
+    let stored: Arc<str> = Arc::from(name);
+    write.insert(stored.clone(), ());
+    stored
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CollState {
     pub elems: Vec<u32>,
@@ -3399,7 +3418,7 @@ impl Vm {
         }
         macro_rules! cache_insert {
             ($res:expr) => {
-                self.method_cache.entry(key_hash).or_default().push((Arc::from(class_name), Arc::from(target_class), Arc::from(method_name), signature.map(Arc::from), $res))
+                self.method_cache.entry(key_hash).or_default().push((intern_class_name(class_name), intern_class_name(target_class), intern_string(method_name), signature.map(intern_string), $res))
             };
         }
 
@@ -3411,7 +3430,7 @@ impl Vm {
             None
         };
         if let Some(oc) = override_class {
-            let res = ResolvedMethodTarget::Native(Arc::from(oc));
+            let res = ResolvedMethodTarget::Native(intern_class_name(oc));
             cache_insert!(res.clone());
             return res;
         }
@@ -3478,14 +3497,14 @@ impl Vm {
         }
 
         if crate::native::is_native_class(class_name) {
-            let res = ResolvedMethodTarget::Native(Arc::from(class_name));
+            let res = ResolvedMethodTarget::Native(intern_class_name(class_name));
             cache_insert!(res.clone());
             return res;
         }
         if crate::native::common::clean_class_name(target_class) != "java/lang/Object"
             && crate::native::is_native_class(target_class)
         {
-            let res = ResolvedMethodTarget::Native(Arc::from(target_class));
+            let res = ResolvedMethodTarget::Native(intern_class_name(target_class));
             cache_insert!(res.clone());
             return res;
         }
@@ -3496,7 +3515,7 @@ impl Vm {
         while !visited.iter().any(|seen| seen.as_ref() == curr_check.as_ref()) {
             visited.push(curr_check.clone());
             if crate::native::is_native_class(curr_check.as_ref()) {
-                let res = ResolvedMethodTarget::Native(Arc::from(curr_check.as_ref()));
+                let res = ResolvedMethodTarget::Native(intern_class_name(curr_check.as_ref()));
                 cache_insert!(res.clone());
                 return res;
             }
@@ -3528,7 +3547,7 @@ impl Vm {
         }
 
         if crate::native::is_native_class(target_class) {
-            let res = ResolvedMethodTarget::Native(Arc::from(target_class));
+            let res = ResolvedMethodTarget::Native(intern_class_name(target_class));
             cache_insert!(res.clone());
             return res;
         }

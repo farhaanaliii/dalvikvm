@@ -41,7 +41,7 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
         }
     }
     if vm.initialized_classes.contains(class_name) {
-        vm.initialized_cache[cache_idx] = Some(Arc::from(class_name));
+        vm.initialized_cache[cache_idx] = Some(crate::vm::intern_class_name(class_name));
         return Ok(());
     }
     let desc: Cow<str> = if class_name.starts_with('L') && class_name.ends_with(';') {
@@ -54,7 +54,7 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
         if desc.as_ref() != class_name {
             vm.initialized_classes.insert(class_name.to_string());
         }
-        vm.initialized_cache[cache_idx] = Some(Arc::from(class_name));
+        vm.initialized_cache[cache_idx] = Some(crate::vm::intern_class_name(class_name));
         return Ok(());
     }
 
@@ -62,7 +62,7 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
     if desc.as_ref() != class_name {
         vm.initialized_classes.insert(class_name.to_string());
     }
-    vm.initialized_cache[cache_idx] = Some(Arc::from(class_name));
+    vm.initialized_cache[cache_idx] = Some(crate::vm::intern_class_name(class_name));
 
     let mut super_to_init = None;
     let mut found_clinit = None;
@@ -1939,7 +1939,7 @@ fn bake_alloc<'a>(vm: &mut Vm, dex: &DexFile, pre: &'a crate::opcode::Predecoded
             class_id,
             layout,
             num_slots,
-            type_name: Arc::from(type_name),
+            type_name: crate::vm::intern_class_name(type_name),
             array_kind: 0,
         }
     } else {
@@ -1948,7 +1948,7 @@ fn bake_alloc<'a>(vm: &mut Vm, dex: &DexFile, pre: &'a crate::opcode::Predecoded
             class_id: crate::vm::intern_class_id(type_name),
             layout: None,
             num_slots: 0,
-            type_name: Arc::from(type_name.strip_prefix('[').unwrap_or(type_name)),
+            type_name: crate::vm::intern_class_name(type_name.strip_prefix('[').unwrap_or(type_name)),
             array_kind: array_kind(type_name),
         }
     };
@@ -2479,10 +2479,10 @@ fn dispatch_invoke(
             if let Some(cell) = pre.static_targets.get(insn_idx) {
                 let _ = cell.store(crate::opcode::StaticEntry {
                     generation: vm.cache_tag,
-                    target_class: Arc::from(target_class),
-                    target_method: Arc::from(target_method),
-                    shorty: Arc::from(shorty),
-                    signature: Arc::from(target_sig.unwrap_or("")),
+                    target_class: crate::vm::intern_class_name(target_class),
+                    target_method: crate::vm::intern_string(target_method),
+                    shorty: crate::vm::intern_string(shorty),
+                    signature: crate::vm::intern_string(target_sig.unwrap_or("")),
                     target: t.clone(),
                 });
             }
@@ -2538,10 +2538,10 @@ fn dispatch_invoke(
         let entry = crate::opcode::CallsiteEntry {
             generation: vm.cache_tag,
             class_id: actual_id,
-            actual_class: Arc::from(actual_class),
-            target_method: Arc::from(target_method),
-            shorty: Arc::from(shorty),
-            signature: Arc::from(target_sig.unwrap_or("")),
+            actual_class: crate::vm::intern_class_name(actual_class),
+            target_method: crate::vm::intern_string(target_method),
+            shorty: crate::vm::intern_string(shorty),
+            signature: crate::vm::intern_string(target_sig.unwrap_or("")),
             target: t,
         };
         if let Some(cache) = pre.callsite_caches.get(insn_idx) {
