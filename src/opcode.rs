@@ -1191,13 +1191,15 @@ pub struct CallsiteEntry {
 }
 
 pub struct CallsiteCache {
-    entries: [std::sync::atomic::AtomicPtr<CallsiteEntry>; 2],
+    entries: [std::sync::atomic::AtomicPtr<CallsiteEntry>; 4],
 }
 
 impl CallsiteCache {
     fn new() -> Self {
         Self {
             entries: [
+                std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
+                std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
                 std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
                 std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
             ],

@@ -2189,14 +2189,13 @@ fn dispatch_invoke(
     #[allow(unused_assignments)]
     let mut actual_owned: Option<String> = None;
     let mut actual_ptr: *const str = target_class as *const str;
-    let mut actual_class_id: u32 = 0;
+    let actual_class_id: u32 = if is_polymorphic && !call_args.is_empty() { vm.heap.class_id(call_args[0]) } else { 0 };
 
     if is_polymorphic && !call_args.is_empty() {
         let this_id = call_args[0];
         match vm.heap.get(this_id) {
             Some(DalvikObject::Instance { fields, class_name, .. }) => {
                 actual_ptr = class_name.as_str() as *const str;
-                actual_class_id = vm.heap.class_id(this_id);
                 if (target_class == class_name.as_str() || matches!(target_method, "annotationType" | "toString" | "hashCode" | "equals")) && vm.heap.object_flags.get(this_id as usize).map_or(false, |f| f & 1 != 0) {
                     if target_method == "annotationType" {
                         let ann_cls = fields.get("_ann_class").copied().unwrap_or(0);

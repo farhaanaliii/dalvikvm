@@ -362,6 +362,30 @@ impl Heap {
     }
 
     pub fn alloc_with_class_id(&mut self, obj: DalvikObject, class_id: u32) -> ObjectId {
+        let class_id = if class_id != 0 {
+            class_id
+        } else {
+            match &obj {
+                DalvikObject::Instance { class_name, .. } => {
+                    if class_name.starts_with('L') && class_name.ends_with(';') {
+                        intern_class_id(class_name)
+                    } else if class_name.starts_with('[') {
+                        intern_class_id(class_name)
+                    } else {
+                        intern_class_id(&format!("L{};", clean_class_name(class_name).replace('.', "/")))
+                    }
+                }
+                DalvikObject::String(_) => {
+                    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+                    *ID.get_or_init(|| intern_class_id("Ljava/lang/String;"))
+                }
+                DalvikObject::Class(_) => {
+                    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+                    *ID.get_or_init(|| intern_class_id("Ljava/lang/Class;"))
+                }
+                _ => 0,
+            }
+        };
         let id = match self.free_list.pop() {
             Some(id) => {
                 self.objects[id as usize] = Some(obj);
