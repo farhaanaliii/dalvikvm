@@ -1397,6 +1397,17 @@ pub struct TinyPlan {
     pub slots: [u32; 4],
 }
 
+pub struct FieldSlotCell {
+    pub tag: std::sync::atomic::AtomicU64,
+    pub slot: std::sync::atomic::AtomicU32,
+}
+
+impl std::fmt::Debug for FieldSlotCell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FieldSlotCell").finish()
+    }
+}
+
 #[derive(Debug)]
 pub struct PredecodedCode {
     pub insns: Vec<DecodedInsn>,
@@ -1405,6 +1416,7 @@ pub struct PredecodedCode {
     pub callsite_caches: Box<[CallsiteCache]>,
     pub type_caches: Box<[TypeCache]>,
     pub alloc_caches: Box<[BakedCell<AllocEntry>]>,
+    pub field_slots: Box<[FieldSlotCell]>,
     pub tiny_plan: BakedCell<TinyPlan>,
 }
 
@@ -1471,6 +1483,7 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
     let callsite_caches = (0..count).map(|_| CallsiteCache::new()).collect();
     let type_caches = (0..count).map(|_| TypeCache::new()).collect();
     let alloc_caches = (0..count).map(|_| BakedCell::new()).collect();
+    let field_slots = (0..count).map(|_| FieldSlotCell { tag: std::sync::atomic::AtomicU64::new(0), slot: std::sync::atomic::AtomicU32::new(u32::MAX) }).collect();
     PredecodedCode {
         insns: decoded,
         pc_to_idx,
@@ -1478,6 +1491,7 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
         callsite_caches,
         type_caches,
         alloc_caches,
+        field_slots,
         tiny_plan: BakedCell::new(),
     }
 }

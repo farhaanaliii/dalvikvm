@@ -1147,7 +1147,7 @@ fn execute_method_internal(
                 | Opcode::IgetChar
                 | Opcode::IgetShort => {
                     let obj_id = frame.get_reg(insn.vb);
-                    let slot = field_slot(vm, dex, insn.index)?;
+                    let slot = baked_field_slot(vm, dex, pre, insn_idx, insn)?;
 
                     let mut val = if slot != u32::MAX {
                         vm.heap.get_slot(obj_id, slot as usize).unwrap_or(0)
@@ -1172,7 +1172,7 @@ fn execute_method_internal(
 
                 Opcode::IgetWide => {
                     let obj_id = frame.get_reg(insn.vb);
-                    let slot = field_slot(vm, dex, insn.index)?;
+                    let slot = baked_field_slot(vm, dex, pre, insn_idx, insn)?;
                     let slot_val = if slot != u32::MAX { vm.heap.get_slot_wide(obj_id, slot as usize) } else { None };
                     let mut val = slot_val.unwrap_or(0);
                     if slot_val.is_none() {
@@ -1195,7 +1195,7 @@ fn execute_method_internal(
                 | Opcode::IputShort => {
                     let val = frame.get_reg(insn.va);
                     let obj_id = frame.get_reg(insn.vb);
-                    let slot = field_slot(vm, dex, insn.index)?;
+                    let slot = baked_field_slot(vm, dex, pre, insn_idx, insn)?;
 
                     if slot != u32::MAX {
                         vm.heap.set_slot(obj_id, slot as usize, val);
@@ -1215,7 +1215,7 @@ fn execute_method_internal(
                 Opcode::IputWide => {
                     let val = frame.get_wide(insn.va);
                     let obj_id = frame.get_reg(insn.vb);
-                    let slot = field_slot(vm, dex, insn.index)?;
+                    let slot = baked_field_slot(vm, dex, pre, insn_idx, insn)?;
                     if slot != u32::MAX {
                         vm.heap.set_slot_wide(obj_id, slot as usize, val);
                     } else if let Some((_, _, field_name)) = dex.get_field(insn.index) {
@@ -1961,6 +1961,18 @@ fn field_slot(vm: &mut Vm, dex: &DexFile, field_idx: u32) -> Result<u32, String>
         return Ok(if s == u32::MAX - 1 { u32::MAX } else { s });
     }
     Ok(u32::MAX)
+}
+
+#[inline(always)]
+fn baked_field_slot(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Result<u32, String> {
+    let cell = unsafe { pre.field_slots.get_unchecked(insn_idx) };
+    if cell.tag.load(std::sync::atomic::Ordering::Relaxed) == vm.cache_tag {
+        return Ok(cell.slot.load(std::sync::atomic::Ordering::Relaxed));
+    }
+    let slot = field_slot(vm, dex, insn.index)?;
+    cell.slot.store(slot, std::sync::atomic::Ordering::Relaxed);
+    cell.tag.store(vm.cache_tag, std::sync::atomic::Ordering::Relaxed);
+    Ok(slot)
 }
 
 #[inline(always)]
