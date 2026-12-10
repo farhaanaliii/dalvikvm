@@ -561,8 +561,6 @@ fn execute_method_internal(
                 Opcode::CheckCast => {}
                 Opcode::InstanceOf => {
                     let obj_id = frame.get_reg(insn.vb);
-                    let target_type = dex.get_type_name(insn.index)
-                        .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
                     let mut is_inst = None;
                     let cid = if obj_id != 0 { vm.heap.class_id(obj_id) } else { 0 };
                     if cid != 0 {
@@ -570,16 +568,22 @@ fn execute_method_internal(
                         if let Some(cache) = pre.type_caches.get(insn_idx) {
                             if let Some(result) = cache.lookup(key, vm.cache_tag) {
                                 is_inst = Some(result);
-                            } else {
-                                let result = is_instance_of(vm, obj_id, target_type);
-                                cache.store(key, vm.cache_tag, result);
-                                is_inst = Some(result);
                             }
                         }
                     }
                     let is_inst = match is_inst {
                         Some(v) => v,
-                        None => is_instance_of(vm, obj_id, target_type),
+                        None => {
+                            let target_type = dex.get_type_name(insn.index)
+                                .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
+                            let result = is_instance_of(vm, obj_id, target_type);
+                            if cid != 0 {
+                                if let Some(cache) = pre.type_caches.get(insn_idx) {
+                                    cache.store((cid as u64) << 32, vm.cache_tag, result);
+                                }
+                            }
+                            result
+                        }
                     };
                     frame.set_reg(insn.va, if is_inst { 1 } else { 0 });
                 }
@@ -784,15 +788,22 @@ fn execute_method_internal(
                     let keys_start = table_pc + 2;
                     let targets_start = keys_start + size * 2;
                     let mut matched_target = None;
-                    for i in 0..size {
-                        let k_low = frame.code.insns[keys_start + i * 2] as u32;
-                        let k_high = frame.code.insns[keys_start + i * 2 + 1] as u32;
+                    let mut lo = 0usize;
+                    let mut hi = size;
+                    while lo < hi {
+                        let mid = lo + (hi - lo) / 2;
+                        let k_low = frame.code.insns[keys_start + mid * 2] as u32;
+                        let k_high = frame.code.insns[keys_start + mid * 2 + 1] as u32;
                         let key = (k_low | (k_high << 16)) as i32;
                         if key == test_val {
-                            let t_low = frame.code.insns[targets_start + i * 2] as u32;
-                            let t_high = frame.code.insns[targets_start + i * 2 + 1] as u32;
+                            let t_low = frame.code.insns[targets_start + mid * 2] as u32;
+                            let t_high = frame.code.insns[targets_start + mid * 2 + 1] as u32;
                             matched_target = Some((t_low | (t_high << 16)) as i32);
                             break;
+                        } else if key < test_val {
+                            lo = mid + 1;
+                        } else {
+                            hi = mid;
                         }
                     }
                     if let Some(target_offset) = matched_target {
@@ -1851,14 +1862,17 @@ fn resolve_static_field<'a>(
 fn field_slot(vm: &mut Vm, dex: &DexFile, field_idx: u32) -> Result<u32, String> {
     if let Some(cell) = dex.instance_field_slots.get(field_idx as usize) {
         let s = cell.load(std::sync::atomic::Ordering::Relaxed);
+        if s == u32::MAX - 1 {
+            return Ok(u32::MAX);
+        }
         if s != u32::MAX {
             return Ok(s);
         }
         let (cls, _, name) = dex.get_field(field_idx)
             .ok_or_else(|| format!("Invalid field index {}", field_idx))?;
-        let s = vm.get_or_compute_field_slot(cls, name).unwrap_or(u32::MAX);
+        let s = vm.get_or_compute_field_slot(cls, name).unwrap_or(u32::MAX - 1);
         cell.store(s, std::sync::atomic::Ordering::Relaxed);
-        return Ok(s);
+        return Ok(if s == u32::MAX - 1 { u32::MAX } else { s });
     }
     Ok(u32::MAX)
 }
@@ -2290,6 +2304,7 @@ fn dispatch_invoke(
         &call_args_vec
     };
 
+    let mut callsite_checked = false;
     if !is_polymorphic {
         if let Some(entry) = pre.static_targets.get(insn_idx).and_then(|cell| cell.get()).filter(|entry| entry.generation == vm.cache_tag) {
 
@@ -2308,6 +2323,7 @@ fn dispatch_invoke(
         let is_annotation = vm.heap.object_flags.get(this_id as usize).map_or(false, |f| f & 1 != 0);
 
         if class_id != 0 && !is_annotation {
+            callsite_checked = true;
             if let Some(entry) = pre.callsite_caches.get(insn_idx).and_then(|cache| cache.lookup(class_id, vm.cache_tag)) {
                 if vm.profiling {
                     vm.profiler.method_invocations += 1;
@@ -2474,14 +2490,16 @@ fn dispatch_invoke(
     let actual_class: &str = unsafe { &*actual_ptr };
     let actual_id = if actual_class_id != 0 { actual_class_id } else { crate::vm::intern_class_id(actual_class) };
 
-    if let Some(cache) = pre.callsite_caches.get(insn_idx) {
-        if let Some(entry) = cache.lookup(actual_id, vm.cache_tag) {
-            if vm.profiling {
-                vm.profiler.inline_cache_hits += 1;
+    if !callsite_checked {
+        if let Some(cache) = pre.callsite_caches.get(insn_idx) {
+            if let Some(entry) = cache.lookup(actual_id, vm.cache_tag) {
+                if vm.profiling {
+                    vm.profiler.inline_cache_hits += 1;
+                }
+                return execute_target(
+                    vm, dex, frame, insn, &entry.target, actual_class, target_method, shorty, target_sig, is_static, call_args,
+                );
             }
-            return execute_target(
-                vm, dex, frame, insn, &entry.target, actual_class, target_method, shorty, target_sig, is_static, call_args,
-            );
         }
     }
 
