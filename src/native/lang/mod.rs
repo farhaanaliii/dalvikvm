@@ -137,6 +137,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields.insert("queue".to_string(), queue);
                 fields.insert("enqueued".to_string(), 0);
             }
+            if !ctx.vm.weak_refs.contains(&this_id) {
+                ctx.vm.weak_refs.push(this_id);
+            }
             Some(ctx.ok_void())
         }
         ("java/lang/ref/Reference", "get")
@@ -184,6 +187,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("enqueued".to_string(), 1);
+                fields.insert("referent".to_string(), 0);
             }
             Some(ctx.ok_bool(true))
         }
@@ -1430,7 +1434,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/lang/Runtime", "freeMemory") => {
             Some(ctx.ok_val((ctx.vm.max_heap_bytes / 2) as u64))
         }
-        ("java/lang/Runtime", "gc") => Some(ctx.ok_void()),
+        ("java/lang/Runtime", "gc") | ("java/lang/System", "gc") => {
+            ctx.vm.collect_garbage();
+            Some(ctx.ok_void())
+        }
 
         ("java/lang/Thread", "<init>") => {
             let this_id = ctx.this();

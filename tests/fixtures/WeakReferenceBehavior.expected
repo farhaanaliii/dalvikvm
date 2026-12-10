@@ -9,4 +9,6 @@ map putOne=null putTwo=null size=2
 map getOne=1 getTwo=2 containsOne=true containsMissing=false
 map removeOne=1 size=1 containsOne=false getOne=null getTwo=2
 map removeMissing=null size=1
+deadWeak get=null pollSame=true
+deadMap size=0 isEmpty=true
 intern same=true equals=true literalSame=true

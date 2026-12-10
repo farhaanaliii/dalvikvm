@@ -518,6 +518,7 @@ pub struct NativeMapState {
     pub repair_cursor: usize,
     pub miss_hashes: FastHashSet<u32>,
     pub drift_prone: bool,
+    pub weak_keys: bool,
 }
 
 impl NativeMapState {
@@ -1063,6 +1064,7 @@ pub struct Vm {
     pub profiler: VmProfiler,
     pub reg_stacks: Vec<usize>,
     pub monitors: FastHashMap<ObjectId, (u64, u32)>,
+    pub weak_refs: Vec<ObjectId>,
 }
 
 #[derive(Debug, Clone)]
@@ -1447,6 +1449,7 @@ impl Vm {
             profiler: VmProfiler::default(),
             reg_stacks: Vec::new(),
             monitors: FastHashMap::default(),
+            weak_refs: Vec::new(),
         }
     }
 
@@ -1510,6 +1513,7 @@ impl Vm {
     pub fn collect_garbage(&mut self) {
         let n = self.heap.objects.len();
         let mut marked = vec![false; n];
+        let weak_ref_set: crate::fast_hash::FastHashSet<ObjectId> = self.weak_refs.iter().copied().collect();
         let mut stack: Vec<ObjectId> = Vec::new();
         let push = |id: u32, stack: &mut Vec<ObjectId>, marked: &mut Vec<bool>| {
             if id != 0 && (id as usize) < n && !marked[id as usize] && self.heap.objects[id as usize].is_some() {
@@ -1556,8 +1560,16 @@ impl Vm {
         while let Some(id) = stack.pop() {
             if let Some(obj) = &self.heap.objects[id as usize] {
                 match obj {
-                    DalvikObject::Instance { fields, .. } => {
-                        for &child in fields.values() {
+                    DalvikObject::Instance { class_name, fields } => {
+                        let is_ref = weak_ref_set.contains(&id);
+                        let is_weak_map = class_name.contains("WeakHashMap");
+                        for (name, &child) in fields {
+                            if is_ref && name == "referent" {
+                                continue;
+                            }
+                            if is_weak_map && name.starts_with("key_") {
+                                continue;
+                            }
                             push(child, &mut stack, &mut marked);
                         }
                     }
@@ -1575,14 +1587,27 @@ impl Vm {
                 }
             }
             if let Some(slots) = self.heap.slots.get(id as usize) {
+                let weak_children: Vec<u32> = match &self.heap.objects[id as usize] {
+                    Some(DalvikObject::Instance { class_name, fields }) => {
+                        let is_ref = weak_ref_set.contains(&id);
+                        let is_weak_map = class_name.contains("WeakHashMap");
+                        fields.iter().filter(|(name, _)| (is_ref && name.as_str() == "referent") || (is_weak_map && name.starts_with("key_"))).map(|(_, &child)| child).collect()
+                    }
+                    _ => Vec::new(),
+                };
                 for &child in slots {
+                    if weak_children.contains(&child) {
+                        continue;
+                    }
                     push(child, &mut stack, &mut marked);
                 }
             }
             if let Some(state) = self.native_maps.get(&id) {
                 push(state.comparator, &mut stack, &mut marked);
                 for &(k, v) in &state.entries {
-                    push(k, &mut stack, &mut marked);
+                    if !state.weak_keys {
+                        push(k, &mut stack, &mut marked);
+                    }
                     push(v, &mut stack, &mut marked);
                 }
             }
@@ -1590,6 +1615,67 @@ impl Vm {
                 push(state.comparator, &mut stack, &mut marked);
                 for &e in &state.entries {
                     push(e, &mut stack, &mut marked);
+                }
+            }
+        }
+        let weak_refs = std::mem::take(&mut self.weak_refs);
+        for ref_id in weak_refs {
+            if !marked.get(ref_id as usize).copied().unwrap_or(false) {
+                continue;
+            }
+            self.weak_refs.push(ref_id);
+            let (referent, queue, enqueued) = match self.heap.get(ref_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("referent").copied().unwrap_or(0),
+                    fields.get("queue").copied().unwrap_or(0),
+                    fields.get("enqueued").copied().unwrap_or(0),
+                ),
+                _ => (0, 0, 0),
+            };
+            if referent == 0 || marked.get(referent as usize).copied().unwrap_or(false) {
+                continue;
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(ref_id) {
+                fields.insert("referent".to_string(), 0);
+                if queue != 0 && enqueued == 0 {
+                    fields.insert("enqueued".to_string(), 1);
+                }
+            }
+            if queue != 0 && enqueued == 0 && marked.get(queue as usize).copied().unwrap_or(false) {
+                if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(queue) {
+                    let count = fields.get("queue_count").copied().unwrap_or(0);
+                    fields.insert(format!("queue_{}", count), ref_id);
+                    fields.insert("queue_count".to_string(), count + 1);
+                }
+            }
+        }
+        for (map_id, state) in self.native_maps.iter_mut() {
+            if !state.weak_keys || !marked.get(*map_id as usize).copied().unwrap_or(false) {
+                continue;
+            }
+            let mut kept_entries = Vec::with_capacity(state.entries.len());
+            let mut kept_hashes = Vec::with_capacity(state.entry_hashes.len());
+            for (idx, &(k, v)) in state.entries.iter().enumerate() {
+                if k == 0 || marked.get(k as usize).copied().unwrap_or(false) {
+                    kept_entries.push((k, v));
+                    if let Some(&h) = state.entry_hashes.get(idx) {
+                        kept_hashes.push(h);
+                    }
+                }
+            }
+            if kept_entries.len() != state.entries.len() {
+                state.entries = kept_entries;
+                state.entry_hashes = kept_hashes;
+                state.rebuild_buckets();
+                state.miss_hashes.clear();
+                let kept = state.entries.clone();
+                if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(*map_id) {
+                    fields.retain(|name, _| !name.starts_with("key_") && !name.starts_with("val_"));
+                    for (i, (k, v)) in kept.iter().enumerate() {
+                        fields.insert(format!("key_{}", i), *k);
+                        fields.insert(format!("val_{}", i), *v);
+                    }
+                    fields.insert("_size".to_string(), kept.len() as u32);
                 }
             }
         }
@@ -1619,6 +1705,7 @@ impl Vm {
             let mut pairs: Vec<(ObjectId, ObjectId)> = Vec::new();
             if let Some(DalvikObject::Instance { class_name, fields }) = self.heap.get(id) {
                 state.is_identity = class_name.contains("IdentityHashMap");
+                state.weak_keys = class_name.contains("WeakHashMap");
                 if class_name.contains("TreeMap") {
                     state.sorted = true;
                     state.comparator = fields.get("comparator").copied().unwrap_or(0);
