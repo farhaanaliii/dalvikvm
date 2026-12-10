@@ -7441,55 +7441,27 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/util/TreeSet", "first") => {
             let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
-                if size > 0 {
-                    let first = fields.get("elem_0").copied().unwrap_or(0);
-                    return Some(Ok(Some(first as u64)));
-                }
+            match ctx.vm.set_first(this_id) {
+                Some(first) => Some(Ok(Some(first as u64))),
+                None => Some(Err("java/util/NoSuchElementException".to_string())),
             }
-            Some(Err("java/util/NoSuchElementException".to_string()))
         }
         ("java/util/TreeSet", "last") => {
             let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
-                if size > 0 {
-                    let last = fields.get(&format!("elem_{}", size - 1)).copied().unwrap_or(0);
-                    return Some(Ok(Some(last as u64)));
-                }
+            match ctx.vm.set_last(this_id) {
+                Some(last) => Some(Ok(Some(last as u64))),
+                None => Some(Err("java/util/NoSuchElementException".to_string())),
             }
-            Some(Err("java/util/NoSuchElementException".to_string()))
         }
         ("java/util/TreeSet", "pollFirst") => {
             let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0) as usize;
-                if size > 0 {
-                    let head = fields.get("elem_0").copied().unwrap_or(0);
-                    for i in 1..size {
-                        let next = fields.get(&format!("elem_{}", i)).copied().unwrap_or(0);
-                        fields.insert(format!("elem_{}", i - 1), next);
-                    }
-                    fields.remove(&format!("elem_{}", size - 1));
-                    fields.insert("_size".to_string(), (size - 1) as u32);
-                    return Some(Ok(Some(head as u64)));
-                }
-            }
-            Some(Ok(Some(0)))
+            let head = ctx.vm.set_poll_first(this_id).unwrap_or(0);
+            Some(Ok(Some(head as u64)))
         }
         ("java/util/TreeSet", "pollLast") => {
             let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0) as usize;
-                if size > 0 {
-                    let tail = fields.get(&format!("elem_{}", size - 1)).copied().unwrap_or(0);
-                    fields.remove(&format!("elem_{}", size - 1));
-                    fields.insert("_size".to_string(), (size - 1) as u32);
-                    return Some(Ok(Some(tail as u64)));
-                }
-            }
-            Some(Ok(Some(0)))
+            let tail = ctx.vm.set_poll_last(this_id).unwrap_or(0);
+            Some(Ok(Some(tail as u64)))
         }
         ("java/util/Comparator", "comparing")
         | ("java/util/Comparator", "comparingInt")

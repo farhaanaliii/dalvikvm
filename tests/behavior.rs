@@ -206,3 +206,8 @@ fn array_instanceof_behavior() {
 fn garbage_collection_behavior() {
     check("GarbageCollectionBehavior");
 }
+
+#[test]
+fn tree_set_poll_behavior() {
+    check("TreeSetPollBehavior");
+}

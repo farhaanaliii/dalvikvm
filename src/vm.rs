@@ -1917,16 +1917,34 @@ impl Vm {
         self.native_sets.get_mut(&id).unwrap()
     }
 
+    fn sync_set_fields(&mut self, this_id: ObjectId, entries: &[ObjectId]) {
+        if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
+            let old_size = fields.get("_size").copied().unwrap_or(0) as usize;
+            fields.insert("_size".to_string(), entries.len() as u32);
+            for (i, &e) in entries.iter().enumerate() {
+                fields.insert(format!("elem_{}", i), e);
+            }
+            for i in entries.len()..old_size {
+                fields.remove(&format!("elem_{}", i));
+            }
+        }
+    }
+
     pub fn set_add(&mut self, this_id: ObjectId, elem_id: ObjectId) -> bool {
         self.ensure_set(this_id);
         let mut set = self.native_sets.remove(&this_id).unwrap();
         let (added, idx) = set.add(self, elem_id);
         let len = set.entries.len();
+        let entries = if added && idx + 1 < len { set.entries.clone() } else { Vec::new() };
         self.native_sets.insert(this_id, set);
         if added {
-            if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
-                fields.insert("_size".to_string(), len as u32);
-                fields.insert(format!("elem_{}", idx), elem_id);
+            if idx + 1 == len {
+                if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
+                    fields.insert("_size".to_string(), len as u32);
+                    fields.insert(format!("elem_{}", idx), elem_id);
+                }
+            } else {
+                self.sync_set_fields(this_id, &entries);
             }
         }
         added
@@ -1938,12 +1956,7 @@ impl Vm {
         set.extend_exact(self, elems);
         let entries = set.entries.clone();
         self.native_sets.insert(this_id, set);
-        if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
-            fields.insert("_size".to_string(), entries.len() as u32);
-            for (i, &e) in entries.iter().enumerate() {
-                fields.insert(format!("elem_{}", i), e);
-            }
-        }
+        self.sync_set_fields(this_id, &entries);
     }
 
     pub fn set_contains(&mut self, this_id: ObjectId, elem_id: ObjectId) -> bool {
@@ -1958,20 +1971,66 @@ impl Vm {
         self.ensure_set(this_id);
         let mut set = self.native_sets.remove(&this_id).unwrap();
         let (removed, removed_idx) = set.remove(self, elem_id);
-        let set_len = set.entries.len();
-        let moved_elem = removed_idx.and_then(|idx| if idx < set_len { Some(set.entries[idx]) } else { None });
+        let len = set.entries.len();
+        let tail = removed_idx == Some(len);
+        let entries = if removed && !tail { set.entries.clone() } else { Vec::new() };
         self.native_sets.insert(this_id, set);
-        if let Some(idx) = removed_idx {
-            let len = set_len;
-            if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
-                fields.insert("_size".to_string(), len as u32);
-                if let Some(moved_elem) = moved_elem {
-                    fields.insert(format!("elem_{}", idx), moved_elem);
+        if removed {
+            if tail {
+                if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
+                    fields.insert("_size".to_string(), len as u32);
+                    fields.remove(&format!("elem_{}", len));
                 }
-                fields.remove(&format!("elem_{}", len));
+            } else {
+                self.sync_set_fields(this_id, &entries);
             }
         }
         removed
+    }
+
+    pub fn set_first(&mut self, this_id: ObjectId) -> Option<ObjectId> {
+        self.ensure_set(this_id);
+        self.native_sets.get(&this_id).unwrap().entries.first().copied()
+    }
+
+    pub fn set_last(&mut self, this_id: ObjectId) -> Option<ObjectId> {
+        self.ensure_set(this_id);
+        self.native_sets.get(&this_id).unwrap().entries.last().copied()
+    }
+
+    pub fn set_poll_first(&mut self, this_id: ObjectId) -> Option<ObjectId> {
+        self.set_poll(this_id, true)
+    }
+
+    pub fn set_poll_last(&mut self, this_id: ObjectId) -> Option<ObjectId> {
+        self.set_poll(this_id, false)
+    }
+
+    fn set_poll(&mut self, this_id: ObjectId, first: bool) -> Option<ObjectId> {
+        self.ensure_set(this_id);
+        let mut set = self.native_sets.remove(&this_id).unwrap();
+        let polled = if set.entries.is_empty() {
+            None
+        } else {
+            let idx = if first { 0 } else { set.entries.len() - 1 };
+            let elem = set.entries.remove(idx);
+            set.entry_hashes.remove(idx);
+            set.rebuild_buckets();
+            set.miss_hashes.clear();
+            Some(elem)
+        };
+        let len = set.entries.len();
+        let entries = if polled.is_some() && first { set.entries.clone() } else { Vec::new() };
+        self.native_sets.insert(this_id, set);
+        if polled.is_some() {
+            if first {
+                self.sync_set_fields(this_id, &entries);
+            } else if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
+                fields.insert("_size".to_string(), len as u32);
+                fields.remove(&format!("elem_{}", len));
+            }
+        }
+        polled
     }
 
     pub fn set_size(&mut self, this_id: ObjectId) -> usize {

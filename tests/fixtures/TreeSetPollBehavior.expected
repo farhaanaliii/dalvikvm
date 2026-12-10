@@ -1,0 +1,5 @@
+size=20 first=0 last=19
+polled=19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0,
+after size=0 empty=true contains3=false pollLast=null pollFirst=null
+refill=[1, 5, 9] pollFirst=1 size=2 rest=[5, 9]
+throws-empty
