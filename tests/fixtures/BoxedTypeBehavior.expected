@@ -1,0 +1,23 @@
+debug
+DEBUG
+true
+21
+java.lang.Integer Number=true Comparable=true CharSequence=false Enum=false Serializable=true
+java.lang.Long Number=true Comparable=true CharSequence=false Enum=false Serializable=true
+java.lang.Double Number=true Comparable=true CharSequence=false Enum=false Serializable=true
+java.lang.Boolean Number=false Comparable=true CharSequence=false Enum=false Serializable=true
+java.lang.String Number=false Comparable=true CharSequence=true Enum=false Serializable=true
+BoxedTypeBehavior$Mode Number=false Comparable=true CharSequence=false Enum=true Serializable=true
+java.lang.Character Number=false Comparable=true CharSequence=false Enum=false Serializable=true
+java.lang.Byte Number=true Comparable=true CharSequence=false Enum=false Serializable=true
+java.lang.Short Number=true Comparable=true CharSequence=false Enum=false Serializable=true
+java.lang.Float Number=true Comparable=true CharSequence=false Enum=false Serializable=true
+true
+true
+java.lang.Number
+java.lang.Object
+java.lang.Object
+true
+true
+debug
+21

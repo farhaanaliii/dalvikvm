@@ -231,3 +231,8 @@ fn custom_map_behavior() {
 fn map_copy_behavior() {
     check("MapCopyBehavior");
 }
+
+#[test]
+fn boxed_type_behavior() {
+    check("BoxedTypeBehavior");
+}
