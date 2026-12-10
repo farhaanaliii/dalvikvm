@@ -1038,13 +1038,15 @@ impl Heap {
     #[inline(always)]
     pub fn get_mut(&mut self, id: ObjectId) -> Option<&mut DalvikObject> {
         if id == 0 {
-            None
-        } else {
+            return None;
+        }
+        let obj = self.objects.get_mut(id as usize).and_then(|o| o.as_mut())?;
+        if matches!(obj, DalvikObject::String(_)) {
             if let Some(meta) = self.string_meta.get_mut(id as usize) {
                 *meta = None;
             }
-            self.objects.get_mut(id as usize).and_then(|o| o.as_mut())
         }
+        Some(obj)
     }
 
     pub fn string_meta(&mut self, id: ObjectId) -> Option<(u32, i32, bool)> {
