@@ -1262,7 +1262,9 @@ impl CallsiteCache {
 
     #[inline(always)]
     pub fn lookup(&self, class_id: u32, generation: u64) -> Option<&CallsiteEntry> {
-        for slot in &self.entries {
+        let preferred = (class_id as usize) & 3;
+        for offset in 0..4 {
+            let slot = &self.entries[(preferred + offset) & 3];
             let ptr = slot.load(std::sync::atomic::Ordering::Relaxed);
             if !ptr.is_null() {
                 let entry = unsafe { &*ptr };
@@ -1275,7 +1277,9 @@ impl CallsiteCache {
     }
 
     pub fn store(&self, entry: CallsiteEntry) -> Result<&CallsiteEntry, CallsiteEntry> {
-        for slot in &self.entries {
+        let preferred = (entry.class_id as usize) & 3;
+        for offset in 0..4 {
+            let slot = &self.entries[(preferred + offset) & 3];
             let ptr = slot.load(std::sync::atomic::Ordering::Relaxed);
             let reclaim = ptr.is_null() || unsafe { (*ptr).generation != entry.generation || (*ptr).class_id == entry.class_id };
             if reclaim {
@@ -1318,7 +1322,9 @@ impl TypeCache {
 
     #[inline(always)]
     pub fn lookup(&self, key: u64, generation: u64) -> Option<bool> {
-        for (cell_key, cell_gen, cell_val) in &self.entries {
+        let preferred = (key as usize) & 3;
+        for offset in 0..4 {
+            let (cell_key, cell_gen, cell_val) = &self.entries[(preferred + offset) & 3];
             if cell_key.load(std::sync::atomic::Ordering::Relaxed) == key && cell_gen.load(std::sync::atomic::Ordering::Relaxed) == generation {
                 return Some(cell_val.load(std::sync::atomic::Ordering::Relaxed));
             }
@@ -1327,8 +1333,10 @@ impl TypeCache {
     }
 
     pub fn store(&self, key: u64, generation: u64, val: bool) {
-        let mut slot = &self.entries[(key as usize) & 3];
-        for entry in &self.entries {
+        let preferred = (key as usize) & 3;
+        let mut slot = &self.entries[preferred];
+        for offset in 0..4 {
+            let entry = &self.entries[(preferred + offset) & 3];
             let existing_key = entry.0.load(std::sync::atomic::Ordering::Relaxed);
             if existing_key == 0 || existing_key == key || entry.1.load(std::sync::atomic::Ordering::Relaxed) != generation {
                 slot = entry;
