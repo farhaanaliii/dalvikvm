@@ -176,14 +176,22 @@ pub fn invoke_instance_method_sig(
             Err(e) => return Err(e),
         }
     }
-    if let crate::vm::ResolvedMethodTarget::Native(nat_class) =
-        vm.resolve_method_target(&class_name, &class_name, method_name, signature)
-    {
-        match crate::native::invoke_native(vm, &nat_class, method_name, "", signature, false, &full_args) {
-            Ok(Some(v)) => return Ok(v),
-            Ok(None) => return Ok(0),
-            Err(e) => return Err(e),
+    match vm.resolve_method_target(&class_name, &class_name, method_name, signature) {
+        crate::vm::ResolvedMethodTarget::Native(nat_class) => {
+            match crate::native::invoke_native(vm, &nat_class, method_name, "", signature, false, &full_args) {
+                Ok(Some(v)) => return Ok(v),
+                Ok(None) => return Ok(0),
+                Err(e) => return Err(e),
+            }
         }
+        crate::vm::ResolvedMethodTarget::Dex { dex, code, proto } => {
+            let param_slots = proto.parameters.iter().map(|&t| match dex.get_type_name(t as u32) { Some("J") | Some("D") => 2, _ => 1 }).sum::<usize>();
+
+            if param_slots == args.len() {
+                return execute_method(vm, &dex, &class_name, method_name, &proto, code, &full_args);
+            }
+        }
+        _ => {}
     }
     let expected_arity = args.len() + 1;
     let mut found: Option<(usize, String, crate::dex::ProtoId, Arc<crate::dex::CodeItem>)> = None;
