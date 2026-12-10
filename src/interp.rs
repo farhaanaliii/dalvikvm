@@ -11,7 +11,14 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
     if vm.profiling {
         vm.profiler.class_init_checks += 1;
     }
+    let cache_idx = ((class_name.as_ptr() as usize >> 4) ^ class_name.len()) & 511;
+    if let Some(cached) = &vm.initialized_cache[cache_idx] {
+        if cached.as_ref() == class_name {
+            return Ok(());
+        }
+    }
     if vm.initialized_classes.contains(class_name) {
+        vm.initialized_cache[cache_idx] = Some(Arc::from(class_name));
         return Ok(());
     }
     let desc: Cow<str> = if class_name.starts_with('L') && class_name.ends_with(';') {
@@ -24,6 +31,7 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
         if desc.as_ref() != class_name {
             vm.initialized_classes.insert(class_name.to_string());
         }
+        vm.initialized_cache[cache_idx] = Some(Arc::from(class_name));
         return Ok(());
     }
 
@@ -31,6 +39,7 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
     if desc.as_ref() != class_name {
         vm.initialized_classes.insert(class_name.to_string());
     }
+    vm.initialized_cache[cache_idx] = Some(Arc::from(class_name));
 
     let mut super_to_init = None;
     let mut found_clinit = None;
@@ -1953,7 +1962,7 @@ fn dispatch_invoke(
     if is_polymorphic && !call_args.is_empty() {
         let this_id = call_args[0];
         if let Some(DalvikObject::Instance { fields, class_name, .. }) = vm.heap.get(this_id) {
-            if fields.contains_key("_is_annotation") {
+            if (target_class == class_name.as_str() || matches!(target_method, "annotationType" | "toString" | "hashCode" | "equals")) && fields.contains_key("_is_annotation") {
                 if target_method == "annotationType" {
                     let ann_cls = fields.get("_ann_class").copied().unwrap_or(0);
                     vm.return_val = ann_cls as u64;
