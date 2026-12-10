@@ -42,6 +42,36 @@ impl ArrayData {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    #[inline(always)]
+    pub fn get_u32(&self, idx: usize) -> Option<u32> {
+        match self {
+            ArrayData::Boolean(v) => v.get(idx).map(|&x| x as u32),
+            ArrayData::Byte(v) => v.get(idx).map(|&x| x as i32 as u32),
+            ArrayData::Char(v) => v.get(idx).map(|&x| x as u32),
+            ArrayData::Short(v) => v.get(idx).map(|&x| x as i32 as u32),
+            ArrayData::Int(v) => v.get(idx).map(|&x| x as u32),
+            ArrayData::Float(v) => v.get(idx).map(|&x| x.to_bits()),
+            ArrayData::Object(v) => v.get(idx).copied(),
+            ArrayData::Long(v) => v.get(idx).map(|_| 0),
+            ArrayData::Double(v) => v.get(idx).map(|_| 0),
+        }
+    }
+
+    #[inline(always)]
+    pub fn get_u64(&self, idx: usize) -> Option<u64> {
+        match self {
+            ArrayData::Long(v) => v.get(idx).map(|&x| x as u64),
+            ArrayData::Double(v) => v.get(idx).map(|&x| x.to_bits()),
+            ArrayData::Boolean(v) => v.get(idx).map(|_| 0),
+            ArrayData::Byte(v) => v.get(idx).map(|_| 0),
+            ArrayData::Char(v) => v.get(idx).map(|_| 0),
+            ArrayData::Short(v) => v.get(idx).map(|_| 0),
+            ArrayData::Int(v) => v.get(idx).map(|_| 0),
+            ArrayData::Float(v) => v.get(idx).map(|_| 0),
+            ArrayData::Object(v) => v.get(idx).map(|_| 0),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

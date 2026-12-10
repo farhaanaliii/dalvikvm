@@ -949,66 +949,51 @@ fn execute_method_internal(
                 | Opcode::AgetShort => {
                     let arr_id = frame.get_reg(insn.vb);
                     let idx_signed = frame.get_reg(insn.vc) as i32;
-                    let idx = idx_signed as usize;
-                    let arr_len = match vm.heap.get(arr_id) {
-                        Some(DalvikObject::Array { data, .. }) => Some(data.len()),
-                        _ => None,
-                    };
-                    if let Some(len) = arr_len {
-                        if idx_signed < 0 || idx >= len {
-                            match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArrayIndexOutOfBoundsException;", &format!("Index {} out of bounds for length {}", idx_signed, len)) {
-                                Ok(next_idx) => {
-                                    insn_idx = next_idx;
-                                    continue;
-                                }
-                                Err(e) => return Err(e),
+                    let fetched = match vm.heap.get(arr_id) {
+                        Some(DalvikObject::Array { data, .. }) => {
+                            if idx_signed < 0 {
+                                Err(data.len())
+                            } else {
+                                data.get_u32(idx_signed as usize).ok_or_else(|| data.len())
                             }
                         }
-                    }
-                    let val = match vm.heap.get(arr_id) {
-                        Some(DalvikObject::Array { data, .. }) => match data {
-                            ArrayData::Int(v) => v.get(idx).copied().unwrap_or(0) as u32,
-                            ArrayData::Boolean(v) => v.get(idx).copied().unwrap_or(0) as u32,
-                            ArrayData::Byte(v) => (v.get(idx).copied().unwrap_or(0) as i32) as u32,
-                            ArrayData::Char(v) => v.get(idx).copied().unwrap_or(0) as u32,
-                            ArrayData::Short(v) => (v.get(idx).copied().unwrap_or(0) as i32) as u32,
-                            ArrayData::Float(v) => v.get(idx).copied().map_or(0, f32::to_bits),
-                            ArrayData::Object(v) => v.get(idx).copied().unwrap_or(0),
-                            _ => 0,
-                        },
-                        _ => 0,
+                        _ => Ok(0),
                     };
-                    frame.set_reg(insn.va, val);
+                    match fetched {
+                        Ok(val) => frame.set_reg(insn.va, val),
+                        Err(len) => match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArrayIndexOutOfBoundsException;", &format!("Index {} out of bounds for length {}", idx_signed, len)) {
+                            Ok(next_idx) => {
+                                insn_idx = next_idx;
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        },
+                    }
                 }
 
                 Opcode::AgetWide => {
                     let arr_id = frame.get_reg(insn.vb);
                     let idx_signed = frame.get_reg(insn.vc) as i32;
-                    let idx = idx_signed as usize;
-                    let arr_len = match vm.heap.get(arr_id) {
-                        Some(DalvikObject::Array { data, .. }) => Some(data.len()),
-                        _ => None,
-                    };
-                    if let Some(len) = arr_len {
-                        if idx_signed < 0 || idx >= len {
-                            match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArrayIndexOutOfBoundsException;", &format!("Index {} out of bounds for length {}", idx_signed, len)) {
-                                Ok(next_idx) => {
-                                    insn_idx = next_idx;
-                                    continue;
-                                }
-                                Err(e) => return Err(e),
+                    let fetched = match vm.heap.get(arr_id) {
+                        Some(DalvikObject::Array { data, .. }) => {
+                            if idx_signed < 0 {
+                                Err(data.len())
+                            } else {
+                                data.get_u64(idx_signed as usize).ok_or_else(|| data.len())
                             }
                         }
-                    }
-                    let val = match vm.heap.get(arr_id) {
-                        Some(DalvikObject::Array { data, .. }) => match data {
-                            ArrayData::Long(v) => v.get(idx).copied().unwrap_or(0) as u64,
-                            ArrayData::Double(v) => v.get(idx).copied().unwrap_or(0.0).to_bits(),
-                            _ => 0,
-                        },
-                        _ => 0,
+                        _ => Ok(0),
                     };
-                    frame.set_wide(insn.va, val);
+                    match fetched {
+                        Ok(val) => frame.set_wide(insn.va, val),
+                        Err(len) => match throw_new_exception(vm, dex, &mut frame, pre, pc_before, "Ljava/lang/ArrayIndexOutOfBoundsException;", &format!("Index {} out of bounds for length {}", idx_signed, len)) {
+                            Ok(next_idx) => {
+                                insn_idx = next_idx;
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        },
+                    }
                 }
 
                 Opcode::Aput
