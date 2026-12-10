@@ -81,6 +81,7 @@ pub struct Heap {
     recent: Vec<ObjectId>,
     recent_idx: usize,
     pub live_count: usize,
+    pub post_gc_live: usize,
     pub allocs_since_gc: usize,
 }
 
@@ -95,6 +96,7 @@ impl Heap {
             recent: vec![0; 8192],
             recent_idx: 0,
             live_count: 0,
+            post_gc_live: 0,
             allocs_since_gc: 0,
         }
     }
@@ -1065,6 +1067,7 @@ pub struct Vm {
     pub reg_stacks: Vec<usize>,
     pub monitors: FastHashMap<ObjectId, (u64, u32)>,
     pub weak_refs: Vec<ObjectId>,
+    pub gc_suppress: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -1109,7 +1112,7 @@ pub enum ResolvedMethodTarget {
     Dex {
         dex: Arc<DexFile>,
         code: Arc<CodeItem>,
-        proto: ProtoId,
+        proto: Arc<ProtoId>,
     },
     FastNative(crate::native::FastNativeFn),
     Native(String),
@@ -1132,7 +1135,7 @@ pub enum InlineTarget {
     Dex {
         dex: Arc<DexFile>,
         code: Arc<CodeItem>,
-        proto: ProtoId,
+        proto: Arc<ProtoId>,
     },
     FastNative(crate::native::FastNativeFn),
     Native(Arc<str>),
@@ -1450,6 +1453,7 @@ impl Vm {
             reg_stacks: Vec::new(),
             monitors: FastHashMap::default(),
             weak_refs: Vec::new(),
+            gc_suppress: 0,
         }
     }
 
@@ -1503,8 +1507,11 @@ impl Vm {
     }
 
     pub fn maybe_collect(&mut self) {
-        let threshold = self.heap.live_count.max(100_000);
-        if self.heap.allocs_since_gc < threshold || self.heap.live_count < 100_000 {
+        if self.gc_suppress > 0 {
+            return;
+        }
+        let threshold = self.heap.post_gc_live.max(100_000);
+        if self.heap.allocs_since_gc < threshold {
             return;
         }
         self.collect_garbage();
@@ -1692,11 +1699,13 @@ impl Vm {
             }
         }
         self.heap.live_count = live;
+        self.heap.post_gc_live = live;
         self.heap.allocs_since_gc = 0;
         self.exception_traces.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
         self.native_maps.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
         self.native_sets.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
         self.open_files.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
+        self.monitors.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
     }
 
     pub fn ensure_map(&mut self, id: ObjectId) {
@@ -1871,10 +1880,12 @@ impl Vm {
 
     pub fn map_put(&mut self, this_id: ObjectId, key_id: ObjectId, val_id: ObjectId) -> Option<ObjectId> {
         self.ensure_map(this_id);
+        self.gc_suppress += 1;
         let mut map = self.native_maps.remove(&this_id).unwrap();
         let (old, idx) = map.put(self, key_id, val_id);
         let len = map.entries.len();
         self.native_maps.insert(this_id, map);
+        self.gc_suppress -= 1;
         if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
             fields.insert("_size".to_string(), len as u32);
             fields.insert(format!("key_{}", idx), key_id);
@@ -1885,10 +1896,12 @@ impl Vm {
 
     pub fn map_put_if_absent(&mut self, this_id: ObjectId, key_id: ObjectId, val_id: ObjectId) -> Option<ObjectId> {
         self.ensure_map(this_id);
+        self.gc_suppress += 1;
         let mut map = self.native_maps.remove(&this_id).unwrap();
         let (existing, inserted_idx) = map.put_if_absent(self, key_id, val_id);
         let len = map.entries.len();
         self.native_maps.insert(this_id, map);
+        self.gc_suppress -= 1;
         if let Some(idx) = inserted_idx {
             if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
                 fields.insert("_size".to_string(), len as u32);
@@ -1901,19 +1914,23 @@ impl Vm {
 
     pub fn map_get(&mut self, this_id: ObjectId, key_id: ObjectId) -> Option<ObjectId> {
         self.ensure_map(this_id);
+        self.gc_suppress += 1;
         let mut map = self.native_maps.remove(&this_id).unwrap();
         let result = map.find_index(self, key_id).map(|idx| map.entries[idx].1);
         self.native_maps.insert(this_id, map);
+        self.gc_suppress -= 1;
         result
     }
 
     pub fn map_remove(&mut self, this_id: ObjectId, key_id: ObjectId) -> Option<ObjectId> {
         self.ensure_map(this_id);
+        self.gc_suppress += 1;
         let mut map = self.native_maps.remove(&this_id).unwrap();
         let (old, removed_idx) = map.remove(self, key_id);
         let map_len = map.entries.len();
         let moved_entry = removed_idx.and_then(|idx| if idx < map_len { Some(map.entries[idx]) } else { None });
         self.native_maps.insert(this_id, map);
+        self.gc_suppress -= 1;
         if let Some(idx) = removed_idx {
             let len = map_len;
             if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
@@ -1931,9 +1948,11 @@ impl Vm {
 
     pub fn map_contains_key(&mut self, this_id: ObjectId, key_id: ObjectId) -> bool {
         self.ensure_map(this_id);
+        self.gc_suppress += 1;
         let map = self.native_maps.remove(&this_id).unwrap();
         let result = map.get_index(self, key_id).is_some();
         self.native_maps.insert(this_id, map);
+        self.gc_suppress -= 1;
         result
     }
 
@@ -1997,11 +2016,13 @@ impl Vm {
 
     pub fn set_add(&mut self, this_id: ObjectId, elem_id: ObjectId) -> bool {
         self.ensure_set(this_id);
+        self.gc_suppress += 1;
         let mut set = self.native_sets.remove(&this_id).unwrap();
         let (added, idx) = set.add(self, elem_id);
         let len = set.entries.len();
         let entries = if added && idx + 1 < len { set.entries.clone() } else { Vec::new() };
         self.native_sets.insert(this_id, set);
+        self.gc_suppress -= 1;
         if added {
             if idx + 1 == len {
                 if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
@@ -2017,29 +2038,35 @@ impl Vm {
 
     pub fn set_extend_exact(&mut self, this_id: ObjectId, elems: &[ObjectId]) {
         self.ensure_set(this_id);
+        self.gc_suppress += 1;
         let mut set = self.native_sets.remove(&this_id).unwrap();
         set.extend_exact(self, elems);
         let entries = set.entries.clone();
         self.native_sets.insert(this_id, set);
+        self.gc_suppress -= 1;
         self.sync_set_fields(this_id, &entries);
     }
 
     pub fn set_contains(&mut self, this_id: ObjectId, elem_id: ObjectId) -> bool {
         self.ensure_set(this_id);
+        self.gc_suppress += 1;
         let mut set = self.native_sets.remove(&this_id).unwrap();
         let result = set.find_index(self, elem_id).is_some();
         self.native_sets.insert(this_id, set);
+        self.gc_suppress -= 1;
         result
     }
 
     pub fn set_remove(&mut self, this_id: ObjectId, elem_id: ObjectId) -> bool {
         self.ensure_set(this_id);
+        self.gc_suppress += 1;
         let mut set = self.native_sets.remove(&this_id).unwrap();
         let (removed, removed_idx) = set.remove(self, elem_id);
         let len = set.entries.len();
         let tail = removed_idx == Some(len);
         let entries = if removed && !tail { set.entries.clone() } else { Vec::new() };
         self.native_sets.insert(this_id, set);
+        self.gc_suppress -= 1;
         if removed {
             if tail {
                 if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
@@ -2073,6 +2100,7 @@ impl Vm {
 
     fn set_poll(&mut self, this_id: ObjectId, first: bool) -> Option<ObjectId> {
         self.ensure_set(this_id);
+        self.gc_suppress += 1;
         let mut set = self.native_sets.remove(&this_id).unwrap();
         let polled = if set.entries.is_empty() {
             None
@@ -2087,6 +2115,7 @@ impl Vm {
         let len = set.entries.len();
         let entries = if polled.is_some() && first { set.entries.clone() } else { Vec::new() };
         self.native_sets.insert(this_id, set);
+        self.gc_suppress -= 1;
         if polled.is_some() {
             if first {
                 self.sync_set_fields(this_id, &entries);
@@ -2609,7 +2638,7 @@ impl Vm {
                 let res = ResolvedMethodTarget::Dex {
                     dex,
                     code,
-                    proto,
+                    proto: Arc::new(proto),
                 };
                 self.method_cache.insert(key, res.clone());
                 return res;
