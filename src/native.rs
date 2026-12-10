@@ -53,6 +53,7 @@ pub fn invoke_native(
 ) -> Result<Option<u64>, String> {
     let clean_class = common::clean_class_name(class_name);
     if vm.profiling {
+        vm.profiler.native_invocations += 1;
         *vm.profiler.native_counts.entry((clean_class.to_string(), method_name.to_string())).or_default() += 1;
     }
     let mut ctx = NativeContext::new(vm, clean_class, method_name, shorty, sig, is_static, args);
@@ -79,6 +80,10 @@ pub fn invoke_native(
 
     if let Some(res) = result {
         return res;
+    }
+
+    if vm.profiling {
+        vm.profiler.native_fallthroughs += 1;
     }
 
     match method_name {

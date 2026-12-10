@@ -133,6 +133,10 @@ pub fn invoke_instance_method_sig(
     args: &[u32],
     signature: Option<&str>,
 ) -> Result<u64, String> {
+    if vm.profiling {
+        vm.profiler.callback_invocations += 1;
+    }
+
     let class_name = match vm.heap.get(this_id) {
         Some(crate::vm::DalvikObject::Instance { class_name, fields, .. }) => {
             if fields.contains_key("_is_annotation") {
@@ -194,6 +198,10 @@ pub fn invoke_instance_method_sig(
     full_args.extend_from_slice(args);
     let clean = crate::native::common::clean_class_name(&class_name);
     if let Some(f) = crate::native::fast::find_fast_native(clean, method_name, signature) {
+        if vm.profiling {
+            vm.profiler.callback_fast_hits += 1;
+        }
+
         match f(vm, &full_args) {
             Ok(Some(v)) => return Ok(v),
             Ok(None) => return Ok(0),
@@ -202,6 +210,10 @@ pub fn invoke_instance_method_sig(
     }
     match vm.resolve_method_target(&class_name, &class_name, method_name, signature) {
         crate::vm::ResolvedMethodTarget::Native(nat_class) => {
+            if vm.profiling {
+                vm.profiler.callback_native_calls += 1;
+            }
+
             match crate::native::invoke_native(vm, &nat_class, method_name, "", signature, false, &full_args) {
                 Ok(Some(v)) => return Ok(v),
                 Ok(None) => return Ok(0),
@@ -212,6 +224,10 @@ pub fn invoke_instance_method_sig(
             let param_slots = proto.parameters.iter().map(|&t| match dex.get_type_name(t as u32) { Some("J") | Some("D") => 2, _ => 1 }).sum::<usize>();
 
             if param_slots == args.len() {
+                if vm.profiling {
+                    vm.profiler.callback_dex_calls += 1;
+                }
+
                 return execute_method(vm, &dex, &class_name, method_name, &proto, &code, &full_args);
             }
         }
@@ -276,6 +292,11 @@ pub fn invoke_instance_method_sig(
             let dex = vm.dex_files[di].clone();
             let mut full_args = vec![this_id];
             full_args.extend_from_slice(args);
+
+            if vm.profiling {
+                vm.profiler.callback_dex_calls += 1;
+            }
+
             execute_method(vm, &dex, &target_class, method_name, &proto, &code, &full_args)
         }
         None => {
@@ -286,6 +307,11 @@ pub fn invoke_instance_method_sig(
                     let clean = crate::native::common::clean_class_name(&cname);
                     let mut full_args = vec![this_id];
                     full_args.extend_from_slice(args);
+
+                    if vm.profiling {
+                        vm.profiler.callback_native_calls += 1;
+                    }
+
                     match crate::native::invoke_native(vm, &clean, method_name, "", signature, false, &full_args) {
                         Ok(Some(v)) => return Ok(v),
                         Ok(None) => {
@@ -1989,7 +2015,14 @@ fn execute_target(
 ) -> Result<(), String> {
     match target {
         InlineTarget::Dex { dex: target_dex, code: target_code, proto: target_proto } => {
+            if vm.profiling {
+                vm.profiler.dex_invocations += 1;
+            }
+
             if let Some(res) = try_inline_tiny(vm, target_dex, target_code, call_args) {
+                if vm.profiling {
+                    vm.profiler.tiny_inline_hits += 1;
+                }
                 vm.return_val = res?;
                 return Ok(());
             }
@@ -2026,6 +2059,7 @@ fn execute_target(
         InlineTarget::FastNative(func) => {
             if vm.profiling {
                 vm.profiler.native_invocations += 1;
+                vm.profiler.fast_native_invocations += 1;
             }
             vm.update_top_pc(frame.pc.saturating_sub(insn.length));
             match (func)(vm, call_args) {
@@ -2063,7 +2097,7 @@ fn execute_target(
         }
         InlineTarget::Native(nat_class) => {
             if vm.profiling {
-                vm.profiler.native_invocations += 1;
+                vm.profiler.generic_native_invocations += 1;
             }
             vm.update_top_pc(frame.pc.saturating_sub(insn.length));
             match invoke_native(vm, nat_class, target_method, shorty, target_sig, is_static, call_args) {

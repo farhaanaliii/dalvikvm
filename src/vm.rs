@@ -1496,6 +1496,15 @@ pub struct VmProfiler {
     pub inline_cache_hits: u64,
     pub inline_cache_misses: u64,
     pub native_invocations: u64,
+    pub dex_invocations: u64,
+    pub tiny_inline_hits: u64,
+    pub fast_native_invocations: u64,
+    pub generic_native_invocations: u64,
+    pub native_fallthroughs: u64,
+    pub callback_invocations: u64,
+    pub callback_fast_hits: u64,
+    pub callback_native_calls: u64,
+    pub callback_dex_calls: u64,
     pub resolve_method_calls: u64,
     pub class_init_checks: u64,
     pub native_counts: HashMap<(String, String), u64>,
@@ -1510,6 +1519,15 @@ impl Default for VmProfiler {
             inline_cache_hits: 0,
             inline_cache_misses: 0,
             native_invocations: 0,
+            dex_invocations: 0,
+            tiny_inline_hits: 0,
+            fast_native_invocations: 0,
+            generic_native_invocations: 0,
+            native_fallthroughs: 0,
+            callback_invocations: 0,
+            callback_fast_hits: 0,
+            callback_native_calls: 0,
+            callback_dex_calls: 0,
             resolve_method_calls: 0,
             class_init_checks: 0,
             native_counts: HashMap::new(),
@@ -2914,7 +2932,16 @@ impl Vm {
         } else { 0.0 };
         eprintln!("    Inline Cache Hits:   {} ({:.1}%)", self.profiler.inline_cache_hits, pct);
         eprintln!("    Inline Cache Misses: {}", self.profiler.inline_cache_misses);
+        eprintln!("    Dex Calls:           {}", self.profiler.dex_invocations);
+        eprintln!("    Tiny Inline Hits:    {}", self.profiler.tiny_inline_hits);
         eprintln!("    Native Calls:        {}", self.profiler.native_invocations);
+        eprintln!("      Fast Native:       {}", self.profiler.fast_native_invocations);
+        eprintln!("      Generic Native:    {}", self.profiler.generic_native_invocations);
+        eprintln!("      Native Fallthrough:{}", self.profiler.native_fallthroughs);
+        eprintln!("    Callback Calls:      {}", self.profiler.callback_invocations);
+        eprintln!("      Callback Fast:     {}", self.profiler.callback_fast_hits);
+        eprintln!("      Callback Native:   {}", self.profiler.callback_native_calls);
+        eprintln!("      Callback Dex:      {}", self.profiler.callback_dex_calls);
         eprintln!("    resolve_method Calls:{}", self.profiler.resolve_method_calls);
         eprintln!("    Class Init Checks:   {}", self.profiler.class_init_checks);
         eprintln!("  Top Opcodes:");
