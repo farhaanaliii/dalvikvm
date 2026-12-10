@@ -26,7 +26,7 @@ fn test_native_reflect_array() {
     let arr_id = invoke_native(&mut vm, "java/lang/reflect/Array", "newInstance", "L", None, true, &[class_id as u32, 5]).unwrap().unwrap() as u32;
     
     if let Some(DalvikObject::Array { data: ArrayData::Object(objs), element_type }) = vm.heap.get(arr_id) {
-        assert_eq!(element_type, "Ljava/lang/String;");
+        assert_eq!(&**element_type, "Ljava/lang/String;");
         assert_eq!(objs.len(), 5);
     } else {
         panic!("newInstance failed");
@@ -160,7 +160,7 @@ fn test_native_reflect_constructor() {
     });
 
     let empty_args = vm.heap.alloc(DalvikObject::Array {
-        element_type: "Ljava/lang/Object;".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("Ljava/lang/Object;"),
         data: ArrayData::Object(vec![]),
     });
 
@@ -370,7 +370,7 @@ fn test_native_inet_address() {
 
     // getByAddress with 4 bytes [192, 168, 1, 100]
     let bytes_arr = vm.heap.alloc(DalvikObject::Array {
-        element_type: "B".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("B"),
         data: ArrayData::Byte(vec![-64, -88, 1, 100]), // 192 as i8 is -64, 168 is -88
     });
     let by_addr_id = invoke_native(&mut vm, "java/net/InetAddress", "getByAddress", "L", None, true, &[bytes_arr as u32]).unwrap().unwrap() as u32;
@@ -492,7 +492,7 @@ fn test_native_socket_and_server_socket() {
     let client_out = invoke_native(&mut vm, "java/net/Socket", "getOutputStream", "L", None, false, &[client_id as u32]).unwrap().unwrap() as u32;
     let send_bytes = vec![72, 101, 108, 108, 111]; // "Hello"
     let send_arr = vm.heap.alloc(DalvikObject::Array {
-        element_type: "B".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("B"),
         data: ArrayData::Byte(send_bytes.clone()),
     });
     invoke_native(&mut vm, "java/io/OutputStream", "write", "V", None, false, &[client_out, send_arr as u32]).unwrap();
@@ -501,7 +501,7 @@ fn test_native_socket_and_server_socket() {
     // Read on server socket input stream
     let server_in = invoke_native(&mut vm, "java/net/Socket", "getInputStream", "L", None, false, &[server_sock_id]).unwrap().unwrap() as u32;
     let recv_arr = vm.heap.alloc(DalvikObject::Array {
-        element_type: "B".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("B"),
         data: ArrayData::Byte(vec![0; 5]),
     });
     let read_count = invoke_native(&mut vm, "java/io/InputStream", "read", "I", None, false, &[server_in, recv_arr as u32]).unwrap().unwrap();
@@ -542,11 +542,11 @@ fn test_native_aes_cipher() {
     let key_bytes: Vec<i8> = vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
     let iv_bytes: Vec<i8> = vec![16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
     let key_arr = vm.heap.alloc(DalvikObject::Array {
-        element_type: "B".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("B"),
         data: ArrayData::Byte(key_bytes),
     });
     let iv_arr = vm.heap.alloc(DalvikObject::Array {
-        element_type: "B".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("B"),
         data: ArrayData::Byte(iv_bytes),
     });
 
@@ -575,7 +575,7 @@ fn test_native_aes_cipher() {
 
     let plain_bytes: Vec<i8> = b"Secret Dalvik Payload".iter().map(|&b| b as i8).collect();
     let plain_arr = vm.heap.alloc(DalvikObject::Array {
-        element_type: "B".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("B"),
         data: ArrayData::Byte(plain_bytes.clone()),
     });
 
@@ -618,7 +618,7 @@ fn test_native_hmac() {
 
     let key_bytes: Vec<i8> = b"Jefe".iter().map(|&b| b as i8).collect();
     let key_arr = vm.heap.alloc(DalvikObject::Array {
-        element_type: "B".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("B"),
         data: ArrayData::Byte(key_bytes),
     });
     let algo_str = vm.heap.alloc_string("HmacSHA256");
@@ -638,7 +638,7 @@ fn test_native_hmac() {
 
     let data_bytes: Vec<i8> = b"what do ya want for nothing?".iter().map(|&b| b as i8).collect();
     let data_arr = vm.heap.alloc(DalvikObject::Array {
-        element_type: "B".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("B"),
         data: ArrayData::Byte(data_bytes),
     });
 
@@ -658,7 +658,7 @@ fn test_native_crypto_specs_and_keygen() {
 
     let key_bytes: Vec<i8> = vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
     let key_arr = vm.heap.alloc(DalvikObject::Array {
-        element_type: "B".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("B"),
         data: ArrayData::Byte(key_bytes.clone()),
     });
     let algo_str = vm.heap.alloc_string("AES");
@@ -681,7 +681,7 @@ fn test_native_crypto_specs_and_keygen() {
 
     let iv_bytes: Vec<i8> = vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4, 5, 6];
     let iv_arr = vm.heap.alloc(DalvikObject::Array {
-        element_type: "B".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("B"),
         data: ArrayData::Byte(iv_bytes.clone()),
     });
     let iv_spec = vm.heap.alloc(DalvikObject::Instance {

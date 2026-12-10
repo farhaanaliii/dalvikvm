@@ -10,7 +10,7 @@ use dalvikvm::vm::{DalvikObject, Vm, ArrayData};
 fn create_byte_buffer(vm: &mut Vm, bytes: &[u8], little_endian: bool) -> u32 {
     let i8_bytes: Vec<i8> = bytes.iter().map(|&b| b as i8).collect();
     let arr_id = vm.heap.alloc(DalvikObject::Array {
-        element_type: "B".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("B"),
         data: ArrayData::Byte(i8_bytes),
     });
     let mut fields = dalvikvm::fast_hash::FastHashMap::default();
@@ -34,7 +34,7 @@ fn test_string_get_chars_and_alternate_constructor() {
     let str_id = vm.heap.alloc_string("hello world");
 
     let dst_arr = vm.heap.alloc(DalvikObject::Array {
-        element_type: "C".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("C"),
         data: ArrayData::Char(vec![0; 11]),
     });
 
@@ -58,7 +58,7 @@ fn test_string_get_chars_and_alternate_constructor() {
 
     let raw_chars = vec!['f' as u16, 'o' as u16, 'o' as u16, 'b' as u16, 'a' as u16, 'r' as u16];
     let src_char_arr = vm.heap.alloc(DalvikObject::Array {
-        element_type: "C".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("C"),
         data: ArrayData::Char(raw_chars),
     });
 
@@ -92,7 +92,7 @@ fn test_byte_array_output_stream_polymorphic_write() {
     let _ = invoke_native(&mut vm, "java/io/ByteArrayOutputStream", "<init>", "V", None, false, &[baos_id]);
 
     let data_arr = vm.heap.alloc(DalvikObject::Array {
-        element_type: "B".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("B"),
         data: ArrayData::Byte(vec![65, 66, 67, 68]),
     });
 
@@ -227,14 +227,14 @@ fn test_arrays_hash_code_primitive_and_object() {
     let mut vm = Vm::new();
 
     let char_arr = vm.heap.alloc(DalvikObject::Array {
-        element_type: "[C".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("[C"),
         data: ArrayData::Char(vec!['a' as u16, 'b' as u16, 'c' as u16]),
     });
     let res = invoke_native(&mut vm, "java/util/Arrays", "hashCode", "IL", None, true, &[char_arr]);
     assert_eq!(res.unwrap(), Some(126145));
 
     let int_arr = vm.heap.alloc(DalvikObject::Array {
-        element_type: "[I".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("[I"),
         data: ArrayData::Int(vec![1, 2, 3]),
     });
     let res_int = invoke_native(&mut vm, "java/util/Arrays", "hashCode", "IL", None, true, &[int_arr]);
@@ -253,7 +253,7 @@ fn test_string_builder_char_array_ops_and_value_of() {
 
     let chars = vec!['H' as u16, 'e' as u16, 'l' as u16, 'l' as u16, 'o' as u16];
     let arr_id = vm.heap.alloc(DalvikObject::Array {
-        element_type: "[C".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("[C"),
         data: ArrayData::Char(chars),
     });
 
@@ -272,7 +272,7 @@ fn test_string_builder_char_array_ops_and_value_of() {
     assert_eq!(len_res.unwrap(), Some(5));
 
     let dst_arr = vm.heap.alloc(DalvikObject::Array {
-        element_type: "[C".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("[C"),
         data: ArrayData::Char(vec![0; 5]),
     });
     let get_chars_res = invoke_native(
@@ -443,7 +443,7 @@ fn test_throwable_get_cause_and_set_stack_trace() {
     assert_eq!(get_cause_res, Ok(Some(cause_id as u64)));
 
     let trace_elem_arr = vm.heap.alloc(DalvikObject::Array {
-        element_type: "Ljava/lang/StackTraceElement;".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("Ljava/lang/StackTraceElement;"),
         data: ArrayData::Object(vec![]),
     });
 
@@ -1017,11 +1017,11 @@ fn test_structural_equality_array_instance() {
     let mut vm = Vm::new();
 
     let bytes1 = vm.heap.alloc(DalvikObject::Array {
-        element_type: "B".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("B"),
         data: ArrayData::Byte(vec![106, 97, 118, 97]),
     });
     let bytes2 = vm.heap.alloc(DalvikObject::Array {
-        element_type: "B".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("B"),
         data: ArrayData::Byte(vec![106, 97, 118, 97]),
     });
 
@@ -1118,11 +1118,11 @@ fn test_dexstring_equality_with_cached_hash() {
     let mut vm = Vm::new();
     let record_bytes: Vec<i8> = b"Ljava/lang/Record;".iter().map(|&b| b as i8).collect();
     let b1 = vm.heap.alloc(DalvikObject::Array {
-        element_type: "[B".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("[B"),
         data: ArrayData::Byte(record_bytes.clone()),
     });
     let b2 = vm.heap.alloc(DalvikObject::Array {
-        element_type: "[B".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("[B"),
         data: ArrayData::Byte(record_bytes),
     });
 
@@ -1187,7 +1187,7 @@ fn test_dexstring_equality_with_cached_hash() {
 fn test_short_buffer_operations() {
     let mut vm = Vm::new();
     let short_arr = vm.heap.alloc(DalvikObject::Array {
-        element_type: "S".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("S"),
         data: ArrayData::Short(vec![0i16; 4]),
     });
     let sbuf = invoke_native(
@@ -1528,7 +1528,7 @@ fn test_adler32() {
 
     let bytes = b"Wikipedia";
     let byte_arr = vm.heap.alloc(DalvikObject::Array {
-        element_type: "B".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("B"),
         data: ArrayData::Byte(bytes.iter().map(|&b| b as i8).collect()),
     });
 
@@ -1750,7 +1750,7 @@ fn test_files_create_directories_and_output_stream() {
 
     let test_bytes = b"hello dex";
     let byte_arr = vm.heap.alloc(DalvikObject::Array {
-        element_type: "B".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("B"),
         data: ArrayData::Byte(test_bytes.iter().map(|&b| b as i8).collect()),
     });
 
@@ -1836,7 +1836,7 @@ fn test_arrays_sort() {
     let mut vm = Vm::new();
 
     let arr_id = vm.heap.alloc(DalvikObject::Array {
-        element_type: "[I".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("[I"),
         data: ArrayData::Int(vec![5, 2, 8, 1, 9]),
     });
     let res = invoke_native(&mut vm, "java/util/Arrays", "sort", "V[I", None, true, &[arr_id]);
@@ -1851,7 +1851,7 @@ fn test_arrays_sort() {
     let s2 = vm.heap.alloc_string("apple");
     let s3 = vm.heap.alloc_string("cherry");
     let obj_arr = vm.heap.alloc(DalvikObject::Array {
-        element_type: "[Ljava/lang/String;".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("[Ljava/lang/String;"),
         data: ArrayData::Object(vec![s1, s2, s3]),
     });
     let res_obj = invoke_native(
@@ -2194,7 +2194,7 @@ fn test_x500_principal_encoded() {
     let mut vm = Vm::new();
     let der_bytes = vec![0x30i8, 0x05, 0x13, 0x03, 0x61, 0x62, 0x63];
     let arr_id = vm.heap.alloc(DalvikObject::Array {
-        element_type: "B".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("B"),
         data: ArrayData::Byte(der_bytes),
     });
 
@@ -2336,7 +2336,7 @@ fn test_properties_get_set_load() {
     let content = b"# comment line\nhello=world\ncolon:separated\n";
     let i8_bytes: Vec<i8> = content.iter().map(|&b| b as i8).collect();
     let arr_id = vm.heap.alloc(DalvikObject::Array {
-        element_type: "B".to_string(),
+        element_type: dalvikvm::vm::intern_class_name("B"),
         data: ArrayData::Byte(i8_bytes),
     });
     let mut sfields = dalvikvm::fast_hash::FastHashMap::default();
