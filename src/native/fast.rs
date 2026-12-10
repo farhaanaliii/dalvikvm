@@ -57,7 +57,7 @@ pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>)
         ("java/util/Collections$UnmodifiableList", "size") if sig == Some("()I") => Some(fast_unmodifiable_list_size),
         ("java/util/Collections$UnmodifiableList", "isEmpty") if sig == Some("()Z") => Some(fast_unmodifiable_list_is_empty),
         ("java/util/Collections$UnmodifiableList", "get") if sig == Some("(I)Ljava/lang/Object;") => Some(fast_unmodifiable_list_get),
-        (_, "getClass") if sig == Some("()Ljava/lang/Class;") => Some(fast_object_get_class),
+        (c, "getClass") if sig == Some("()Ljava/lang/Class;") && !c.starts_with("java/util/stream/") && !c.starts_with("java/security/") && !c.starts_with("java/util/zip/") => Some(fast_object_get_class),
         _ => None,
     }
 }
