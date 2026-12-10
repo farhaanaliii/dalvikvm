@@ -2305,6 +2305,32 @@ pub(crate) fn is_type_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
     if actual == target {
         return true;
     }
+    let key_hash = {
+        use std::hash::Hasher;
+        let mut hasher = crate::fast_hash::FxHasher::default();
+        hasher.write(actual.as_bytes());
+        hasher.write_u8(0xff);
+        hasher.write(target.as_bytes());
+        hasher.finish()
+    };
+    if let Ok(cache) = vm.type_compat_cache.try_borrow() {
+        if let Some(entries) = cache.get(&key_hash) {
+            for entry in entries {
+                if entry.0 == actual && entry.1 == target {
+                    return entry.2;
+                }
+            }
+        }
+    }
+    let result = is_type_compatible_uncached(vm, actual, target);
+
+    if let Ok(mut cache) = vm.type_compat_cache.try_borrow_mut() {
+        cache.entry(key_hash).or_default().push((actual.to_string(), target.to_string(), result));
+    }
+    result
+}
+
+fn is_type_compatible_uncached(vm: &Vm, actual: &str, target: &str) -> bool {
     let a_clean = clean_class_name(actual).replace('/', ".");
     let t_clean = clean_class_name(target).replace('/', ".");
     if a_clean == t_clean || t_clean == "java.lang.Object" {
