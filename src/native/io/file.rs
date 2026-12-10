@@ -60,7 +60,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("raf".to_string(), this_id);
             let chan_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/nio/channels/FileChannel;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/nio/channels/FileChannel;"),
                 fields: fields.into(),
             });
             Some(Ok(Some(chan_id as u64)))
@@ -490,7 +490,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("path".to_string(), id);
                 let f_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                    class_name: "Ljava/io/File;".to_string(),
+                    class_name: crate::vm::intern_class_name("Ljava/io/File;"),
                     fields: f.into(),
                 });
                 Some(Ok(Some(f_id as u64)))
@@ -510,7 +510,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("path".to_string(), id);
                 let f_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                    class_name: "Ljava/io/File;".to_string(),
+                    class_name: crate::vm::intern_class_name("Ljava/io/File;"),
                     fields: f.into(),
                 });
                 Some(Ok(Some(f_id as u64)))
@@ -540,7 +540,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("path".to_string(), id);
                 let f_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                    class_name: "Ljava/io/File;".to_string(),
+                    class_name: crate::vm::intern_class_name("Ljava/io/File;"),
                     fields: f.into(),
                 });
                 Some(Ok(Some(f_id as u64)))
@@ -590,7 +590,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     let mut f = crate::fast_hash::FastHashMap::default();
                     f.insert("path".to_string(), pid);
                     let fid = ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: "Ljava/io/File;".to_string(),
+                        class_name: crate::vm::intern_class_name("Ljava/io/File;"),
                         fields: f.into(),
                     });
                     file_ids.push(fid);
@@ -624,7 +624,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut f = crate::fast_hash::FastHashMap::default();
             f.insert("path".to_string(), path_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/nio/file/Path;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/nio/file/Path;"),
                 fields: f.into(),
             });
             Some(Ok(Some(id as u64)))
@@ -637,7 +637,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut f = crate::fast_hash::FastHashMap::default();
             f.insert("string".to_string(), uri_str_id);
             let uri_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/net/URI;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/net/URI;"),
                 fields: f.into(),
             });
             Some(Ok(Some(uri_id as u64)))
@@ -673,7 +673,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("path".to_string(), path_str_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/io/File;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/io/File;"),
                 fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))

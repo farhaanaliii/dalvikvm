@@ -118,12 +118,12 @@ fn annotation_value_to_registers(vm: &mut Vm, v: &AnnotationValue) -> (u32, u32)
 pub fn get_class_annotation(vm: &mut Vm, class_id: u32, ann_class_id: u32) -> u32 {
     let class_desc = match vm.heap.get(class_id) {
         Some(DalvikObject::Class(d)) => d.clone(),
-        Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+        Some(DalvikObject::Instance { class_name, .. }) => class_name.to_string(),
         _ => return 0,
     };
     let req_ann_desc = match vm.heap.get(ann_class_id) {
         Some(DalvikObject::Class(d)) => d.clone(),
-        Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+        Some(DalvikObject::Instance { class_name, .. }) => class_name.to_string(),
         _ => return 0,
     };
     let norm_req = normalize_name(&req_ann_desc);
@@ -150,7 +150,7 @@ pub fn get_class_annotation(vm: &mut Vm, class_id: u32, ann_class_id: u32) -> u3
 pub fn get_class_annotations_array(vm: &mut Vm, class_id: u32) -> u32 {
     let class_desc = match vm.heap.get(class_id) {
         Some(DalvikObject::Class(d)) => d.clone(),
-        Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+        Some(DalvikObject::Instance { class_name, .. }) => class_name.to_string(),
         _ => return 0,
     };
     let mut matching_anns = Vec::new();
@@ -190,7 +190,7 @@ pub fn get_field_annotation(vm: &mut Vm, field_id: u32, ann_class_id: u32) -> u3
     };
     let req_ann_desc = match vm.heap.get(ann_class_id) {
         Some(DalvikObject::Class(d)) => d.clone(),
-        Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+        Some(DalvikObject::Instance { class_name, .. }) => class_name.to_string(),
         _ => return 0,
     };
     let norm_req = normalize_name(&req_ann_desc);
@@ -269,7 +269,7 @@ pub fn get_method_annotation(vm: &mut Vm, method_id: u32, ann_class_id: u32) -> 
     };
     let req_ann_desc = match vm.heap.get(ann_class_id) {
         Some(DalvikObject::Class(d)) => d.clone(),
-        Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+        Some(DalvikObject::Instance { class_name, .. }) => class_name.to_string(),
         _ => return 0,
     };
     let norm_req = normalize_name(&req_ann_desc);

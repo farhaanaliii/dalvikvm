@@ -49,7 +49,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     f.insert("path".to_string(), path_id);
                 }
                 let entry_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                    class_name: "Ljava/util/zip/ZipEntry;".to_string(),
+                    class_name: crate::vm::intern_class_name("Ljava/util/zip/ZipEntry;"),
                     fields: f.into(),
                 });
                 return Some(Ok(Some(entry_id as u64)));
@@ -95,7 +95,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 stream_fields.insert("pos".to_string(), 0);
                 stream_fields.insert("count".to_string(), len as u32);
                 let stream_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                    class_name: "Ljava/io/ByteArrayInputStream;".to_string(),
+                    class_name: crate::vm::intern_class_name("Ljava/io/ByteArrayInputStream;"),
                     fields: stream_fields.into(),
                 });
                 return Some(Ok(Some(stream_id as u64)));
@@ -117,7 +117,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     f.insert("is_dir".to_string(), if is_dir { 1 } else { 0 });
                     f.insert("path".to_string(), path_id);
                     let entry_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: "Ljava/util/zip/ZipEntry;".to_string(),
+                        class_name: crate::vm::intern_class_name("Ljava/util/zip/ZipEntry;"),
                         fields: f.into(),
                     });
                     entry_ids.push(entry_id);
@@ -134,7 +134,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     f.insert("is_dir".to_string(), if is_dir { 1 } else { 0 });
                     f.insert("path".to_string(), path_id);
                     let entry_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: "Ljava/util/zip/ZipEntry;".to_string(),
+                        class_name: crate::vm::intern_class_name("Ljava/util/zip/ZipEntry;"),
                         fields: f.into(),
                     });
                     entry_ids.push(entry_id);
@@ -148,7 +148,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             enum_fields.insert("elements".to_string(), arr_id);
             enum_fields.insert("cursor".to_string(), 0);
             let enum_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/util/zip/ZipFile$ZipFileEnumeration;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/util/zip/ZipFile$ZipFileEnumeration;"),
                 fields: enum_fields.into(),
             });
             Some(Ok(Some(enum_id as u64)))

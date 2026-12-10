@@ -800,7 +800,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 } else {
                     let obj_class = match ctx.vm.heap.get(obj_id) {
                         Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
-                        _ => String::new(),
+                        _ => std::sync::Arc::from(""),
                     };
                     let clean_class = clean_class_name(&obj_class).to_string();
                     match crate::native::invoke_native(ctx.vm, &clean_class, "toString", "L", None, false, &[obj_id]) {
@@ -1336,7 +1336,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let arg1 = ctx.args[1];
                 match ctx.vm.heap.get(arg1) {
                     Some(DalvikObject::String(s)) => s.clone(),
-                    Some(DalvikObject::Instance { class_name, fields }) if class_name == "Ljava/lang/String;" => {
+                    Some(DalvikObject::Instance { class_name, fields }) if &**class_name == "Ljava/lang/String;" => {
                         fields.get("value").and_then(|&vid| ctx.vm.heap.get_string(vid)).unwrap_or("").to_string()
                     }
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
@@ -1502,7 +1502,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     return Some(ctx.ok_val(obj_id as u64));
                 }
                 if let Some(DalvikObject::Instance { class_name, fields }) = ctx.vm.heap.get(obj_id) {
-                    if class_name == "Ljava/lang/String;" {
+                    if &**class_name == "Ljava/lang/String;" {
                         if let Some(&vid) = fields.get("value") {
                             return Some(ctx.ok_val(vid as u64));
                         }

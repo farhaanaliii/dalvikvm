@@ -33,7 +33,7 @@ fn alloc_bigint(vm: &mut Vm, bi: &BigInt) -> u32 {
     let mut fields = crate::fast_hash::FastHashMap::default();
     fields.insert("bytes".to_string(), arr_id);
     vm.heap.alloc(DalvikObject::Instance {
-        class_name: "Ljava/math/BigInteger;".to_string(),
+        class_name: crate::vm::intern_class_name("Ljava/math/BigInteger;"),
         fields: fields.into(),
     })
 }
@@ -55,7 +55,7 @@ fn load_bigint(vm: &Vm, this_id: u32) -> BigInt {
 
 fn is_instance_of(vm: &Vm, id: u32, class_name: &str) -> bool {
     match vm.heap.get(id) {
-        Some(DalvikObject::Instance { class_name: name, .. }) => name == class_name,
+        Some(DalvikObject::Instance { class_name: name, .. }) => &**name == class_name,
         _ => false,
     }
 }
@@ -559,7 +559,7 @@ fn alloc_bigdecimal(vm: &mut Vm, unscaled: &BigInt, scale: i32) -> u32 {
     fields.insert("unscaled_bytes".to_string(), arr_id);
     fields.insert("scale".to_string(), scale as u32);
     vm.heap.alloc(DalvikObject::Instance {
-        class_name: "Ljava/math/BigDecimal;".to_string(),
+        class_name: crate::vm::intern_class_name("Ljava/math/BigDecimal;"),
         fields: fields.into(),
     })
 }

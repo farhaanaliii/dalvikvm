@@ -195,9 +195,9 @@ pub fn invoke_native_routed(
             }
             let class_str = match vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
-                Some(DalvikObject::String(_)) => "Ljava/lang/String;".to_string(),
-                Some(DalvikObject::Array { element_type, .. }) => format!("[{}", element_type),
-                _ => format!("L{};", clean_class),
+                Some(DalvikObject::String(_)) => crate::vm::intern_class_name("Ljava/lang/String;"),
+                Some(DalvikObject::Array { element_type, .. }) => std::sync::Arc::from(format!("[{}", element_type).as_str()),
+                _ => crate::vm::intern_class_name(&format!("L{};", clean_class)),
             };
             let id = vm.get_or_create_class_object(&class_str);
             Ok(Some(id as u64))

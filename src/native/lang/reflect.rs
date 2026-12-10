@@ -41,7 +41,7 @@ fn read_field_val(vm: &mut Vm, obj_id: u32, fname: &str, dclass: &str, mods: u32
                 let mut low = 0;
                 let mut high_slot = 0;
                 let mut slot_found = false;
-                if let Some(layout) = vm.class_field_layouts.get(class_name.as_str()) {
+                if let Some(layout) = vm.class_field_layouts.get(&**class_name) {
                     let key = format!("{}#{}", dclass, fname);
 
                     if let Some(&slot) = layout.get(&key) {
@@ -65,7 +65,7 @@ fn read_field_val(vm: &mut Vm, obj_id: u32, fname: &str, dclass: &str, mods: u32
 
 fn wrapper_prim(vm: &Vm, val_id: u32) -> Option<char> {
     match vm.heap.get(val_id) {
-        Some(DalvikObject::Instance { class_name, .. }) => match class_name.as_str() {
+        Some(DalvikObject::Instance { class_name, .. }) => match &**class_name {
             "Ljava/lang/Boolean;" => Some('Z'),
             "Ljava/lang/Byte;" => Some('B'),
             "Ljava/lang/Character;" => Some('C'),
@@ -125,7 +125,7 @@ fn unbox_args(vm: &Vm, param_descs: &[String], args: &[u32]) -> Result<Vec<u32>,
         }
         let (from, v, vh) = match vm.heap.get(a) {
             Some(DalvikObject::Instance { class_name, fields }) => {
-                let from = match class_name.as_str() {
+                let from = match &**class_name {
                     "Ljava/lang/Boolean;" => 'Z',
                     "Ljava/lang/Byte;" => 'B',
                     "Ljava/lang/Character;" => 'C',
@@ -219,7 +219,7 @@ fn box_result(vm: &mut Vm, ret_desc: &str, raw: u64) -> u64 {
     if ret_desc == "J" || ret_desc == "D" {
         f.insert("value_high".to_string(), (raw >> 32) as u32);
     }
-    let boxed = vm.heap.alloc(DalvikObject::Instance { class_name: class_name.to_string(), fields: f.into() });
+    let boxed = vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name(&class_name), fields: f.into() });
     boxed as u64
 }
 
@@ -240,7 +240,7 @@ fn prim_widens_to(from: char, to: char) -> bool {
 
 fn value_class_desc(vm: &Vm, val_id: u32) -> String {
     match vm.heap.get(val_id) {
-        Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+        Some(DalvikObject::Instance { class_name, .. }) => class_name.to_string(),
         Some(DalvikObject::String(_)) => "Ljava/lang/String;".to_string(),
         Some(DalvikObject::Class(_)) => "Ljava/lang/Class;".to_string(),
         Some(DalvikObject::Array { element_type, .. }) => format!("[{}", element_type),
@@ -317,7 +317,7 @@ fn write_field_val(
         };
         let mut slot_found = false;
         if let Some(cname) = class_name {
-            let slot_class = if dclass.is_empty() { cname.as_str() } else { dclass };
+            let slot_class = if dclass.is_empty() { &*cname } else { dclass };
             if let Some(slot) = vm.get_or_compute_field_slot(slot_class, fname) {
                 vm.heap.set_slot(obj_id, slot as usize, low);
                 if is_wide {
@@ -550,7 +550,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     let mut f = crate::fast_hash::FastHashMap::default();
                     f.insert("value".to_string(), low);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: "Ljava/lang/Boolean;".to_string(),
+                        class_name: crate::vm::intern_class_name("Ljava/lang/Boolean;"),
                         fields: f.into(),
                     }) as u64
                 }
@@ -558,7 +558,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     let mut f = crate::fast_hash::FastHashMap::default();
                     f.insert("value".to_string(), (low as i8 as u8) as u32);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: "Ljava/lang/Byte;".to_string(),
+                        class_name: crate::vm::intern_class_name("Ljava/lang/Byte;"),
                         fields: f.into(),
                     }) as u64
                 }
@@ -566,7 +566,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     let mut f = crate::fast_hash::FastHashMap::default();
                     f.insert("value".to_string(), (low as i16 as u16) as u32);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: "Ljava/lang/Short;".to_string(),
+                        class_name: crate::vm::intern_class_name("Ljava/lang/Short;"),
                         fields: f.into(),
                     }) as u64
                 }
@@ -574,7 +574,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     let mut f = crate::fast_hash::FastHashMap::default();
                     f.insert("value".to_string(), (low as u16) as u32);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: "Ljava/lang/Character;".to_string(),
+                        class_name: crate::vm::intern_class_name("Ljava/lang/Character;"),
                         fields: f.into(),
                     }) as u64
                 }
@@ -582,7 +582,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     let mut f = crate::fast_hash::FastHashMap::default();
                     f.insert("value".to_string(), low);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: "Ljava/lang/Integer;".to_string(),
+                        class_name: crate::vm::intern_class_name("Ljava/lang/Integer;"),
                         fields: f.into(),
                     }) as u64
                 }
@@ -591,7 +591,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     f.insert("value".to_string(), low);
                     f.insert("value_high".to_string(), high);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: "Ljava/lang/Long;".to_string(),
+                        class_name: crate::vm::intern_class_name("Ljava/lang/Long;"),
                         fields: f.into(),
                     }) as u64
                 }
@@ -599,7 +599,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     let mut f = crate::fast_hash::FastHashMap::default();
                     f.insert("value".to_string(), low);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: "Ljava/lang/Float;".to_string(),
+                        class_name: crate::vm::intern_class_name("Ljava/lang/Float;"),
                         fields: f.into(),
                     }) as u64
                 }
@@ -608,7 +608,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     f.insert("value".to_string(), low);
                     f.insert("value_high".to_string(), high);
                     ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: "Ljava/lang/Double;".to_string(),
+                        class_name: crate::vm::intern_class_name("Ljava/lang/Double;"),
                         fields: f.into(),
                     }) as u64
                 }
@@ -681,7 +681,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err(err));
             }
             let (low, high, is_wide) = match ctx.vm.heap.get(val_id) {
-                Some(DalvikObject::Instance { class_name, fields }) => match class_name.as_str() {
+                Some(DalvikObject::Instance { class_name, fields }) => match &**class_name {
                     "Ljava/lang/Boolean;"
                     | "Ljava/lang/Byte;"
                     | "Ljava/lang/Short;"

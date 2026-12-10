@@ -298,7 +298,7 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
         stream_fields.insert("pos".to_string(), 0);
         stream_fields.insert("count".to_string(), len as u32);
         let in_id = vm.heap.alloc(DalvikObject::Instance {
-            class_name: "Ljava/io/ByteArrayInputStream;".to_string(),
+            class_name: crate::vm::intern_class_name("Ljava/io/ByteArrayInputStream;"),
             fields: stream_fields.into(),
         });
         let msg_id = vm.heap.alloc_string("OK");
@@ -415,7 +415,7 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
         strm_fields.insert("pos".to_string(), 0);
         strm_fields.insert("count".to_string(), body_len as u32);
         let in_id = vm.heap.alloc(DalvikObject::Instance {
-            class_name: "Ljava/io/ByteArrayInputStream;".to_string(),
+            class_name: crate::vm::intern_class_name("Ljava/io/ByteArrayInputStream;"),
             fields: strm_fields.into(),
         });
 
@@ -470,8 +470,8 @@ fn alloc_inet_address(vm: &mut Vm, host: &str, ip: IpAddr) -> u32 {
         IpAddr::V6(_) => 2,
     });
     let class_name = match ip {
-        IpAddr::V4(_) => "Ljava/net/Inet4Address;".to_string(),
-        IpAddr::V6(_) => "Ljava/net/Inet6Address;".to_string(),
+        IpAddr::V4(_) => crate::vm::intern_class_name("Ljava/net/Inet4Address;"),
+        IpAddr::V6(_) => crate::vm::intern_class_name("Ljava/net/Inet6Address;"),
     };
     vm.heap.alloc(DalvikObject::Instance {
         class_name,
@@ -773,7 +773,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut f = crate::fast_hash::FastHashMap::default();
             f.insert("string".to_string(), str_id);
             let uid = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/net/URI;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/net/URI;"),
                 fields: f.into(),
             });
             Some(ctx.ok_val(uid as u64))
@@ -891,7 +891,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             uf.insert("query".to_string(), q_id);
             uf.insert("ref".to_string(), ref_id);
             let url_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/net/URL;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/net/URL;"),
                 fields: uf.into(),
             });
             Some(ctx.ok_val(url_id as u64))
@@ -1073,7 +1073,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut f = crate::fast_hash::FastHashMap::default();
             f.insert("string".to_string(), sid);
             let uid = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/net/URI;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/net/URI;"),
                 fields: f.into(),
             });
             Some(ctx.ok_val(uid as u64))
@@ -1100,9 +1100,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             conn_fields.insert("method".to_string(), def_method);
 
             let class_name = if proto == "http" || proto == "https" {
-                "Ljava/net/HttpURLConnection;".to_string()
+                crate::vm::intern_class_name("Ljava/net/HttpURLConnection;")
             } else {
-                "Ljava/net/URLConnection;".to_string()
+                crate::vm::intern_class_name("Ljava/net/URLConnection;")
             };
             let conn_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name,
@@ -1120,7 +1120,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let def_method = ctx.vm.heap.alloc_string("GET");
             conn_fields.insert("method".to_string(), def_method);
             let conn_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/net/HttpURLConnection;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/net/HttpURLConnection;"),
                 fields: conn_fields.into(),
             });
             if let Err(e) = execute_connection(ctx.vm, conn_id) {
@@ -1249,7 +1249,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(ctx.ok_val(existing as u64));
             }
             let out_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/io/ByteArrayOutputStream;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/io/ByteArrayOutputStream;"),
                 fields: crate::fast_hash::FastHashMap::default().into(),
             });
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -1553,7 +1553,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             sf.insert("port".to_string(), remote_addr.port() as u32);
             sf.insert("localPort".to_string(), local_port as u32);
             let sock_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/net/Socket;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/net/Socket;"),
                 fields: sf.into(),
             });
             Some(ctx.ok_val(sock_id as u64))
@@ -1709,7 +1709,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             strm_fields.insert("socket".to_string(), this_id);
             strm_fields.insert("socket_handle".to_string(), handle);
             let strm_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/net/SocketInputStream;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/net/SocketInputStream;"),
                 fields: strm_fields.into(),
             });
             Some(ctx.ok_val(strm_id as u64))
@@ -1724,7 +1724,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             strm_fields.insert("socket".to_string(), this_id);
             strm_fields.insert("socket_handle".to_string(), handle);
             let strm_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/net/SocketOutputStream;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/net/SocketOutputStream;"),
                 fields: strm_fields.into(),
             });
             Some(ctx.ok_val(strm_id as u64))

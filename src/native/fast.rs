@@ -284,7 +284,7 @@ fn fast_collection_iterator(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, St
     }
 
     let id = vm.heap.alloc(DalvikObject::Instance {
-        class_name: "Ljava/util/Iterator;".to_string(),
+        class_name: crate::vm::intern_class_name("Ljava/util/Iterator;"),
         fields: iter_fields.into(),
     });
 
@@ -305,7 +305,7 @@ fn fast_integer_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Strin
     fields.insert("value".to_string(), val);
 
     let id = vm.heap.alloc(DalvikObject::Instance {
-        class_name: "Ljava/lang/Integer;".to_string(),
+        class_name: crate::vm::intern_class_name("Ljava/lang/Integer;"),
         fields: fields.into(),
     });
 
@@ -367,7 +367,7 @@ fn fast_unmodifiable_list(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Stri
     let mut fields = crate::fast_hash::FastHashMap::default();
     fields.insert("_view_of".to_string(), src);
     let id = vm.heap.alloc(DalvikObject::Instance {
-        class_name: "Ljava/util/Collections$UnmodifiableList;".to_string(),
+        class_name: crate::vm::intern_class_name("Ljava/util/Collections$UnmodifiableList;"),
         fields: fields.into(),
     });
     Ok(Some(id as u64))

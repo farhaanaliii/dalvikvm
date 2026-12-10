@@ -9,7 +9,7 @@ fn alloc_path(vm: &mut crate::vm::Vm, path_str: &str) -> u32 {
     let mut fields = crate::fast_hash::FastHashMap::default();
     fields.insert("path".to_string(), path_id);
     vm.heap.alloc(DalvikObject::Instance {
-        class_name: "Ljava/nio/file/Path;".to_string(),
+        class_name: crate::vm::intern_class_name("Ljava/nio/file/Path;"),
         fields: fields.into(),
     })
 }
@@ -120,7 +120,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("_capacity".to_string(), cap as u32);
             fields.insert("_le".to_string(), 0);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/nio/ByteBuffer;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/nio/ByteBuffer;"),
                 fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
@@ -147,7 +147,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("_capacity".to_string(), len);
             fields.insert("_le".to_string(), 0);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/nio/ByteBuffer;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/nio/ByteBuffer;"),
                 fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
@@ -306,7 +306,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("_capacity".to_string(), len);
             fields.insert("_le".to_string(), 0);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/nio/ShortBuffer;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/nio/ShortBuffer;"),
                 fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
@@ -333,7 +333,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("_capacity".to_string(), short_cap);
             fields.insert("_le".to_string(), le);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/nio/ShortBuffer;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/nio/ShortBuffer;"),
                 fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
@@ -716,7 +716,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("_capacity".to_string(), rem);
             fields.insert("_le".to_string(), le);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/nio/ByteBuffer;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/nio/ByteBuffer;"),
                 fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
@@ -742,7 +742,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("_capacity".to_string(), capacity);
             fields.insert("_le".to_string(), le);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/nio/ByteBuffer;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/nio/ByteBuffer;"),
                 fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
@@ -1176,7 +1176,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("path".to_string(), path_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/nio/file/Path;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/nio/file/Path;"),
                 fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
@@ -1194,7 +1194,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("path".to_string(), path_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/io/File;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/io/File;"),
                 fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
@@ -1218,7 +1218,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("path".to_string(), path_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/nio/file/Path;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/nio/file/Path;"),
                 fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
@@ -1231,7 +1231,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let mut fields = crate::fast_hash::FastHashMap::default();
                 fields.insert("path".to_string(), path_id);
                 let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                    class_name: "Ljava/nio/file/Path;".to_string(),
+                    class_name: crate::vm::intern_class_name("Ljava/nio/file/Path;"),
                     fields: fields.into(),
                 });
                 Some(Ok(Some(id as u64)))
@@ -1310,7 +1310,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("path".to_string(), path_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/nio/file/Path;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/nio/file/Path;"),
                 fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
@@ -1362,7 +1362,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("pos".to_string(), 0);
             fields.insert("count".to_string(), bytes.len() as u32);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/io/ByteArrayInputStream;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/io/ByteArrayInputStream;"),
                 fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
@@ -1388,7 +1388,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             fields.insert("_size".to_string(), lines.len() as u32);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/util/ArrayList;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
                 fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
@@ -1464,7 +1464,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         let mut fields = crate::fast_hash::FastHashMap::default();
                         fields.insert("path".to_string(), str_id);
                         let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                            class_name: "Ljava/nio/file/Path;".to_string(),
+                            class_name: crate::vm::intern_class_name("Ljava/nio/file/Path;"),
                             fields: fields.into(),
                         });
                         paths.push(id);
@@ -1493,7 +1493,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("path".to_string(), str_id);
             fields.insert("append".to_string(), 0);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/io/FileOutputStream;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/io/FileOutputStream;"),
                 fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
@@ -1569,7 +1569,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut f = crate::fast_hash::FastHashMap::default();
             f.insert("name".to_string(), name_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/nio/charset/Charset;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/nio/charset/Charset;"),
                 fields: f.into(),
             });
             Some(Ok(Some(id as u64)))
@@ -1579,7 +1579,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut f = crate::fast_hash::FastHashMap::default();
             f.insert("name".to_string(), name_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/nio/charset/Charset;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/nio/charset/Charset;"),
                 fields: f.into(),
             });
             Some(Ok(Some(id as u64)))
@@ -1629,7 +1629,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("limit".to_string(), chars.len() as u32);
             fields.insert("capacity".to_string(), chars.len() as u32);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/nio/CharBuffer;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/nio/CharBuffer;"),
                 fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))

@@ -50,7 +50,7 @@ fn test_exception_formatting_with_cause_chain() {
     let mut cause_fields = dalvikvm::fast_hash::FastHashMap::default();
     cause_fields.insert("detailMessage".to_string(), cause_msg);
     let cause_id = vm.heap.alloc(DalvikObject::Instance {
-        class_name: "Ljava/io/FileNotFoundException;".to_string(),
+        class_name: dalvikvm::vm::intern_class_name("Ljava/io/FileNotFoundException;"),
         fields: cause_fields.into(),
     });
     vm.record_exception_trace(cause_id);
@@ -64,7 +64,7 @@ fn test_exception_formatting_with_cause_chain() {
     outer_fields.insert("detailMessage".to_string(), outer_msg);
     outer_fields.insert("cause".to_string(), cause_id);
     let outer_id = vm.heap.alloc(DalvikObject::Instance {
-        class_name: "Ljava/lang/IllegalStateException;".to_string(),
+        class_name: dalvikvm::vm::intern_class_name("Ljava/lang/IllegalStateException;"),
         fields: outer_fields.into(),
     });
     vm.record_exception_trace(outer_id);

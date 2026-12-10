@@ -103,7 +103,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
             data: ArrayData::Byte(sub_der_i8),
         });
         let sub_principal = vm.heap.alloc(DalvikObject::Instance {
-            class_name: "Ljavax/security/auth/x500/X500Principal;".to_string(),
+            class_name: crate::vm::intern_class_name("Ljavax/security/auth/x500/X500Principal;"),
             fields: {
                 let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("name".to_string(), sub_id);
@@ -120,7 +120,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
             data: ArrayData::Byte(iss_der_i8),
         });
         let iss_principal = vm.heap.alloc(DalvikObject::Instance {
-            class_name: "Ljavax/security/auth/x500/X500Principal;".to_string(),
+            class_name: crate::vm::intern_class_name("Ljavax/security/auth/x500/X500Principal;"),
             fields: {
                 let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("name".to_string(), iss_id);
@@ -136,7 +136,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
             data: ArrayData::Byte(spki_i8),
         });
         let pubkey_id = vm.heap.alloc(DalvikObject::Instance {
-            class_name: "Ljava/security/interfaces/RSAPublicKey;".to_string(),
+            class_name: crate::vm::intern_class_name("Ljava/security/interfaces/RSAPublicKey;"),
             fields: {
                 let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("encoded".to_string(), spki_id);
@@ -154,7 +154,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
             data: ArrayData::Byte(serial_i8),
         });
         let serial_obj = vm.heap.alloc(DalvikObject::Instance {
-            class_name: "Ljava/math/BigInteger;".to_string(),
+            class_name: crate::vm::intern_class_name("Ljava/math/BigInteger;"),
             fields: {
                 let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("bytes".to_string(), serial_arr_id);
@@ -164,7 +164,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
         fields.insert("serialNumber".to_string(), serial_obj);
     }
     vm.heap.alloc(DalvikObject::Instance {
-        class_name: "Ljava/security/cert/X509Certificate;".to_string(),
+        class_name: crate::vm::intern_class_name("Ljava/security/cert/X509Certificate;"),
         fields: fields.into(),
     })
 }

@@ -104,7 +104,7 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
             let msg_id = vm.heap.alloc_string(&inner);
             fields.insert("detailMessage".to_string(), msg_id);
             let ex_id = vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/lang/ExceptionInInitializerError;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/lang/ExceptionInInitializerError;"),
                 fields: fields.into(),
             });
             vm.record_exception_trace(ex_id);
@@ -175,14 +175,14 @@ pub fn invoke_instance_method_sig(
                 let other_s = vm.heap.get_string(other_id).unwrap_or("");
                 return Ok(if s == other_s { 1 } else { 0 });
             }
-            "Ljava/lang/String;".to_string()
+            crate::vm::intern_class_name("Ljava/lang/String;")
         }
         _ => return Err(format!("invoke_instance_method: object {} not an instance", this_id)),
     };
-    if class_name == "Ljava/util/function/Function$Identity;" && method_name == "apply" {
+    if &*class_name == "Ljava/util/function/Function$Identity;" && method_name == "apply" {
         return Ok(args.first().copied().unwrap_or(0) as u64);
     }
-    if class_name == "Ljava/util/function/Function$AndThen;" && method_name == "apply" {
+    if &*class_name == "Ljava/util/function/Function$AndThen;" && method_name == "apply" {
         let (first_id, after_id) = if let Some(crate::vm::DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
             (fields.get("first").copied().unwrap_or(0), fields.get("after").copied().unwrap_or(0))
         } else {
@@ -242,7 +242,7 @@ pub fn invoke_instance_method_sig(
         _ => {}
     }
     let expected_arity = args.len() + 1;
-    let mut found: Option<(usize, String, crate::dex::ProtoId, Arc<crate::dex::CodeItem>)> = None;
+    let mut found: Option<(usize, std::sync::Arc<str>, crate::dex::ProtoId, Arc<crate::dex::CodeItem>)> = None;
     let mut name_matches = 0;
     let mut curr_class = Some(class_name.clone());
     while let Some(cname) = curr_class {
@@ -273,7 +273,7 @@ pub fn invoke_instance_method_sig(
                 if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
                     if let Some(sname) = dex.get_type_name(def.superclass_idx) {
                         if sname != "Ljava/lang/Object;" {
-                            next_super = Some(sname.to_string());
+                            next_super = Some(crate::vm::intern_class_name(sname));
                         }
                     }
                 }
@@ -331,13 +331,13 @@ pub fn invoke_instance_method_sig(
                 for dex in &vm.dex_files {
                     if let Some(def) = dex.find_class(&cname) {
                         if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
-                            next = dex.get_type_name(def.superclass_idx).map(|s| s.to_string());
+                            next = dex.get_type_name(def.superclass_idx).map(crate::vm::intern_class_name);
                         }
                         break;
                     }
                 }
-                if next.is_none() && cname == "Ljava/lang/Enum;" {
-                    next = Some("Ljava/lang/Object;".to_string());
+                if next.is_none() && &*cname == "Ljava/lang/Enum;" {
+                    next = Some(crate::vm::intern_class_name("Ljava/lang/Object;"));
                 }
                 cur = next;
             }
@@ -735,7 +735,7 @@ fn execute_method_internal(
                                 .to_string();
                             (class_name.clone(), m)
                         }
-                        _ => ("Ljava/lang/Throwable;".to_string(), String::new()),
+                        _ => (crate::vm::intern_class_name("Ljava/lang/Throwable;"), String::new()),
                     };
 
                     if let Some(target_pc) = find_catch_handler(dex, frame.code, pc_before, &ex_class) {
@@ -1968,7 +1968,7 @@ fn alloc_baked_instance(vm: &mut Vm, entry: &crate::opcode::AllocEntry) -> u32 {
             fields.init_declared(entry.num_slots);
         }
     }
-    vm.heap.alloc_with_class_id(DalvikObject::Instance { class_name: entry.type_name.to_string(), fields }, entry.class_id)
+    vm.heap.alloc_with_class_id(DalvikObject::Instance { class_name: entry.type_name.clone(), fields }, entry.class_id)
 }
 
 #[inline(always)]
@@ -2189,7 +2189,7 @@ fn execute_target(
                     if let Some(ex_id) = vm.caught_exception {
                         let ex_class = match vm.heap.get(ex_id) {
                             Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
-                            _ => "Ljava/lang/Throwable;".to_string(),
+                            _ => crate::vm::intern_class_name("Ljava/lang/Throwable;"),
                         };
                         let invoke_pc = caller_pc.saturating_sub(insn.length as usize);
                         if let Some(target_pc) = find_catch_handler(dex, caller_code, invoke_pc, &ex_class) {
@@ -2382,7 +2382,7 @@ fn dispatch_invoke(
         let mut fields = crate::fast_hash::FastHashMap::default();
         fields.insert("detailMessage".to_string(), msg_id);
         let ex_id = vm.heap.alloc(DalvikObject::Instance {
-            class_name: "Ljava/lang/NullPointerException;".to_string(),
+            class_name: crate::vm::intern_class_name("Ljava/lang/NullPointerException;"),
             fields: fields.into(),
         });
         vm.caught_exception = Some(ex_id);
@@ -2408,8 +2408,8 @@ fn dispatch_invoke(
         let this_id = call_args[0];
         match vm.heap.get(this_id) {
             Some(DalvikObject::Instance { fields, class_name, .. }) => {
-                actual_ptr = class_name.as_str() as *const str;
-                if (target_class == class_name.as_str() || matches!(target_method, "annotationType" | "toString" | "hashCode" | "equals")) && vm.heap.has_object_flag(this_id, 1) {
+                actual_ptr = &**class_name as *const str;
+                if (target_class == &**class_name || matches!(target_method, "annotationType" | "toString" | "hashCode" | "equals")) && vm.heap.has_object_flag(this_id, 1) {
                     if target_method == "annotationType" {
                         let ann_cls = fields.get("_ann_class").copied().unwrap_or(0);
                         vm.return_val = ann_cls as u64;

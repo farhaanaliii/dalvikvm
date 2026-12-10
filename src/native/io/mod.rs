@@ -963,7 +963,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let is_baos = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { class_name, .. }) => {
-                    class_name == "Ljava/io/ByteArrayOutputStream;"
+                    &**class_name == "Ljava/io/ByteArrayOutputStream;"
                 }
                 _ => false,
             };

@@ -266,7 +266,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("value".to_string(), low);
             fields.insert("value_high".to_string(), high);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/lang/Double;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/lang/Double;"),
                 fields: fields.into(),
             });
             Some(ctx.ok_val(id as u64))
@@ -338,7 +338,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("value".to_string(), bits);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/lang/Float;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/lang/Float;"),
                 fields: fields.into(),
             });
             Some(ctx.ok_val(id as u64))
@@ -399,7 +399,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("value".to_string(), val);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/lang/Integer;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/lang/Integer;"),
                 fields: fields.into(),
             });
             if (-128..=127).contains(&(val as i32)) {
@@ -729,7 +729,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("value".to_string(), low);
             fields.insert("value_high".to_string(), high);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/lang/Long;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/lang/Long;"),
                 fields: fields.into(),
             });
             if (-128..=127).contains(&(bits as i64)) {
@@ -778,7 +778,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("value".to_string(), val);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/lang/Boolean;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/lang/Boolean;"),
                 fields: fields.into(),
             });
             ctx.vm.heap.valueof_cache.insert(cache_key, id);
@@ -828,7 +828,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("value".to_string(), b);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/lang/Byte;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/lang/Byte;"),
                 fields: fields.into(),
             });
             ctx.vm.heap.valueof_cache.insert(cache_key, id);
@@ -889,7 +889,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("value".to_string(), s_val);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/lang/Short;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/lang/Short;"),
                 fields: fields.into(),
             });
             if cacheable {
@@ -1062,7 +1062,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("value".to_string(), val);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/lang/Character;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/lang/Character;"),
                 fields: fields.into(),
             });
             if val <= 127 {

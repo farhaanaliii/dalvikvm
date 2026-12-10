@@ -93,9 +93,13 @@ pub struct FieldLayout {
     pub class_id: u32,
 }
 
+fn class_name_table() -> &'static std::sync::RwLock<FastHashMap<Arc<str>, u32>> {
+    static TABLE: std::sync::OnceLock<std::sync::RwLock<FastHashMap<Arc<str>, u32>>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| std::sync::RwLock::new(FastHashMap::default()))
+}
+
 pub fn intern_class_id(name: &str) -> u32 {
-    static TABLE: std::sync::OnceLock<std::sync::RwLock<FastHashMap<Box<str>, u32>>> = std::sync::OnceLock::new();
-    let table = TABLE.get_or_init(|| std::sync::RwLock::new(FastHashMap::default()));
+    let table = class_name_table();
     if let Some(&id) = table.read().unwrap().get(name) {
         return id;
     }
@@ -104,8 +108,23 @@ pub fn intern_class_id(name: &str) -> u32 {
         return id;
     }
     let id = write.len() as u32 + 1;
-    write.insert(Box::from(name), id);
+    write.insert(Arc::from(name), id);
     id
+}
+
+pub fn intern_class_name(name: &str) -> Arc<str> {
+    let table = class_name_table();
+    if let Some((stored, _)) = table.read().unwrap().get_key_value(name) {
+        return stored.clone();
+    }
+    let mut write = table.write().unwrap();
+    if let Some((stored, _)) = write.get_key_value(name) {
+        return stored.clone();
+    }
+    let stored: Arc<str> = Arc::from(name);
+    let id = write.len() as u32 + 1;
+    write.insert(stored.clone(), id);
+    stored
 }
 
 #[derive(Debug, Clone, Default)]
@@ -393,7 +412,7 @@ impl<'a> IntoIterator for &'a InstanceFields {
 #[derive(Debug, Clone)]
 pub enum DalvikObject {
     Instance {
-        class_name: String,
+        class_name: Arc<str>,
         fields: InstanceFields,
     },
     Array {
@@ -471,9 +490,9 @@ impl Heap {
         }
         let desc = match self.get(id) {
             Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
-            Some(DalvikObject::String(_)) => "Ljava/lang/String;".to_string(),
-            Some(DalvikObject::Class(_)) => "Ljava/lang/Class;".to_string(),
-            Some(DalvikObject::Array { element_type, .. }) => format!("[{}", element_type),
+            Some(DalvikObject::String(_)) => intern_class_name("Ljava/lang/String;"),
+            Some(DalvikObject::Class(_)) => intern_class_name("Ljava/lang/Class;"),
+            Some(DalvikObject::Array { element_type, .. }) => std::sync::Arc::from(format!("[{}", element_type).as_str()),
             _ => return None,
         };
         let obj_id = self.get_or_create_class_object(&desc);
@@ -908,7 +927,7 @@ impl Heap {
         fields.insert("name".to_string(), name_id);
         fields.insert("ordinal".to_string(), ordinal);
         self.alloc(DalvikObject::Instance {
-            class_name: class_name.to_string(),
+            class_name: crate::vm::intern_class_name(&class_name),
             fields: fields.into(),
         })
     }
@@ -957,8 +976,8 @@ impl Heap {
                 }
             }
             Some(DalvikObject::Instance { class_name, fields })
-                if class_name == "Ljava/lang/String;"
-                    || class_name == "java/lang/String"
+                if &**class_name == "Ljava/lang/String;"
+                    || &**class_name == "java/lang/String"
                     || crate::native::common::clean_class_name(class_name) == "java/lang/String" =>
             {
                 let vid = fields.get("value").copied().unwrap_or(0);
@@ -980,8 +999,8 @@ impl Heap {
         match self.get(id) {
             Some(DalvikObject::String(s)) => Some(s.as_str()),
             Some(DalvikObject::Instance { class_name, fields })
-                if class_name == "Ljava/lang/String;"
-                    || class_name == "java/lang/String"
+                if &**class_name == "Ljava/lang/String;"
+                    || &**class_name == "java/lang/String"
                     || crate::native::common::clean_class_name(class_name) == "java/lang/String" =>
             {
                 let vid = fields.get("value").copied().unwrap_or(0);
@@ -1848,7 +1867,7 @@ impl Vm {
         };
 
         let empty_list_id = heap.alloc(DalvikObject::Instance {
-            class_name: "Ljava/util/ArrayList;".to_string(),
+            class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
             fields: {
                 let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("_size".to_string(), 0);
@@ -1859,7 +1878,7 @@ impl Vm {
         set_static("Ljava/util/Collections;", "EMPTY_LIST", empty_list_id as u64);
 
         let empty_set_id = heap.alloc(DalvikObject::Instance {
-            class_name: "Ljava/util/HashSet;".to_string(),
+            class_name: crate::vm::intern_class_name("Ljava/util/HashSet;"),
             fields: {
                 let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("_size".to_string(), 0);
@@ -1870,7 +1889,7 @@ impl Vm {
         set_static("Ljava/util/Collections;", "EMPTY_SET", empty_set_id as u64);
 
         let empty_map_id = heap.alloc(DalvikObject::Instance {
-            class_name: "Ljava/util/HashMap;".to_string(),
+            class_name: crate::vm::intern_class_name("Ljava/util/HashMap;"),
             fields: {
                 let mut f = crate::fast_hash::FastHashMap::default();
                 f.insert("_size".to_string(), 0);
@@ -1881,17 +1900,17 @@ impl Vm {
         set_static("Ljava/util/Collections;", "EMPTY_MAP", empty_map_id as u64);
 
         let out_id = heap.alloc(DalvikObject::Instance {
-            class_name: "Ljava/io/PrintStream;".to_string(),
+            class_name: crate::vm::intern_class_name("Ljava/io/PrintStream;"),
             fields: crate::fast_hash::FastHashMap::default().into(),
         });
         let mut err_fields = crate::fast_hash::FastHashMap::default();
         err_fields.insert("is_err".to_string(), 1);
         let err_id = heap.alloc(DalvikObject::Instance {
-            class_name: "Ljava/io/PrintStream;".to_string(),
+            class_name: crate::vm::intern_class_name("Ljava/io/PrintStream;"),
             fields: err_fields.into(),
         });
         let in_id = heap.alloc(DalvikObject::Instance {
-            class_name: "Ljava/io/InputStream;".to_string(),
+            class_name: crate::vm::intern_class_name("Ljava/io/InputStream;"),
             fields: crate::fast_hash::FastHashMap::default().into(),
         });
 
@@ -1904,14 +1923,14 @@ impl Vm {
         let mut bool_true_fields = crate::fast_hash::FastHashMap::default();
         bool_true_fields.insert("value".to_string(), 1);
         let bool_true_id = heap.alloc(DalvikObject::Instance {
-            class_name: "Ljava/lang/Boolean;".to_string(),
+            class_name: crate::vm::intern_class_name("Ljava/lang/Boolean;"),
             fields: bool_true_fields.into(),
         });
 
         let mut bool_false_fields = crate::fast_hash::FastHashMap::default();
         bool_false_fields.insert("value".to_string(), 0);
         let bool_false_id = heap.alloc(DalvikObject::Instance {
-            class_name: "Ljava/lang/Boolean;".to_string(),
+            class_name: crate::vm::intern_class_name("Ljava/lang/Boolean;"),
             fields: bool_false_fields.into(),
         });
 
@@ -1956,7 +1975,7 @@ impl Vm {
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("bytes".to_string(), arr_id);
             let id = heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/math/BigInteger;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/math/BigInteger;"),
                 fields: fields.into(),
             });
             set_static("Ljava/math/BigInteger;", field, id as u64);
@@ -1971,7 +1990,7 @@ impl Vm {
             fields.insert("unscaled_bytes".to_string(), arr_id);
             fields.insert("scale".to_string(), 0);
             let id = heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/math/BigDecimal;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/math/BigDecimal;"),
                 fields: fields.into(),
             });
             set_static("Ljava/math/BigDecimal;", field, id as u64);
@@ -1987,7 +2006,7 @@ impl Vm {
             fields.insert("precision".to_string(), precision);
             fields.insert("roundingMode".to_string(), mode_id as u32);
             let id = heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/math/MathContext;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/math/MathContext;"),
                 fields: fields.into(),
             });
             set_static("Ljava/math/MathContext;", field, id as u64);
@@ -2006,7 +2025,7 @@ impl Vm {
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("name".to_string(), name_id);
             let id = heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/nio/charset/Charset;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/nio/charset/Charset;"),
                 fields: fields.into(),
             });
             set_static("Ljava/nio/charset/StandardCharsets;", field, id as u64);
@@ -2017,7 +2036,7 @@ impl Vm {
             fields.insert("language".to_string(), heap.alloc_string(language));
             fields.insert("country".to_string(), heap.alloc_string(country));
             let id = heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/util/Locale;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/util/Locale;"),
                 fields: fields.into(),
             });
             set_static("Ljava/util/Locale;", field, id as u64);
@@ -2030,7 +2049,7 @@ impl Vm {
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("name".to_string(), heap.alloc_string(name));
             let id = heap.alloc(DalvikObject::Instance {
-                class_name: class.to_string(),
+                class_name: crate::vm::intern_class_name(&class),
                 fields: fields.into(),
             });
             set_static(class, field, id as u64);
@@ -2043,7 +2062,7 @@ impl Vm {
             ("Ljava/security/spec/PSSParameterSpec;", "DEFAULT"),
         ] {
             let id = heap.alloc(DalvikObject::Instance {
-                class_name: class.to_string(),
+                class_name: crate::vm::intern_class_name(&class),
                 fields: crate::fast_hash::FastHashMap::default().into(),
             });
             set_static(class, field, id as u64);
@@ -3552,7 +3571,7 @@ impl Vm {
                 fields.init_declared(num_slots);
             }
         }
-        self.heap.alloc_with_class_id(DalvikObject::Instance { class_name: class_name.to_string(), fields }, class_id)
+        self.heap.alloc_with_class_id(DalvikObject::Instance { class_name: crate::vm::intern_class_name(&class_name), fields }, class_id)
     }
 
     pub fn alloc_layout(&mut self, class_name: &str) -> (Option<Arc<FieldLayout>>, usize) {
@@ -3573,13 +3592,13 @@ impl Vm {
             _ => return,
         };
         let desc = if class_name.starts_with('L') && class_name.ends_with(';') {
-            class_name
+            class_name.clone()
         } else {
-            format!("L{};", clean_class_name(&class_name).replace('.', "/"))
+            intern_class_name(&format!("L{};", clean_class_name(&class_name).replace('.', "/")))
         };
         self.compute_class_field_layout(&desc);
-        let layout = self.class_layouts.get(&desc).cloned();
-        let num_slots = self.class_instance_field_counts.get(&desc).copied().unwrap_or(0);
+        let layout = self.class_layouts.get(&*desc).cloned();
+        let num_slots = self.class_instance_field_counts.get(&*desc).copied().unwrap_or(0);
         if let Some(layout) = layout.filter(|l| !l.name_slots.is_empty()) {
             if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(id) {
                 fields.attach_layout(layout, num_slots);

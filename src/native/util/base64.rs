@@ -22,7 +22,7 @@ fn make_codec(ctx: &mut NativeContext, class_name: &str, url: u32, pad: u32, mim
     fields.insert("pad".to_string(), pad);
     fields.insert("mime".to_string(), mime);
     ctx.vm.heap.alloc(DalvikObject::Instance {
-        class_name: class_name.to_string(),
+        class_name: crate::vm::intern_class_name(&class_name),
         fields: fields.into(),
     })
 }
@@ -102,7 +102,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("name".to_string(), ctx.this());
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: "Ljava/util/logging/Logger;".to_string(),
+                class_name: crate::vm::intern_class_name("Ljava/util/logging/Logger;"),
                 fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
