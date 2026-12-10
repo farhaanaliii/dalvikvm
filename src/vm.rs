@@ -3400,7 +3400,11 @@ impl Vm {
             let mut hasher = crate::fast_hash::FxHasher::default();
             hasher.write(class_name.as_bytes());
             hasher.write_u8(0xff);
-            hasher.write(target_class.as_bytes());
+            if std::ptr::eq(class_name, target_class) {
+                hasher.write_u8(0xfe);
+            } else {
+                hasher.write(target_class.as_bytes());
+            }
             hasher.write_u8(0xff);
             hasher.write(method_name.as_bytes());
             hasher.write_u8(0xff);
@@ -3411,7 +3415,7 @@ impl Vm {
         };
         if let Some(entries) = self.method_cache.get(&key_hash) {
             for entry in entries {
-                if &*entry.0 == class_name && &*entry.1 == target_class && &*entry.2 == method_name && entry.3.as_deref() == signature {
+                if &*entry.0 == class_name && (std::ptr::eq(class_name, target_class) && std::sync::Arc::ptr_eq(&entry.0, &entry.1) || &*entry.1 == target_class) && &*entry.2 == method_name && entry.3.as_deref() == signature {
                     return entry.4.clone();
                 }
             }
