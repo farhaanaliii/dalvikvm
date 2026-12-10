@@ -51,25 +51,18 @@ impl RegisterArena {
         self.used[self.cur] += size;
         let ptr = unsafe { self.chunks[self.cur].as_mut_ptr().add(start) };
         unsafe { std::ptr::write_bytes(ptr, 0, zero_count.min(size)) };
-        RegSlice { ptr, len: size }
+        RegSlice { ptr, len: size, chunk: self.cur as u32, start: start as u32 }
     }
 
     fn release(&mut self, regs: RegSlice) {
         if regs.len == 0 {
             return;
         }
-        for idx in (0..self.chunks.len()).rev() {
-            let base = self.chunks[idx].as_ptr();
-            let end = unsafe { base.add(self.chunks[idx].len()) };
-            if regs.ptr >= base as *mut u32 && regs.ptr < end as *mut u32 {
-                let start = regs.ptr as usize - base as usize;
-                let start = start / std::mem::size_of::<u32>();
-                if start + regs.len == self.used[idx] {
-                    self.used[idx] = start;
-                    self.cur = idx;
-                }
-                return;
-            }
+        let idx = regs.chunk as usize;
+        let start = regs.start as usize;
+        if idx < self.used.len() && start + regs.len == self.used[idx] {
+            self.used[idx] = start;
+            self.cur = idx;
         }
     }
 }
@@ -77,11 +70,13 @@ impl RegisterArena {
 pub struct RegSlice {
     ptr: *mut u32,
     len: usize,
+    chunk: u32,
+    start: u32,
 }
 
 impl Default for RegSlice {
     fn default() -> Self {
-        Self { ptr: std::ptr::NonNull::dangling().as_ptr(), len: 0 }
+        Self { ptr: std::ptr::NonNull::dangling().as_ptr(), len: 0, chunk: 0, start: 0 }
     }
 }
 
