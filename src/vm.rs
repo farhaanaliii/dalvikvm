@@ -354,6 +354,7 @@ pub struct Heap {
     pub object_flags: Vec<u8>,
     pub class_ids: Vec<u32>,
     pub class_objects: FastHashMap<String, ObjectId>,
+    pub string_meta: Vec<Option<(u32, i32, bool)>>,
     pub valueof_cache: FastHashMap<(&'static str, u64), ObjectId>,
     free_list: Vec<ObjectId>,
     recent: Vec<ObjectId>,
@@ -370,6 +371,7 @@ impl Heap {
             object_flags: vec![0],
             class_ids: vec![0],
             class_objects: FastHashMap::default(),
+            string_meta: vec![None],
             valueof_cache: FastHashMap::default(),
             free_list: Vec::new(),
             recent: vec![0; 8192],
@@ -436,6 +438,7 @@ impl Heap {
                 self.objects[id as usize] = Some(obj);
                 self.object_flags[id as usize] = 0;
                 self.class_ids[id as usize] = class_id;
+                self.string_meta[id as usize] = None;
                 id
             }
             None => {
@@ -443,6 +446,7 @@ impl Heap {
                 self.objects.push(Some(obj));
                 self.object_flags.push(0);
                 self.class_ids.push(class_id);
+                self.string_meta.push(None);
                 id
             }
         };
@@ -828,8 +832,52 @@ impl Heap {
         if id == 0 {
             None
         } else {
+            if let Some(meta) = self.string_meta.get_mut(id as usize) {
+                *meta = None;
+            }
             self.objects.get_mut(id as usize).and_then(|o| o.as_mut())
         }
+    }
+
+    pub fn string_meta(&mut self, id: ObjectId) -> Option<(u32, i32, bool)> {
+        if let Some(meta) = self.string_meta.get(id as usize).copied().flatten() {
+            return Some(meta);
+        }
+        let meta = match self.get(id) {
+            Some(DalvikObject::String(s)) => {
+                if s.is_ascii() {
+                    let mut hash: i32 = 0;
+                    for &b in s.as_bytes() {
+                        hash = hash.wrapping_mul(31).wrapping_add(b as i32);
+                    }
+                    (s.len() as u32, hash, true)
+                } else {
+                    let mut hash: i32 = 0;
+                    let mut len: u32 = 0;
+                    for unit in s.encode_utf16() {
+                        hash = hash.wrapping_mul(31).wrapping_add(unit as i32);
+                        len += 1;
+                    }
+                    (len, hash, false)
+                }
+            }
+            Some(DalvikObject::Instance { class_name, fields })
+                if class_name == "Ljava/lang/String;"
+                    || class_name == "java/lang/String"
+                    || crate::native::common::clean_class_name(class_name) == "java/lang/String" =>
+            {
+                let vid = fields.get("value").copied().unwrap_or(0);
+                if vid == 0 || vid == id {
+                    return None;
+                }
+                return self.string_meta(vid);
+            }
+            _ => return None,
+        };
+        if let Some(slot) = self.string_meta.get_mut(id as usize) {
+            *slot = Some(meta);
+        }
+        Some(meta)
     }
 
     #[inline(always)]

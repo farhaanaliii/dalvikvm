@@ -465,7 +465,7 @@ fn fast_hash_set_contains(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Stri
 
 fn fast_string_length(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
-    let len = vm.heap.get_string(this_id).map(|s| if s.is_ascii() { s.len() } else { s.encode_utf16().count() }).unwrap_or(0);
+    let len = vm.heap.string_meta(this_id).map(|meta| meta.0).unwrap_or(0);
     Ok(Some(len as u64))
 }
 
@@ -473,10 +473,7 @@ fn fast_string_char_at(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String>
     let this_id = args.first().copied().unwrap_or(0);
     let idx = args.get(1).copied().unwrap_or(0) as i32;
     let s = vm.heap.get_string(this_id).unwrap_or("");
-    if s.is_ascii() {
-        if idx < 0 || idx as usize >= s.len() {
-            return Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx));
-        }
+    if idx >= 0 && (idx as usize) < s.len() && s.as_bytes()[..=idx as usize].is_ascii() {
         return Ok(Some(s.as_bytes()[idx as usize] as u64));
     }
     if idx < 0 {
@@ -492,10 +489,7 @@ fn fast_string_code_point_at(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, S
     let this_id = args.first().copied().unwrap_or(0);
     let idx = args.get(1).copied().unwrap_or(0) as i32;
     let s = vm.heap.get_string(this_id).unwrap_or("");
-    if s.is_ascii() {
-        if idx < 0 || idx as usize >= s.len() {
-            return Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx));
-        }
+    if idx >= 0 && (idx as usize) < s.len() && s.as_bytes()[..=idx as usize].is_ascii() {
         return Ok(Some(s.as_bytes()[idx as usize] as u64));
     }
     if idx < 0 {
@@ -701,22 +695,7 @@ fn fast_string_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String
 
 fn fast_string_hash_code(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
-    let h = match vm.heap.get_string(this_id) {
-        Some(s) => {
-            let mut hash: i32 = 0;
-            if s.is_ascii() {
-                for &b in s.as_bytes() {
-                    hash = hash.wrapping_mul(31).wrapping_add(b as i32);
-                }
-            } else {
-                for ch in s.encode_utf16() {
-                    hash = hash.wrapping_mul(31).wrapping_add(ch as i32);
-                }
-            }
-            hash as u32
-        }
-        None => 0,
-    };
+    let h = vm.heap.string_meta(this_id).map(|meta| meta.1 as u32).unwrap_or(0);
     Ok(Some(h as u64))
 }
 
@@ -752,15 +731,11 @@ fn fast_character_is_whitespace(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64
 
 fn fast_string_builder_length(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
-    let len = if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-        if let Some(&str_id) = fields.get("value") {
-            vm.heap.get_string(str_id).map(|s| if s.is_ascii() { s.len() } else { s.encode_utf16().count() }).unwrap_or(0)
-        } else {
-            0
-        }
-    } else {
-        0
+    let str_id = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0),
+        _ => 0,
     };
+    let len = vm.heap.string_meta(str_id).map(|meta| meta.0 as usize).unwrap_or(0);
     Ok(Some(len as u64))
 }
 
