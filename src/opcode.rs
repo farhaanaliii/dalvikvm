@@ -485,7 +485,14 @@ impl DecodedInsn {
             target_pc: 0,
             target_idx: u32::MAX,
             result_reg: 0,
-            result_kind: 0,
+            result_kind: match opcode {
+                Opcode::InvokeStatic => 4,
+                Opcode::InvokeStaticRange => 4 | 16,
+                Opcode::InvokeVirtual | Opcode::InvokeInterface => 8,
+                Opcode::InvokeVirtualRange | Opcode::InvokeInterfaceRange => 8 | 16,
+                Opcode::InvokeDirectRange | Opcode::InvokeSuperRange => 16,
+                _ => 0,
+            },
         }
     }
 
@@ -1419,7 +1426,13 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
                 Opcode::MoveResultObject => 2,
                 Opcode::MoveResultWide => 3,
                 _ => 0,
-            };
+            } | match decoded[i].opcode {
+                Opcode::InvokeStatic | Opcode::InvokeStaticRange => 4,
+                Opcode::InvokeVirtual | Opcode::InvokeInterface => 8,
+                Opcode::InvokeVirtualRange | Opcode::InvokeInterfaceRange => 8 | 16,
+                Opcode::InvokeDirectRange | Opcode::InvokeSuperRange => 16,
+                _ => 0,
+            } | if decoded[i].opcode == Opcode::InvokeStaticRange { 16 } else { 0 };
             decoded[i].result_reg = next.va as u16;
         }
     }

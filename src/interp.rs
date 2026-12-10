@@ -192,16 +192,25 @@ pub fn invoke_instance_method_sig(
         let mid = invoke_instance_method(vm, first_id, "apply", &[arg0])?;
         return invoke_instance_method(vm, after_id, "apply", &[mid as u32]);
     }
-    let mut full_args: Vec<u32> = Vec::with_capacity(args.len() + 1);
-    full_args.push(this_id);
-    full_args.extend_from_slice(args);
+    let mut full_args_buf = [0u32; 16];
+    let mut full_args_vec;
+    let full_args: &[u32] = if args.len() < 16 {
+        full_args_buf[0] = this_id;
+        full_args_buf[1..=args.len()].copy_from_slice(args);
+        &full_args_buf[..=args.len()]
+    } else {
+        full_args_vec = Vec::with_capacity(args.len() + 1);
+        full_args_vec.push(this_id);
+        full_args_vec.extend_from_slice(args);
+        &full_args_vec
+    };
     let clean = crate::native::common::clean_class_name(&class_name);
     if let Some(f) = crate::native::fast::find_fast_native(clean, method_name, signature) {
         if vm.profiling {
             vm.profiler.callback_fast_hits += 1;
         }
 
-        match f(vm, &full_args) {
+        match f(vm, full_args) {
             Ok(Some(v)) => return Ok(v),
             Ok(None) => return Ok(0),
             Err(e) => return Err(e),
@@ -213,7 +222,7 @@ pub fn invoke_instance_method_sig(
                 vm.profiler.callback_native_calls += 1;
             }
 
-            match crate::native::invoke_native(vm, &nat_class, method_name, "", signature, false, &full_args) {
+            match crate::native::invoke_native(vm, &nat_class, method_name, "", signature, false, full_args) {
                 Ok(Some(v)) => return Ok(v),
                 Ok(None) => return Ok(0),
                 Err(e) => return Err(e),
@@ -227,7 +236,7 @@ pub fn invoke_instance_method_sig(
                     vm.profiler.callback_dex_calls += 1;
                 }
 
-                return execute_method(vm, &dex, &class_name, method_name, &proto, &code, &full_args);
+                return execute_method(vm, &dex, &class_name, method_name, &proto, &code, full_args);
             }
         }
         _ => {}
@@ -289,14 +298,12 @@ pub fn invoke_instance_method_sig(
     match found {
         Some((di, target_class, proto, code)) => {
             let dex = vm.dex_files[di].clone();
-            let mut full_args = vec![this_id];
-            full_args.extend_from_slice(args);
 
             if vm.profiling {
                 vm.profiler.callback_dex_calls += 1;
             }
 
-            execute_method(vm, &dex, &target_class, method_name, &proto, &code, &full_args)
+            execute_method(vm, &dex, &target_class, method_name, &proto, &code, full_args)
         }
         None => {
             let mut cur = Some(class_name.clone());
@@ -304,14 +311,12 @@ pub fn invoke_instance_method_sig(
             while let Some(cname) = cur {
                 if crate::native::is_native_class(&cname) {
                     let clean = crate::native::common::clean_class_name(&cname);
-                    let mut full_args = vec![this_id];
-                    full_args.extend_from_slice(args);
 
                     if vm.profiling {
                         vm.profiler.callback_native_calls += 1;
                     }
 
-                    match crate::native::invoke_native(vm, &clean, method_name, "", signature, false, &full_args) {
+                    match crate::native::invoke_native(vm, &clean, method_name, "", signature, false, full_args) {
                         Ok(Some(v)) => return Ok(v),
                         Ok(None) => {
                             if first {
@@ -1755,15 +1760,15 @@ fn execute_method_internal(
                 }
             }
 
-            if insn.result_kind != 0 && frame.pc == next_pc {
-                match insn.result_kind {
+            if insn.result_kind & 3 != 0 && frame.pc == next_pc {
+                match insn.result_kind & 3 {
                     3 => frame.set_wide(insn.result_reg as u32, vm.return_val),
                     _ => frame.set_reg(insn.result_reg as u32, vm.return_val as u32),
                 }
 
                 if vm.profiling {
                     vm.profiler.instruction_count += 1;
-                    let result_opcode = match insn.result_kind {
+                    let result_opcode = match insn.result_kind & 3 {
                         2 => Opcode::MoveResultObject,
                         3 => Opcode::MoveResultWide,
                         _ => Opcode::MoveResult,
@@ -2254,35 +2259,33 @@ fn dispatch_invoke(
     insn: &DecodedInsn,
 ) -> Result<(), String> {
     let count = insn.arg_count as usize;
+    let is_static = insn.result_kind & 4 != 0;
+    let is_polymorphic = insn.result_kind & 8 != 0;
+    let range_start = insn.arg_regs[0] as usize;
     let mut call_args_buf = [0u32; 16];
     let mut call_args_vec;
-    let call_args: &[u32] = if count <= 16 {
+    let call_args: &[u32] = if insn.result_kind & 16 != 0 && range_start + count <= frame.registers.len() && count <= 16 {
+        call_args_buf[..count].copy_from_slice(&frame.registers[range_start..range_start + count]);
+        &call_args_buf[..count]
+    } else if count <= 16 {
         for i in 0..count {
             call_args_buf[i] = frame.get_reg(insn.get_arg(i));
         }
         &call_args_buf[..count]
     } else {
         call_args_vec = Vec::with_capacity(count);
-        for i in 0..count {
-            call_args_vec.push(frame.get_reg(insn.get_arg(i)));
+        if insn.result_kind & 16 != 0 && range_start + count <= frame.registers.len() {
+            call_args_vec.extend_from_slice(&frame.registers[range_start..range_start + count]);
+        } else {
+            for i in 0..count {
+                call_args_vec.push(frame.get_reg(insn.get_arg(i)));
+            }
         }
         &call_args_vec
     };
 
-    let is_static = insn.opcode == Opcode::InvokeStatic || insn.opcode == Opcode::InvokeStaticRange;
-    let is_polymorphic = matches!(
-        insn.opcode,
-        Opcode::InvokeVirtual
-            | Opcode::InvokeVirtualRange
-            | Opcode::InvokeInterface
-            | Opcode::InvokeInterfaceRange
-    );
-
     if !is_polymorphic {
         if let Some(entry) = pre.static_targets.get(insn_idx).and_then(|cell| cell.get()).filter(|entry| entry.generation == vm.cache_tag) {
-            if is_static {
-                ensure_class_initialized(vm, &entry.target_class)?;
-            }
 
             if vm.profiling {
                 vm.profiler.method_invocations += 1;
