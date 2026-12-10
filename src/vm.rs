@@ -375,7 +375,22 @@ impl Heap {
         if dst_id == 0 {
             return false;
         }
-        if src_id == dst_id {
+        let mut resolved_src = src_id;
+        loop {
+            match self.get(resolved_src) {
+                Some(DalvikObject::Instance { class_name, fields })
+                    if crate::native::common::clean_class_name(class_name) == "java/lang/String" =>
+                {
+                    let vid = fields.get("value").copied().unwrap_or(0);
+                    if vid == 0 || vid == resolved_src {
+                        break;
+                    }
+                    resolved_src = vid;
+                }
+                _ => break,
+            }
+        }
+        if resolved_src == dst_id {
             if let Some(DalvikObject::String(s)) = self.get_mut(dst_id) {
                 let copy = s.clone();
                 s.push_str(&copy);
@@ -383,9 +398,9 @@ impl Heap {
             }
             return false;
         }
-        let src = match self.get(src_id) {
-            Some(DalvikObject::String(s)) => s.as_str() as *const str,
-            _ => return false,
+        let src = match self.get_string(src_id) {
+            Some(s) => s as *const str,
+            None => return false,
         };
         if let Some(DalvikObject::String(s)) = self.get_mut(dst_id) {
             s.push_str(unsafe { &*src });
