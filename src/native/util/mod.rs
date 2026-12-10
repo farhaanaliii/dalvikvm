@@ -198,6 +198,41 @@ fn map_entries(vm: &Vm, map_id: u32) -> Vec<(u32, u32)> {
     Vec::new()
 }
 
+fn is_dex_map_receiver(vm: &Vm, map_id: u32) -> bool {
+    match vm.heap.get(map_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => {
+            !class_name.starts_with("Ljava/") && !class_name.starts_with("Ljavax/") && !class_name.starts_with("Landroid/")
+        }
+        _ => false,
+    }
+}
+
+fn dex_map_entries(vm: &mut Vm, map_id: u32) -> Result<Vec<(u32, u32)>, String> {
+    let entry_set = invoke_instance_method(vm, map_id, "entrySet", &[])? as u32;
+    if entry_set == 0 {
+        return Ok(Vec::new());
+    }
+    let iterator = invoke_instance_method(vm, entry_set, "iterator", &[])? as u32;
+    if iterator == 0 {
+        return Ok(Vec::new());
+    }
+    let mut entries = Vec::new();
+    loop {
+        let has_next = invoke_instance_method(vm, iterator, "hasNext", &[])?;
+        if has_next == 0 {
+            break;
+        }
+        let entry = invoke_instance_method(vm, iterator, "next", &[])? as u32;
+        if entry == 0 {
+            continue;
+        }
+        let key = invoke_instance_method(vm, entry, "getKey", &[])? as u32;
+        let value = invoke_instance_method(vm, entry, "getValue", &[])? as u32;
+        entries.push((key, value));
+    }
+    Ok(entries)
+}
+
 fn stream_elems(vm: &Vm, id: u32) -> Vec<u32> {
     match vm.heap.get(id) {
         Some(DalvikObject::Native(NativeResource::Stream(e))) => e.clone(),
@@ -2706,6 +2741,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/TreeMap", "put")
         | ("java/util/EnumMap", "put")
         | ("java/util/IdentityHashMap", "put")
+        | ("java/util/WeakHashMap", "put")
         | ("java/util/concurrent/ConcurrentHashMap", "put")
         | ("java/util/jar/Attributes", "put")
         | ("java/util/jar/Attributes", "putValue") => {
@@ -2721,6 +2757,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/security/Provider", "get")
         | ("java/util/Properties", "get")
         | ("java/util/Hashtable", "get")
+        | ("java/util/AbstractMap", "get")
         | ("java/util/Map", "get")
         | ("java/util/SortedMap", "get")
         | ("java/util/NavigableMap", "get")
@@ -2729,17 +2766,27 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/TreeMap", "get")
         | ("java/util/EnumMap", "get")
         | ("java/util/IdentityHashMap", "get")
+        | ("java/util/WeakHashMap", "get")
         | ("java/util/concurrent/ConcurrentHashMap", "get")
         | ("java/util/jar/Attributes", "get")
         | ("java/util/jar/Attributes", "getValue") => {
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
+            if is_dex_map_receiver(ctx.vm, this_id) {
+                let entries = match dex_map_entries(ctx.vm, this_id) {
+                    Ok(entries) => entries,
+                    Err(e) => return Some(Err(e)),
+                };
+                let val = entries.iter().find(|&&(k, _)| objects_equal(ctx.vm, k, key_id)).map(|&(_, v)| v).unwrap_or(0);
+                return Some(Ok(Some(val as u64)));
+            }
             let val = ctx.vm.map_get(this_id, key_id).unwrap_or(0);
             Some(Ok(Some(val as u64)))
         }
         ("java/security/Provider", "getOrDefault")
         | ("java/util/Properties", "getOrDefault")
         | ("java/util/Hashtable", "getOrDefault")
+        | ("java/util/AbstractMap", "getOrDefault")
         | ("java/util/Map", "getOrDefault")
         | ("java/util/SortedMap", "getOrDefault")
         | ("java/util/NavigableMap", "getOrDefault")
@@ -2748,10 +2795,19 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/TreeMap", "getOrDefault")
         | ("java/util/EnumMap", "getOrDefault")
         | ("java/util/IdentityHashMap", "getOrDefault")
+        | ("java/util/WeakHashMap", "getOrDefault")
         | ("java/util/concurrent/ConcurrentHashMap", "getOrDefault") => {
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
             let default_val = ctx.arg(2);
+            if is_dex_map_receiver(ctx.vm, this_id) {
+                let entries = match dex_map_entries(ctx.vm, this_id) {
+                    Ok(entries) => entries,
+                    Err(e) => return Some(Err(e)),
+                };
+                let val = entries.iter().find(|&&(k, _)| objects_equal(ctx.vm, k, key_id)).map(|&(_, v)| v).unwrap_or(default_val);
+                return Some(Ok(Some(val as u64)));
+            }
             let val = ctx.vm.map_get(this_id, key_id).unwrap_or(default_val);
             Some(Ok(Some(val as u64)))
         }
@@ -2823,6 +2879,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/security/Provider", "containsKey")
         | ("java/util/Properties", "containsKey")
         | ("java/util/Hashtable", "containsKey")
+        | ("java/util/AbstractMap", "containsKey")
         | ("java/util/Map", "containsKey")
         | ("java/util/SortedMap", "containsKey")
         | ("java/util/NavigableMap", "containsKey")
@@ -2831,10 +2888,19 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/TreeMap", "containsKey")
         | ("java/util/EnumMap", "containsKey")
         | ("java/util/IdentityHashMap", "containsKey")
+        | ("java/util/WeakHashMap", "containsKey")
         | ("java/util/concurrent/ConcurrentHashMap", "containsKey")
         | ("java/util/jar/Attributes", "containsKey") => {
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
+            if is_dex_map_receiver(ctx.vm, this_id) {
+                let entries = match dex_map_entries(ctx.vm, this_id) {
+                    Ok(entries) => entries,
+                    Err(e) => return Some(Err(e)),
+                };
+                let contains = entries.iter().any(|&(k, _)| objects_equal(ctx.vm, k, key_id));
+                return Some(Ok(Some(if contains { 1 } else { 0 })));
+            }
             let contains = ctx.vm.map_contains_key(this_id, key_id);
             Some(Ok(Some(if contains { 1 } else { 0 })))
         }
@@ -2849,6 +2915,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/TreeMap", "remove")
         | ("java/util/EnumMap", "remove")
         | ("java/util/IdentityHashMap", "remove")
+        | ("java/util/WeakHashMap", "remove")
         | ("java/util/concurrent/ConcurrentHashMap", "remove")
         | ("java/util/jar/Attributes", "remove") => {
             if let Some(e) = check_modifiable(ctx) {
@@ -2871,9 +2938,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/TreeMap", "size")
         | ("java/util/EnumMap", "size")
         | ("java/util/IdentityHashMap", "size")
+        | ("java/util/WeakHashMap", "size")
         | ("java/util/concurrent/ConcurrentHashMap", "size")
         | ("java/util/jar/Attributes", "size") => {
             let this_id = ctx.this();
+            if is_dex_map_receiver(ctx.vm, this_id) {
+                let entries = match dex_map_entries(ctx.vm, this_id) {
+                    Ok(entries) => entries,
+                    Err(e) => return Some(Err(e)),
+                };
+                return Some(Ok(Some(entries.len() as u64)));
+            }
             Some(Ok(Some(ctx.vm.map_size(this_id) as u64)))
         }
         ("java/util/AbstractMap", "entrySet")
@@ -2886,6 +2961,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/TreeMap", "entrySet")
         | ("java/util/EnumMap", "entrySet")
         | ("java/util/IdentityHashMap", "entrySet")
+        | ("java/util/WeakHashMap", "entrySet")
         | ("java/util/concurrent/ConcurrentHashMap", "entrySet")
         | ("java/util/jar/Attributes", "entrySet") => {
             let this_id = ctx.this();
@@ -2927,6 +3003,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/TreeMap", "keySet")
         | ("java/util/EnumMap", "keySet")
         | ("java/util/IdentityHashMap", "keySet")
+        | ("java/util/WeakHashMap", "keySet")
         | ("java/util/concurrent/ConcurrentHashMap", "keySet")
         | ("java/util/jar/Attributes", "keySet")
         | ("java/util/Properties", "stringPropertyNames") => {
@@ -2949,6 +3026,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/ConcurrentHashMap", "computeIfAbsent")
         | ("java/util/HashMap", "computeIfAbsent")
         | ("java/util/IdentityHashMap", "computeIfAbsent")
+        | ("java/util/WeakHashMap", "computeIfAbsent")
         | ("java/util/LinkedHashMap", "computeIfAbsent")
         | ("java/util/TreeMap", "computeIfAbsent")
         | ("java/util/EnumMap", "computeIfAbsent")
@@ -2976,6 +3054,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/ConcurrentHashMap", "computeIfPresent")
         | ("java/util/HashMap", "computeIfPresent")
         | ("java/util/IdentityHashMap", "computeIfPresent")
+        | ("java/util/WeakHashMap", "computeIfPresent")
         | ("java/util/LinkedHashMap", "computeIfPresent")
         | ("java/util/TreeMap", "computeIfPresent")
         | ("java/util/EnumMap", "computeIfPresent")
@@ -3008,6 +3087,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/ConcurrentHashMap", "merge")
         | ("java/util/HashMap", "merge")
         | ("java/util/IdentityHashMap", "merge")
+        | ("java/util/WeakHashMap", "merge")
         | ("java/util/LinkedHashMap", "merge")
         | ("java/util/TreeMap", "merge")
         | ("java/util/EnumMap", "merge")
@@ -3041,14 +3121,28 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/ConcurrentHashMap", "forEach")
         | ("java/util/HashMap", "forEach")
         | ("java/util/IdentityHashMap", "forEach")
+        | ("java/util/WeakHashMap", "forEach")
         | ("java/util/LinkedHashMap", "forEach")
         | ("java/util/TreeMap", "forEach")
         | ("java/util/EnumMap", "forEach")
         | ("java/util/SortedMap", "forEach")
         | ("java/util/NavigableMap", "forEach")
+        | ("java/util/AbstractMap", "forEach")
         | ("java/util/Map", "forEach") => {
             let this_id = ctx.this();
             let consumer_id = ctx.arg(1);
+            if is_dex_map_receiver(ctx.vm, this_id) {
+                let pairs = match dex_map_entries(ctx.vm, this_id) {
+                    Ok(entries) => entries,
+                    Err(e) => return Some(Err(e)),
+                };
+                for (k, v) in pairs {
+                    if let Err(e) = invoke_instance_method(ctx.vm, consumer_id, "accept", &[k, v]) {
+                        return Some(Err(e));
+                    }
+                }
+                return Some(Ok(None));
+            }
             ctx.vm.ensure_map(this_id);
             let pairs: Vec<(u32, u32)> = if let Some(map) = ctx.vm.native_maps.get(&this_id) {
                 map.entries.clone()
@@ -3065,6 +3159,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/ConcurrentHashMap", "putIfAbsent")
         | ("java/util/HashMap", "putIfAbsent")
         | ("java/util/IdentityHashMap", "putIfAbsent")
+        | ("java/util/WeakHashMap", "putIfAbsent")
         | ("java/util/LinkedHashMap", "putIfAbsent")
         | ("java/util/TreeMap", "putIfAbsent")
         | ("java/util/EnumMap", "putIfAbsent")
@@ -3593,6 +3688,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/AbstractMap", "putAll")
         | ("java/util/Map", "putAll")
         | ("java/util/HashMap", "putAll")
+        | ("java/util/WeakHashMap", "putAll")
         | ("java/util/LinkedHashMap", "putAll")
         | ("java/util/TreeMap", "putAll")
         | ("java/util/EnumMap", "putAll")
@@ -3628,6 +3724,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/TreeMap", "values")
         | ("java/util/EnumMap", "values")
         | ("java/util/IdentityHashMap", "values")
+        | ("java/util/WeakHashMap", "values")
         | ("java/util/concurrent/ConcurrentHashMap", "values")
         | ("java/util/jar/Attributes", "values") => {
             let this_id = ctx.this();
@@ -3715,6 +3812,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/TreeMap", "isEmpty")
         | ("java/util/EnumMap", "isEmpty")
         | ("java/util/IdentityHashMap", "isEmpty")
+        | ("java/util/WeakHashMap", "isEmpty")
         | ("java/util/concurrent/ConcurrentHashMap", "isEmpty")
         | ("java/util/jar/Attributes", "isEmpty") => {
             let this_id = ctx.this();
@@ -3731,6 +3829,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/TreeMap", "clear")
         | ("java/util/EnumMap", "clear")
         | ("java/util/IdentityHashMap", "clear")
+        | ("java/util/WeakHashMap", "clear")
         | ("java/util/concurrent/ConcurrentHashMap", "clear")
         | ("java/util/jar/Attributes", "clear") => {
             let this_id = ctx.this();
@@ -5552,13 +5651,21 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
         ("java/util/Collection", "stream")
+        | ("java/util/Collection", "parallelStream")
         | ("java/util/List", "stream")
+        | ("java/util/List", "parallelStream")
         | ("java/util/Set", "stream")
+        | ("java/util/Set", "parallelStream")
         | ("java/util/ArrayList", "stream")
+        | ("java/util/ArrayList", "parallelStream")
         | ("java/util/HashSet", "stream")
+        | ("java/util/HashSet", "parallelStream")
         | ("java/util/EnumSet", "stream")
+        | ("java/util/EnumSet", "parallelStream")
         | ("java/util/LinkedHashSet", "stream")
-        | ("java/util/TreeSet", "stream") => {
+        | ("java/util/LinkedHashSet", "parallelStream")
+        | ("java/util/TreeSet", "stream")
+        | ("java/util/TreeSet", "parallelStream") => {
             let this_id = ctx.this();
             let mut elems = Vec::new();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -5725,6 +5832,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/util/stream/Stream", "close") | ("java/util/stream/BaseStream", "close") => {
             Some(ctx.ok_void())
+        }
+        ("java/util/stream/Stream", "parallel")
+        | ("java/util/stream/Stream", "sequential")
+        | ("java/util/stream/BaseStream", "parallel")
+        | ("java/util/stream/BaseStream", "sequential") => {
+            let this_id = ctx.this();
+            Some(Ok(Some(this_id as u64)))
         }
         ("java/util/stream/Stream", "iterator") | ("java/util/stream/BaseStream", "iterator") => {
             let this_id = ctx.this();
@@ -7781,6 +7895,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/Properties", "toString")
         | ("java/util/EnumMap", "toString")
         | ("java/util/IdentityHashMap", "toString")
+        | ("java/util/WeakHashMap", "toString")
         | ("java/util/concurrent/ConcurrentHashMap", "toString")
         | ("java/util/AbstractMap", "toString")
         | ("java/util/Map", "toString") => {
@@ -7849,6 +7964,38 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let id = ctx.vm.heap.alloc_string(&out);
             Some(Ok(Some(id as u64)))
         }
+        ("java/util/Objects", "hash") => {
+            let arr_id = ctx.arg(0);
+            let mut result: i32 = 1;
+            if let Some(DalvikObject::Array { data: ArrayData::Object(elems), .. }) = ctx.vm.heap.get(arr_id) {
+                let elems = elems.clone();
+                for elem in elems {
+                    let h = if elem == 0 {
+                        0
+                    } else {
+                        crate::native::common::object_hash(ctx.vm, elem) as i32
+                    };
+                    result = result.wrapping_mul(31).wrapping_add(h);
+                }
+            }
+            Some(Ok(Some(result as u32 as u64)))
+        }
+        ("java/util/Objects", "hashCode") => {
+            let obj_id = ctx.arg(0);
+            let h = if obj_id == 0 {
+                0
+            } else {
+                crate::native::common::object_hash(ctx.vm, obj_id)
+            };
+            Some(Ok(Some(h as u64)))
+        }
+        ("java/util/Objects", "equals") | ("java/util/Objects", "deepEquals") => {
+            let a = ctx.arg(0);
+            let b = ctx.arg(1);
+            Some(ctx.ok_bool(objects_equal(ctx.vm, a, b)))
+        }
+        ("java/util/Objects", "isNull") => Some(ctx.ok_bool(ctx.arg(0) == 0)),
+        ("java/util/Objects", "nonNull") => Some(ctx.ok_bool(ctx.arg(0) != 0)),
         ("java/util/Objects", "requireNonNull") => {
             let obj_id = ctx.arg(0);
             if obj_id == 0 {
@@ -8062,14 +8209,70 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
         }
         ("java/util/Arrays", "fill") => {
-            let arr_id = ctx.this();
-            let val = ctx.arg(1);
+            let arr_id = ctx.arg(0);
+            let (from, to, val_idx) = if ctx.args.len() >= 4 {
+                (ctx.arg(1) as usize, ctx.arg(2) as usize, 3)
+            } else {
+                (0, usize::MAX, 1)
+            };
+            let val = ctx.arg(val_idx);
+            let wide = ctx.arg_u64(val_idx);
             if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get_mut(arr_id) {
                 match data {
-                    ArrayData::Byte(b) => b.fill(val as i8),
-                    ArrayData::Int(i) => i.fill(val as i32),
-                    ArrayData::Object(o) => o.fill(val),
-                    _ => {}
+                    ArrayData::Byte(v) => {
+                        let end = to.min(v.len());
+                        if from < end {
+                            v[from..end].fill(val as i8);
+                        }
+                    }
+                    ArrayData::Boolean(v) => {
+                        let end = to.min(v.len());
+                        if from < end {
+                            v[from..end].fill(val as u8);
+                        }
+                    }
+                    ArrayData::Char(v) => {
+                        let end = to.min(v.len());
+                        if from < end {
+                            v[from..end].fill(val as u16);
+                        }
+                    }
+                    ArrayData::Short(v) => {
+                        let end = to.min(v.len());
+                        if from < end {
+                            v[from..end].fill(val as i16);
+                        }
+                    }
+                    ArrayData::Int(v) => {
+                        let end = to.min(v.len());
+                        if from < end {
+                            v[from..end].fill(val as i32);
+                        }
+                    }
+                    ArrayData::Long(v) => {
+                        let end = to.min(v.len());
+                        if from < end {
+                            v[from..end].fill(wide as i64);
+                        }
+                    }
+                    ArrayData::Float(v) => {
+                        let end = to.min(v.len());
+                        if from < end {
+                            v[from..end].fill(f32::from_bits(val));
+                        }
+                    }
+                    ArrayData::Double(v) => {
+                        let end = to.min(v.len());
+                        if from < end {
+                            v[from..end].fill(f64::from_bits(wide));
+                        }
+                    }
+                    ArrayData::Object(v) => {
+                        let end = to.min(v.len());
+                        if from < end {
+                            v[from..end].fill(val);
+                        }
+                    }
                 }
             }
             Some(Ok(None))
