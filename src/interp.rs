@@ -450,7 +450,7 @@ pub fn execute_method(
     if vm.verbose.class {
         eprintln!("[Invoke {} {}.{}]", vm.call_depth, class_name, method_name);
     }
-    let res = execute_method_internal(vm, dex, class_name, method_name, proto, code, args, None);
+    let res = execute_method_internal(vm, dex, class_name, method_name, proto, code, CallArgs::Contiguous(args), None);
     vm.pop_frame();
     crate::vm::exec_exit();
     crate::threading::release();
@@ -465,7 +465,7 @@ fn execute_method_nested(
     method_name: &str,
     proto: &ProtoId,
     code: &CodeItem,
-    args: &[u32],
+    args: CallArgs,
     pre: Option<&crate::opcode::PredecodedCode>,
 ) -> Result<u64, String> {
     if vm.call_depth > vm.max_stack_depth {
@@ -487,7 +487,7 @@ fn execute_method_internal(
     method_name: &str,
     proto: &ProtoId,
     code: &CodeItem,
-    args: &[u32],
+    args: CallArgs,
     baked_pre: Option<&crate::opcode::PredecodedCode>,
 ) -> Result<u64, String> {
     let reg_count = code.registers_size as usize;
@@ -503,7 +503,16 @@ fn execute_method_internal(
     );
 
     let copy_count = args.len().min(reg_count.saturating_sub(start_reg));
-    frame.registers[start_reg..start_reg + copy_count].copy_from_slice(&args[..copy_count]);
+    match args {
+        CallArgs::Contiguous(slice) => {
+            frame.registers[start_reg..start_reg + copy_count].copy_from_slice(&slice[..copy_count]);
+        }
+        CallArgs::Scattered { .. } => {
+            for i in 0..copy_count {
+                frame.registers[start_reg + i] = args.get(i).unwrap_or(0);
+            }
+        }
+    }
     if start_reg + copy_count < reg_count {
         frame.registers[start_reg + copy_count..reg_count].fill(0);
     }
@@ -2069,7 +2078,7 @@ fn alloc_baked_instance(vm: &mut Vm, entry: &crate::opcode::AllocEntry) -> u32 {
 }
 
 #[inline(always)]
-fn try_inline_tiny(vm: &mut Vm, dex: &DexFile, code: &CodeItem, call_args: &[u32]) -> Option<Result<u64, String>> {
+fn try_inline_tiny(vm: &mut Vm, dex: &DexFile, code: &CodeItem, call_args: CallArgs) -> Option<Result<u64, String>> {
     if !code.tries.is_empty() || code.registers_size > 64 || code.insns.len() > 20 {
         return None;
     }
@@ -2116,7 +2125,7 @@ fn try_inline_tiny(vm: &mut Vm, dex: &DexFile, code: &CodeItem, call_args: &[u32
 }
 
 #[inline(always)]
-fn run_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode, plan: &crate::opcode::TinyPlan, call_args: &[u32]) -> Option<Result<u64, String>> {
+fn run_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode, plan: &crate::opcode::TinyPlan, call_args: CallArgs) -> Option<Result<u64, String>> {
     match code.registers_size {
         0..=8 => run_tiny_plan_regs::<8>(vm, dex, code, pre, plan, call_args),
         9..=16 => run_tiny_plan_regs::<16>(vm, dex, code, pre, plan, call_args),
@@ -2126,12 +2135,12 @@ fn run_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcod
 }
 
 #[inline(always)]
-fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode, plan: &crate::opcode::TinyPlan, call_args: &[u32]) -> Option<Result<u64, String>> {
+fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode, plan: &crate::opcode::TinyPlan, call_args: CallArgs) -> Option<Result<u64, String>> {
     let mut regs = [0u32; N];
     let start = (code.registers_size as usize).saturating_sub(code.ins_size as usize);
-    for (i, &arg) in call_args.iter().enumerate() {
+    for i in 0..call_args.len() {
         if start + i < N {
-            regs[start + i] = arg;
+            regs[start + i] = call_args.get(i).unwrap_or(0);
         }
     }
     for (insn_idx, insn) in pre.insns.iter().enumerate() {
@@ -2271,6 +2280,54 @@ fn native_error_target(vm: &mut Vm, dex: &DexFile, caller_pc: usize, caller_code
     })
 }
 
+#[derive(Clone, Copy)]
+enum CallArgs<'a> {
+    Contiguous(&'a [u32]),
+    Scattered { regs: &'a [u32], arg_regs: [u16; 5], count: usize },
+}
+
+impl<'a> CallArgs<'a> {
+    #[inline(always)]
+    fn len(&self) -> usize {
+        match self {
+            CallArgs::Contiguous(args) => args.len(),
+            CallArgs::Scattered { count, .. } => *count,
+        }
+    }
+
+    #[inline(always)]
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[inline(always)]
+    fn get(&self, idx: usize) -> Option<u32> {
+        match self {
+            CallArgs::Contiguous(args) => args.get(idx).copied(),
+            CallArgs::Scattered { regs, arg_regs, count } => {
+                if idx >= *count {
+                    None
+                } else {
+                    Some(regs.get(arg_regs[idx] as usize).copied().unwrap_or(0))
+                }
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn as_slice(&self, buf: &'a mut [u32; 5]) -> &'a [u32] {
+        match self {
+            CallArgs::Contiguous(args) => args,
+            CallArgs::Scattered { count, .. } => {
+                for i in 0..*count {
+                    buf[i] = self.get(i).unwrap_or(0);
+                }
+                &buf[..*count]
+            }
+        }
+    }
+}
+
 fn execute_target(
     vm: &mut Vm,
     dex: &DexFile,
@@ -2285,7 +2342,7 @@ fn execute_target(
     shorty: &str,
     target_sig: Option<&str>,
     is_static: bool,
-    call_args: &[u32],
+    call_args: CallArgs,
 ) -> Result<Option<usize>, String> {
     match target {
         InlineTarget::Dex { dex: target_dex, code: target_code, proto: target_proto } => {
@@ -2336,7 +2393,8 @@ fn execute_target(
                 vm.profiler.fast_native_invocations += 1;
             }
             vm.update_top_pc(caller_pc.saturating_sub(insn.length as usize));
-            match (func)(vm, call_args) {
+            let mut args_buf = [0u32; 5];
+            match (func)(vm, call_args.as_slice(&mut args_buf)) {
                 Ok(res) => {
                     if let Some(val) = res {
                         vm.return_val = val;
@@ -2351,7 +2409,8 @@ fn execute_target(
                 vm.profiler.generic_native_invocations += 1;
             }
             vm.update_top_pc(caller_pc.saturating_sub(insn.length as usize));
-            match crate::native::invoke_native_routed(vm, nat_class, target_method, shorty, target_sig, is_static, call_args, *route) {
+            let mut args_buf = [0u32; 5];
+            match crate::native::invoke_native_routed(vm, nat_class, target_method, shorty, target_sig, is_static, call_args.as_slice(&mut args_buf), *route) {
                 Ok(res) => {
                     if let Some(val) = res {
                         vm.return_val = val;
@@ -2376,15 +2435,11 @@ fn dispatch_invoke(
     let is_static = insn.result_kind & 4 != 0;
     let is_polymorphic = insn.result_kind & 8 != 0;
     let range_start = insn.arg_regs[0] as usize;
-    let mut call_args_buf = [0u32; 16];
     let mut call_args_vec;
-    let call_args: &[u32] = if insn.result_kind & 16 != 0 && range_start + count <= frame.registers.len() {
-        &frame.registers[range_start..range_start + count]
-    } else if count <= 16 {
-        for i in 0..count {
-            call_args_buf[i] = frame.get_reg(insn.get_arg(i));
-        }
-        &call_args_buf[..count]
+    let call_args: CallArgs = if insn.result_kind & 16 != 0 && range_start + count <= frame.registers.len() {
+        CallArgs::Contiguous(&frame.registers[range_start..range_start + count])
+    } else if insn.result_kind & 16 == 0 && count <= 5 {
+        CallArgs::Scattered { regs: &frame.registers, arg_regs: insn.arg_regs, count }
     } else {
         call_args_vec = Vec::with_capacity(count);
         if insn.result_kind & 16 != 0 && range_start + count <= frame.registers.len() {
@@ -2394,7 +2449,7 @@ fn dispatch_invoke(
                 call_args_vec.push(frame.get_reg(insn.get_arg(i)));
             }
         }
-        &call_args_vec
+        CallArgs::Contiguous(&call_args_vec)
     };
 
     let mut callsite_checked = false;
@@ -2410,8 +2465,8 @@ fn dispatch_invoke(
                 vm, dex, frame.pc, frame.code, frame.class_name, frame.method_name, insn, &entry.target, &entry.target_class, &entry.target_method, &entry.shorty, Some(&entry.signature), is_static, call_args,
             ); apply_target_result(frame, res) };
         }
-    } else if !call_args.is_empty() && call_args[0] != 0 {
-        let this_id = call_args[0];
+    } else if call_args.get(0).unwrap_or(0) != 0 {
+        let this_id = call_args.get(0).unwrap_or(0);
         let receiver_word = vm.heap.receiver_word(this_id);
         let class_id = receiver_word as u32;
         let is_annotation = receiver_word >> 32 & 1 != 0;
@@ -2441,7 +2496,7 @@ fn dispatch_invoke(
         ensure_class_initialized(vm, target_class)?;
     }
 
-    if is_polymorphic && !call_args.is_empty() && call_args[0] == 0 {
+    if is_polymorphic && !call_args.is_empty() && call_args.get(0).unwrap_or(0) == 0 {
         let invoke_pc = frame.pc.saturating_sub(insn.length as usize);
         vm.update_top_pc(invoke_pc);
         let clean_target_class = clean_class_name(target_class).replace('/', ".");
@@ -2488,10 +2543,10 @@ fn dispatch_invoke(
     #[allow(unused_assignments)]
     let mut actual_owned: Option<String> = None;
     let mut actual_ptr: *const str = target_class as *const str;
-    let actual_class_id: u32 = if is_polymorphic && !call_args.is_empty() { vm.heap.class_id(call_args[0]) } else { 0 };
+    let actual_class_id: u32 = if is_polymorphic && !call_args.is_empty() { vm.heap.class_id(call_args.get(0).unwrap_or(0)) } else { 0 };
 
     if is_polymorphic && !call_args.is_empty() {
-        let this_id = call_args[0];
+        let this_id = call_args.get(0).unwrap_or(0);
         match vm.heap.get(this_id) {
             Some(DalvikObject::Instance { fields, class_name, .. }) => {
                 actual_ptr = &**class_name as *const str;
@@ -2509,7 +2564,7 @@ fn dispatch_invoke(
                         vm.return_val = this_id as u64;
                         return Ok(());
                     } else if target_method == "equals" {
-                        let other_id = call_args.get(1).copied().unwrap_or(0);
+                        let other_id = call_args.get(1).unwrap_or(0);
                         vm.return_val = if this_id == other_id { 1 } else { 0 };
                         return Ok(());
                     } else if let Some(&val) = fields.get(target_method) {
