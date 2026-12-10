@@ -18,15 +18,20 @@ use crate::vm::{ArrayData, DalvikObject, Vm};
 
 pub fn is_native_class(class_name: &str) -> bool {
     let clean = common::clean_class_name(class_name);
-    (clean.starts_with("java/") && !clean.starts_with("java/text/"))
-        || clean.starts_with("javax/")
-        || clean.starts_with("android/")
-        || clean.starts_with("sun/")
-        || clean.starts_with("com/sun/")
+    match clean.as_bytes().first() {
+        Some(b'j') => (clean.starts_with("java/") && !clean.starts_with("java/text/")) || clean.starts_with("javax/"),
+        Some(b'a') => clean.starts_with("android/"),
+        Some(b's') => clean.starts_with("sun/"),
+        Some(b'c') => clean.starts_with("com/sun/"),
+        _ => false,
+    }
 }
 
 pub fn is_native_override_class(class_name: &str) -> bool {
     let clean = common::clean_class_name(class_name);
+    if !clean.starts_with("java/text/") && clean != "java/lang/StringBuffer" {
+        return false;
+    }
     matches!(clean,
         "java/lang/StringBuffer"
             | "java/text/DateFormat"
@@ -43,24 +48,24 @@ pub fn is_native_override_class(class_name: &str) -> bool {
 }
 
 pub fn native_route(clean_class: &str) -> u8 {
-    if clean_class.starts_with("java/lang/") {
-        1
-    } else if clean_class.starts_with("java/util/") || clean_class.starts_with("android/") {
-        2
-    } else if clean_class.starts_with("java/io/") {
-        3
-    } else if clean_class.starts_with("java/nio/") {
-        4
-    } else if clean_class.starts_with("java/security/") || clean_class.starts_with("javax/") {
-        5
-    } else if clean_class.starts_with("java/net/") || clean_class.starts_with("sun/net/") {
-        6
-    } else if clean_class.starts_with("java/text/") {
-        7
-    } else if clean_class.starts_with("java/math/") {
-        8
-    } else {
-        0
+    if let Some(rest) = clean_class.strip_prefix("java/") {
+        return match rest.as_bytes().first() {
+            Some(b'l') if rest.starts_with("lang/") => 1,
+            Some(b'u') if rest.starts_with("util/") => 2,
+            Some(b'i') if rest.starts_with("io/") => 3,
+            Some(b'n') if rest.starts_with("nio/") => 4,
+            Some(b's') if rest.starts_with("security/") => 5,
+            Some(b'n') if rest.starts_with("net/") => 6,
+            Some(b't') if rest.starts_with("text/") => 7,
+            Some(b'm') if rest.starts_with("math/") => 8,
+            _ => 0,
+        };
+    }
+    match clean_class.as_bytes().first() {
+        Some(b'a') if clean_class.starts_with("android/") => 2,
+        Some(b'j') if clean_class.starts_with("javax/") => 5,
+        Some(b's') if clean_class.starts_with("sun/net/") => 6,
+        _ => 0,
     }
 }
 
