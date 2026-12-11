@@ -351,6 +351,10 @@ impl InstanceFields {
             if let Some(val) = self.extra.get(name) {
                 return Some(val);
             }
+            if let Some(slot) = self.layout_slot(name) {
+                return self.declared.get(slot);
+            }
+            return None;
         }
         if let Some((kind, idx)) = coll_index(name) {
             return self.coll_vec(kind).and_then(|v| v.get(idx));
@@ -705,7 +709,7 @@ impl Heap {
         self.live_count += 1;
         self.allocs_since_gc += 1;
         self.recent[self.recent_idx] = id;
-        self.recent_idx = (self.recent_idx + 1) & (self.recent.len() - 1);
+        self.recent_idx = (self.recent_idx + 1) & 8191;
         id
     }
 
