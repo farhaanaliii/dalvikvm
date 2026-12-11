@@ -225,6 +225,48 @@ impl Default for DeclaredSlots {
 }
 
 impl DeclaredSlots {
+    #[inline(always)]
+    pub fn get_fast(&self, slot: usize) -> Option<u32> {
+        match self {
+            DeclaredSlots::Inline { buf, len } => {
+                if slot < *len as usize {
+                    Some(unsafe { *buf.get_unchecked(slot) })
+                } else {
+                    None
+                }
+            }
+            DeclaredSlots::Heap(vec) => {
+                if slot < vec.len() {
+                    Some(unsafe { *vec.get_unchecked(slot) })
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub fn set_fast(&mut self, slot: usize, val: u32) -> bool {
+        match self {
+            DeclaredSlots::Inline { buf, len } => {
+                if slot < *len as usize {
+                    unsafe { *buf.get_unchecked_mut(slot) = val; }
+                    true
+                } else {
+                    false
+                }
+            }
+            DeclaredSlots::Heap(vec) => {
+                if slot < vec.len() {
+                    unsafe { *vec.get_unchecked_mut(slot) = val; }
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
     pub fn resize(&mut self, new_len: usize, value: u32) {
         match self {
             DeclaredSlots::Inline { buf, len } => {
@@ -291,15 +333,15 @@ fn coll_index(name: &str) -> Option<(u8, usize)> {
 impl InstanceFields {
     #[inline(always)]
     pub fn get_declared(&self, slot: usize) -> Option<u32> {
-        self.declared.get(slot).copied()
+        self.declared.get_fast(slot)
     }
 
     #[inline(always)]
     pub fn set_declared(&mut self, slot: usize, val: u32) {
-        if slot >= self.declared.len() {
+        if !self.declared.set_fast(slot, val) {
             self.declared.resize(slot + 1, 0);
+            self.declared[slot] = val;
         }
-        self.declared[slot] = val;
     }
 
     pub fn init_declared(&mut self, num_slots: usize) {
@@ -715,18 +757,24 @@ impl Heap {
 
     #[inline(always)]
     pub fn get_slot(&self, id: ObjectId, slot: usize) -> Option<u32> {
-        match self.get(id) {
-            Some(DalvikObject::Instance { fields, .. }) => fields.get_declared(slot),
+        if id == 0 || id as usize >= self.objects.len() {
+            return None;
+        }
+        match unsafe { self.objects.get_unchecked(id as usize) } {
+            Some(DalvikObject::Instance { fields, .. }) => fields.declared.get_fast(slot),
             _ => None,
         }
     }
 
     #[inline(always)]
     pub fn get_slot_wide(&self, id: ObjectId, slot: usize) -> Option<u64> {
-        match self.get(id) {
+        if id == 0 || id as usize >= self.objects.len() {
+            return None;
+        }
+        match unsafe { self.objects.get_unchecked(id as usize) } {
             Some(DalvikObject::Instance { fields, .. }) => {
-                let low = fields.get_declared(slot)? as u64;
-                let high = fields.get_declared(slot + 1).unwrap_or(0) as u64;
+                let low = fields.declared.get_fast(slot)? as u64;
+                let high = fields.declared.get_fast(slot + 1).unwrap_or(0) as u64;
                 Some(low | (high << 32))
             }
             _ => None,
@@ -962,14 +1010,20 @@ impl Heap {
 
     #[inline(always)]
     pub fn set_slot(&mut self, id: ObjectId, slot: usize, val: u32) {
-        if let Some(DalvikObject::Instance { fields, .. }) = self.get_mut(id) {
+        if id == 0 || id as usize >= self.objects.len() {
+            return;
+        }
+        if let Some(DalvikObject::Instance { fields, .. }) = unsafe { self.objects.get_unchecked_mut(id as usize) } {
             fields.set_declared(slot, val);
         }
     }
 
     #[inline(always)]
     pub fn set_slot_wide(&mut self, id: ObjectId, slot: usize, val: u64) {
-        if let Some(DalvikObject::Instance { fields, .. }) = self.get_mut(id) {
+        if id == 0 || id as usize >= self.objects.len() {
+            return;
+        }
+        if let Some(DalvikObject::Instance { fields, .. }) = unsafe { self.objects.get_unchecked_mut(id as usize) } {
             fields.set_declared(slot, val as u32);
             fields.set_declared(slot + 1, (val >> 32) as u32);
         }
