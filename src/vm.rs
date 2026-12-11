@@ -713,6 +713,24 @@ impl InstanceFields {
         Some(old)
     }
 
+    pub fn push_elem(&mut self, val: u32) {
+        let coll = self.coll.get_or_insert_with(|| Box::new(CollState::default()));
+        coll.elems.push(val);
+        coll.entry_hashes.truncate(coll.elems.len());
+        if !self.extra.is_empty() {
+            self.extra.remove("_size");
+        }
+    }
+
+    pub fn insert_elem(&mut self, idx: usize, val: u32) {
+        let coll = self.coll.get_or_insert_with(|| Box::new(CollState::default()));
+        coll.elems.insert(idx, val);
+        coll.entry_hashes.truncate(coll.elems.len());
+        if !self.extra.is_empty() {
+            self.extra.remove("_size");
+        }
+    }
+
     pub fn set_coll_len(&mut self, len: usize) {
         let coll = self.coll.get_or_insert_with(|| Box::new(CollState::default()));
         match coll.kind {
@@ -732,7 +750,9 @@ impl InstanceFields {
                 }
             }
         }
-        self.extra.remove("_size");
+        if !self.extra.is_empty() {
+            self.extra.remove("_size");
+        }
     }
 
     #[inline]

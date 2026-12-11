@@ -4380,14 +4380,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
 
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    for i in (idx..size).rev() {
-                        if let Some(&val) = fields.elem_ref((i) as usize) {
-                            fields.set_elem((i + 1) as usize, val);
-                        }
-                    }
-
-                    fields.set_elem((idx) as usize, item_id);
-                    fields.set_coll_len(((size + 1) as u32) as usize);
+                    fields.insert_elem(idx, item_id);
                 }
 
                 return Some(Ok(None));
@@ -4408,9 +4401,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 return Some(Ok(Some(if added { 1 } else { 0 })));
             }
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let size = fields.coll_len() as u32;
-                fields.set_elem((size) as usize, item_id);
-                fields.set_coll_len((size + 1) as usize);
+                fields.push_elem(item_id);
             }
             if ctx.class == "java/util/TreeSet" {
                 let comp_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
