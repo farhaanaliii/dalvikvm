@@ -988,15 +988,26 @@ fn execute_method_internal(
                 | Opcode::AgetShort => {
                     let arr_id = frame.get_reg(insn.vb);
                     let idx_signed = frame.get_reg(insn.vc) as i32;
-                    let fetched = match vm.heap.get(arr_id) {
-                        Some(DalvikObject::Array { data, .. }) => {
+                    let fetched = match vm.heap.get_array_data(arr_id) {
+                        Some(data) => {
                             if idx_signed < 0 {
                                 Err(data.len())
                             } else {
-                                data.get_u32(idx_signed as usize).ok_or_else(|| data.len())
+                                let idx = idx_signed as usize;
+                                let typed = match (insn.opcode, data) {
+                                    (Opcode::Aget, ArrayData::Int(v)) => v.get(idx).map(|&x| x as u32),
+                                    (Opcode::Aget, ArrayData::Float(v)) => v.get(idx).map(|&x| x.to_bits()),
+                                    (Opcode::AgetObject, ArrayData::Object(v)) => v.get(idx).copied(),
+                                    (Opcode::AgetBoolean, ArrayData::Boolean(v)) => v.get(idx).map(|&x| x as u32),
+                                    (Opcode::AgetByte, ArrayData::Byte(v)) => v.get(idx).map(|&x| x as i32 as u32),
+                                    (Opcode::AgetChar, ArrayData::Char(v)) => v.get(idx).map(|&x| x as u32),
+                                    (Opcode::AgetShort, ArrayData::Short(v)) => v.get(idx).map(|&x| x as i32 as u32),
+                                    _ => data.get_u32(idx),
+                                };
+                                typed.ok_or_else(|| data.len())
                             }
                         }
-                        _ => Ok(0),
+                        None => Ok(0),
                     };
                     match fetched {
                         Ok(val) => frame.set_reg(insn.va, val),
@@ -1013,15 +1024,21 @@ fn execute_method_internal(
                 Opcode::AgetWide => {
                     let arr_id = frame.get_reg(insn.vb);
                     let idx_signed = frame.get_reg(insn.vc) as i32;
-                    let fetched = match vm.heap.get(arr_id) {
-                        Some(DalvikObject::Array { data, .. }) => {
+                    let fetched = match vm.heap.get_array_data(arr_id) {
+                        Some(data) => {
                             if idx_signed < 0 {
                                 Err(data.len())
                             } else {
-                                data.get_u64(idx_signed as usize).ok_or_else(|| data.len())
+                                let idx = idx_signed as usize;
+                                let typed = match data {
+                                    ArrayData::Long(v) => v.get(idx).map(|&x| x as u64),
+                                    ArrayData::Double(v) => v.get(idx).map(|&x| x.to_bits()),
+                                    _ => data.get_u64(idx),
+                                };
+                                typed.ok_or_else(|| data.len())
                             }
                         }
-                        _ => Ok(0),
+                        None => Ok(0),
                     };
                     match fetched {
                         Ok(val) => frame.set_wide(insn.va, val),
@@ -1044,16 +1061,25 @@ fn execute_method_internal(
                     let val = frame.get_reg(insn.va);
                     let arr_id = frame.get_reg(insn.vb);
                     let idx = frame.get_reg(insn.vc) as usize;
-                    if let Some(DalvikObject::Array { data, .. }) = vm.heap.get_mut(arr_id) {
-                        match data {
-                            ArrayData::Int(v) => if idx < v.len() { v[idx] = val as i32; },
-                            ArrayData::Boolean(v) => if idx < v.len() { v[idx] = val as u8; },
-                            ArrayData::Byte(v) => if idx < v.len() { v[idx] = val as i8; },
-                            ArrayData::Char(v) => if idx < v.len() { v[idx] = val as u16; },
-                            ArrayData::Short(v) => if idx < v.len() { v[idx] = val as i16; },
-                            ArrayData::Float(v) => if idx < v.len() { v[idx] = f32::from_bits(val); },
-                            ArrayData::Object(v) => if idx < v.len() { v[idx] = val; },
-                            _ => {}
+                    if let Some(data) = vm.heap.get_array_data_mut(arr_id) {
+                        match (insn.opcode, data) {
+                            (Opcode::Aput, ArrayData::Int(v)) => if let Some(slot) = v.get_mut(idx) { *slot = val as i32; },
+                            (Opcode::Aput, ArrayData::Float(v)) => if let Some(slot) = v.get_mut(idx) { *slot = f32::from_bits(val); },
+                            (Opcode::AputObject, ArrayData::Object(v)) => if let Some(slot) = v.get_mut(idx) { *slot = val; },
+                            (Opcode::AputBoolean, ArrayData::Boolean(v)) => if let Some(slot) = v.get_mut(idx) { *slot = val as u8; },
+                            (Opcode::AputByte, ArrayData::Byte(v)) => if let Some(slot) = v.get_mut(idx) { *slot = val as i8; },
+                            (Opcode::AputChar, ArrayData::Char(v)) => if let Some(slot) = v.get_mut(idx) { *slot = val as u16; },
+                            (Opcode::AputShort, ArrayData::Short(v)) => if let Some(slot) = v.get_mut(idx) { *slot = val as i16; },
+                            (_, data) => match data {
+                                ArrayData::Int(v) => if idx < v.len() { v[idx] = val as i32; },
+                                ArrayData::Boolean(v) => if idx < v.len() { v[idx] = val as u8; },
+                                ArrayData::Byte(v) => if idx < v.len() { v[idx] = val as i8; },
+                                ArrayData::Char(v) => if idx < v.len() { v[idx] = val as u16; },
+                                ArrayData::Short(v) => if idx < v.len() { v[idx] = val as i16; },
+                                ArrayData::Float(v) => if idx < v.len() { v[idx] = f32::from_bits(val); },
+                                ArrayData::Object(v) => if idx < v.len() { v[idx] = val; },
+                                _ => {}
+                            },
                         }
                     }
                 }
@@ -1062,10 +1088,10 @@ fn execute_method_internal(
                     let val = frame.get_wide(insn.va);
                     let arr_id = frame.get_reg(insn.vb);
                     let idx = frame.get_reg(insn.vc) as usize;
-                    if let Some(DalvikObject::Array { data, .. }) = vm.heap.get_mut(arr_id) {
+                    if let Some(data) = vm.heap.get_array_data_mut(arr_id) {
                         match data {
-                            ArrayData::Long(v) => if idx < v.len() { v[idx] = val as i64; },
-                            ArrayData::Double(v) => if idx < v.len() { v[idx] = f64::from_bits(val); },
+                            ArrayData::Long(v) => if let Some(slot) = v.get_mut(idx) { *slot = val as i64; },
+                            ArrayData::Double(v) => if let Some(slot) = v.get_mut(idx) { *slot = f64::from_bits(val); },
                             _ => {}
                         }
                     }

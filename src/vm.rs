@@ -1237,6 +1237,25 @@ impl Heap {
     }
 
     #[inline(always)]
+    pub fn get_array_data(&self, id: ObjectId) -> Option<&ArrayData> {
+        match self.get(id) {
+            Some(DalvikObject::Array { data, .. }) => Some(data),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub fn get_array_data_mut(&mut self, id: ObjectId) -> Option<&mut ArrayData> {
+        if id == 0 {
+            return None;
+        }
+        match self.objects.get_mut(id as usize).and_then(|o| o.as_mut()) {
+            Some(DalvikObject::Array { data, .. }) => Some(data),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
     pub fn string_ascii_cached(&self, id: ObjectId) -> Option<bool> {
         self.string_meta.get(id as usize).copied().flatten().map(|meta| meta.2)
     }
