@@ -32,6 +32,11 @@ fn misc_behavior() {
 }
 
 #[test]
+fn array_access_behavior() {
+    check("ArrayAccessBehavior");
+}
+
+#[test]
 fn array_store_behavior() {
     check("ArrayStoreBehavior");
 }
