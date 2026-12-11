@@ -137,19 +137,24 @@ fn callback_direct_idx(class_id: u32, method_name: &str) -> usize {
     ((method_name.as_ptr() as usize >> 4) ^ (class_id as usize).wrapping_mul(0x9e3779b1)) & 1023
 }
 
-fn callback_lookup(vm: &Vm, key: u64, class_id: u32, method_name: &str, signature: Option<&str>) -> Option<&'static crate::vm::CallbackTarget> {
+fn callback_lookup(vm: &Vm, class_id: u32, method_name: &str, signature: Option<&str>) -> Option<&'static crate::vm::CallbackTarget> {
     if let Some(entry) = &vm.callback_direct[callback_direct_idx(class_id, method_name)] {
+        if entry.class_id == class_id && std::ptr::eq(&*entry.method, method_name) && entry.signature.as_deref() == signature {
+            return Some(entry.target);
+        }
         if entry.class_id == class_id && &*entry.method == method_name && entry.signature.as_deref() == signature {
             return Some(entry.target);
         }
     }
+    let key = callback_key(class_id, method_name, signature);
     vm.callback_cache.get(&key)?.iter().find(|entry| entry.class_id == class_id && &*entry.method == method_name && entry.signature.as_deref() == signature).map(|entry| entry.target)
 }
 
-fn callback_insert(vm: &mut Vm, key: u64, class_id: u32, method_name: &str, signature: Option<&str>, target: crate::vm::CallbackTarget) {
+fn callback_insert(vm: &mut Vm, class_id: u32, method_name: &str, signature: Option<&str>, target: crate::vm::CallbackTarget) {
     if class_id == 0 {
         return;
     }
+    let key = callback_key(class_id, method_name, signature);
     if vm.callback_cache.get(&key).map_or(false, |entries| entries.len() >= 8 || entries.iter().any(|entry| entry.class_id == class_id && &*entry.method == method_name && entry.signature.as_deref() == signature)) {
         return;
     }
@@ -235,8 +240,7 @@ pub fn invoke_instance_method_sig(
     let receiver_word = vm.heap.receiver_word(this_id);
     let early_class_id = receiver_word as u32;
     if early_class_id != 0 && receiver_word >> 32 & 1 == 0 {
-        let key = callback_key(early_class_id, method_name, signature);
-        if let Some(target) = callback_lookup(vm, key, early_class_id, method_name, signature) {
+        if let Some(target) = callback_lookup(vm, early_class_id, method_name, signature) {
             let mut buf = [0u32; 16];
             let mut vec;
             let full_args: &[u32] = if args.len() < 16 {
@@ -324,9 +328,8 @@ pub fn invoke_instance_method_sig(
         &full_args_vec
     };
     let callback_class_id = vm.heap.class_id(this_id);
-    let callback_cache_key = callback_key(callback_class_id, method_name, signature);
     if callback_class_id != 0 {
-        if let Some(target) = callback_lookup(vm, callback_cache_key, callback_class_id, method_name, signature) {
+        if let Some(target) = callback_lookup(vm, callback_class_id, method_name, signature) {
             if let Some(res) = execute_callback_target(vm, target, method_name, signature, args.len(), full_args) {
                 return res;
             }
@@ -334,7 +337,7 @@ pub fn invoke_instance_method_sig(
     }
     let clean = crate::native::common::clean_class_name(&class_name);
     if let Some(f) = crate::native::fast::find_fast_native(clean, method_name, signature) {
-        callback_insert(vm, callback_cache_key, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Fast(f));
+        callback_insert(vm, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Fast(f));
         if vm.profiling {
             vm.profiler.callback_fast_hits += 1;
         }
@@ -351,7 +354,7 @@ pub fn invoke_instance_method_sig(
                 vm.profiler.callback_native_calls += 1;
             }
             let route = crate::native::native_route(crate::native::common::clean_class_name(&nat_class));
-            callback_insert(vm, callback_cache_key, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Native(nat_class.clone(), crate::native::native_handler(route), route >> 4));
+            callback_insert(vm, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Native(nat_class.clone(), crate::native::native_handler(route), route >> 4));
 
             match crate::native::invoke_native_routed(vm, &nat_class, method_name, "", signature, false, full_args, route) {
                 Ok(Some(v)) => return Ok(v),
@@ -367,7 +370,7 @@ pub fn invoke_instance_method_sig(
                 Err(_) => crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 16, start: 0, shape: 0, slots: [u32::MAX; 16] },
             };
             let layout = CalleeLayout::compute(&code, pre);
-            callback_insert(vm, callback_cache_key, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Dex {
+            callback_insert(vm, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Dex {
                 dex: dex.clone(),
                 code: code.clone(),
                 proto: proto.clone(),
@@ -2605,6 +2608,20 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
             if pre.insns.len() == 2 && matches!(pre.insns[1].opcode, Opcode::Return | Opcode::ReturnObject) && (pre.insns[1].va == first.va || arg_reg(pre.insns[1].va)) => 7,
         Opcode::Const4 | Opcode::Const16 | Opcode::Const | Opcode::ConstHigh16
             if pre.insns.len() == 2 && matches!(pre.insns[1].opcode, Opcode::Return | Opcode::ReturnObject) && (pre.insns[1].va == first.va || arg_reg(pre.insns[1].va)) => 8,
+        Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort
+            if pre.insns.len() == 2 && pre.insns[1].opcode == Opcode::ReturnVoid && arg_reg(first.va) && arg_reg(first.vb) && slots[0] != u32::MAX => 9,
+        Opcode::Sput | Opcode::SputObject | Opcode::SputBoolean | Opcode::SputByte | Opcode::SputChar | Opcode::SputShort
+            if pre.insns.len() == 2 && pre.insns[1].opcode == Opcode::ReturnVoid && arg_reg(first.va) => 10,
+        Opcode::IputWide
+            if pre.insns.len() == 2 && pre.insns[1].opcode == Opcode::ReturnVoid && arg_reg(first.va) && arg_reg(first.va + 1) && arg_reg(first.vb) && slots[0] != u32::MAX => 11,
+        Opcode::SputWide
+            if pre.insns.len() == 2 && pre.insns[1].opcode == Opcode::ReturnVoid && arg_reg(first.va) && arg_reg(first.va + 1) => 12,
+        Opcode::Move | Opcode::MoveObject | Opcode::MoveFrom16 | Opcode::MoveObjectFrom16 | Opcode::Move16 | Opcode::MoveObject16
+            if pre.insns.len() == 2 && matches!(pre.insns[1].opcode, Opcode::Return | Opcode::ReturnObject) && arg_reg(first.vb) && (pre.insns[1].va == first.va || arg_reg(pre.insns[1].va)) => 13,
+        Opcode::ArrayLength
+            if pre.insns.len() == 2 && matches!(pre.insns[1].opcode, Opcode::Return | Opcode::ReturnObject) && arg_reg(first.vb) && (pre.insns[1].va == first.va || arg_reg(pre.insns[1].va)) => 14,
+        Opcode::ConstString | Opcode::ConstStringJumbo
+            if pre.insns.len() == 2 && matches!(pre.insns[1].opcode, Opcode::Return | Opcode::ReturnObject) && (pre.insns[1].va == first.va || arg_reg(pre.insns[1].va)) => 15,
         _ => 0,
     };
     let plan = crate::opcode::TinyPlan { generation: vm.cache_tag, supported: true, bucket: bucket as u8, start, shape, slots };
@@ -2675,6 +2692,36 @@ fn run_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcod
             },
             3 | 8 => Ok(if plan.shape == 3 || pre.insns[1].va == first.va { first.literal as u32 } else { arg(pre.insns[1].va) } as u64),
             4 => Ok(0),
+            9 => {
+                vm.heap.set_slot(arg(first.vb), plan.slots[0] as usize, arg(first.va));
+                Ok(0)
+            }
+            10 => match sput_value(vm, dex, pre, 0, first.index, arg(first.va) as u64) {
+                Ok(()) => Ok(0),
+                Err(e) => Err(e),
+            },
+            11 => {
+                vm.heap.set_slot_wide(arg(first.vb), plan.slots[0] as usize, arg(first.va) as u64 | ((arg(first.va + 1) as u64) << 32));
+                Ok(0)
+            }
+            12 => match sput_value(vm, dex, pre, 0, first.index, arg(first.va) as u64 | ((arg(first.va + 1) as u64) << 32)) {
+                Ok(()) => Ok(0),
+                Err(e) => Err(e),
+            },
+            13 => Ok(if pre.insns[1].va == first.va { arg(first.vb) } else { arg(pre.insns[1].va) } as u64),
+            14 => {
+                let len = match vm.heap.get(arg(first.vb)) {
+                    Some(DalvikObject::Array { data, .. }) => data.len() as u32,
+                    _ => 0,
+                };
+                Ok(if pre.insns[1].va == first.va { len } else { arg(pre.insns[1].va) } as u64)
+            }
+            15 => {
+                let idx = first.index as usize;
+                let obj_id = dex.interned_string_ids.get(idx).map(|cell| cell.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0);
+                let id = if obj_id != 0 { obj_id } else { match const_string_cold(vm, dex, idx, first.index) { Ok(id) => id, Err(e) => return Some(Err(e)) } };
+                Ok(if pre.insns[1].va == first.va { id } else { arg(pre.insns[1].va) } as u64)
+            }
             _ => Ok(arg(first.va) as u64),
         });
     }
