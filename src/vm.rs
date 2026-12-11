@@ -221,11 +221,56 @@ pub fn intern_string(name: &str) -> Arc<str> {
     stored
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CollKind {
+    #[default]
+    List,
+    Set,
+    Map,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CollState {
+    pub kind: CollKind,
     pub elems: Vec<u32>,
     pub keys: Vec<u32>,
     pub vals: Vec<u32>,
+    pub is_identity: bool,
+    pub sorted: bool,
+    pub enum_keys: bool,
+    pub comparator: u32,
+    pub buckets: FastHashMap<u32, Vec<usize>>,
+    pub entry_hashes: Vec<u32>,
+    pub repair_cursor: usize,
+    pub miss_hashes: FastHashSet<u32>,
+    pub drift_prone: bool,
+    pub weak_keys: bool,
+}
+
+impl CollState {
+    pub fn len(&self) -> usize {
+        match self.kind {
+            CollKind::Map => self.keys.len(),
+            CollKind::List | CollKind::Set => self.elems.len(),
+        }
+    }
+
+    pub fn clear_entries(&mut self) {
+        self.elems.clear();
+        self.keys.clear();
+        self.vals.clear();
+        self.buckets.clear();
+        self.entry_hashes.clear();
+        self.repair_cursor = 0;
+        self.miss_hashes.clear();
+    }
+
+    pub fn rebuild_buckets(&mut self) {
+        self.buckets.clear();
+        for (idx, hash) in self.entry_hashes.iter().enumerate() {
+            self.buckets.entry(*hash).or_default().push(idx);
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -467,6 +512,9 @@ impl InstanceFields {
 
     fn coll_vec_mut(&mut self, kind: u8) -> &mut Vec<u32> {
         let coll = self.coll.get_or_insert_with(|| Box::new(CollState::default()));
+        if kind != 0 {
+            coll.kind = CollKind::Map;
+        }
         match kind { 0 => &mut coll.elems, 1 => &mut coll.keys, _ => &mut coll.vals }
     }
 
@@ -575,9 +623,7 @@ impl InstanceFields {
     pub fn clear(&mut self) {
         self.extra.clear();
         if let Some(coll) = &mut self.coll {
-            coll.elems.clear();
-            coll.keys.clear();
-            coll.vals.clear();
+            coll.clear_entries();
         }
     }
 
@@ -589,6 +635,9 @@ impl InstanceFields {
         if let Some(coll) = &mut self.coll {
             coll.keys.clear();
             coll.vals.clear();
+            coll.buckets.clear();
+            coll.entry_hashes.clear();
+            coll.miss_hashes.clear();
         }
     }
 
@@ -1125,45 +1174,90 @@ impl Heap {
         }
     }
 
-    pub fn coll_is_backed(&self, id: ObjectId) -> bool {
+    pub fn coll(&self, id: ObjectId) -> Option<&CollState> {
         match self.get(id) {
-            Some(DalvikObject::Instance { fields, .. }) => fields.contains_key("_size") || fields.coll.is_some(),
-            _ => false,
-        }
-    }
-
-    pub fn coll_len(&self, id: ObjectId) -> Option<usize> {
-        match self.get(id) {
-            Some(DalvikObject::Instance { fields, .. }) => fields.get("_size").map(|v| *v as usize),
+            Some(DalvikObject::Instance { fields, .. }) => fields.coll.as_deref(),
             _ => None,
         }
     }
 
-    pub fn coll_get(&self, id: ObjectId, idx: usize) -> Option<u32> {
-        match self.get(id) {
-            Some(DalvikObject::Instance { fields, .. }) => Some(fields.coll.as_ref().and_then(|c| c.elems.get(idx).copied()).unwrap_or(0)),
+    pub fn coll_mut(&mut self, id: ObjectId) -> Option<&mut CollState> {
+        match self.get_mut(id) {
+            Some(DalvikObject::Instance { fields, .. }) => fields.coll.as_deref_mut(),
             _ => None,
         }
     }
 
-    pub fn coll_elems(&self, id: ObjectId) -> Option<Vec<u32>> {
-        let len = self.coll_len(id)?;
-        match self.get(id) {
+    pub fn ensure_coll(&mut self, id: ObjectId, kind: CollKind) -> Option<&mut CollState> {
+        match self.get_mut(id) {
             Some(DalvikObject::Instance { fields, .. }) => {
-                let elems = fields.coll.as_ref().map(|c| &c.elems);
-                Some((0..len).map(|i| elems.and_then(|e| e.get(i).copied()).unwrap_or(0)).collect())
+                let coll = fields.coll.get_or_insert_with(|| Box::new(CollState::default()));
+                coll.kind = kind;
+                Some(coll)
             }
             _ => None,
         }
     }
 
+    pub fn coll_is_backed(&self, id: ObjectId) -> bool {
+        self.coll(id).is_some()
+    }
+
+    pub fn coll_is_map(&self, id: ObjectId) -> bool {
+        self.coll(id).map_or(false, |c| c.kind == CollKind::Map)
+    }
+
+    pub fn coll_is_set(&self, id: ObjectId) -> bool {
+        self.coll(id).map_or(false, |c| c.kind == CollKind::Set)
+    }
+
+    pub fn coll_len(&self, id: ObjectId) -> Option<usize> {
+        self.coll(id).map(|c| c.len())
+    }
+
+    pub fn coll_get(&self, id: ObjectId, idx: usize) -> Option<u32> {
+        self.coll(id).map(|c| c.elems.get(idx).copied().unwrap_or(0))
+    }
+
+    pub fn coll_elems(&self, id: ObjectId) -> Option<Vec<u32>> {
+        self.coll(id).map(|c| c.elems.clone())
+    }
+
+    pub fn map_entries(&self, id: ObjectId) -> Vec<(u32, u32)> {
+        match self.coll(id) {
+            Some(coll) => coll.keys.iter().copied().zip(coll.vals.iter().copied()).collect(),
+            None => Vec::new(),
+        }
+    }
+
     pub fn coll_replace(&mut self, id: ObjectId, elems: &[u32]) {
-        if let Some(DalvikObject::Instance { fields, .. }) = self.get_mut(id) {
-            let coll = fields.coll.get_or_insert_with(|| Box::new(CollState::default()));
+        if let Some(coll) = self.ensure_coll(id, CollKind::List) {
             coll.elems.clear();
             coll.elems.extend_from_slice(elems);
-            fields.insert("_size".to_string(), elems.len() as u32);
         }
+    }
+
+    pub fn alloc_list(&mut self, class_name: &str, elems: &[u32]) -> ObjectId {
+        let mut fields = InstanceFields::default();
+        fields.coll = Some(Box::new(CollState { kind: CollKind::List, elems: elems.to_vec(), ..CollState::default() }));
+        self.alloc(DalvikObject::Instance { class_name: intern_class_name(class_name), fields })
+    }
+
+    pub fn alloc_set(&mut self, class_name: &str, elems: &[u32]) -> ObjectId {
+        let mut fields = InstanceFields::default();
+        fields.coll = Some(Box::new(CollState { kind: CollKind::Set, elems: elems.to_vec(), ..CollState::default() }));
+        self.alloc(DalvikObject::Instance { class_name: intern_class_name(class_name), fields })
+    }
+
+    pub fn alloc_map(&mut self, class_name: &str, pairs: &[(u32, u32)]) -> ObjectId {
+        let mut fields = InstanceFields::default();
+        fields.coll = Some(Box::new(CollState {
+            kind: CollKind::Map,
+            keys: pairs.iter().map(|&(k, _)| k).collect(),
+            vals: pairs.iter().map(|&(_, v)| v).collect(),
+            ..CollState::default()
+        }));
+        self.alloc(DalvikObject::Instance { class_name: intern_class_name(class_name), fields })
     }
 
     pub fn alloc_string(&mut self, s: &str) -> ObjectId {
@@ -1488,24 +1582,9 @@ pub struct StackFrameInfo {
 
 pub const HEAL_SCAN_LIMIT: usize = 1024;
 
-#[derive(Debug, Clone, Default)]
-pub struct NativeMapState {
-    pub is_identity: bool,
-    pub sorted: bool,
-    pub enum_keys: bool,
-    pub comparator: u32,
-    pub entries: Vec<(u32, u32)>,
-    pub buckets: FastHashMap<u32, Vec<usize>>,
-    pub entry_hashes: Vec<u32>,
-    pub repair_cursor: usize,
-    pub miss_hashes: FastHashSet<u32>,
-    pub drift_prone: bool,
-    pub weak_keys: bool,
-}
-
-impl NativeMapState {
+impl CollState {
     #[inline(always)]
-    fn hash_key(&self, vm: &mut Vm, key: u32) -> u32 {
+    fn map_hash_key(&self, vm: &mut Vm, key: u32) -> u32 {
         if self.is_identity {
             (key as u64).wrapping_mul(0x9E3779B9) as u32
         } else {
@@ -1514,7 +1593,7 @@ impl NativeMapState {
     }
 
     #[inline(always)]
-    fn keys_equal(&self, vm: &mut Vm, k1: u32, k2: u32) -> bool {
+    fn map_keys_equal(&self, vm: &mut Vm, k1: u32, k2: u32) -> bool {
         if self.is_identity {
             k1 == k2
         } else {
@@ -1522,14 +1601,7 @@ impl NativeMapState {
         }
     }
 
-    fn rebuild_buckets(&mut self) {
-        self.buckets.clear();
-        for (idx, hash) in self.entry_hashes.iter().enumerate() {
-            self.buckets.entry(*hash).or_default().push(idx);
-        }
-    }
-
-    fn compare_keys(&self, vm: &mut Vm, a: u32, b: u32) -> i32 {
+    fn map_compare_keys(&self, vm: &mut Vm, a: u32, b: u32) -> i32 {
         if self.enum_keys {
             let ord_of = |id: u32| -> i32 {
                 match vm.heap.get(id) {
@@ -1542,9 +1614,9 @@ impl NativeMapState {
         vm.key_compare(self.comparator, a, b)
     }
 
-    fn sorted_index(&self, vm: &mut Vm, key: u32) -> Option<usize> {
-        for (idx, &(k, _)) in self.entries.iter().enumerate() {
-            let ord = self.compare_keys(vm, k, key);
+    fn map_sorted_index(&self, vm: &mut Vm, key: u32) -> Option<usize> {
+        for (idx, &k) in self.keys.iter().enumerate() {
+            let ord = self.map_compare_keys(vm, k, key);
             if ord == 0 {
                 return Some(idx);
             }
@@ -1555,15 +1627,15 @@ impl NativeMapState {
         None
     }
 
-    pub fn get_index(&self, vm: &mut Vm, key: u32) -> Option<usize> {
+    pub fn map_get_index(&self, vm: &mut Vm, key: u32) -> Option<usize> {
         if self.sorted {
-            return self.sorted_index(vm, key);
+            return self.map_sorted_index(vm, key);
         }
-        let hash = self.hash_key(vm, key);
+        let hash = self.map_hash_key(vm, key);
         if let Some(bucket) = self.buckets.get(&hash) {
             for &idx in bucket {
-                if let Some(&(k, _)) = self.entries.get(idx) {
-                    if self.keys_equal(vm, k, key) {
+                if let Some(&k) = self.keys.get(idx) {
+                    if self.map_keys_equal(vm, k, key) {
                         return Some(idx);
                     }
                 }
@@ -1572,20 +1644,20 @@ impl NativeMapState {
         None
     }
 
-    pub fn get(&self, vm: &mut Vm, key: u32) -> Option<u32> {
-        self.get_index(vm, key).map(|idx| self.entries[idx].1)
+    pub fn map_get_state(&self, vm: &mut Vm, key: u32) -> Option<u32> {
+        self.map_get_index(vm, key).map(|idx| self.vals[idx])
     }
 
 
 
-    pub fn find_index(&mut self, vm: &mut Vm, key: u32) -> Option<usize> {
+    pub fn map_find_index(&mut self, vm: &mut Vm, key: u32) -> Option<usize> {
         if self.sorted {
-            return self.sorted_index(vm, key);
+            return self.map_sorted_index(vm, key);
         }
-        if let Some(idx) = self.get_index(vm, key) {
+        if let Some(idx) = self.map_get_index(vm, key) {
             return Some(idx);
         }
-        let hash = self.hash_key(vm, key);
+        let hash = self.map_hash_key(vm, key);
         if self.miss_hashes.contains(&hash) {
             return None;
         }
@@ -1593,75 +1665,79 @@ impl NativeMapState {
         None
     }
 
-    fn insert_new(&mut self, vm: &mut Vm, key: u32, val: u32) -> usize {
-        let hash = self.hash_key(vm, key);
+    fn map_insert_new(&mut self, vm: &mut Vm, key: u32, val: u32) -> usize {
+        let hash = self.map_hash_key(vm, key);
         if self.sorted {
-            let mut pos = self.entries.len();
-            for (idx, &(k, _)) in self.entries.iter().enumerate() {
-                if self.compare_keys(vm, k, key) > 0 {
+            let mut pos = self.keys.len();
+            for (idx, &k) in self.keys.iter().enumerate() {
+                if self.map_compare_keys(vm, k, key) > 0 {
                     pos = idx;
                     break;
                 }
             }
-            self.entries.insert(pos, (key, val));
+            self.keys.insert(pos, key);
+            self.vals.insert(pos, val);
             self.entry_hashes.insert(pos, hash);
             self.rebuild_buckets();
             return pos;
         }
-        let idx = self.entries.len();
-        self.entries.push((key, val));
+        let idx = self.keys.len();
+        self.keys.push(key);
+        self.vals.push(val);
         self.buckets.entry(hash).or_default().push(idx);
         self.entry_hashes.push(hash);
         idx
     }
 
-    pub fn put(&mut self, vm: &mut Vm, key: u32, val: u32) -> (Option<u32>, usize) {
+    pub fn map_put_state(&mut self, vm: &mut Vm, key: u32, val: u32) -> (Option<u32>, usize) {
         self.miss_hashes.clear();
-        let result = if let Some(idx) = self.find_index(vm, key) {
-            let old = self.entries[idx].1;
-            self.entries[idx].1 = val;
+        let result = if let Some(idx) = self.map_find_index(vm, key) {
+            let old = self.vals[idx];
+            self.vals[idx] = val;
             (Some(old), idx)
         } else {
-            let idx = self.insert_new(vm, key, val);
+            let idx = self.map_insert_new(vm, key, val);
             (None, idx)
         };
         result
     }
 
-    pub fn append_exact(&mut self, vm: &mut Vm, key: u32, val: u32) {
+    pub fn map_append_exact(&mut self, vm: &mut Vm, key: u32, val: u32) {
         self.miss_hashes.clear();
         if self.sorted {
-            if let Some(idx) = self.sorted_index(vm, key) {
-                self.entries[idx].1 = val;
+            if let Some(idx) = self.map_sorted_index(vm, key) {
+                self.vals[idx] = val;
                 return;
             }
-            self.insert_new(vm, key, val);
+            self.map_insert_new(vm, key, val);
             return;
         }
-        let idx = self.entries.len();
-        let hash = self.hash_key(vm, key);
-        self.entries.push((key, val));
+        let idx = self.keys.len();
+        let hash = self.map_hash_key(vm, key);
+        self.keys.push(key);
+        self.vals.push(val);
         self.buckets.entry(hash).or_default().push(idx);
         self.entry_hashes.push(hash);
     }
 
-    pub fn put_if_absent(&mut self, vm: &mut Vm, key: u32, val: u32) -> (Option<u32>, Option<usize>) {
+    pub fn map_put_if_absent_state(&mut self, vm: &mut Vm, key: u32, val: u32) -> (Option<u32>, Option<usize>) {
         self.miss_hashes.clear();
-        let result = if let Some(idx) = self.find_index(vm, key) {
-            (Some(self.entries[idx].1), None)
+        let result = if let Some(idx) = self.map_find_index(vm, key) {
+            (Some(self.vals[idx]), None)
         } else {
-            let idx = self.insert_new(vm, key, val);
+            let idx = self.map_insert_new(vm, key, val);
             (None, Some(idx))
         };
         result
     }
 
-    pub fn remove(&mut self, vm: &mut Vm, key: u32) -> (Option<u32>, Option<usize>) {
+    pub fn map_remove_state(&mut self, vm: &mut Vm, key: u32) -> (Option<u32>, Option<usize>) {
         self.miss_hashes.clear();
-        let result = if let Some(idx) = self.find_index(vm, key) {
-            let old_val = self.entries[idx].1;
+        let result = if let Some(idx) = self.map_find_index(vm, key) {
+            let old_val = self.vals[idx];
             if self.sorted {
-                self.entries.remove(idx);
+                self.keys.remove(idx);
+                self.vals.remove(idx);
                 self.entry_hashes.remove(idx);
                 self.rebuild_buckets();
                 return (Some(old_val), Some(idx));
@@ -1670,7 +1746,7 @@ impl NativeMapState {
             if let Some(b) = self.buckets.get_mut(&old_hash) {
                 b.retain(|&x| x != idx);
             }
-            let last_idx = self.entries.len() - 1;
+            let last_idx = self.keys.len() - 1;
             if idx < last_idx {
                 let moved_hash = self.entry_hashes[last_idx];
                 if let Some(b) = self.buckets.get_mut(&moved_hash) {
@@ -1682,7 +1758,8 @@ impl NativeMapState {
                     }
                 }
             }
-            self.entries.swap_remove(idx);
+            self.keys.swap_remove(idx);
+            self.vals.swap_remove(idx);
             self.entry_hashes.swap_remove(idx);
             (Some(old_val), Some(idx))
         } else {
@@ -1691,8 +1768,9 @@ impl NativeMapState {
         result
     }
 
-    pub fn clear(&mut self) {
-        self.entries.clear();
+    pub fn map_clear_state(&mut self) {
+        self.keys.clear();
+        self.vals.clear();
         self.buckets.clear();
         self.entry_hashes.clear();
         self.repair_cursor = 0;
@@ -1700,38 +1778,18 @@ impl NativeMapState {
     }
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct NativeSetState {
-    pub sorted: bool,
-    pub enum_keys: bool,
-    pub comparator: u32,
-    pub entries: Vec<u32>,
-    pub buckets: FastHashMap<u32, Vec<usize>>,
-    pub entry_hashes: Vec<u32>,
-    pub repair_cursor: usize,
-    pub miss_hashes: FastHashSet<u32>,
-    pub drift_prone: bool,
-}
-
-impl NativeSetState {
+impl CollState {
     #[inline(always)]
-    fn hash_elem(&self, vm: &mut Vm, elem: u32) -> u32 {
+    fn set_hash_elem(&self, vm: &mut Vm, elem: u32) -> u32 {
         vm.key_hash(elem)
     }
 
     #[inline(always)]
-    fn elems_equal(&self, vm: &mut Vm, a: u32, b: u32) -> bool {
+    fn set_elems_equal(&self, vm: &mut Vm, a: u32, b: u32) -> bool {
         vm.key_equals(a, b)
     }
 
-    fn rebuild_buckets(&mut self) {
-        self.buckets.clear();
-        for (idx, hash) in self.entry_hashes.iter().enumerate() {
-            self.buckets.entry(*hash).or_default().push(idx);
-        }
-    }
-
-    fn compare_elems(&self, vm: &mut Vm, a: u32, b: u32) -> i32 {
+    fn set_compare_elems(&self, vm: &mut Vm, a: u32, b: u32) -> i32 {
         if self.enum_keys {
             let ord_of = |id: u32| -> i32 {
                 match vm.heap.get(id) {
@@ -1748,9 +1806,9 @@ impl NativeSetState {
         vm.key_compare(self.comparator, a, b)
     }
 
-    fn sorted_index(&self, vm: &mut Vm, elem: u32) -> Option<usize> {
-        for (idx, &item) in self.entries.iter().enumerate() {
-            let ord = self.compare_elems(vm, item, elem);
+    fn set_sorted_index(&self, vm: &mut Vm, elem: u32) -> Option<usize> {
+        for (idx, &item) in self.elems.iter().enumerate() {
+            let ord = self.set_compare_elems(vm, item, elem);
             if ord == 0 {
                 return Some(idx);
             }
@@ -1761,15 +1819,15 @@ impl NativeSetState {
         None
     }
 
-    pub fn get_index(&self, vm: &mut Vm, elem: u32) -> Option<usize> {
+    pub fn set_get_index(&self, vm: &mut Vm, elem: u32) -> Option<usize> {
         if self.sorted {
-            return self.sorted_index(vm, elem);
+            return self.set_sorted_index(vm, elem);
         }
-        let hash = self.hash_elem(vm, elem);
+        let hash = self.set_hash_elem(vm, elem);
         if let Some(bucket) = self.buckets.get(&hash) {
             for &idx in bucket {
-                if let Some(&item) = self.entries.get(idx) {
-                    if self.elems_equal(vm, item, elem) {
+                if let Some(&item) = self.elems.get(idx) {
+                    if self.set_elems_equal(vm, item, elem) {
                         return Some(idx);
                     }
                 }
@@ -1778,20 +1836,20 @@ impl NativeSetState {
         None
     }
 
-    pub fn contains(&self, vm: &mut Vm, elem: u32) -> bool {
-        self.get_index(vm, elem).is_some()
+    pub fn set_contains_state(&self, vm: &mut Vm, elem: u32) -> bool {
+        self.set_get_index(vm, elem).is_some()
     }
 
 
 
-    pub fn find_index(&mut self, vm: &mut Vm, elem: u32) -> Option<usize> {
+    pub fn set_find_index(&mut self, vm: &mut Vm, elem: u32) -> Option<usize> {
         if self.sorted {
-            return self.sorted_index(vm, elem);
+            return self.set_sorted_index(vm, elem);
         }
-        if let Some(idx) = self.get_index(vm, elem) {
+        if let Some(idx) = self.set_get_index(vm, elem) {
             return Some(idx);
         }
-        let hash = self.hash_elem(vm, elem);
+        let hash = self.set_hash_elem(vm, elem);
         if self.miss_hashes.contains(&hash) {
             return None;
         }
@@ -1799,61 +1857,61 @@ impl NativeSetState {
         None
     }
 
-    fn insert_new(&mut self, vm: &mut Vm, elem: u32) -> usize {
-        let hash = self.hash_elem(vm, elem);
+    fn set_insert_new(&mut self, vm: &mut Vm, elem: u32) -> usize {
+        let hash = self.set_hash_elem(vm, elem);
         if self.sorted {
-            let mut pos = self.entries.len();
-            for (idx, &item) in self.entries.iter().enumerate() {
-                if self.compare_elems(vm, item, elem) > 0 {
+            let mut pos = self.elems.len();
+            for (idx, &item) in self.elems.iter().enumerate() {
+                if self.set_compare_elems(vm, item, elem) > 0 {
                     pos = idx;
                     break;
                 }
             }
-            self.entries.insert(pos, elem);
+            self.elems.insert(pos, elem);
             self.entry_hashes.insert(pos, hash);
             self.rebuild_buckets();
             return pos;
         }
-        let idx = self.entries.len();
-        self.entries.push(elem);
+        let idx = self.elems.len();
+        self.elems.push(elem);
         self.buckets.entry(hash).or_default().push(idx);
         self.entry_hashes.push(hash);
         idx
     }
 
-    pub fn add(&mut self, vm: &mut Vm, elem: u32) -> (bool, usize) {
+    pub fn set_add_state(&mut self, vm: &mut Vm, elem: u32) -> (bool, usize) {
         self.miss_hashes.clear();
-        let result = if let Some(idx) = self.find_index(vm, elem) {
+        let result = if let Some(idx) = self.set_find_index(vm, elem) {
             (false, idx)
         } else {
-            let idx = self.insert_new(vm, elem);
+            let idx = self.set_insert_new(vm, elem);
             (true, idx)
         };
         result
     }
 
-    pub fn extend_exact(&mut self, vm: &mut Vm, elems: &[u32]) {
+    pub fn set_extend_exact_state(&mut self, vm: &mut Vm, elems: &[u32]) {
         self.miss_hashes.clear();
         for &elem in elems {
             if self.sorted {
-                if self.sorted_index(vm, elem).is_none() {
-                    self.insert_new(vm, elem);
+                if self.set_sorted_index(vm, elem).is_none() {
+                    self.set_insert_new(vm, elem);
                 }
             } else {
-                let idx = self.entries.len();
-                let hash = self.hash_elem(vm, elem);
-                self.entries.push(elem);
+                let idx = self.elems.len();
+                let hash = self.set_hash_elem(vm, elem);
+                self.elems.push(elem);
                 self.buckets.entry(hash).or_default().push(idx);
                 self.entry_hashes.push(hash);
             }
         }
     }
 
-    pub fn remove(&mut self, vm: &mut Vm, elem: u32) -> (bool, Option<usize>) {
+    pub fn set_remove_state(&mut self, vm: &mut Vm, elem: u32) -> (bool, Option<usize>) {
         self.miss_hashes.clear();
-        let result = if let Some(idx) = self.find_index(vm, elem) {
+        let result = if let Some(idx) = self.set_find_index(vm, elem) {
             if self.sorted {
-                self.entries.remove(idx);
+                self.elems.remove(idx);
                 self.entry_hashes.remove(idx);
                 self.rebuild_buckets();
                 return (true, Some(idx));
@@ -1862,7 +1920,7 @@ impl NativeSetState {
             if let Some(b) = self.buckets.get_mut(&old_hash) {
                 b.retain(|&x| x != idx);
             }
-            let last_idx = self.entries.len() - 1;
+            let last_idx = self.elems.len() - 1;
             if idx < last_idx {
                 let moved_hash = self.entry_hashes[last_idx];
                 if let Some(b) = self.buckets.get_mut(&moved_hash) {
@@ -1874,7 +1932,7 @@ impl NativeSetState {
                     }
                 }
             }
-            self.entries.swap_remove(idx);
+            self.elems.swap_remove(idx);
             self.entry_hashes.swap_remove(idx);
             (true, Some(idx))
         } else {
@@ -1883,8 +1941,8 @@ impl NativeSetState {
         result
     }
 
-    pub fn clear(&mut self) {
-        self.entries.clear();
+    pub fn set_clear_state(&mut self) {
+        self.elems.clear();
         self.buckets.clear();
         self.entry_hashes.clear();
         self.repair_cursor = 0;
@@ -2098,9 +2156,7 @@ pub struct Vm {
     pub class_slot_names: FastHashMap<String, Vec<std::sync::Arc<str>>>,
     pub class_layouts: FastHashMap<String, &'static FieldLayout>,
     pub class_instance_field_counts: FastHashMap<String, usize>,
-    pub native_maps: FastHashMap<ObjectId, NativeMapState>,
     pub key_override_cache: FastHashMap<String, (bool, bool)>,
-    pub native_sets: FastHashMap<ObjectId, NativeSetState>,
     pub zip_cache: FastHashMap<String, SharedBytes>,
     pub zip_dirs: FastHashMap<String, Option<Arc<ZipDir>>>,
     pub profiling: bool,
@@ -2588,9 +2644,7 @@ impl Vm {
             class_slot_names: FastHashMap::default(),
             class_layouts: FastHashMap::default(),
             class_instance_field_counts: FastHashMap::default(),
-            native_maps: FastHashMap::default(),
             key_override_cache: FastHashMap::default(),
-            native_sets: FastHashMap::default(),
             zip_cache: FastHashMap::default(),
             zip_dirs: FastHashMap::default(),
             profiling: std::env::var("DALVIKVM_PROFILE").is_ok(),
@@ -2783,10 +2837,11 @@ impl Vm {
                             push(child, &mut stack, &mut marked);
                         }
                         if let Some(coll) = &fields.coll {
+                            push(coll.comparator, &mut stack, &mut marked);
                             for &child in &coll.elems {
                                 push(child, &mut stack, &mut marked);
                             }
-                            if !is_weak_map {
+                            if !is_weak_map && !coll.weak_keys {
                                 for &child in &coll.keys {
                                     push(child, &mut stack, &mut marked);
                                 }
@@ -2808,25 +2863,6 @@ impl Vm {
                     }
                     _ => {}
                 }
-            }
-            if !self.native_maps.is_empty() {
-            if let Some(state) = self.native_maps.get(&id) {
-                push(state.comparator, &mut stack, &mut marked);
-                for &(k, v) in &state.entries {
-                    if !state.weak_keys {
-                        push(k, &mut stack, &mut marked);
-                    }
-                    push(v, &mut stack, &mut marked);
-                }
-            }
-            }
-            if !self.native_sets.is_empty() {
-            if let Some(state) = self.native_sets.get(&id) {
-                push(state.comparator, &mut stack, &mut marked);
-                for &e in &state.entries {
-                    push(e, &mut stack, &mut marked);
-                }
-            }
             }
         }
         let weak_refs = std::mem::take(&mut self.weak_refs);
@@ -2860,33 +2896,38 @@ impl Vm {
                 }
             }
         }
-        for (map_id, state) in self.native_maps.iter_mut() {
-            if !state.weak_keys || !marked.get(*map_id as usize).copied().unwrap_or(false) {
+        for id in 1..n {
+            if !marked[id] {
                 continue;
             }
-            let mut kept_entries = Vec::with_capacity(state.entries.len());
-            let mut kept_hashes = Vec::with_capacity(state.entry_hashes.len());
-            for (idx, &(k, v)) in state.entries.iter().enumerate() {
-                if k == 0 || marked.get(k as usize).copied().unwrap_or(false) {
-                    kept_entries.push((k, v));
-                    if let Some(&h) = state.entry_hashes.get(idx) {
-                        kept_hashes.push(h);
-                    }
-                }
+            let prune = match &self.heap.objects[id] {
+                Some(DalvikObject::Instance { fields, .. }) => fields.coll.as_ref().map_or(false, |c| c.kind == CollKind::Map && c.weak_keys),
+                _ => false,
+            };
+            if !prune {
+                continue;
             }
-            if kept_entries.len() != state.entries.len() {
-                state.entries = kept_entries;
-                state.entry_hashes = kept_hashes;
-                state.rebuild_buckets();
-                state.miss_hashes.clear();
-                let kept = state.entries.clone();
-                if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(*map_id) {
-                    fields.clear_coll_pairs();
-                    for (i, (k, v)) in kept.iter().enumerate() {
-                        fields.insert(format!("key_{}", i), *k);
-                        fields.insert(format!("val_{}", i), *v);
+            if let Some(DalvikObject::Instance { fields, .. }) = &mut self.heap.objects[id] {
+                if let Some(coll) = &mut fields.coll {
+                    let mut write = 0usize;
+                    for read in 0..coll.keys.len() {
+                        let key = coll.keys[read];
+                        if key == 0 || marked.get(key as usize).copied().unwrap_or(false) {
+                            coll.keys[write] = key;
+                            coll.vals[write] = coll.vals[read];
+                            if read < coll.entry_hashes.len() {
+                                coll.entry_hashes[write] = coll.entry_hashes[read];
+                            }
+                            write += 1;
+                        }
                     }
-                    fields.insert("_size".to_string(), kept.len() as u32);
+                    if write != coll.keys.len() {
+                        coll.keys.truncate(write);
+                        coll.vals.truncate(write);
+                        coll.entry_hashes.truncate(write);
+                        coll.rebuild_buckets();
+                        coll.miss_hashes.clear();
+                    }
                 }
             }
         }
@@ -2908,8 +2949,6 @@ impl Vm {
         self.heap.allocs_since_gc = 0;
         if dead > 0 {
             self.exception_traces.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
-            self.native_maps.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
-            self.native_sets.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
             self.open_files.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
             self.monitors.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
         }
@@ -2917,41 +2956,79 @@ impl Vm {
         self.gc_stack_buf = stack;
     }
 
-    pub fn ensure_map(&mut self, id: ObjectId) {
-        if !self.native_maps.contains_key(&id) {
-            let mut state = NativeMapState::default();
-            let mut pairs: Vec<(ObjectId, ObjectId)> = Vec::new();
-            if let Some(DalvikObject::Instance { class_name, fields }) = self.heap.get(id) {
-                state.is_identity = class_name.contains("IdentityHashMap");
-                state.weak_keys = class_name.contains("WeakHashMap");
-                if class_name.contains("TreeMap") {
-                    state.sorted = true;
-                    state.comparator = fields.get("comparator").copied().unwrap_or(0);
-                }
-                if class_name.contains("EnumMap") {
-                    state.sorted = true;
-                    state.enum_keys = true;
-                }
-                let size = fields.get("_size").copied().unwrap_or(0);
-                for i in 0..size {
-                    if let (Some(&k), Some(&v)) = (
-                        fields.get(&format!("key_{}", i)),
-                        fields.get(&format!("val_{}", i)),
-                    ) {
-                        pairs.push((k, v));
-                    }
-                }
+    fn take_coll(&mut self, id: ObjectId, kind: CollKind) -> Box<CollState> {
+        match self.heap.get_mut(id) {
+            Some(DalvikObject::Instance { fields, .. }) => {
+                let mut coll = fields.coll.take().unwrap_or_default();
+                coll.kind = kind;
+                coll
             }
-            for (k, v) in pairs {
-                state.append_exact(self, k, v);
-            }
-            self.native_maps.insert(id, state);
+            _ => Box::new(CollState { kind, ..CollState::default() }),
         }
     }
 
-    pub fn get_or_create_map(&mut self, id: ObjectId) -> &mut NativeMapState {
-        self.ensure_map(id);
-        self.native_maps.get_mut(&id).unwrap()
+    fn put_coll(&mut self, id: ObjectId, coll: Box<CollState>) {
+        if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(id) {
+            let len = coll.len() as u32;
+            fields.coll = Some(coll);
+            fields.insert("_size".to_string(), len);
+        }
+    }
+
+    pub fn ensure_map(&mut self, id: ObjectId) {
+        let (class_name, comparator) = match self.heap.get(id) {
+            Some(DalvikObject::Instance { class_name, fields }) => (class_name.clone(), fields.get("comparator").copied().unwrap_or(0)),
+            _ => return,
+        };
+        let needs_hashes = self.heap.coll(id).map_or(true, |c| c.entry_hashes.len() != c.keys.len());
+        let mut coll = self.take_coll(id, CollKind::Map);
+        coll.is_identity = class_name.contains("IdentityHashMap");
+        coll.weak_keys = class_name.contains("WeakHashMap");
+        if class_name.contains("TreeMap") {
+            coll.sorted = true;
+            if comparator != 0 {
+                coll.comparator = comparator;
+            }
+        }
+        if class_name.contains("EnumMap") {
+            coll.sorted = true;
+            coll.enum_keys = true;
+        }
+        if needs_hashes {
+            self.gc_suppress += 1;
+            coll.entry_hashes = coll.keys.clone().iter().map(|&key| coll.map_hash_key(self, key)).collect();
+            self.gc_suppress -= 1;
+            coll.rebuild_buckets();
+            coll.miss_hashes.clear();
+        }
+        self.put_coll(id, coll);
+    }
+
+    pub fn ensure_set(&mut self, id: ObjectId) {
+        let (class_name, comparator) = match self.heap.get(id) {
+            Some(DalvikObject::Instance { class_name, fields }) => (class_name.clone(), fields.get("comparator").copied().unwrap_or(0)),
+            _ => return,
+        };
+        let needs_hashes = self.heap.coll(id).map_or(true, |c| c.entry_hashes.len() != c.elems.len());
+        let mut coll = self.take_coll(id, CollKind::Set);
+        if class_name.contains("TreeSet") {
+            coll.sorted = true;
+            if comparator != 0 {
+                coll.comparator = comparator;
+            }
+        }
+        if class_name.contains("EnumSet") {
+            coll.sorted = true;
+            coll.enum_keys = true;
+        }
+        if needs_hashes {
+            self.gc_suppress += 1;
+            coll.entry_hashes = coll.elems.clone().iter().map(|&elem| coll.set_hash_elem(self, elem)).collect();
+            self.gc_suppress -= 1;
+            coll.rebuild_buckets();
+            coll.miss_hashes.clear();
+        }
+        self.put_coll(id, coll);
     }
 
     pub fn key_overrides(&mut self, class_name: &str) -> (bool, bool) {
@@ -3090,213 +3167,112 @@ impl Vm {
     pub fn map_put(&mut self, this_id: ObjectId, key_id: ObjectId, val_id: ObjectId) -> Option<ObjectId> {
         self.ensure_map(this_id);
         self.gc_suppress += 1;
-        let mut map = self.native_maps.remove(&this_id).unwrap();
-        let (old, idx) = map.put(self, key_id, val_id);
-        let len = map.entries.len();
-        self.native_maps.insert(this_id, map);
+        let mut coll = self.take_coll(this_id, CollKind::Map);
+        let (old, _) = coll.map_put_state(self, key_id, val_id);
         self.gc_suppress -= 1;
-        if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
-            fields.insert("_size".to_string(), len as u32);
-            fields.insert(format!("key_{}", idx), key_id);
-            fields.insert(format!("val_{}", idx), val_id);
-        }
+        self.put_coll(this_id, coll);
         old
     }
 
     pub fn map_put_if_absent(&mut self, this_id: ObjectId, key_id: ObjectId, val_id: ObjectId) -> Option<ObjectId> {
         self.ensure_map(this_id);
         self.gc_suppress += 1;
-        let mut map = self.native_maps.remove(&this_id).unwrap();
-        let (existing, inserted_idx) = map.put_if_absent(self, key_id, val_id);
-        let len = map.entries.len();
-        self.native_maps.insert(this_id, map);
+        let mut coll = self.take_coll(this_id, CollKind::Map);
+        let (existing, _) = coll.map_put_if_absent_state(self, key_id, val_id);
         self.gc_suppress -= 1;
-        if let Some(idx) = inserted_idx {
-            if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
-                fields.insert("_size".to_string(), len as u32);
-                fields.insert(format!("key_{}", idx), key_id);
-                fields.insert(format!("val_{}", idx), val_id);
-            }
-        }
+        self.put_coll(this_id, coll);
         existing
     }
 
     pub fn map_get(&mut self, this_id: ObjectId, key_id: ObjectId) -> Option<ObjectId> {
         self.ensure_map(this_id);
         self.gc_suppress += 1;
-        let mut map = self.native_maps.remove(&this_id).unwrap();
-        let result = map.find_index(self, key_id).map(|idx| map.entries[idx].1);
-        self.native_maps.insert(this_id, map);
+        let mut coll = self.take_coll(this_id, CollKind::Map);
+        let result = coll.map_find_index(self, key_id).map(|idx| coll.vals[idx]);
         self.gc_suppress -= 1;
+        self.put_coll(this_id, coll);
         result
     }
 
     pub fn map_remove(&mut self, this_id: ObjectId, key_id: ObjectId) -> Option<ObjectId> {
         self.ensure_map(this_id);
         self.gc_suppress += 1;
-        let mut map = self.native_maps.remove(&this_id).unwrap();
-        let (old, removed_idx) = map.remove(self, key_id);
-        let map_len = map.entries.len();
-        let moved_entry = removed_idx.and_then(|idx| if idx < map_len { Some(map.entries[idx]) } else { None });
-        self.native_maps.insert(this_id, map);
+        let mut coll = self.take_coll(this_id, CollKind::Map);
+        let (old, _) = coll.map_remove_state(self, key_id);
         self.gc_suppress -= 1;
-        if let Some(idx) = removed_idx {
-            let len = map_len;
-            if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
-                fields.insert("_size".to_string(), len as u32);
-                if let Some((moved_k, moved_v)) = moved_entry {
-                    fields.insert(format!("key_{}", idx), moved_k);
-                    fields.insert(format!("val_{}", idx), moved_v);
-                }
-                fields.remove(&format!("key_{}", len));
-                fields.remove(&format!("val_{}", len));
-            }
-        }
+        self.put_coll(this_id, coll);
         old
     }
 
     pub fn map_contains_key(&mut self, this_id: ObjectId, key_id: ObjectId) -> bool {
         self.ensure_map(this_id);
         self.gc_suppress += 1;
-        let map = self.native_maps.remove(&this_id).unwrap();
-        let result = map.get_index(self, key_id).is_some();
-        self.native_maps.insert(this_id, map);
+        let coll = self.take_coll(this_id, CollKind::Map);
+        let result = coll.map_get_index(self, key_id).is_some();
         self.gc_suppress -= 1;
+        self.put_coll(this_id, coll);
         result
     }
 
     pub fn map_size(&mut self, this_id: ObjectId) -> usize {
         self.ensure_map(this_id);
-        self.native_maps.get(&this_id).unwrap().entries.len()
+        self.heap.coll(this_id).map_or(0, |c| c.keys.len())
     }
 
     pub fn map_clear(&mut self, this_id: ObjectId) {
-        if let Some(map) = self.native_maps.get_mut(&this_id) {
-            map.clear();
-        }
-        if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
-            fields.clear();
-            fields.insert("_size".to_string(), 0);
-        }
-    }
-
-    pub fn ensure_set(&mut self, id: ObjectId) {
-        if !self.native_sets.contains_key(&id) {
-            let mut state = NativeSetState::default();
-            if let Some(DalvikObject::Instance { class_name, fields }) = self.heap.get(id) {
-                if class_name.contains("TreeSet") {
-                    state.sorted = true;
-                    state.comparator = fields.get("comparator").copied().unwrap_or(0);
-                }
-                if class_name.contains("EnumSet") {
-                    state.sorted = true;
-                    state.enum_keys = true;
-                }
-                let size = fields.get("_size").copied().unwrap_or(0);
-                let mut elems = Vec::with_capacity(size as usize);
-                for i in 0..size {
-                    if let Some(&val) = fields.get(&format!("elem_{}", i)) {
-                        elems.push(val);
-                    }
-                }
-                state.extend_exact(self, &elems);
-            }
-            self.native_sets.insert(id, state);
-        }
-    }
-
-    pub fn get_or_create_set(&mut self, id: ObjectId) -> &mut NativeSetState {
-        self.ensure_set(id);
-        self.native_sets.get_mut(&id).unwrap()
-    }
-
-    fn sync_set_fields(&mut self, this_id: ObjectId, entries: &[ObjectId]) {
-        if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
-            let old_size = fields.get("_size").copied().unwrap_or(0) as usize;
-            fields.insert("_size".to_string(), entries.len() as u32);
-            for (i, &e) in entries.iter().enumerate() {
-                fields.insert(format!("elem_{}", i), e);
-            }
-            for i in entries.len()..old_size {
-                fields.remove(&format!("elem_{}", i));
-            }
+        self.ensure_map(this_id);
+        if let Some(coll) = self.heap.coll_mut(this_id) {
+            coll.map_clear_state();
         }
     }
 
     pub fn set_add(&mut self, this_id: ObjectId, elem_id: ObjectId) -> bool {
         self.ensure_set(this_id);
         self.gc_suppress += 1;
-        let mut set = self.native_sets.remove(&this_id).unwrap();
-        let (added, idx) = set.add(self, elem_id);
-        let len = set.entries.len();
-        let entries = if added && idx + 1 < len { set.entries.clone() } else { Vec::new() };
-        self.native_sets.insert(this_id, set);
+        let mut coll = self.take_coll(this_id, CollKind::Set);
+        let (added, _) = coll.set_add_state(self, elem_id);
         self.gc_suppress -= 1;
-        if added {
-            if idx + 1 == len {
-                if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
-                    fields.insert("_size".to_string(), len as u32);
-                    fields.insert(format!("elem_{}", idx), elem_id);
-                }
-            } else {
-                self.sync_set_fields(this_id, &entries);
-            }
-        }
+        self.put_coll(this_id, coll);
         added
     }
 
     pub fn set_extend_exact(&mut self, this_id: ObjectId, elems: &[ObjectId]) {
         self.ensure_set(this_id);
         self.gc_suppress += 1;
-        let mut set = self.native_sets.remove(&this_id).unwrap();
-        set.extend_exact(self, elems);
-        let entries = set.entries.clone();
-        self.native_sets.insert(this_id, set);
+        let mut coll = self.take_coll(this_id, CollKind::Set);
+        coll.set_extend_exact_state(self, elems);
         self.gc_suppress -= 1;
-        self.sync_set_fields(this_id, &entries);
+        self.put_coll(this_id, coll);
     }
 
     pub fn set_contains(&mut self, this_id: ObjectId, elem_id: ObjectId) -> bool {
         self.ensure_set(this_id);
         self.gc_suppress += 1;
-        let mut set = self.native_sets.remove(&this_id).unwrap();
-        let result = set.find_index(self, elem_id).is_some();
-        self.native_sets.insert(this_id, set);
+        let mut coll = self.take_coll(this_id, CollKind::Set);
+        let result = coll.set_find_index(self, elem_id).is_some();
         self.gc_suppress -= 1;
+        self.put_coll(this_id, coll);
         result
     }
 
     pub fn set_remove(&mut self, this_id: ObjectId, elem_id: ObjectId) -> bool {
         self.ensure_set(this_id);
         self.gc_suppress += 1;
-        let mut set = self.native_sets.remove(&this_id).unwrap();
-        let (removed, removed_idx) = set.remove(self, elem_id);
-        let len = set.entries.len();
-        let tail = removed_idx == Some(len);
-        let entries = if removed && !tail { set.entries.clone() } else { Vec::new() };
-        self.native_sets.insert(this_id, set);
+        let mut coll = self.take_coll(this_id, CollKind::Set);
+        let (removed, _) = coll.set_remove_state(self, elem_id);
         self.gc_suppress -= 1;
-        if removed {
-            if tail {
-                if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
-                    fields.insert("_size".to_string(), len as u32);
-                    fields.remove(&format!("elem_{}", len));
-                }
-            } else {
-                self.sync_set_fields(this_id, &entries);
-            }
-        }
+        self.put_coll(this_id, coll);
         removed
     }
 
     pub fn set_first(&mut self, this_id: ObjectId) -> Option<ObjectId> {
         self.ensure_set(this_id);
-        self.native_sets.get(&this_id).unwrap().entries.first().copied()
+        self.heap.coll(this_id).and_then(|c| c.elems.first().copied())
     }
 
     pub fn set_last(&mut self, this_id: ObjectId) -> Option<ObjectId> {
         self.ensure_set(this_id);
-        self.native_sets.get(&this_id).unwrap().entries.last().copied()
+        self.heap.coll(this_id).and_then(|c| c.elems.last().copied())
     }
 
     pub fn set_poll_first(&mut self, this_id: ObjectId) -> Option<ObjectId> {
@@ -3309,45 +3285,29 @@ impl Vm {
 
     fn set_poll(&mut self, this_id: ObjectId, first: bool) -> Option<ObjectId> {
         self.ensure_set(this_id);
-        self.gc_suppress += 1;
-        let mut set = self.native_sets.remove(&this_id).unwrap();
-        let polled = if set.entries.is_empty() {
-            None
-        } else {
-            let idx = if first { 0 } else { set.entries.len() - 1 };
-            let elem = set.entries.remove(idx);
-            set.entry_hashes.remove(idx);
-            set.rebuild_buckets();
-            set.miss_hashes.clear();
-            Some(elem)
-        };
-        let len = set.entries.len();
-        let entries = if polled.is_some() && first { set.entries.clone() } else { Vec::new() };
-        self.native_sets.insert(this_id, set);
-        self.gc_suppress -= 1;
-        if polled.is_some() {
-            if first {
-                self.sync_set_fields(this_id, &entries);
-            } else if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
-                fields.insert("_size".to_string(), len as u32);
-                fields.remove(&format!("elem_{}", len));
-            }
+        let coll = self.heap.coll_mut(this_id)?;
+        if coll.elems.is_empty() {
+            return None;
         }
-        polled
+        let idx = if first { 0 } else { coll.elems.len() - 1 };
+        let elem = coll.elems.remove(idx);
+        if idx < coll.entry_hashes.len() {
+            coll.entry_hashes.remove(idx);
+        }
+        coll.rebuild_buckets();
+        coll.miss_hashes.clear();
+        Some(elem)
     }
 
     pub fn set_size(&mut self, this_id: ObjectId) -> usize {
         self.ensure_set(this_id);
-        self.native_sets.get(&this_id).unwrap().entries.len()
+        self.heap.coll(this_id).map_or(0, |c| c.elems.len())
     }
 
     pub fn set_clear(&mut self, this_id: ObjectId) {
-        if let Some(set) = self.native_sets.get_mut(&this_id) {
-            set.clear();
-        }
-        if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(this_id) {
-            fields.clear();
-            fields.insert("_size".to_string(), 0);
+        self.ensure_set(this_id);
+        if let Some(coll) = self.heap.coll_mut(this_id) {
+            coll.set_clear_state();
         }
     }
 

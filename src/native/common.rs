@@ -28,25 +28,18 @@ pub fn get_file_path_id(vm: &Vm, this_id: u32) -> Option<u32> {
 }
 
 pub fn map_key_index(vm: &Vm, this_id: u32, key_id: u32) -> Option<u32> {
-    if let Some(map) = vm.native_maps.get(&this_id) {
-        for (idx, &(k, _)) in map.entries.iter().enumerate() {
-            if objects_equal(vm, k, key_id) {
+    let coll = vm.heap.coll(this_id)?;
+    let is_identity = coll.is_identity || match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => class_name.contains("IdentityHashMap"),
+        _ => false,
+    };
+    for (idx, &k) in coll.keys.iter().enumerate() {
+        if is_identity {
+            if k == key_id {
                 return Some(idx as u32);
             }
-        }
-        return None;
-    }
-    if let Some(DalvikObject::Instance { class_name, fields }) = vm.heap.get(this_id) {
-        let is_identity = class_name.contains("IdentityHashMap");
-        let size = fields.get("_size").copied().unwrap_or(0);
-        for i in 0..size {
-            if is_identity {
-                if fields.get(&format!("key_{}", i)).copied() == Some(key_id) {
-                    return Some(i);
-                }
-            } else if fields.get(&format!("key_{}", i)).map_or(false, |&k| objects_equal(vm, k, key_id)) {
-                return Some(i);
-            }
+        } else if objects_equal(vm, k, key_id) {
+            return Some(idx as u32);
         }
     }
     None

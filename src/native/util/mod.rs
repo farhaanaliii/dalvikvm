@@ -148,12 +148,10 @@ fn merge_sort_objects(vm: &mut Vm, comp_id: u32, arr: &mut [u32]) {
 }
 
 fn sort_list(vm: &mut Vm, list_id: u32, comp_id: u32) {
-    if let Some(set) = vm.native_sets.get(&list_id) {
-        let mut entries = set.entries.clone();
+    if vm.heap.coll_is_set(list_id) {
+        let mut entries = vm.heap.coll_elems(list_id).unwrap_or_default();
         merge_sort_objects(vm, comp_id, &mut entries);
-        if let Some(state) = vm.native_sets.get_mut(&list_id) {
-            state.clear();
-        }
+        vm.set_clear(list_id);
         vm.set_extend_exact(list_id, &entries);
         return;
     }
@@ -164,22 +162,11 @@ fn sort_list(vm: &mut Vm, list_id: u32, comp_id: u32) {
 
 fn collection_elements(vm: &Vm, coll_id: u32) -> Vec<u32> {
     let coll_id = resolve_view(vm, coll_id);
-    if let Some(state) = vm.native_sets.get(&coll_id) {
-        return state.entries.clone();
-    }
     vm.heap.coll_elems(coll_id).unwrap_or_default()
 }
 
 fn map_entries(vm: &Vm, map_id: u32) -> Vec<(u32, u32)> {
-    let map_id = resolve_view(vm, map_id);
-    if let Some(state) = vm.native_maps.get(&map_id) {
-        return state.entries.clone();
-    }
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(map_id) {
-        let size = fields.get("_size").copied().unwrap_or(0);
-        return (0..size).map(|i| (fields.get(&format!("key_{}", i)).copied().unwrap_or(0), fields.get(&format!("val_{}", i)).copied().unwrap_or(0))).collect();
-    }
-    Vec::new()
+    vm.heap.map_entries(resolve_view(vm, map_id))
 }
 
 fn is_dex_map_receiver(vm: &Vm, map_id: u32) -> bool {
@@ -605,14 +592,7 @@ fn check_modifiable(ctx: &NativeContext) -> Option<String> {
 
 fn collection_is_backed(vm: &Vm, coll_id: u32) -> bool {
     let coll_id = resolve_view(vm, coll_id);
-    if vm.native_sets.contains_key(&coll_id) || vm.native_maps.contains_key(&coll_id) {
-        return true;
-    }
-    match vm.heap.get(coll_id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.contains_key("_size"),
-        Some(DalvikObject::Array { .. }) => true,
-        _ => false,
-    }
+    vm.heap.coll_is_backed(coll_id) || matches!(vm.heap.get(coll_id), Some(DalvikObject::Array { .. }))
 }
 
 fn has_dex_method(vm: &Vm, id: u32, name: &str) -> bool {
@@ -624,21 +604,11 @@ fn has_dex_method(vm: &Vm, id: u32, name: &str) -> bool {
 
 fn get_collection_items(vm: &mut Vm, coll_id: u32) -> Vec<u32> {
     let coll_id = resolve_view(vm, coll_id);
-    if let Some(set) = vm.native_sets.get(&coll_id) {
-        return set.entries.clone();
+    if let Some(elems) = vm.heap.coll_elems(coll_id) {
+        return elems;
     }
     let mut items = Vec::new();
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(coll_id) {
-        if fields.contains_key("_size") {
-            let size = fields.get("_size").copied().unwrap_or(0);
-            for i in 0..size {
-                if let Some(&val) = fields.get(&format!("elem_{}", i)) {
-                    items.push(val);
-                }
-            }
-            return items;
-        }
-    } else if let Some(DalvikObject::Array {
+    if let Some(DalvikObject::Array {
         data: ArrayData::Object(obj_ids),
         ..
     }) = vm.heap.get(coll_id)
@@ -2814,7 +2784,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                             }
                         }
                         ctx.vm.ensure_map(arg);
-                        let pairs: Vec<(u32, u32)> = ctx.vm.native_maps.get(&arg).map(|m| m.entries.clone()).unwrap_or_default();
+                        let pairs: Vec<(u32, u32)> = ctx.vm.heap.map_entries(arg);
                         for (k, v) in pairs {
                             ctx.vm.map_put(this_id, k, v);
                         }
@@ -2838,11 +2808,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/TreeMap", "firstKey") | ("java/util/TreeMap", "lastKey") => {
             let this_id = ctx.this();
             ctx.vm.ensure_map(this_id);
-            let key = ctx.vm.native_maps.get(&this_id).and_then(|m| {
+            let key = ctx.vm.heap.coll(this_id).and_then(|c| {
                 if ctx.method == "firstKey" {
-                    m.entries.first().map(|e| e.0)
+                    c.keys.first().copied()
                 } else {
-                    m.entries.last().map(|e| e.0)
+                    c.keys.last().copied()
                 }
             });
             Some(Ok(key.map(|k| k as u64)))
@@ -2850,13 +2820,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/TreeMap", "firstEntry") | ("java/util/TreeMap", "lastEntry") => {
             let this_id = ctx.this();
             ctx.vm.ensure_map(this_id);
-            let pair = ctx.vm.native_maps.get(&this_id).and_then(|m| {
-                if ctx.method == "firstEntry" {
-                    m.entries.first().copied()
-                } else {
-                    m.entries.last().copied()
-                }
-            });
+            let pairs = ctx.vm.heap.map_entries(this_id);
+            let pair = if ctx.method == "firstEntry" { pairs.first().copied() } else { pairs.last().copied() };
             let entry_id = pair.map(|(k, v)| {
                 let mut efields = crate::fast_hash::FastHashMap::default();
                 efields.insert("key".to_string(), k);
@@ -3106,11 +3071,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/jar/Attributes", "entrySet") => {
             let this_id = ctx.this();
             ctx.vm.ensure_map(this_id);
-            let pairs: Vec<(u32, u32)> = if let Some(map) = ctx.vm.native_maps.get(&this_id) {
-                map.entries.clone()
-            } else {
-                Vec::new()
-            };
+            let pairs: Vec<(u32, u32)> = ctx.vm.heap.map_entries(this_id);
             let mut entry_ids = Vec::with_capacity(pairs.len());
             for (k, v) in pairs {
                 let mut efields = crate::fast_hash::FastHashMap::default();
@@ -3156,11 +3117,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
             } else {
                 ctx.vm.ensure_map(this_id);
-                if let Some(map) = ctx.vm.native_maps.get(&this_id) {
-                    map.entries.iter().map(|&(k, _)| k).collect()
-                } else {
-                    Vec::new()
-                }
+                ctx.vm.heap.coll(this_id).map(|c| c.keys.clone()).unwrap_or_default()
             };
             let mut set_fields = crate::fast_hash::FastHashMap::default();
             set_fields.insert("map_id".to_string(), this_id);
@@ -3292,11 +3249,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 return Some(Ok(None));
             }
             ctx.vm.ensure_map(this_id);
-            let pairs: Vec<(u32, u32)> = if let Some(map) = ctx.vm.native_maps.get(&this_id) {
-                map.entries.clone()
-            } else {
-                Vec::new()
-            };
+            let pairs: Vec<(u32, u32)> = ctx.vm.heap.map_entries(this_id);
             for (k, v) in pairs {
                 if let Err(e) = invoke_instance_method(ctx.vm, consumer_id, "accept", &[k, v]) {
                     return Some(Err(e));
@@ -3899,11 +3852,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
             } else {
                 ctx.vm.ensure_map(this_id);
-                if let Some(map) = ctx.vm.native_maps.get(&this_id) {
-                    map.entries.iter().map(|&(_, v)| v).collect()
-                } else {
-                    Vec::new()
-                }
+                ctx.vm.heap.coll(this_id).map(|c| c.vals.clone()).unwrap_or_default()
             };
             let mut sfields = crate::fast_hash::FastHashMap::default();
             for (n, v) in vals.iter().enumerate() {
@@ -4445,7 +4394,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             let item_id = ctx.arg(1);
-            let is_set = ctx.class.contains("Set") || ctx.vm.native_sets.contains_key(&this_id);
+            let is_set = ctx.class.contains("Set") || ctx.vm.heap.coll_is_set(this_id);
             if is_set {
                 let added = ctx.vm.set_add(this_id, item_id);
                 if ctx.class == "java/util/TreeSet" {
@@ -4826,7 +4775,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 _ => String::new(),
             };
             let template_add_all = matches!(ctx.class, "java/util/Collection" | "java/util/AbstractCollection" | "java/util/AbstractSet" | "java/util/Set");
-            if insert_idx.is_none() && template_add_all && !receiver_class.starts_with("java/") && !ctx.vm.native_sets.contains_key(&this_id) {
+            if insert_idx.is_none() && template_add_all && !receiver_class.starts_with("java/") && !ctx.vm.heap.coll_is_set(this_id) {
                 let mut changed = false;
                 for item in items_to_add {
                     match invoke_instance_method(ctx.vm, this_id, "add", &[item]) {
@@ -4840,7 +4789,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
                 return Some(Ok(Some(if changed { 1 } else { 0 })));
             }
-            let is_set = ctx.class.contains("Set") || ctx.vm.native_sets.contains_key(&this_id);
+            let is_set = ctx.class.contains("Set") || ctx.vm.heap.coll_is_set(this_id);
             if is_set {
                 let mut changed = false;
                 for item in items_to_add {
@@ -4988,7 +4937,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/PriorityQueue", "contains") => {
             let this_id = ctx.this();
             let target_id = ctx.arg(1);
-            if ctx.class.contains("Set") || ctx.vm.native_sets.contains_key(&this_id) {
+            if ctx.class.contains("Set") || ctx.vm.heap.coll_is_set(this_id) {
                 let contains = ctx.vm.set_contains(this_id, target_id);
                 return Some(Ok(Some(if contains { 1 } else { 0 })));
             }
@@ -5176,7 +5125,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/PriorityQueue", "size")
         | ("java/util/concurrent/ConcurrentLinkedQueue", "size") => {
             let this_id = ctx.this();
-            if ctx.class.contains("Set") || ctx.vm.native_sets.contains_key(&this_id) {
+            if ctx.class.contains("Set") || ctx.vm.heap.coll_is_set(this_id) {
                 return Some(Ok(Some(ctx.vm.set_size(this_id) as u64)));
             }
             if let Some(DalvikObject::Instance { class_name, fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -5215,7 +5164,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             if let Some(e) = check_modifiable(ctx) {
                 return Some(Err(e));
             }
-            if !is_index && (ctx.class.contains("Set") || ctx.vm.native_sets.contains_key(&this_id)) {
+            if !is_index && (ctx.class.contains("Set") || ctx.vm.heap.coll_is_set(this_id)) {
                 let removed = ctx.vm.set_remove(this_id, arg1);
                 return Some(Ok(Some(if removed { 1 } else { 0 })));
             }
@@ -5423,7 +5372,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/PriorityQueue", "isEmpty")
         | ("java/util/concurrent/ConcurrentLinkedQueue", "isEmpty") => {
             let this_id = ctx.this();
-            if ctx.class.contains("Set") || ctx.vm.native_sets.contains_key(&this_id) {
+            if ctx.class.contains("Set") || ctx.vm.heap.coll_is_set(this_id) {
                 return Some(Ok(Some(if ctx.vm.set_size(this_id) == 0 { 1 } else { 0 })));
             }
             if let Some(DalvikObject::Instance { class_name, fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -5457,7 +5406,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             if let Some(e) = check_modifiable(ctx) {
                 return Some(Err(e));
             }
-            if ctx.class.contains("Set") || ctx.vm.native_sets.contains_key(&this_id) {
+            if ctx.class.contains("Set") || ctx.vm.heap.coll_is_set(this_id) {
                 ctx.vm.set_clear(this_id);
                 return Some(Ok(None));
             }
@@ -5677,17 +5626,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 let target_id = fields.get("target").copied().unwrap_or(0);
                 let cursor = fields.get("cursor").copied().unwrap_or(0);
-                if let Some(set) = ctx.vm.native_sets.get(&target_id) {
-                    return Some(Ok(Some(if (cursor as usize) < set.entries.len() { 1 } else { 0 })));
-                }
-                if let Some(DalvikObject::Instance {
-                    fields: target_fields,
-                    ..
-                }) = ctx.vm.heap.get(target_id)
-                {
-                    let size = target_fields.get("_size").copied().unwrap_or(0);
-                    return Some(Ok(Some(if cursor < size { 1 } else { 0 })));
-                }
+                let size = ctx.vm.heap.coll_len(target_id).unwrap_or(0) as u32;
+                return Some(Ok(Some(if cursor < size { 1 } else { 0 })));
             }
             Some(Ok(Some(0)))
         }
@@ -5713,22 +5653,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 let cursor = fields.get("cursor").copied().unwrap_or(0);
                 match fields.get_mut("cursor") { Some(v) => *v = cursor + 1, None => { fields.insert("cursor".to_string(), cursor + 1); } }
                 match fields.get_mut("lastret") { Some(v) => *v = cursor, None => { fields.insert("lastret".to_string(), cursor); } }
-                if let Some(set) = ctx.vm.native_sets.get(&target_id) {
-                    if let Some(&val) = set.entries.get(cursor as usize) {
-                        return Some(Ok(Some(val as u64)));
-                    }
-                }
-                if let Some(DalvikObject::Instance {
-                    fields: target_fields,
-                    ..
-                }) = ctx.vm.heap.get(target_id)
-                {
-                    let val = target_fields
-                        .get(&format!("elem_{}", cursor))
-                        .copied()
-                        .unwrap_or(0);
-                    return Some(Ok(Some(val as u64)));
-                }
+                let val = ctx.vm.heap.coll_get(target_id, cursor as usize).unwrap_or(0);
+                return Some(Ok(Some(val as u64)));
             }
             Some(Ok(Some(0)))
         }
@@ -5842,8 +5768,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     Some(DalvikObject::Instance { fields, .. }) => fields.get("map_id").copied().unwrap_or(0),
                     _ => 0,
                 };
-                if let Some(set) = ctx.vm.native_sets.get(&target_id) {
-                    if let Some(&elem) = set.entries.get(remove_idx as usize) {
+                if ctx.vm.heap.coll_is_set(target_id) {
+                    if let Some(elem) = ctx.vm.heap.coll_get(target_id, remove_idx as usize) {
                         if view_map_id != 0 {
                             let key = match ctx.vm.heap.get(elem) {
                                 Some(DalvikObject::Instance { fields, .. }) => fields.get("key").copied().unwrap_or(elem),
@@ -5853,8 +5779,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         }
                         ctx.vm.set_remove(target_id, elem);
                     }
-                } else if let Some(map) = ctx.vm.native_maps.get(&target_id) {
-                    if let Some(&(key, _)) = map.entries.get(remove_idx as usize) {
+                } else if ctx.vm.heap.coll_is_map(target_id) {
+                    if let Some(key) = ctx.vm.heap.coll(target_id).and_then(|c| c.keys.get(remove_idx as usize).copied()) {
                         ctx.vm.map_remove(target_id, key);
                     }
                 } else {
@@ -5864,7 +5790,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     };
                     if remove_idx < size {
                         if view_map_id != 0 {
-                            let found_key = ctx.vm.native_maps.get(&view_map_id).and_then(|m| m.entries.iter().find(|&&(_, v)| v == removed_val).map(|&(k, _)| k));
+                            let found_key = ctx.vm.heap.map_entries(view_map_id).iter().find(|&&(_, v)| v == removed_val).map(|&(k, _)| k);
                             if let Some(key) = found_key {
                                 ctx.vm.map_remove(view_map_id, key);
                             }
