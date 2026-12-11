@@ -1688,17 +1688,26 @@ impl CollState {
         vm.key_compare(self.comparator, a, b)
     }
 
-    fn map_sorted_index(&self, vm: &mut Vm, key: u32) -> Option<usize> {
-        for (idx, &k) in self.keys.iter().enumerate() {
-            let ord = self.map_compare_keys(vm, k, key);
+    fn map_sorted_search(&self, vm: &mut Vm, key: u32) -> Result<usize, usize> {
+        let mut lo = 0usize;
+        let mut hi = self.keys.len();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let ord = self.map_compare_keys(vm, self.keys[mid], key);
             if ord == 0 {
-                return Some(idx);
+                return Ok(mid);
             }
-            if ord > 0 {
-                return None;
+            if ord < 0 {
+                lo = mid + 1;
+            } else {
+                hi = mid;
             }
         }
-        None
+        Err(lo)
+    }
+
+    fn map_sorted_index(&self, vm: &mut Vm, key: u32) -> Option<usize> {
+        self.map_sorted_search(vm, key).ok()
     }
 
     pub fn map_get_index(&self, vm: &mut Vm, key: u32) -> Option<usize> {
@@ -1742,17 +1751,10 @@ impl CollState {
 
     fn map_insert_new_hashed(&mut self, vm: &mut Vm, key: u32, val: u32, hash: u32) -> usize {
         if self.sorted {
-            let mut pos = self.keys.len();
-            for (idx, &k) in self.keys.iter().enumerate() {
-                if self.map_compare_keys(vm, k, key) > 0 {
-                    pos = idx;
-                    break;
-                }
-            }
+            let pos = self.map_sorted_search(vm, key).unwrap_or_else(|pos| pos);
             self.keys.insert(pos, key);
             self.vals.insert(pos, val);
             self.entry_hashes.insert(pos, hash);
-            self.rebuild_buckets();
             return pos;
         }
         let idx = self.keys.len();
@@ -1823,7 +1825,6 @@ impl CollState {
                 self.keys.remove(idx);
                 self.vals.remove(idx);
                 self.entry_hashes.remove(idx);
-                self.rebuild_buckets();
                 return (Some(old_val), Some(idx));
             }
             let old_hash = self.entry_hashes[idx];
@@ -1889,17 +1890,26 @@ impl CollState {
         vm.key_compare(self.comparator, a, b)
     }
 
-    fn set_sorted_index(&self, vm: &mut Vm, elem: u32) -> Option<usize> {
-        for (idx, &item) in self.elems.iter().enumerate() {
-            let ord = self.set_compare_elems(vm, item, elem);
+    fn set_sorted_search(&self, vm: &mut Vm, elem: u32) -> Result<usize, usize> {
+        let mut lo = 0usize;
+        let mut hi = self.elems.len();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let ord = self.set_compare_elems(vm, self.elems[mid], elem);
             if ord == 0 {
-                return Some(idx);
+                return Ok(mid);
             }
-            if ord > 0 {
-                return None;
+            if ord < 0 {
+                lo = mid + 1;
+            } else {
+                hi = mid;
             }
         }
-        None
+        Err(lo)
+    }
+
+    fn set_sorted_index(&self, vm: &mut Vm, elem: u32) -> Option<usize> {
+        self.set_sorted_search(vm, elem).ok()
     }
 
     pub fn set_get_index(&self, vm: &mut Vm, elem: u32) -> Option<usize> {
@@ -1943,16 +1953,9 @@ impl CollState {
 
     fn set_insert_new_hashed(&mut self, vm: &mut Vm, elem: u32, hash: u32) -> usize {
         if self.sorted {
-            let mut pos = self.elems.len();
-            for (idx, &item) in self.elems.iter().enumerate() {
-                if self.set_compare_elems(vm, item, elem) > 0 {
-                    pos = idx;
-                    break;
-                }
-            }
+            let pos = self.set_sorted_search(vm, elem).unwrap_or_else(|pos| pos);
             self.elems.insert(pos, elem);
             self.entry_hashes.insert(pos, hash);
-            self.rebuild_buckets();
             return pos;
         }
         let idx = self.elems.len();
@@ -1997,7 +2000,6 @@ impl CollState {
             if self.sorted {
                 self.elems.remove(idx);
                 self.entry_hashes.remove(idx);
-                self.rebuild_buckets();
                 return (true, Some(idx));
             }
             let old_hash = self.entry_hashes[idx];
@@ -3099,8 +3101,20 @@ impl Vm {
         if needs_hashes {
             self.gc_suppress += 1;
             coll.entry_hashes = coll.keys.clone().iter().map(|&key| coll.map_hash_key(self, key)).collect();
+            if coll.sorted {
+                let mut order: Vec<usize> = (0..coll.keys.len()).collect();
+                order.sort_by(|&a, &b| coll.map_compare_keys(self, coll.keys[a], coll.keys[b]).cmp(&0));
+                let keys = std::mem::take(&mut coll.keys);
+                let vals = std::mem::take(&mut coll.vals);
+                let hashes = std::mem::take(&mut coll.entry_hashes);
+                coll.keys = order.iter().map(|&i| keys[i]).collect();
+                coll.vals = order.iter().map(|&i| vals[i]).collect();
+                coll.entry_hashes = order.iter().map(|&i| hashes[i]).collect();
+                coll.buckets.clear();
+            } else {
+                coll.rebuild_buckets();
+            }
             self.gc_suppress -= 1;
-            coll.rebuild_buckets();
         }
         coll.ensured = true;
         self.put_coll(id, coll);
@@ -3142,8 +3156,18 @@ impl Vm {
         if needs_hashes {
             self.gc_suppress += 1;
             coll.entry_hashes = coll.elems.clone().iter().map(|&elem| coll.set_hash_elem(self, elem)).collect();
+            if coll.sorted {
+                let mut order: Vec<usize> = (0..coll.elems.len()).collect();
+                order.sort_by(|&a, &b| coll.set_compare_elems(self, coll.elems[a], coll.elems[b]).cmp(&0));
+                let elems = std::mem::take(&mut coll.elems);
+                let hashes = std::mem::take(&mut coll.entry_hashes);
+                coll.elems = order.iter().map(|&i| elems[i]).collect();
+                coll.entry_hashes = order.iter().map(|&i| hashes[i]).collect();
+                coll.buckets.clear();
+            } else {
+                coll.rebuild_buckets();
+            }
             self.gc_suppress -= 1;
-            coll.rebuild_buckets();
         }
         coll.ensured = true;
         self.put_coll(id, coll);
@@ -3175,11 +3199,11 @@ impl Vm {
             return crate::interp::invoke_instance_method(self, comparator, "compare", &[a, b]).map(|v| v as u32 as i32).unwrap_or(0);
         }
         let pair = match (self.heap.get(a), self.heap.get(b)) {
-            (Some(DalvikObject::String(x)), Some(DalvikObject::String(y))) => Some((x.clone(), y.clone())),
+            (Some(DalvikObject::String(x)), Some(DalvikObject::String(y))) => Some(x.cmp(y)),
             _ => None,
         };
-        if let Some((x, y)) = pair {
-            return match x.cmp(&y) {
+        if let Some(ord) = pair {
+            return match ord {
                 std::cmp::Ordering::Less => -1,
                 std::cmp::Ordering::Equal => 0,
                 std::cmp::Ordering::Greater => 1,
@@ -3412,7 +3436,9 @@ impl Vm {
         if idx < coll.entry_hashes.len() {
             coll.entry_hashes.remove(idx);
         }
-        coll.rebuild_buckets();
+        if !coll.sorted {
+            coll.rebuild_buckets();
+        }
         Some(elem)
     }
 
