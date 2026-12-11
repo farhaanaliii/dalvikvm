@@ -633,6 +633,18 @@ fn get_collection_items(vm: &mut Vm, coll_id: u32) -> Vec<u32> {
 
 fn list_search(vm: &mut Vm, this_id: u32, target_id: u32, reverse: bool) -> Option<i32> {
     let id = resolve_view(vm, this_id);
+    if let Some(DalvikObject::String(target)) = vm.heap.get(target_id) {
+        let target = target.as_str();
+        let elems = &vm.heap.coll(id)?.elems;
+        for step in 0..elems.len() {
+            let idx = if reverse { elems.len() - 1 - step } else { step };
+            let val = elems[idx];
+            if val == target_id || vm.heap.get_string(val) == Some(target) {
+                return Some(idx as i32);
+            }
+        }
+        return Some(-1);
+    }
     let len = vm.heap.coll(id)?.elems.len();
     for step in 0..len {
         let idx = if reverse { len - 1 - step } else { step };
