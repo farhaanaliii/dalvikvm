@@ -3400,11 +3400,7 @@ impl Vm {
     }
 
     pub fn map_put(&mut self, this_id: ObjectId, key_id: ObjectId, val_id: ObjectId) -> Option<ObjectId> {
-        if let Some(found) = self.coll_string_lookup(this_id, key_id, CollKind::Map) {
-            let hash = match found {
-                Some(_) => 0,
-                None => self.heap.string_meta(key_id).expect("string key meta").1 as u32,
-            };
+        if let Some((found, hash)) = self.coll_string_lookup_hashed(this_id, key_id, CollKind::Map) {
             if let Some(coll) = self.heap.coll_mut(this_id) {
                 return match found {
                     Some(idx) => {
@@ -3433,19 +3429,25 @@ impl Vm {
     }
 
     pub fn map_put_if_absent(&mut self, this_id: ObjectId, key_id: ObjectId, val_id: ObjectId) -> Option<ObjectId> {
-        if let Some(found) = self.coll_string_lookup(this_id, key_id, CollKind::Map) {
-            match found {
-                Some(idx) => return self.heap.coll(this_id).and_then(|coll| coll.vals.get(idx).copied()),
-                None => {
-                    let hash = self.heap.string_meta(key_id).expect("string key meta").1 as u32;
-                    if let Some(coll) = self.heap.coll_mut(this_id) {
-                        let idx = coll.keys.len();
-                        coll.keys.push(key_id);
-                        coll.vals.push(val_id);
-                        coll.bucket_push(hash, idx);
-                        coll.entry_hashes.push(hash);
-                        return None;
+        if let Some(hash) = self.heap.string_meta(key_id).map(|meta| meta.1 as u32) {
+            let key_str = match self.heap.get(key_id) {
+                Some(DalvikObject::String(s)) => Some(s.as_str()),
+                _ => self.heap.get_string(key_id),
+            };
+            if let (Some(key_str), Some(coll)) = (key_str, self.heap.coll(this_id)) {
+                match self.coll_string_lookup_in(coll, key_id, key_str, hash, CollKind::Map) {
+                    Some(Some(idx)) => return coll.vals.get(idx).copied(),
+                    Some(None) => {
+                        if let Some(coll) = self.heap.coll_mut(this_id) {
+                            let idx = coll.keys.len();
+                            coll.keys.push(key_id);
+                            coll.vals.push(val_id);
+                            coll.bucket_push(hash, idx);
+                            coll.entry_hashes.push(hash);
+                            return None;
+                        }
                     }
+                    None => {}
                 }
             }
         }
@@ -3459,13 +3461,17 @@ impl Vm {
     }
 
     fn coll_string_lookup(&mut self, this_id: ObjectId, key_id: ObjectId, kind: CollKind) -> Option<Option<usize>> {
+        self.coll_string_lookup_hashed(this_id, key_id, kind).map(|(found, _)| found)
+    }
+
+    fn coll_string_lookup_hashed(&mut self, this_id: ObjectId, key_id: ObjectId, kind: CollKind) -> Option<(Option<usize>, u32)> {
         let hash = self.heap.string_meta(key_id)?.1 as u32;
         let key_str = match self.heap.get(key_id) {
             Some(DalvikObject::String(s)) => s.as_str(),
             _ => self.heap.get_string(key_id)?,
         };
         let coll = self.heap.coll(this_id)?;
-        self.coll_string_lookup_in(coll, key_id, key_str, hash, kind)
+        self.coll_string_lookup_in(coll, key_id, key_str, hash, kind).map(|found| (found, hash))
     }
 
     fn coll_string_lookup_in(&self, coll: &CollState, key_id: ObjectId, key_str: &str, hash: u32, kind: CollKind) -> Option<Option<usize>> {
@@ -3570,11 +3576,10 @@ impl Vm {
     }
 
     pub fn set_add(&mut self, this_id: ObjectId, elem_id: ObjectId) -> bool {
-        if let Some(found) = self.coll_string_lookup(this_id, elem_id, CollKind::Set) {
+        if let Some((found, hash)) = self.coll_string_lookup_hashed(this_id, elem_id, CollKind::Set) {
             if found.is_some() {
                 return false;
             }
-            let hash = self.heap.string_meta(elem_id).expect("string elem meta").1 as u32;
             if let Some(coll) = self.heap.coll_mut(this_id) {
                 let idx = coll.elems.len();
                 coll.elems.push(elem_id);
