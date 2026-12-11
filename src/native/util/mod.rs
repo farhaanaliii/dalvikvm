@@ -573,6 +573,10 @@ fn deep_array_string(vm: &mut Vm, arr_id: u32, seen: &mut Vec<u32>) -> String {
 }
 
 fn resolve_view(vm: &Vm, id: u32) -> u32 {
+    if !vm.heap.has_object_flag(id, 4) {
+        return id;
+    }
+
     let mut current = id;
     while let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(current) {
         match fields.get("_view_of") {
@@ -3749,6 +3753,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 fields.insert("_unmodifiable".to_string(), 1);
             }
             let id = ctx.vm.heap.alloc(DalvikObject::Instance { class_name, fields: fields.into() });
+            ctx.vm.heap.set_object_flag(id, 4);
             Some(Ok(Some(id as u64)))
         }
         ("java/util/Collections", "singletonList") => {

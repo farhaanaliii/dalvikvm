@@ -140,6 +140,10 @@ pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>)
 }
 
 fn resolve_view_id(vm: &Vm, mut id: u32) -> u32 {
+    if !vm.heap.has_object_flag(id, 4) {
+        return id;
+    }
+
     for _ in 0..16 {
         match vm.heap.get(id) {
             Some(DalvikObject::Instance { fields, .. }) => {
@@ -481,6 +485,7 @@ fn fast_unmodifiable_list(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Stri
         class_name: crate::vm::intern_class_name("Ljava/util/Collections$UnmodifiableList;"),
         fields: fields.into(),
     });
+    vm.heap.set_object_flag(id, 4);
     Ok(Some(id as u64))
 }
 
