@@ -1688,6 +1688,49 @@ fn execute_method_internal(
                     frame.set_wide(insn.va, (a % b).to_bits());
                 }
 
+                Opcode::AddLitIfEq
+                | Opcode::AddLitIfNe
+                | Opcode::AddLitIfLt
+                | Opcode::AddLitIfGe
+                | Opcode::AddLitIfGt
+                | Opcode::AddLitIfLe
+                | Opcode::AddLitIfEqz
+                | Opcode::AddLitIfNez
+                | Opcode::AddLitIfLtz
+                | Opcode::AddLitIfGez
+                | Opcode::AddLitIfGtz
+                | Opcode::AddLitIfLez => {
+                    let a = (frame.get_reg(insn.vb) as i32).wrapping_add(insn.literal as i32);
+                    frame.set_reg(insn.va, a as u32);
+                    let taken = match insn.opcode {
+                        Opcode::AddLitIfEq => a == frame.get_reg(insn.vc) as i32,
+                        Opcode::AddLitIfNe => a != frame.get_reg(insn.vc) as i32,
+                        Opcode::AddLitIfLt => a < frame.get_reg(insn.vc) as i32,
+                        Opcode::AddLitIfGe => a >= frame.get_reg(insn.vc) as i32,
+                        Opcode::AddLitIfGt => a > frame.get_reg(insn.vc) as i32,
+                        Opcode::AddLitIfLe => a <= frame.get_reg(insn.vc) as i32,
+                        Opcode::AddLitIfEqz => a == 0,
+                        Opcode::AddLitIfNez => a != 0,
+                        Opcode::AddLitIfLtz => a < 0,
+                        Opcode::AddLitIfGez => a >= 0,
+                        Opcode::AddLitIfGtz => a > 0,
+                        _ => a <= 0,
+                    };
+                    if taken {
+                        if insn.result_kind & 32 != 0 {
+                            gc_counter -= 1;
+                            if gc_counter == 0 {
+                                gc_counter = 1024;
+                                vm.maybe_collect();
+                            }
+                        }
+                        insn_idx = insn.index as usize;
+                    } else {
+                        insn_idx += 2;
+                    }
+                    continue;
+                }
+
                 Opcode::AddIntLit16 => {
                     let a = frame.get_reg(insn.vb) as i32;
                     frame.set_reg(insn.va, a.wrapping_add(insn.literal as i32) as u32);

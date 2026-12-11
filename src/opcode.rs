@@ -222,6 +222,18 @@ pub enum Opcode {
     ShlIntLit8 = 0xe0,
     ShrIntLit8 = 0xe1,
     UshrIntLit8 = 0xe2,
+    AddLitIfEq = 0xe3,
+    AddLitIfNe = 0xe4,
+    AddLitIfLt = 0xe5,
+    AddLitIfGe = 0xe6,
+    AddLitIfGt = 0xe7,
+    AddLitIfLe = 0xe8,
+    AddLitIfEqz = 0xe9,
+    AddLitIfNez = 0xea,
+    AddLitIfLtz = 0xeb,
+    AddLitIfGez = 0xec,
+    AddLitIfGtz = 0xed,
+    AddLitIfLez = 0xee,
 }
 
 impl Opcode {
@@ -893,6 +905,8 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
                 .with_idx(meth_idx)
                 .with_range(count, start_reg))
         }
+
+        _ => Err("fused opcode has no dex encoding".to_string()),
     }
 }
 
@@ -1052,13 +1066,25 @@ pub fn describe_insn(dex: &DexFile, insn: &DecodedInsn) -> String {
         | Opcode::IfLt
         | Opcode::IfGe
         | Opcode::IfGt
-        | Opcode::IfLe => format!("v{}, v{}, {:+}", insn.va, insn.vb, insn.literal),
+        | Opcode::IfLe
+        | Opcode::AddLitIfEq
+        | Opcode::AddLitIfNe
+        | Opcode::AddLitIfLt
+        | Opcode::AddLitIfGe
+        | Opcode::AddLitIfGt
+        | Opcode::AddLitIfLe => format!("v{}, v{}, {:+}", insn.va, insn.vc, insn.literal),
         Opcode::IfEqz
         | Opcode::IfNez
         | Opcode::IfLtz
         | Opcode::IfGez
         | Opcode::IfGtz
-        | Opcode::IfLez => format!("v{}, {:+}", insn.va, insn.literal),
+        | Opcode::IfLez
+        | Opcode::AddLitIfEqz
+        | Opcode::AddLitIfNez
+        | Opcode::AddLitIfLtz
+        | Opcode::AddLitIfGez
+        | Opcode::AddLitIfGtz
+        | Opcode::AddLitIfLez => format!("v{}, {:+}", insn.va, insn.literal),
         Opcode::Aget
         | Opcode::AgetWide
         | Opcode::AgetObject
@@ -1507,6 +1533,34 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
             decoded[i].result_reg = next.va;
             decoded[i].vc = next.length as u16;
         }
+    }
+    for i in 0..decoded.len().saturating_sub(1) {
+        if !matches!(decoded[i].opcode, Opcode::AddIntLit8 | Opcode::AddIntLit16) {
+            continue;
+        }
+        let next = decoded[i + 1];
+        if next.va != decoded[i].va || next.index == u32::MAX {
+            continue;
+        }
+        let fused = match next.opcode {
+            Opcode::IfEq => Opcode::AddLitIfEq,
+            Opcode::IfNe => Opcode::AddLitIfNe,
+            Opcode::IfLt => Opcode::AddLitIfLt,
+            Opcode::IfGe => Opcode::AddLitIfGe,
+            Opcode::IfGt => Opcode::AddLitIfGt,
+            Opcode::IfLe => Opcode::AddLitIfLe,
+            Opcode::IfEqz => Opcode::AddLitIfEqz,
+            Opcode::IfNez => Opcode::AddLitIfNez,
+            Opcode::IfLtz => Opcode::AddLitIfLtz,
+            Opcode::IfGez => Opcode::AddLitIfGez,
+            Opcode::IfGtz => Opcode::AddLitIfGtz,
+            Opcode::IfLez => Opcode::AddLitIfLez,
+            _ => continue,
+        };
+        decoded[i].opcode = fused;
+        decoded[i].index = next.index;
+        decoded[i].vc = next.vb;
+        decoded[i].result_kind |= next.result_kind & 32;
     }
     let mut max_reg = 0u32;
     for insn in &decoded {
