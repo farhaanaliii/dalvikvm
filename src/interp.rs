@@ -658,12 +658,8 @@ fn execute_method_internal(
                     let mut is_inst = None;
                     let cid = if obj_id != 0 { vm.heap.class_id(obj_id) } else { 0 };
                     if cid != 0 {
-                        let key = (cid as u64) << 32;
-                        if let Some(cache) = pre.type_caches.get(insn_idx) {
-                            if let Some(result) = cache.lookup(key, vm.cache_tag) {
-                                is_inst = Some(result);
-                            }
-                        }
+                        let cache = unsafe { pre.type_caches.get_unchecked(insn_idx) };
+                        is_inst = cache.lookup(cid as u64, vm.cache_tag);
                     }
                     let is_inst = match is_inst {
                         Some(v) => v,
@@ -672,9 +668,7 @@ fn execute_method_internal(
                                 .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
                             let result = is_instance_of(vm, obj_id, target_type);
                             if cid != 0 {
-                                if let Some(cache) = pre.type_caches.get(insn_idx) {
-                                    cache.store((cid as u64) << 32, vm.cache_tag, result);
-                                }
+                                unsafe { pre.type_caches.get_unchecked(insn_idx) }.store(cid as u64, vm.cache_tag, result);
                             }
                             result
                         }
