@@ -2311,15 +2311,14 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
     if !code.tries.is_empty() || code.registers_size > 64 || code.insns.len() > 40 {
         return Ok(None);
     }
-    let bucket = match code.registers_size {
+    let needed = (code.registers_size as usize).max(pre.max_reg as usize + 2);
+    let bucket = match needed {
         0..=8 => 8,
         9..=16 => 16,
         17..=32 => 32,
-        _ => 64,
+        33..=64 => 64,
+        _ => return Ok(None),
     };
-    if pre.max_reg as usize + 1 >= bucket {
-        return Ok(None);
-    }
     if let Some(plan) = pre.tiny_plan.get().filter(|plan| plan.generation == vm.cache_tag) {
         return Ok(if plan.supported { Some(*plan) } else { None });
     }
