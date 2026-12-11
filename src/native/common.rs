@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use num_bigint::BigUint;
 use num_traits::ToPrimitive;
-use crate::vm::{ArrayData, CollKind, DalvikObject, Heap, NativeResource, Vm};
+use crate::vm::{ArrayData, CollKind, CollState, DalvikObject, Heap, NativeResource, Vm};
 
 #[inline]
 pub fn clean_class_name(s: &str) -> &str {
@@ -580,18 +580,11 @@ pub fn objects_equal_heap(heap: &Heap, a: u32, b: u32) -> bool {
     objects_equal_depth(heap, a, b, 0)
 }
 
-fn is_coll_class(class_name: &str) -> bool {
-    let clean = clean_class_name(class_name);
-    clean.starts_with("java/util/")
-        && (clean.contains("List")
-            || clean.contains("Set")
-            || clean.contains("Map")
-            || clean.contains("Collection")
-            || clean.contains("Deque")
-            || clean.contains("Queue")
-            || clean.contains("Attributes")
-            || clean.contains("Properties")
-            || clean.contains("Hashtable"))
+fn coll_state(heap: &Heap, id: u32) -> Option<&CollState> {
+    match heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.coll.as_deref(),
+        _ => None,
+    }
 }
 
 pub fn coll_equals(heap: &Heap, a: u32, b: u32) -> Option<bool> {
@@ -599,15 +592,10 @@ pub fn coll_equals(heap: &Heap, a: u32, b: u32) -> Option<bool> {
 }
 
 fn coll_equals_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> Option<bool> {
-    let (c1, f1) = match heap.get(a) {
-        Some(DalvikObject::Instance { class_name, fields }) if is_coll_class(class_name) => (class_name, fields),
-        _ => return None,
-    };
-    let _ = c1;
-    let coll1 = f1.coll.as_ref()?;
-    let coll2 = match heap.get(b) {
-        Some(DalvikObject::Instance { class_name, fields }) if is_coll_class(class_name) => fields.coll.as_ref()?,
-        _ => return Some(false),
+    let coll1 = coll_state(heap, a)?;
+    let coll2 = match coll_state(heap, b) {
+        Some(coll) => coll,
+        None => return Some(false),
     };
     if coll1.kind != coll2.kind || coll1.len() != coll2.len() {
         return Some(false);
@@ -647,10 +635,7 @@ pub fn coll_hash(heap: &Heap, id: u32) -> Option<u32> {
 }
 
 fn coll_hash_depth(heap: &Heap, id: u32, depth: usize) -> Option<u32> {
-    let coll = match heap.get(id) {
-        Some(DalvikObject::Instance { class_name, fields }) if is_coll_class(class_name) => fields.coll.as_ref()?,
-        _ => return None,
-    };
+    let coll = coll_state(heap, id)?;
     let hash = match coll.kind {
         CollKind::List => coll.elems.iter().fold(1i32, |h, &e| h.wrapping_mul(31).wrapping_add(object_hash_depth(heap, e, depth + 1) as i32)),
         CollKind::Set => coll.elems.iter().fold(0i32, |h, &e| h.wrapping_add(object_hash_depth(heap, e, depth + 1) as i32)),
