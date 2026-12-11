@@ -114,6 +114,7 @@ pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>)
         ("java/util/Arrays", "asList") if sig == Some("([Ljava/lang/Object;)Ljava/util/List;") => Some(fast_arrays_as_list),
         ("java/util/Collections", "newSetFromMap") if sig == Some("(Ljava/util/Map;)Ljava/util/Set;") => Some(fast_new_set_from_map),
         ("java/lang/Object", "equals") if matches!(sig, None | Some("(Ljava/lang/Object;)Z")) => Some(fast_object_equals),
+        ("java/lang/Boolean", "equals") | ("java/lang/Byte", "equals") | ("java/lang/Character", "equals") | ("java/lang/Short", "equals") | ("java/lang/Integer", "equals") | ("java/lang/Long", "equals") | ("java/lang/Float", "equals") | ("java/lang/Double", "equals") if matches!(sig, None | Some("(Ljava/lang/Object;)Z")) => Some(fast_wrapper_equals),
         ("java/lang/Object", "hashCode") | ("java/lang/Class", "hashCode") if matches!(sig, None | Some("()I")) => Some(fast_object_hash_code),
         ("java/util/AbstractMap$SimpleEntry", "getKey") | ("java/util/AbstractMap$SimpleImmutableEntry", "getKey") if sig == Some("()Ljava/lang/Object;") => Some(fast_entry_get_key),
         ("java/util/AbstractMap$SimpleEntry", "getValue") | ("java/util/AbstractMap$SimpleImmutableEntry", "getValue") if sig == Some("()Ljava/lang/Object;") => Some(fast_entry_get_value),
@@ -445,6 +446,35 @@ fn fast_wrapper_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> 
         Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.value_field() as u64)),
         _ => Ok(Some(0)),
     }
+}
+
+fn fast_wrapper_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a_id = args.first().copied().unwrap_or(0);
+    let b_id = args.get(1).copied().unwrap_or(0);
+    if a_id == b_id {
+        return Ok(Some(1));
+    }
+    let eq = match (vm.heap.get(a_id), vm.heap.get(b_id)) {
+        (Some(DalvikObject::Instance { class_name: ca, fields: fa }), Some(DalvikObject::Instance { class_name: cb, fields: fb })) => {
+            if !(std::sync::Arc::ptr_eq(ca, cb) || ca == cb) {
+                false
+            } else if &**ca == "Ljava/lang/Float;" {
+                let a = f32::from_bits(fa.value_field());
+                let b = f32::from_bits(fb.value_field());
+                a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+            } else if &**ca == "Ljava/lang/Double;" {
+                let a = f64::from_bits(fa.wrapper_wide());
+                let b = f64::from_bits(fb.wrapper_wide());
+                a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+            } else if &**ca == "Ljava/lang/Long;" {
+                fa.wrapper_wide() == fb.wrapper_wide()
+            } else {
+                fa.value_field() == fb.value_field()
+            }
+        }
+        _ => false,
+    };
+    Ok(Some(if eq { 1 } else { 0 }))
 }
 
 fn fast_long_long_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
@@ -1059,6 +1089,11 @@ fn fast_string_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> 
     let b_id = args.get(1).copied().unwrap_or(0);
     if a_id == b_id {
         return Ok(Some(1));
+    }
+    if let (Some(a), Some(b)) = (vm.heap.string_len_cached(a_id), vm.heap.string_len_cached(b_id)) {
+        if a != b {
+            return Ok(Some(0));
+        }
     }
     let eq = match (vm.heap.get_string(a_id), vm.heap.get_string(b_id)) {
         (Some(a), Some(b)) => a == b,
