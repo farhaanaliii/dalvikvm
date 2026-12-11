@@ -1264,8 +1264,6 @@ pub struct CallsiteEntry {
     pub target: crate::vm::InlineTarget,
     pub actual_class: std::sync::Arc<str>,
     pub target_method: std::sync::Arc<str>,
-    pub shorty: std::sync::Arc<str>,
-    pub signature: std::sync::Arc<str>,
 }
 
 #[inline(always)]
@@ -1278,8 +1276,6 @@ pub struct StaticEntry {
     pub generation: u64,
     pub target_class: std::sync::Arc<str>,
     pub target_method: std::sync::Arc<str>,
-    pub shorty: std::sync::Arc<str>,
-    pub signature: std::sync::Arc<str>,
     pub target: crate::vm::InlineTarget,
 }
 

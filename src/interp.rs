@@ -191,14 +191,14 @@ fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::CallbackTarg
                 }
                 let pre_ref = unsafe { &*pre.0 };
                 if let Some(plan) = tiny {
-                    if let Some(res) = run_tiny_plan(vm, dex, code, pre_ref, plan, CallArgs::Contiguous(full_args)) {
+                    if let Some(res) = run_tiny_plan(vm, dex, code, pre_ref, plan, CallArgs::contiguous(full_args)) {
                         if vm.profiling {
                             vm.profiler.tiny_inline_hits += 1;
                         }
                         return Some(res.inspect(|v| vm.return_val = *v));
                     }
                 }
-                Some(execute_method_nested(vm, dex, cached_class, method_name, proto, code, CallArgs::Contiguous(full_args), pre_ref, *layout))
+                Some(execute_method_nested(vm, dex, cached_class, method_name, proto, code, CallArgs::contiguous(full_args), pre_ref, *layout))
             } else {
                 None
             }
@@ -489,7 +489,7 @@ pub fn execute_method(
 
     let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns));
     let layout = CalleeLayout::compute(code, pre);
-    let res = execute_method_nested(vm, dex, class_name, method_name, proto, code, CallArgs::Contiguous(args), pre, layout);
+    let res = execute_method_nested(vm, dex, class_name, method_name, proto, code, CallArgs::contiguous(args), pre, layout);
     crate::vm::exec_exit();
     crate::threading::release();
     res
@@ -542,12 +542,12 @@ fn execute_method_internal(
         if alloc_count > reg_count {
             std::ptr::write_bytes(dst.add(reg_count), 0, alloc_count - reg_count);
         }
-        match args {
-            CallArgs::Contiguous(slice) => {
-                std::ptr::copy_nonoverlapping(slice.as_ptr(), dst.add(start_reg), copy_count);
-            }
-            CallArgs::Scattered { regs, arg_regs, .. } => {
-                let src = regs.as_ptr();
+        if !args.is_scattered() {
+            std::ptr::copy_nonoverlapping(args.ptr, dst.add(start_reg), copy_count);
+        } else {
+            {
+                let src = args.ptr;
+                let arg_regs = args.arg_regs;
                 match copy_count {
                     0 => {}
                     1 => *dst.add(start_reg) = *src.add((arg_regs & 0xf) as usize),
@@ -2863,49 +2863,61 @@ fn native_error_target(vm: &mut Vm, call: &TargetCall, err: String, record_befor
 }
 
 #[derive(Clone, Copy)]
-enum CallArgs<'a> {
-    Contiguous(&'a [u32]),
-    Scattered { regs: &'a [u32], arg_regs: u32, count: usize },
+struct CallArgs<'a> {
+    ptr: *const u32,
+    len: u32,
+    arg_regs: u32,
+    _marker: std::marker::PhantomData<&'a [u32]>,
 }
+
+const _: () = assert!(std::mem::size_of::<CallArgs>() == 16);
 
 impl<'a> CallArgs<'a> {
     #[inline(always)]
+    fn contiguous(args: &'a [u32]) -> Self {
+        Self { ptr: args.as_ptr(), len: args.len() as u32, arg_regs: 0, _marker: std::marker::PhantomData }
+    }
+
+    #[inline(always)]
+    fn scattered(regs: &'a [u32], arg_regs: u32, count: usize) -> Self {
+        Self { ptr: regs.as_ptr(), len: count as u32, arg_regs: arg_regs | 0x8000_0000, _marker: std::marker::PhantomData }
+    }
+
+    #[inline(always)]
+    fn is_scattered(&self) -> bool {
+        self.arg_regs & 0x8000_0000 != 0
+    }
+
+    #[inline(always)]
     fn len(&self) -> usize {
-        match self {
-            CallArgs::Contiguous(args) => args.len(),
-            CallArgs::Scattered { count, .. } => *count,
-        }
+        self.len as usize
     }
 
     #[inline(always)]
     fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.len == 0
     }
 
     #[inline(always)]
     fn get(&self, idx: usize) -> Option<u32> {
-        match self {
-            CallArgs::Contiguous(args) => args.get(idx).copied(),
-            CallArgs::Scattered { regs, arg_regs, count } => {
-                if idx >= *count {
-                    None
-                } else {
-                    Some(unsafe { *regs.get_unchecked(((arg_regs >> (4 * idx)) & 0xf) as usize) })
-                }
-            }
+        if idx >= self.len as usize {
+            None
+        } else if self.is_scattered() {
+            Some(unsafe { *self.ptr.add(((self.arg_regs >> (4 * idx)) & 0xf) as usize) })
+        } else {
+            Some(unsafe { *self.ptr.add(idx) })
         }
     }
 
     #[inline(always)]
     fn as_slice(&self, buf: &'a mut [u32; 5]) -> &'a [u32] {
-        match self {
-            CallArgs::Contiguous(args) => args,
-            CallArgs::Scattered { regs, arg_regs, count } => {
-                for i in 0..*count {
-                    buf[i] = unsafe { *regs.get_unchecked(((arg_regs >> (4 * i)) & 0xf) as usize) };
-                }
-                &buf[..*count]
+        if self.is_scattered() {
+            for i in 0..self.len as usize {
+                buf[i] = unsafe { *self.ptr.add(((self.arg_regs >> (4 * i)) & 0xf) as usize) };
             }
+            &buf[..self.len as usize]
+        } else {
+            unsafe { std::slice::from_raw_parts(self.ptr, self.len as usize) }
         }
     }
 }
@@ -3011,15 +3023,15 @@ fn invoke_args<'a>(frame: &'a CallFrame, insn: &DecodedInsn, vec: &'a mut Vec<u3
     let count = insn.arg_count as usize;
     if insn.result_kind & 16 != 0 {
         let range_start = (insn.literal as u32 & 0xffff) as usize;
-        return CallArgs::Contiguous(unsafe { frame.registers.get_unchecked(range_start..range_start + count) });
+        return CallArgs::contiguous(unsafe { frame.registers.get_unchecked(range_start..range_start + count) });
     } else if count <= 5 {
-        return CallArgs::Scattered { regs: &frame.registers, arg_regs: insn.literal as u32, count };
+        return CallArgs::scattered(&frame.registers, insn.literal as u32, count);
     }
     vec.reserve(count);
     for i in 0..count {
         vec.push(frame.get_reg(insn.get_arg(i)));
     }
-    CallArgs::Contiguous(vec)
+    CallArgs::contiguous(vec)
 }
 
 #[inline(always)]
@@ -3252,8 +3264,6 @@ fn dispatch_invoke_miss(
                     generation: vm.cache_tag,
                     target_class: crate::vm::intern_class_name(target_class),
                     target_method: crate::vm::intern_string(target_method),
-                    shorty: crate::vm::intern_string(shorty),
-                    signature: crate::vm::intern_string(target_sig.unwrap_or("")),
                     target: t.clone(),
                 });
             }
@@ -3305,8 +3315,6 @@ fn dispatch_invoke_miss(
             class_id: actual_id,
             actual_class: crate::vm::intern_class_name(actual_class),
             target_method: crate::vm::intern_string(target_method),
-            shorty: crate::vm::intern_string(shorty),
-            signature: crate::vm::intern_string(target_sig.unwrap_or("")),
             target: t,
         };
         if overflow {
