@@ -597,14 +597,12 @@ fn execute_method_internal(
     if vm.verbose.class {
         eprintln!("[Invoke {} {}.{}]", vm.call_stack.len(), class_name, method_name);
     }
-    let mut fault_idx = 0usize;
+    let mut insn_idx = 0usize;
     let result = (|| -> Result<u64, String> {
-        let mut insn_idx = 0usize;
         let mut gc_counter = 1024u32;
         let profiling = vm.profiling;
         while insn_idx < pre.insns.len() {
             let insn = unsafe { pre.insns.get_unchecked(insn_idx) };
-            fault_idx = insn_idx;
 
             if profiling {
                 vm.profiler.instruction_count += 1;
@@ -2003,7 +2001,7 @@ fn execute_method_internal(
 
     let res = match result {
         Err(msg) if !msg.contains(FAULT_REPORT_MARKER) => {
-            let fault_pc = pre.insn_pcs.get(fault_idx).copied().unwrap_or(0) as usize;
+            let fault_pc = pre.insn_pcs.get(insn_idx).copied().unwrap_or(0) as usize;
             vm.update_top_pc(fault_pc);
             Err(format!("{}\n{}", msg, vm.fault_report(dex, &frame, fault_pc)))
         }
@@ -3021,6 +3019,7 @@ fn redirect_idx(pre: &crate::opcode::PredecodedCode, code: &CodeItem, target_pc:
 #[cold]
 #[inline(never)]
 fn native_error_target(vm: &mut Vm, call: &TargetCall, err: String, record_before_catch: bool) -> Result<Option<usize>, String> {
+    vm.update_top_pc(call.frame.pc);
     let (class_name, msg) = match err.split_once(':') {
         Some((c, m)) => (c.trim(), m.trim()),
         None => (err.as_str(), ""),
@@ -3187,7 +3186,6 @@ fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, Strin
                 vm.profiler.native_invocations += 1;
                 vm.profiler.fast_native_invocations += 1;
             }
-            vm.update_top_pc(call.frame.pc);
             let mut args_buf = [0u32; 5];
             match (func)(vm, call.args.as_slice(&mut args_buf)) {
                 Ok(res) => {
