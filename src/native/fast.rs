@@ -1473,8 +1473,7 @@ fn fast_string_builder_append_string(vm: &mut Vm, args: &[u32]) -> Result<Option
 
     if value_id != 0 {
         if str_arg_id == 0 {
-            if let Some(DalvikObject::String(s)) = vm.heap.get_mut(value_id) {
-                s.push_str("null");
+            if vm.heap.append_str_to_string(value_id, "null") {
                 return Ok(Some(this_id as u64));
             }
         } else if vm.heap.append_to_string(value_id, str_arg_id) {
@@ -1518,11 +1517,8 @@ fn append_builder_text(vm: &mut Vm, this_id: u32, text: &str) -> Result<Option<u
         return Ok(Some(0));
     }
     let value_id = builder_value_id(vm, this_id);
-    if value_id != 0 {
-        if let Some(DalvikObject::String(s)) = vm.heap.get_mut(value_id) {
-            s.push_str(text);
-            return Ok(Some(this_id as u64));
-        }
+    if value_id != 0 && vm.heap.append_str_to_string(value_id, text) {
+        return Ok(Some(this_id as u64));
     }
     let new_str_id = vm.heap.alloc_string(text);
     set_builder_value(vm, this_id, new_str_id);

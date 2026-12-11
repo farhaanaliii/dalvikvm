@@ -1163,6 +1163,36 @@ impl Heap {
         self.alloc_with_class_id(DalvikObject::String(s), string_class_id())
     }
 
+    #[inline(always)]
+    fn string_meta_slot(&self, id: ObjectId) -> Option<(u32, i32, bool, bool)> {
+        self.string_meta.get(id as usize).copied().flatten()
+    }
+
+    #[inline(always)]
+    fn restore_builder_meta(&mut self, id: ObjectId, meta: Option<(u32, i32, bool, bool)>, add_len: u32, add_ascii: bool) {
+        if let Some(meta) = meta {
+            if let Some(slot) = self.string_meta.get_mut(id as usize) {
+                *slot = Some((meta.0 + add_len, 0, meta.2 && add_ascii, false));
+            }
+        }
+    }
+
+    pub fn append_str_to_string(&mut self, dst_id: ObjectId, text: &str) -> bool {
+        let meta = self.string_meta_slot(dst_id);
+        let (add_len, add_ascii) = if meta.is_some() {
+            if text.is_ascii() { (text.len() as u32, true) } else { (text.encode_utf16().count() as u32, false) }
+        } else {
+            (0, true)
+        };
+        if let Some(DalvikObject::String(s)) = self.get_mut(dst_id) {
+            s.push_str(text);
+            self.restore_builder_meta(dst_id, meta, add_len, add_ascii);
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn append_to_string(&mut self, dst_id: ObjectId, src_id: ObjectId) -> bool {
         if dst_id == 0 {
             return false;
@@ -1183,19 +1213,34 @@ impl Heap {
             }
         }
         if resolved_src == dst_id {
+            let meta = self.string_meta_slot(dst_id);
             if let Some(DalvikObject::String(s)) = self.get_mut(dst_id) {
                 let copy = s.clone();
                 s.push_str(&copy);
+                if let Some(meta) = meta {
+                    self.restore_builder_meta(dst_id, Some(meta), meta.0, meta.2);
+                }
                 return true;
             }
             return false;
         }
+        let meta = self.string_meta_slot(dst_id);
+        let src_meta = if meta.is_some() { self.string_meta_slot(resolved_src) } else { None };
         let src = match self.get_string(src_id) {
             Some(s) => s as *const str,
             None => return false,
         };
+        let (add_len, add_ascii) = match (meta, src_meta) {
+            (Some(_), Some(src_meta)) => (src_meta.0, src_meta.2),
+            (Some(_), None) => {
+                let text = unsafe { &*src };
+                if text.is_ascii() { (text.len() as u32, true) } else { (text.encode_utf16().count() as u32, false) }
+            }
+            _ => (0, true),
+        };
         if let Some(DalvikObject::String(s)) = self.get_mut(dst_id) {
             s.push_str(unsafe { &*src });
+            self.restore_builder_meta(dst_id, meta, add_len, add_ascii);
             true
         } else {
             false
@@ -1203,8 +1248,10 @@ impl Heap {
     }
 
     pub fn push_to_string(&mut self, dst_id: ObjectId, ch: char) -> bool {
+        let meta = self.string_meta_slot(dst_id);
         if let Some(DalvikObject::String(s)) = self.get_mut(dst_id) {
             s.push(ch);
+            self.restore_builder_meta(dst_id, meta, ch.len_utf16() as u32, ch.is_ascii());
             true
         } else {
             false
