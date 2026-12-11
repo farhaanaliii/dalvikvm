@@ -1991,7 +1991,17 @@ pub enum InlineTarget {
         layout: CalleeLayout,
     },
     FastNative(crate::native::FastNativeFn),
-    Native(Arc<str>, u8),
+    Native(NativeBaked),
+}
+
+#[derive(Clone)]
+pub struct NativeBaked {
+    pub class: Arc<str>,
+    pub method: Arc<str>,
+    pub shorty: Arc<str>,
+    pub sig: Option<Arc<str>>,
+    pub route: u8,
+    pub is_static: bool,
 }
 
 impl std::fmt::Debug for InlineTarget {
@@ -1999,7 +2009,7 @@ impl std::fmt::Debug for InlineTarget {
         match self {
             InlineTarget::Dex { .. } => write!(f, "Dex"),
             InlineTarget::FastNative(_) => write!(f, "FastNative"),
-            InlineTarget::Native(s, _) => write!(f, "Native({})", s),
+            InlineTarget::Native(baked) => write!(f, "Native({})", baked.class),
         }
     }
 }

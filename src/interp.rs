@@ -2365,17 +2365,10 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
 struct TargetCall<'a> {
     dex: &'a DexFile,
     caller_pre: &'a crate::opcode::PredecodedCode,
-    invoke_pc: usize,
-    caller_code: &'a CodeItem,
-    caller_class: &'a str,
-    caller_method: &'a str,
-    insn: &'a DecodedInsn,
+    frame: &'a CallFrame<'a>,
     target: &'a InlineTarget,
     actual_class: &'a str,
     target_method: &'a str,
-    shorty: &'a str,
-    target_sig: Option<&'a str>,
-    is_static: bool,
     args: CallArgs<'a>,
 }
 
@@ -2407,9 +2400,9 @@ fn native_error_target(vm: &mut Vm, call: &TargetCall, err: String, record_befor
         vm.record_exception_trace(ex_id);
     }
     vm.caught_exception = Some(ex_id);
-    let invoke_pc = call.invoke_pc;
-    if let Some(target_pc) = find_catch_handler(call.dex, call.caller_code, invoke_pc, &dex_name) {
-        return Ok(Some(redirect_idx(call.caller_pre, call.caller_code, target_pc)?));
+    let invoke_pc = call.frame.pc;
+    if let Some(target_pc) = find_catch_handler(call.dex, call.frame.code, invoke_pc, &dex_name) {
+        return Ok(Some(redirect_idx(call.caller_pre, call.frame.code, target_pc)?));
     }
     if !record_before_catch {
         vm.record_exception_trace(ex_id);
@@ -2418,7 +2411,7 @@ fn native_error_target(vm: &mut Vm, call: &TargetCall, err: String, record_befor
     Err(if !formatted.is_empty() {
         formatted
     } else if record_before_catch {
-        format!("{}: {} at {}.{} (pc {})\n{}", class_name, msg, call.caller_class, call.caller_method, invoke_pc, vm.format_stack_trace())
+        format!("{}: {} at {}.{} (pc {})\n{}", class_name, msg, call.frame.class_name, call.frame.method_name, invoke_pc, vm.format_stack_trace())
     } else {
         format!("{}: {}\n{}", class_name, msg, vm.format_stack_trace())
     })
@@ -2472,6 +2465,18 @@ impl<'a> CallArgs<'a> {
     }
 }
 
+fn bake_native(nat_class: &str, method: &str, shorty: &str, sig: Option<&str>, is_static: bool) -> crate::vm::NativeBaked {
+    let clean = crate::native::common::clean_class_name(nat_class);
+    crate::vm::NativeBaked {
+        class: crate::vm::intern_class_name(clean),
+        method: crate::vm::intern_string(method),
+        shorty: crate::vm::intern_string(shorty),
+        sig: sig.map(crate::vm::intern_string),
+        route: crate::native::native_route(clean),
+        is_static,
+    }
+}
+
 #[inline(never)]
 fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, String> {
     match call.target {
@@ -2490,7 +2495,7 @@ fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, Strin
                     return Ok(None);
                 }
             }
-            vm.update_top_pc(call.invoke_pc);
+            vm.update_top_pc(call.frame.pc);
             match execute_method_nested(
                 vm,
                 target_dex,
@@ -2509,9 +2514,9 @@ fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, Strin
                             Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
                             _ => crate::vm::intern_class_name("Ljava/lang/Throwable;"),
                         };
-                        let invoke_pc = call.invoke_pc;
-                        if let Some(target_pc) = find_catch_handler(call.dex, call.caller_code, invoke_pc, &ex_class) {
-                            return Ok(Some(redirect_idx(call.caller_pre, call.caller_code, target_pc)?));
+                        let invoke_pc = call.frame.pc;
+                        if let Some(target_pc) = find_catch_handler(call.dex, call.frame.code, invoke_pc, &ex_class) {
+                            return Ok(Some(redirect_idx(call.caller_pre, call.frame.code, target_pc)?));
                         }
                     }
                     Err(err)
@@ -2523,7 +2528,7 @@ fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, Strin
                 vm.profiler.native_invocations += 1;
                 vm.profiler.fast_native_invocations += 1;
             }
-            vm.update_top_pc(call.invoke_pc);
+            vm.update_top_pc(call.frame.pc);
             let mut args_buf = [0u32; 5];
             match (func)(vm, call.args.as_slice(&mut args_buf)) {
                 Ok(res) => {
@@ -2535,13 +2540,13 @@ fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, Strin
                 Err(err) => native_error_target(vm, call, err, true)
             }
         }
-        InlineTarget::Native(nat_class, route) => {
+        InlineTarget::Native(baked) => {
             if vm.profiling {
                 vm.profiler.generic_native_invocations += 1;
             }
-            vm.update_top_pc(call.invoke_pc);
+            vm.update_top_pc(call.frame.pc);
             let mut args_buf = [0u32; 5];
-            match crate::native::invoke_native_routed(vm, nat_class, call.target_method, call.shorty, call.target_sig, call.is_static, call.args.as_slice(&mut args_buf), *route) {
+            match crate::native::invoke_native_routed(vm, &baked.class, &baked.method, &baked.shorty, baked.sig.as_deref(), baked.is_static, call.args.as_slice(&mut args_buf), baked.route) {
                 Ok(res) => {
                     if let Some(val) = res {
                         vm.return_val = val;
@@ -2593,7 +2598,7 @@ fn dispatch_invoke(
                 vm.profiler.inline_cache_hits += 1;
             }
 
-            return execute_target(vm, &TargetCall { dex, caller_pre: pre, invoke_pc: frame.pc, caller_code: frame.code, caller_class: frame.class_name, caller_method: frame.method_name, insn, target: &entry.target, actual_class: &entry.target_class, target_method: &entry.target_method, shorty: &entry.shorty, target_sig: Some(&entry.signature), is_static, args: call_args });
+            return execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: &entry.target, actual_class: &entry.target_class, target_method: &entry.target_method, args: call_args });
         }
     } else if let Some(this_id) = call_args.get(0).filter(|id| *id != 0) {
         let receiver_word = vm.heap.receiver_word(this_id);
@@ -2608,7 +2613,7 @@ fn dispatch_invoke(
                     vm.profiler.inline_cache_hits += 1;
                 }
 
-                return execute_target(vm, &TargetCall { dex, caller_pre: pre, invoke_pc: frame.pc, caller_code: frame.code, caller_class: frame.class_name, caller_method: frame.method_name, insn, target: &entry.target, actual_class: &entry.actual_class, target_method: &entry.target_method, shorty: &entry.shorty, target_sig: Some(&entry.signature), is_static, args: call_args });
+                return execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: &entry.target, actual_class: &entry.actual_class, target_method: &entry.target_method, args: call_args });
             }
         }
     }
@@ -2757,7 +2762,7 @@ fn dispatch_invoke_miss(
                 Some(InlineTarget::FastNative(func))
             }
             crate::vm::ResolvedMethodTarget::Native(nat_class) => {
-                Some(InlineTarget::Native(nat_class.clone(), crate::native::native_route(crate::native::common::clean_class_name(&nat_class))))
+                Some(InlineTarget::Native(bake_native(&nat_class, target_method, shorty, target_sig, is_static)))
             }
             crate::vm::ResolvedMethodTarget::NotFound => None,
         };
@@ -2773,7 +2778,7 @@ fn dispatch_invoke_miss(
                     target: t.clone(),
                 });
             }
-            return execute_target(vm, &TargetCall { dex, caller_pre: pre, invoke_pc: frame.pc, caller_code: frame.code, caller_class: frame.class_name, caller_method: frame.method_name, insn, target: t, actual_class: target_class, target_method: target_method, shorty: shorty, target_sig: target_sig, is_static, args: call_args });
+            return execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: t, actual_class: target_class, target_method: target_method, args: call_args });
         }
         let trace = vm.format_stack_trace();
         return Err(format!("NoSuchMethodError: Method not found: {}.{}\n{}", target_class, target_method, trace));
@@ -2790,7 +2795,7 @@ fn dispatch_invoke_miss(
                 if vm.profiling {
                     vm.profiler.inline_cache_hits += 1;
                 }
-                return execute_target(vm, &TargetCall { dex, caller_pre: pre, invoke_pc: frame.pc, caller_code: frame.code, caller_class: frame.class_name, caller_method: frame.method_name, insn, target: &entry.target, actual_class: actual_class, target_method: target_method, shorty: shorty, target_sig: target_sig, is_static, args: call_args });
+                return execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: &entry.target, actual_class: actual_class, target_method: target_method, args: call_args });
             }
         }
     }
@@ -2807,7 +2812,7 @@ fn dispatch_invoke_miss(
             Some(InlineTarget::FastNative(func))
         }
         crate::vm::ResolvedMethodTarget::Native(nat_class) => {
-            Some(InlineTarget::Native(nat_class.clone(), crate::native::native_route(crate::native::common::clean_class_name(&nat_class))))
+            Some(InlineTarget::Native(bake_native(&nat_class, target_method, shorty, target_sig, is_static)))
         }
         crate::vm::ResolvedMethodTarget::NotFound => None,
     };
@@ -2815,7 +2820,7 @@ fn dispatch_invoke_miss(
         {
             let cache = unsafe { pre.callsite_caches.get_unchecked(insn_idx) };
             if !cache.has_slot(actual_id, vm.cache_tag) {
-                return execute_target(vm, &TargetCall { dex, caller_pre: pre, invoke_pc: frame.pc, caller_code: frame.code, caller_class: frame.class_name, caller_method: frame.method_name, insn, target: &t, actual_class: actual_class, target_method: target_method, shorty: shorty, target_sig: target_sig, is_static, args: call_args });
+                return execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: &t, actual_class: actual_class, target_method: target_method, args: call_args });
             }
         }
         let entry = crate::opcode::CallsiteEntry {
@@ -2829,8 +2834,8 @@ fn dispatch_invoke_miss(
         };
         let cache = unsafe { pre.callsite_caches.get_unchecked(insn_idx) };
         return match cache.store(entry) {
-            Ok(stored) => execute_target(vm, &TargetCall { dex, caller_pre: pre, invoke_pc: frame.pc, caller_code: frame.code, caller_class: frame.class_name, caller_method: frame.method_name, insn, target: &stored.target, actual_class: actual_class, target_method: target_method, shorty: shorty, target_sig: target_sig, is_static, args: call_args }),
-            Err(entry) => execute_target(vm, &TargetCall { dex, caller_pre: pre, invoke_pc: frame.pc, caller_code: frame.code, caller_class: frame.class_name, caller_method: frame.method_name, insn, target: &entry.target, actual_class: actual_class, target_method: target_method, shorty: shorty, target_sig: target_sig, is_static, args: call_args }),
+            Ok(stored) => execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: &stored.target, actual_class: actual_class, target_method: target_method, args: call_args }),
+            Err(entry) => execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: &entry.target, actual_class: actual_class, target_method: target_method, args: call_args }),
         };
     }
 
