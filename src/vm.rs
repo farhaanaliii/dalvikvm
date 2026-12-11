@@ -1705,6 +1705,10 @@ impl CollState {
             return self.map_sorted_index(vm, key);
         }
         let hash = self.map_hash_key(vm, key);
+        self.map_get_index_hashed(vm, key, hash)
+    }
+
+    fn map_get_index_hashed(&self, vm: &mut Vm, key: u32, hash: u32) -> Option<usize> {
         if let Some(bucket) = self.buckets.get(&hash) {
             for &idx in bucket {
                 if let Some(&k) = self.keys.get(idx) {
@@ -1732,6 +1736,10 @@ impl CollState {
 
     fn map_insert_new(&mut self, vm: &mut Vm, key: u32, val: u32) -> usize {
         let hash = self.map_hash_key(vm, key);
+        self.map_insert_new_hashed(vm, key, val, hash)
+    }
+
+    fn map_insert_new_hashed(&mut self, vm: &mut Vm, key: u32, val: u32, hash: u32) -> usize {
         if self.sorted {
             let mut pos = self.keys.len();
             for (idx, &k) in self.keys.iter().enumerate() {
@@ -1755,15 +1763,25 @@ impl CollState {
     }
 
     pub fn map_put_state(&mut self, vm: &mut Vm, key: u32, val: u32) -> (Option<u32>, usize) {
-        let result = if let Some(idx) = self.map_find_index(vm, key) {
-            let old = self.vals[idx];
-            self.vals[idx] = val;
-            (Some(old), idx)
-        } else {
-            let idx = self.map_insert_new(vm, key, val);
-            (None, idx)
-        };
-        result
+        if self.sorted {
+            return match self.map_sorted_index(vm, key) {
+                Some(idx) => {
+                    let old = self.vals[idx];
+                    self.vals[idx] = val;
+                    (Some(old), idx)
+                }
+                None => (None, self.map_insert_new(vm, key, val)),
+            };
+        }
+        let hash = self.map_hash_key(vm, key);
+        match self.map_get_index_hashed(vm, key, hash) {
+            Some(idx) => {
+                let old = self.vals[idx];
+                self.vals[idx] = val;
+                (Some(old), idx)
+            }
+            None => (None, self.map_insert_new_hashed(vm, key, val, hash)),
+        }
     }
 
     pub fn map_append_exact(&mut self, vm: &mut Vm, key: u32, val: u32) {
@@ -1784,13 +1802,17 @@ impl CollState {
     }
 
     pub fn map_put_if_absent_state(&mut self, vm: &mut Vm, key: u32, val: u32) -> (Option<u32>, Option<usize>) {
-        let result = if let Some(idx) = self.map_find_index(vm, key) {
-            (Some(self.vals[idx]), None)
-        } else {
-            let idx = self.map_insert_new(vm, key, val);
-            (None, Some(idx))
-        };
-        result
+        if self.sorted {
+            return match self.map_sorted_index(vm, key) {
+                Some(idx) => (Some(self.vals[idx]), None),
+                None => (None, Some(self.map_insert_new(vm, key, val))),
+            };
+        }
+        let hash = self.map_hash_key(vm, key);
+        match self.map_get_index_hashed(vm, key, hash) {
+            Some(idx) => (Some(self.vals[idx]), None),
+            None => (None, Some(self.map_insert_new_hashed(vm, key, val, hash))),
+        }
     }
 
     pub fn map_remove_state(&mut self, vm: &mut Vm, key: u32) -> (Option<u32>, Option<usize>) {
@@ -1884,6 +1906,10 @@ impl CollState {
             return self.set_sorted_index(vm, elem);
         }
         let hash = self.set_hash_elem(vm, elem);
+        self.set_get_index_hashed(vm, elem, hash)
+    }
+
+    fn set_get_index_hashed(&self, vm: &mut Vm, elem: u32, hash: u32) -> Option<usize> {
         if let Some(bucket) = self.buckets.get(&hash) {
             for &idx in bucket {
                 if let Some(&item) = self.elems.get(idx) {
@@ -1911,6 +1937,10 @@ impl CollState {
 
     fn set_insert_new(&mut self, vm: &mut Vm, elem: u32) -> usize {
         let hash = self.set_hash_elem(vm, elem);
+        self.set_insert_new_hashed(vm, elem, hash)
+    }
+
+    fn set_insert_new_hashed(&mut self, vm: &mut Vm, elem: u32, hash: u32) -> usize {
         if self.sorted {
             let mut pos = self.elems.len();
             for (idx, &item) in self.elems.iter().enumerate() {
@@ -1932,13 +1962,17 @@ impl CollState {
     }
 
     pub fn set_add_state(&mut self, vm: &mut Vm, elem: u32) -> (bool, usize) {
-        let result = if let Some(idx) = self.set_find_index(vm, elem) {
-            (false, idx)
-        } else {
-            let idx = self.set_insert_new(vm, elem);
-            (true, idx)
-        };
-        result
+        if self.sorted {
+            return match self.set_sorted_index(vm, elem) {
+                Some(idx) => (false, idx),
+                None => (true, self.set_insert_new(vm, elem)),
+            };
+        }
+        let hash = self.set_hash_elem(vm, elem);
+        match self.set_get_index_hashed(vm, elem, hash) {
+            Some(idx) => (false, idx),
+            None => (true, self.set_insert_new_hashed(vm, elem, hash)),
+        }
     }
 
     pub fn set_extend_exact_state(&mut self, vm: &mut Vm, elems: &[u32]) {
@@ -3159,8 +3193,8 @@ impl Vm {
         if key == 0 {
             return 0;
         }
-        if self.heap.get_string(key).is_some() {
-            return crate::native::common::object_hash_heap(&self.heap, key);
+        if let Some((_, hash, _)) = self.heap.string_meta(key) {
+            return hash as u32;
         }
         match self.heap.get(key) {
             Some(DalvikObject::Instance { class_name, .. }) => {
