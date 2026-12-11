@@ -1257,29 +1257,22 @@ impl<'a> CallFrame<'a> {
     // the predecoded code, so operand registers are always in bounds.
     #[inline(always)]
     pub(crate) fn get_reg(&self, reg: impl Into<u32>) -> u32 {
-        unsafe { *self.registers.get_unchecked(reg.into() as usize) }
+        self.registers.get_reg(reg.into() as usize)
     }
 
     #[inline(always)]
     pub(crate) fn set_reg(&mut self, reg: impl Into<u32>, val: u32) {
-        unsafe { *self.registers.get_unchecked_mut(reg.into() as usize) = val; }
+        self.registers.set_reg(reg.into() as usize, val);
     }
 
     #[inline(always)]
     pub(crate) fn get_wide(&self, reg: impl Into<u32>) -> u64 {
-        let r = reg.into() as usize;
-        let low = unsafe { *self.registers.get_unchecked(r) } as u64;
-        let high = unsafe { *self.registers.get_unchecked(r + 1) } as u64;
-        low | (high << 32)
+self.registers.get_wide(reg.into() as usize)
     }
 
     #[inline(always)]
     pub(crate) fn set_wide(&mut self, reg: impl Into<u32>, val: u64) {
-        let r = reg.into() as usize;
-        unsafe {
-            *self.registers.get_unchecked_mut(r) = val as u32;
-            *self.registers.get_unchecked_mut(r + 1) = (val >> 32) as u32;
-        }
+self.registers.set_wide(reg.into() as usize, val);
     }
 }
 
@@ -3249,14 +3242,14 @@ impl Vm {
     }
 
     #[inline(always)]
-    pub fn push_frame(&mut self, class_name: &str, method_name: &str, debug_info_off: u32) {
+    pub fn push_frame(&mut self, class_name: &str, method_name: &str, debug_info_off: u32, reg_ptr: usize, reg_len: usize) {
         self.call_stack.push(CallStackFrame {
             class_name: class_name as *const str,
             method_name: method_name as *const str,
             pc: 0,
             debug_info_off,
-            reg_ptr: 0,
-            reg_len: 0,
+            reg_ptr,
+            reg_len,
         });
     }
 

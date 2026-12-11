@@ -441,20 +441,9 @@ pub fn execute_method(
     crate::threading::acquire();
     crate::vm::exec_enter(vm);
 
-    if vm.call_stack.len() > vm.max_stack_depth {
-        crate::vm::exec_exit();
-        crate::threading::release();
-        return Err(format!("StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name));
-    }
-    let debug_info_off = code.debug_info_off;
-    vm.push_frame(class_name, method_name, debug_info_off);
-    if vm.verbose.class {
-        eprintln!("[Invoke {} {}.{}]", vm.call_stack.len(), class_name, method_name);
-    }
     let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns));
     let layout = CalleeLayout::compute(code, pre);
-    let res = execute_method_internal(vm, dex, class_name, method_name, proto, code, CallArgs::Contiguous(args), pre, layout);
-    vm.pop_frame();
+    let res = execute_method_nested(vm, dex, class_name, method_name, proto, code, CallArgs::Contiguous(args), pre, layout);
     crate::vm::exec_exit();
     crate::threading::release();
     res
@@ -475,13 +464,7 @@ fn execute_method_nested(
     if vm.call_stack.len() > vm.max_stack_depth {
         return Err(format!("StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name));
     }
-    vm.push_frame(class_name, method_name, code.debug_info_off);
-    if vm.verbose.class {
-        eprintln!("[Invoke {} {}.{}]", vm.call_stack.len(), class_name, method_name);
-    }
-    let res = execute_method_internal(vm, dex, class_name, method_name, proto, code, args, pre, layout);
-    vm.pop_frame();
-    res
+    execute_method_internal(vm, dex, class_name, method_name, proto, code, args, pre, layout)
 }
 
 fn execute_method_internal(
@@ -519,9 +502,9 @@ fn execute_method_internal(
             }
         }
     }
-    if let Some(top) = vm.call_stack.last_mut() {
-        top.reg_ptr = frame.registers.as_ptr() as usize;
-        top.reg_len = frame.registers.len();
+    vm.push_frame(class_name, method_name, code.debug_info_off, frame.registers.as_ptr() as usize, frame.registers.len());
+    if vm.verbose.class {
+        eprintln!("[Invoke {} {}.{}]", vm.call_stack.len(), class_name, method_name);
     }
     let mut fault_idx = 0usize;
     let result = (|| -> Result<u64, String> {
@@ -1967,6 +1950,7 @@ fn execute_method_internal(
     };
     let regs = std::mem::take(&mut frame.registers);
     vm.release_registers(regs);
+    vm.pop_frame();
     res
 }
 

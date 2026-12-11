@@ -86,6 +86,29 @@ impl RegSlice {
     pub fn as_ptr(&self) -> *const u32 {
         self.ptr
     }
+
+    #[inline(always)]
+    pub fn get_reg(&self, reg: usize) -> u32 {
+        unsafe { *self.ptr.add(reg) }
+    }
+
+    #[inline(always)]
+    pub fn set_reg(&mut self, reg: usize, val: u32) {
+        unsafe { *self.ptr.add(reg) = val; }
+    }
+
+    #[inline(always)]
+    pub fn get_wide(&self, reg: usize) -> u64 {
+        unsafe { *self.ptr.add(reg) as u64 | ((*self.ptr.add(reg + 1) as u64) << 32) }
+    }
+
+    #[inline(always)]
+    pub fn set_wide(&mut self, reg: usize, val: u64) {
+        unsafe {
+            *self.ptr.add(reg) = val as u32;
+            *self.ptr.add(reg + 1) = (val >> 32) as u32;
+        }
+    }
 }
 
 impl std::ops::Deref for RegSlice {
