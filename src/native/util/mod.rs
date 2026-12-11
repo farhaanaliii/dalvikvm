@@ -631,6 +631,19 @@ fn get_collection_items(vm: &mut Vm, coll_id: u32) -> Vec<u32> {
     items
 }
 
+fn list_search(vm: &mut Vm, this_id: u32, target_id: u32, reverse: bool) -> Option<i32> {
+    let id = resolve_view(vm, this_id);
+    let len = vm.heap.coll(id)?.elems.len();
+    for step in 0..len {
+        let idx = if reverse { len - 1 - step } else { step };
+        let val = vm.heap.coll(id).and_then(|coll| coll.elems.get(idx).copied())?;
+        if vm.key_equals(target_id, val) {
+            return Some(idx as i32);
+        }
+    }
+    Some(-1)
+}
+
 fn collection_contains_value(vm: &mut Vm, needle: u32, item: u32) -> bool {
     if needle == item {
         return true;
@@ -4932,23 +4945,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 let contains = ctx.vm.set_contains(this_id, target_id);
                 return Some(Ok(Some(if contains { 1 } else { 0 })));
             }
-            let has_fast_size = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.coll.is_some(),
-                _ => false,
-            };
-            if has_fast_size {
-                let mut vals = Vec::new();
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                    let size = fields.coll_len() as u32;
-                    for i in 0..size {
-                        if let Some(&val) = fields.elem_ref((i) as usize) {
-                            vals.push(val);
-                        }
-                    }
-                }
-                if vals.into_iter().any(|val| collection_contains_value(ctx.vm, target_id, val)) {
-                    return Some(Ok(Some(1)));
-                }
+            if let Some(found) = list_search(ctx.vm, this_id, target_id, false) {
+                return Some(Ok(Some(if found >= 0 { 1 } else { 0 })));
             } else {
                 let items = get_collection_items(ctx.vm, this_id);
                 if items.into_iter().any(|val| collection_contains_value(ctx.vm, target_id, val)) {
@@ -4993,6 +4991,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/AbstractList", "indexOf") => {
             let this_id = ctx.this();
             let target_id = ctx.arg(1);
+            if let Some(found) = list_search(ctx.vm, this_id, target_id, false) {
+                return Some(Ok(Some(found as u32 as u64)));
+            }
             let items = get_collection_items(ctx.vm, this_id);
             let mut found = -1i32;
             for (i, val) in items.into_iter().enumerate() {
@@ -5011,6 +5012,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/AbstractList", "lastIndexOf") => {
             let this_id = ctx.this();
             let target_id = ctx.arg(1);
+            if let Some(found) = list_search(ctx.vm, this_id, target_id, true) {
+                return Some(Ok(Some(found as u32 as u64)));
+            }
             let items = get_collection_items(ctx.vm, this_id);
             let mut found = -1i32;
             for (i, val) in items.into_iter().enumerate().rev() {
