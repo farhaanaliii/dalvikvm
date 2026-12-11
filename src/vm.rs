@@ -268,7 +268,7 @@ impl std::ops::DerefMut for DeclaredSlots {
 pub struct InstanceFields {
     pub declared: DeclaredSlots,
     pub extra: FastHashMap<String, u32>,
-    pub layout: Option<Arc<FieldLayout>>,
+    pub layout: Option<&'static FieldLayout>,
     pub coll: Option<Box<CollState>>,
 }
 
@@ -309,9 +309,9 @@ impl InstanceFields {
     }
 
     pub fn wrapper(low: u32, high: Option<u32>) -> Self {
-        fn layout(wide: bool) -> Arc<FieldLayout> {
-            static NARROW: std::sync::OnceLock<Arc<FieldLayout>> = std::sync::OnceLock::new();
-            static WIDE: std::sync::OnceLock<Arc<FieldLayout>> = std::sync::OnceLock::new();
+        fn layout(wide: bool) -> &'static FieldLayout {
+            static NARROW: std::sync::OnceLock<FieldLayout> = std::sync::OnceLock::new();
+            static WIDE: std::sync::OnceLock<FieldLayout> = std::sync::OnceLock::new();
             let cell = if wide { &WIDE } else { &NARROW };
             cell.get_or_init(|| {
                 let mut name_slots = FastHashMap::default();
@@ -319,8 +319,8 @@ impl InstanceFields {
                 if wide {
                     name_slots.insert(Box::from("value_high"), 1);
                 }
-                Arc::new(FieldLayout { name_slots, class_id: 0 })
-            }).clone()
+                FieldLayout { name_slots, class_id: 0 }
+            })
         }
         let mut fields = Self::default();
         fields.layout = Some(layout(high.is_some()));
@@ -475,7 +475,7 @@ impl InstanceFields {
         out
     }
 
-    pub fn attach_layout(&mut self, layout: Arc<FieldLayout>, num_slots: usize) {
+    pub fn attach_layout(&mut self, layout: &'static FieldLayout, num_slots: usize) {
         self.init_declared(num_slots);
         if self.extra.is_empty() {
             self.layout = Some(layout);
@@ -1860,7 +1860,7 @@ pub struct Vm {
     pub unimplemented_natives: FastHashMap<String, UnimplementedNativeInfo>,
     pub class_field_layouts: FastHashMap<String, FastHashMap<String, u32>>,
     pub class_slot_names: FastHashMap<String, Vec<std::sync::Arc<str>>>,
-    pub class_layouts: FastHashMap<String, Arc<FieldLayout>>,
+    pub class_layouts: FastHashMap<String, &'static FieldLayout>,
     pub class_instance_field_counts: FastHashMap<String, usize>,
     pub native_maps: FastHashMap<ObjectId, NativeMapState>,
     pub key_override_cache: FastHashMap<String, (bool, bool)>,
@@ -2039,7 +2039,7 @@ pub struct CallbackEntry {
     pub class_id: u32,
     pub method: Arc<str>,
     pub signature: Option<Arc<str>>,
-    pub target: CallbackTarget,
+    pub target: &'static CallbackTarget,
 }
 
 impl Vm {
@@ -3790,7 +3790,7 @@ impl Vm {
         self.heap.alloc_with_class_id(DalvikObject::Instance { class_name: crate::vm::intern_class_name(&class_name), fields }, class_id)
     }
 
-    pub fn alloc_layout(&mut self, class_name: &str) -> (Option<Arc<FieldLayout>>, usize) {
+    pub fn alloc_layout(&mut self, class_name: &str) -> (Option<&'static FieldLayout>, usize) {
         let desc = if class_name.starts_with('L') && class_name.ends_with(';') {
             class_name.to_string()
         } else {
@@ -3945,7 +3945,7 @@ impl Vm {
                 name_slots.insert(Box::from(name.as_ref()), slot as u32);
             }
         }
-        self.class_layouts.insert(class_name.to_string(), Arc::new(FieldLayout { name_slots, class_id: intern_class_id(class_name) }));
+        self.class_layouts.insert(class_name.to_string(), Box::leak(Box::new(FieldLayout { name_slots, class_id: intern_class_id(class_name) })));
         self.class_field_layouts.insert(class_name.to_string(), slot_map);
         self.class_slot_names.insert(class_name.to_string(), slot_names);
         self.class_instance_field_counts.insert(class_name.to_string(), total_slots);

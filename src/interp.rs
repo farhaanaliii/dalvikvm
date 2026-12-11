@@ -132,8 +132,8 @@ fn callback_key(class_id: u32, method_name: &str, signature: Option<&str>) -> u6
     hasher.finish()
 }
 
-fn callback_lookup(vm: &Vm, key: u64, class_id: u32, method_name: &str, signature: Option<&str>) -> Option<crate::vm::CallbackTarget> {
-    vm.callback_cache.get(&key)?.iter().find(|entry| entry.class_id == class_id && &*entry.method == method_name && entry.signature.as_deref() == signature).map(|entry| entry.target.clone())
+fn callback_lookup(vm: &Vm, key: u64, class_id: u32, method_name: &str, signature: Option<&str>) -> Option<&'static crate::vm::CallbackTarget> {
+    vm.callback_cache.get(&key)?.iter().find(|entry| entry.class_id == class_id && &*entry.method == method_name && entry.signature.as_deref() == signature).map(|entry| entry.target)
 }
 
 fn callback_insert(vm: &mut Vm, key: u64, class_id: u32, method_name: &str, signature: Option<&str>, target: crate::vm::CallbackTarget) {
@@ -148,7 +148,7 @@ fn callback_insert(vm: &mut Vm, key: u64, class_id: u32, method_name: &str, sign
         class_id,
         method: crate::vm::intern_string(method_name),
         signature: signature.map(crate::vm::intern_string),
-        target,
+        target: Box::leak(Box::new(target)),
     });
 }
 
@@ -246,6 +246,7 @@ pub fn invoke_instance_method_sig(
         if let Some(target) = callback_lookup(vm, callback_cache_key, callback_class_id, method_name, signature) {
             match target {
                 crate::vm::CallbackTarget::Fast(f) => {
+                    let f = *f;
                     if vm.profiling {
                         vm.profiler.callback_fast_hits += 1;
                     }
@@ -259,18 +260,18 @@ pub fn invoke_instance_method_sig(
                     if vm.profiling {
                         vm.profiler.callback_native_calls += 1;
                     }
-                    match crate::native::invoke_native_routed(vm, &nat_class, method_name, "", signature, false, full_args, route) {
+                    match crate::native::invoke_native_routed(vm, nat_class, method_name, "", signature, false, full_args, *route) {
                         Ok(Some(v)) => return Ok(v),
                         Ok(None) => return Ok(0),
                         Err(e) => return Err(e),
                     }
                 }
                 crate::vm::CallbackTarget::Dex { dex, code, proto, param_slots, class_name: cached_class } => {
-                    if param_slots as usize == args.len() {
+                    if *param_slots as usize == args.len() {
                         if vm.profiling {
                             vm.profiler.callback_dex_calls += 1;
                         }
-                        return execute_method(vm, &dex, &cached_class, method_name, &proto, &code, full_args);
+                        return execute_method(vm, dex, cached_class, method_name, proto, code, full_args);
                     }
                 }
             }
@@ -2094,7 +2095,7 @@ fn bake_alloc<'a>(vm: &mut Vm, dex: &DexFile, pre: &'a crate::opcode::Predecoded
     let entry = if insn.opcode == Opcode::NewInstance {
         let _ = ensure_class_initialized(vm, type_name);
         let (layout, num_slots) = vm.alloc_layout(type_name);
-        let class_id = layout.as_ref().map(|l| l.class_id).unwrap_or_else(|| crate::vm::intern_class_id(type_name));
+        let class_id = layout.map(|l| l.class_id).unwrap_or_else(|| crate::vm::intern_class_id(type_name));
         crate::opcode::AllocEntry {
             generation: vm.cache_tag,
             class_id,
@@ -2124,7 +2125,7 @@ fn alloc_baked_instance(vm: &mut Vm, entry: &crate::opcode::AllocEntry) -> u32 {
     let mut fields = crate::vm::InstanceFields::default();
     if let Some(layout) = &entry.layout {
         if !layout.name_slots.is_empty() {
-            fields.attach_layout(layout.clone(), entry.num_slots);
+            fields.attach_layout(layout, entry.num_slots);
         } else {
             fields.init_declared(entry.num_slots);
         }

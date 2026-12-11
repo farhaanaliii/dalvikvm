@@ -1380,7 +1380,7 @@ impl std::fmt::Debug for TypeCache {
 pub struct AllocEntry {
     pub generation: u64,
     pub class_id: u32,
-    pub layout: Option<std::sync::Arc<crate::vm::FieldLayout>>,
+    pub layout: Option<&'static crate::vm::FieldLayout>,
     pub num_slots: usize,
     pub type_name: std::sync::Arc<str>,
     pub array_kind: u8,
