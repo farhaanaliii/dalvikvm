@@ -454,8 +454,6 @@ impl Opcode {
 pub struct DecodedInsn {
     pub literal: i64,
     pub index: u32,
-    pub target_idx: u32,
-    pub arg_regs: u32,
     pub va: u16,
     pub vb: u16,
     pub vc: u16,
@@ -466,7 +464,7 @@ pub struct DecodedInsn {
     pub result_kind: u8,
 }
 
-const _: () = assert!(std::mem::size_of::<DecodedInsn>() == 32);
+const _: () = assert!(std::mem::size_of::<DecodedInsn>() == 24);
 
 impl DecodedInsn {
     #[inline(always)]
@@ -477,8 +475,6 @@ impl DecodedInsn {
             vb,
             vc,
             index: 0,
-            target_idx: u32::MAX,
-            arg_regs: 0,
             result_reg: 0,
             opcode,
             length: length as u8,
@@ -509,10 +505,10 @@ impl DecodedInsn {
     #[inline(always)]
     pub fn with_args(mut self, count: u8, regs: [u16; 5]) -> Self {
         self.arg_count = count;
-        self.arg_regs = regs.iter().enumerate().fold(0u32, |acc, (i, r)| {
+        self.literal = regs.iter().enumerate().fold(0u32, |acc, (i, r)| {
             assert!(*r <= 15);
             acc | ((*r as u32) << (4 * i))
-        });
+        }) as i64;
         self
     }
 
@@ -520,16 +516,16 @@ impl DecodedInsn {
     pub fn with_range(mut self, count: u8, start_reg: u16) -> Self {
         self.result_kind |= 16;
         self.arg_count = count;
-        self.arg_regs = start_reg as u32;
+        self.literal = start_reg as i64;
         self
     }
 
     #[inline(always)]
     pub fn get_arg(&self, idx: usize) -> u32 {
         if self.result_kind & 16 != 0 {
-            (self.arg_regs & 0xffff) + (idx as u32)
+            (self.literal as u32 & 0xffff) + (idx as u32)
         } else {
-            (self.arg_regs >> (4 * idx)) & 0xf
+            ((self.literal as u32) >> (4 * idx)) & 0xf
         }
     }
 
@@ -1470,18 +1466,13 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
         }
     }
     for (i, insn) in decoded.iter_mut().enumerate() {
-        let cur_pc = insn_pcs[i] as usize;
-        let target_pc = (cur_pc as i64 + insn.literal) as usize;
-        if target_pc < pc_to_idx.len() {
-            insn.target_idx = pc_to_idx[target_pc];
-        } else {
-            insn.target_idx = u32::MAX;
-        }
         if matches!(insn.opcode, Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 | Opcode::IfEq | Opcode::IfNe | Opcode::IfLt | Opcode::IfGe | Opcode::IfGt | Opcode::IfLe | Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez) {
-            insn.index = if (insn.target_idx as usize) < insn_pcs.len() {
-                insn_pcs[insn.target_idx as usize]
+            let cur_pc = insn_pcs[i] as usize;
+            let target_pc = (cur_pc as i64 + insn.literal) as usize;
+            insn.index = if target_pc < pc_to_idx.len() {
+                pc_to_idx[target_pc]
             } else {
-                target_pc as u32
+                u32::MAX
             };
         }
     }

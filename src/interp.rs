@@ -848,14 +848,14 @@ fn execute_method_internal(
                 }
 
                 Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 => {
-                    if (insn.target_idx as usize) <= insn_idx {
+                    if (insn.index as usize) <= insn_idx {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
                             vm.maybe_collect();
                         }
                     }
-                    insn_idx = insn.target_idx as usize;
+                    insn_idx = insn.index as usize;
                     continue;
                 }
 
@@ -955,158 +955,158 @@ fn execute_method_internal(
 
                 Opcode::IfEq => {
                     if frame.get_reg(insn.va) == frame.get_reg(insn.vb) {
-                        if (insn.target_idx as usize) <= insn_idx {
+                        if (insn.index as usize) <= insn_idx {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
                             vm.maybe_collect();
                         }
                     }
-                    insn_idx = insn.target_idx as usize;
+                    insn_idx = insn.index as usize;
                         continue;
                     }
                 }
                 Opcode::IfNe => {
                     if frame.get_reg(insn.va) != frame.get_reg(insn.vb) {
-                        if (insn.target_idx as usize) <= insn_idx {
+                        if (insn.index as usize) <= insn_idx {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
                             vm.maybe_collect();
                         }
                     }
-                    insn_idx = insn.target_idx as usize;
+                    insn_idx = insn.index as usize;
                         continue;
                     }
                 }
                 Opcode::IfLt => {
                     if (frame.get_reg(insn.va) as i32) < (frame.get_reg(insn.vb) as i32) {
-                        if (insn.target_idx as usize) <= insn_idx {
+                        if (insn.index as usize) <= insn_idx {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
                             vm.maybe_collect();
                         }
                     }
-                    insn_idx = insn.target_idx as usize;
+                    insn_idx = insn.index as usize;
                         continue;
                     }
                 }
                 Opcode::IfGe => {
                     if (frame.get_reg(insn.va) as i32) >= (frame.get_reg(insn.vb) as i32) {
-                        if (insn.target_idx as usize) <= insn_idx {
+                        if (insn.index as usize) <= insn_idx {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
                             vm.maybe_collect();
                         }
                     }
-                    insn_idx = insn.target_idx as usize;
+                    insn_idx = insn.index as usize;
                         continue;
                     }
                 }
                 Opcode::IfGt => {
                     if (frame.get_reg(insn.va) as i32) > (frame.get_reg(insn.vb) as i32) {
-                        if (insn.target_idx as usize) <= insn_idx {
+                        if (insn.index as usize) <= insn_idx {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
                             vm.maybe_collect();
                         }
                     }
-                    insn_idx = insn.target_idx as usize;
+                    insn_idx = insn.index as usize;
                         continue;
                     }
                 }
                 Opcode::IfLe => {
                     if (frame.get_reg(insn.va) as i32) <= (frame.get_reg(insn.vb) as i32) {
-                        if (insn.target_idx as usize) <= insn_idx {
+                        if (insn.index as usize) <= insn_idx {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
                             vm.maybe_collect();
                         }
                     }
-                    insn_idx = insn.target_idx as usize;
+                    insn_idx = insn.index as usize;
                         continue;
                     }
                 }
 
                 Opcode::IfEqz => {
                     if frame.get_reg(insn.va) == 0 {
-                        if (insn.target_idx as usize) <= insn_idx {
+                        if (insn.index as usize) <= insn_idx {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
                             vm.maybe_collect();
                         }
                     }
-                    insn_idx = insn.target_idx as usize;
+                    insn_idx = insn.index as usize;
                         continue;
                     }
                 }
                 Opcode::IfNez => {
                     if frame.get_reg(insn.va) != 0 {
-                        if (insn.target_idx as usize) <= insn_idx {
+                        if (insn.index as usize) <= insn_idx {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
                             vm.maybe_collect();
                         }
                     }
-                    insn_idx = insn.target_idx as usize;
+                    insn_idx = insn.index as usize;
                         continue;
                     }
                 }
                 Opcode::IfLtz => {
                     if (frame.get_reg(insn.va) as i32) < 0 {
-                        if (insn.target_idx as usize) <= insn_idx {
+                        if (insn.index as usize) <= insn_idx {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
                             vm.maybe_collect();
                         }
                     }
-                    insn_idx = insn.target_idx as usize;
+                    insn_idx = insn.index as usize;
                         continue;
                     }
                 }
                 Opcode::IfGez => {
                     if (frame.get_reg(insn.va) as i32) >= 0 {
-                        if (insn.target_idx as usize) <= insn_idx {
+                        if (insn.index as usize) <= insn_idx {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
                             vm.maybe_collect();
                         }
                     }
-                    insn_idx = insn.target_idx as usize;
+                    insn_idx = insn.index as usize;
                         continue;
                     }
                 }
                 Opcode::IfGtz => {
                     if (frame.get_reg(insn.va) as i32) > 0 {
-                        if (insn.target_idx as usize) <= insn_idx {
+                        if (insn.index as usize) <= insn_idx {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
                             vm.maybe_collect();
                         }
                     }
-                    insn_idx = insn.target_idx as usize;
+                    insn_idx = insn.index as usize;
                         continue;
                     }
                 }
                 Opcode::IfLez => {
                     if (frame.get_reg(insn.va) as i32) <= 0 {
-                        if (insn.target_idx as usize) <= insn_idx {
+                        if (insn.index as usize) <= insn_idx {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
                             vm.maybe_collect();
                         }
                     }
-                    insn_idx = insn.target_idx as usize;
+                    insn_idx = insn.index as usize;
                         continue;
                     }
                 }
@@ -2563,10 +2563,10 @@ fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, Strin
 fn invoke_args<'a>(frame: &'a CallFrame, insn: &DecodedInsn, vec: &'a mut Vec<u32>) -> CallArgs<'a> {
     let count = insn.arg_count as usize;
     if insn.result_kind & 16 != 0 {
-        let range_start = (insn.arg_regs & 0xffff) as usize;
+        let range_start = (insn.literal as u32 & 0xffff) as usize;
         return CallArgs::Contiguous(unsafe { frame.registers.get_unchecked(range_start..range_start + count) });
     } else if count <= 5 {
-        return CallArgs::Scattered { regs: &frame.registers, arg_regs: insn.arg_regs, count };
+        return CallArgs::Scattered { regs: &frame.registers, arg_regs: insn.literal as u32, count };
     }
     vec.reserve(count);
     for i in 0..count {
