@@ -1114,6 +1114,44 @@ fn execute_method_internal(
                     frame.set_reg(insn.va, val);
                 }
 
+                Opcode::IgetIfEqz | Opcode::IgetIfNez => {
+                    let obj_id = frame.get_reg(insn.vb);
+                    let slot = baked_field_slot(vm, dex, pre, insn_idx, insn)?;
+                    let val = if slot != u32::MAX {
+                        vm.heap.get_slot(obj_id, slot as usize).unwrap_or(0)
+                    } else {
+                        iget_fallback_cold(vm, dex, obj_id, insn.index)
+                    };
+                    frame.set_reg(insn.va, val);
+                    let taken = if insn.opcode == Opcode::IgetIfEqz { val == 0 } else { val != 0 };
+                    if taken {
+                        if insn.result_kind & 32 != 0 {
+                            gc_counter -= 1;
+                            if gc_counter == 0 {
+                                gc_counter = 1024;
+                                vm.maybe_collect();
+                            }
+                        }
+                        insn_idx = insn.literal as usize;
+                    } else {
+                        insn_idx += 2;
+                    }
+                    continue;
+                }
+
+                Opcode::IgetReturn => {
+                    let obj_id = frame.get_reg(insn.vb);
+                    let slot = baked_field_slot(vm, dex, pre, insn_idx, insn)?;
+                    let val = if slot != u32::MAX {
+                        vm.heap.get_slot(obj_id, slot as usize).unwrap_or(0)
+                    } else {
+                        iget_fallback_cold(vm, dex, obj_id, insn.index)
+                    };
+                    frame.set_reg(insn.va, val);
+                    vm.return_val = val as u64;
+                    return Ok(val as u64);
+                }
+
                 Opcode::IgetWide => {
                     let obj_id = frame.get_reg(insn.vb);
                     let slot = baked_field_slot(vm, dex, pre, insn_idx, insn)?;
@@ -2332,6 +2370,7 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
         | Opcode::Const4 | Opcode::Const16 | Opcode::Const | Opcode::ConstHigh16
         | Opcode::ConstWide16 | Opcode::ConstWide32 | Opcode::ConstWide | Opcode::ConstWideHigh16
         | Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort
+        | Opcode::IgetIfEqz | Opcode::IgetIfNez | Opcode::IgetReturn
         | Opcode::IgetWide | Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte
         | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide
         | Opcode::Sget | Opcode::SgetObject | Opcode::SgetBoolean | Opcode::SgetByte | Opcode::SgetChar | Opcode::SgetShort
@@ -2364,16 +2403,19 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
         | Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez
         | Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide));
     let branches_ok = pre.insns.iter().enumerate().all(|(i, insn)| {
+        if matches!(insn.opcode, Opcode::IgetIfEqz | Opcode::IgetIfNez) {
+            return (insn.literal as usize) > i && (insn.literal as usize) < pre.insns.len();
+        }
         !matches!(insn.opcode, Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 | Opcode::IfEq | Opcode::IfNe | Opcode::IfLt | Opcode::IfGe | Opcode::IfGt | Opcode::IfLe | Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez)
             || ((insn.index as usize) > i && (insn.index as usize) < pre.insns.len())
     });
-    if !supported || !branches_ok || !matches!(pre.insns.last().map(|i| i.opcode), Some(Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide)) {
+    if !supported || !branches_ok || !matches!(pre.insns.last().map(|i| i.opcode), Some(Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide | Opcode::IgetReturn)) {
         pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 0, start: 0, slots: [u32::MAX; 8] });
         return Ok(None);
     }
     let mut slots = [u32::MAX; 8];
     for (i, insn) in pre.insns.iter().enumerate() {
-        if matches!(insn.opcode, Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort | Opcode::IgetWide | Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide) {
+        if matches!(insn.opcode, Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort | Opcode::IgetIfEqz | Opcode::IgetIfNez | Opcode::IgetReturn | Opcode::IgetWide | Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide) {
             slots[i] = field_slot(vm, dex, insn.index)?;
             if slots[i] == u32::MAX && matches!(insn.opcode, Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide) {
                 pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 0, start: 0, slots });
@@ -2435,7 +2477,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, _code: &CodeIt
                 regs[insn.va as usize] = insn.literal as u32;
                 regs[insn.va as usize + 1] = (insn.literal >> 32) as u32;
             }
-            Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort => {
+            Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort | Opcode::IgetIfEqz | Opcode::IgetIfNez | Opcode::IgetReturn => {
                 let obj_id = regs[insn.vb as usize];
                 let slot = plan.slots[cur_idx];
                 let mut val = if slot != u32::MAX { vm.heap.get_slot(obj_id, slot as usize).unwrap_or(0) } else { 0 };
@@ -2447,6 +2489,12 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, _code: &CodeIt
                     }
                 }
                 regs[insn.va as usize] = val;
+                match insn.opcode {
+                    Opcode::IgetReturn => return Some(Ok(val as u64)),
+                    Opcode::IgetIfEqz => insn_idx = if val == 0 { insn.literal as usize } else { cur_idx + 2 },
+                    Opcode::IgetIfNez => insn_idx = if val != 0 { insn.literal as usize } else { cur_idx + 2 },
+                    _ => {}
+                }
             }
             Opcode::IgetWide => {
                 let obj_id = regs[insn.vb as usize];

@@ -234,6 +234,9 @@ pub enum Opcode {
     AddLitIfGez = 0xec,
     AddLitIfGtz = 0xed,
     AddLitIfLez = 0xee,
+    IgetIfEqz = 0xef,
+    IgetIfNez = 0xf0,
+    IgetReturn = 0xf1,
 }
 
 impl Opcode {
@@ -1210,6 +1213,8 @@ pub fn describe_insn(dex: &DexFile, insn: &DecodedInsn) -> String {
         | Opcode::UshrIntLit8 => {
             format!("v{}, v{}, #{}", insn.va, insn.vb, insn.literal)
         }
+        Opcode::IgetIfEqz | Opcode::IgetIfNez => format!("v{}, v{}, @{}", insn.va, insn.vb, insn.index),
+        Opcode::IgetReturn => format!("v{}, v{}, @{}", insn.va, insn.vb, insn.index),
     };
     if tail.is_empty() {
         head
@@ -1563,6 +1568,26 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
         decoded[i].index = next.index;
         decoded[i].vc = next.vb;
         decoded[i].result_kind |= next.result_kind & 32;
+    }
+    for i in 0..decoded.len().saturating_sub(1) {
+        if !matches!(decoded[i].opcode, Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort) {
+            continue;
+        }
+        let next = decoded[i + 1];
+        if next.va != decoded[i].va {
+            continue;
+        }
+        match next.opcode {
+            Opcode::IfEqz | Opcode::IfNez if next.index != u32::MAX => {
+                decoded[i].opcode = if next.opcode == Opcode::IfEqz { Opcode::IgetIfEqz } else { Opcode::IgetIfNez };
+                decoded[i].literal = next.index as i64;
+                decoded[i].result_kind |= next.result_kind & 32;
+            }
+            Opcode::Return | Opcode::ReturnObject => {
+                decoded[i].opcode = Opcode::IgetReturn;
+            }
+            _ => {}
+        }
     }
     let mut max_reg = 0u32;
     for insn in &decoded {
