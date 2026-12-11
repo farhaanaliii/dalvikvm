@@ -91,6 +91,7 @@ pub enum NativeResource {
 pub struct FieldLayout {
     pub name_slots: FastHashMap<Box<str>, u32>,
     pub class_id: u32,
+    pub num_slots: usize,
 }
 
 fn class_name_table() -> &'static std::sync::RwLock<FastHashMap<Arc<str>, u32>> {
@@ -361,7 +362,7 @@ impl InstanceFields {
                 if wide {
                     name_slots.insert(Box::from("value_high"), 1);
                 }
-                FieldLayout { name_slots, class_id: 0 }
+                FieldLayout { name_slots, class_id: 0, num_slots: if wide { 2 } else { 1 } }
             })
         }
         let mut fields = Self::default();
@@ -3822,38 +3823,37 @@ impl Vm {
         crate::threading::release_registers(regs);
     }
 
-    pub fn alloc_instance(&mut self, class_name: &str, fields: InstanceFields) -> ObjectId {
+    fn layout_for(&mut self, class_name: &str) -> Option<&'static FieldLayout> {
         let desc = if class_name.starts_with('L') && class_name.ends_with(';') {
-            class_name.to_string()
+            std::borrow::Cow::Borrowed(class_name)
         } else {
-            format!("L{};", clean_class_name(class_name).replace('.', "/"))
+            std::borrow::Cow::Owned(format!("L{};", clean_class_name(class_name).replace('.', "/")))
         };
-        self.compute_class_field_layout(&desc);
-        let layout = self.class_layouts.get(&desc).cloned();
-        let num_slots = self.class_instance_field_counts.get(&desc).copied().unwrap_or(0);
+        if let Some(layout) = self.class_layouts.get(desc.as_ref()) {
+            return Some(layout);
+        }
+        self.compute_class_field_layout(desc.as_ref());
+        self.class_layouts.get(desc.as_ref()).copied()
+    }
+
+    pub fn alloc_instance(&mut self, class_name: &str, fields: InstanceFields) -> ObjectId {
+        let layout = self.layout_for(class_name);
         let mut fields = fields;
         let mut class_id = 0;
         if let Some(layout) = layout {
             class_id = layout.class_id;
             if !layout.name_slots.is_empty() {
-                fields.attach_layout(layout, num_slots);
+                fields.attach_layout(layout, layout.num_slots);
             } else {
-                fields.init_declared(num_slots);
+                fields.init_declared(layout.num_slots);
             }
         }
-        self.heap.alloc_with_class_id(DalvikObject::Instance { class_name: crate::vm::intern_class_name(&class_name), fields }, class_id)
+        self.heap.alloc_with_class_id(DalvikObject::Instance { class_name: crate::vm::intern_class_name(class_name), fields }, class_id)
     }
 
     pub fn alloc_layout(&mut self, class_name: &str) -> (Option<&'static FieldLayout>, usize) {
-        let desc = if class_name.starts_with('L') && class_name.ends_with(';') {
-            class_name.to_string()
-        } else {
-            format!("L{};", clean_class_name(class_name).replace('.', "/"))
-        };
-        self.compute_class_field_layout(&desc);
-        let layout = self.class_layouts.get(&desc).cloned();
-        let num_slots = self.class_instance_field_counts.get(&desc).copied().unwrap_or(0);
-        (layout, num_slots)
+        let layout = self.layout_for(class_name);
+        (layout, layout.map(|l| l.num_slots).unwrap_or(0))
     }
 
     pub fn attach_layout(&mut self, id: ObjectId) {
@@ -3861,17 +3861,10 @@ impl Vm {
             Some(DalvikObject::Instance { class_name, fields }) if fields.layout.is_none() => class_name.clone(),
             _ => return,
         };
-        let desc = if class_name.starts_with('L') && class_name.ends_with(';') {
-            class_name.clone()
-        } else {
-            intern_class_name(&format!("L{};", clean_class_name(&class_name).replace('.', "/")))
-        };
-        self.compute_class_field_layout(&desc);
-        let layout = self.class_layouts.get(&*desc).cloned();
-        let num_slots = self.class_instance_field_counts.get(&*desc).copied().unwrap_or(0);
+        let layout = self.layout_for(&class_name);
         if let Some(layout) = layout.filter(|l| !l.name_slots.is_empty()) {
             if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(id) {
-                fields.attach_layout(layout, num_slots);
+                fields.attach_layout(layout, layout.num_slots);
             }
         }
     }
@@ -3999,7 +3992,7 @@ impl Vm {
                 name_slots.insert(Box::from(name.as_ref()), slot as u32);
             }
         }
-        self.class_layouts.insert(class_name.to_string(), Box::leak(Box::new(FieldLayout { name_slots, class_id: intern_class_id(class_name) })));
+        self.class_layouts.insert(class_name.to_string(), Box::leak(Box::new(FieldLayout { name_slots, class_id: intern_class_id(class_name), num_slots: total_slots })));
         self.class_field_layouts.insert(class_name.to_string(), slot_map);
         self.class_slot_names.insert(class_name.to_string(), slot_names);
         self.class_instance_field_counts.insert(class_name.to_string(), total_slots);
