@@ -203,7 +203,7 @@ fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::CallbackTarg
                 }
                 let pre_ref = unsafe { &*pre.0 };
                 if let Some(plan) = tiny {
-                    if let Some(res) = run_tiny_plan(vm, dex, code, pre_ref, plan, CallArgs::contiguous(full_args)) {
+                    if let Some(res) = run_tiny_plan(vm, dex, code, pre_ref, plan, cached_class, method_name, proto, CallArgs::contiguous(full_args)) {
                         if vm.profiling {
                             vm.profiler.tiny_inline_hits += 1;
                         }
@@ -2508,6 +2508,9 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
         | Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez
         | Opcode::AddLitIfEq | Opcode::AddLitIfNe | Opcode::AddLitIfLt | Opcode::AddLitIfGe | Opcode::AddLitIfGt | Opcode::AddLitIfLe
         | Opcode::AddLitIfEqz | Opcode::AddLitIfNez | Opcode::AddLitIfLtz | Opcode::AddLitIfGez | Opcode::AddLitIfGtz | Opcode::AddLitIfLez
+        | Opcode::InvokeVirtual | Opcode::InvokeSuper | Opcode::InvokeDirect | Opcode::InvokeStatic | Opcode::InvokeInterface
+        | Opcode::InvokeVirtualRange | Opcode::InvokeSuperRange | Opcode::InvokeDirectRange | Opcode::InvokeStaticRange | Opcode::InvokeInterfaceRange
+        | Opcode::MoveResult | Opcode::MoveResultWide | Opcode::MoveResultObject
         | Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide));
     let branches_ok = pre.insns.iter().enumerate().all(|(i, insn)| {
         if matches!(insn.opcode, Opcode::IgetIfEqz | Opcode::IgetIfNez | Opcode::SgetIfEqz | Opcode::SgetIfNez) {
@@ -2545,17 +2548,17 @@ fn bake_dex_target(vm: &mut Vm, dex: std::sync::Arc<DexFile>, code: std::sync::A
 }
 
 #[inline(always)]
-fn run_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode, plan: &crate::opcode::TinyPlan, call_args: CallArgs) -> Option<Result<u64, String>> {
+fn run_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode, plan: &crate::opcode::TinyPlan, class_name: &str, method_name: &str, proto: &ProtoId, call_args: CallArgs) -> Option<Result<u64, String>> {
     match plan.bucket {
-        8 => run_tiny_plan_regs::<8>(vm, dex, code, pre, plan, call_args),
-        16 => run_tiny_plan_regs::<16>(vm, dex, code, pre, plan, call_args),
-        32 => run_tiny_plan_regs::<32>(vm, dex, code, pre, plan, call_args),
-        _ => run_tiny_plan_regs::<64>(vm, dex, code, pre, plan, call_args),
+        8 => run_tiny_plan_regs::<8>(vm, dex, code, pre, plan, class_name, method_name, proto, call_args),
+        16 => run_tiny_plan_regs::<16>(vm, dex, code, pre, plan, class_name, method_name, proto, call_args),
+        32 => run_tiny_plan_regs::<32>(vm, dex, code, pre, plan, class_name, method_name, proto, call_args),
+        _ => run_tiny_plan_regs::<64>(vm, dex, code, pre, plan, class_name, method_name, proto, call_args),
     }
 }
 
 #[inline(always)]
-fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, _code: &CodeItem, pre: &crate::opcode::PredecodedCode, plan: &crate::opcode::TinyPlan, call_args: CallArgs) -> Option<Result<u64, String>> {
+fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode, plan: &crate::opcode::TinyPlan, class_name: &str, method_name: &str, proto: &ProtoId, call_args: CallArgs) -> Option<Result<u64, String>> {
     let mut regs = [0u32; N];
     let start = plan.start as usize;
     let copy = call_args.len().min(N.saturating_sub(start));
@@ -2563,6 +2566,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, _code: &CodeIt
         regs[(start + i) & (N - 1)] = call_args.get(i).unwrap_or(0);
     }
     let mut insn_idx = 0usize;
+    let mut invoked = false;
     while insn_idx < pre.insns.len() {
         let insn = unsafe { pre.insns.get_unchecked(insn_idx) };
         let cur_idx = insn_idx;
@@ -2816,6 +2820,52 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, _code: &CodeIt
                 };
                 insn_idx = if taken { insn.index as usize } else { cur_idx + 2 };
             }
+            Opcode::InvokeVirtual | Opcode::InvokeSuper | Opcode::InvokeDirect | Opcode::InvokeStatic | Opcode::InvokeInterface | Opcode::InvokeVirtualRange | Opcode::InvokeSuperRange | Opcode::InvokeDirectRange | Opcode::InvokeStaticRange | Opcode::InvokeInterfaceRange => {
+                if vm.call_stack.len() > vm.max_stack_depth {
+                    return Some(Err(format!("StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name)));
+                }
+                invoked = true;
+                let mut frame = CallFrame::new(class_name, method_name, proto, code, crate::threading::RegSlice::from_raw(regs.as_mut_ptr(), N));
+                frame.pc = if insn.vc != u16::MAX { insn.vc as usize } else { (unsafe { *pre.insn_pcs.get_unchecked(cur_idx) }) as usize };
+                vm.push_frame(class_name, method_name, code.debug_info_off, regs.as_ptr() as usize, N);
+                let res = dispatch_invoke(vm, dex, &mut frame, pre, cur_idx, insn);
+                vm.pop_frame();
+                match res {
+                    Ok(Some(redirect_idx)) => {
+                        insn_idx = redirect_idx;
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(e) => return Some(Err(e)),
+                }
+                let result_kind = insn.result_kind & 3;
+                if result_kind != 0 {
+                    if result_kind == 3 {
+                        regs[(insn.result_reg as usize) & (N - 1)] = vm.return_val as u32;
+                        regs[(insn.result_reg as usize + 1) & (N - 1)] = (vm.return_val >> 32) as u32;
+                    } else {
+                        regs[(insn.result_reg as usize) & (N - 1)] = vm.return_val as u32;
+                    }
+                    let consumer = insn.result_kind & 0xe0;
+                    if consumer == 128 {
+                        return Some(Ok(vm.return_val as u32 as u64));
+                    }
+                    if consumer != 0 {
+                        let taken = if consumer == 32 { vm.return_val as u32 == 0 } else { vm.return_val as u32 != 0 };
+                        insn_idx = if taken { unsafe { pre.insns.get_unchecked(cur_idx + 2) }.index as usize } else { cur_idx + 3 };
+                        continue;
+                    }
+                    insn_idx = cur_idx + 2;
+                    continue;
+                }
+            }
+            Opcode::MoveResult | Opcode::MoveResultObject => {
+                regs[(insn.va as usize) & (N - 1)] = vm.return_val as u32;
+            }
+            Opcode::MoveResultWide => {
+                regs[(insn.va as usize) & (N - 1)] = vm.return_val as u32;
+                regs[(insn.va as usize + 1) & (N - 1)] = (vm.return_val >> 32) as u32;
+            }
             Opcode::ReturnVoid => return Some(Ok(0)),
             Opcode::Return | Opcode::ReturnObject => return Some(Ok(regs[(insn.va as usize) & (N - 1)] as u64)),
             Opcode::ReturnWide => {
@@ -2825,6 +2875,9 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, _code: &CodeIt
             }
             _ => return None,
         }
+    }
+    if invoked {
+        return Some(Ok(vm.return_val));
     }
     None
 }
@@ -2983,7 +3036,7 @@ fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, Strin
 
             let target_pre = unsafe { &*baked_pre.0 };
             if let Some(plan) = tiny {
-                if let Some(res) = run_tiny_plan(vm, target_dex, target_code, target_pre, plan, call.args) {
+                if let Some(res) = run_tiny_plan(vm, target_dex, target_code, target_pre, plan, call.actual_class, call.target_method, target_proto, call.args) {
                     if vm.profiling {
                         vm.profiler.tiny_inline_hits += 1;
                     }

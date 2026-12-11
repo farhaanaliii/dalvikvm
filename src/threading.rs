@@ -86,6 +86,12 @@ impl RegSlice {
         self.ptr
     }
 
+    // Caller owns the storage and keeps it alive while the slice is in
+    // use. Chunk is out of arena range, so release is a no-op for it.
+    pub fn from_raw(ptr: *mut u32, len: usize) -> Self {
+        Self { ptr, len, chunk: u32::MAX, start: 0 }
+    }
+
     // Register operands are clamped to registers_size at predecode and
     // frames allocate max(registers_size, max_reg + 2), so every operand
     // and its wide pair stay inside the allocation.
