@@ -3460,10 +3460,12 @@ impl Vm {
         existing
     }
 
+    #[inline(always)]
     fn coll_string_lookup(&mut self, this_id: ObjectId, key_id: ObjectId, kind: CollKind) -> Option<Option<usize>> {
         self.coll_string_lookup_hashed(this_id, key_id, kind).map(|(found, _)| found)
     }
 
+    #[inline(always)]
     fn coll_string_lookup_hashed(&mut self, this_id: ObjectId, key_id: ObjectId, kind: CollKind) -> Option<(Option<usize>, u32)> {
         let hash = self.heap.string_meta(key_id)?.1 as u32;
         let key_str = match self.heap.get(key_id) {
