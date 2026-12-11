@@ -491,14 +491,41 @@ fn execute_method_internal(
         code,
         registers,
     );
-    frame.registers[reg_count..alloc_count].fill(0);
-    match args {
-        CallArgs::Contiguous(slice) => {
-            frame.registers[start_reg..start_reg + copy_count].copy_from_slice(&slice[..copy_count]);
+    let dst = frame.registers.as_ptr() as *mut u32;
+    unsafe {
+        if alloc_count > reg_count {
+            std::ptr::write_bytes(dst.add(reg_count), 0, alloc_count - reg_count);
         }
-        CallArgs::Scattered { regs, arg_regs, .. } => {
-            for i in 0..copy_count {
-                frame.registers[start_reg + i] = unsafe { *regs.get_unchecked(((arg_regs >> (4 * i)) & 0xf) as usize) };
+        match args {
+            CallArgs::Contiguous(slice) => {
+                std::ptr::copy_nonoverlapping(slice.as_ptr(), dst.add(start_reg), copy_count);
+            }
+            CallArgs::Scattered { regs, arg_regs, .. } => {
+                let src = regs.as_ptr();
+                match copy_count {
+                    0 => {}
+                    1 => *dst.add(start_reg) = *src.add((arg_regs & 0xf) as usize),
+                    2 => {
+                        *dst.add(start_reg) = *src.add((arg_regs & 0xf) as usize);
+                        *dst.add(start_reg + 1) = *src.add(((arg_regs >> 4) & 0xf) as usize);
+                    }
+                    3 => {
+                        *dst.add(start_reg) = *src.add((arg_regs & 0xf) as usize);
+                        *dst.add(start_reg + 1) = *src.add(((arg_regs >> 4) & 0xf) as usize);
+                        *dst.add(start_reg + 2) = *src.add(((arg_regs >> 8) & 0xf) as usize);
+                    }
+                    4 => {
+                        *dst.add(start_reg) = *src.add((arg_regs & 0xf) as usize);
+                        *dst.add(start_reg + 1) = *src.add(((arg_regs >> 4) & 0xf) as usize);
+                        *dst.add(start_reg + 2) = *src.add(((arg_regs >> 8) & 0xf) as usize);
+                        *dst.add(start_reg + 3) = *src.add(((arg_regs >> 12) & 0xf) as usize);
+                    }
+                    _ => {
+                        for i in 0..copy_count {
+                            *dst.add(start_reg + i) = *src.add(((arg_regs >> (4 * i)) & 0xf) as usize);
+                        }
+                    }
+                }
             }
         }
     }

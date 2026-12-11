@@ -2418,7 +2418,7 @@ impl Vm {
             initialized_classes: FastHashSet::default(),
             initialized_cache: Box::new(std::array::from_fn(|_| None)),
             enum_values,
-            call_stack: Vec::new(),
+            call_stack: Vec::with_capacity(1024),
             exec_owner: 0,
             exec_states: FastHashMap::default(),
             exception_traces: FastHashMap::default(),
@@ -2467,7 +2467,7 @@ impl Vm {
             self.return_val = state.return_val;
             self.caught_exception = state.caught_exception;
         } else {
-            self.call_stack = Vec::new();
+            self.call_stack = Vec::with_capacity(1024);
             self.return_val = 0;
             self.caught_exception = None;
         }
@@ -3295,8 +3295,9 @@ impl Vm {
 
     #[inline(always)]
     pub fn update_top_pc(&mut self, pc: usize) {
-        if let Some(top) = self.call_stack.last_mut() {
-            top.pc = pc;
+        let len = self.call_stack.len();
+        if len != 0 {
+            unsafe { self.call_stack.get_unchecked_mut(len - 1) }.pc = pc;
         }
     }
 

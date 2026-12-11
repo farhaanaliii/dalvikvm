@@ -40,7 +40,7 @@ impl RegisterArena {
             self.used.push(0);
             self.cur = 0;
         }
-        if self.chunks[self.cur].len() - self.used[self.cur] < size {
+        if unsafe { self.chunks.get_unchecked(self.cur).len() - *self.used.get_unchecked(self.cur) } < size {
             self.cur += 1;
             if self.cur == self.chunks.len() {
                 self.chunks.push(vec![0; size.max(65536)].into_boxed_slice());
@@ -48,9 +48,9 @@ impl RegisterArena {
             }
             self.used[self.cur] = 0;
         }
-        let start = self.used[self.cur];
-        self.used[self.cur] += size;
-        let ptr = unsafe { self.chunks[self.cur].as_mut_ptr().add(start) };
+        let start = unsafe { *self.used.get_unchecked(self.cur) };
+        unsafe { *self.used.get_unchecked_mut(self.cur) += size };
+        let ptr = unsafe { self.chunks.get_unchecked_mut(self.cur).as_mut_ptr().add(start) };
         unsafe { std::ptr::write_bytes(ptr, 0, zero_count.min(size)) };
         RegSlice { ptr, len: size, chunk: self.cur as u32, start: start as u32 }
     }
