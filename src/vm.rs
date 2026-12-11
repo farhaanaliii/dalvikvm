@@ -3406,7 +3406,47 @@ impl Vm {
         existing
     }
 
+    fn coll_string_lookup(&mut self, this_id: ObjectId, key_id: ObjectId, kind: CollKind) -> Option<Option<usize>> {
+        let hash = self.heap.string_meta(key_id)?.1 as u32;
+        let key_str = self.heap.get_string(key_id)?;
+        let coll = self.heap.coll(this_id)?;
+        if coll.kind != kind || coll.sorted || coll.is_identity || !coll.ensured {
+            return None;
+        }
+        let entries = match kind {
+            CollKind::Map => &coll.keys,
+            CollKind::Set => &coll.elems,
+            CollKind::List => return None,
+        };
+        if coll.entry_hashes.len() != entries.len() {
+            return None;
+        }
+        let bucket = match coll.buckets.get(&hash) {
+            Some(bucket) => bucket,
+            None => return Some(None),
+        };
+        let (first, rest) = match bucket {
+            Bucket::One(idx) => (*idx, &[][..]),
+            Bucket::Many(idxs) => (idxs[0], &idxs[1..]),
+        };
+        for idx in std::iter::once(first).chain(rest.iter().copied()) {
+            let candidate = entries[idx];
+            if candidate == key_id {
+                return Some(Some(idx));
+            }
+            match self.heap.get_string(candidate) {
+                Some(s) if s == key_str => return Some(Some(idx)),
+                Some(_) => {}
+                None => return None,
+            }
+        }
+        Some(None)
+    }
+
     pub fn map_get(&mut self, this_id: ObjectId, key_id: ObjectId) -> Option<ObjectId> {
+        if let Some(found) = self.coll_string_lookup(this_id, key_id, CollKind::Map) {
+            return found.and_then(|idx| self.heap.coll(this_id).and_then(|coll| coll.vals.get(idx).copied()));
+        }
         self.ensure_map(this_id);
         self.gc_suppress += 1;
         let mut coll = self.take_coll(this_id, CollKind::Map);
@@ -3427,6 +3467,9 @@ impl Vm {
     }
 
     pub fn map_contains_key(&mut self, this_id: ObjectId, key_id: ObjectId) -> bool {
+        if let Some(found) = self.coll_string_lookup(this_id, key_id, CollKind::Map) {
+            return found.is_some();
+        }
         self.ensure_map(this_id);
         self.gc_suppress += 1;
         let coll = self.take_coll(this_id, CollKind::Map);
@@ -3468,6 +3511,9 @@ impl Vm {
     }
 
     pub fn set_contains(&mut self, this_id: ObjectId, elem_id: ObjectId) -> bool {
+        if let Some(found) = self.coll_string_lookup(this_id, elem_id, CollKind::Set) {
+            return found.is_some();
+        }
         self.ensure_set(this_id);
         self.gc_suppress += 1;
         let mut coll = self.take_coll(this_id, CollKind::Set);
