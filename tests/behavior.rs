@@ -236,3 +236,8 @@ fn map_copy_behavior() {
 fn boxed_type_behavior() {
     check("BoxedTypeBehavior");
 }
+
+#[test]
+fn delegate_invoke_behavior() {
+    check("DelegateInvokeBehavior");
+}
