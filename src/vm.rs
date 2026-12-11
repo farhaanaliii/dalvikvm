@@ -3460,7 +3460,10 @@ impl Vm {
 
     fn coll_string_lookup(&mut self, this_id: ObjectId, key_id: ObjectId, kind: CollKind) -> Option<Option<usize>> {
         let hash = self.heap.string_meta(key_id)?.1 as u32;
-        let key_str = self.heap.get_string(key_id)?;
+        let key_str = match self.heap.get(key_id) {
+            Some(DalvikObject::String(s)) => s.as_str(),
+            _ => self.heap.get_string(key_id)?,
+        };
         let coll = self.heap.coll(this_id)?;
         if coll.kind != kind || coll.sorted || coll.is_identity || !coll.ensured {
             return None;
@@ -3487,10 +3490,14 @@ impl Vm {
             if candidate == key_id {
                 return Some(Some(idx));
             }
-            match self.heap.get_string(candidate) {
-                Some(s) if s == key_str => return Some(Some(idx)),
-                Some(_) => {}
-                None => return None,
+            match self.heap.get(candidate) {
+                Some(DalvikObject::String(s)) if s.as_str() == key_str => return Some(Some(idx)),
+                Some(DalvikObject::String(_)) => {}
+                _ => match self.heap.get_string(candidate) {
+                    Some(s) if s == key_str => return Some(Some(idx)),
+                    Some(_) => {}
+                    None => return None,
+                },
             }
         }
         Some(None)
