@@ -229,6 +229,49 @@ pub enum CollKind {
     Map,
 }
 
+#[derive(Debug, Clone)]
+pub enum Bucket {
+    One(usize),
+    Many(Vec<usize>),
+}
+
+impl Bucket {
+    fn push(&mut self, idx: usize) {
+        match self {
+            Bucket::One(first) => *self = Bucket::Many(vec![*first, idx]),
+            Bucket::Many(idxs) => idxs.push(idx),
+        }
+    }
+
+    fn remove(&mut self, idx: usize) -> bool {
+        match self {
+            Bucket::One(slot) => *slot == idx,
+            Bucket::Many(idxs) => {
+                idxs.retain(|&x| x != idx);
+                idxs.is_empty()
+            }
+        }
+    }
+
+    fn replace(&mut self, old: usize, new: usize) {
+        match self {
+            Bucket::One(slot) => {
+                if *slot == old {
+                    *slot = new;
+                }
+            }
+            Bucket::Many(idxs) => {
+                for slot in idxs.iter_mut() {
+                    if *slot == old {
+                        *slot = new;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CollState {
     pub kind: CollKind,
@@ -239,12 +282,12 @@ pub struct CollState {
     pub sorted: bool,
     pub enum_keys: bool,
     pub comparator: u32,
-    pub buckets: FastHashMap<u32, Vec<usize>>,
+    pub buckets: FastHashMap<u32, Bucket>,
     pub entry_hashes: Vec<u32>,
     pub repair_cursor: usize,
-    pub miss_hashes: FastHashSet<u32>,
     pub drift_prone: bool,
     pub weak_keys: bool,
+    pub ensured: bool,
 }
 
 impl CollState {
@@ -262,13 +305,32 @@ impl CollState {
         self.buckets.clear();
         self.entry_hashes.clear();
         self.repair_cursor = 0;
-        self.miss_hashes.clear();
     }
 
     pub fn rebuild_buckets(&mut self) {
         self.buckets.clear();
-        for (idx, hash) in self.entry_hashes.iter().enumerate() {
-            self.buckets.entry(*hash).or_default().push(idx);
+        for idx in 0..self.entry_hashes.len() {
+            let hash = self.entry_hashes[idx];
+            self.bucket_push(hash, idx);
+        }
+    }
+
+    fn bucket_remove(&mut self, hash: u32, idx: usize) {
+        let empty = match self.buckets.get_mut(&hash) {
+            Some(bucket) => bucket.remove(idx),
+            None => false,
+        };
+        if empty {
+            self.buckets.remove(&hash);
+        }
+    }
+
+    fn bucket_push(&mut self, hash: u32, idx: usize) {
+        match self.buckets.get_mut(&hash) {
+            Some(bucket) => bucket.push(idx),
+            None => {
+                self.buckets.insert(hash, Bucket::One(idx));
+            }
         }
     }
 }
@@ -651,6 +713,24 @@ impl InstanceFields {
         Some(old)
     }
 
+    pub fn push_elem(&mut self, val: u32) {
+        let coll = self.coll.get_or_insert_with(|| Box::new(CollState::default()));
+        coll.elems.push(val);
+        coll.entry_hashes.truncate(coll.elems.len());
+        if !self.extra.is_empty() {
+            self.extra.remove("_size");
+        }
+    }
+
+    pub fn insert_elem(&mut self, idx: usize, val: u32) {
+        let coll = self.coll.get_or_insert_with(|| Box::new(CollState::default()));
+        coll.elems.insert(idx, val);
+        coll.entry_hashes.truncate(coll.elems.len());
+        if !self.extra.is_empty() {
+            self.extra.remove("_size");
+        }
+    }
+
     pub fn set_coll_len(&mut self, len: usize) {
         let coll = self.coll.get_or_insert_with(|| Box::new(CollState::default()));
         match coll.kind {
@@ -670,7 +750,9 @@ impl InstanceFields {
                 }
             }
         }
-        self.extra.remove("_size");
+        if !self.extra.is_empty() {
+            self.extra.remove("_size");
+        }
     }
 
     #[inline]
@@ -713,7 +795,6 @@ impl InstanceFields {
             coll.vals.clear();
             coll.buckets.clear();
             coll.entry_hashes.clear();
-            coll.miss_hashes.clear();
         }
     }
 
@@ -1690,17 +1771,26 @@ impl CollState {
         vm.key_compare(self.comparator, a, b)
     }
 
-    fn map_sorted_index(&self, vm: &mut Vm, key: u32) -> Option<usize> {
-        for (idx, &k) in self.keys.iter().enumerate() {
-            let ord = self.map_compare_keys(vm, k, key);
+    fn map_sorted_search(&self, vm: &mut Vm, key: u32) -> Result<usize, usize> {
+        let mut lo = 0usize;
+        let mut hi = self.keys.len();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let ord = self.map_compare_keys(vm, self.keys[mid], key);
             if ord == 0 {
-                return Some(idx);
+                return Ok(mid);
             }
-            if ord > 0 {
-                return None;
+            if ord < 0 {
+                lo = mid + 1;
+            } else {
+                hi = mid;
             }
         }
-        None
+        Err(lo)
+    }
+
+    fn map_sorted_index(&self, vm: &mut Vm, key: u32) -> Option<usize> {
+        self.map_sorted_search(vm, key).ok()
     }
 
     pub fn map_get_index(&self, vm: &mut Vm, key: u32) -> Option<usize> {
@@ -1708,8 +1798,16 @@ impl CollState {
             return self.map_sorted_index(vm, key);
         }
         let hash = self.map_hash_key(vm, key);
+        self.map_get_index_hashed(vm, key, hash)
+    }
+
+    fn map_get_index_hashed(&self, vm: &mut Vm, key: u32, hash: u32) -> Option<usize> {
         if let Some(bucket) = self.buckets.get(&hash) {
-            for &idx in bucket {
+            let (first, rest) = match bucket {
+                Bucket::One(idx) => (*idx, &[][..]),
+                Bucket::Many(idxs) => (idxs[0], &idxs[1..]),
+            };
+            for idx in std::iter::once(first).chain(rest.iter().copied()) {
                 if let Some(&k) = self.keys.get(idx) {
                     if self.map_keys_equal(vm, k, key) {
                         return Some(idx);
@@ -1730,56 +1828,53 @@ impl CollState {
         if self.sorted {
             return self.map_sorted_index(vm, key);
         }
-        if let Some(idx) = self.map_get_index(vm, key) {
-            return Some(idx);
-        }
-        let hash = self.map_hash_key(vm, key);
-        if self.miss_hashes.contains(&hash) {
-            return None;
-        }
-        self.miss_hashes.insert(hash);
-        None
+        self.map_get_index(vm, key)
     }
 
     fn map_insert_new(&mut self, vm: &mut Vm, key: u32, val: u32) -> usize {
         let hash = self.map_hash_key(vm, key);
+        self.map_insert_new_hashed(vm, key, val, hash)
+    }
+
+    fn map_insert_new_hashed(&mut self, vm: &mut Vm, key: u32, val: u32, hash: u32) -> usize {
         if self.sorted {
-            let mut pos = self.keys.len();
-            for (idx, &k) in self.keys.iter().enumerate() {
-                if self.map_compare_keys(vm, k, key) > 0 {
-                    pos = idx;
-                    break;
-                }
-            }
+            let pos = self.map_sorted_search(vm, key).unwrap_or_else(|pos| pos);
             self.keys.insert(pos, key);
             self.vals.insert(pos, val);
             self.entry_hashes.insert(pos, hash);
-            self.rebuild_buckets();
             return pos;
         }
         let idx = self.keys.len();
         self.keys.push(key);
         self.vals.push(val);
-        self.buckets.entry(hash).or_default().push(idx);
+        self.bucket_push(hash, idx);
         self.entry_hashes.push(hash);
         idx
     }
 
     pub fn map_put_state(&mut self, vm: &mut Vm, key: u32, val: u32) -> (Option<u32>, usize) {
-        self.miss_hashes.clear();
-        let result = if let Some(idx) = self.map_find_index(vm, key) {
-            let old = self.vals[idx];
-            self.vals[idx] = val;
-            (Some(old), idx)
-        } else {
-            let idx = self.map_insert_new(vm, key, val);
-            (None, idx)
-        };
-        result
+        if self.sorted {
+            return match self.map_sorted_index(vm, key) {
+                Some(idx) => {
+                    let old = self.vals[idx];
+                    self.vals[idx] = val;
+                    (Some(old), idx)
+                }
+                None => (None, self.map_insert_new(vm, key, val)),
+            };
+        }
+        let hash = self.map_hash_key(vm, key);
+        match self.map_get_index_hashed(vm, key, hash) {
+            Some(idx) => {
+                let old = self.vals[idx];
+                self.vals[idx] = val;
+                (Some(old), idx)
+            }
+            None => (None, self.map_insert_new_hashed(vm, key, val, hash)),
+        }
     }
 
     pub fn map_append_exact(&mut self, vm: &mut Vm, key: u32, val: u32) {
-        self.miss_hashes.clear();
         if self.sorted {
             if let Some(idx) = self.map_sorted_index(vm, key) {
                 self.vals[idx] = val;
@@ -1792,46 +1887,40 @@ impl CollState {
         let hash = self.map_hash_key(vm, key);
         self.keys.push(key);
         self.vals.push(val);
-        self.buckets.entry(hash).or_default().push(idx);
+        self.bucket_push(hash, idx);
         self.entry_hashes.push(hash);
     }
 
     pub fn map_put_if_absent_state(&mut self, vm: &mut Vm, key: u32, val: u32) -> (Option<u32>, Option<usize>) {
-        self.miss_hashes.clear();
-        let result = if let Some(idx) = self.map_find_index(vm, key) {
-            (Some(self.vals[idx]), None)
-        } else {
-            let idx = self.map_insert_new(vm, key, val);
-            (None, Some(idx))
-        };
-        result
+        if self.sorted {
+            return match self.map_sorted_index(vm, key) {
+                Some(idx) => (Some(self.vals[idx]), None),
+                None => (None, Some(self.map_insert_new(vm, key, val))),
+            };
+        }
+        let hash = self.map_hash_key(vm, key);
+        match self.map_get_index_hashed(vm, key, hash) {
+            Some(idx) => (Some(self.vals[idx]), None),
+            None => (None, Some(self.map_insert_new_hashed(vm, key, val, hash))),
+        }
     }
 
     pub fn map_remove_state(&mut self, vm: &mut Vm, key: u32) -> (Option<u32>, Option<usize>) {
-        self.miss_hashes.clear();
         let result = if let Some(idx) = self.map_find_index(vm, key) {
             let old_val = self.vals[idx];
             if self.sorted {
                 self.keys.remove(idx);
                 self.vals.remove(idx);
                 self.entry_hashes.remove(idx);
-                self.rebuild_buckets();
                 return (Some(old_val), Some(idx));
             }
             let old_hash = self.entry_hashes[idx];
-            if let Some(b) = self.buckets.get_mut(&old_hash) {
-                b.retain(|&x| x != idx);
-            }
+            self.bucket_remove(old_hash, idx);
             let last_idx = self.keys.len() - 1;
             if idx < last_idx {
                 let moved_hash = self.entry_hashes[last_idx];
                 if let Some(b) = self.buckets.get_mut(&moved_hash) {
-                    for slot in b.iter_mut() {
-                        if *slot == last_idx {
-                            *slot = idx;
-                            break;
-                        }
-                    }
+                    b.replace(last_idx, idx);
                 }
             }
             self.keys.swap_remove(idx);
@@ -1850,7 +1939,6 @@ impl CollState {
         self.buckets.clear();
         self.entry_hashes.clear();
         self.repair_cursor = 0;
-        self.miss_hashes.clear();
     }
 }
 
@@ -1882,17 +1970,26 @@ impl CollState {
         vm.key_compare(self.comparator, a, b)
     }
 
-    fn set_sorted_index(&self, vm: &mut Vm, elem: u32) -> Option<usize> {
-        for (idx, &item) in self.elems.iter().enumerate() {
-            let ord = self.set_compare_elems(vm, item, elem);
+    fn set_sorted_search(&self, vm: &mut Vm, elem: u32) -> Result<usize, usize> {
+        let mut lo = 0usize;
+        let mut hi = self.elems.len();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let ord = self.set_compare_elems(vm, self.elems[mid], elem);
             if ord == 0 {
-                return Some(idx);
+                return Ok(mid);
             }
-            if ord > 0 {
-                return None;
+            if ord < 0 {
+                lo = mid + 1;
+            } else {
+                hi = mid;
             }
         }
-        None
+        Err(lo)
+    }
+
+    fn set_sorted_index(&self, vm: &mut Vm, elem: u32) -> Option<usize> {
+        self.set_sorted_search(vm, elem).ok()
     }
 
     pub fn set_get_index(&self, vm: &mut Vm, elem: u32) -> Option<usize> {
@@ -1900,8 +1997,16 @@ impl CollState {
             return self.set_sorted_index(vm, elem);
         }
         let hash = self.set_hash_elem(vm, elem);
+        self.set_get_index_hashed(vm, elem, hash)
+    }
+
+    fn set_get_index_hashed(&self, vm: &mut Vm, elem: u32, hash: u32) -> Option<usize> {
         if let Some(bucket) = self.buckets.get(&hash) {
-            for &idx in bucket {
+            let (first, rest) = match bucket {
+                Bucket::One(idx) => (*idx, &[][..]),
+                Bucket::Many(idxs) => (idxs[0], &idxs[1..]),
+            };
+            for idx in std::iter::once(first).chain(rest.iter().copied()) {
                 if let Some(&item) = self.elems.get(idx) {
                     if self.set_elems_equal(vm, item, elem) {
                         return Some(idx);
@@ -1922,52 +2027,43 @@ impl CollState {
         if self.sorted {
             return self.set_sorted_index(vm, elem);
         }
-        if let Some(idx) = self.set_get_index(vm, elem) {
-            return Some(idx);
-        }
-        let hash = self.set_hash_elem(vm, elem);
-        if self.miss_hashes.contains(&hash) {
-            return None;
-        }
-        self.miss_hashes.insert(hash);
-        None
+        self.set_get_index(vm, elem)
     }
 
     fn set_insert_new(&mut self, vm: &mut Vm, elem: u32) -> usize {
         let hash = self.set_hash_elem(vm, elem);
+        self.set_insert_new_hashed(vm, elem, hash)
+    }
+
+    fn set_insert_new_hashed(&mut self, vm: &mut Vm, elem: u32, hash: u32) -> usize {
         if self.sorted {
-            let mut pos = self.elems.len();
-            for (idx, &item) in self.elems.iter().enumerate() {
-                if self.set_compare_elems(vm, item, elem) > 0 {
-                    pos = idx;
-                    break;
-                }
-            }
+            let pos = self.set_sorted_search(vm, elem).unwrap_or_else(|pos| pos);
             self.elems.insert(pos, elem);
             self.entry_hashes.insert(pos, hash);
-            self.rebuild_buckets();
             return pos;
         }
         let idx = self.elems.len();
         self.elems.push(elem);
-        self.buckets.entry(hash).or_default().push(idx);
+        self.bucket_push(hash, idx);
         self.entry_hashes.push(hash);
         idx
     }
 
     pub fn set_add_state(&mut self, vm: &mut Vm, elem: u32) -> (bool, usize) {
-        self.miss_hashes.clear();
-        let result = if let Some(idx) = self.set_find_index(vm, elem) {
-            (false, idx)
-        } else {
-            let idx = self.set_insert_new(vm, elem);
-            (true, idx)
-        };
-        result
+        if self.sorted {
+            return match self.set_sorted_index(vm, elem) {
+                Some(idx) => (false, idx),
+                None => (true, self.set_insert_new(vm, elem)),
+            };
+        }
+        let hash = self.set_hash_elem(vm, elem);
+        match self.set_get_index_hashed(vm, elem, hash) {
+            Some(idx) => (false, idx),
+            None => (true, self.set_insert_new_hashed(vm, elem, hash)),
+        }
     }
 
     pub fn set_extend_exact_state(&mut self, vm: &mut Vm, elems: &[u32]) {
-        self.miss_hashes.clear();
         for &elem in elems {
             if self.sorted {
                 if self.set_sorted_index(vm, elem).is_none() {
@@ -1977,35 +2073,26 @@ impl CollState {
                 let idx = self.elems.len();
                 let hash = self.set_hash_elem(vm, elem);
                 self.elems.push(elem);
-                self.buckets.entry(hash).or_default().push(idx);
+                self.bucket_push(hash, idx);
                 self.entry_hashes.push(hash);
             }
         }
     }
 
     pub fn set_remove_state(&mut self, vm: &mut Vm, elem: u32) -> (bool, Option<usize>) {
-        self.miss_hashes.clear();
         let result = if let Some(idx) = self.set_find_index(vm, elem) {
             if self.sorted {
                 self.elems.remove(idx);
                 self.entry_hashes.remove(idx);
-                self.rebuild_buckets();
                 return (true, Some(idx));
             }
             let old_hash = self.entry_hashes[idx];
-            if let Some(b) = self.buckets.get_mut(&old_hash) {
-                b.retain(|&x| x != idx);
-            }
+            self.bucket_remove(old_hash, idx);
             let last_idx = self.elems.len() - 1;
             if idx < last_idx {
                 let moved_hash = self.entry_hashes[last_idx];
                 if let Some(b) = self.buckets.get_mut(&moved_hash) {
-                    for slot in b.iter_mut() {
-                        if *slot == last_idx {
-                            *slot = idx;
-                            break;
-                        }
-                    }
+                    b.replace(last_idx, idx);
                 }
             }
             self.elems.swap_remove(idx);
@@ -2022,7 +2109,6 @@ impl CollState {
         self.buckets.clear();
         self.entry_hashes.clear();
         self.repair_cursor = 0;
-        self.miss_hashes.clear();
     }
 }
 
@@ -3002,7 +3088,6 @@ impl Vm {
                         coll.vals.truncate(write);
                         coll.entry_hashes.truncate(write);
                         coll.rebuild_buckets();
-                        coll.miss_hashes.clear();
                     }
                 }
             }
@@ -3036,6 +3121,9 @@ impl Vm {
         match self.heap.get_mut(id) {
             Some(DalvikObject::Instance { fields, .. }) => {
                 let mut coll = fields.coll.take().unwrap_or_default();
+                if coll.kind != kind {
+                    coll.ensured = false;
+                }
                 coll.kind = kind;
                 coll
             }
@@ -3046,11 +3134,29 @@ impl Vm {
     fn put_coll(&mut self, id: ObjectId, coll: Box<CollState>) {
         if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(id) {
             fields.coll = Some(coll);
-            fields.remove_extra("_size");
+            if !fields.extra.is_empty() {
+                fields.remove_extra("_size");
+            }
         }
     }
 
     pub fn ensure_map(&mut self, id: ObjectId) {
+        if let Some(coll) = self.heap.coll(id) {
+            if coll.ensured && coll.kind == CollKind::Map && coll.entry_hashes.len() == coll.keys.len() {
+                if coll.sorted {
+                    let comparator = match self.heap.get(id) {
+                        Some(DalvikObject::Instance { fields, .. }) => fields.get("comparator").copied().unwrap_or(0),
+                        _ => 0,
+                    };
+                    if comparator != 0 {
+                        if let Some(coll) = self.heap.coll_mut(id) {
+                            coll.comparator = comparator;
+                        }
+                    }
+                }
+                return;
+            }
+        }
         let (class_name, comparator) = match self.heap.get(id) {
             Some(DalvikObject::Instance { class_name, fields }) => (class_name.clone(), fields.get("comparator").copied().unwrap_or(0)),
             _ => return,
@@ -3072,14 +3178,42 @@ impl Vm {
         if needs_hashes {
             self.gc_suppress += 1;
             coll.entry_hashes = coll.keys.clone().iter().map(|&key| coll.map_hash_key(self, key)).collect();
+            if coll.sorted {
+                let mut order: Vec<usize> = (0..coll.keys.len()).collect();
+                order.sort_by(|&a, &b| coll.map_compare_keys(self, coll.keys[a], coll.keys[b]).cmp(&0));
+                let keys = std::mem::take(&mut coll.keys);
+                let vals = std::mem::take(&mut coll.vals);
+                let hashes = std::mem::take(&mut coll.entry_hashes);
+                coll.keys = order.iter().map(|&i| keys[i]).collect();
+                coll.vals = order.iter().map(|&i| vals[i]).collect();
+                coll.entry_hashes = order.iter().map(|&i| hashes[i]).collect();
+                coll.buckets.clear();
+            } else {
+                coll.rebuild_buckets();
+            }
             self.gc_suppress -= 1;
-            coll.rebuild_buckets();
-            coll.miss_hashes.clear();
         }
+        coll.ensured = true;
         self.put_coll(id, coll);
     }
 
     pub fn ensure_set(&mut self, id: ObjectId) {
+        if let Some(coll) = self.heap.coll(id) {
+            if coll.ensured && coll.kind == CollKind::Set && coll.entry_hashes.len() == coll.elems.len() {
+                if coll.sorted {
+                    let comparator = match self.heap.get(id) {
+                        Some(DalvikObject::Instance { fields, .. }) => fields.get("comparator").copied().unwrap_or(0),
+                        _ => 0,
+                    };
+                    if comparator != 0 {
+                        if let Some(coll) = self.heap.coll_mut(id) {
+                            coll.comparator = comparator;
+                        }
+                    }
+                }
+                return;
+            }
+        }
         let (class_name, comparator) = match self.heap.get(id) {
             Some(DalvikObject::Instance { class_name, fields }) => (class_name.clone(), fields.get("comparator").copied().unwrap_or(0)),
             _ => return,
@@ -3099,10 +3233,20 @@ impl Vm {
         if needs_hashes {
             self.gc_suppress += 1;
             coll.entry_hashes = coll.elems.clone().iter().map(|&elem| coll.set_hash_elem(self, elem)).collect();
+            if coll.sorted {
+                let mut order: Vec<usize> = (0..coll.elems.len()).collect();
+                order.sort_by(|&a, &b| coll.set_compare_elems(self, coll.elems[a], coll.elems[b]).cmp(&0));
+                let elems = std::mem::take(&mut coll.elems);
+                let hashes = std::mem::take(&mut coll.entry_hashes);
+                coll.elems = order.iter().map(|&i| elems[i]).collect();
+                coll.entry_hashes = order.iter().map(|&i| hashes[i]).collect();
+                coll.buckets.clear();
+            } else {
+                coll.rebuild_buckets();
+            }
             self.gc_suppress -= 1;
-            coll.rebuild_buckets();
-            coll.miss_hashes.clear();
         }
+        coll.ensured = true;
         self.put_coll(id, coll);
     }
 
@@ -3132,11 +3276,11 @@ impl Vm {
             return crate::interp::invoke_instance_method(self, comparator, "compare", &[a, b]).map(|v| v as u32 as i32).unwrap_or(0);
         }
         let pair = match (self.heap.get(a), self.heap.get(b)) {
-            (Some(DalvikObject::String(x)), Some(DalvikObject::String(y))) => Some((x.clone(), y.clone())),
+            (Some(DalvikObject::String(x)), Some(DalvikObject::String(y))) => Some(x.cmp(y)),
             _ => None,
         };
-        if let Some((x, y)) = pair {
-            return match x.cmp(&y) {
+        if let Some(ord) = pair {
+            return match ord {
                 std::cmp::Ordering::Less => -1,
                 std::cmp::Ordering::Equal => 0,
                 std::cmp::Ordering::Greater => 1,
@@ -3190,8 +3334,8 @@ impl Vm {
         if key == 0 {
             return 0;
         }
-        if self.heap.get_string(key).is_some() {
-            return crate::native::common::object_hash_heap(&self.heap, key);
+        if let Some((_, hash, _)) = self.heap.string_meta(key) {
+            return hash as u32;
         }
         match self.heap.get(key) {
             Some(DalvikObject::Instance { class_name, .. }) => {
@@ -3220,6 +3364,9 @@ impl Vm {
         if a == 0 || b == 0 {
             return false;
         }
+        if let (Some(DalvikObject::String(x)), Some(DalvikObject::String(y))) = (self.heap.get(a), self.heap.get(b)) {
+            return x == y;
+        }
         if self.heap.get_string(a).is_some() || self.heap.get_string(b).is_some() {
             return crate::native::common::objects_equal_heap(&self.heap, a, b);
         }
@@ -3240,6 +3387,29 @@ impl Vm {
     }
 
     pub fn map_put(&mut self, this_id: ObjectId, key_id: ObjectId, val_id: ObjectId) -> Option<ObjectId> {
+        if let Some(found) = self.coll_string_lookup(this_id, key_id, CollKind::Map) {
+            let hash = match found {
+                Some(_) => 0,
+                None => self.heap.string_meta(key_id).expect("string key meta").1 as u32,
+            };
+            if let Some(coll) = self.heap.coll_mut(this_id) {
+                return match found {
+                    Some(idx) => {
+                        let old = coll.vals[idx];
+                        coll.vals[idx] = val_id;
+                        Some(old)
+                    }
+                    None => {
+                        let idx = coll.keys.len();
+                        coll.keys.push(key_id);
+                        coll.vals.push(val_id);
+                        coll.bucket_push(hash, idx);
+                        coll.entry_hashes.push(hash);
+                        None
+                    }
+                };
+            }
+        }
         self.ensure_map(this_id);
         self.gc_suppress += 1;
         let mut coll = self.take_coll(this_id, CollKind::Map);
@@ -3259,7 +3429,47 @@ impl Vm {
         existing
     }
 
+    fn coll_string_lookup(&mut self, this_id: ObjectId, key_id: ObjectId, kind: CollKind) -> Option<Option<usize>> {
+        let hash = self.heap.string_meta(key_id)?.1 as u32;
+        let key_str = self.heap.get_string(key_id)?;
+        let coll = self.heap.coll(this_id)?;
+        if coll.kind != kind || coll.sorted || coll.is_identity || !coll.ensured {
+            return None;
+        }
+        let entries = match kind {
+            CollKind::Map => &coll.keys,
+            CollKind::Set => &coll.elems,
+            CollKind::List => return None,
+        };
+        if coll.entry_hashes.len() != entries.len() {
+            return None;
+        }
+        let bucket = match coll.buckets.get(&hash) {
+            Some(bucket) => bucket,
+            None => return Some(None),
+        };
+        let (first, rest) = match bucket {
+            Bucket::One(idx) => (*idx, &[][..]),
+            Bucket::Many(idxs) => (idxs[0], &idxs[1..]),
+        };
+        for idx in std::iter::once(first).chain(rest.iter().copied()) {
+            let candidate = entries[idx];
+            if candidate == key_id {
+                return Some(Some(idx));
+            }
+            match self.heap.get_string(candidate) {
+                Some(s) if s == key_str => return Some(Some(idx)),
+                Some(_) => {}
+                None => return None,
+            }
+        }
+        Some(None)
+    }
+
     pub fn map_get(&mut self, this_id: ObjectId, key_id: ObjectId) -> Option<ObjectId> {
+        if let Some(found) = self.coll_string_lookup(this_id, key_id, CollKind::Map) {
+            return found.and_then(|idx| self.heap.coll(this_id).and_then(|coll| coll.vals.get(idx).copied()));
+        }
         self.ensure_map(this_id);
         self.gc_suppress += 1;
         let mut coll = self.take_coll(this_id, CollKind::Map);
@@ -3280,6 +3490,9 @@ impl Vm {
     }
 
     pub fn map_contains_key(&mut self, this_id: ObjectId, key_id: ObjectId) -> bool {
+        if let Some(found) = self.coll_string_lookup(this_id, key_id, CollKind::Map) {
+            return found.is_some();
+        }
         self.ensure_map(this_id);
         self.gc_suppress += 1;
         let coll = self.take_coll(this_id, CollKind::Map);
@@ -3302,6 +3515,19 @@ impl Vm {
     }
 
     pub fn set_add(&mut self, this_id: ObjectId, elem_id: ObjectId) -> bool {
+        if let Some(found) = self.coll_string_lookup(this_id, elem_id, CollKind::Set) {
+            if found.is_some() {
+                return false;
+            }
+            let hash = self.heap.string_meta(elem_id).expect("string elem meta").1 as u32;
+            if let Some(coll) = self.heap.coll_mut(this_id) {
+                let idx = coll.elems.len();
+                coll.elems.push(elem_id);
+                coll.bucket_push(hash, idx);
+                coll.entry_hashes.push(hash);
+                return true;
+            }
+        }
         self.ensure_set(this_id);
         self.gc_suppress += 1;
         let mut coll = self.take_coll(this_id, CollKind::Set);
@@ -3321,6 +3547,9 @@ impl Vm {
     }
 
     pub fn set_contains(&mut self, this_id: ObjectId, elem_id: ObjectId) -> bool {
+        if let Some(found) = self.coll_string_lookup(this_id, elem_id, CollKind::Set) {
+            return found.is_some();
+        }
         self.ensure_set(this_id);
         self.gc_suppress += 1;
         let mut coll = self.take_coll(this_id, CollKind::Set);
@@ -3369,8 +3598,9 @@ impl Vm {
         if idx < coll.entry_hashes.len() {
             coll.entry_hashes.remove(idx);
         }
-        coll.rebuild_buckets();
-        coll.miss_hashes.clear();
+        if !coll.sorted {
+            coll.rebuild_buckets();
+        }
         Some(elem)
     }
 
