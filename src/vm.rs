@@ -1857,6 +1857,7 @@ pub struct Vm {
     pub exception_traces: FastHashMap<ObjectId, Vec<StackFrameInfo>>,
     pub inline_cache: FastHashMap<(usize, usize), InlineCacheEntry>,
     pub method_cache: FastHashMap<u64, Vec<(Arc<str>, Arc<str>, Arc<str>, Option<Arc<str>>, ResolvedMethodTarget)>>,
+    pub mega_cache: FastHashMap<u64, (u64, &'static crate::opcode::CallsiteEntry)>,
     pub callback_cache: FastHashMap<u64, Vec<CallbackEntry>>,
     pub type_compat_cache: std::cell::RefCell<FastHashMap<u64, Vec<(String, String, bool)>>>,
     pub open_files: FastHashMap<u32, std::fs::File>,
@@ -2336,6 +2337,7 @@ impl Vm {
             exception_traces: FastHashMap::default(),
             inline_cache: FastHashMap::default(),
             method_cache: FastHashMap::default(),
+            mega_cache: FastHashMap::default(),
             callback_cache: FastHashMap::default(),
             type_compat_cache: std::cell::RefCell::new(FastHashMap::default()),
             open_files: FastHashMap::default(),
@@ -3434,6 +3436,7 @@ impl Vm {
         self.class_instance_field_counts.clear();
         self.class_layouts.clear();
         self.method_cache.clear();
+        self.mega_cache.clear();
         self.static_resolved_slots.clear();
         self.callback_cache.clear();
         self.inline_cache.clear();

@@ -2579,6 +2579,26 @@ fn invoke_args<'a>(frame: &'a CallFrame, insn: &DecodedInsn, vec: &'a mut Vec<u3
 }
 
 #[inline(always)]
+fn mega_site_key(pre: &crate::opcode::PredecodedCode, insn_idx: usize) -> u64 {
+    (pre as *const crate::opcode::PredecodedCode as u64) ^ (insn_idx as u64).wrapping_mul(0x9e3779b97f4a7c15)
+}
+
+#[inline(always)]
+fn mega_hash(site_key: u64, class_id: u32) -> u64 {
+    (site_key ^ (class_id as u64).wrapping_mul(0xbf58476d1ce4e5b9)).wrapping_mul(0x94d049bb133111eb)
+}
+
+#[cold]
+fn mega_store(vm: &mut Vm, pre: &crate::opcode::PredecodedCode, insn_idx: usize, entry: crate::opcode::CallsiteEntry) -> &'static crate::opcode::CallsiteEntry {
+    let leaked: &'static crate::opcode::CallsiteEntry = Box::leak(Box::new(entry));
+    if vm.mega_cache.len() < 65536 {
+        let site_key = mega_site_key(pre, insn_idx);
+        vm.mega_cache.insert(mega_hash(site_key, leaked.class_id), (site_key, leaked));
+    }
+    leaked
+}
+
+#[inline(always)]
 fn dispatch_invoke(
     vm: &mut Vm,
     dex: &DexFile,
@@ -2617,6 +2637,18 @@ fn dispatch_invoke(
                 }
 
                 return execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: &entry.target, actual_class: &entry.actual_class, target_method: &entry.target_method, args: call_args });
+            }
+            if !vm.mega_cache.is_empty() {
+                let site_key = mega_site_key(pre, insn_idx);
+                if let Some(&(stored_site, entry)) = vm.mega_cache.get(&mega_hash(site_key, class_id)) {
+                    if stored_site == site_key && entry.class_id == class_id && entry.generation == vm.cache_tag {
+                        if vm.profiling {
+                            vm.profiler.method_invocations += 1;
+                            vm.profiler.inline_cache_hits += 1;
+                        }
+                        return execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: &entry.target, actual_class: &entry.actual_class, target_method: &entry.target_method, args: call_args });
+                    }
+                }
             }
         }
     }
@@ -2820,12 +2852,10 @@ fn dispatch_invoke_miss(
         crate::vm::ResolvedMethodTarget::NotFound => None,
     };
     if let Some(t) = inline_target {
-        {
+        let overflow = {
             let cache = unsafe { pre.callsite_caches.get_unchecked(insn_idx) };
-            if !cache.has_slot(actual_id, vm.cache_tag) {
-                return execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: &t, actual_class: actual_class, target_method: target_method, args: call_args });
-            }
-        }
+            !cache.has_slot(actual_id, vm.cache_tag)
+        };
         let entry = crate::opcode::CallsiteEntry {
             generation: vm.cache_tag,
             class_id: actual_id,
@@ -2835,10 +2865,17 @@ fn dispatch_invoke_miss(
             signature: crate::vm::intern_string(target_sig.unwrap_or("")),
             target: t,
         };
+        if overflow {
+            let stored = mega_store(vm, pre, insn_idx, entry);
+            return execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: &stored.target, actual_class: actual_class, target_method: target_method, args: call_args });
+        }
         let cache = unsafe { pre.callsite_caches.get_unchecked(insn_idx) };
         return match cache.store(entry) {
             Ok(stored) => execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: &stored.target, actual_class: actual_class, target_method: target_method, args: call_args }),
-            Err(entry) => execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: &entry.target, actual_class: actual_class, target_method: target_method, args: call_args }),
+            Err(entry) => {
+                let stored = mega_store(vm, pre, insn_idx, entry);
+                execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: &stored.target, actual_class: actual_class, target_method: target_method, args: call_args })
+            }
         };
     }
 
