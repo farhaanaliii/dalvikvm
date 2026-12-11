@@ -229,6 +229,49 @@ pub enum CollKind {
     Map,
 }
 
+#[derive(Debug, Clone)]
+pub enum Bucket {
+    One(usize),
+    Many(Vec<usize>),
+}
+
+impl Bucket {
+    fn push(&mut self, idx: usize) {
+        match self {
+            Bucket::One(first) => *self = Bucket::Many(vec![*first, idx]),
+            Bucket::Many(idxs) => idxs.push(idx),
+        }
+    }
+
+    fn remove(&mut self, idx: usize) -> bool {
+        match self {
+            Bucket::One(slot) => *slot == idx,
+            Bucket::Many(idxs) => {
+                idxs.retain(|&x| x != idx);
+                idxs.is_empty()
+            }
+        }
+    }
+
+    fn replace(&mut self, old: usize, new: usize) {
+        match self {
+            Bucket::One(slot) => {
+                if *slot == old {
+                    *slot = new;
+                }
+            }
+            Bucket::Many(idxs) => {
+                for slot in idxs.iter_mut() {
+                    if *slot == old {
+                        *slot = new;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CollState {
     pub kind: CollKind,
@@ -239,7 +282,7 @@ pub struct CollState {
     pub sorted: bool,
     pub enum_keys: bool,
     pub comparator: u32,
-    pub buckets: FastHashMap<u32, Vec<usize>>,
+    pub buckets: FastHashMap<u32, Bucket>,
     pub entry_hashes: Vec<u32>,
     pub repair_cursor: usize,
     pub drift_prone: bool,
@@ -266,8 +309,28 @@ impl CollState {
 
     pub fn rebuild_buckets(&mut self) {
         self.buckets.clear();
-        for (idx, hash) in self.entry_hashes.iter().enumerate() {
-            self.buckets.entry(*hash).or_default().push(idx);
+        for idx in 0..self.entry_hashes.len() {
+            let hash = self.entry_hashes[idx];
+            self.bucket_push(hash, idx);
+        }
+    }
+
+    fn bucket_remove(&mut self, hash: u32, idx: usize) {
+        let empty = match self.buckets.get_mut(&hash) {
+            Some(bucket) => bucket.remove(idx),
+            None => false,
+        };
+        if empty {
+            self.buckets.remove(&hash);
+        }
+    }
+
+    fn bucket_push(&mut self, hash: u32, idx: usize) {
+        match self.buckets.get_mut(&hash) {
+            Some(bucket) => bucket.push(idx),
+            None => {
+                self.buckets.insert(hash, Bucket::One(idx));
+            }
         }
     }
 }
@@ -1720,7 +1783,11 @@ impl CollState {
 
     fn map_get_index_hashed(&self, vm: &mut Vm, key: u32, hash: u32) -> Option<usize> {
         if let Some(bucket) = self.buckets.get(&hash) {
-            for &idx in bucket {
+            let (first, rest) = match bucket {
+                Bucket::One(idx) => (*idx, &[][..]),
+                Bucket::Many(idxs) => (idxs[0], &idxs[1..]),
+            };
+            for idx in std::iter::once(first).chain(rest.iter().copied()) {
                 if let Some(&k) = self.keys.get(idx) {
                     if self.map_keys_equal(vm, k, key) {
                         return Some(idx);
@@ -1760,7 +1827,7 @@ impl CollState {
         let idx = self.keys.len();
         self.keys.push(key);
         self.vals.push(val);
-        self.buckets.entry(hash).or_default().push(idx);
+        self.bucket_push(hash, idx);
         self.entry_hashes.push(hash);
         idx
     }
@@ -1800,7 +1867,7 @@ impl CollState {
         let hash = self.map_hash_key(vm, key);
         self.keys.push(key);
         self.vals.push(val);
-        self.buckets.entry(hash).or_default().push(idx);
+        self.bucket_push(hash, idx);
         self.entry_hashes.push(hash);
     }
 
@@ -1828,19 +1895,12 @@ impl CollState {
                 return (Some(old_val), Some(idx));
             }
             let old_hash = self.entry_hashes[idx];
-            if let Some(b) = self.buckets.get_mut(&old_hash) {
-                b.retain(|&x| x != idx);
-            }
+            self.bucket_remove(old_hash, idx);
             let last_idx = self.keys.len() - 1;
             if idx < last_idx {
                 let moved_hash = self.entry_hashes[last_idx];
                 if let Some(b) = self.buckets.get_mut(&moved_hash) {
-                    for slot in b.iter_mut() {
-                        if *slot == last_idx {
-                            *slot = idx;
-                            break;
-                        }
-                    }
+                    b.replace(last_idx, idx);
                 }
             }
             self.keys.swap_remove(idx);
@@ -1922,7 +1982,11 @@ impl CollState {
 
     fn set_get_index_hashed(&self, vm: &mut Vm, elem: u32, hash: u32) -> Option<usize> {
         if let Some(bucket) = self.buckets.get(&hash) {
-            for &idx in bucket {
+            let (first, rest) = match bucket {
+                Bucket::One(idx) => (*idx, &[][..]),
+                Bucket::Many(idxs) => (idxs[0], &idxs[1..]),
+            };
+            for idx in std::iter::once(first).chain(rest.iter().copied()) {
                 if let Some(&item) = self.elems.get(idx) {
                     if self.set_elems_equal(vm, item, elem) {
                         return Some(idx);
@@ -1960,7 +2024,7 @@ impl CollState {
         }
         let idx = self.elems.len();
         self.elems.push(elem);
-        self.buckets.entry(hash).or_default().push(idx);
+        self.bucket_push(hash, idx);
         self.entry_hashes.push(hash);
         idx
     }
@@ -1989,7 +2053,7 @@ impl CollState {
                 let idx = self.elems.len();
                 let hash = self.set_hash_elem(vm, elem);
                 self.elems.push(elem);
-                self.buckets.entry(hash).or_default().push(idx);
+                self.bucket_push(hash, idx);
                 self.entry_hashes.push(hash);
             }
         }
@@ -2003,19 +2067,12 @@ impl CollState {
                 return (true, Some(idx));
             }
             let old_hash = self.entry_hashes[idx];
-            if let Some(b) = self.buckets.get_mut(&old_hash) {
-                b.retain(|&x| x != idx);
-            }
+            self.bucket_remove(old_hash, idx);
             let last_idx = self.elems.len() - 1;
             if idx < last_idx {
                 let moved_hash = self.entry_hashes[last_idx];
                 if let Some(b) = self.buckets.get_mut(&moved_hash) {
-                    for slot in b.iter_mut() {
-                        if *slot == last_idx {
-                            *slot = idx;
-                            break;
-                        }
-                    }
+                    b.replace(last_idx, idx);
                 }
             }
             self.elems.swap_remove(idx);
