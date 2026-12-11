@@ -2947,7 +2947,7 @@ fn bake_native(nat_class: &str, method: &str, shorty: &str, sig: Option<&str>, i
     }
 }
 
-#[inline(never)]
+#[inline]
 fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, String> {
     match call.target {
         InlineTarget::Dex(crate::vm::DexTarget { dex: target_dex, code: target_code, proto: target_proto, pre: baked_pre, tiny, layout }) => {
