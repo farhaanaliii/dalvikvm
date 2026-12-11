@@ -2401,12 +2401,14 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
         | Opcode::Goto | Opcode::Goto16 | Opcode::Goto32
         | Opcode::IfEq | Opcode::IfNe | Opcode::IfLt | Opcode::IfGe | Opcode::IfGt | Opcode::IfLe
         | Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez
+        | Opcode::AddLitIfEq | Opcode::AddLitIfNe | Opcode::AddLitIfLt | Opcode::AddLitIfGe | Opcode::AddLitIfGt | Opcode::AddLitIfLe
+        | Opcode::AddLitIfEqz | Opcode::AddLitIfNez | Opcode::AddLitIfLtz | Opcode::AddLitIfGez | Opcode::AddLitIfGtz | Opcode::AddLitIfLez
         | Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide));
     let branches_ok = pre.insns.iter().enumerate().all(|(i, insn)| {
         if matches!(insn.opcode, Opcode::IgetIfEqz | Opcode::IgetIfNez) {
             return (insn.literal as usize) > i && (insn.literal as usize) < pre.insns.len();
         }
-        !matches!(insn.opcode, Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 | Opcode::IfEq | Opcode::IfNe | Opcode::IfLt | Opcode::IfGe | Opcode::IfGt | Opcode::IfLe | Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez)
+        !matches!(insn.opcode, Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 | Opcode::IfEq | Opcode::IfNe | Opcode::IfLt | Opcode::IfGe | Opcode::IfGt | Opcode::IfLe | Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez | Opcode::AddLitIfEq | Opcode::AddLitIfNe | Opcode::AddLitIfLt | Opcode::AddLitIfGe | Opcode::AddLitIfGt | Opcode::AddLitIfLe | Opcode::AddLitIfEqz | Opcode::AddLitIfNez | Opcode::AddLitIfLtz | Opcode::AddLitIfGez | Opcode::AddLitIfGtz | Opcode::AddLitIfLez)
             || ((insn.index as usize) > i && (insn.index as usize) < pre.insns.len())
     });
     if !supported || !branches_ok || !matches!(pre.insns.last().map(|i| i.opcode), Some(Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide | Opcode::IgetReturn)) {
@@ -2668,6 +2670,25 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, _code: &CodeIt
             Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez => {
                 let a = regs[insn.va as usize] as i32;
                 if match insn.opcode { Opcode::IfEqz => a == 0, Opcode::IfNez => a != 0, Opcode::IfLtz => a < 0, Opcode::IfGez => a >= 0, Opcode::IfGtz => a > 0, _ => a <= 0 } { insn_idx = insn.index as usize; }
+            }
+            Opcode::AddLitIfEq | Opcode::AddLitIfNe | Opcode::AddLitIfLt | Opcode::AddLitIfGe | Opcode::AddLitIfGt | Opcode::AddLitIfLe | Opcode::AddLitIfEqz | Opcode::AddLitIfNez | Opcode::AddLitIfLtz | Opcode::AddLitIfGez | Opcode::AddLitIfGtz | Opcode::AddLitIfLez => {
+                let a = (regs[insn.vb as usize] as i32).wrapping_add(insn.literal as i32);
+                regs[insn.va as usize] = a as u32;
+                let taken = match insn.opcode {
+                    Opcode::AddLitIfEq => a == regs[insn.vc as usize] as i32,
+                    Opcode::AddLitIfNe => a != regs[insn.vc as usize] as i32,
+                    Opcode::AddLitIfLt => a < regs[insn.vc as usize] as i32,
+                    Opcode::AddLitIfGe => a >= regs[insn.vc as usize] as i32,
+                    Opcode::AddLitIfGt => a > regs[insn.vc as usize] as i32,
+                    Opcode::AddLitIfLe => a <= regs[insn.vc as usize] as i32,
+                    Opcode::AddLitIfEqz => a == 0,
+                    Opcode::AddLitIfNez => a != 0,
+                    Opcode::AddLitIfLtz => a < 0,
+                    Opcode::AddLitIfGez => a >= 0,
+                    Opcode::AddLitIfGtz => a > 0,
+                    _ => a <= 0,
+                };
+                insn_idx = if taken { insn.index as usize } else { cur_idx + 2 };
             }
             Opcode::ReturnVoid => return Some(Ok(0)),
             Opcode::Return | Opcode::ReturnObject => return Some(Ok(regs[insn.va as usize] as u64)),
