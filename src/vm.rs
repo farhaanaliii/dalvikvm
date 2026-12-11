@@ -231,6 +231,7 @@ pub enum CollKind {
 
 #[derive(Debug, Clone)]
 pub enum Bucket {
+    Empty,
     One(usize),
     Many(Vec<usize>),
 }
@@ -238,6 +239,7 @@ pub enum Bucket {
 impl Bucket {
     fn push(&mut self, idx: usize) {
         match self {
+            Bucket::Empty => *self = Bucket::One(idx),
             Bucket::One(first) => *self = Bucket::Many(vec![*first, idx]),
             Bucket::Many(idxs) => idxs.push(idx),
         }
@@ -245,6 +247,7 @@ impl Bucket {
 
     fn remove(&mut self, idx: usize) -> bool {
         match self {
+            Bucket::Empty => true,
             Bucket::One(slot) => *slot == idx,
             Bucket::Many(idxs) => {
                 idxs.retain(|&x| x != idx);
@@ -255,6 +258,7 @@ impl Bucket {
 
     fn replace(&mut self, old: usize, new: usize) {
         match self {
+            Bucket::Empty => {}
             Bucket::One(slot) => {
                 if *slot == old {
                     *slot = new;
@@ -316,12 +320,10 @@ impl CollState {
     }
 
     fn bucket_remove(&mut self, hash: u32, idx: usize) {
-        let empty = match self.buckets.get_mut(&hash) {
-            Some(bucket) => bucket.remove(idx),
-            None => false,
-        };
-        if empty {
-            self.buckets.remove(&hash);
+        if let Some(bucket) = self.buckets.get_mut(&hash) {
+            if bucket.remove(idx) {
+                *bucket = Bucket::Empty;
+            }
         }
     }
 
@@ -1804,6 +1806,7 @@ impl CollState {
     fn map_get_index_hashed(&self, vm: &mut Vm, key: u32, hash: u32) -> Option<usize> {
         if let Some(bucket) = self.buckets.get(&hash) {
             let (first, rest) = match bucket {
+                Bucket::Empty => return None,
                 Bucket::One(idx) => (*idx, &[][..]),
                 Bucket::Many(idxs) => (idxs[0], &idxs[1..]),
             };
@@ -2008,6 +2011,7 @@ impl CollState {
     fn set_get_index_hashed(&self, vm: &mut Vm, elem: u32, hash: u32) -> Option<usize> {
         if let Some(bucket) = self.buckets.get(&hash) {
             let (first, rest) = match bucket {
+                Bucket::Empty => return None,
                 Bucket::One(idx) => (*idx, &[][..]),
                 Bucket::Many(idxs) => (idxs[0], &idxs[1..]),
             };
@@ -3474,6 +3478,7 @@ impl Vm {
             None => return Some(None),
         };
         let (first, rest) = match bucket {
+            Bucket::Empty => return Some(None),
             Bucket::One(idx) => (*idx, &[][..]),
             Bucket::Many(idxs) => (idxs[0], &idxs[1..]),
         };
