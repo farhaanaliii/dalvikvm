@@ -113,7 +113,22 @@ pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>)
         ("java/util/IdentityHashMap", "<init>") | ("java/util/HashMap", "<init>") | ("java/util/concurrent/ConcurrentHashMap", "<init>") if matches!(sig, Some("()V") | Some("(I)V") | Some("(IF)V")) => Some(fast_map_init),
         ("java/util/Arrays", "asList") if sig == Some("([Ljava/lang/Object;)Ljava/util/List;") => Some(fast_arrays_as_list),
         ("java/util/Collections", "newSetFromMap") if sig == Some("(Ljava/util/Map;)Ljava/util/Set;") => Some(fast_new_set_from_map),
-        ("java/lang/Object", "equals") if sig == Some("(Ljava/lang/Object;)Z") => Some(fast_object_equals),
+        ("java/lang/Object", "equals") if matches!(sig, None | Some("(Ljava/lang/Object;)Z")) => Some(fast_object_equals),
+        ("java/lang/Object", "hashCode") | ("java/lang/Class", "hashCode") if matches!(sig, None | Some("()I")) => Some(fast_object_hash_code),
+        ("java/util/AbstractMap$SimpleEntry", "getKey") | ("java/util/AbstractMap$SimpleImmutableEntry", "getKey") if sig == Some("()Ljava/lang/Object;") => Some(fast_entry_get_key),
+        ("java/util/AbstractMap$SimpleEntry", "getValue") | ("java/util/AbstractMap$SimpleImmutableEntry", "getValue") if sig == Some("()Ljava/lang/Object;") => Some(fast_entry_get_value),
+        ("java/util/ArrayDeque", "<init>") if matches!(sig, Some("()V") | Some("(I)V")) => Some(fast_list_init),
+        ("java/util/IdentityHashMap", "get") if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some(fast_map_get_raw),
+        ("java/util/IdentityHashMap", "remove") | ("java/util/HashMap", "remove") | ("java/util/concurrent/ConcurrentHashMap", "remove") if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some(fast_map_remove),
+        ("java/util/AbstractCollection", "<init>") | ("java/util/AbstractMap", "<init>") | ("java/util/AbstractList", "<init>") | ("java/util/AbstractSet", "<init>") if sig == Some("()V") => Some(fast_noop_init),
+        ("java/util/Collections", "emptyList") if sig == Some("()Ljava/util/List;") => Some(fast_empty_list),
+        ("java/util/Collections", "emptySet") if sig == Some("()Ljava/util/Set;") => Some(fast_empty_set),
+        ("java/util/Collections", "emptyMap") if sig == Some("()Ljava/util/Map;") => Some(fast_empty_map),
+        ("java/util/BitSet", "<init>") if matches!(sig, Some("()V") | Some("(I)V")) => Some(fast_bit_set_init),
+        ("java/util/LinkedHashSet", "add") if sig == Some("(Ljava/lang/Object;)Z") => Some(fast_hash_set_add),
+        ("java/util/ArrayList", "clear") | ("java/util/LinkedList", "clear") | ("java/util/ArrayDeque", "clear") if sig == Some("()V") => Some(fast_list_clear),
+        ("java/util/ArrayDeque", "removeFirst") | ("java/util/LinkedList", "removeFirst") if sig == Some("()Ljava/lang/Object;") => Some(fast_list_remove_first),
+        ("java/util/LinkedHashSet", "<init>") | ("java/util/HashSet", "<init>") if matches!(sig, Some("()V") | Some("(I)V") | Some("(IF)V")) => Some(fast_set_init),
         ("java/util/Iterator", "hasNext") | ("java/util/ListIterator", "hasNext") if sig == Some("()Z") => Some(fast_iterator_has_next),
         ("java/util/Iterator", "next") | ("java/util/ListIterator", "next") if sig == Some("()Ljava/lang/Object;") => Some(fast_iterator_next),
         ("java/util/Iterator", "hasPrevious") | ("java/util/ListIterator", "hasPrevious") if sig == Some("()Z") => Some(fast_iterator_has_previous),
@@ -724,6 +739,102 @@ fn fast_new_set_from_map(vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, Stri
         fields: InstanceFields::default(),
     });
     Ok(Some(id as u64))
+}
+
+fn fast_object_hash_code(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(args.first().copied().unwrap_or(0) as u64))
+}
+
+fn fast_entry_get_key(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.get("key").copied().unwrap_or(0) as u64)),
+        _ => Ok(Some(0)),
+    }
+}
+
+fn fast_entry_get_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.get("value").copied().unwrap_or(0) as u64)),
+        _ => Ok(Some(0)),
+    }
+}
+
+fn fast_map_remove(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    if is_unmodifiable_fast(vm, this_id) {
+        return Err("java.lang.UnsupportedOperationException".to_string());
+    }
+
+    let key_id = args.get(1).copied().unwrap_or(0);
+    Ok(Some(vm.map_remove(this_id, key_id).unwrap_or(0) as u64))
+}
+
+fn fast_noop_init(_vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(None)
+}
+
+fn fast_empty_list(vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(vm.get_static_field("Ljava/util/Collections;", "EMPTY_LIST")))
+}
+
+fn fast_empty_set(vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(vm.get_static_field("Ljava/util/Collections;", "EMPTY_SET")))
+}
+
+fn fast_empty_map(vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(vm.get_static_field("Ljava/util/Collections;", "EMPTY_MAP")))
+}
+
+fn fast_bit_set_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        match fields.extra.get_mut("_words_len") { Some(v) => *v = 0, None => { fields.extra.insert("_words_len".to_string(), 0); } }
+    }
+    Ok(None)
+}
+
+fn fast_list_clear(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    if is_unmodifiable_fast(vm, this_id) {
+        return Err("java.lang.UnsupportedOperationException".to_string());
+    }
+
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        fields.clear();
+    }
+    Ok(None)
+}
+
+fn fast_list_remove_first(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        let size = fields.get("_size").copied().unwrap_or(0) as usize;
+        if size > 0 {
+            let val = match fields.coll.as_mut() {
+                Some(coll) if !coll.elems.is_empty() => {
+                    let val = coll.elems[0];
+                    let within = size.min(coll.elems.len());
+                    coll.elems.copy_within(1..within, 0);
+                    if size == coll.elems.len() {
+                        coll.elems.pop();
+                    } else if size - 1 < coll.elems.len() {
+                        coll.elems[size - 1] = 0;
+                    }
+                    val
+                }
+                _ => 0,
+            };
+            match fields.extra.get_mut("_size") { Some(v) => *v = (size - 1) as u32, None => { fields.extra.insert("_size".to_string(), (size - 1) as u32); } }
+            return Ok(Some(val as u64));
+        }
+    }
+    Ok(Some(0))
+}
+
+fn fast_set_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    fast_list_init(vm, args)
 }
 
 fn fast_string_length(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
