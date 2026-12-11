@@ -358,7 +358,7 @@ pub fn invoke_instance_method_sig(
         }
         crate::vm::ResolvedMethodTarget::Dex { dex, code, proto } => {
             let param_slots = proto.parameters.iter().map(|&t| match dex.get_type_name(t as u32) { Some("J") | Some("D") => 2, _ => 1 }).sum::<usize>();
-            let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns));
+            let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns, code.registers_size));
             let tiny = bake_tiny_plan(vm, &dex, &code, pre).ok().flatten();
             let layout = CalleeLayout::compute(&code, pre);
             callback_insert(vm, callback_cache_key, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Dex {
@@ -499,7 +499,7 @@ pub fn execute_method(
     crate::threading::acquire();
     crate::vm::exec_enter(vm);
 
-    let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns));
+    let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns, code.registers_size));
     let layout = CalleeLayout::compute(code, pre);
     let res = execute_method_nested(vm, dex, class_name, method_name, proto, code, CallArgs::contiguous(args), pre, layout);
     crate::vm::exec_exit();
@@ -2537,7 +2537,7 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
 }
 
 fn bake_dex_target(vm: &mut Vm, dex: std::sync::Arc<DexFile>, code: std::sync::Arc<CodeItem>, proto: std::sync::Arc<ProtoId>) -> Result<InlineTarget, String> {
-    let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns));
+    let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns, code.registers_size));
     let tiny = bake_tiny_plan(vm, &dex, &code, pre)?;
     let pre_ptr = pre as *const crate::opcode::PredecodedCode;
     let layout = CalleeLayout::compute(&code, pre);

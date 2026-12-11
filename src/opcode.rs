@@ -1475,7 +1475,7 @@ pub struct PredecodedCode {
     pub tiny_plan: BakedCell<TinyPlan>,
 }
 
-pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
+pub fn predecode_code(insns: &[u16], registers_size: u16) -> PredecodedCode {
     let mut decoded: Vec<DecodedInsn> = Vec::new();
     let mut pc_to_idx = vec![u32::MAX; insns.len()];
     let mut insn_pcs: Vec<u32> = Vec::new();
@@ -1618,6 +1618,9 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
             _ => {}
         }
     }
+    // Payload data after the code decodes as fake instructions with huge
+    // register operands. Real operands stay below registers_size, so clamp
+    // there instead of sizing frames from payload words.
     let mut max_reg = 0u32;
     for insn in &decoded {
         max_reg = max_reg.max(insn.va as u32).max(insn.vb as u32).max(insn.vc as u32).max(insn.result_reg as u32);
@@ -1647,7 +1650,7 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
         alloc_caches,
         field_slots,
         insn_pcs: insn_pcs.into_boxed_slice(),
-        max_reg,
+        max_reg: max_reg.min(registers_size as u32),
         tiny_plan: BakedCell::new(),
     }
 }

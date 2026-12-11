@@ -40,13 +40,12 @@ impl RegisterArena {
             self.used.push(0);
             self.cur = 0;
         }
-        if unsafe { self.chunks.get_unchecked(self.cur).len() - *self.used.get_unchecked(self.cur) } < size {
+        while self.chunks[self.cur].len() - self.used[self.cur] < size {
             self.cur += 1;
             if self.cur == self.chunks.len() {
                 self.chunks.push(vec![0; size.max(65536)].into_boxed_slice());
                 self.used.push(0);
             }
-            self.used[self.cur] = 0;
         }
         let start = unsafe { *self.used.get_unchecked(self.cur) };
         unsafe { *self.used.get_unchecked_mut(self.cur) += size };
@@ -89,24 +88,26 @@ impl RegSlice {
 
     #[inline(always)]
     pub fn get_reg(&self, reg: usize) -> u32 {
-        unsafe { *self.ptr.add(reg) }
+        if reg < self.len { unsafe { *self.ptr.add(reg) } } else { 0 }
     }
 
     #[inline(always)]
     pub fn set_reg(&mut self, reg: usize, val: u32) {
-        unsafe { *self.ptr.add(reg) = val; }
+        if reg < self.len { unsafe { *self.ptr.add(reg) = val; } }
     }
 
     #[inline(always)]
     pub fn get_wide(&self, reg: usize) -> u64 {
-        unsafe { *self.ptr.add(reg) as u64 | ((*self.ptr.add(reg + 1) as u64) << 32) }
+        if reg + 1 < self.len { unsafe { *self.ptr.add(reg) as u64 | ((*self.ptr.add(reg + 1) as u64) << 32) } } else { 0 }
     }
 
     #[inline(always)]
     pub fn set_wide(&mut self, reg: usize, val: u64) {
-        unsafe {
-            *self.ptr.add(reg) = val as u32;
-            *self.ptr.add(reg + 1) = (val >> 32) as u32;
+        if reg + 1 < self.len {
+            unsafe {
+                *self.ptr.add(reg) = val as u32;
+                *self.ptr.add(reg + 1) = (val >> 32) as u32;
+            }
         }
     }
 }
