@@ -244,6 +244,7 @@ pub struct CollState {
     pub repair_cursor: usize,
     pub drift_prone: bool,
     pub weak_keys: bool,
+    pub ensured: bool,
 }
 
 impl CollState {
@@ -3041,6 +3042,9 @@ impl Vm {
         match self.heap.get_mut(id) {
             Some(DalvikObject::Instance { fields, .. }) => {
                 let mut coll = fields.coll.take().unwrap_or_default();
+                if coll.kind != kind {
+                    coll.ensured = false;
+                }
                 coll.kind = kind;
                 coll
             }
@@ -3051,11 +3055,29 @@ impl Vm {
     fn put_coll(&mut self, id: ObjectId, coll: Box<CollState>) {
         if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(id) {
             fields.coll = Some(coll);
-            fields.remove_extra("_size");
+            if !fields.extra.is_empty() {
+                fields.remove_extra("_size");
+            }
         }
     }
 
     pub fn ensure_map(&mut self, id: ObjectId) {
+        if let Some(coll) = self.heap.coll(id) {
+            if coll.ensured && coll.kind == CollKind::Map && coll.entry_hashes.len() == coll.keys.len() {
+                if coll.sorted {
+                    let comparator = match self.heap.get(id) {
+                        Some(DalvikObject::Instance { fields, .. }) => fields.get("comparator").copied().unwrap_or(0),
+                        _ => 0,
+                    };
+                    if comparator != 0 {
+                        if let Some(coll) = self.heap.coll_mut(id) {
+                            coll.comparator = comparator;
+                        }
+                    }
+                }
+                return;
+            }
+        }
         let (class_name, comparator) = match self.heap.get(id) {
             Some(DalvikObject::Instance { class_name, fields }) => (class_name.clone(), fields.get("comparator").copied().unwrap_or(0)),
             _ => return,
@@ -3080,10 +3102,27 @@ impl Vm {
             self.gc_suppress -= 1;
             coll.rebuild_buckets();
         }
+        coll.ensured = true;
         self.put_coll(id, coll);
     }
 
     pub fn ensure_set(&mut self, id: ObjectId) {
+        if let Some(coll) = self.heap.coll(id) {
+            if coll.ensured && coll.kind == CollKind::Set && coll.entry_hashes.len() == coll.elems.len() {
+                if coll.sorted {
+                    let comparator = match self.heap.get(id) {
+                        Some(DalvikObject::Instance { fields, .. }) => fields.get("comparator").copied().unwrap_or(0),
+                        _ => 0,
+                    };
+                    if comparator != 0 {
+                        if let Some(coll) = self.heap.coll_mut(id) {
+                            coll.comparator = comparator;
+                        }
+                    }
+                }
+                return;
+            }
+        }
         let (class_name, comparator) = match self.heap.get(id) {
             Some(DalvikObject::Instance { class_name, fields }) => (class_name.clone(), fields.get("comparator").copied().unwrap_or(0)),
             _ => return,
@@ -3106,6 +3145,7 @@ impl Vm {
             self.gc_suppress -= 1;
             coll.rebuild_buckets();
         }
+        coll.ensured = true;
         self.put_coll(id, coll);
     }
 
