@@ -747,6 +747,29 @@ fn execute_method_internal(
                             };
                             vm.profiler.opcode_counts[result_opcode as usize] += 1;
                         }
+                        let consumer = insn.result_kind & 0xe0;
+                        if consumer != 0 {
+                            if profiling {
+                                vm.profiler.instruction_count += 1;
+                                let consumer_opcode = match consumer {
+                                    32 => Opcode::IfEqz,
+                                    64 => Opcode::IfNez,
+                                    _ => Opcode::Return,
+                                };
+                                vm.profiler.opcode_counts[consumer_opcode as usize] += 1;
+                            }
+                            if consumer == 128 {
+                                vm.return_val = vm.return_val as u32 as u64;
+                                return Ok(vm.return_val);
+                            }
+                            let taken = if consumer == 32 { vm.return_val as u32 == 0 } else { vm.return_val as u32 != 0 };
+                            if taken {
+                                insn_idx = unsafe { pre.insns.get_unchecked(insn_idx + 2) }.index as usize;
+                            } else {
+                                insn_idx += 3;
+                            }
+                            continue;
+                        }
                         insn_idx += 2;
                         continue;
                     }
@@ -1258,6 +1281,29 @@ fn execute_method_internal(
                                 _ => Opcode::MoveResult,
                             };
                             vm.profiler.opcode_counts[result_opcode as usize] += 1;
+                        }
+                        let consumer = insn.result_kind & 0xe0;
+                        if consumer != 0 {
+                            if profiling {
+                                vm.profiler.instruction_count += 1;
+                                let consumer_opcode = match consumer {
+                                    32 => Opcode::IfEqz,
+                                    64 => Opcode::IfNez,
+                                    _ => Opcode::Return,
+                                };
+                                vm.profiler.opcode_counts[consumer_opcode as usize] += 1;
+                            }
+                            if consumer == 128 {
+                                vm.return_val = vm.return_val as u32 as u64;
+                                return Ok(vm.return_val);
+                            }
+                            let taken = if consumer == 32 { vm.return_val as u32 == 0 } else { vm.return_val as u32 != 0 };
+                            if taken {
+                                insn_idx = unsafe { pre.insns.get_unchecked(insn_idx + 2) }.index as usize;
+                            } else {
+                                insn_idx += 3;
+                            }
+                            continue;
                         }
                         insn_idx += 2;
                         continue;
