@@ -98,6 +98,38 @@ public class DelegateInvokeBehavior {
         int nullValue(Helper h) {
             return h.value();
         }
+
+        int guarded() {
+            try {
+                return helper.fail();
+            } catch (IllegalStateException e) {
+                return 7;
+            }
+        }
+
+        int guardedNull(Helper h) {
+            try {
+                return h.value();
+            } catch (NullPointerException e) {
+                return 8;
+            }
+        }
+
+        int guardedThrow(RuntimeException e) {
+            try {
+                throw e;
+            } catch (IllegalArgumentException ex) {
+                return 9;
+            }
+        }
+
+        int guardedMessage() {
+            try {
+                return helper.fail();
+            } catch (IllegalStateException e) {
+                return e.getMessage().length();
+            }
+        }
     }
 
     static int depth(int n) {
@@ -130,6 +162,13 @@ public class DelegateInvokeBehavior {
             System.out.println(d.nullValue(null));
         } catch (NullPointerException e) {
             System.out.println("caught npe");
+        }
+        System.out.println(d.guarded());
+        System.out.println(d.guardedNull(null));
+        System.out.println(d.guardedThrow(new IllegalArgumentException("x")));
+        System.out.println(d.guardedMessage());
+        for (int i = 0; i < 3; i++) {
+            System.out.println(d.guarded());
         }
     }
 }
