@@ -1989,6 +1989,16 @@ pub fn next_field_epoch() -> u32 {
     if epoch > u32::MAX as u64 { 0 } else { epoch as u32 }
 }
 
+#[inline(always)]
+fn intern_hash(s: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64 ^ (s.len() as u64).wrapping_mul(0x100000001b3);
+    for &byte in s.as_bytes() {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 pub struct Vm {
     pub cache_tag: u64,
     pub field_epoch: u32,
@@ -2018,7 +2028,8 @@ pub struct Vm {
     pub callback_cache: FastHashMap<u64, Vec<CallbackEntry>>,
     pub type_compat_cache: std::cell::RefCell<FastHashMap<u64, Vec<(String, String, bool)>>>,
     pub open_files: FastHashMap<u32, std::fs::File>,
-    pub interned_strings: FastHashMap<String, ObjectId>,
+    pub interned_strings: FastHashMap<u64, ObjectId>,
+    pub interned_overflow: FastHashMap<String, ObjectId>,
     pub unimplemented_natives: FastHashMap<String, UnimplementedNativeInfo>,
     pub class_field_layouts: FastHashMap<String, FastHashMap<String, u32>>,
     pub class_slot_names: FastHashMap<String, Vec<std::sync::Arc<str>>>,
@@ -2500,6 +2511,7 @@ impl Vm {
             type_compat_cache: std::cell::RefCell::new(FastHashMap::default()),
             open_files: FastHashMap::default(),
             interned_strings: FastHashMap::default(),
+            interned_overflow: FastHashMap::default(),
             unimplemented_natives: crate::fast_hash::FastHashMap::default(),
             class_field_layouts: FastHashMap::default(),
             class_slot_names: FastHashMap::default(),
@@ -2635,6 +2647,9 @@ impl Vm {
             push(v as u32, &mut stack, &mut marked);
         }
         for &id in self.interned_strings.values() {
+            push(id, &mut stack, &mut marked);
+        }
+        for &id in self.interned_overflow.values() {
             push(id, &mut stack, &mut marked);
         }
         for &id in self.heap.class_objects.values() {
@@ -3340,12 +3355,62 @@ impl Vm {
 
     #[inline]
     pub fn get_or_create_interned_string(&mut self, s: &str) -> ObjectId {
-        if let Some(&id) = self.interned_strings.get(s) {
+        let hash = intern_hash(s);
+        if let Some(&id) = self.interned_strings.get(&hash) {
+            if self.heap.get_string(id) == Some(s) {
+                return id;
+            }
+            if let Some(&id) = self.interned_overflow.get(s) {
+                return id;
+            }
+            let id = self.heap.alloc_string(s);
+            self.interned_overflow.insert(s.to_string(), id);
             return id;
         }
         let id = self.heap.alloc_string(s);
-        self.interned_strings.insert(s.to_string(), id);
+        self.interned_strings.insert(hash, id);
         id
+    }
+
+    #[inline]
+    pub fn intern_string_id(&mut self, this_id: ObjectId) -> ObjectId {
+        if !matches!(self.heap.get(this_id), Some(DalvikObject::String(_))) {
+            return match self.heap.get_string(this_id) {
+                Some(s) => {
+                    let text = s.to_string();
+                    self.get_or_create_interned_string(&text)
+                }
+                None => this_id,
+            };
+        }
+        let hash = match self.heap.get_string(this_id) {
+            Some(s) => intern_hash(s),
+            None => return this_id,
+        };
+        if let Some(&id) = self.interned_strings.get(&hash) {
+            if id == this_id {
+                return id;
+            }
+            let same = match (self.heap.get_string(id), self.heap.get_string(this_id)) {
+                (Some(a), Some(b)) => a == b,
+                _ => false,
+            };
+            if same {
+                return id;
+            }
+            if let Some(s) = self.heap.get_string(this_id) {
+                if let Some(&id) = self.interned_overflow.get(s) {
+                    return id;
+                }
+            }
+            if let Some(s) = self.heap.get_string(this_id) {
+                let key = s.to_string();
+                self.interned_overflow.insert(key, this_id);
+            }
+            return this_id;
+        }
+        self.interned_strings.insert(hash, this_id);
+        this_id
     }
 
     pub fn get_or_create_class_object(&mut self, desc: &str) -> ObjectId {

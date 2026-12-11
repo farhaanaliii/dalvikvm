@@ -1521,8 +1521,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(this_id as u64))
         }
         ("java/lang/String", "intern") => {
-            let text = ctx.string_arg(0);
-            let id = ctx.vm.get_or_create_interned_string(&text);
+            let id = ctx.vm.intern_string_id(ctx.this());
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/String", "format") => {
