@@ -835,13 +835,16 @@ fn fast_set_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
 
 fn fast_string_length(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
-    let len = vm.heap.string_meta(this_id).map(|meta| meta.0).unwrap_or(0);
+    let len = vm.heap.string_len_ascii(this_id).map(|meta| meta.0).unwrap_or(0);
     Ok(Some(len as u64))
 }
 
 fn fast_string_char_at(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let idx = args.get(1).copied().unwrap_or(0) as i32;
+    if idx > 64 && vm.heap.string_ascii_cached(this_id).is_none() {
+        vm.heap.string_len_ascii(this_id);
+    }
     let s = vm.heap.get_string(this_id).unwrap_or("");
     if idx >= 0 && (idx as usize) < s.len() && (vm.heap.string_ascii_cached(this_id) == Some(true) || s.as_bytes()[..=idx as usize].is_ascii()) {
         return Ok(Some(s.as_bytes()[idx as usize] as u64));
@@ -858,6 +861,9 @@ fn fast_string_char_at(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String>
 fn fast_string_code_point_at(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let idx = args.get(1).copied().unwrap_or(0) as i32;
+    if idx > 64 && vm.heap.string_ascii_cached(this_id).is_none() {
+        vm.heap.string_len_ascii(this_id);
+    }
     let s = vm.heap.get_string(this_id).unwrap_or("");
     if idx >= 0 && (idx as usize) < s.len() && (vm.heap.string_ascii_cached(this_id) == Some(true) || s.as_bytes()[..=idx as usize].is_ascii()) {
         return Ok(Some(s.as_bytes()[idx as usize] as u64));
@@ -885,6 +891,8 @@ fn fast_string_starts_with(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Str
     let this_id = args.first().copied().unwrap_or(0);
     let prefix_id = args.get(1).copied().unwrap_or(0);
     let offset = args.get(2).copied().unwrap_or(0) as i32;
+    vm.heap.string_len_ascii(this_id);
+    vm.heap.string_len_ascii(prefix_id);
     let matches = match (
         vm.heap.get_string(this_id),
         vm.heap.get_string(prefix_id),
@@ -986,9 +994,11 @@ fn fast_string_contains(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String
 fn fast_string_compare_to(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let a_id = args.first().copied().unwrap_or(0);
     let b_id = args.get(1).copied().unwrap_or(0);
+    let a_ascii = vm.heap.string_len_ascii(a_id).map(|m| m.1).unwrap_or(false);
+    let b_ascii = vm.heap.string_len_ascii(b_id).map(|m| m.1).unwrap_or(false);
     let cmp = match (vm.heap.get_string(a_id), vm.heap.get_string(b_id)) {
         (Some(a), Some(b)) => {
-            if a.is_ascii() && b.is_ascii() {
+            if a_ascii && b_ascii {
                 let mut result = 0i32;
                 for (x, y) in a.bytes().zip(b.bytes()) {
                     if x != y {
@@ -1105,7 +1115,7 @@ fn fast_string_builder_length(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, 
         Some(DalvikObject::Instance { fields, .. }) => fields.value_field(),
         _ => 0,
     };
-    let len = vm.heap.string_meta(str_id).map(|meta| meta.0 as usize).unwrap_or(0);
+    let len = vm.heap.string_len_ascii(str_id).map(|meta| meta.0 as usize).unwrap_or(0);
     Ok(Some(len as u64))
 }
 

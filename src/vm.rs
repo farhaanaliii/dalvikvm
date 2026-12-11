@@ -672,7 +672,7 @@ pub struct Heap {
     objects: Vec<Option<DalvikObject>>,
     receiver_words: Vec<u64>,
     pub class_objects: FastHashMap<String, ObjectId>,
-    pub string_meta: Vec<Option<(u32, i32, bool)>>,
+    pub string_meta: Vec<Option<(u32, i32, bool, bool)>>,
     pub class_object_by_id: Vec<ObjectId>,
     pub valueof_cache: FastHashMap<(&'static str, u64), ObjectId>,
     free_list: Vec<ObjectId>,
@@ -1269,43 +1269,51 @@ impl Heap {
         self.string_meta.get(id as usize).copied().flatten().map(|meta| meta.2)
     }
 
-    pub fn string_meta(&mut self, id: ObjectId) -> Option<(u32, i32, bool)> {
+    pub fn string_len_ascii(&mut self, id: ObjectId) -> Option<(u32, bool)> {
         if let Some(meta) = self.string_meta.get(id as usize).copied().flatten() {
-            return Some(meta);
+            return Some((meta.0, meta.2));
         }
-        let meta = match self.get(id) {
+        let (len, ascii) = match self.get(id) {
             Some(DalvikObject::String(s)) => {
-                if s.is_ascii() {
-                    let mut hash: i32 = 0;
-                    for &b in s.as_bytes() {
-                        hash = hash.wrapping_mul(31).wrapping_add(b as i32);
-                    }
-                    (s.len() as u32, hash, true)
-                } else {
-                    let mut hash: i32 = 0;
-                    let mut len: u32 = 0;
-                    for unit in s.encode_utf16() {
-                        hash = hash.wrapping_mul(31).wrapping_add(unit as i32);
-                        len += 1;
-                    }
-                    (len, hash, false)
-                }
+                if s.is_ascii() { (s.len() as u32, true) } else { (s.encode_utf16().count() as u32, false) }
             }
             Some(DalvikObject::Instance { class_name, fields })
                 if crate::native::common::clean_class_name(class_name) == "java/lang/String" =>
             {
                 let vid = fields.get("value").copied().unwrap_or(0);
-                if vid == 0 || vid == id {
-                    return None;
-                }
-                return self.string_meta(vid);
+                if vid == 0 || vid == id { return None; }
+                return self.string_len_ascii(vid);
             }
             _ => return None,
         };
         if let Some(slot) = self.string_meta.get_mut(id as usize) {
-            *slot = Some(meta);
+            *slot = Some((len, 0, ascii, false));
         }
-        Some(meta)
+        Some((len, ascii))
+    }
+
+    pub fn string_meta(&mut self, id: ObjectId) -> Option<(u32, i32, bool)> {
+        if let Some(meta) = self.string_meta.get(id as usize).copied().flatten() {
+            if meta.3 {
+                return Some((meta.0, meta.1, meta.2));
+            }
+        }
+        let (len, ascii) = self.string_len_ascii(id)?;
+        let s = self.get_string(id)?;
+        let mut hash: i32 = 0;
+        if ascii {
+            for &b in s.as_bytes() {
+                hash = hash.wrapping_mul(31).wrapping_add(b as i32);
+            }
+        } else {
+            for unit in s.encode_utf16() {
+                hash = hash.wrapping_mul(31).wrapping_add(unit as i32);
+            }
+        }
+        if let Some(slot) = self.string_meta.get_mut(id as usize) {
+            *slot = Some((len, hash, ascii, true));
+        }
+        Some((len, hash, ascii))
     }
 
     #[inline(always)]
