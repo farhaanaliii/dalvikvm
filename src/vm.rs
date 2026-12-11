@@ -274,6 +274,38 @@ impl DeclaredSlots {
         }
     }
 
+    #[inline(always)]
+    pub fn get_wide_fast(&self, slot: usize) -> Option<u64> {
+        let slice: &[u32] = match self {
+            DeclaredSlots::Inline { buf, len } => &buf[..*len as usize],
+            DeclaredSlots::Heap(vec) => vec,
+        };
+        if slot < slice.len() {
+            let low = unsafe { *slice.get_unchecked(slot) } as u64;
+            let high = if slot + 1 < slice.len() { unsafe { *slice.get_unchecked(slot + 1) } } else { 0 } as u64;
+            Some(low | (high << 32))
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    pub fn set_wide_fast(&mut self, slot: usize, val: u64) -> bool {
+        let slice: &mut [u32] = match self {
+            DeclaredSlots::Inline { buf, len } => &mut buf[..*len as usize],
+            DeclaredSlots::Heap(vec) => vec,
+        };
+        if slot + 1 < slice.len() {
+            unsafe {
+                *slice.get_unchecked_mut(slot) = val as u32;
+                *slice.get_unchecked_mut(slot + 1) = (val >> 32) as u32;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn resize(&mut self, new_len: usize, value: u32) {
         match self {
             DeclaredSlots::Inline { buf, len } => {
@@ -786,11 +818,7 @@ impl Heap {
             return None;
         }
         match unsafe { self.objects.get_unchecked(id as usize) } {
-            Some(DalvikObject::Instance { fields, .. }) => {
-                let low = fields.declared.get_fast(slot)? as u64;
-                let high = fields.declared.get_fast(slot + 1).unwrap_or(0) as u64;
-                Some(low | (high << 32))
-            }
+            Some(DalvikObject::Instance { fields, .. }) => fields.declared.get_wide_fast(slot),
             _ => None,
         }
     }
@@ -1038,8 +1066,10 @@ impl Heap {
             return;
         }
         if let Some(DalvikObject::Instance { fields, .. }) = unsafe { self.objects.get_unchecked_mut(id as usize) } {
-            fields.set_declared(slot, val as u32);
-            fields.set_declared(slot + 1, (val >> 32) as u32);
+            if !fields.declared.set_wide_fast(slot, val) {
+                fields.set_declared(slot, val as u32);
+                fields.set_declared(slot + 1, (val >> 32) as u32);
+            }
         }
     }
 
