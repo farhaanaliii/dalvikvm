@@ -237,6 +237,10 @@ pub enum Opcode {
     IgetIfEqz = 0xef,
     IgetIfNez = 0xf0,
     IgetReturn = 0xf1,
+    SgetIfEqz = 0xf2,
+    SgetIfNez = 0xf3,
+    SgetReturn = 0xf4,
+    ConstReturn = 0xf5,
 }
 
 impl Opcode {
@@ -1215,6 +1219,8 @@ pub fn describe_insn(dex: &DexFile, insn: &DecodedInsn) -> String {
         }
         Opcode::IgetIfEqz | Opcode::IgetIfNez => format!("v{}, v{}, @{}", insn.va, insn.vb, insn.index),
         Opcode::IgetReturn => format!("v{}, v{}, @{}", insn.va, insn.vb, insn.index),
+        Opcode::SgetIfEqz | Opcode::SgetIfNez | Opcode::SgetReturn => format!("v{}, @{}", insn.va, insn.index),
+        Opcode::ConstReturn => format!("v{}, #{}", insn.va, insn.literal),
     };
     if tail.is_empty() {
         head
@@ -1583,7 +1589,10 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
         decoded[i].result_kind |= next.result_kind & 32;
     }
     for i in 0..decoded.len().saturating_sub(1) {
-        if !matches!(decoded[i].opcode, Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort) {
+        let is_iget = matches!(decoded[i].opcode, Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort);
+        let is_sget = matches!(decoded[i].opcode, Opcode::Sget | Opcode::SgetObject | Opcode::SgetBoolean | Opcode::SgetByte | Opcode::SgetChar | Opcode::SgetShort);
+        let is_const = matches!(decoded[i].opcode, Opcode::Const4 | Opcode::Const16 | Opcode::Const | Opcode::ConstHigh16);
+        if !is_iget && !is_sget && !is_const {
             continue;
         }
         let next = decoded[i + 1];
@@ -1591,13 +1600,24 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
             continue;
         }
         match next.opcode {
-            Opcode::IfEqz | Opcode::IfNez if next.index != u32::MAX => {
-                decoded[i].opcode = if next.opcode == Opcode::IfEqz { Opcode::IgetIfEqz } else { Opcode::IgetIfNez };
+            Opcode::IfEqz | Opcode::IfNez if next.index != u32::MAX && !is_const => {
+                decoded[i].opcode = match (is_iget, next.opcode) {
+                    (true, Opcode::IfEqz) => Opcode::IgetIfEqz,
+                    (true, _) => Opcode::IgetIfNez,
+                    (false, Opcode::IfEqz) => Opcode::SgetIfEqz,
+                    (false, _) => Opcode::SgetIfNez,
+                };
                 decoded[i].literal = next.index as i64;
                 decoded[i].result_kind |= next.result_kind & 32;
             }
             Opcode::Return | Opcode::ReturnObject => {
-                decoded[i].opcode = Opcode::IgetReturn;
+                decoded[i].opcode = if is_iget {
+                    Opcode::IgetReturn
+                } else if is_sget {
+                    Opcode::SgetReturn
+                } else {
+                    Opcode::ConstReturn
+                };
             }
             _ => {}
         }

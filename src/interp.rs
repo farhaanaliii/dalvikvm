@@ -630,6 +630,11 @@ fn execute_method_internal(
                 | Opcode::ConstHigh16 => {
                     frame.set_reg(insn.va, insn.literal as u32);
                 }
+                Opcode::ConstReturn => {
+                    frame.set_reg(insn.va, insn.literal as u32);
+                    vm.return_val = insn.literal as u32 as u64;
+                    return Ok(vm.return_val);
+                }
                 Opcode::ConstWide16
                 | Opcode::ConstWide32
                 | Opcode::ConstWide
@@ -1222,6 +1227,32 @@ fn execute_method_internal(
                 | Opcode::SgetShort => {
                     let val = sget_value(vm, dex, pre, insn_idx, insn.index)?;
                     frame.set_reg(insn.va, val as u32);
+                }
+
+                Opcode::SgetIfEqz | Opcode::SgetIfNez => {
+                    let val = sget_value(vm, dex, pre, insn_idx, insn.index)? as u32;
+                    frame.set_reg(insn.va, val);
+                    let taken = if insn.opcode == Opcode::SgetIfEqz { val == 0 } else { val != 0 };
+                    if taken {
+                        if insn.result_kind & 32 != 0 {
+                            gc_counter -= 1;
+                            if gc_counter == 0 {
+                                gc_counter = 1024;
+                                vm.maybe_collect();
+                            }
+                        }
+                        insn_idx = insn.literal as usize;
+                    } else {
+                        insn_idx += 2;
+                    }
+                    continue;
+                }
+
+                Opcode::SgetReturn => {
+                    let val = sget_value(vm, dex, pre, insn_idx, insn.index)? as u32;
+                    frame.set_reg(insn.va, val);
+                    vm.return_val = val as u64;
+                    return Ok(val as u64);
                 }
 
                 Opcode::SgetWide => {
@@ -2420,6 +2451,7 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
         | Opcode::IgetWide | Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte
         | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide
         | Opcode::Sget | Opcode::SgetObject | Opcode::SgetBoolean | Opcode::SgetByte | Opcode::SgetChar | Opcode::SgetShort
+        | Opcode::SgetIfEqz | Opcode::SgetIfNez | Opcode::SgetReturn | Opcode::ConstReturn
         | Opcode::SgetWide
         | Opcode::Sput | Opcode::SputObject | Opcode::SputBoolean | Opcode::SputByte | Opcode::SputChar | Opcode::SputShort | Opcode::SputWide
         | Opcode::NegInt | Opcode::NotInt | Opcode::IntToByte | Opcode::IntToChar | Opcode::IntToShort | Opcode::IntToLong | Opcode::LongToInt
@@ -2451,7 +2483,7 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
         | Opcode::AddLitIfEqz | Opcode::AddLitIfNez | Opcode::AddLitIfLtz | Opcode::AddLitIfGez | Opcode::AddLitIfGtz | Opcode::AddLitIfLez
         | Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide));
     let branches_ok = pre.insns.iter().enumerate().all(|(i, insn)| {
-        if matches!(insn.opcode, Opcode::IgetIfEqz | Opcode::IgetIfNez) {
+        if matches!(insn.opcode, Opcode::IgetIfEqz | Opcode::IgetIfNez | Opcode::SgetIfEqz | Opcode::SgetIfNez) {
             return (insn.literal as usize) > i && (insn.literal as usize) < pre.insns.len();
         }
         !matches!(insn.opcode, Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 | Opcode::IfEq | Opcode::IfNe | Opcode::IfLt | Opcode::IfGe | Opcode::IfGt | Opcode::IfLe | Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez | Opcode::AddLitIfEq | Opcode::AddLitIfNe | Opcode::AddLitIfLt | Opcode::AddLitIfGe | Opcode::AddLitIfGt | Opcode::AddLitIfLe | Opcode::AddLitIfEqz | Opcode::AddLitIfNez | Opcode::AddLitIfLtz | Opcode::AddLitIfGez | Opcode::AddLitIfGtz | Opcode::AddLitIfLez)
@@ -2521,6 +2553,9 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, _code: &CodeIt
             Opcode::Const4 | Opcode::Const16 | Opcode::Const | Opcode::ConstHigh16 => {
                 regs[insn.va as usize] = insn.literal as u32;
             }
+            Opcode::ConstReturn => {
+                return Some(Ok(insn.literal as u32 as u64));
+            }
             Opcode::ConstWide16 | Opcode::ConstWide32 | Opcode::ConstWide | Opcode::ConstWideHigh16 => {
                 regs[insn.va as usize] = insn.literal as u32;
                 regs[insn.va as usize + 1] = (insn.literal >> 32) as u32;
@@ -2579,9 +2614,17 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, _code: &CodeIt
                 }
                 vm.heap.set_slot_wide(obj_id, slot as usize, regs[insn.va as usize] as u64 | ((regs[insn.va as usize + 1] as u64) << 32));
             }
-            Opcode::Sget | Opcode::SgetObject | Opcode::SgetBoolean | Opcode::SgetByte | Opcode::SgetChar | Opcode::SgetShort => {
+            Opcode::Sget | Opcode::SgetObject | Opcode::SgetBoolean | Opcode::SgetByte | Opcode::SgetChar | Opcode::SgetShort | Opcode::SgetIfEqz | Opcode::SgetIfNez | Opcode::SgetReturn => {
                 match sget_value(vm, dex, pre, cur_idx, insn.index) {
-                    Ok(v) => regs[insn.va as usize] = v as u32,
+                    Ok(v) => {
+                        regs[insn.va as usize] = v as u32;
+                        match insn.opcode {
+                            Opcode::SgetReturn => return Some(Ok(v as u32 as u64)),
+                            Opcode::SgetIfEqz => insn_idx = if v as u32 == 0 { insn.literal as usize } else { cur_idx + 2 },
+                            Opcode::SgetIfNez => insn_idx = if v as u32 != 0 { insn.literal as usize } else { cur_idx + 2 },
+                            _ => {}
+                        }
+                    }
                     Err(e) => return Some(Err(e)),
                 }
             }
