@@ -2256,6 +2256,9 @@ pub enum CallbackTarget {
         proto: Arc<ProtoId>,
         param_slots: u16,
         class_name: Arc<str>,
+        pre: BakedPre,
+        tiny: Option<crate::opcode::TinyPlan>,
+        layout: CalleeLayout,
     },
 }
 

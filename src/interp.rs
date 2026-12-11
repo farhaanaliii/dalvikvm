@@ -184,12 +184,21 @@ fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::CallbackTarg
                 Err(e) => Err(e),
             })
         }
-        crate::vm::CallbackTarget::Dex { dex, code, proto, param_slots, class_name: cached_class } => {
+        crate::vm::CallbackTarget::Dex { dex, code, proto, param_slots, class_name: cached_class, pre, tiny, layout } => {
             if *param_slots as usize == args_len {
                 if vm.profiling {
                     vm.profiler.callback_dex_calls += 1;
                 }
-                Some(execute_method(vm, dex, cached_class, method_name, proto, code, full_args))
+                let pre_ref = unsafe { &*pre.0 };
+                if let Some(plan) = tiny {
+                    if let Some(res) = run_tiny_plan(vm, dex, code, pre_ref, plan, CallArgs::Contiguous(full_args)) {
+                        if vm.profiling {
+                            vm.profiler.tiny_inline_hits += 1;
+                        }
+                        return Some(res.inspect(|v| vm.return_val = *v));
+                    }
+                }
+                Some(execute_method_nested(vm, dex, cached_class, method_name, proto, code, CallArgs::Contiguous(full_args), pre_ref, *layout))
             } else {
                 None
             }
@@ -337,12 +346,18 @@ pub fn invoke_instance_method_sig(
         }
         crate::vm::ResolvedMethodTarget::Dex { dex, code, proto } => {
             let param_slots = proto.parameters.iter().map(|&t| match dex.get_type_name(t as u32) { Some("J") | Some("D") => 2, _ => 1 }).sum::<usize>();
+            let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns));
+            let tiny = bake_tiny_plan(vm, &dex, &code, pre).ok().flatten();
+            let layout = CalleeLayout::compute(&code, pre);
             callback_insert(vm, callback_cache_key, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Dex {
                 dex: dex.clone(),
                 code: code.clone(),
                 proto: proto.clone(),
                 param_slots: param_slots as u16,
                 class_name: class_name.clone(),
+                pre: crate::vm::BakedPre(pre as *const crate::opcode::PredecodedCode),
+                tiny,
+                layout,
             });
 
             if param_slots == args.len() {
@@ -2489,7 +2504,7 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
         !matches!(insn.opcode, Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 | Opcode::IfEq | Opcode::IfNe | Opcode::IfLt | Opcode::IfGe | Opcode::IfGt | Opcode::IfLe | Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez | Opcode::AddLitIfEq | Opcode::AddLitIfNe | Opcode::AddLitIfLt | Opcode::AddLitIfGe | Opcode::AddLitIfGt | Opcode::AddLitIfLe | Opcode::AddLitIfEqz | Opcode::AddLitIfNez | Opcode::AddLitIfLtz | Opcode::AddLitIfGez | Opcode::AddLitIfGtz | Opcode::AddLitIfLez)
             || ((insn.index as usize) > i && (insn.index as usize) < pre.insns.len())
     });
-    if !supported || !branches_ok || !matches!(pre.insns.last().map(|i| i.opcode), Some(Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide | Opcode::IgetReturn)) {
+    if !supported || !branches_ok || !matches!(pre.insns.last().map(|i| i.opcode), Some(Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide | Opcode::IgetReturn | Opcode::SgetReturn | Opcode::ConstReturn)) {
         pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 0, start: 0, slots: [u32::MAX; 8] });
         return Ok(None);
     }
