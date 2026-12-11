@@ -2692,3 +2692,80 @@ fn test_system_load_and_object_clinit() {
 
 
 
+
+fn alloc_instance(vm: &mut Vm, class: &str) -> u32 {
+    vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name(class),
+        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+    })
+}
+
+#[test]
+fn test_coll_state_equals_hash_clone() {
+    let mut vm = Vm::new();
+    let a = vm.heap.alloc_string("alpha");
+    let b = vm.heap.alloc_string("beta");
+
+    let list1 = alloc_instance(&mut vm, "Ljava/util/ArrayList;");
+    let list2 = alloc_instance(&mut vm, "Ljava/util/LinkedList;");
+    for list in [list1, list2] {
+        let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[list, a]);
+        let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[list, b]);
+    }
+    assert_eq!(invoke_native(&mut vm, "java/util/ArrayList", "equals", "ZL", None, false, &[list1, list2]), Ok(Some(1)));
+    let list_hash1 = invoke_native(&mut vm, "java/util/ArrayList", "hashCode", "I", None, false, &[list1]);
+    let list_hash2 = invoke_native(&mut vm, "java/util/LinkedList", "hashCode", "I", None, false, &[list2]);
+    assert_eq!(list_hash1, list_hash2);
+    assert_ne!(list_hash1, Ok(Some(1)));
+
+    let cloned = invoke_native(&mut vm, "java/lang/Object", "clone", "L", None, false, &[list1]).unwrap().unwrap() as u32;
+    let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[cloned, a]);
+    assert_eq!(invoke_native(&mut vm, "java/util/ArrayList", "size", "I", None, false, &[list1]), Ok(Some(2)));
+    assert_eq!(invoke_native(&mut vm, "java/util/ArrayList", "size", "I", None, false, &[cloned]), Ok(Some(3)));
+
+    let map1 = alloc_instance(&mut vm, "Ljava/util/HashMap;");
+    let map2 = alloc_instance(&mut vm, "Ljava/util/LinkedHashMap;");
+    vm.map_put(map1, a, b);
+    vm.map_put(map1, b, a);
+    vm.map_put(map2, b, a);
+    vm.map_put(map2, a, b);
+    assert_eq!(invoke_native(&mut vm, "java/util/HashMap", "equals", "ZL", None, false, &[map1, map2]), Ok(Some(1)));
+    assert_eq!(
+        invoke_native(&mut vm, "java/util/HashMap", "hashCode", "I", None, false, &[map1]),
+        invoke_native(&mut vm, "java/util/LinkedHashMap", "hashCode", "I", None, false, &[map2])
+    );
+
+    let set1 = alloc_instance(&mut vm, "Ljava/util/HashSet;");
+    let set2 = alloc_instance(&mut vm, "Ljava/util/LinkedHashSet;");
+    vm.set_add(set1, a);
+    vm.set_add(set1, b);
+    vm.set_add(set2, b);
+    vm.set_add(set2, a);
+    assert_eq!(invoke_native(&mut vm, "java/util/HashSet", "equals", "ZL", None, false, &[set1, set2]), Ok(Some(1)));
+    assert_eq!(
+        invoke_native(&mut vm, "java/util/HashSet", "hashCode", "I", None, false, &[set1]),
+        invoke_native(&mut vm, "java/util/LinkedHashSet", "hashCode", "I", None, false, &[set2])
+    );
+}
+
+#[test]
+fn test_gc_weak_hash_map_prunes_dead_keys() {
+    let mut vm = Vm::new();
+    let weak_map = alloc_instance(&mut vm, "Ljava/util/WeakHashMap;");
+    let live_key = alloc_instance(&mut vm, "Ljava/lang/Object;");
+    let dead_key = alloc_instance(&mut vm, "Ljava/lang/Object;");
+    let value = vm.heap.alloc_string("value");
+    vm.map_put(weak_map, live_key, value);
+    vm.map_put(weak_map, dead_key, value);
+    assert_eq!(vm.map_size(weak_map), 2);
+
+    vm.static_fields.entry("test".to_string()).or_default().insert("weak_map".to_string(), weak_map as u64);
+    vm.static_fields.entry("test".to_string()).or_default().insert("live_key".to_string(), live_key as u64);
+    for _ in 0..9000 {
+        alloc_instance(&mut vm, "Ljava/lang/Object;");
+    }
+    vm.collect_garbage();
+
+    assert_eq!(vm.map_size(weak_map), 1);
+    assert_eq!(vm.map_get(weak_map, live_key), Some(value));
+}
