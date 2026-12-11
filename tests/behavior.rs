@@ -241,3 +241,8 @@ fn boxed_type_behavior() {
 fn delegate_invoke_behavior() {
     check("DelegateInvokeBehavior");
 }
+
+#[test]
+fn new_throw_behavior() {
+    check("NewThrowBehavior");
+}
