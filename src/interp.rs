@@ -2324,7 +2324,7 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
         return Ok(if plan.supported { Some(*plan) } else { None });
     }
     if pre.insns.is_empty() || pre.insns.len() > 8 {
-        pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, slots: [u32::MAX; 8] });
+        pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 0, start: 0, slots: [u32::MAX; 8] });
         return Ok(None);
     }
     let supported = pre.insns.iter().all(|insn| matches!(insn.opcode,
@@ -2369,7 +2369,7 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
             || ((insn.index as usize) > i && (insn.index as usize) < pre.insns.len())
     });
     if !supported || !branches_ok || !matches!(pre.insns.last().map(|i| i.opcode), Some(Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide)) {
-        pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, slots: [u32::MAX; 8] });
+        pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 0, start: 0, slots: [u32::MAX; 8] });
         return Ok(None);
     }
     let mut slots = [u32::MAX; 8];
@@ -2377,12 +2377,13 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
         if matches!(insn.opcode, Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort | Opcode::IgetWide | Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide) {
             slots[i] = field_slot(vm, dex, insn.index)?;
             if slots[i] == u32::MAX && matches!(insn.opcode, Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide) {
-                pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, slots });
+                pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 0, start: 0, slots });
                 return Ok(None);
             }
         }
     }
-    let plan = crate::opcode::TinyPlan { generation: vm.cache_tag, supported: true, slots };
+    let start = code.registers_size.saturating_sub(code.ins_size) as u8;
+    let plan = crate::opcode::TinyPlan { generation: vm.cache_tag, supported: true, bucket: bucket as u8, start, slots };
     pre.tiny_plan.store(plan);
     Ok(Some(plan))
 }
@@ -2397,18 +2398,18 @@ fn bake_dex_target(vm: &mut Vm, dex: std::sync::Arc<DexFile>, code: std::sync::A
 
 #[inline(always)]
 fn run_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode, plan: &crate::opcode::TinyPlan, call_args: CallArgs) -> Option<Result<u64, String>> {
-    match code.registers_size {
-        0..=8 => run_tiny_plan_regs::<8>(vm, dex, code, pre, plan, call_args),
-        9..=16 => run_tiny_plan_regs::<16>(vm, dex, code, pre, plan, call_args),
-        17..=32 => run_tiny_plan_regs::<32>(vm, dex, code, pre, plan, call_args),
+    match plan.bucket {
+        8 => run_tiny_plan_regs::<8>(vm, dex, code, pre, plan, call_args),
+        16 => run_tiny_plan_regs::<16>(vm, dex, code, pre, plan, call_args),
+        32 => run_tiny_plan_regs::<32>(vm, dex, code, pre, plan, call_args),
         _ => run_tiny_plan_regs::<64>(vm, dex, code, pre, plan, call_args),
     }
 }
 
 #[inline(always)]
-fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode, plan: &crate::opcode::TinyPlan, call_args: CallArgs) -> Option<Result<u64, String>> {
+fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, _code: &CodeItem, pre: &crate::opcode::PredecodedCode, plan: &crate::opcode::TinyPlan, call_args: CallArgs) -> Option<Result<u64, String>> {
     let mut regs = [0u32; N];
-    let start = (code.registers_size as usize).saturating_sub(code.ins_size as usize);
+    let start = plan.start as usize;
     for i in 0..call_args.len() {
         if start + i < N {
             regs[start + i] = call_args.get(i).unwrap_or(0);
