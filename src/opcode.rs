@@ -1425,6 +1425,7 @@ pub struct TinyPlan {
     pub supported: bool,
     pub bucket: u8,
     pub start: u8,
+    pub shape: u8,
     pub slots: [u32; 16],
 }
 

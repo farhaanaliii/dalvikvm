@@ -364,7 +364,7 @@ pub fn invoke_instance_method_sig(
             let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns, code.registers_size));
             let tiny = match bake_tiny_plan(vm, &dex, &code, pre) {
                 Ok(plan) => plan,
-                Err(_) => crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 16, start: 0, slots: [u32::MAX; 16] },
+                Err(_) => crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 16, start: 0, shape: 0, slots: [u32::MAX; 16] },
             };
             let layout = CalleeLayout::compute(&code, pre);
             callback_insert(vm, callback_cache_key, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Dex {
@@ -2560,7 +2560,7 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
         33..=64 => 64,
         _ => 0,
     };
-    let reject = |vm: &Vm| crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: tiny_reject_bucket(code, pre, needed), start: 0, slots: [u32::MAX; 16] };
+    let reject = |vm: &Vm| crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: tiny_reject_bucket(code, pre, needed), start: 0, shape: 0, slots: [u32::MAX; 16] };
     if !code.tries.is_empty() || code.registers_size > 64 || code.insns.len() > 80 || bucket == 0 || pre.insns.is_empty() || pre.insns.len() > 16 {
         let plan = reject(vm);
         pre.tiny_plan.store(plan);
@@ -2584,14 +2584,30 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
         if matches!(insn.opcode, Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort | Opcode::IgetIfEqz | Opcode::IgetIfNez | Opcode::IgetReturn | Opcode::IgetWide | Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide) {
             slots[i] = field_slot(vm, dex, insn.index)?;
             if slots[i] == u32::MAX && matches!(insn.opcode, Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide) {
-                let plan = crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 15, start: 0, slots };
+                let plan = crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 15, start: 0, shape: 0, slots };
                 pre.tiny_plan.store(plan);
                 return Ok(plan);
             }
         }
     }
     let start = code.registers_size.saturating_sub(code.ins_size) as u8;
-    let plan = crate::opcode::TinyPlan { generation: vm.cache_tag, supported: true, bucket: bucket as u8, start, slots };
+    let first = pre.insns[0];
+    let arg_reg = |reg: u16| reg >= start as u16;
+    let shape = match first.opcode {
+        Opcode::IgetReturn if arg_reg(first.vb) => 1,
+        Opcode::SgetReturn => 2,
+        Opcode::ConstReturn => 3,
+        Opcode::ReturnVoid if pre.insns.len() == 1 => 4,
+        Opcode::Return | Opcode::ReturnObject if pre.insns.len() == 1 && arg_reg(first.va) => 5,
+        Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort
+            if pre.insns.len() == 2 && matches!(pre.insns[1].opcode, Opcode::Return | Opcode::ReturnObject) && arg_reg(first.vb) && (pre.insns[1].va == first.va || arg_reg(pre.insns[1].va)) => 6,
+        Opcode::Sget | Opcode::SgetObject | Opcode::SgetBoolean | Opcode::SgetByte | Opcode::SgetChar | Opcode::SgetShort
+            if pre.insns.len() == 2 && matches!(pre.insns[1].opcode, Opcode::Return | Opcode::ReturnObject) && (pre.insns[1].va == first.va || arg_reg(pre.insns[1].va)) => 7,
+        Opcode::Const4 | Opcode::Const16 | Opcode::Const | Opcode::ConstHigh16
+            if pre.insns.len() == 2 && matches!(pre.insns[1].opcode, Opcode::Return | Opcode::ReturnObject) && (pre.insns[1].va == first.va || arg_reg(pre.insns[1].va)) => 8,
+        _ => 0,
+    };
+    let plan = crate::opcode::TinyPlan { generation: vm.cache_tag, supported: true, bucket: bucket as u8, start, shape, slots };
     pre.tiny_plan.store(plan);
     Ok(plan)
 }
@@ -2635,6 +2651,33 @@ fn throw_tiny(vm: &mut Vm, pre: &crate::opcode::PredecodedCode, insn_idx: usize,
 
 #[inline(always)]
 fn run_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode, plan: &crate::opcode::TinyPlan, class_name: &str, method_name: &str, proto: &ProtoId, call_args: CallArgs) -> Option<Result<u64, String>> {
+    if plan.shape != 0 {
+        let first = unsafe { pre.insns.get_unchecked(0) };
+        let start = plan.start as usize;
+        let arg = |reg: u16| call_args.get(reg as usize - start).unwrap_or(0);
+        return Some(match plan.shape {
+            1 | 6 => {
+                let obj_id = arg(first.vb);
+                let slot = plan.slots[0];
+                let mut val = if slot != u32::MAX { vm.heap.get_slot(obj_id, slot as usize).unwrap_or(0) } else { 0 };
+                if val == 0 && slot == u32::MAX {
+                    if let Some((_, _, field_name)) = dex.get_field(first.index) {
+                        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
+                            val = fields.get(field_name).copied().unwrap_or(0);
+                        }
+                    }
+                }
+                Ok(if plan.shape == 1 || pre.insns[1].va == first.va { val } else { arg(pre.insns[1].va) } as u64)
+            }
+            2 | 7 => match sget_value(vm, dex, pre, 0, first.index) {
+                Ok(v) => Ok(if plan.shape == 2 || pre.insns[1].va == first.va { v as u32 } else { arg(pre.insns[1].va) } as u64),
+                Err(e) => Err(e),
+            },
+            3 | 8 => Ok(if plan.shape == 3 || pre.insns[1].va == first.va { first.literal as u32 } else { arg(pre.insns[1].va) } as u64),
+            4 => Ok(0),
+            _ => Ok(arg(first.va) as u64),
+        });
+    }
     match plan.bucket {
         8 => run_tiny_plan_regs::<8>(vm, dex, code, pre, plan, class_name, method_name, proto, call_args),
         16 => run_tiny_plan_regs::<16>(vm, dex, code, pre, plan, class_name, method_name, proto, call_args),
@@ -2643,7 +2686,7 @@ fn run_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcod
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode, plan: &crate::opcode::TinyPlan, class_name: &str, method_name: &str, proto: &ProtoId, call_args: CallArgs) -> Option<Result<u64, String>> {
     let mut regs = [0u32; N];
     let start = plan.start as usize;
