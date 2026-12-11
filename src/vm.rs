@@ -1375,23 +1375,27 @@ pub struct VerboseFlags {
 
 #[derive(Clone, Copy)]
 pub struct CallStackFrame {
-    pub class_name: *const str,
-    pub method_name: *const str,
-    pub pc: usize,
-    pub debug_info_off: u32,
+    pub class_ptr: *const u8,
+    pub method_ptr: *const u8,
     pub reg_ptr: usize,
-    pub reg_len: usize,
+    pub pc: u32,
+    pub debug_info_off: u32,
+    pub reg_len: u32,
+    pub class_len: u16,
+    pub method_len: u16,
 }
+
+const _: () = assert!(std::mem::size_of::<CallStackFrame>() == 40);
 
 impl CallStackFrame {
     #[inline(always)]
     pub fn class_name(&self) -> &str {
-        unsafe { &*self.class_name }
+        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(self.class_ptr, self.class_len as usize)) }
     }
 
     #[inline(always)]
     pub fn method_name(&self) -> &str {
-        unsafe { &*self.method_name }
+        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(self.method_ptr, self.method_len as usize)) }
     }
 }
 
@@ -2647,7 +2651,7 @@ impl Vm {
             if frame.reg_len == 0 {
                 continue;
             }
-            let regs = unsafe { std::slice::from_raw_parts(frame.reg_ptr as *const u32, frame.reg_len) };
+            let regs = unsafe { std::slice::from_raw_parts(frame.reg_ptr as *const u32, frame.reg_len as usize) };
             for &id in regs {
                 push(id, &mut stack, &mut marked);
             }
@@ -3333,12 +3337,14 @@ impl Vm {
     #[inline(always)]
     pub fn push_frame(&mut self, class_name: &str, method_name: &str, debug_info_off: u32, reg_ptr: usize, reg_len: usize) {
         self.call_stack.push(CallStackFrame {
-            class_name: class_name as *const str,
-            method_name: method_name as *const str,
+            class_ptr: class_name.as_ptr(),
+            method_ptr: method_name.as_ptr(),
+            reg_ptr,
             pc: 0,
             debug_info_off,
-            reg_ptr,
-            reg_len,
+            reg_len: reg_len as u32,
+            class_len: class_name.len().min(u16::MAX as usize) as u16,
+            method_len: method_name.len().min(u16::MAX as usize) as u16,
         });
     }
 
@@ -3346,7 +3352,7 @@ impl Vm {
     pub fn update_top_pc(&mut self, pc: usize) {
         let len = self.call_stack.len();
         if len != 0 {
-            unsafe { self.call_stack.get_unchecked_mut(len - 1) }.pc = pc;
+            unsafe { self.call_stack.get_unchecked_mut(len - 1) }.pc = pc as u32;
         }
     }
 
@@ -3360,7 +3366,7 @@ impl Vm {
             let mut frames: Vec<StackFrameInfo> = self.call_stack.iter().map(|f| StackFrameInfo {
                 class_name: f.class_name().to_string(),
                 method_name: f.method_name().to_string(),
-                pc: f.pc,
+                pc: f.pc as usize,
                 debug_info_off: f.debug_info_off,
             }).collect();
             while let Some(top) = frames.last() {
@@ -3374,7 +3380,7 @@ impl Vm {
                 frames = self.call_stack.iter().map(|f| StackFrameInfo {
                     class_name: f.class_name().to_string(),
                     method_name: f.method_name().to_string(),
-                    pc: f.pc,
+                    pc: f.pc as usize,
                     debug_info_off: f.debug_info_off,
                 }).collect();
             }
@@ -3419,7 +3425,7 @@ impl Vm {
     }
 
     pub fn format_call_frame(&self, frame: &CallStackFrame) -> String {
-        self.format_frame_info(frame.class_name(), frame.method_name(), frame.debug_info_off, frame.pc)
+        self.format_frame_info(frame.class_name(), frame.method_name(), frame.debug_info_off, frame.pc as usize)
     }
 
     pub fn format_stack_trace(&self) -> String {

@@ -1128,7 +1128,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 ctx.vm.call_stack.iter().map(|f| crate::vm::StackFrameInfo {
                     class_name: f.class_name().to_string(),
                     method_name: f.method_name().to_string(),
-                    pc: f.pc,
+                    pc: f.pc as usize,
                     debug_info_off: f.debug_info_off,
                 }).collect()
             });
