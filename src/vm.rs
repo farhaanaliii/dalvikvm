@@ -1905,28 +1905,33 @@ impl CollState {
         }
     }
 
+    pub fn map_remove_at(&mut self, idx: usize) -> u32 {
+        let old_val = self.vals[idx];
+        let old_hash = self.entry_hashes[idx];
+        self.bucket_remove(old_hash, idx);
+        let last_idx = self.keys.len() - 1;
+        if idx < last_idx {
+            let moved_hash = self.entry_hashes[last_idx];
+            if let Some(b) = self.buckets.get_mut(&moved_hash) {
+                b.replace(last_idx, idx);
+            }
+        }
+        self.keys.swap_remove(idx);
+        self.vals.swap_remove(idx);
+        self.entry_hashes.swap_remove(idx);
+        old_val
+    }
+
     pub fn map_remove_state(&mut self, vm: &mut Vm, key: u32) -> (Option<u32>, Option<usize>) {
         let result = if let Some(idx) = self.map_find_index(vm, key) {
-            let old_val = self.vals[idx];
             if self.sorted {
+                let old_val = self.vals[idx];
                 self.keys.remove(idx);
                 self.vals.remove(idx);
                 self.entry_hashes.remove(idx);
                 return (Some(old_val), Some(idx));
             }
-            let old_hash = self.entry_hashes[idx];
-            self.bucket_remove(old_hash, idx);
-            let last_idx = self.keys.len() - 1;
-            if idx < last_idx {
-                let moved_hash = self.entry_hashes[last_idx];
-                if let Some(b) = self.buckets.get_mut(&moved_hash) {
-                    b.replace(last_idx, idx);
-                }
-            }
-            self.keys.swap_remove(idx);
-            self.vals.swap_remove(idx);
-            self.entry_hashes.swap_remove(idx);
-            (Some(old_val), Some(idx))
+            (Some(self.map_remove_at(idx)), Some(idx))
         } else {
             (None, None)
         };
@@ -2079,6 +2084,20 @@ impl CollState {
         }
     }
 
+    pub fn set_remove_at(&mut self, idx: usize) {
+        let old_hash = self.entry_hashes[idx];
+        self.bucket_remove(old_hash, idx);
+        let last_idx = self.elems.len() - 1;
+        if idx < last_idx {
+            let moved_hash = self.entry_hashes[last_idx];
+            if let Some(b) = self.buckets.get_mut(&moved_hash) {
+                b.replace(last_idx, idx);
+            }
+        }
+        self.elems.swap_remove(idx);
+        self.entry_hashes.swap_remove(idx);
+    }
+
     pub fn set_remove_state(&mut self, vm: &mut Vm, elem: u32) -> (bool, Option<usize>) {
         let result = if let Some(idx) = self.set_find_index(vm, elem) {
             if self.sorted {
@@ -2086,17 +2105,7 @@ impl CollState {
                 self.entry_hashes.remove(idx);
                 return (true, Some(idx));
             }
-            let old_hash = self.entry_hashes[idx];
-            self.bucket_remove(old_hash, idx);
-            let last_idx = self.elems.len() - 1;
-            if idx < last_idx {
-                let moved_hash = self.entry_hashes[last_idx];
-                if let Some(b) = self.buckets.get_mut(&moved_hash) {
-                    b.replace(last_idx, idx);
-                }
-            }
-            self.elems.swap_remove(idx);
-            self.entry_hashes.swap_remove(idx);
+            self.set_remove_at(idx);
             (true, Some(idx))
         } else {
             (false, None)
@@ -3420,6 +3429,22 @@ impl Vm {
     }
 
     pub fn map_put_if_absent(&mut self, this_id: ObjectId, key_id: ObjectId, val_id: ObjectId) -> Option<ObjectId> {
+        if let Some(found) = self.coll_string_lookup(this_id, key_id, CollKind::Map) {
+            match found {
+                Some(idx) => return self.heap.coll(this_id).and_then(|coll| coll.vals.get(idx).copied()),
+                None => {
+                    let hash = self.heap.string_meta(key_id).expect("string key meta").1 as u32;
+                    if let Some(coll) = self.heap.coll_mut(this_id) {
+                        let idx = coll.keys.len();
+                        coll.keys.push(key_id);
+                        coll.vals.push(val_id);
+                        coll.bucket_push(hash, idx);
+                        coll.entry_hashes.push(hash);
+                        return None;
+                    }
+                }
+            }
+        }
         self.ensure_map(this_id);
         self.gc_suppress += 1;
         let mut coll = self.take_coll(this_id, CollKind::Map);
@@ -3480,6 +3505,12 @@ impl Vm {
     }
 
     pub fn map_remove(&mut self, this_id: ObjectId, key_id: ObjectId) -> Option<ObjectId> {
+        if let Some(found) = self.coll_string_lookup(this_id, key_id, CollKind::Map) {
+            return match found {
+                Some(idx) => self.heap.coll_mut(this_id).map(|coll| coll.map_remove_at(idx)),
+                None => None,
+            };
+        }
         self.ensure_map(this_id);
         self.gc_suppress += 1;
         let mut coll = self.take_coll(this_id, CollKind::Map);
@@ -3560,6 +3591,18 @@ impl Vm {
     }
 
     pub fn set_remove(&mut self, this_id: ObjectId, elem_id: ObjectId) -> bool {
+        if let Some(found) = self.coll_string_lookup(this_id, elem_id, CollKind::Set) {
+            return match found {
+                Some(idx) => match self.heap.coll_mut(this_id) {
+                    Some(coll) => {
+                        coll.set_remove_at(idx);
+                        true
+                    }
+                    None => false,
+                },
+                None => false,
+            };
+        }
         self.ensure_set(this_id);
         self.gc_suppress += 1;
         let mut coll = self.take_coll(this_id, CollKind::Set);
