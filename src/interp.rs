@@ -202,8 +202,11 @@ fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::CallbackTarg
                     vm.profiler.callback_dex_calls += 1;
                 }
                 let pre_ref = unsafe { &*pre.0 };
-                if let Some(plan) = tiny {
-                    if let Some(res) = run_tiny_plan(vm, dex, code, pre_ref, plan, cached_class, method_name, proto, CallArgs::contiguous(full_args)) {
+                if vm.profiling && !tiny.supported {
+                    vm.profiler.tiny_reject[tiny.bucket as usize] += 1;
+                }
+                if tiny.supported {
+                    if let Some(res) = run_tiny_plan(vm, dex, code, pre_ref, tiny, cached_class, method_name, proto, CallArgs::contiguous(full_args)) {
                         if vm.profiling {
                             vm.profiler.tiny_inline_hits += 1;
                         }
@@ -359,7 +362,10 @@ pub fn invoke_instance_method_sig(
         crate::vm::ResolvedMethodTarget::Dex { dex, code, proto } => {
             let param_slots = proto.parameters.iter().map(|&t| match dex.get_type_name(t as u32) { Some("J") | Some("D") => 2, _ => 1 }).sum::<usize>();
             let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns, code.registers_size));
-            let tiny = bake_tiny_plan(vm, &dex, &code, pre).ok().flatten();
+            let tiny = match bake_tiny_plan(vm, &dex, &code, pre) {
+                Ok(plan) => plan,
+                Err(_) => crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 16, start: 0, slots: [u32::MAX; 16] },
+            };
             let layout = CalleeLayout::compute(&code, pre);
             callback_insert(vm, callback_cache_key, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Dex {
                 dex: dex.clone(),
@@ -2449,26 +2455,8 @@ fn alloc_baked_instance(vm: &mut Vm, entry: &crate::opcode::AllocEntry) -> u32 {
     vm.heap.alloc_with_class_id(DalvikObject::Instance { class_name: entry.type_name.clone(), fields }, entry.class_id)
 }
 
-fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode) -> Result<Option<crate::opcode::TinyPlan>, String> {
-    if !code.tries.is_empty() || code.registers_size > 64 || code.insns.len() > 80 {
-        return Ok(None);
-    }
-    let needed = (code.registers_size as usize).max(pre.max_reg as usize + 2);
-    let bucket = match needed {
-        0..=8 => 8,
-        9..=16 => 16,
-        17..=32 => 32,
-        33..=64 => 64,
-        _ => return Ok(None),
-    };
-    if let Some(plan) = pre.tiny_plan.get().filter(|plan| plan.generation == vm.cache_tag) {
-        return Ok(if plan.supported { Some(*plan) } else { None });
-    }
-    if pre.insns.is_empty() || pre.insns.len() > 16 {
-        pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 0, start: 0, slots: [u32::MAX; 16] });
-        return Ok(None);
-    }
-    let supported = pre.insns.iter().all(|insn| matches!(insn.opcode,
+fn tiny_opcode_supported(opcode: Opcode) -> bool {
+    matches!(opcode,
         Opcode::Nop | Opcode::Move | Opcode::MoveObject | Opcode::MoveFrom16 | Opcode::MoveObjectFrom16
         | Opcode::Move16 | Opcode::MoveObject16 | Opcode::MoveWide | Opcode::MoveWideFrom16 | Opcode::MoveWide16
         | Opcode::Const4 | Opcode::Const16 | Opcode::Const | Opcode::ConstHigh16
@@ -2507,11 +2495,79 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
         | Opcode::IfEq | Opcode::IfNe | Opcode::IfLt | Opcode::IfGe | Opcode::IfGt | Opcode::IfLe
         | Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez
         | Opcode::AddLitIfEq | Opcode::AddLitIfNe | Opcode::AddLitIfLt | Opcode::AddLitIfGe | Opcode::AddLitIfGt | Opcode::AddLitIfLe
-        | Opcode::AddLitIfEqz | Opcode::AddLitIfNez | Opcode::AddLitIfLtz | Opcode::AddLitIfGez | Opcode::AddLitIfGtz | Opcode::AddLitIfLez
-        | Opcode::InvokeVirtual | Opcode::InvokeSuper | Opcode::InvokeDirect | Opcode::InvokeStatic | Opcode::InvokeInterface
-        | Opcode::InvokeVirtualRange | Opcode::InvokeSuperRange | Opcode::InvokeDirectRange | Opcode::InvokeStaticRange | Opcode::InvokeInterfaceRange
-        | Opcode::MoveResult | Opcode::MoveResultWide | Opcode::MoveResultObject
-        | Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide));
+    | Opcode::AddLitIfEqz | Opcode::AddLitIfNez | Opcode::AddLitIfLtz | Opcode::AddLitIfGez | Opcode::AddLitIfGtz | Opcode::AddLitIfLez
+    | Opcode::InvokeVirtual | Opcode::InvokeSuper | Opcode::InvokeDirect | Opcode::InvokeStatic | Opcode::InvokeInterface
+    | Opcode::InvokeVirtualRange | Opcode::InvokeSuperRange | Opcode::InvokeDirectRange | Opcode::InvokeStaticRange | Opcode::InvokeInterfaceRange
+    | Opcode::MoveResult | Opcode::MoveResultWide | Opcode::MoveResultObject
+    | Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide)
+}
+
+fn tiny_reject_bucket(code: &CodeItem, pre: &crate::opcode::PredecodedCode, needed: usize) -> u8 {
+    if !code.tries.is_empty() {
+        return 0;
+    }
+    if code.registers_size > 64 || needed > 64 {
+        return 1;
+    }
+    let len = pre.insns.len();
+    if len == 0 {
+        return 16;
+    }
+    let mut groups = 0u32;
+    for insn in &pre.insns {
+        if tiny_opcode_supported(insn.opcode) {
+            continue;
+        }
+        groups |= match insn.opcode {
+            Opcode::Aget | Opcode::AgetWide | Opcode::AgetObject | Opcode::AgetBoolean | Opcode::AgetByte | Opcode::AgetChar | Opcode::AgetShort | Opcode::Aput | Opcode::AputWide | Opcode::AputObject | Opcode::AputBoolean | Opcode::AputByte | Opcode::AputChar | Opcode::AputShort => 1,
+            Opcode::DivInt | Opcode::RemInt | Opcode::DivLong | Opcode::RemLong | Opcode::DivInt2Addr | Opcode::RemInt2Addr | Opcode::DivLong2Addr | Opcode::RemLong2Addr | Opcode::DivIntLit16 | Opcode::RemIntLit16 | Opcode::DivIntLit8 | Opcode::RemIntLit8 => 2,
+            Opcode::NewInstance | Opcode::NewArray | Opcode::FilledNewArray | Opcode::FilledNewArrayRange => 4,
+            Opcode::InstanceOf => 8,
+            Opcode::MonitorEnter | Opcode::MonitorExit | Opcode::Throw | Opcode::MoveException => 16,
+            Opcode::PackedSwitch | Opcode::SparseSwitch | Opcode::FillArrayData => 32,
+            _ => 64,
+        };
+    }
+    if groups == 0 {
+        if len <= 16 {
+            return 14;
+        }
+        return if len <= 24 { 2 } else if len <= 32 { 3 } else { 4 };
+    }
+    if len > 16 {
+        return if len <= 32 { 13 } else { 17 };
+    }
+    match groups {
+        1 => 5,
+        2 => 6,
+        4 => 7,
+        8 => 8,
+        16 => 9,
+        32 => 10,
+        64 => 11,
+        _ => 12,
+    }
+}
+
+fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode) -> Result<crate::opcode::TinyPlan, String> {
+    if let Some(plan) = pre.tiny_plan.get().filter(|plan| plan.generation == vm.cache_tag) {
+        return Ok(*plan);
+    }
+    let needed = (code.registers_size as usize).max(pre.max_reg as usize + 2);
+    let bucket = match needed {
+        0..=8 => 8,
+        9..=16 => 16,
+        17..=32 => 32,
+        33..=64 => 64,
+        _ => 0,
+    };
+    let reject = |vm: &Vm| crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: tiny_reject_bucket(code, pre, needed), start: 0, slots: [u32::MAX; 16] };
+    if !code.tries.is_empty() || code.registers_size > 64 || code.insns.len() > 80 || bucket == 0 || pre.insns.is_empty() || pre.insns.len() > 16 {
+        let plan = reject(vm);
+        pre.tiny_plan.store(plan);
+        return Ok(plan);
+    }
+    let supported = pre.insns.iter().all(|insn| tiny_opcode_supported(insn.opcode));
     let branches_ok = pre.insns.iter().enumerate().all(|(i, insn)| {
         if matches!(insn.opcode, Opcode::IgetIfEqz | Opcode::IgetIfNez | Opcode::SgetIfEqz | Opcode::SgetIfNez) {
             return (insn.literal as usize) < pre.insns.len();
@@ -2520,23 +2576,25 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
             || ((insn.index as usize) < pre.insns.len())
     });
     if !supported || !branches_ok || !matches!(pre.insns.last().map(|i| i.opcode), Some(Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide | Opcode::IgetReturn | Opcode::SgetReturn | Opcode::ConstReturn)) {
-        pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 0, start: 0, slots: [u32::MAX; 16] });
-        return Ok(None);
+        let plan = reject(vm);
+        pre.tiny_plan.store(plan);
+        return Ok(plan);
     }
     let mut slots = [u32::MAX; 16];
     for (i, insn) in pre.insns.iter().enumerate() {
         if matches!(insn.opcode, Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort | Opcode::IgetIfEqz | Opcode::IgetIfNez | Opcode::IgetReturn | Opcode::IgetWide | Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide) {
             slots[i] = field_slot(vm, dex, insn.index)?;
             if slots[i] == u32::MAX && matches!(insn.opcode, Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide) {
-                pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 0, start: 0, slots });
-                return Ok(None);
+                let plan = crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 15, start: 0, slots };
+                pre.tiny_plan.store(plan);
+                return Ok(plan);
             }
         }
     }
     let start = code.registers_size.saturating_sub(code.ins_size) as u8;
     let plan = crate::opcode::TinyPlan { generation: vm.cache_tag, supported: true, bucket: bucket as u8, start, slots };
     pre.tiny_plan.store(plan);
-    Ok(Some(plan))
+    Ok(plan)
 }
 
 fn bake_dex_target(vm: &mut Vm, dex: std::sync::Arc<DexFile>, code: std::sync::Arc<CodeItem>, proto: std::sync::Arc<ProtoId>) -> Result<InlineTarget, String> {
@@ -2824,6 +2882,12 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                 if vm.call_stack.len() > vm.max_stack_depth {
                     return Some(Err(format!("StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name)));
                 }
+                if vm.profiling {
+                    vm.profiler.tiny_invokes += 1;
+                    if !invoked {
+                        vm.profiler.tiny_invoke_executions += 1;
+                    }
+                }
                 invoked = true;
                 let mut frame = CallFrame::new(class_name, method_name, proto, code, crate::threading::RegSlice::from_raw(regs.as_mut_ptr(), N));
                 frame.pc = if insn.vc != u16::MAX { insn.vc as usize } else { (unsafe { *pre.insn_pcs.get_unchecked(cur_idx) }) as usize };
@@ -3032,11 +3096,14 @@ fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, Strin
         InlineTarget::Dex(crate::vm::DexTarget { dex: target_dex, code: target_code, proto: target_proto, pre: baked_pre, tiny, layout }) => {
             if vm.profiling {
                 vm.profiler.dex_invocations += 1;
+                if !tiny.supported {
+                    vm.profiler.tiny_reject[tiny.bucket as usize] += 1;
+                }
             }
 
             let target_pre = unsafe { &*baked_pre.0 };
-            if let Some(plan) = tiny {
-                if let Some(res) = run_tiny_plan(vm, target_dex, target_code, target_pre, plan, call.actual_class, call.target_method, target_proto, call.args) {
+            if tiny.supported {
+                if let Some(res) = run_tiny_plan(vm, target_dex, target_code, target_pre, tiny, call.actual_class, call.target_method, target_proto, call.args) {
                     if vm.profiling {
                         vm.profiler.tiny_inline_hits += 1;
                     }

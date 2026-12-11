@@ -2254,6 +2254,9 @@ pub struct VmProfiler {
     pub native_invocations: u64,
     pub dex_invocations: u64,
     pub tiny_inline_hits: u64,
+    pub tiny_reject: [u64; 20],
+    pub tiny_invokes: u64,
+    pub tiny_invoke_executions: u64,
     pub fast_native_invocations: u64,
     pub generic_native_invocations: u64,
     pub native_fallthroughs: u64,
@@ -2277,6 +2280,9 @@ impl Default for VmProfiler {
             native_invocations: 0,
             dex_invocations: 0,
             tiny_inline_hits: 0,
+            tiny_reject: [0; 20],
+            tiny_invokes: 0,
+            tiny_invoke_executions: 0,
             fast_native_invocations: 0,
             generic_native_invocations: 0,
             native_fallthroughs: 0,
@@ -2354,7 +2360,7 @@ pub struct DexTarget {
     pub code: Arc<CodeItem>,
     pub proto: Arc<ProtoId>,
     pub pre: BakedPre,
-    pub tiny: Option<crate::opcode::TinyPlan>,
+    pub tiny: crate::opcode::TinyPlan,
     pub layout: CalleeLayout,
 }
 
@@ -2405,7 +2411,7 @@ pub enum CallbackTarget {
         param_slots: u16,
         class_name: Arc<str>,
         pre: BakedPre,
-        tiny: Option<crate::opcode::TinyPlan>,
+        tiny: crate::opcode::TinyPlan,
         layout: CalleeLayout,
     },
 }
@@ -3703,6 +3709,13 @@ impl Vm {
         eprintln!("    Inline Cache Misses: {}", self.profiler.inline_cache_misses);
         eprintln!("    Dex Calls:           {}", self.profiler.dex_invocations);
         eprintln!("    Tiny Inline Hits:    {}", self.profiler.tiny_inline_hits);
+        eprintln!("    Tiny Invokes:        {} in {} executions", self.profiler.tiny_invokes, self.profiler.tiny_invoke_executions);
+        let tiny_reject_labels = ["tries", "registers>64", "len17-24 supported", "len25-32 supported", "len33+ supported", "len<=16 aget/aput", "len<=16 div/rem", "len<=16 new", "len<=16 instanceof", "len<=16 monitor/throw", "len<=16 switch/fill", "len<=16 other opcode", "len<=16 mixed opcodes", "len17-32 unsupported", "branch/end shape", "iput slot unresolved", "other", "len33+ unsupported", "unused18", "unused19"];
+        for (label, count) in tiny_reject_labels.iter().zip(self.profiler.tiny_reject.iter()) {
+            if *count > 0 {
+                eprintln!("    Tiny Reject {:24}: {}", label, count);
+            }
+        }
         eprintln!("    Native Calls:        {}", self.profiler.native_invocations);
         eprintln!("      Fast Native:       {}", self.profiler.fast_native_invocations);
         eprintln!("      Generic Native:    {}", self.profiler.generic_native_invocations);
