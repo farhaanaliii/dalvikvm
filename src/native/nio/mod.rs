@@ -32,8 +32,8 @@ fn iterable_elements(vm: &crate::vm::Vm, id: u32) -> Vec<u32> {
                         continue;
                     }
                 }
-                if let Some(&size) = fields.get("_size") {
-                    return (0..size).filter_map(|i| fields.get(&format!("elem_{}", i)).copied()).collect();
+                if fields.coll.is_some() {
+                    return (0..fields.coll_len()).filter_map(|i| fields.elem_ref(i).copied()).collect();
                 }
                 for &fid in fields.values() {
                     if let Some(DalvikObject::Array { data: ArrayData::Object(ids), .. }) = vm.heap.get(fid) {
@@ -1381,15 +1381,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if normalized.is_empty() || normalized.ends_with('\n') {
                 lines.pop();
             }
-            let mut fields = crate::fast_hash::FastHashMap::default();
+            let mut fields = crate::vm::InstanceFields::default();
             for (i, line) in lines.iter().enumerate() {
                 let line_id = ctx.vm.heap.alloc_string(line);
-                fields.insert(format!("elem_{}", i), line_id);
+                fields.set_elem((i) as usize, line_id);
             }
-            fields.insert("_size".to_string(), lines.len() as u32);
+            fields.set_coll_len((lines.len() as u32) as usize);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
-                fields: fields.into(),
+                fields: fields,
             });
             Some(Ok(Some(id as u64)))
         }

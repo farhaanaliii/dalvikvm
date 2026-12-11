@@ -369,8 +369,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields: crate::fast_hash::FastHashMap::default().into(),
             });
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(list_id) {
-                fields.insert("_size".to_string(), 1);
-                fields.insert("elem_0".to_string(), cert_id);
+                fields.set_coll_len((1) as usize);
+                fields.set_elem(0, cert_id);
             }
             Some(Ok(Some(list_id as u64)))
         }

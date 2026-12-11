@@ -805,24 +805,10 @@ fn fast_list_clear(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
 fn fast_list_remove_first(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-        let size = fields.get("_size").copied().unwrap_or(0) as usize;
-        if size > 0 {
-            let val = match fields.coll.as_mut() {
-                Some(coll) if !coll.elems.is_empty() => {
-                    let val = coll.elems[0];
-                    let within = size.min(coll.elems.len());
-                    coll.elems.copy_within(1..within, 0);
-                    if size == coll.elems.len() {
-                        coll.elems.pop();
-                    } else if size - 1 < coll.elems.len() {
-                        coll.elems[size - 1] = 0;
-                    }
-                    val
-                }
-                _ => 0,
-            };
-            match fields.extra.get_mut("_size") { Some(v) => *v = (size - 1) as u32, None => { fields.extra.insert("_size".to_string(), (size - 1) as u32); } }
-            return Ok(Some(val as u64));
+        if let Some(coll) = fields.coll.as_mut() {
+            if !coll.elems.is_empty() {
+                return Ok(Some(coll.elems.remove(0) as u64));
+            }
         }
     }
     Ok(Some(0))

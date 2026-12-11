@@ -597,6 +597,82 @@ impl InstanceFields {
         self.extra.remove(name)
     }
 
+    pub fn coll_len(&self) -> usize {
+        self.coll.as_ref().map_or(0, |c| c.len())
+    }
+
+    pub fn elem_ref(&self, idx: usize) -> Option<&u32> {
+        self.coll.as_ref().and_then(|c| c.elems.get(idx))
+    }
+
+    pub fn key_ref(&self, idx: usize) -> Option<&u32> {
+        self.coll.as_ref().and_then(|c| c.keys.get(idx))
+    }
+
+    pub fn val_ref(&self, idx: usize) -> Option<&u32> {
+        self.coll.as_ref().and_then(|c| c.vals.get(idx))
+    }
+
+    pub fn set_elem(&mut self, idx: usize, val: u32) {
+        let vec = self.coll_vec_mut(0);
+        if idx >= vec.len() {
+            vec.resize(idx + 1, 0);
+        }
+        vec[idx] = val;
+    }
+
+    pub fn set_key(&mut self, idx: usize, val: u32) {
+        let vec = self.coll_vec_mut(1);
+        if idx >= vec.len() {
+            vec.resize(idx + 1, 0);
+        }
+        vec[idx] = val;
+    }
+
+    pub fn set_val(&mut self, idx: usize, val: u32) {
+        let vec = self.coll_vec_mut(2);
+        if idx >= vec.len() {
+            vec.resize(idx + 1, 0);
+        }
+        vec[idx] = val;
+    }
+
+    pub fn remove_elem(&mut self, idx: usize) -> Option<u32> {
+        let vec = &mut self.coll.as_mut()?.elems;
+        if idx >= vec.len() {
+            return None;
+        }
+        let old = vec[idx];
+        if idx + 1 == vec.len() {
+            vec.pop();
+        } else {
+            vec[idx] = 0;
+        }
+        Some(old)
+    }
+
+    pub fn set_coll_len(&mut self, len: usize) {
+        let coll = self.coll.get_or_insert_with(|| Box::new(CollState::default()));
+        match coll.kind {
+            CollKind::Map => {
+                coll.keys.resize(len, 0);
+                coll.vals.resize(len, 0);
+                coll.entry_hashes.truncate(len);
+                if !coll.buckets.is_empty() {
+                    coll.rebuild_buckets();
+                }
+            }
+            CollKind::List | CollKind::Set => {
+                coll.elems.resize(len, 0);
+                coll.entry_hashes.truncate(len);
+                if !coll.buckets.is_empty() {
+                    coll.rebuild_buckets();
+                }
+            }
+        }
+        self.extra.remove("_size");
+    }
+
     #[inline]
     pub fn contains_key(&self, name: &str) -> bool {
         if let Some((kind, idx)) = coll_index(name) {
@@ -2381,10 +2457,10 @@ impl Vm {
         let empty_list_id = heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
             fields: {
-                let mut f = crate::fast_hash::FastHashMap::default();
-                f.insert("_size".to_string(), 0);
+                let mut f = InstanceFields::default();
+                f.coll = Some(Box::new(CollState { kind: CollKind::List, ..CollState::default() }));
                 f.insert("_unmodifiable".to_string(), 1);
-                f.into()
+                f
             },
         });
         set_static("Ljava/util/Collections;", "EMPTY_LIST", empty_list_id as u64);
@@ -2392,10 +2468,10 @@ impl Vm {
         let empty_set_id = heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/util/HashSet;"),
             fields: {
-                let mut f = crate::fast_hash::FastHashMap::default();
-                f.insert("_size".to_string(), 0);
+                let mut f = InstanceFields::default();
+                f.coll = Some(Box::new(CollState { kind: CollKind::Set, ..CollState::default() }));
                 f.insert("_unmodifiable".to_string(), 1);
-                f.into()
+                f
             },
         });
         set_static("Ljava/util/Collections;", "EMPTY_SET", empty_set_id as u64);
@@ -2403,10 +2479,10 @@ impl Vm {
         let empty_map_id = heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/util/HashMap;"),
             fields: {
-                let mut f = crate::fast_hash::FastHashMap::default();
-                f.insert("_size".to_string(), 0);
+                let mut f = InstanceFields::default();
+                f.coll = Some(Box::new(CollState { kind: CollKind::Map, ..CollState::default() }));
                 f.insert("_unmodifiable".to_string(), 1);
-                f.into()
+                f
             },
         });
         set_static("Ljava/util/Collections;", "EMPTY_MAP", empty_map_id as u64);
@@ -2969,9 +3045,8 @@ impl Vm {
 
     fn put_coll(&mut self, id: ObjectId, coll: Box<CollState>) {
         if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(id) {
-            let len = coll.len() as u32;
             fields.coll = Some(coll);
-            fields.insert("_size".to_string(), len);
+            fields.remove_extra("_size");
         }
     }
 

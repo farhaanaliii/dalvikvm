@@ -373,14 +373,14 @@ fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> Result<u32,
         _ => std::sync::Arc::from(""),
     };
     if &*collector_class == "Ljava/util/stream/Collectors$ToList;" {
-        let mut fields = crate::fast_hash::FastHashMap::default();
+        let mut fields = crate::vm::InstanceFields::default();
         for (i, eid) in elems.iter().enumerate() {
-            fields.insert(format!("elem_{}", i), *eid);
+            fields.set_elem((i) as usize, *eid);
         }
-        match fields.get_mut("_size") { Some(v) => *v = elems.len() as u32, None => { fields.insert("_size".to_string(), elems.len() as u32); } }
+        fields.set_coll_len((elems.len() as u32) as usize);
         return Ok(vm.heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
-            fields: fields.into(),
+            fields: fields,
         }));
     }
     if &*collector_class == "Ljava/util/stream/Collectors$ToMap;" {
@@ -391,19 +391,19 @@ fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> Result<u32,
             ),
             _ => (0, 0),
         };
-        let mut fields = crate::fast_hash::FastHashMap::default();
+        let mut fields = crate::vm::InstanceFields::default();
         let mut size = 0u32;
         for &eid in elems {
             let k = invoke_instance_method(vm, key_fn, "apply", &[eid])? as u32;
             let v = invoke_instance_method(vm, val_fn, "apply", &[eid])? as u32;
-            fields.insert(format!("key_{}", size), k);
-            fields.insert(format!("val_{}", size), v);
+            fields.set_key((size) as usize, k);
+            fields.set_val((size) as usize, v);
             size += 1;
         }
-        match fields.get_mut("_size") { Some(v) => *v = size, None => { fields.insert("_size".to_string(), size); } }
+        fields.set_coll_len((size) as usize);
         return Ok(vm.heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/util/HashMap;"),
-            fields: fields.into(),
+            fields: fields,
         }));
     }
     if &*collector_class == "Ljava/util/stream/Collectors$Joining;" {
@@ -469,28 +469,28 @@ fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> Result<u32,
                 fields: crate::fast_hash::FastHashMap::default().into(),
             })
         };
-        let mut fields = crate::fast_hash::FastHashMap::default();
+        let mut fields = crate::vm::InstanceFields::default();
         let mut size = 0u32;
         for (key, group_elems) in &groups {
             let v = apply_collector(vm, downstream_id, group_elems)?;
-            fields.insert(format!("key_{}", size), *key);
-            fields.insert(format!("val_{}", size), v);
+            fields.set_key((size) as usize, *key);
+            fields.set_val((size) as usize, v);
             size += 1;
         }
-        match fields.get_mut("_size") { Some(v) => *v = size, None => { fields.insert("_size".to_string(), size); } }
+        fields.set_coll_len((size) as usize);
         return Ok(vm.heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/util/HashMap;"),
-            fields: fields.into(),
+            fields: fields,
         }));
     }
-    let mut fields = crate::fast_hash::FastHashMap::default();
+    let mut fields = crate::vm::InstanceFields::default();
     for (i, eid) in elems.iter().enumerate() {
-        fields.insert(format!("elem_{}", i), *eid);
+        fields.set_elem((i) as usize, *eid);
     }
-    match fields.get_mut("_size") { Some(v) => *v = elems.len() as u32, None => { fields.insert("_size".to_string(), elems.len() as u32); } }
+    fields.set_coll_len((elems.len() as u32) as usize);
     Ok(vm.heap.alloc(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name("Ljava/util/HashSet;"),
-        fields: fields.into(),
+        fields: fields,
     }))
 }
 
@@ -1225,16 +1225,16 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/concurrent/ConcurrentLinkedQueue", "poll") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
+                let size = fields.coll_len() as u32;
                 if size > 0 {
-                    let val = fields.get("elem_0").copied().unwrap_or(0);
+                    let val = fields.elem_ref(0).copied().unwrap_or(0);
                     for i in 1..size {
-                        if let Some(&v) = fields.get(&format!("elem_{}", i)) {
-                            fields.insert(format!("elem_{}", i - 1), v);
+                        if let Some(&v) = fields.elem_ref((i) as usize) {
+                            fields.set_elem((i - 1) as usize, v);
                         }
                     }
-                    fields.remove(&format!("elem_{}", size - 1));
-                    fields.insert("_size".to_string(), size - 1);
+                    fields.remove_elem((size - 1) as usize);
+                    fields.set_coll_len((size - 1) as usize);
                     return Some(Ok(Some(val as u64)));
                 }
             }
@@ -2680,7 +2680,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 fields.insert("prefix".to_string(), prefix);
                 fields.insert("suffix".to_string(), suffix);
                 fields.insert("empty_value".to_string(), 0);
-                match fields.get_mut("_size") { Some(v) => *v = 0, None => { fields.insert("_size".to_string(), 0); } }
+                fields.set_coll_len((0) as usize);
             }
             Some(Ok(None))
         }
@@ -2689,9 +2689,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let part = value_to_string(ctx.vm, ctx.arg(1));
             let part_id = ctx.vm.heap.alloc_string(&part);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
-                fields.insert(format!("part_{}", size), part_id);
-                match fields.get_mut("_size") { Some(v) => *v = size + 1, None => { fields.insert("_size".to_string(), size + 1); } }
+                let size = fields.coll_len() as u32;
+                fields.set_elem((size) as usize, part_id);
+                fields.set_coll_len((size + 1) as usize);
             }
             Some(Ok(Some(this_id as u64)))
         }
@@ -2703,10 +2703,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
             let (other_delim_id, part_ids) = match ctx.vm.heap.get(other) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    let size = fields.get("_size").copied().unwrap_or(0);
+                    let size = fields.coll_len() as u32;
                     (
                         fields.get("delimiter").copied().unwrap_or(0),
-                        (0..size).map(|i| fields.get(&format!("part_{}", i)).copied().unwrap_or(0)).collect::<Vec<u32>>(),
+                        (0..size).map(|i| fields.elem_ref((i) as usize).copied().unwrap_or(0)).collect::<Vec<u32>>(),
                     )
                 }
                 _ => (0, Vec::new()),
@@ -2716,9 +2716,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 let parts: Vec<String> = part_ids.iter().map(|&id| ctx.vm.heap.get_string(id).unwrap_or("").to_string()).collect();
                 let merged_id = ctx.vm.heap.alloc_string_owned(parts.join(&other_delim));
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    let size = fields.get("_size").copied().unwrap_or(0);
-                    fields.insert(format!("part_{}", size), merged_id);
-                    match fields.get_mut("_size") { Some(v) => *v = size + 1, None => { fields.insert("_size".to_string(), size + 1); } }
+                    let size = fields.coll_len() as u32;
+                    fields.set_elem((size) as usize, merged_id);
+                    fields.set_coll_len((size + 1) as usize);
                 }
             }
             Some(Ok(Some(this_id as u64)))
@@ -2735,13 +2735,13 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let (delim_id, prefix_id, suffix_id, empty_id, part_ids) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    let size = fields.get("_size").copied().unwrap_or(0);
+                    let size = fields.coll_len() as u32;
                     (
                         fields.get("delimiter").copied().unwrap_or(0),
                         fields.get("prefix").copied().unwrap_or(0),
                         fields.get("suffix").copied().unwrap_or(0),
                         fields.get("empty_value").copied().unwrap_or(0),
-                        (0..size).map(|i| fields.get(&format!("part_{}", i)).copied().unwrap_or(0)).collect::<Vec<u32>>(),
+                        (0..size).map(|i| fields.elem_ref((i) as usize).copied().unwrap_or(0)).collect::<Vec<u32>>(),
                     )
                 }
                 _ => (0, 0, 0, 0, Vec::new()),
@@ -2764,7 +2764,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/TreeMap", "<init>") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                match fields.get_mut("_size") { Some(v) => *v = 0, None => { fields.insert("_size".to_string(), 0); } }
+                fields.set_coll_len((0) as usize);
             }
             if ctx.args.len() > 1 {
                 let arg = ctx.arg(1);
@@ -3711,25 +3711,25 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         }
         ("java/util/Collections", "singletonList") => {
             let item = ctx.this();
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            match fields.get_mut("_size") { Some(v) => *v = 1, None => { fields.insert("_size".to_string(), 1); } }
-            fields.insert("elem_0".to_string(), item);
+            let mut fields = crate::vm::InstanceFields::default();
+            fields.set_coll_len((1) as usize);
+            fields.set_elem(0, item);
             fields.insert("_unmodifiable".to_string(), 1);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
-                fields: fields.into(),
+                fields: fields,
             });
             Some(Ok(Some(id as u64)))
         }
         ("java/util/Collections", "singleton") => {
             let item = ctx.this();
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            match fields.get_mut("_size") { Some(v) => *v = 1, None => { fields.insert("_size".to_string(), 1); } }
-            fields.insert("elem_0".to_string(), item);
+            let mut fields = crate::vm::InstanceFields::default();
+            fields.set_coll_len((1) as usize);
+            fields.set_elem(0, item);
             fields.insert("_unmodifiable".to_string(), 1);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/HashSet;"),
-                fields: fields.into(),
+                fields: fields,
             });
             Some(Ok(Some(id as u64)))
         }
@@ -3767,9 +3767,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let consumer_id = ctx.arg(1);
             let mut elems = Vec::new();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
+                let size = fields.coll_len() as u32;
                 for i in 0..size {
-                    if let Some(&e) = fields.get(&format!("elem_{}", i)) {
+                    if let Some(&e) = fields.elem_ref((i) as usize) {
                         elems.push(e);
                     }
                 }
@@ -3788,14 +3788,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let val_id = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
+                let size = fields.coll_len() as u32;
                 for i in (0..size).rev() {
-                    if let Some(&e) = fields.get(&format!("elem_{}", i)) {
-                        fields.insert(format!("elem_{}", i + 1), e);
+                    if let Some(&e) = fields.elem_ref((i) as usize) {
+                        fields.set_elem((i + 1) as usize, e);
                     }
                 }
-                fields.insert("elem_0".to_string(), val_id);
-                match fields.get_mut("_size") { Some(v) => *v = size + 1, None => { fields.insert("_size".to_string(), size + 1); } }
+                fields.set_elem(0, val_id);
+                fields.set_coll_len((size + 1) as usize);
             }
             Some(Ok(None))
         }
@@ -3854,15 +3854,15 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 ctx.vm.ensure_map(this_id);
                 ctx.vm.heap.coll(this_id).map(|c| c.vals.clone()).unwrap_or_default()
             };
-            let mut sfields = crate::fast_hash::FastHashMap::default();
+            let mut sfields = crate::vm::InstanceFields::default();
             for (n, v) in vals.iter().enumerate() {
-                sfields.insert(format!("elem_{}", n), *v);
+                sfields.set_elem((n) as usize, *v);
             }
-            match sfields.get_mut("_size") { Some(v) => *v = vals.len() as u32, None => { sfields.insert("_size".to_string(), vals.len() as u32); } }
+            sfields.set_coll_len((vals.len() as u32) as usize);
             sfields.insert("map_id".to_string(), this_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
-                fields: sfields.into(),
+                fields: sfields,
             });
             Some(Ok(Some(id as u64)))
         }
@@ -4024,7 +4024,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                match fields.get_mut("_size") { Some(v) => *v = 0, None => { fields.insert("_size".to_string(), 0); } }
+                fields.set_coll_len((0) as usize);
             }
             if other_id != 0 {
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(other_id) {
@@ -4065,17 +4065,17 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let attr_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("java/util/jar/Attributes"),
                 fields: {
-                    let mut f = crate::fast_hash::FastHashMap::default();
-                    f.insert("_size".to_string(), 0);
-                    f.into()
+                    let mut f = crate::vm::InstanceFields::default();
+                    f.set_coll_len(0);
+                    f
                 },
             });
             let entries_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("java/util/HashMap"),
                 fields: {
-                    let mut f = crate::fast_hash::FastHashMap::default();
-                    f.insert("_size".to_string(), 0);
-                    f.into()
+                    let mut f = crate::vm::InstanceFields::default();
+                    f.set_coll_len(0);
+                    f
                 },
             });
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -4095,10 +4095,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     let main_len = main_ids.len() as u32;
                     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(attr_id) {
                         for (i, (kid, vid)) in main_ids.into_iter().enumerate() {
-                            fields.insert(format!("key_{}", i), kid);
-                            fields.insert(format!("val_{}", i), vid);
+                            fields.set_key((i) as usize, kid);
+                            fields.set_val((i) as usize, vid);
                         }
-                        match fields.get_mut("_size") { Some(v) => *v = main_len, None => { fields.insert("_size".to_string(), main_len); } }
+                        fields.set_coll_len((main_len) as usize);
                     }
                     let mut entry_objs = Vec::new();
                     for (entry_name, entry_attrs) in entries {
@@ -4109,25 +4109,25 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                             let vid = ctx.vm.heap.alloc_string(&v);
                             sub_ids.push((kid, vid));
                         }
-                        let mut f = crate::fast_hash::FastHashMap::default();
-                        f.insert("_size".to_string(), sub_ids.len() as u32);
+                        let mut f = crate::vm::InstanceFields::default();
+                        f.set_coll_len((sub_ids.len() as u32) as usize);
                         for (i, (kid, vid)) in sub_ids.into_iter().enumerate() {
-                            f.insert(format!("key_{}", i), kid);
-                            f.insert(format!("val_{}", i), vid);
+                            f.set_key((i) as usize, kid);
+                            f.set_val((i) as usize, vid);
                         }
                         let sub_attr_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                             class_name: crate::vm::intern_class_name("java/util/jar/Attributes"),
-                            fields: f.into(),
+                            fields: f,
                         });
                         entry_objs.push((name_id, sub_attr_id));
                     }
                     let entry_len = entry_objs.len() as u32;
                     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(entries_id) {
                         for (i, (name_id, sub_attr_id)) in entry_objs.into_iter().enumerate() {
-                            fields.insert(format!("key_{}", i), name_id);
-                            fields.insert(format!("val_{}", i), sub_attr_id);
+                            fields.set_key((i) as usize, name_id);
+                            fields.set_val((i) as usize, sub_attr_id);
                         }
-                        match fields.get_mut("_size") { Some(v) => *v = entry_len, None => { fields.insert("_size".to_string(), entry_len); } }
+                        fields.set_coll_len((entry_len) as usize);
                     }
                 }
             }
@@ -4158,11 +4158,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 let entries = fields.get("entries").copied().unwrap_or(0);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(main_attrs) {
                     fields.clear();
-                    match fields.get_mut("_size") { Some(v) => *v = 0, None => { fields.insert("_size".to_string(), 0); } }
+                    fields.set_coll_len((0) as usize);
                 }
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(entries) {
                     fields.clear();
-                    match fields.get_mut("_size") { Some(v) => *v = 0, None => { fields.insert("_size".to_string(), 0); } }
+                    fields.set_coll_len((0) as usize);
                 }
             }
             Some(Ok(None))
@@ -4218,11 +4218,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let mut out_bytes = Vec::new();
             if main_attrs != 0 {
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(main_attrs) {
-                    let size = fields.get("_size").copied().unwrap_or(0);
+                    let size = fields.coll_len() as u32;
                     let mut main_list = Vec::new();
                     for i in 0..size {
-                        let k_id = fields.get(&format!("key_{}", i)).copied().unwrap_or(0);
-                        let v_id = fields.get(&format!("val_{}", i)).copied().unwrap_or(0);
+                        let k_id = fields.key_ref((i) as usize).copied().unwrap_or(0);
+                        let v_id = fields.val_ref((i) as usize).copied().unwrap_or(0);
                         let k = super::common::string_arg(ctx.vm, k_id);
                         let v = super::common::string_arg(ctx.vm, v_id);
                         if !k.is_empty() {
@@ -4241,18 +4241,18 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             out_bytes.extend_from_slice(b"\r\n");
             if entries != 0 {
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(entries) {
-                    let size = fields.get("_size").copied().unwrap_or(0);
+                    let size = fields.coll_len() as u32;
                     for i in 0..size {
-                        let name_id = fields.get(&format!("key_{}", i)).copied().unwrap_or(0);
-                        let entry_attr_id = fields.get(&format!("val_{}", i)).copied().unwrap_or(0);
+                        let name_id = fields.key_ref((i) as usize).copied().unwrap_or(0);
+                        let entry_attr_id = fields.val_ref((i) as usize).copied().unwrap_or(0);
                         let name = super::common::string_arg(ctx.vm, name_id);
                         if !name.is_empty() {
                             write_manifest_line(&mut out_bytes, &format!("Name: {}", name));
                             if let Some(DalvikObject::Instance { fields: ef, .. }) = ctx.vm.heap.get(entry_attr_id) {
-                                let esize = ef.get("_size").copied().unwrap_or(0);
+                                let esize = ef.coll_len() as u32;
                                 for j in 0..esize {
-                                    let ek_id = ef.get(&format!("key_{}", j)).copied().unwrap_or(0);
-                                    let ev_id = ef.get(&format!("val_{}", j)).copied().unwrap_or(0);
+                                    let ek_id = ef.key_ref((j) as usize).copied().unwrap_or(0);
+                                    let ev_id = ef.val_ref((j) as usize).copied().unwrap_or(0);
                                     let ek = super::common::string_arg(ctx.vm, ek_id);
                                     let ev = super::common::string_arg(ctx.vm, ev_id);
                                     if !ek.is_empty() {
@@ -4371,7 +4371,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 let idx = ctx.arg(1) as usize;
                 let item_id = ctx.arg(2);
                 let size = match ctx.vm.heap.get(this_id) {
-                    Some(DalvikObject::Instance { fields, .. }) => fields.get("_size").copied().unwrap_or(0) as usize,
+                    Some(DalvikObject::Instance { fields, .. }) => fields.coll_len() as u32 as usize,
                     _ => 0,
                 };
 
@@ -4381,13 +4381,13 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                     for i in (idx..size).rev() {
-                        if let Some(&val) = fields.get(&format!("elem_{}", i)) {
-                            fields.insert(format!("elem_{}", i + 1), val);
+                        if let Some(&val) = fields.elem_ref((i) as usize) {
+                            fields.set_elem((i + 1) as usize, val);
                         }
                     }
 
-                    fields.insert(format!("elem_{}", idx), item_id);
-                    match fields.get_mut("_size") { Some(v) => *v = (size + 1) as u32, None => { fields.insert("_size".to_string(), (size + 1) as u32); } }
+                    fields.set_elem((idx) as usize, item_id);
+                    fields.set_coll_len(((size + 1) as u32) as usize);
                 }
 
                 return Some(Ok(None));
@@ -4408,9 +4408,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 return Some(Ok(Some(if added { 1 } else { 0 })));
             }
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
-                fields.insert(format!("elem_{}", size), item_id);
-                match fields.get_mut("_size") { Some(v) => *v = size + 1, None => { fields.insert("_size".to_string(), size + 1); } }
+                let size = fields.coll_len() as u32;
+                fields.set_elem((size) as usize, item_id);
+                fields.set_coll_len((size + 1) as usize);
             }
             if ctx.class == "java/util/TreeSet" {
                 let comp_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -4430,7 +4430,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/LinkedList", "<init>") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                match fields.get_mut("_size") { Some(v) => *v = 0, None => { fields.insert("_size".to_string(), 0); } }
+                fields.set_coll_len((0) as usize);
             }
             if ctx.class == "java/util/TreeSet" && ctx.args.len() > 1 {
                 let arg = ctx.arg(1);
@@ -4511,12 +4511,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         }
                     }
                     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                        let mut size = fields.get("_size").copied().unwrap_or(0);
+                        let mut size = fields.coll_len() as u32;
                         for val in items_to_add {
-                            fields.insert(format!("elem_{}", size), val);
+                            fields.set_elem((size) as usize, val);
                             size += 1;
                         }
-                        match fields.get_mut("_size") { Some(v) => *v = size, None => { fields.insert("_size".to_string(), size); } }
+                        fields.set_coll_len((size) as usize);
                     }
                 }
             }
@@ -4525,7 +4525,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/ArrayDeque", "<init>") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                match fields.get_mut("_size") { Some(v) => *v = 0, None => { fields.insert("_size".to_string(), 0); } }
+                fields.set_coll_len((0) as usize);
             }
             if ctx.shorty.starts_with("VL") && ctx.args.len() > 1 {
                 let coll_id = ctx.arg(1);
@@ -4550,10 +4550,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                         let mut size = 0;
                         for val in items_to_add {
-                            fields.insert(format!("elem_{}", size), val);
+                            fields.set_elem((size) as usize, val);
                             size += 1;
                         }
-                        match fields.get_mut("_size") { Some(v) => *v = size, None => { fields.insert("_size".to_string(), size); } }
+                        fields.set_coll_len((size) as usize);
                     }
                 }
             }
@@ -4568,9 +4568,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let item_id = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
-                fields.insert(format!("elem_{}", size), item_id);
-                match fields.get_mut("_size") { Some(v) => *v = size + 1, None => { fields.insert("_size".to_string(), size + 1); } }
+                let size = fields.coll_len() as u32;
+                fields.set_elem((size) as usize, item_id);
+                fields.set_coll_len((size + 1) as usize);
             }
             Some(Ok(Some(1)))
         }
@@ -4578,14 +4578,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let val_id = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
+                let size = fields.coll_len() as u32;
                 for i in (0..size).rev() {
-                    if let Some(&e) = fields.get(&format!("elem_{}", i)) {
-                        fields.insert(format!("elem_{}", i + 1), e);
+                    if let Some(&e) = fields.elem_ref((i) as usize) {
+                        fields.set_elem((i + 1) as usize, e);
                     }
                 }
-                fields.insert("elem_0".to_string(), val_id);
-                match fields.get_mut("_size") { Some(v) => *v = size + 1, None => { fields.insert("_size".to_string(), size + 1); } }
+                fields.set_elem(0, val_id);
+                fields.set_coll_len((size + 1) as usize);
             }
             Some(Ok(Some(1)))
         }
@@ -4600,16 +4600,16 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/ArrayDeque", "remove") if ctx.args.len() <= 1 => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
+                let size = fields.coll_len() as u32;
                 if size > 0 {
-                    let val = fields.remove("elem_0").unwrap_or(0);
+                    let val = fields.remove_elem(0).unwrap_or(0);
                     for i in 1..size {
-                        if let Some(&e) = fields.get(&format!("elem_{}", i)) {
-                            fields.insert(format!("elem_{}", i - 1), e);
+                        if let Some(&e) = fields.elem_ref((i) as usize) {
+                            fields.set_elem((i - 1) as usize, e);
                         }
                     }
-                    fields.remove(&format!("elem_{}", size - 1));
-                    match fields.get_mut("_size") { Some(v) => *v = size - 1, None => { fields.insert("_size".to_string(), size - 1); } }
+                    fields.remove_elem((size - 1) as usize);
+                    fields.set_coll_len((size - 1) as usize);
                     return Some(Ok(Some(val as u64)));
                 }
             }
@@ -4618,16 +4618,16 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/LinkedList", "remove") if ctx.args.len() <= 1 => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
+                let size = fields.coll_len() as u32;
                 if size > 0 {
-                    let val = fields.remove("elem_0").unwrap_or(0);
+                    let val = fields.remove_elem(0).unwrap_or(0);
                     for i in 1..size {
-                        if let Some(&e) = fields.get(&format!("elem_{}", i)) {
-                            fields.insert(format!("elem_{}", i - 1), e);
+                        if let Some(&e) = fields.elem_ref((i) as usize) {
+                            fields.set_elem((i - 1) as usize, e);
                         }
                     }
-                    fields.remove(&format!("elem_{}", size - 1));
-                    match fields.get_mut("_size") { Some(v) => *v = size - 1, None => { fields.insert("_size".to_string(), size - 1); } }
+                    fields.remove_elem((size - 1) as usize);
+                    fields.set_coll_len((size - 1) as usize);
                     return Some(Ok(Some(val as u64)));
                 }
             }
@@ -4639,10 +4639,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/LinkedList", "pollLast") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
+                let size = fields.coll_len() as u32;
                 if size > 0 {
-                    let val = fields.remove(&format!("elem_{}", size - 1)).unwrap_or(0);
-                    match fields.get_mut("_size") { Some(v) => *v = size - 1, None => { fields.insert("_size".to_string(), size - 1); } }
+                    let val = fields.remove_elem((size - 1) as usize).unwrap_or(0);
+                    fields.set_coll_len((size - 1) as usize);
                     return Some(Ok(Some(val as u64)));
                 }
             }
@@ -4658,8 +4658,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/LinkedList", "element") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if fields.get("_size").copied().unwrap_or(0) > 0 {
-                    return Some(Ok(Some(fields.get("elem_0").copied().unwrap_or(0) as u64)));
+                if fields.coll_len() as u32 > 0 {
+                    return Some(Ok(Some(fields.elem_ref(0).copied().unwrap_or(0) as u64)));
                 }
             }
             Some(Ok(Some(0)))
@@ -4670,10 +4670,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/LinkedList", "getLast") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
+                let size = fields.coll_len() as u32;
                 if size > 0 {
                     return Some(Ok(Some(
-                        fields.get(&format!("elem_{}", size - 1)).copied().unwrap_or(0) as u64,
+                        fields.elem_ref((size - 1) as usize).copied().unwrap_or(0) as u64,
                     )));
                 }
             }
@@ -4808,26 +4808,26 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 return Some(Ok(Some(if changed { 1 } else { 0 })));
             }
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0) as usize;
+                let size = fields.coll_len() as u32 as usize;
                 let k = items_to_add.len();
                 if let Some(idx) = insert_idx {
                     let idx = idx.min(size);
                     for i in (idx..size).rev() {
-                        if let Some(&v) = fields.get(&format!("elem_{}", i)) {
-                            fields.insert(format!("elem_{}", i + k), v);
+                        if let Some(&v) = fields.elem_ref((i) as usize) {
+                            fields.set_elem((i + k) as usize, v);
                         }
                     }
                     for (i, val) in items_to_add.into_iter().enumerate() {
-                        fields.insert(format!("elem_{}", idx + i), val);
+                        fields.set_elem((idx + i) as usize, val);
                     }
-                    match fields.get_mut("_size") { Some(v) => *v = (size + k) as u32, None => { fields.insert("_size".to_string(), (size + k) as u32); } }
+                    fields.set_coll_len(((size + k) as u32) as usize);
                 } else {
                     let mut cur = size;
                     for val in items_to_add {
-                        fields.insert(format!("elem_{}", cur), val);
+                        fields.set_elem((cur) as usize, val);
                         cur += 1;
                     }
-                    match fields.get_mut("_size") { Some(v) => *v = cur as u32, None => { fields.insert("_size".to_string(), cur as u32); } }
+                    fields.set_coll_len((cur as u32) as usize);
                 }
             }
             if ctx.class == "java/util/PriorityQueue" || ctx.class == "java/util/TreeSet" {
@@ -4853,11 +4853,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 });
             }
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
+                let size = fields.coll_len() as u32;
                 if idx >= size {
                     return Some(Err(format!("java.lang.IndexOutOfBoundsException: Index {} out of bounds for length {}", idx, size)));
                 }
-                let val = fields.get(&format!("elem_{}", idx)).copied().unwrap_or(0);
+                let val = fields.elem_ref((idx) as usize).copied().unwrap_or(0);
                 return Some(Ok(Some(val as u64)));
             }
             Some(Ok(Some(0)))
@@ -4874,15 +4874,15 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let idx = ctx.arg(1);
             let elem = ctx.arg(2);
             let size = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("_size").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.coll_len() as u32,
                 _ => 0,
             };
             if idx >= size {
                 return Some(Err(format!("java.lang.IndexOutOfBoundsException: Index {} out of bounds for length {}", idx, size)));
             }
-            let key = format!("elem_{}", idx);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let old_val = fields.insert(key, elem).unwrap_or(0);
+                let old_val = fields.elem_ref(idx as usize).copied().unwrap_or(0);
+                fields.set_elem(idx as usize, elem);
                 return Some(ctx.ok_val(old_val as u64));
             }
             Some(ctx.ok_val(0))
@@ -4895,28 +4895,28 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let from = ctx.arg(1) as usize;
             let to = ctx.arg(2) as usize;
-            let mut sub_fields = crate::fast_hash::FastHashMap::default();
+            let mut sub_fields = crate::vm::InstanceFields::default();
             let mut sub_len = 0u32;
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0) as usize;
+                let size = fields.coll_len() as u32 as usize;
                 let actual_from = from.min(size);
                 let actual_to = to.min(size);
                 if actual_from < actual_to {
                     for i in actual_from..actual_to {
-                        if let Some(&val) = fields.get(&format!("elem_{}", i)) {
-                            sub_fields.insert(format!("elem_{}", sub_len), val);
+                        if let Some(&val) = fields.elem_ref((i) as usize) {
+                            sub_fields.set_elem((sub_len) as usize, val);
                             sub_len += 1;
                         }
                     }
                 }
             }
-            match sub_fields.get_mut("_size") { Some(v) => *v = sub_len, None => { sub_fields.insert("_size".to_string(), sub_len); } }
+            sub_fields.set_coll_len((sub_len) as usize);
             if is_unmodifiable(ctx.vm, ctx.raw_this()) {
                 sub_fields.insert("_unmodifiable".to_string(), 1);
             }
             let sub_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
-                fields: sub_fields.into(),
+                fields: sub_fields,
             });
             Some(ctx.ok_val(sub_id as u64))
         }
@@ -4942,15 +4942,15 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 return Some(Ok(Some(if contains { 1 } else { 0 })));
             }
             let has_fast_size = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.contains_key("_size"),
+                Some(DalvikObject::Instance { fields, .. }) => fields.coll.is_some(),
                 _ => false,
             };
             if has_fast_size {
                 let mut vals = Vec::new();
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                    let size = fields.get("_size").copied().unwrap_or(0);
+                    let size = fields.coll_len() as u32;
                     for i in 0..size {
-                        if let Some(&val) = fields.get(&format!("elem_{}", i)) {
+                        if let Some(&val) = fields.elem_ref((i) as usize) {
                             vals.push(val);
                         }
                     }
@@ -5049,14 +5049,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 ) => (f1.clone(), f2.clone()),
                 _ => return Some(Ok(Some(0))),
             };
-            let s1 = f1.get("_size").copied().unwrap_or(0);
-            let s2 = f2.get("_size").copied().unwrap_or(0);
+            let s1 = f1.coll_len() as u32;
+            let s2 = f2.coll_len() as u32;
             if s1 != s2 {
                 return Some(Ok(Some(0)));
             }
             for i in 0..s1 {
-                let v1 = f1.get(&format!("elem_{}", i)).copied().unwrap_or(0);
-                let v2 = f2.get(&format!("elem_{}", i)).copied().unwrap_or(0);
+                let v1 = f1.elem_ref((i) as usize).copied().unwrap_or(0);
+                let v2 = f2.elem_ref((i) as usize).copied().unwrap_or(0);
                 if !objects_equal(ctx.vm, v1, v2) {
                     return Some(Ok(Some(0)));
                 }
@@ -5083,16 +5083,16 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 ) => (f1.clone(), f2.clone()),
                 _ => return Some(Ok(Some(0))),
             };
-            let s1 = f1.get("_size").copied().unwrap_or(0);
-            let s2 = f2.get("_size").copied().unwrap_or(0);
+            let s1 = f1.coll_len() as u32;
+            let s2 = f2.coll_len() as u32;
             if s1 != s2 {
                 return Some(Ok(Some(0)));
             }
             for i in 0..s1 {
-                let v1 = f1.get(&format!("elem_{}", i)).copied().unwrap_or(0);
+                let v1 = f1.elem_ref((i) as usize).copied().unwrap_or(0);
                 let mut found = false;
                 for j in 0..s2 {
-                    let v2 = f2.get(&format!("elem_{}", j)).copied().unwrap_or(0);
+                    let v2 = f2.elem_ref((j) as usize).copied().unwrap_or(0);
                     if objects_equal(ctx.vm, v1, v2) {
                         found = true;
                         break;
@@ -5129,8 +5129,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 return Some(Ok(Some(ctx.vm.set_size(this_id) as u64)));
             }
             if let Some(DalvikObject::Instance { class_name, fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&size) = fields.get("_size") {
-                    return Some(Ok(Some(size as u64)));
+                if fields.coll.is_some() {
+                    return Some(Ok(Some(fields.coll_len() as u64)));
                 }
                 if !class_name.starts_with("Ljava/util/") && has_dex_method(ctx.vm, this_id, "size") {
                     if let Ok(size) = invoke_instance_method(ctx.vm, this_id, "size", &[]) {
@@ -5171,7 +5171,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let mut remove_idx = None;
             let mut elems = Vec::new();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0) as usize;
+                let size = fields.coll_len() as u32 as usize;
                 if is_index {
                     let idx = arg1 as usize;
                     if idx >= size {
@@ -5180,7 +5180,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     remove_idx = Some(idx);
                 } else {
                     for i in 0..size {
-                        elems.push(fields.get(&format!("elem_{}", i)).copied().unwrap_or(0));
+                        elems.push(fields.elem_ref((i) as usize).copied().unwrap_or(0));
                     }
                 }
             }
@@ -5195,14 +5195,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
             if let Some(idx) = remove_idx {
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    let size = fields.get("_size").copied().unwrap_or(0) as usize;
-                    let removed = fields.get(&format!("elem_{}", idx)).copied().unwrap_or(0);
+                    let size = fields.coll_len() as u32 as usize;
+                    let removed = fields.elem_ref((idx) as usize).copied().unwrap_or(0);
                     for j in idx..size.saturating_sub(1) {
-                        let next = fields.get(&format!("elem_{}", j + 1)).copied().unwrap_or(0);
-                        fields.insert(format!("elem_{}", j), next);
+                        let next = fields.elem_ref((j + 1) as usize).copied().unwrap_or(0);
+                        fields.set_elem((j) as usize, next);
                     }
-                    fields.remove(&format!("elem_{}", size - 1));
-                    match fields.get_mut("_size") { Some(v) => *v = size.saturating_sub(1) as u32, None => { fields.insert("_size".to_string(), size.saturating_sub(1) as u32); } }
+                    fields.remove_elem((size - 1) as usize);
+                    fields.set_coll_len((size.saturating_sub(1) as u32) as usize);
                     if is_index {
                         return Some(Ok(Some(removed as u64)));
                     } else {
@@ -5233,10 +5233,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let coll_id = ctx.arg(1);
             let mut items_to_remove = Vec::new();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(coll_id) {
-                if fields.contains_key("_size") {
-                    let size = fields.get("_size").copied().unwrap_or(0);
+                if fields.coll.is_some() {
+                    let size = fields.coll_len() as u32;
                     for i in 0..size {
-                        if let Some(&val) = fields.get(&format!("elem_{}", i)) {
+                        if let Some(&val) = fields.elem_ref((i) as usize) {
                             items_to_remove.push(val);
                         }
                     }
@@ -5250,9 +5250,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let mut kept = Vec::new();
             let mut changed = false;
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
+                let size = fields.coll_len() as u32;
                 for i in 0..size {
-                    if let Some(&val) = fields.get(&format!("elem_{}", i)) {
+                    if let Some(&val) = fields.elem_ref((i) as usize) {
                         let remove = items_to_remove.iter().any(|&item| objects_equal(ctx.vm, val, item));
                         if remove {
                             changed = true;
@@ -5264,14 +5264,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
             if changed {
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    let old_size = fields.get("_size").copied().unwrap_or(0) as usize;
+                    let old_size = fields.coll_len() as u32 as usize;
                     for (i, &val) in kept.iter().enumerate() {
-                        fields.insert(format!("elem_{}", i), val);
+                        fields.set_elem((i) as usize, val);
                     }
                     for i in kept.len()..old_size {
-                        fields.remove(&format!("elem_{}", i));
+                        fields.remove_elem((i) as usize);
                     }
-                    match fields.get_mut("_size") { Some(v) => *v = kept.len() as u32, None => { fields.insert("_size".to_string(), kept.len() as u32); } }
+                    fields.set_coll_len((kept.len() as u32) as usize);
                 }
             }
             Some(Ok(Some(if changed { 1 } else { 0 })))
@@ -5297,9 +5297,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let pred_id = ctx.arg(1);
             let mut cur_items = Vec::new();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
+                let size = fields.coll_len() as u32;
                 for i in 0..size {
-                    if let Some(&val) = fields.get(&format!("elem_{}", i)) {
+                    if let Some(&val) = fields.elem_ref((i) as usize) {
                         cur_items.push(val);
                     }
                 }
@@ -5339,14 +5339,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
             if changed {
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    let old_size = fields.get("_size").copied().unwrap_or(0) as usize;
+                    let old_size = fields.coll_len() as u32 as usize;
                     for (i, &val) in kept.iter().enumerate() {
-                        fields.insert(format!("elem_{}", i), val);
+                        fields.set_elem((i) as usize, val);
                     }
                     for i in kept.len()..old_size {
-                        fields.remove(&format!("elem_{}", i));
+                        fields.remove_elem((i) as usize);
                     }
-                    match fields.get_mut("_size") { Some(v) => *v = kept.len() as u32, None => { fields.insert("_size".to_string(), kept.len() as u32); } }
+                    fields.set_coll_len((kept.len() as u32) as usize);
                 }
             }
             Some(Ok(Some(if changed { 1 } else { 0 })))
@@ -5376,8 +5376,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 return Some(Ok(Some(if ctx.vm.set_size(this_id) == 0 { 1 } else { 0 })));
             }
             if let Some(DalvikObject::Instance { class_name, fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&size) = fields.get("_size") {
-                    return Some(Ok(Some(if size == 0 { 1 } else { 0 })));
+                if fields.coll.is_some() {
+                    return Some(Ok(Some(if fields.coll_len() == 0 { 1 } else { 0 })));
                 }
                 if !class_name.starts_with("Ljava/util/") && has_dex_method(ctx.vm, this_id, "size") {
                     if let Ok(size) = invoke_instance_method(ctx.vm, this_id, "size", &[]) {
@@ -5502,19 +5502,19 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     Ok(v) => v as u32,
                     Err(e) => return Some(Err(e)),
                 };
-                let mut snap_fields = crate::fast_hash::FastHashMap::default();
-                match snap_fields.get_mut("_size") { Some(v) => *v = size, None => { snap_fields.insert("_size".to_string(), size); } }
+                let mut snap_fields = crate::vm::InstanceFields::default();
+                snap_fields.set_coll_len((size) as usize);
                 for i in 0..size {
                     match invoke_instance_method(ctx.vm, this_id, "get", &[i]) {
                         Ok(v) => {
-                            snap_fields.insert(format!("elem_{}", i), v as u32);
+                            snap_fields.set_elem((i) as usize, v as u32);
                         }
                         Err(e) => return Some(Err(e)),
                     }
                 }
                 let snap_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
-                    fields: snap_fields.into(),
+                    fields: snap_fields,
                 });
                 let mut iter_fields = crate::fast_hash::FastHashMap::default();
                 iter_fields.insert("target".to_string(), snap_id);
@@ -5676,7 +5676,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     match fields.get_mut("cursor") { Some(v) => *v = prev_idx, None => { fields.insert("cursor".to_string(), prev_idx); } }
                     match fields.get_mut("lastret") { Some(v) => *v = prev_idx, None => { fields.insert("lastret".to_string(), prev_idx); } }
                     if let Some(DalvikObject::Instance { fields: target_fields, .. }) = ctx.vm.heap.get(target_id) {
-                        let val = target_fields.get(&format!("elem_{}", prev_idx)).copied().unwrap_or(0);
+                        let val = target_fields.elem_ref((prev_idx) as usize).copied().unwrap_or(0);
                         return Some(Ok(Some(val as u64)));
                     }
                 }
@@ -5714,7 +5714,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 return Some(Err("java.lang.IllegalStateException".to_string()));
             }
             if let Some(DalvikObject::Instance { fields: target_fields, .. }) = ctx.vm.heap.get_mut(target_id) {
-                target_fields.insert(format!("elem_{}", lastret), val);
+                target_fields.set_elem((lastret) as usize, val);
             }
             Some(ctx.ok_void())
         }
@@ -5730,14 +5730,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 (0, 0)
             };
             if let Some(DalvikObject::Instance { fields: target_fields, .. }) = ctx.vm.heap.get_mut(target_id) {
-                let size = target_fields.get("_size").copied().unwrap_or(0);
+                let size = target_fields.coll_len() as u32;
                 for i in (cursor..size).rev() {
-                    if let Some(&e) = target_fields.get(&format!("elem_{}", i)) {
-                        target_fields.insert(format!("elem_{}", i + 1), e);
+                    if let Some(&e) = target_fields.elem_ref((i) as usize) {
+                        target_fields.set_elem((i + 1) as usize, e);
                     }
                 }
-                target_fields.insert(format!("elem_{}", cursor), val);
-                match target_fields.get_mut("_size") { Some(v) => *v = size + 1, None => { target_fields.insert("_size".to_string(), size + 1); } }
+                target_fields.set_elem((cursor) as usize, val);
+                target_fields.set_coll_len((size + 1) as usize);
             }
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 match fields.get_mut("cursor") { Some(v) => *v = cursor + 1, None => { fields.insert("cursor".to_string(), cursor + 1); } }
@@ -5785,7 +5785,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     }
                 } else {
                     let (size, removed_val) = match ctx.vm.heap.get(target_id) {
-                        Some(DalvikObject::Instance { fields, .. }) => (fields.get("_size").copied().unwrap_or(0), fields.get(&format!("elem_{}", remove_idx)).copied().unwrap_or(0)),
+                        Some(DalvikObject::Instance { fields, .. }) => (fields.coll_len() as u32, fields.elem_ref((remove_idx) as usize).copied().unwrap_or(0)),
                         _ => (0, 0),
                     };
                     if remove_idx < size {
@@ -5797,11 +5797,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         }
                         if let Some(DalvikObject::Instance { fields: target_fields, .. }) = ctx.vm.heap.get_mut(target_id) {
                             for i in remove_idx..size.saturating_sub(1) {
-                                let next_val = target_fields.get(&format!("elem_{}", i + 1)).copied().unwrap_or(0);
-                                target_fields.insert(format!("elem_{}", i), next_val);
+                                let next_val = target_fields.elem_ref((i + 1) as usize).copied().unwrap_or(0);
+                                target_fields.set_elem((i) as usize, next_val);
                             }
-                            target_fields.remove(&format!("elem_{}", size - 1));
-                            match target_fields.get_mut("_size") { Some(v) => *v = size - 1, None => { target_fields.insert("_size".to_string(), size - 1); } }
+                            target_fields.remove_elem((size - 1) as usize);
+                            target_fields.set_coll_len((size - 1) as usize);
                         }
                     }
                 }
@@ -5996,14 +5996,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(DalvikObject::Native(NativeResource::Stream(e))) => e.clone(),
                 _ => Vec::new(),
             };
-            let mut coll_fields = crate::fast_hash::FastHashMap::default();
+            let mut coll_fields = crate::vm::InstanceFields::default();
             for (i, &eid) in elems.iter().enumerate() {
-                coll_fields.insert(format!("elem_{}", i), eid);
+                coll_fields.set_elem((i) as usize, eid);
             }
-            match coll_fields.get_mut("_size") { Some(v) => *v = elems.len() as u32, None => { coll_fields.insert("_size".to_string(), elems.len() as u32); } }
+            coll_fields.set_coll_len((elems.len() as u32) as usize);
             let coll_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
-                fields: coll_fields.into(),
+                fields: coll_fields,
             });
             let mut iter_fields = crate::fast_hash::FastHashMap::default();
             iter_fields.insert("target".to_string(), coll_id);
@@ -7561,14 +7561,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/Collections", "nCopies") => {
             let n = ctx.this() as usize;
             let obj_id = ctx.arg(1);
-            let mut fields = crate::fast_hash::FastHashMap::default();
+            let mut fields = crate::vm::InstanceFields::default();
             for i in 0..n {
-                fields.insert(format!("elem_{}", i), obj_id);
+                fields.set_elem((i) as usize, obj_id);
             }
-            match fields.get_mut("_size") { Some(v) => *v = n as u32, None => { fields.insert("_size".to_string(), n as u32); } }
+            fields.set_coll_len((n as u32) as usize);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
-                fields: fields.into(),
+                fields: fields,
             });
             Some(Ok(Some(id as u64)))
         }
@@ -7588,12 +7588,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/Collections", "reverse") => {
             let list_id = ctx.arg(0);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(list_id) {
-                let size = fields.get("_size").copied().unwrap_or(0) as usize;
+                let size = fields.coll_len() as u32 as usize;
                 for i in 0..size / 2 {
-                    let a = fields.get(&format!("elem_{}", i)).copied().unwrap_or(0);
-                    let b = fields.get(&format!("elem_{}", size - 1 - i)).copied().unwrap_or(0);
-                    fields.insert(format!("elem_{}", i), b);
-                    fields.insert(format!("elem_{}", size - 1 - i), a);
+                    let a = fields.elem_ref((i) as usize).copied().unwrap_or(0);
+                    let b = fields.elem_ref((size - 1 - i) as usize).copied().unwrap_or(0);
+                    fields.set_elem((i) as usize, b);
+                    fields.set_elem((size - 1 - i) as usize, a);
                 }
             }
             Some(Ok(None))
@@ -7627,7 +7627,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
             }
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                match fields.get_mut("_size") { Some(v) => *v = 0, None => { fields.insert("_size".to_string(), 0); } }
+                fields.set_coll_len((0) as usize);
                 if comp_id != 0 {
                     fields.insert("comparator".to_string(), comp_id);
                 }
@@ -7647,9 +7647,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             };
             let mut items = Vec::new();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
+                let size = fields.coll_len() as u32;
                 for i in 0..size {
-                    if let Some(&val) = fields.get(&format!("elem_{}", i)) {
+                    if let Some(&val) = fields.elem_ref((i) as usize) {
                         items.push(val);
                     }
                 }
@@ -7669,24 +7669,24 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 for (i, &val) in items.iter().enumerate() {
-                    fields.insert(format!("elem_{}", i), val);
+                    fields.set_elem((i) as usize, val);
                 }
-                match fields.get_mut("_size") { Some(v) => *v = items.len() as u32, None => { fields.insert("_size".to_string(), items.len() as u32); } }
+                fields.set_coll_len((items.len() as u32) as usize);
             }
             Some(Ok(Some(1)))
         }
         ("java/util/PriorityQueue", "poll") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0) as usize;
+                let size = fields.coll_len() as u32 as usize;
                 if size > 0 {
-                    let head = fields.get("elem_0").copied().unwrap_or(0);
+                    let head = fields.elem_ref(0).copied().unwrap_or(0);
                     for i in 1..size {
-                        let next = fields.get(&format!("elem_{}", i)).copied().unwrap_or(0);
-                        fields.insert(format!("elem_{}", i - 1), next);
+                        let next = fields.elem_ref((i) as usize).copied().unwrap_or(0);
+                        fields.set_elem((i - 1) as usize, next);
                     }
-                    fields.remove(&format!("elem_{}", size - 1));
-                    match fields.get_mut("_size") { Some(v) => *v = (size - 1) as u32, None => { fields.insert("_size".to_string(), (size - 1) as u32); } }
+                    fields.remove_elem((size - 1) as usize);
+                    fields.set_coll_len(((size - 1) as u32) as usize);
                     return Some(Ok(Some(head as u64)));
                 }
             }
@@ -7695,9 +7695,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/PriorityQueue", "peek") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let size = fields.get("_size").copied().unwrap_or(0);
+                let size = fields.coll_len() as u32;
                 if size > 0 {
-                    let head = fields.get("elem_0").copied().unwrap_or(0);
+                    let head = fields.elem_ref(0).copied().unwrap_or(0);
                     return Some(Ok(Some(head as u64)));
                 }
             }
@@ -7920,21 +7920,21 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             if elems.iter().any(|&e| e == 0) {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
-            let mut fields = crate::fast_hash::FastHashMap::default();
+            let mut fields = crate::vm::InstanceFields::default();
             for (i, &val) in elems.iter().enumerate() {
-                fields.insert(format!("elem_{}", i), val);
+                fields.set_elem((i) as usize, val);
             }
-            match fields.get_mut("_size") { Some(v) => *v = elems.len() as u32, None => { fields.insert("_size".to_string(), elems.len() as u32); } }
+            fields.set_coll_len((elems.len() as u32) as usize);
             fields.insert("_unmodifiable".to_string(), 1);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
-                fields: fields.into(),
+                fields: fields,
             });
             Some(Ok(Some(id as u64)))
         }
         ("java/util/Arrays", "asList") => {
             let arr_id = ctx.this();
-            let mut fields = crate::fast_hash::FastHashMap::default();
+            let mut fields = crate::vm::InstanceFields::default();
             if let Some(DalvikObject::Array {
                 data: ArrayData::Object(obj_ids),
                 ..
@@ -7942,14 +7942,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             {
                 let ids = obj_ids.clone();
                 for (i, val) in ids.into_iter().enumerate() {
-                    fields.insert(format!("elem_{}", i), val);
+                    fields.set_elem((i) as usize, val);
                 }
-                match fields.get_mut("_size") { Some(v) => *v = obj_ids.len() as u32, None => { fields.insert("_size".to_string(), obj_ids.len() as u32); } }
+                fields.set_coll_len((obj_ids.len() as u32) as usize);
                 fields.insert("_unmodifiable".to_string(), 1);
             }
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
-                fields: fields.into(),
+                fields: fields,
             });
             Some(Ok(Some(id as u64)))
         }

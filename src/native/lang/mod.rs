@@ -1338,17 +1338,17 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_val(val_id as u64))
         }
         ("java/lang/System", "getProperties") => {
-            let mut fields = crate::fast_hash::FastHashMap::default();
+            let mut fields = crate::vm::InstanceFields::default();
             let mut size = 0u32;
             for (k, v) in ctx.vm.properties.iter() {
-                fields.insert(format!("key_{}", size), ctx.vm.heap.alloc_string(k));
-                fields.insert(format!("val_{}", size), ctx.vm.heap.alloc_string(v));
+                fields.set_key((size) as usize, ctx.vm.heap.alloc_string(k));
+                fields.set_val((size) as usize, ctx.vm.heap.alloc_string(v));
                 size += 1;
             }
-            fields.insert("_size".to_string(), size);
+            fields.set_coll_len((size) as usize);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/Properties;"),
-                fields: fields.into(),
+                fields: fields,
             });
             Some(ctx.ok_val(id as u64))
         }
