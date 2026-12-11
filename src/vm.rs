@@ -106,7 +106,16 @@ thread_local! {
 
 #[inline(always)]
 fn intern_cache_idx(name: &str) -> usize {
-    ((name.as_ptr() as usize >> 4) ^ name.len().wrapping_mul(0x9e3779b1)) & 255
+    let bytes = name.as_bytes();
+    let len = bytes.len();
+    if len == 0 {
+        return 0;
+    }
+    let sample = (bytes[0] as u32)
+        | ((bytes[len / 4] as u32) << 8)
+        | ((bytes[len / 2] as u32) << 16)
+        | ((bytes[(3 * len) / 4] as u32) << 24);
+    ((sample.wrapping_mul(0x9e3779b1) >> 24) as usize ^ len) & 255
 }
 
 pub fn intern_class_id(name: &str) -> u32 {
