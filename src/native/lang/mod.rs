@@ -11,7 +11,7 @@ use crate::native::context::NativeContext;
 use crate::vm::{ArrayData, DalvikObject, Vm};
 use crate::native::common::clean_class_name;
 
-fn current_thread_id(vm: &Vm) -> u32 {
+fn current_thread_id(vm: &mut Vm) -> u32 {
     let id = crate::threading::current_thread();
     if id != 0 {
         return id;

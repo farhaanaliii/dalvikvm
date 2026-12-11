@@ -1555,8 +1555,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 .vm
                 .properties
                 .get("file.encoding")
-                .map(|s| s.as_str())
-                .unwrap_or("UTF-8");
+                .cloned()
+                .unwrap_or_else(|| "UTF-8".to_string());
             if cs_name.eq_ignore_ascii_case("UTF-8") || cs_name.eq_ignore_ascii_case("UTF8") {
                 let utf8 = ctx
                     .vm
@@ -1565,7 +1565,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     return Some(Ok(Some(utf8)));
                 }
             }
-            let name_id = ctx.vm.heap.alloc_string(cs_name);
+            let name_id = ctx.vm.heap.alloc_string(&cs_name);
             let mut f = crate::fast_hash::FastHashMap::default();
             f.insert("name".to_string(), name_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {

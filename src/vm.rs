@@ -1836,6 +1836,7 @@ pub struct Vm {
     pub static_fields: FastHashMap<String, FastHashMap<String, u64>>,
     pub static_slots: Vec<u64>,
     pub static_slot_ids: FastHashMap<String, u32>,
+    pub static_resolved_slots: FastHashMap<u64, u32>,
     pub return_val: u64,
     pub caught_exception: Option<ObjectId>,
     pub stdout_buffer: Option<String>,
@@ -2314,6 +2315,7 @@ impl Vm {
             static_fields,
             static_slots: Vec::new(),
             static_slot_ids: FastHashMap::default(),
+            static_resolved_slots: FastHashMap::default(),
             return_val: 0,
             caught_exception: None,
             stdout_buffer: None,
@@ -3428,6 +3430,7 @@ impl Vm {
         self.class_instance_field_counts.clear();
         self.class_layouts.clear();
         self.method_cache.clear();
+        self.static_resolved_slots.clear();
         self.callback_cache.clear();
         self.inline_cache.clear();
         self.key_override_cache.clear();
@@ -4038,29 +4041,37 @@ impl Vm {
         self.static_fields.entry(decl_cls.to_string()).or_default().insert(field_name.to_string(), val);
     }
 
-    pub fn get_static_field(&self, class_name: &str, field_name: &str) -> u64 {
+    fn static_resolved_key(class_name: &str, field_name: &str) -> u64 {
+        ((intern_class_id(class_name) as u64) << 32) | intern_class_id(field_name) as u64
+    }
+
+    fn resolve_static_slot(&mut self, class_name: &str, field_name: &str) -> u32 {
+        let key = Self::static_resolved_key(class_name, field_name);
+        if let Some(&slot) = self.static_resolved_slots.get(&key) {
+            return slot;
+        }
         let canonical = if class_name.starts_with('L') && class_name.ends_with(';') {
             class_name.to_string()
         } else {
             let clean = clean_class_name(class_name);
             format!("L{};", clean.replace('.', "/"))
         };
-        if let Some(decl_cls) = self.find_static_field_declaring_class(&canonical, field_name) {
-            return self.get_static_field_resolved(&decl_cls, field_name);
-        }
-        self.get_static_field_resolved(&canonical, field_name)
+        let decl_cls = self.find_static_field_declaring_class(&canonical, field_name).unwrap_or(canonical);
+        let slot = self.static_slot_id(&decl_cls, field_name);
+        self.static_resolved_slots.insert(key, slot);
+        slot
+    }
+
+    pub fn get_static_field(&mut self, class_name: &str, field_name: &str) -> u64 {
+        let slot = self.resolve_static_slot(class_name, field_name);
+        self.static_slots.get(slot as usize).copied().unwrap_or(0)
     }
 
     pub fn set_static_field(&mut self, class_name: &str, field_name: &str, val: u64) {
-        let canonical = if class_name.starts_with('L') && class_name.ends_with(';') {
-            class_name.to_string()
-        } else {
-            let clean = clean_class_name(class_name);
-            format!("L{};", clean.replace('.', "/"))
-        };
-        let target_cls = self.find_static_field_declaring_class(&canonical, field_name)
-            .unwrap_or(canonical);
-        self.set_static_field_resolved(&target_cls, field_name, val);
+        let slot = self.resolve_static_slot(class_name, field_name);
+        if let Some(entry) = self.static_slots.get_mut(slot as usize) {
+            *entry = val;
+        }
     }
 }
 
