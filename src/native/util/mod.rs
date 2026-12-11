@@ -636,10 +636,24 @@ fn list_search(vm: &mut Vm, this_id: u32, target_id: u32, reverse: bool) -> Opti
     if let Some(DalvikObject::String(target)) = vm.heap.get(target_id) {
         let target = target.as_str();
         let elems = &vm.heap.coll(id)?.elems;
+        let target_bytes = target.as_bytes();
         for step in 0..elems.len() {
             let idx = if reverse { elems.len() - 1 - step } else { step };
             let val = elems[idx];
-            if val == target_id || vm.heap.get_string(val) == Some(target) {
+            if val == target_id {
+                return Some(idx as i32);
+            }
+            let matched = match vm.heap.get(val) {
+                Some(DalvikObject::String(s)) => {
+                    let bytes = s.as_bytes();
+                    bytes.len() == target_bytes.len()
+                        && bytes.first() == target_bytes.first()
+                        && bytes.last() == target_bytes.last()
+                        && s.as_str() == target
+                }
+                _ => vm.heap.get_string(val) == Some(target),
+            };
+            if matched {
                 return Some(idx as i32);
             }
         }
