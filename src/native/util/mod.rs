@@ -637,6 +637,7 @@ fn list_search(vm: &mut Vm, this_id: u32, target_id: u32, reverse: bool) -> Opti
         let target = target.as_str();
         let elems = &vm.heap.coll(id)?.elems;
         let target_bytes = target.as_bytes();
+        let target_suffix = (target_bytes.len() >= 8).then(|| u64::from_ne_bytes(target_bytes[target_bytes.len() - 8..].try_into().unwrap()));
         for step in 0..elems.len() {
             let idx = if reverse { elems.len() - 1 - step } else { step };
             let val = elems[idx];
@@ -647,8 +648,7 @@ fn list_search(vm: &mut Vm, this_id: u32, target_id: u32, reverse: bool) -> Opti
                 Some(DalvikObject::String(s)) => {
                     let bytes = s.as_bytes();
                     bytes.len() == target_bytes.len()
-                        && bytes.first() == target_bytes.first()
-                        && bytes.last() == target_bytes.last()
+                        && target_suffix.map_or(true, |suffix| u64::from_ne_bytes(bytes[bytes.len() - 8..].try_into().unwrap()) == suffix)
                         && s.as_str() == target
                 }
                 _ => vm.heap.get_string(val) == Some(target),
