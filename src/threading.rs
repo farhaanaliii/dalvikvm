@@ -86,28 +86,29 @@ impl RegSlice {
         self.ptr
     }
 
+    // Register operands are clamped to registers_size at predecode and
+    // frames allocate max(registers_size, max_reg + 2), so every operand
+    // and its wide pair stay inside the allocation.
     #[inline(always)]
     pub fn get_reg(&self, reg: usize) -> u32 {
-        if reg < self.len { unsafe { *self.ptr.add(reg) } } else { 0 }
+        unsafe { *self.ptr.add(reg) }
     }
 
     #[inline(always)]
     pub fn set_reg(&mut self, reg: usize, val: u32) {
-        if reg < self.len { unsafe { *self.ptr.add(reg) = val; } }
+        unsafe { *self.ptr.add(reg) = val; }
     }
 
     #[inline(always)]
     pub fn get_wide(&self, reg: usize) -> u64 {
-        if reg + 1 < self.len { unsafe { *self.ptr.add(reg) as u64 | ((*self.ptr.add(reg + 1) as u64) << 32) } } else { 0 }
+        unsafe { *self.ptr.add(reg) as u64 | ((*self.ptr.add(reg + 1) as u64) << 32) }
     }
 
     #[inline(always)]
     pub fn set_wide(&mut self, reg: usize, val: u64) {
-        if reg + 1 < self.len {
-            unsafe {
-                *self.ptr.add(reg) = val as u32;
-                *self.ptr.add(reg + 1) = (val >> 32) as u32;
-            }
+        unsafe {
+            *self.ptr.add(reg) = val as u32;
+            *self.ptr.add(reg + 1) = (val >> 32) as u32;
         }
     }
 }

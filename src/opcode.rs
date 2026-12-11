@@ -1622,7 +1622,23 @@ pub fn predecode_code(insns: &[u16], registers_size: u16) -> PredecodedCode {
     // register operands. Real operands stay below registers_size, so clamp
     // there instead of sizing frames from payload words.
     let mut max_reg = 0u32;
-    for insn in &decoded {
+    for insn in &mut decoded {
+        insn.va = insn.va.min(registers_size);
+        insn.vb = insn.vb.min(registers_size);
+        insn.vc = insn.vc.min(registers_size);
+        insn.result_reg = insn.result_reg.min(registers_size);
+        if insn.arg_count > 0 && insn.result_kind & 16 != 0 {
+            let start = (insn.literal as u32 & 0xffff).min(registers_size as u32);
+            insn.literal = start as i64;
+            insn.arg_count = (insn.arg_count as u32).min((registers_size as u32).saturating_sub(start)) as u8;
+        } else if insn.arg_count > 0 {
+            let mut packed = 0u32;
+            for i in 0..5 {
+                let reg = ((insn.literal as u32) >> (4 * i)) & 0xf;
+                packed |= reg.min(registers_size as u32) << (4 * i);
+            }
+            insn.literal = packed as i64;
+        }
         max_reg = max_reg.max(insn.va as u32).max(insn.vb as u32).max(insn.vc as u32).max(insn.result_reg as u32);
         for i in 0..insn.arg_count as usize {
             max_reg = max_reg.max(insn.get_arg(i));
