@@ -3425,23 +3425,11 @@ impl Vm {
 
     #[inline]
     pub fn intern_string_id(&mut self, this_id: ObjectId) -> ObjectId {
-        if !matches!(self.heap.get(this_id), Some(DalvikObject::String(_))) {
-            return match self.heap.get_string(this_id) {
-                Some(s) => {
-                    let text = s.to_string();
-                    self.get_or_create_interned_string(&text)
-                }
-                None => this_id,
-            };
-        }
         let hash = match self.heap.get_string(this_id) {
             Some(s) => intern_hash(s),
             None => return this_id,
         };
         if let Some(&id) = self.interned_strings.get(&hash) {
-            if id == this_id {
-                return id;
-            }
             let same = match (self.heap.get_string(id), self.heap.get_string(this_id)) {
                 (Some(a), Some(b)) => a == b,
                 _ => false,
@@ -3454,14 +3442,9 @@ impl Vm {
                     return id;
                 }
             }
-            if let Some(s) = self.heap.get_string(this_id) {
-                let key = s.to_string();
-                self.interned_overflow.insert(key, this_id);
-            }
-            return this_id;
         }
-        self.interned_strings.insert(hash, this_id);
-        this_id
+        let text = self.heap.get_string(this_id).unwrap_or("").to_string();
+        self.get_or_create_interned_string(&text)
     }
 
     pub fn get_or_create_class_object(&mut self, desc: &str) -> ObjectId {
