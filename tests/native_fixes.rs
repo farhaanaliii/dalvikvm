@@ -2769,3 +2769,62 @@ fn test_gc_weak_hash_map_prunes_dead_keys() {
     assert_eq!(vm.map_size(weak_map), 1);
     assert_eq!(vm.map_get(weak_map, live_key), Some(value));
 }
+
+#[test]
+fn test_coll_presence_equals_hash() {
+    use dalvikvm::native::common::{object_hash, objects_equal};
+
+    let mut vm = Vm::new();
+    let a = vm.heap.alloc_string("alpha");
+    let b = vm.heap.alloc_string("beta");
+
+    let list = alloc_instance(&mut vm, "Ljava/util/ArrayList;");
+    let vector = alloc_instance(&mut vm, "Ljava/util/Vector;");
+    let stack = alloc_instance(&mut vm, "Ljava/util/Stack;");
+    let bag = alloc_instance(&mut vm, "Ltest/Bag;");
+    for id in [list, vector, stack, bag] {
+        let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[id, a]);
+        let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[id, b]);
+        assert!(objects_equal(&vm, list, id));
+        assert_eq!(object_hash(&vm, list), object_hash(&vm, id));
+    }
+    assert_ne!(object_hash(&vm, list), 0);
+    assert_eq!(
+        invoke_native(&mut vm, "java/util/Vector", "hashCode", "I", None, false, &[vector]),
+        invoke_native(&mut vm, "java/util/ArrayList", "hashCode", "I", None, false, &[list])
+    );
+
+    let reversed = alloc_instance(&mut vm, "Ltest/Bag;");
+    let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[reversed, b]);
+    let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[reversed, a]);
+    assert!(!objects_equal(&vm, list, reversed));
+    assert_ne!(object_hash(&vm, list), object_hash(&vm, reversed));
+
+    let registry = alloc_instance(&mut vm, "Ltest/Registry;");
+    let map = alloc_instance(&mut vm, "Ljava/util/HashMap;");
+    vm.map_put(registry, a, b);
+    vm.map_put(map, a, b);
+    assert!(objects_equal(&vm, registry, map));
+    assert_eq!(object_hash(&vm, registry), object_hash(&vm, map));
+    assert_eq!(invoke_native(&mut vm, "java/util/HashMap", "equals", "ZL", None, false, &[registry, map]), Ok(Some(1)));
+
+    let group = alloc_instance(&mut vm, "Ltest/Group;");
+    let set = alloc_instance(&mut vm, "Ljava/util/HashSet;");
+    vm.set_add(group, a);
+    vm.set_add(group, b);
+    vm.set_add(set, b);
+    vm.set_add(set, a);
+    assert!(objects_equal(&vm, group, set));
+    assert_eq!(object_hash(&vm, group), object_hash(&vm, set));
+    assert!(!objects_equal(&vm, group, list));
+
+    let empty_vector = alloc_instance(&mut vm, "Ljava/util/Vector;");
+    let empty_list = alloc_instance(&mut vm, "Ljava/util/ArrayList;");
+    let _ = invoke_native(&mut vm, "java/util/ArrayList", "<init>", "V", None, false, &[empty_vector]);
+    let _ = invoke_native(&mut vm, "java/util/ArrayList", "<init>", "V", None, false, &[empty_list]);
+    assert!(objects_equal(&vm, empty_vector, empty_list));
+    assert_eq!(object_hash(&vm, empty_vector), object_hash(&vm, empty_list));
+
+    let plain = alloc_instance(&mut vm, "Ljava/lang/Object;");
+    assert!(!objects_equal(&vm, empty_list, plain));
+}
