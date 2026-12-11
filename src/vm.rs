@@ -1015,12 +1015,12 @@ impl Heap {
     }
 
     pub fn clone_slots(&mut self, src_id: ObjectId, dst_id: ObjectId) {
-        let declared = match self.get(src_id) {
-            Some(DalvikObject::Instance { fields, .. }) => fields.declared.clone(),
+        let cloned_fields = match self.get(src_id) {
+            Some(DalvikObject::Instance { fields, .. }) => fields.clone(),
             _ => return,
         };
         if let Some(DalvikObject::Instance { fields, .. }) = self.get_mut(dst_id) {
-            fields.declared = declared;
+            *fields = cloned_fields;
         }
         if (src_id as usize) < self.receiver_words.len() && (dst_id as usize) < self.receiver_words.len() {
             self.receiver_words[dst_id as usize] = self.receiver_words[src_id as usize];
@@ -2823,11 +2823,7 @@ impl Vm {
         let mut marked = std::mem::take(&mut self.gc_mark_buf);
         marked.clear();
         marked.resize(n, false);
-        let weak_ref_set: crate::fast_hash::FastHashSet<ObjectId> = if self.weak_refs.is_empty() {
-            crate::fast_hash::FastHashSet::default()
-        } else {
-            self.weak_refs.iter().copied().collect()
-        };
+        let mut weak_map_ids: Vec<ObjectId> = Vec::new();
         let mut stack: Vec<ObjectId> = std::mem::take(&mut self.gc_stack_buf);
         stack.clear();
         if stack.capacity() < self.heap.post_gc_live {
@@ -2893,31 +2889,39 @@ impl Vm {
         while let Some(id) = stack.pop() {
             if let Some(obj) = &self.heap.objects[id as usize] {
                 match obj {
-                    DalvikObject::Instance { class_name, fields } => {
-                        let is_ref = weak_ref_set.contains(&id);
-                        let is_weak_map = self.heap.has_object_flag(id, 2) || class_name.contains("WeakHashMap");
-                        let weak_referent = if is_ref { fields.get("referent").copied().unwrap_or(0) } else { 0 };
+                    DalvikObject::Instance { fields, .. } => {
+                        let weak_referent = if self.heap.has_object_flag(id, 8) {
+                            fields.get("referent").copied().unwrap_or(0)
+                        } else {
+                            0
+                        };
                         for (name, &child) in fields.iter() {
-                            if is_ref && name == "referent" {
-                                continue;
-                            }
-                            if is_weak_map && name.starts_with("key_") {
+                            if weak_referent != 0 && name == "referent" {
                                 continue;
                             }
                             push(child, &mut stack, &mut marked);
                         }
-                        for &child in &*fields.declared {
-                            if child != 0 && child == weak_referent {
-                                continue;
+                        if weak_referent != 0 {
+                            for &child in &*fields.declared {
+                                if child != weak_referent {
+                                    push(child, &mut stack, &mut marked);
+                                }
                             }
-                            push(child, &mut stack, &mut marked);
+                        } else {
+                            for &child in &*fields.declared {
+                                push(child, &mut stack, &mut marked);
+                            }
                         }
                         if let Some(coll) = &fields.coll {
                             push(coll.comparator, &mut stack, &mut marked);
                             for &child in &coll.elems {
                                 push(child, &mut stack, &mut marked);
                             }
-                            if !is_weak_map && !coll.weak_keys {
+                            if coll.weak_keys {
+                                if coll.kind == CollKind::Map {
+                                    weak_map_ids.push(id);
+                                }
+                            } else {
                                 for &child in &coll.keys {
                                     push(child, &mut stack, &mut marked);
                                 }
@@ -2972,18 +2976,8 @@ impl Vm {
                 }
             }
         }
-        for id in 1..n {
-            if !marked[id] {
-                continue;
-            }
-            let prune = match &self.heap.objects[id] {
-                Some(DalvikObject::Instance { fields, .. }) => fields.coll.as_ref().map_or(false, |c| c.kind == CollKind::Map && c.weak_keys),
-                _ => false,
-            };
-            if !prune {
-                continue;
-            }
-            if let Some(DalvikObject::Instance { fields, .. }) = &mut self.heap.objects[id] {
+        for id in weak_map_ids {
+            if let Some(DalvikObject::Instance { fields, .. }) = &mut self.heap.objects[id as usize] {
                 if let Some(coll) = &mut fields.coll {
                     let mut write = 0usize;
                     for read in 0..coll.keys.len() {

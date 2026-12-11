@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use num_bigint::BigUint;
 use num_traits::ToPrimitive;
-use crate::vm::{ArrayData, DalvikObject, Heap, NativeResource, Vm};
+use crate::vm::{ArrayData, CollKind, DalvikObject, Heap, NativeResource, Vm};
 
 #[inline]
 pub fn clean_class_name(s: &str) -> &str {
@@ -580,6 +580,87 @@ pub fn objects_equal_heap(heap: &Heap, a: u32, b: u32) -> bool {
     objects_equal_depth(heap, a, b, 0)
 }
 
+fn is_coll_class(class_name: &str) -> bool {
+    let clean = clean_class_name(class_name);
+    clean.starts_with("java/util/")
+        && (clean.contains("List")
+            || clean.contains("Set")
+            || clean.contains("Map")
+            || clean.contains("Collection")
+            || clean.contains("Deque")
+            || clean.contains("Queue")
+            || clean.contains("Attributes")
+            || clean.contains("Properties")
+            || clean.contains("Hashtable"))
+}
+
+pub fn coll_equals(heap: &Heap, a: u32, b: u32) -> Option<bool> {
+    coll_equals_depth(heap, a, b, 0)
+}
+
+fn coll_equals_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> Option<bool> {
+    let (c1, f1) = match heap.get(a) {
+        Some(DalvikObject::Instance { class_name, fields }) if is_coll_class(class_name) => (class_name, fields),
+        _ => return None,
+    };
+    let _ = c1;
+    let coll1 = f1.coll.as_ref()?;
+    let coll2 = match heap.get(b) {
+        Some(DalvikObject::Instance { class_name, fields }) if is_coll_class(class_name) => fields.coll.as_ref()?,
+        _ => return Some(false),
+    };
+    if coll1.kind != coll2.kind || coll1.len() != coll2.len() {
+        return Some(false);
+    }
+    let equal = match coll1.kind {
+        CollKind::List => coll1.elems.iter().zip(coll2.elems.iter()).all(|(&x, &y)| objects_equal_depth(heap, x, y, depth + 1)),
+        CollKind::Set => {
+            let mut used = vec![false; coll2.elems.len()];
+            coll1.elems.iter().all(|&x| {
+                match coll2.elems.iter().enumerate().find(|&(j, &y)| !used[j] && objects_equal_depth(heap, x, y, depth + 1)) {
+                    Some((j, _)) => {
+                        used[j] = true;
+                        true
+                    }
+                    None => false,
+                }
+            })
+        }
+        CollKind::Map => {
+            let mut used = vec![false; coll2.keys.len()];
+            coll1.keys.iter().zip(coll1.vals.iter()).all(|(&k, &v)| {
+                match coll2.keys.iter().enumerate().find(|&(j, &k2)| !used[j] && objects_equal_depth(heap, k, k2, depth + 1)) {
+                    Some((j, _)) => {
+                        used[j] = true;
+                        objects_equal_depth(heap, v, coll2.vals[j], depth + 1)
+                    }
+                    None => false,
+                }
+            })
+        }
+    };
+    Some(equal)
+}
+
+pub fn coll_hash(heap: &Heap, id: u32) -> Option<u32> {
+    coll_hash_depth(heap, id, 0)
+}
+
+fn coll_hash_depth(heap: &Heap, id: u32, depth: usize) -> Option<u32> {
+    let coll = match heap.get(id) {
+        Some(DalvikObject::Instance { class_name, fields }) if is_coll_class(class_name) => fields.coll.as_ref()?,
+        _ => return None,
+    };
+    let hash = match coll.kind {
+        CollKind::List => coll.elems.iter().fold(1i32, |h, &e| h.wrapping_mul(31).wrapping_add(object_hash_depth(heap, e, depth + 1) as i32)),
+        CollKind::Set => coll.elems.iter().fold(0i32, |h, &e| h.wrapping_add(object_hash_depth(heap, e, depth + 1) as i32)),
+        CollKind::Map => coll.keys.iter().zip(coll.vals.iter()).fold(0i32, |h, (&k, &v)| {
+            h.wrapping_add((object_hash_depth(heap, k, depth + 1) ^ object_hash_depth(heap, v, depth + 1)) as i32)
+        }),
+    };
+    Some(hash as u32)
+}
+
 fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
     if a == b {
         return true;
@@ -639,6 +720,9 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
             Some(DalvikObject::Instance { class_name: c1, fields: f1 }),
             Some(DalvikObject::Instance { class_name: c2, fields: f2 }),
         ) => {
+            if let Some(equal) = coll_equals_depth(heap, a, b, depth) {
+                return equal;
+            }
             let c1_norm = clean_class_name(&c1).replace('.', "/");
             let c2_norm = clean_class_name(&c2).replace('.', "/");
             if c1_norm != c2_norm {
@@ -961,6 +1045,9 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
             }
         },
         Some(DalvikObject::Instance { class_name, fields }) => {
+            if let Some(hash) = coll_hash_depth(heap, id, depth) {
+                return hash;
+            }
             let clean = clean_class_name(class_name);
             if clean == "java/lang/String" {
                 if let Some(&vid) = fields.get("value") {

@@ -5,7 +5,7 @@ pub mod zip;
 use crate::interp::invoke_instance_method;
 use crate::native::invoke_native;
 use crate::vm::{ArrayData, DalvikObject, NativeResource, Vm};
-use super::common::{get_file_path, objects_equal};
+use super::common::{coll_equals, coll_hash, get_file_path, objects_equal};
 use super::context::NativeContext;
 use crate::native::common::clean_class_name;
 
@@ -5030,9 +5030,65 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
             Some(Ok(Some(found as u32 as u64)))
         }
+        ("java/util/Map", "equals")
+        | ("java/util/HashMap", "equals")
+        | ("java/util/LinkedHashMap", "equals")
+        | ("java/util/TreeMap", "equals")
+        | ("java/util/EnumMap", "equals")
+        | ("java/util/IdentityHashMap", "equals")
+        | ("java/util/WeakHashMap", "equals")
+        | ("java/util/Hashtable", "equals")
+        | ("java/util/Properties", "equals")
+        | ("java/util/AbstractMap", "equals")
+        | ("java/util/concurrent/ConcurrentHashMap", "equals") => {
+            let this_id = ctx.this();
+            let other_id = ctx.arg(1);
+            if this_id == other_id {
+                return Some(Ok(Some(1)));
+            }
+            if other_id == 0 {
+                return Some(Ok(Some(0)));
+            }
+            ctx.vm.ensure_map(this_id);
+            let equal = coll_equals(&ctx.vm.heap, this_id, other_id).unwrap_or(false);
+            Some(Ok(Some(if equal { 1 } else { 0 })))
+        }
+        ("java/util/List", "hashCode")
+        | ("java/util/ArrayList", "hashCode")
+        | ("java/util/Vector", "hashCode")
+        | ("java/util/LinkedList", "hashCode")
+        | ("java/util/AbstractList", "hashCode")
+        | ("java/util/Set", "hashCode")
+        | ("java/util/HashSet", "hashCode")
+        | ("java/util/EnumSet", "hashCode")
+        | ("java/util/LinkedHashSet", "hashCode")
+        | ("java/util/TreeSet", "hashCode")
+        | ("java/util/AbstractSet", "hashCode")
+        | ("java/util/Map", "hashCode")
+        | ("java/util/HashMap", "hashCode")
+        | ("java/util/LinkedHashMap", "hashCode")
+        | ("java/util/TreeMap", "hashCode")
+        | ("java/util/EnumMap", "hashCode")
+        | ("java/util/IdentityHashMap", "hashCode")
+        | ("java/util/WeakHashMap", "hashCode")
+        | ("java/util/Hashtable", "hashCode")
+        | ("java/util/Properties", "hashCode")
+        | ("java/util/AbstractMap", "hashCode")
+        | ("java/util/concurrent/ConcurrentHashMap", "hashCode") => {
+            let this_id = ctx.this();
+            if ctx.class.contains("Map") || ctx.class.contains("Hashtable") || ctx.class.contains("Properties") {
+                ctx.vm.ensure_map(this_id);
+            } else if ctx.class.contains("Set") {
+                ctx.vm.ensure_set(this_id);
+            }
+            let hash = coll_hash(&ctx.vm.heap, this_id).unwrap_or(0);
+            Some(Ok(Some(hash as u64)))
+        }
         ("java/util/List", "equals")
         | ("java/util/ArrayList", "equals")
         | ("java/util/Vector", "equals")
+        | ("java/util/LinkedList", "equals")
+        | ("java/util/AbstractList", "equals")
         | ("java/util/Collection", "equals") => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);

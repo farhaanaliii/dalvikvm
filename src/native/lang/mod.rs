@@ -146,6 +146,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 fields.insert("queue".to_string(), queue);
                 fields.insert("enqueued".to_string(), 0);
             }
+            ctx.vm.heap.set_object_flag(this_id, 8);
             if !ctx.vm.weak_refs.contains(&this_id) {
                 ctx.vm.weak_refs.push(this_id);
             }
