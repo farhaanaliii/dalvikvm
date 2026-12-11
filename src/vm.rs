@@ -331,6 +331,7 @@ impl InstanceFields {
         fields
     }
 
+    #[inline(always)]
     fn layout_slot(&self, name: &str) -> Option<usize> {
         self.layout.as_ref().and_then(|l| l.name_slots.get(name).copied()).map(|s| s as usize)
     }
@@ -344,7 +345,7 @@ impl InstanceFields {
         match kind { 0 => &mut coll.elems, 1 => &mut coll.keys, _ => &mut coll.vals }
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn get(&self, name: &str) -> Option<&u32> {
         if name.as_bytes().first() == Some(&b'_') {
             if let Some(val) = self.extra.get(name) {
@@ -642,43 +643,49 @@ impl Heap {
         self.alloc_with_class_id(obj, 0)
     }
 
+    #[cold]
+    fn derive_class_id(obj: &DalvikObject) -> u32 {
+        match &obj {
+            DalvikObject::Instance { class_name, .. } => {
+                if class_name.starts_with('L') && class_name.ends_with(';') {
+                    intern_class_id(class_name)
+                } else if class_name.starts_with('[') {
+                    intern_class_id(class_name)
+                } else {
+                    intern_wrapped_id(b'L', clean_class_name(class_name), Some(b';'), true)
+                }
+            }
+            DalvikObject::String(_) => {
+                static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+                *ID.get_or_init(|| intern_class_id("Ljava/lang/String;"))
+            }
+            DalvikObject::Class(_) => {
+                static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+                *ID.get_or_init(|| intern_class_id("Ljava/lang/Class;"))
+            }
+            DalvikObject::Array { element_type, .. } => match &**element_type {
+                "B" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[B")) }
+                "C" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[C")) }
+                "I" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[I")) }
+                "J" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[J")) }
+                "Z" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[Z")) }
+                "S" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[S")) }
+                "F" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[F")) }
+                "D" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[D")) }
+                "Ljava/lang/String;" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[Ljava/lang/String;")) }
+                "Ljava/lang/Object;" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[Ljava/lang/Object;")) }
+                _ => intern_wrapped_id(b'[', element_type, None, false),
+            },
+            _ => 0,
+        }
+    }
+
+    #[inline]
     pub fn alloc_with_class_id(&mut self, obj: DalvikObject, class_id: u32) -> ObjectId {
         let class_id = if class_id != 0 {
             class_id
         } else {
-            match &obj {
-                DalvikObject::Instance { class_name, .. } => {
-                    if class_name.starts_with('L') && class_name.ends_with(';') {
-                        intern_class_id(class_name)
-                    } else if class_name.starts_with('[') {
-                        intern_class_id(class_name)
-                    } else {
-                        intern_wrapped_id(b'L', clean_class_name(class_name), Some(b';'), true)
-                    }
-                }
-                DalvikObject::String(_) => {
-                    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-                    *ID.get_or_init(|| intern_class_id("Ljava/lang/String;"))
-                }
-                DalvikObject::Class(_) => {
-                    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-                    *ID.get_or_init(|| intern_class_id("Ljava/lang/Class;"))
-                }
-                DalvikObject::Array { element_type, .. } => match &**element_type {
-                    "B" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[B")) }
-                    "C" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[C")) }
-                    "I" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[I")) }
-                    "J" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[J")) }
-                    "Z" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[Z")) }
-                    "S" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[S")) }
-                    "F" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[F")) }
-                    "D" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[D")) }
-                    "Ljava/lang/String;" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[Ljava/lang/String;")) }
-                    "Ljava/lang/Object;" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[Ljava/lang/Object;")) }
-                    _ => intern_wrapped_id(b'[', element_type, None, false),
-                },
-                _ => 0,
-            }
+            Self::derive_class_id(&obj)
         };
         let id = match self.free_list.pop() {
             Some(id) => {
@@ -702,7 +709,6 @@ impl Heap {
         id
     }
 
-    #[inline(always)]
     #[inline(always)]
     pub fn get_slot(&self, id: ObjectId, slot: usize) -> Option<u32> {
         match self.get(id) {
@@ -951,7 +957,6 @@ impl Heap {
     }
 
     #[inline(always)]
-    #[inline(always)]
     pub fn set_slot(&mut self, id: ObjectId, slot: usize, val: u32) {
         if let Some(DalvikObject::Instance { fields, .. }) = self.get_mut(id) {
             fields.set_declared(slot, val);
@@ -1172,6 +1177,7 @@ pub struct CallFrame<'a> {
 }
 
 impl<'a> CallFrame<'a> {
+    #[inline(always)]
     pub fn new(
         class_name: &'a str,
         method_name: &'a str,
@@ -3571,26 +3577,13 @@ impl Vm {
             self.profiler.resolve_method_calls += 1;
         }
         let key_hash = {
-            use std::hash::Hasher;
-            let mut hasher = crate::fast_hash::FxHasher::default();
-            hasher.write_usize(class_name.as_ptr() as usize);
-            hasher.write_usize(class_name.len());
-            if std::ptr::eq(class_name, target_class) {
-                hasher.write_usize(0xfe);
-            } else {
-                hasher.write_usize(target_class.as_ptr() as usize);
-                hasher.write_usize(target_class.len());
+            let mut h = (class_name.as_ptr() as u64).rotate_left(17) ^ (class_name.len() as u64);
+            h = (h ^ (target_class.as_ptr() as u64)).rotate_left(13) ^ (target_class.len() as u64);
+            h = (h ^ (method_name.as_ptr() as u64)).rotate_left(7) ^ (method_name.len() as u64);
+            if let Some(sig) = signature {
+                h = (h ^ (sig.as_ptr() as u64)).rotate_left(11) ^ (sig.len() as u64);
             }
-            hasher.write_usize(method_name.as_ptr() as usize);
-            hasher.write_usize(method_name.len());
-            match signature {
-                Some(sig) => {
-                    hasher.write_usize(sig.as_ptr() as usize);
-                    hasher.write_usize(sig.len());
-                }
-                None => hasher.write_usize(0),
-            }
-            hasher.finish()
+            h.wrapping_mul(0x9e3779b97f4a7c15)
         };
         if let Some(entries) = self.method_cache.get(&key_hash) {
             for entry in entries {
