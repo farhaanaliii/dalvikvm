@@ -1474,6 +1474,9 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
             } else {
                 u32::MAX
             };
+            if (insn.index as usize) <= i {
+                insn.result_kind |= 32;
+            }
         }
     }
     for i in 0..decoded.len().saturating_sub(1) {

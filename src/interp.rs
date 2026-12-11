@@ -769,7 +769,7 @@ fn execute_method_internal(
                 },
 
                 Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 => {
-                    if (insn.index as usize) <= insn_idx {
+                    if insn.result_kind & 32 != 0 {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
@@ -830,7 +830,7 @@ fn execute_method_internal(
 
                 Opcode::IfEq => {
                     if frame.get_reg(insn.va) == frame.get_reg(insn.vb) {
-                        if (insn.index as usize) <= insn_idx {
+                        if insn.result_kind & 32 != 0 {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
@@ -843,7 +843,7 @@ fn execute_method_internal(
                 }
                 Opcode::IfNe => {
                     if frame.get_reg(insn.va) != frame.get_reg(insn.vb) {
-                        if (insn.index as usize) <= insn_idx {
+                        if insn.result_kind & 32 != 0 {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
@@ -856,7 +856,7 @@ fn execute_method_internal(
                 }
                 Opcode::IfLt => {
                     if (frame.get_reg(insn.va) as i32) < (frame.get_reg(insn.vb) as i32) {
-                        if (insn.index as usize) <= insn_idx {
+                        if insn.result_kind & 32 != 0 {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
@@ -869,7 +869,7 @@ fn execute_method_internal(
                 }
                 Opcode::IfGe => {
                     if (frame.get_reg(insn.va) as i32) >= (frame.get_reg(insn.vb) as i32) {
-                        if (insn.index as usize) <= insn_idx {
+                        if insn.result_kind & 32 != 0 {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
@@ -882,7 +882,7 @@ fn execute_method_internal(
                 }
                 Opcode::IfGt => {
                     if (frame.get_reg(insn.va) as i32) > (frame.get_reg(insn.vb) as i32) {
-                        if (insn.index as usize) <= insn_idx {
+                        if insn.result_kind & 32 != 0 {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
@@ -895,7 +895,7 @@ fn execute_method_internal(
                 }
                 Opcode::IfLe => {
                     if (frame.get_reg(insn.va) as i32) <= (frame.get_reg(insn.vb) as i32) {
-                        if (insn.index as usize) <= insn_idx {
+                        if insn.result_kind & 32 != 0 {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
@@ -909,7 +909,7 @@ fn execute_method_internal(
 
                 Opcode::IfEqz => {
                     if frame.get_reg(insn.va) == 0 {
-                        if (insn.index as usize) <= insn_idx {
+                        if insn.result_kind & 32 != 0 {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
@@ -922,7 +922,7 @@ fn execute_method_internal(
                 }
                 Opcode::IfNez => {
                     if frame.get_reg(insn.va) != 0 {
-                        if (insn.index as usize) <= insn_idx {
+                        if insn.result_kind & 32 != 0 {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
@@ -935,7 +935,7 @@ fn execute_method_internal(
                 }
                 Opcode::IfLtz => {
                     if (frame.get_reg(insn.va) as i32) < 0 {
-                        if (insn.index as usize) <= insn_idx {
+                        if insn.result_kind & 32 != 0 {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
@@ -948,7 +948,7 @@ fn execute_method_internal(
                 }
                 Opcode::IfGez => {
                     if (frame.get_reg(insn.va) as i32) >= 0 {
-                        if (insn.index as usize) <= insn_idx {
+                        if insn.result_kind & 32 != 0 {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
@@ -961,7 +961,7 @@ fn execute_method_internal(
                 }
                 Opcode::IfGtz => {
                     if (frame.get_reg(insn.va) as i32) > 0 {
-                        if (insn.index as usize) <= insn_idx {
+                        if insn.result_kind & 32 != 0 {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
@@ -974,7 +974,7 @@ fn execute_method_internal(
                 }
                 Opcode::IfLez => {
                     if (frame.get_reg(insn.va) as i32) <= 0 {
-                        if (insn.index as usize) <= insn_idx {
+                        if insn.result_kind & 32 != 0 {
                         gc_counter -= 1;
                         if gc_counter == 0 {
                             gc_counter = 1024;
