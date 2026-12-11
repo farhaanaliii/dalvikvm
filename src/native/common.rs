@@ -663,11 +663,13 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
                     }
                 }
             }
+            let e1 = f1.named_entries();
+            let e2 = f2.named_entries();
             let mut keys: std::collections::HashSet<&str> = std::collections::HashSet::new();
-            for k in f1.keys() {
+            for (k, _) in &e1 {
                 keys.insert(k.as_str());
             }
-            for k in f2.keys() {
+            for (k, _) in &e2 {
                 keys.insert(k.as_str());
             }
             keys.into_iter().all(|k| {

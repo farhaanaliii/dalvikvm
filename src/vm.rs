@@ -601,6 +601,17 @@ impl InstanceFields {
                 }
             }
         }
+        if let Some(coll) = &self.coll {
+            for (i, v) in coll.elems.iter().enumerate() {
+                out.push((format!("elem_{}", i), *v));
+            }
+            for (i, v) in coll.keys.iter().enumerate() {
+                out.push((format!("key_{}", i), *v));
+            }
+            for (i, v) in coll.vals.iter().enumerate() {
+                out.push((format!("val_{}", i), *v));
+            }
+        }
         out
     }
 
