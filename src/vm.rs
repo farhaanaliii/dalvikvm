@@ -3387,6 +3387,29 @@ impl Vm {
     }
 
     pub fn map_put(&mut self, this_id: ObjectId, key_id: ObjectId, val_id: ObjectId) -> Option<ObjectId> {
+        if let Some(found) = self.coll_string_lookup(this_id, key_id, CollKind::Map) {
+            let hash = match found {
+                Some(_) => 0,
+                None => self.heap.string_meta(key_id).expect("string key meta").1 as u32,
+            };
+            if let Some(coll) = self.heap.coll_mut(this_id) {
+                return match found {
+                    Some(idx) => {
+                        let old = coll.vals[idx];
+                        coll.vals[idx] = val_id;
+                        Some(old)
+                    }
+                    None => {
+                        let idx = coll.keys.len();
+                        coll.keys.push(key_id);
+                        coll.vals.push(val_id);
+                        coll.bucket_push(hash, idx);
+                        coll.entry_hashes.push(hash);
+                        None
+                    }
+                };
+            }
+        }
         self.ensure_map(this_id);
         self.gc_suppress += 1;
         let mut coll = self.take_coll(this_id, CollKind::Map);
@@ -3492,6 +3515,19 @@ impl Vm {
     }
 
     pub fn set_add(&mut self, this_id: ObjectId, elem_id: ObjectId) -> bool {
+        if let Some(found) = self.coll_string_lookup(this_id, elem_id, CollKind::Set) {
+            if found.is_some() {
+                return false;
+            }
+            let hash = self.heap.string_meta(elem_id).expect("string elem meta").1 as u32;
+            if let Some(coll) = self.heap.coll_mut(this_id) {
+                let idx = coll.elems.len();
+                coll.elems.push(elem_id);
+                coll.bucket_push(hash, idx);
+                coll.entry_hashes.push(hash);
+                return true;
+            }
+        }
         self.ensure_set(this_id);
         self.gc_suppress += 1;
         let mut coll = self.take_coll(this_id, CollKind::Set);
