@@ -2450,7 +2450,7 @@ fn alloc_baked_instance(vm: &mut Vm, entry: &crate::opcode::AllocEntry) -> u32 {
 }
 
 fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode) -> Result<Option<crate::opcode::TinyPlan>, String> {
-    if !code.tries.is_empty() || code.registers_size > 64 || code.insns.len() > 40 {
+    if !code.tries.is_empty() || code.registers_size > 64 || code.insns.len() > 80 {
         return Ok(None);
     }
     let needed = (code.registers_size as usize).max(pre.max_reg as usize + 2);
@@ -2464,8 +2464,8 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
     if let Some(plan) = pre.tiny_plan.get().filter(|plan| plan.generation == vm.cache_tag) {
         return Ok(if plan.supported { Some(*plan) } else { None });
     }
-    if pre.insns.is_empty() || pre.insns.len() > 8 {
-        pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 0, start: 0, slots: [u32::MAX; 8] });
+    if pre.insns.is_empty() || pre.insns.len() > 16 {
+        pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 0, start: 0, slots: [u32::MAX; 16] });
         return Ok(None);
     }
     let supported = pre.insns.iter().all(|insn| matches!(insn.opcode,
@@ -2502,7 +2502,7 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
         | Opcode::AddFloat2Addr | Opcode::SubFloat2Addr | Opcode::MulFloat2Addr | Opcode::DivFloat2Addr | Opcode::RemFloat2Addr
         | Opcode::AddDouble2Addr | Opcode::SubDouble2Addr | Opcode::MulDouble2Addr | Opcode::DivDouble2Addr | Opcode::RemDouble2Addr
         | Opcode::CmpLong | Opcode::CmplFloat | Opcode::CmpgFloat | Opcode::CmplDouble | Opcode::CmpgDouble
-        | Opcode::ArrayLength
+        | Opcode::ArrayLength | Opcode::ConstString | Opcode::ConstStringJumbo | Opcode::ConstClass | Opcode::CheckCast
         | Opcode::Goto | Opcode::Goto16 | Opcode::Goto32
         | Opcode::IfEq | Opcode::IfNe | Opcode::IfLt | Opcode::IfGe | Opcode::IfGt | Opcode::IfLe
         | Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez
@@ -2511,16 +2511,16 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
         | Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide));
     let branches_ok = pre.insns.iter().enumerate().all(|(i, insn)| {
         if matches!(insn.opcode, Opcode::IgetIfEqz | Opcode::IgetIfNez | Opcode::SgetIfEqz | Opcode::SgetIfNez) {
-            return (insn.literal as usize) > i && (insn.literal as usize) < pre.insns.len();
+            return (insn.literal as usize) < pre.insns.len();
         }
         !matches!(insn.opcode, Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 | Opcode::IfEq | Opcode::IfNe | Opcode::IfLt | Opcode::IfGe | Opcode::IfGt | Opcode::IfLe | Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez | Opcode::AddLitIfEq | Opcode::AddLitIfNe | Opcode::AddLitIfLt | Opcode::AddLitIfGe | Opcode::AddLitIfGt | Opcode::AddLitIfLe | Opcode::AddLitIfEqz | Opcode::AddLitIfNez | Opcode::AddLitIfLtz | Opcode::AddLitIfGez | Opcode::AddLitIfGtz | Opcode::AddLitIfLez)
-            || ((insn.index as usize) > i && (insn.index as usize) < pre.insns.len())
+            || ((insn.index as usize) < pre.insns.len())
     });
     if !supported || !branches_ok || !matches!(pre.insns.last().map(|i| i.opcode), Some(Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide | Opcode::IgetReturn | Opcode::SgetReturn | Opcode::ConstReturn)) {
-        pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 0, start: 0, slots: [u32::MAX; 8] });
+        pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 0, start: 0, slots: [u32::MAX; 16] });
         return Ok(None);
     }
-    let mut slots = [u32::MAX; 8];
+    let mut slots = [u32::MAX; 16];
     for (i, insn) in pre.insns.iter().enumerate() {
         if matches!(insn.opcode, Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort | Opcode::IgetIfEqz | Opcode::IgetIfNez | Opcode::IgetReturn | Opcode::IgetWide | Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide) {
             slots[i] = field_slot(vm, dex, insn.index)?;
@@ -2777,6 +2777,17 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, _code: &CodeIt
             Opcode::ArrayLength => {
                 regs[(insn.va as usize) & (N - 1)] = match vm.heap.get(regs[(insn.vb as usize) & (N - 1)]) { Some(DalvikObject::Array { data, .. }) => data.len() as u32, _ => 0 };
             }
+            Opcode::ConstString | Opcode::ConstStringJumbo => {
+                let idx = insn.index as usize;
+                let obj_id = dex.interned_string_ids.get(idx).map(|cell| cell.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0);
+                regs[(insn.va as usize) & (N - 1)] = if obj_id != 0 { obj_id } else { match const_string_cold(vm, dex, idx, insn.index) { Ok(id) => id, Err(e) => return Some(Err(e)) } };
+            }
+            Opcode::ConstClass => {
+                let idx = insn.index as usize;
+                let obj_id = dex.class_object_ids.get(idx).map(|cell| cell.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0);
+                regs[(insn.va as usize) & (N - 1)] = if obj_id != 0 { obj_id } else { match const_class_cold(vm, dex, idx, insn.index) { Ok(id) => id, Err(e) => return Some(Err(e)) } };
+            }
+            Opcode::CheckCast => {}
             Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 => insn_idx = insn.index as usize,
             Opcode::IfEq | Opcode::IfNe | Opcode::IfLt | Opcode::IfGe | Opcode::IfGt | Opcode::IfLe => {
                 let a = regs[(insn.va as usize) & (N - 1)] as i32; let b = regs[(insn.vb as usize) & (N - 1)] as i32;

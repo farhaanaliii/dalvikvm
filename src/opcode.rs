@@ -1425,7 +1425,7 @@ pub struct TinyPlan {
     pub supported: bool,
     pub bucket: u8,
     pub start: u8,
-    pub slots: [u32; 8],
+    pub slots: [u32; 16],
 }
 
 pub struct FieldSlotCell {
