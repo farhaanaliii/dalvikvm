@@ -1139,12 +1139,12 @@ fn execute_method_internal(
                 | Opcode::SgetByte
                 | Opcode::SgetChar
                 | Opcode::SgetShort => {
-                    let val = sget_value(vm, dex, insn.index)?;
+                    let val = sget_value(vm, dex, pre, insn_idx, insn.index)?;
                     frame.set_reg(insn.va, val as u32);
                 }
 
                 Opcode::SgetWide => {
-                    let val = sget_value(vm, dex, insn.index)?;
+                    let val = sget_value(vm, dex, pre, insn_idx, insn.index)?;
                     frame.set_wide(insn.va, val);
                 }
 
@@ -1155,12 +1155,12 @@ fn execute_method_internal(
                 | Opcode::SputChar
                 | Opcode::SputShort => {
                     let val = frame.get_reg(insn.va) as u64;
-                    sput_value(vm, dex, insn.index, val)?;
+                    sput_value(vm, dex, pre, insn_idx, insn.index, val)?;
                 }
 
                 Opcode::SputWide => {
                     let val = frame.get_wide(insn.va);
-                    sput_value(vm, dex, insn.index, val)?;
+                    sput_value(vm, dex, pre, insn_idx, insn.index, val)?;
                 }
 
                 Opcode::InvokeVirtual
@@ -2109,10 +2109,23 @@ fn baked_field_slot_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::Predec
 }
 
 #[inline(always)]
-fn sget_value(vm: &mut Vm, dex: &DexFile, field_idx: u32) -> Result<u64, String> {
+fn sget_value(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, field_idx: u32) -> Result<u64, String> {
+    let cell = unsafe { pre.field_slots.get_unchecked(insn_idx) };
+    if let Some(slot) = cell.load(vm.field_epoch) {
+        if slot != u32::MAX {
+            return Ok(unsafe { *vm.static_slots.get_unchecked(slot as usize) });
+        }
+    }
+    sget_value_cold(vm, dex, pre, insn_idx, field_idx)
+}
+
+#[cold]
+#[inline(never)]
+fn sget_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, field_idx: u32) -> Result<u64, String> {
     if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
         let slot = cell.load(std::sync::atomic::Ordering::Relaxed);
         if slot != u32::MAX {
+            unsafe { pre.field_slots.get_unchecked(insn_idx) }.store(vm.field_epoch, slot);
             return Ok(vm.static_slots.get(slot as usize).copied().unwrap_or(0));
         }
     }
@@ -2129,15 +2142,30 @@ fn sget_value(vm: &mut Vm, dex: &DexFile, field_idx: u32) -> Result<u64, String>
         if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
             cell.store(slot, std::sync::atomic::Ordering::Relaxed);
         }
+        unsafe { pre.field_slots.get_unchecked(insn_idx) }.store(vm.field_epoch, slot);
     }
     Ok(val)
 }
 
 #[inline(always)]
-fn sput_value(vm: &mut Vm, dex: &DexFile, field_idx: u32, val: u64) -> Result<(), String> {
+fn sput_value(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, field_idx: u32, val: u64) -> Result<(), String> {
+    let cell = unsafe { pre.field_slots.get_unchecked(insn_idx) };
+    if let Some(slot) = cell.load(vm.field_epoch) {
+        if slot != u32::MAX {
+            unsafe { *vm.static_slots.get_unchecked_mut(slot as usize) = val; }
+            return Ok(());
+        }
+    }
+    sput_value_cold(vm, dex, pre, insn_idx, field_idx, val)
+}
+
+#[cold]
+#[inline(never)]
+fn sput_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, field_idx: u32, val: u64) -> Result<(), String> {
     if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
         let slot = cell.load(std::sync::atomic::Ordering::Relaxed);
         if slot != u32::MAX {
+            unsafe { pre.field_slots.get_unchecked(insn_idx) }.store(vm.field_epoch, slot);
             if let Some(entry) = vm.static_slots.get_mut(slot as usize) {
                 *entry = val;
             }
@@ -2158,6 +2186,7 @@ fn sput_value(vm: &mut Vm, dex: &DexFile, field_idx: u32, val: u64) -> Result<()
     if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
         cell.store(slot, std::sync::atomic::Ordering::Relaxed);
     }
+    unsafe { pre.field_slots.get_unchecked(insn_idx) }.store(vm.field_epoch, slot);
     Ok(())
 }
 
@@ -2392,13 +2421,13 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                 vm.heap.set_slot_wide(obj_id, slot as usize, regs[insn.va as usize] as u64 | ((regs[insn.va as usize + 1] as u64) << 32));
             }
             Opcode::Sget | Opcode::SgetObject | Opcode::SgetBoolean | Opcode::SgetByte | Opcode::SgetChar | Opcode::SgetShort => {
-                match sget_value(vm, dex, insn.index) {
+                match sget_value(vm, dex, pre, cur_idx, insn.index) {
                     Ok(v) => regs[insn.va as usize] = v as u32,
                     Err(e) => return Some(Err(e)),
                 }
             }
             Opcode::SgetWide => {
-                match sget_value(vm, dex, insn.index) {
+                match sget_value(vm, dex, pre, cur_idx, insn.index) {
                     Ok(v) => {
                         regs[insn.va as usize] = v as u32;
                         regs[insn.va as usize + 1] = (v >> 32) as u32;
@@ -2407,14 +2436,14 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                 }
             }
             Opcode::Sput | Opcode::SputObject | Opcode::SputBoolean | Opcode::SputByte | Opcode::SputChar | Opcode::SputShort => {
-                match sput_value(vm, dex, insn.index, regs[insn.va as usize] as u64) {
+                match sput_value(vm, dex, pre, cur_idx, insn.index, regs[insn.va as usize] as u64) {
                     Ok(()) => {}
                     Err(e) => return Some(Err(e)),
                 }
             }
             Opcode::SputWide => {
                 let val = regs[insn.va as usize] as u64 | ((regs[insn.va as usize + 1] as u64) << 32);
-                match sput_value(vm, dex, insn.index, val) {
+                match sput_value(vm, dex, pre, cur_idx, insn.index, val) {
                     Ok(()) => {}
                     Err(e) => return Some(Err(e)),
                 }
