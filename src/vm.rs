@@ -399,27 +399,52 @@ impl InstanceFields {
         fields
     }
 
+    fn wrapper_layout(wide: bool) -> &'static FieldLayout {
+        static NARROW: std::sync::OnceLock<FieldLayout> = std::sync::OnceLock::new();
+        static WIDE: std::sync::OnceLock<FieldLayout> = std::sync::OnceLock::new();
+        let cell = if wide { &WIDE } else { &NARROW };
+        cell.get_or_init(|| {
+            let mut name_slots = FastHashMap::default();
+            name_slots.insert(Box::from("value"), 0);
+            if wide {
+                name_slots.insert(Box::from("value_high"), 1);
+            }
+            FieldLayout { name_slots, class_id: 0, num_slots: if wide { 2 } else { 1 } }
+        })
+    }
+
     pub fn wrapper(low: u32, high: Option<u32>) -> Self {
-        fn layout(wide: bool) -> &'static FieldLayout {
-            static NARROW: std::sync::OnceLock<FieldLayout> = std::sync::OnceLock::new();
-            static WIDE: std::sync::OnceLock<FieldLayout> = std::sync::OnceLock::new();
-            let cell = if wide { &WIDE } else { &NARROW };
-            cell.get_or_init(|| {
-                let mut name_slots = FastHashMap::default();
-                name_slots.insert(Box::from("value"), 0);
-                if wide {
-                    name_slots.insert(Box::from("value_high"), 1);
-                }
-                FieldLayout { name_slots, class_id: 0, num_slots: if wide { 2 } else { 1 } }
-            })
-        }
         let mut fields = Self::default();
-        fields.layout = Some(layout(high.is_some()));
+        fields.layout = Some(Self::wrapper_layout(high.is_some()));
         fields.set_declared(0, low);
         if let Some(high) = high {
             fields.set_declared(1, high);
         }
         fields
+    }
+
+    #[inline(always)]
+    pub fn value_field(&self) -> u32 {
+        if let Some(layout) = self.layout {
+            if std::ptr::eq(layout, Self::wrapper_layout(false)) || std::ptr::eq(layout, Self::wrapper_layout(true)) {
+                return self.declared.get_fast(0).unwrap_or(0);
+            }
+        }
+        self.get("value").copied().unwrap_or(0)
+    }
+
+    #[inline(always)]
+    pub fn wrapper_wide(&self) -> u64 {
+        if let Some(layout) = self.layout {
+            if std::ptr::eq(layout, Self::wrapper_layout(true)) {
+                let low = self.declared.get_fast(0).unwrap_or(0) as u64;
+                let high = self.declared.get_fast(1).unwrap_or(0) as u64;
+                return low | (high << 32);
+            }
+        }
+        let low = self.get("value").copied().unwrap_or(0) as u64;
+        let high = self.get("value_high").copied().unwrap_or(0) as u64;
+        low | (high << 32)
     }
 
     #[inline(always)]

@@ -367,11 +367,11 @@ fn fast_integer_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Strin
 
 fn fast_integer_compare_to(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let a = match vm.heap.get(args.first().copied().unwrap_or(0)) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as i32,
+        Some(DalvikObject::Instance { fields, .. }) => fields.value_field() as i32,
         _ => 0,
     };
     let b = match vm.heap.get(args.get(1).copied().unwrap_or(0)) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as i32,
+        Some(DalvikObject::Instance { fields, .. }) => fields.value_field() as i32,
         _ => 0,
     };
 
@@ -380,7 +380,7 @@ fn fast_integer_compare_to(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Str
 
 fn fast_integer_int_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     match vm.heap.get(args.first().copied().unwrap_or(0)) {
-        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.get("value").copied().unwrap_or(0) as u64)),
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.value_field() as u64)),
         _ => Ok(Some(0)),
     }
 }
@@ -442,39 +442,35 @@ fn fast_double_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String
 
 fn fast_wrapper_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     match vm.heap.get(args.first().copied().unwrap_or(0)) {
-        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.get("value").copied().unwrap_or(0) as u64)),
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.value_field() as u64)),
         _ => Ok(Some(0)),
     }
 }
 
 fn fast_long_long_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     match vm.heap.get(args.first().copied().unwrap_or(0)) {
-        Some(DalvikObject::Instance { fields, .. }) => {
-            let low = fields.get("value").copied().unwrap_or(0) as u64;
-            let high = fields.get("value_high").copied().unwrap_or(0) as u64;
-            Ok(Some(low | (high << 32)))
-        }
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.wrapper_wide())),
         _ => Ok(Some(0)),
     }
 }
 
 fn fast_byte_byte_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     match vm.heap.get(args.first().copied().unwrap_or(0)) {
-        Some(DalvikObject::Instance { fields, .. }) => Ok(Some((fields.get("value").copied().unwrap_or(0) as u8) as u64)),
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some((fields.value_field() as u8) as u64)),
         _ => Ok(Some(0)),
     }
 }
 
 fn fast_short_short_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     match vm.heap.get(args.first().copied().unwrap_or(0)) {
-        Some(DalvikObject::Instance { fields, .. }) => Ok(Some((fields.get("value").copied().unwrap_or(0) as i16 as u16) as u64)),
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some((fields.value_field() as i16 as u16) as u64)),
         _ => Ok(Some(0)),
     }
 }
 
 fn fast_character_char_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     match vm.heap.get(args.first().copied().unwrap_or(0)) {
-        Some(DalvikObject::Instance { fields, .. }) => Ok(Some((fields.get("value").copied().unwrap_or(0) as u16) as u64)),
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some((fields.value_field() as u16) as u64)),
         _ => Ok(Some(0)),
     }
 }
@@ -756,7 +752,7 @@ fn fast_entry_get_key(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> 
 fn fast_entry_get_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.get("value").copied().unwrap_or(0) as u64)),
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.value_field() as u64)),
         _ => Ok(Some(0)),
     }
 }
@@ -1106,7 +1102,7 @@ fn fast_character_is_whitespace(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64
 fn fast_string_builder_length(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let str_id = match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0),
+        Some(DalvikObject::Instance { fields, .. }) => fields.value_field(),
         _ => 0,
     };
     let len = vm.heap.string_meta(str_id).map(|meta| meta.0 as usize).unwrap_or(0);
@@ -1318,7 +1314,7 @@ fn fast_system_nano_time(_vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, Str
 fn fast_atomic_reference_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let val = match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0),
+        Some(DalvikObject::Instance { fields, .. }) => fields.value_field(),
         _ => 0,
     };
     Ok(Some(val as u64))
@@ -1338,7 +1334,7 @@ fn fast_atomic_reference_get_and_set(vm: &mut Vm, args: &[u32]) -> Result<Option
     let val = args.get(1).copied().unwrap_or(0);
     let mut old = 0;
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-        old = fields.get("value").copied().unwrap_or(0);
+        old = fields.value_field();
         match fields.get_mut("value") { Some(v) => *v = val, None => { fields.insert("value".to_string(), val); } }
     }
     Ok(Some(old as u64))
@@ -1350,7 +1346,7 @@ fn fast_atomic_reference_compare_and_set(vm: &mut Vm, args: &[u32]) -> Result<Op
     let update = args.get(2).copied().unwrap_or(0);
     let mut swapped = false;
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-        if fields.get("value").copied().unwrap_or(0) == expect {
+        if fields.value_field() == expect {
             match fields.get_mut("value") { Some(v) => *v = update, None => { fields.insert("value".to_string(), update); } }
             swapped = true;
         }
@@ -1432,7 +1428,7 @@ fn fast_enum_ordinal(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
 
 fn builder_value_id(vm: &Vm, this_id: u32) -> u32 {
     match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0),
+        Some(DalvikObject::Instance { fields, .. }) => fields.value_field(),
         _ => 0,
     }
 }
