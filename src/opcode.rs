@@ -1570,6 +1570,12 @@ pub fn predecode_code(insns: &[u16]) -> PredecodedCode {
         }
     }
 
+    for (i, insn) in decoded.iter_mut().enumerate() {
+        if matches!(insn.opcode, Opcode::InvokeVirtual | Opcode::InvokeSuper | Opcode::InvokeDirect | Opcode::InvokeStatic | Opcode::InvokeInterface | Opcode::InvokeVirtualRange | Opcode::InvokeSuperRange | Opcode::InvokeDirectRange | Opcode::InvokeStaticRange | Opcode::InvokeInterfaceRange) {
+            insn.vc = if insn_pcs[i] < u16::MAX as u32 { insn_pcs[i] as u16 } else { u16::MAX };
+        }
+    }
+
     let count = decoded.len();
     let static_targets = (0..count).map(|_| BakedCell::new()).collect();
     let callsite_caches = (0..count).map(|_| CallsiteCache::new()).collect();

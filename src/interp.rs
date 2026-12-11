@@ -1198,7 +1198,7 @@ fn execute_method_internal(
                         gc_counter = 1024;
                         vm.maybe_collect();
                     }
-                    frame.pc = unsafe { *pre.insn_pcs.get_unchecked(insn_idx) } as usize;
+                    frame.pc = if insn.vc != u16::MAX { insn.vc as usize } else { (unsafe { *pre.insn_pcs.get_unchecked(insn_idx) }) as usize };
                     if let Some(redirect_idx) = dispatch_invoke(vm, dex, &mut frame, pre, insn_idx, &insn)? {
                         if redirect_idx >= pre.insns.len() {
                             break;
