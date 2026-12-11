@@ -2133,7 +2133,7 @@ fn alloc_baked_instance(vm: &mut Vm, entry: &crate::opcode::AllocEntry) -> u32 {
 }
 
 fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode) -> Result<Option<crate::opcode::TinyPlan>, String> {
-    if !code.tries.is_empty() || code.registers_size > 64 || code.insns.len() > 20 {
+    if !code.tries.is_empty() || code.registers_size > 64 || code.insns.len() > 40 {
         return Ok(None);
     }
     let bucket = match code.registers_size {
@@ -2148,8 +2148,8 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
     if let Some(plan) = pre.tiny_plan.get().filter(|plan| plan.generation == vm.cache_tag) {
         return Ok(if plan.supported { Some(*plan) } else { None });
     }
-    if pre.insns.is_empty() || pre.insns.len() > 4 {
-        pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, slots: [u32::MAX; 4] });
+    if pre.insns.is_empty() || pre.insns.len() > 8 {
+        pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, slots: [u32::MAX; 8] });
         return Ok(None);
     }
     let supported = pre.insns.iter().all(|insn| matches!(insn.opcode,
@@ -2161,12 +2161,22 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
         | Opcode::IgetWide | Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte
         | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide
         | Opcode::Sget | Opcode::SgetObject | Opcode::SgetBoolean | Opcode::SgetByte | Opcode::SgetChar | Opcode::SgetShort
-        | Opcode::SgetWide | Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide));
+        | Opcode::SgetWide
+        | Opcode::Sput | Opcode::SputObject | Opcode::SputBoolean | Opcode::SputByte | Opcode::SputChar | Opcode::SputShort | Opcode::SputWide
+        | Opcode::NegInt | Opcode::NotInt | Opcode::IntToByte | Opcode::IntToChar | Opcode::IntToShort | Opcode::IntToLong | Opcode::LongToInt
+        | Opcode::AddInt | Opcode::SubInt | Opcode::MulInt | Opcode::AndInt | Opcode::OrInt | Opcode::XorInt
+        | Opcode::ShlInt | Opcode::ShrInt | Opcode::UshrInt
+        | Opcode::AddInt2Addr | Opcode::SubInt2Addr | Opcode::MulInt2Addr | Opcode::AndInt2Addr | Opcode::OrInt2Addr | Opcode::XorInt2Addr
+        | Opcode::ShlInt2Addr | Opcode::ShrInt2Addr | Opcode::UshrInt2Addr
+        | Opcode::AddIntLit16 | Opcode::RsubInt | Opcode::MulIntLit16 | Opcode::AndIntLit16 | Opcode::OrIntLit16 | Opcode::XorIntLit16
+        | Opcode::AddIntLit8 | Opcode::RsubIntLit8 | Opcode::MulIntLit8 | Opcode::AndIntLit8 | Opcode::OrIntLit8 | Opcode::XorIntLit8
+        | Opcode::ShlIntLit8 | Opcode::ShrIntLit8 | Opcode::UshrIntLit8
+        | Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide));
     if !supported || !matches!(pre.insns.last().map(|i| i.opcode), Some(Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide)) {
-        pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, slots: [u32::MAX; 4] });
+        pre.tiny_plan.store(crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, slots: [u32::MAX; 8] });
         return Ok(None);
     }
-    let mut slots = [u32::MAX; 4];
+    let mut slots = [u32::MAX; 8];
     for (i, insn) in pre.insns.iter().enumerate() {
         if matches!(insn.opcode, Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort | Opcode::IgetWide | Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide) {
             slots[i] = field_slot(vm, dex, insn.index)?;
@@ -2288,6 +2298,57 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                     Err(e) => return Some(Err(e)),
                 }
             }
+            Opcode::Sput | Opcode::SputObject | Opcode::SputBoolean | Opcode::SputByte | Opcode::SputChar | Opcode::SputShort => {
+                match sput_value(vm, dex, insn.index, regs[insn.va as usize] as u64) {
+                    Ok(()) => {}
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+            Opcode::SputWide => {
+                let val = regs[insn.va as usize] as u64 | ((regs[insn.va as usize + 1] as u64) << 32);
+                match sput_value(vm, dex, insn.index, val) {
+                    Ok(()) => {}
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+            Opcode::NegInt => regs[insn.va as usize] = (regs[insn.vb as usize] as i32).wrapping_neg() as u32,
+            Opcode::NotInt => regs[insn.va as usize] = !regs[insn.vb as usize],
+            Opcode::IntToByte => regs[insn.va as usize] = (regs[insn.vb as usize] as i32) as i8 as i32 as u32,
+            Opcode::IntToChar => regs[insn.va as usize] = (regs[insn.vb as usize] as i32) as u16 as u32,
+            Opcode::IntToShort => regs[insn.va as usize] = (regs[insn.vb as usize] as i32) as i16 as i32 as u32,
+            Opcode::IntToLong => {
+                let val = regs[insn.vb as usize] as i32 as i64 as u64;
+                regs[insn.va as usize] = val as u32;
+                regs[insn.va as usize + 1] = (val >> 32) as u32;
+            }
+            Opcode::LongToInt => regs[insn.va as usize] = regs[insn.vb as usize],
+            Opcode::AddInt => regs[insn.va as usize] = (regs[insn.vb as usize] as i32).wrapping_add(regs[insn.vc as usize] as i32) as u32,
+            Opcode::SubInt => regs[insn.va as usize] = (regs[insn.vb as usize] as i32).wrapping_sub(regs[insn.vc as usize] as i32) as u32,
+            Opcode::MulInt => regs[insn.va as usize] = (regs[insn.vb as usize] as i32).wrapping_mul(regs[insn.vc as usize] as i32) as u32,
+            Opcode::AndInt => regs[insn.va as usize] = regs[insn.vb as usize] & regs[insn.vc as usize],
+            Opcode::OrInt => regs[insn.va as usize] = regs[insn.vb as usize] | regs[insn.vc as usize],
+            Opcode::XorInt => regs[insn.va as usize] = regs[insn.vb as usize] ^ regs[insn.vc as usize],
+            Opcode::ShlInt => regs[insn.va as usize] = regs[insn.vb as usize] << (regs[insn.vc as usize] & 0x1f),
+            Opcode::ShrInt => regs[insn.va as usize] = ((regs[insn.vb as usize] as i32) >> (regs[insn.vc as usize] & 0x1f)) as u32,
+            Opcode::UshrInt => regs[insn.va as usize] = regs[insn.vb as usize] >> (regs[insn.vc as usize] & 0x1f),
+            Opcode::AddInt2Addr => regs[insn.va as usize] = (regs[insn.va as usize] as i32).wrapping_add(regs[insn.vb as usize] as i32) as u32,
+            Opcode::SubInt2Addr => regs[insn.va as usize] = (regs[insn.va as usize] as i32).wrapping_sub(regs[insn.vb as usize] as i32) as u32,
+            Opcode::MulInt2Addr => regs[insn.va as usize] = (regs[insn.va as usize] as i32).wrapping_mul(regs[insn.vb as usize] as i32) as u32,
+            Opcode::AndInt2Addr => regs[insn.va as usize] &= regs[insn.vb as usize],
+            Opcode::OrInt2Addr => regs[insn.va as usize] |= regs[insn.vb as usize],
+            Opcode::XorInt2Addr => regs[insn.va as usize] ^= regs[insn.vb as usize],
+            Opcode::ShlInt2Addr => regs[insn.va as usize] <<= regs[insn.vb as usize] & 0x1f,
+            Opcode::ShrInt2Addr => regs[insn.va as usize] = ((regs[insn.va as usize] as i32) >> (regs[insn.vb as usize] & 0x1f)) as u32,
+            Opcode::UshrInt2Addr => regs[insn.va as usize] >>= regs[insn.vb as usize] & 0x1f,
+            Opcode::AddIntLit16 | Opcode::AddIntLit8 => regs[insn.va as usize] = (regs[insn.vb as usize] as i32).wrapping_add(insn.literal as i32) as u32,
+            Opcode::RsubInt | Opcode::RsubIntLit8 => regs[insn.va as usize] = (insn.literal as i32).wrapping_sub(regs[insn.vb as usize] as i32) as u32,
+            Opcode::MulIntLit16 | Opcode::MulIntLit8 => regs[insn.va as usize] = (regs[insn.vb as usize] as i32).wrapping_mul(insn.literal as i32) as u32,
+            Opcode::AndIntLit16 | Opcode::AndIntLit8 => regs[insn.va as usize] = regs[insn.vb as usize] & insn.literal as u32,
+            Opcode::OrIntLit16 | Opcode::OrIntLit8 => regs[insn.va as usize] = regs[insn.vb as usize] | insn.literal as u32,
+            Opcode::XorIntLit16 | Opcode::XorIntLit8 => regs[insn.va as usize] = regs[insn.vb as usize] ^ insn.literal as u32,
+            Opcode::ShlIntLit8 => regs[insn.va as usize] = regs[insn.vb as usize] << ((insn.literal as u32) & 0x1f),
+            Opcode::ShrIntLit8 => regs[insn.va as usize] = ((regs[insn.vb as usize] as i32) >> ((insn.literal as u32) & 0x1f)) as u32,
+            Opcode::UshrIntLit8 => regs[insn.va as usize] = regs[insn.vb as usize] >> ((insn.literal as u32) & 0x1f),
             Opcode::ReturnVoid => return Some(Ok(0)),
             Opcode::Return | Opcode::ReturnObject => return Some(Ok(regs[insn.va as usize] as u64)),
             Opcode::ReturnWide => {

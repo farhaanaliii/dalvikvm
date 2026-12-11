@@ -1394,7 +1394,7 @@ pub struct AllocEntry {
 pub struct TinyPlan {
     pub generation: u64,
     pub supported: bool,
-    pub slots: [u32; 4],
+    pub slots: [u32; 8],
 }
 
 pub struct FieldSlotCell {
