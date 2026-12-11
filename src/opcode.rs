@@ -1549,7 +1549,11 @@ pub fn predecode_code(insns: &[u16], registers_size: u16) -> PredecodedCode {
                         decoded[i].result_kind |= match consumer.opcode {
                             Opcode::IfEqz if consumer.index != u32::MAX => 32,
                             Opcode::IfNez if consumer.index != u32::MAX => 64,
+                            Opcode::IfLtz if consumer.index != u32::MAX => 96,
                             Opcode::Return | Opcode::ReturnObject => 128,
+                            Opcode::IfGez if consumer.index != u32::MAX => 160,
+                            Opcode::IfGtz if consumer.index != u32::MAX => 192,
+                            Opcode::IfLez if consumer.index != u32::MAX => 224,
                             _ => 0,
                         };
                     }

@@ -793,6 +793,10 @@ fn execute_method_internal(
                                 let consumer_opcode = match consumer {
                                     32 => Opcode::IfEqz,
                                     64 => Opcode::IfNez,
+                                    96 => Opcode::IfLtz,
+                                    160 => Opcode::IfGez,
+                                    192 => Opcode::IfGtz,
+                                    224 => Opcode::IfLez,
                                     _ => Opcode::Return,
                                 };
                                 vm.profiler.opcode_counts[consumer_opcode as usize] += 1;
@@ -801,7 +805,7 @@ fn execute_method_internal(
                                 vm.return_val = vm.return_val as u32 as u64;
                                 return Ok(vm.return_val);
                             }
-                            let taken = if consumer == 32 { vm.return_val as u32 == 0 } else { vm.return_val as u32 != 0 };
+                            let taken = match consumer { 32 => vm.return_val as u32 == 0, 64 => vm.return_val as u32 != 0, 96 => (vm.return_val as i32) < 0, 160 => (vm.return_val as i32) >= 0, 192 => (vm.return_val as i32) > 0, _ => (vm.return_val as i32) <= 0 };
                             if taken {
                                 insn_idx = unsafe { pre.insns.get_unchecked(insn_idx + 2) }.index as usize;
                             } else {
@@ -1354,6 +1358,10 @@ fn execute_method_internal(
                                 let consumer_opcode = match consumer {
                                     32 => Opcode::IfEqz,
                                     64 => Opcode::IfNez,
+                                    96 => Opcode::IfLtz,
+                                    160 => Opcode::IfGez,
+                                    192 => Opcode::IfGtz,
+                                    224 => Opcode::IfLez,
                                     _ => Opcode::Return,
                                 };
                                 vm.profiler.opcode_counts[consumer_opcode as usize] += 1;
@@ -1362,7 +1370,7 @@ fn execute_method_internal(
                                 vm.return_val = vm.return_val as u32 as u64;
                                 return Ok(vm.return_val);
                             }
-                            let taken = if consumer == 32 { vm.return_val as u32 == 0 } else { vm.return_val as u32 != 0 };
+                            let taken = match consumer { 32 => vm.return_val as u32 == 0, 64 => vm.return_val as u32 != 0, 96 => (vm.return_val as i32) < 0, 160 => (vm.return_val as i32) >= 0, 192 => (vm.return_val as i32) > 0, _ => (vm.return_val as i32) <= 0 };
                             if taken {
                                 insn_idx = unsafe { pre.insns.get_unchecked(insn_idx + 2) }.index as usize;
                             } else {
@@ -3033,7 +3041,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                         return Some(Ok(vm.return_val as u32 as u64));
                     }
                     if consumer != 0 {
-                        let taken = if consumer == 32 { vm.return_val as u32 == 0 } else { vm.return_val as u32 != 0 };
+                        let taken = match consumer { 32 => vm.return_val as u32 == 0, 64 => vm.return_val as u32 != 0, 96 => (vm.return_val as i32) < 0, 160 => (vm.return_val as i32) >= 0, 192 => (vm.return_val as i32) > 0, _ => (vm.return_val as i32) <= 0 };
                         insn_idx = if taken { unsafe { pre.insns.get_unchecked(cur_idx + 2) }.index as usize } else { cur_idx + 3 };
                         continue;
                     }
