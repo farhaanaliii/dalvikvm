@@ -161,6 +161,42 @@ pub fn invoke_instance_method(
     invoke_instance_method_sig(vm, this_id, method_name, args, None)
 }
 
+fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::CallbackTarget, method_name: &str, signature: Option<&str>, args_len: usize, full_args: &[u32]) -> Option<Result<u64, String>> {
+    match target {
+        crate::vm::CallbackTarget::Fast(f) => {
+            let f = *f;
+            if vm.profiling {
+                vm.profiler.callback_fast_hits += 1;
+            }
+            Some(match f(vm, full_args) {
+                Ok(Some(v)) => Ok(v),
+                Ok(None) => Ok(0),
+                Err(e) => Err(e),
+            })
+        }
+        crate::vm::CallbackTarget::Native(nat_class, route) => {
+            if vm.profiling {
+                vm.profiler.callback_native_calls += 1;
+            }
+            Some(match crate::native::invoke_native_routed(vm, nat_class, method_name, "", signature, false, full_args, *route) {
+                Ok(Some(v)) => Ok(v),
+                Ok(None) => Ok(0),
+                Err(e) => Err(e),
+            })
+        }
+        crate::vm::CallbackTarget::Dex { dex, code, proto, param_slots, class_name: cached_class } => {
+            if *param_slots as usize == args_len {
+                if vm.profiling {
+                    vm.profiler.callback_dex_calls += 1;
+                }
+                Some(execute_method(vm, dex, cached_class, method_name, proto, code, full_args))
+            } else {
+                None
+            }
+        }
+    }
+}
+
 pub fn invoke_instance_method_sig(
     vm: &mut Vm,
     this_id: u32,
@@ -170,6 +206,29 @@ pub fn invoke_instance_method_sig(
 ) -> Result<u64, String> {
     if vm.profiling {
         vm.profiler.callback_invocations += 1;
+    }
+
+    let receiver_word = vm.heap.receiver_word(this_id);
+    let early_class_id = receiver_word as u32;
+    if early_class_id != 0 && receiver_word >> 32 & 1 == 0 {
+        let key = callback_key(early_class_id, method_name, signature);
+        if let Some(target) = callback_lookup(vm, key, early_class_id, method_name, signature) {
+            let mut buf = [0u32; 16];
+            let mut vec;
+            let full_args: &[u32] = if args.len() < 16 {
+                buf[0] = this_id;
+                buf[1..=args.len()].copy_from_slice(args);
+                &buf[..=args.len()]
+            } else {
+                vec = Vec::with_capacity(args.len() + 1);
+                vec.push(this_id);
+                vec.extend_from_slice(args);
+                &vec
+            };
+            if let Some(res) = execute_callback_target(vm, target, method_name, signature, args.len(), full_args) {
+                return res;
+            }
+        }
     }
 
     let class_name = match vm.heap.get(this_id) {
@@ -244,36 +303,8 @@ pub fn invoke_instance_method_sig(
     let callback_cache_key = callback_key(callback_class_id, method_name, signature);
     if callback_class_id != 0 {
         if let Some(target) = callback_lookup(vm, callback_cache_key, callback_class_id, method_name, signature) {
-            match target {
-                crate::vm::CallbackTarget::Fast(f) => {
-                    let f = *f;
-                    if vm.profiling {
-                        vm.profiler.callback_fast_hits += 1;
-                    }
-                    match f(vm, full_args) {
-                        Ok(Some(v)) => return Ok(v),
-                        Ok(None) => return Ok(0),
-                        Err(e) => return Err(e),
-                    }
-                }
-                crate::vm::CallbackTarget::Native(nat_class, route) => {
-                    if vm.profiling {
-                        vm.profiler.callback_native_calls += 1;
-                    }
-                    match crate::native::invoke_native_routed(vm, nat_class, method_name, "", signature, false, full_args, *route) {
-                        Ok(Some(v)) => return Ok(v),
-                        Ok(None) => return Ok(0),
-                        Err(e) => return Err(e),
-                    }
-                }
-                crate::vm::CallbackTarget::Dex { dex, code, proto, param_slots, class_name: cached_class } => {
-                    if *param_slots as usize == args.len() {
-                        if vm.profiling {
-                            vm.profiler.callback_dex_calls += 1;
-                        }
-                        return execute_method(vm, dex, cached_class, method_name, proto, code, full_args);
-                    }
-                }
+            if let Some(res) = execute_callback_target(vm, target, method_name, signature, args.len(), full_args) {
+                return res;
             }
         }
     }
