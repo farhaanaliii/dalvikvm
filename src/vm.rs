@@ -3364,6 +3364,9 @@ impl Vm {
         if a == 0 || b == 0 {
             return false;
         }
+        if let (Some(DalvikObject::String(x)), Some(DalvikObject::String(y))) = (self.heap.get(a), self.heap.get(b)) {
+            return x == y;
+        }
         if self.heap.get_string(a).is_some() || self.heap.get_string(b).is_some() {
             return crate::native::common::objects_equal_heap(&self.heap, a, b);
         }
