@@ -1236,6 +1236,11 @@ impl Heap {
         Some(obj)
     }
 
+    #[inline(always)]
+    pub fn string_ascii_cached(&self, id: ObjectId) -> Option<bool> {
+        self.string_meta.get(id as usize).copied().flatten().map(|meta| meta.2)
+    }
+
     pub fn string_meta(&mut self, id: ObjectId) -> Option<(u32, i32, bool)> {
         if let Some(meta) = self.string_meta.get(id as usize).copied().flatten() {
             return Some(meta);

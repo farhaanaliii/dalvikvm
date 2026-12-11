@@ -843,7 +843,7 @@ fn fast_string_char_at(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String>
     let this_id = args.first().copied().unwrap_or(0);
     let idx = args.get(1).copied().unwrap_or(0) as i32;
     let s = vm.heap.get_string(this_id).unwrap_or("");
-    if idx >= 0 && (idx as usize) < s.len() && s.as_bytes()[..=idx as usize].is_ascii() {
+    if idx >= 0 && (idx as usize) < s.len() && (vm.heap.string_ascii_cached(this_id) == Some(true) || s.as_bytes()[..=idx as usize].is_ascii()) {
         return Ok(Some(s.as_bytes()[idx as usize] as u64));
     }
     if idx < 0 {
@@ -859,7 +859,7 @@ fn fast_string_code_point_at(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, S
     let this_id = args.first().copied().unwrap_or(0);
     let idx = args.get(1).copied().unwrap_or(0) as i32;
     let s = vm.heap.get_string(this_id).unwrap_or("");
-    if idx >= 0 && (idx as usize) < s.len() && s.as_bytes()[..=idx as usize].is_ascii() {
+    if idx >= 0 && (idx as usize) < s.len() && (vm.heap.string_ascii_cached(this_id) == Some(true) || s.as_bytes()[..=idx as usize].is_ascii()) {
         return Ok(Some(s.as_bytes()[idx as usize] as u64));
     }
     if idx < 0 {
@@ -892,7 +892,7 @@ fn fast_string_starts_with(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Str
         (Some(s), Some(pre)) => {
             if offset < 0 {
                 false
-            } else if s.is_ascii() && pre.is_ascii() {
+            } else if vm.heap.string_ascii_cached(this_id).unwrap_or_else(|| s.is_ascii()) && vm.heap.string_ascii_cached(prefix_id).unwrap_or_else(|| pre.is_ascii()) {
                 s.get(offset as usize..).map_or(false, |tail| tail.starts_with(pre))
             } else {
                 let units: Vec<u16> = s.encode_utf16().collect();
