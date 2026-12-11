@@ -242,7 +242,6 @@ pub struct CollState {
     pub buckets: FastHashMap<u32, Vec<usize>>,
     pub entry_hashes: Vec<u32>,
     pub repair_cursor: usize,
-    pub miss_hashes: FastHashSet<u32>,
     pub drift_prone: bool,
     pub weak_keys: bool,
 }
@@ -262,7 +261,6 @@ impl CollState {
         self.buckets.clear();
         self.entry_hashes.clear();
         self.repair_cursor = 0;
-        self.miss_hashes.clear();
     }
 
     pub fn rebuild_buckets(&mut self) {
@@ -713,7 +711,6 @@ impl InstanceFields {
             coll.vals.clear();
             coll.buckets.clear();
             coll.entry_hashes.clear();
-            coll.miss_hashes.clear();
         }
     }
 
@@ -1730,15 +1727,7 @@ impl CollState {
         if self.sorted {
             return self.map_sorted_index(vm, key);
         }
-        if let Some(idx) = self.map_get_index(vm, key) {
-            return Some(idx);
-        }
-        let hash = self.map_hash_key(vm, key);
-        if self.miss_hashes.contains(&hash) {
-            return None;
-        }
-        self.miss_hashes.insert(hash);
-        None
+        self.map_get_index(vm, key)
     }
 
     fn map_insert_new(&mut self, vm: &mut Vm, key: u32, val: u32) -> usize {
@@ -1766,7 +1755,6 @@ impl CollState {
     }
 
     pub fn map_put_state(&mut self, vm: &mut Vm, key: u32, val: u32) -> (Option<u32>, usize) {
-        self.miss_hashes.clear();
         let result = if let Some(idx) = self.map_find_index(vm, key) {
             let old = self.vals[idx];
             self.vals[idx] = val;
@@ -1779,7 +1767,6 @@ impl CollState {
     }
 
     pub fn map_append_exact(&mut self, vm: &mut Vm, key: u32, val: u32) {
-        self.miss_hashes.clear();
         if self.sorted {
             if let Some(idx) = self.map_sorted_index(vm, key) {
                 self.vals[idx] = val;
@@ -1797,7 +1784,6 @@ impl CollState {
     }
 
     pub fn map_put_if_absent_state(&mut self, vm: &mut Vm, key: u32, val: u32) -> (Option<u32>, Option<usize>) {
-        self.miss_hashes.clear();
         let result = if let Some(idx) = self.map_find_index(vm, key) {
             (Some(self.vals[idx]), None)
         } else {
@@ -1808,7 +1794,6 @@ impl CollState {
     }
 
     pub fn map_remove_state(&mut self, vm: &mut Vm, key: u32) -> (Option<u32>, Option<usize>) {
-        self.miss_hashes.clear();
         let result = if let Some(idx) = self.map_find_index(vm, key) {
             let old_val = self.vals[idx];
             if self.sorted {
@@ -1850,7 +1835,6 @@ impl CollState {
         self.buckets.clear();
         self.entry_hashes.clear();
         self.repair_cursor = 0;
-        self.miss_hashes.clear();
     }
 }
 
@@ -1922,15 +1906,7 @@ impl CollState {
         if self.sorted {
             return self.set_sorted_index(vm, elem);
         }
-        if let Some(idx) = self.set_get_index(vm, elem) {
-            return Some(idx);
-        }
-        let hash = self.set_hash_elem(vm, elem);
-        if self.miss_hashes.contains(&hash) {
-            return None;
-        }
-        self.miss_hashes.insert(hash);
-        None
+        self.set_get_index(vm, elem)
     }
 
     fn set_insert_new(&mut self, vm: &mut Vm, elem: u32) -> usize {
@@ -1956,7 +1932,6 @@ impl CollState {
     }
 
     pub fn set_add_state(&mut self, vm: &mut Vm, elem: u32) -> (bool, usize) {
-        self.miss_hashes.clear();
         let result = if let Some(idx) = self.set_find_index(vm, elem) {
             (false, idx)
         } else {
@@ -1967,7 +1942,6 @@ impl CollState {
     }
 
     pub fn set_extend_exact_state(&mut self, vm: &mut Vm, elems: &[u32]) {
-        self.miss_hashes.clear();
         for &elem in elems {
             if self.sorted {
                 if self.set_sorted_index(vm, elem).is_none() {
@@ -1984,7 +1958,6 @@ impl CollState {
     }
 
     pub fn set_remove_state(&mut self, vm: &mut Vm, elem: u32) -> (bool, Option<usize>) {
-        self.miss_hashes.clear();
         let result = if let Some(idx) = self.set_find_index(vm, elem) {
             if self.sorted {
                 self.elems.remove(idx);
@@ -2022,7 +1995,6 @@ impl CollState {
         self.buckets.clear();
         self.entry_hashes.clear();
         self.repair_cursor = 0;
-        self.miss_hashes.clear();
     }
 }
 
@@ -3002,7 +2974,6 @@ impl Vm {
                         coll.vals.truncate(write);
                         coll.entry_hashes.truncate(write);
                         coll.rebuild_buckets();
-                        coll.miss_hashes.clear();
                     }
                 }
             }
@@ -3074,7 +3045,6 @@ impl Vm {
             coll.entry_hashes = coll.keys.clone().iter().map(|&key| coll.map_hash_key(self, key)).collect();
             self.gc_suppress -= 1;
             coll.rebuild_buckets();
-            coll.miss_hashes.clear();
         }
         self.put_coll(id, coll);
     }
@@ -3101,7 +3071,6 @@ impl Vm {
             coll.entry_hashes = coll.elems.clone().iter().map(|&elem| coll.set_hash_elem(self, elem)).collect();
             self.gc_suppress -= 1;
             coll.rebuild_buckets();
-            coll.miss_hashes.clear();
         }
         self.put_coll(id, coll);
     }
@@ -3370,7 +3339,6 @@ impl Vm {
             coll.entry_hashes.remove(idx);
         }
         coll.rebuild_buckets();
-        coll.miss_hashes.clear();
         Some(elem)
     }
 
