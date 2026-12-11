@@ -13,6 +13,54 @@ pub mod util;
 pub use common::objects_equal;
 pub use fast::FastNativeFn;
 
+pub type NativeHandlerFn = for<'a, 'b> fn(&mut NativeContext<'a, 'b>, u8) -> Option<Result<Option<u64>, String>>;
+
+fn lang_handler(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
+    lang::invoke(ctx, sub).or_else(|| if ctx.class == "java/lang/Iterable" { util::invoke(ctx, 0) } else { None })
+}
+
+fn util_handler(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
+    util::invoke(ctx, sub)
+}
+
+fn io_handler(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
+    io::invoke(ctx, sub)
+}
+
+fn nio_handler(ctx: &mut NativeContext, _sub: u8) -> Option<Result<Option<u64>, String>> {
+    nio::invoke(ctx)
+}
+
+fn security_handler(ctx: &mut NativeContext, _sub: u8) -> Option<Result<Option<u64>, String>> {
+    security::invoke(ctx)
+}
+
+fn net_handler(ctx: &mut NativeContext, _sub: u8) -> Option<Result<Option<u64>, String>> {
+    net::invoke(ctx)
+}
+
+fn text_handler(ctx: &mut NativeContext, _sub: u8) -> Option<Result<Option<u64>, String>> {
+    text::invoke(ctx)
+}
+
+fn math_handler(ctx: &mut NativeContext, _sub: u8) -> Option<Result<Option<u64>, String>> {
+    math::invoke(ctx)
+}
+
+pub fn native_handler(route: u8) -> Option<NativeHandlerFn> {
+    match route & 0x0f {
+        1 => Some(lang_handler),
+        2 => Some(util_handler),
+        3 => Some(io_handler),
+        4 => Some(nio_handler),
+        5 => Some(security_handler),
+        6 => Some(net_handler),
+        7 => Some(text_handler),
+        8 => Some(math_handler),
+        _ => None,
+    }
+}
+
 use context::NativeContext;
 use crate::vm::{ArrayData, DalvikObject, Vm};
 
@@ -126,6 +174,20 @@ pub fn invoke_native_routed(
     args: &[u32],
     route: u8,
 ) -> Result<Option<u64>, String> {
+    invoke_native_handled(vm, class_name, method_name, shorty, sig, is_static, args, native_handler(route), route >> 4)
+}
+
+pub fn invoke_native_handled(
+    vm: &mut Vm,
+    class_name: &str,
+    method_name: &str,
+    shorty: &str,
+    sig: Option<&str>,
+    is_static: bool,
+    args: &[u32],
+    handler: Option<NativeHandlerFn>,
+    sub: u8,
+) -> Result<Option<u64>, String> {
     let clean_class = common::clean_class_name(class_name);
     if vm.profiling {
         vm.profiler.native_invocations += 1;
@@ -133,17 +195,9 @@ pub fn invoke_native_routed(
     }
     let mut ctx = NativeContext::new(vm, clean_class, method_name, shorty, sig, is_static, args);
 
-    let sub = route >> 4;
-    let result = match route & 0x0f {
-        1 => lang::invoke(&mut ctx, sub).or_else(|| if clean_class == "java/lang/Iterable" { util::invoke(&mut ctx, 0) } else { None }),
-        2 => util::invoke(&mut ctx, sub),
-        3 => io::invoke(&mut ctx, sub),
-        4 => nio::invoke(&mut ctx),
-        5 => security::invoke(&mut ctx),
-        6 => net::invoke(&mut ctx),
-        7 => text::invoke(&mut ctx),
-        8 => math::invoke(&mut ctx),
-        _ => None,
+    let result = match handler {
+        Some(handler) => handler(&mut ctx, sub),
+        None => None,
     };
 
     if let Some(res) = result {

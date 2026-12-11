@@ -174,11 +174,11 @@ fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::CallbackTarg
                 Err(e) => Err(e),
             })
         }
-        crate::vm::CallbackTarget::Native(nat_class, route) => {
+        crate::vm::CallbackTarget::Native(nat_class, handler, sub) => {
             if vm.profiling {
                 vm.profiler.callback_native_calls += 1;
             }
-            Some(match crate::native::invoke_native_routed(vm, nat_class, method_name, "", signature, false, full_args, *route) {
+            Some(match crate::native::invoke_native_handled(vm, nat_class, method_name, "", signature, false, full_args, *handler, *sub) {
                 Ok(Some(v)) => Ok(v),
                 Ok(None) => Ok(0),
                 Err(e) => Err(e),
@@ -327,7 +327,7 @@ pub fn invoke_instance_method_sig(
                 vm.profiler.callback_native_calls += 1;
             }
             let route = crate::native::native_route(crate::native::common::clean_class_name(&nat_class));
-            callback_insert(vm, callback_cache_key, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Native(nat_class.clone(), route));
+            callback_insert(vm, callback_cache_key, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Native(nat_class.clone(), crate::native::native_handler(route), route >> 4));
 
             match crate::native::invoke_native_routed(vm, &nat_class, method_name, "", signature, false, full_args, route) {
                 Ok(Some(v)) => return Ok(v),
@@ -2739,12 +2739,14 @@ impl<'a> CallArgs<'a> {
 
 fn bake_native(nat_class: &str, method: &str, shorty: &str, sig: Option<&str>, is_static: bool) -> crate::vm::NativeBaked {
     let clean = crate::native::common::clean_class_name(nat_class);
+    let route = crate::native::native_route(clean);
     crate::vm::NativeBaked {
         class: crate::vm::intern_class_name(clean),
         method: crate::vm::intern_string(method),
         shorty: crate::vm::intern_string(shorty),
         sig: sig.map(crate::vm::intern_string),
-        route: crate::native::native_route(clean),
+        handler: crate::native::native_handler(route),
+        sub: route >> 4,
         is_static,
     }
 }
@@ -2818,7 +2820,7 @@ fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, Strin
             }
             vm.update_top_pc(call.frame.pc);
             let mut args_buf = [0u32; 5];
-            match crate::native::invoke_native_routed(vm, &baked.class, &baked.method, &baked.shorty, baked.sig.as_deref(), baked.is_static, call.args.as_slice(&mut args_buf), baked.route) {
+            match crate::native::invoke_native_handled(vm, &baked.class, &baked.method, &baked.shorty, baked.sig.as_deref(), baked.is_static, call.args.as_slice(&mut args_buf), baked.handler, baked.sub) {
                 Ok(res) => {
                     if let Some(val) = res {
                         vm.return_val = val;

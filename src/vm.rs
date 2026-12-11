@@ -2146,7 +2146,8 @@ pub struct NativeBaked {
     pub method: Arc<str>,
     pub shorty: Arc<str>,
     pub sig: Option<Arc<str>>,
-    pub route: u8,
+    pub handler: Option<crate::native::NativeHandlerFn>,
+    pub sub: u8,
     pub is_static: bool,
 }
 
@@ -2169,7 +2170,7 @@ pub struct InlineCacheEntry {
 #[derive(Clone)]
 pub enum CallbackTarget {
     Fast(crate::native::FastNativeFn),
-    Native(Arc<str>, u8),
+    Native(Arc<str>, Option<crate::native::NativeHandlerFn>, u8),
     Dex {
         dex: Arc<DexFile>,
         code: Arc<CodeItem>,
