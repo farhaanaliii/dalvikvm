@@ -1218,15 +1218,10 @@ fn execute_method_internal(
                         0
                     };
 
-                    if val == 0 && slot == u32::MAX {
+                    if slot == u32::MAX {
                         if let Some((_, _, field_name)) = dex.get_field(insn.index) {
                             if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
-                                if let Some(&fval) = fields.get(field_name) {
-                                    val = fval;
-                                    if slot != u32::MAX {
-                                        vm.heap.set_slot(obj_id, slot as usize, val);
-                                    }
-                                }
+                                val = fields.get(field_name).copied().unwrap_or(0);
                             }
                         }
                     }
@@ -2014,7 +2009,14 @@ fn baked_field_slot(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedC
     if let Some(slot) = cell.load(vm.field_epoch) {
         return Ok(slot);
     }
+    baked_field_slot_cold(vm, dex, pre, insn_idx, insn)
+}
+
+#[cold]
+#[inline(never)]
+fn baked_field_slot_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Result<u32, String> {
     let slot = field_slot(vm, dex, insn.index)?;
+    let cell = unsafe { pre.field_slots.get_unchecked(insn_idx) };
     cell.store(vm.field_epoch, slot);
     Ok(slot)
 }
