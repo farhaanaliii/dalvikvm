@@ -44,7 +44,7 @@ fn test_exception_formatting_with_cause_chain() {
     let mut vm = Vm::new();
     
     // Cause stack
-    vm.push_frame("Ljava/io/FileInputStream;", "open", 0);
+    vm.push_frame("Ljava/io/FileInputStream;", "open", 0, 0, 0);
     vm.update_top_pc(12);
     let cause_msg = vm.heap.alloc_string("file not found");
     let mut cause_fields = dalvikvm::fast_hash::FastHashMap::default();
@@ -57,7 +57,7 @@ fn test_exception_formatting_with_cause_chain() {
     vm.pop_frame();
 
     // Outer exception stack
-    vm.push_frame("Lcom/android/apksigner/ApkSignerTool;", "main", 0);
+    vm.push_frame("Lcom/android/apksigner/ApkSignerTool;", "main", 0, 0, 0);
     vm.update_top_pc(88);
     let outer_msg = vm.heap.alloc_string("failed to sign");
     let mut outer_fields = dalvikvm::fast_hash::FastHashMap::default();

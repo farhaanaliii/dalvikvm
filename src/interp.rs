@@ -581,38 +581,14 @@ fn execute_method_internal(
 
                 Opcode::ConstString | Opcode::ConstStringJumbo => {
                     let idx = insn.index as usize;
-                    let mut obj_id = if let Some(cell) = dex.interned_string_ids.get(idx) {
-                        cell.load(std::sync::atomic::Ordering::Relaxed)
-                    } else {
-                        0
-                    };
-                    if obj_id == 0 {
-                        let text = dex.get_string(insn.index)
-                            .ok_or_else(|| format!("Invalid string index {}", insn.index))?;
-                        obj_id = vm.get_or_create_interned_string(text);
-                        if let Some(cell) = dex.interned_string_ids.get(idx) {
-                            cell.store(obj_id, std::sync::atomic::Ordering::Relaxed);
-                        }
-                    }
-                    frame.set_reg(insn.va, obj_id);
+                    let obj_id = dex.interned_string_ids.get(idx).map(|cell| cell.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0);
+                    frame.set_reg(insn.va, if obj_id != 0 { obj_id } else { const_string_cold(vm, dex, idx, insn.index)? });
                 }
 
                 Opcode::ConstClass => {
                     let idx = insn.index as usize;
-                    let mut obj_id = if let Some(cell) = dex.class_object_ids.get(idx) {
-                        cell.load(std::sync::atomic::Ordering::Relaxed)
-                    } else {
-                        0
-                    };
-                    if obj_id == 0 {
-                        let class_str = dex.get_type_name(insn.index)
-                            .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
-                        obj_id = vm.get_or_create_class_object(class_str);
-                        if let Some(cell) = dex.class_object_ids.get(idx) {
-                            cell.store(obj_id, std::sync::atomic::Ordering::Relaxed);
-                        }
-                    }
-                    frame.set_reg(insn.va, obj_id);
+                    let obj_id = dex.class_object_ids.get(idx).map(|cell| cell.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0);
+                    frame.set_reg(insn.va, if obj_id != 0 { obj_id } else { const_class_cold(vm, dex, idx, insn.index)? });
                 }
 
                 Opcode::MonitorEnter => vm.monitor_enter(frame.get_reg(insn.va)),
@@ -724,112 +700,15 @@ fn execute_method_internal(
                     }
                 }
 
-                Opcode::FillArrayData => {
-                    let arr_id = frame.get_reg(insn.va);
-                    let table_pc = (pre.insn_pcs[insn_idx] as i64 + insn.literal) as usize;
-                    if table_pc + 4 <= frame.code.insns.len() {
-                        let _elem_width = frame.code.insns[table_pc + 1] as usize;
-                        let size = (frame.code.insns[table_pc + 2] as u32
-                            | ((frame.code.insns[table_pc + 3] as u32) << 16)) as usize;
-                        let data_start = table_pc + 4;
-                        if let Some(DalvikObject::Array { data, .. }) = vm.heap.get_mut(arr_id) {
-                            match data {
-                                ArrayData::Int(v) => {
-                                    for (i, item) in v.iter_mut().enumerate().take(size) {
-                                        let low = frame.code.insns[data_start + i * 2] as u32;
-                                        let high = frame.code.insns[data_start + i * 2 + 1] as u32;
-                                        *item = (low | (high << 16)) as i32;
-                                    }
-                                }
-                                ArrayData::Byte(v) => {
-                                    for i in 0..size {
-                                        let unit = frame.code.insns[data_start + i / 2];
-                                        let byte = if i % 2 == 0 { unit & 0xff } else { unit >> 8 };
-                                        if i < v.len() {
-                                            v[i] = byte as u8 as i8;
-                                        }
-                                    }
-                                }
-                                ArrayData::Boolean(v) => {
-                                    for i in 0..size {
-                                        let unit = frame.code.insns[data_start + i / 2];
-                                        let byte = if i % 2 == 0 { unit & 0xff } else { unit >> 8 };
-                                        if i < v.len() {
-                                            v[i] = byte as u8;
-                                        }
-                                    }
-                                }
-                                ArrayData::Char(v) => {
-                                    for (i, item) in v.iter_mut().enumerate().take(size) {
-                                        *item = frame.code.insns[data_start + i];
-                                    }
-                                }
-                                ArrayData::Short(v) => {
-                                    for (i, item) in v.iter_mut().enumerate().take(size) {
-                                        *item = frame.code.insns[data_start + i] as i16;
-                                    }
-                                }
-                                ArrayData::Float(v) => {
-                                    for (i, item) in v.iter_mut().enumerate().take(size) {
-                                        let low = frame.code.insns[data_start + i * 2] as u32;
-                                        let high = frame.code.insns[data_start + i * 2 + 1] as u32;
-                                        *item = f32::from_bits(low | (high << 16));
-                                    }
-                                }
-                                ArrayData::Long(v) => {
-                                    for (i, item) in v.iter_mut().enumerate().take(size) {
-                                        let mut bits = 0u64;
-                                        for k in 0..4 {
-                                            bits |= (frame.code.insns[data_start + i * 4 + k] as u64) << (16 * k);
-                                        }
-                                        *item = bits as i64;
-                                    }
-                                }
-                                ArrayData::Double(v) => {
-                                    for (i, item) in v.iter_mut().enumerate().take(size) {
-                                        let mut bits = 0u64;
-                                        for k in 0..4 {
-                                            bits |= (frame.code.insns[data_start + i * 4 + k] as u64) << (16 * k);
-                                        }
-                                        *item = f64::from_bits(bits);
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
+                Opcode::FillArrayData => fill_array_data_cold(vm, &frame, pre, insn_idx, insn),
 
-                Opcode::Throw => {
-                    let ex_id = frame.get_reg(insn.va);
-                    let pc_before = pre.insn_pcs[insn_idx] as usize;
-                    vm.update_top_pc(pc_before);
-                    vm.caught_exception = Some(ex_id);
-                    vm.record_exception_trace(ex_id);
-                    let (ex_class, msg) = match vm.heap.get(ex_id) {
-                        Some(DalvikObject::Instance { class_name, fields }) => {
-                            let m = fields.get("detailMessage")
-                                .or_else(|| fields.get("message"))
-                                .and_then(|&mid| vm.heap.get_string(mid))
-                                .unwrap_or("")
-                                .to_string();
-                            (class_name.clone(), m)
-                        }
-                        _ => (crate::vm::intern_class_name("Ljava/lang/Throwable;"), String::new()),
-                    };
-
-                    if let Some(target_pc) = find_catch_handler(dex, frame.code, pc_before, &ex_class) {
-                        insn_idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
+                Opcode::Throw => match throw_cold(vm, dex, &frame, pre, insn_idx, insn) {
+                    Ok(idx) => {
+                        insn_idx = idx;
                         continue;
                     }
-
-                    let formatted = vm.format_exception(ex_id);
-                    return Err(if !formatted.is_empty() {
-                        formatted
-                    } else {
-                        format!("{}: {} at {}.{} (pc {})\n{}", clean_class_name(&ex_class).replace('/', "."), msg, frame.class_name, frame.method_name, pc_before, vm.format_stack_trace())
-                    });
-                }
+                    Err(e) => return Err(e),
+                },
 
                 Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 => {
                     if (insn.index as usize) <= insn_idx {
@@ -843,55 +722,9 @@ fn execute_method_internal(
                     continue;
                 }
 
-                Opcode::PackedSwitch => {
-                    let test_val = frame.get_reg(insn.va) as i32;
-                    let table_pc = (pre.insn_pcs[insn_idx] as i64 + insn.literal) as usize;
-                    let size = frame.code.insns[table_pc + 1] as usize;
-                    let low = (frame.code.insns[table_pc + 2] as u32
-                        | ((frame.code.insns[table_pc + 3] as u32) << 16)) as i32;
-                    let target_offset = if test_val >= low && test_val < low + (size as i32) {
-                        let idx = (test_val - low) as usize;
-                        let t_low = frame.code.insns[table_pc + 4 + idx * 2] as u32;
-                        let t_high = frame.code.insns[table_pc + 4 + idx * 2 + 1] as u32;
-                        (t_low | (t_high << 16)) as i32
-                    } else {
-                        0
-                    };
-                    if target_offset != 0 {
-                        let target_pc = (pre.insn_pcs[insn_idx] as i64 + target_offset as i64) as usize;
-                        insn_idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
-                        continue;
-                    }
-                }
-
-                Opcode::SparseSwitch => {
-                    let test_val = frame.get_reg(insn.va) as i32;
-                    let table_pc = (pre.insn_pcs[insn_idx] as i64 + insn.literal) as usize;
-                    let size = frame.code.insns[table_pc + 1] as usize;
-                    let keys_start = table_pc + 2;
-                    let targets_start = keys_start + size * 2;
-                    let mut matched_target = None;
-                    let mut lo = 0usize;
-                    let mut hi = size;
-                    while lo < hi {
-                        let mid = lo + (hi - lo) / 2;
-                        let k_low = frame.code.insns[keys_start + mid * 2] as u32;
-                        let k_high = frame.code.insns[keys_start + mid * 2 + 1] as u32;
-                        let key = (k_low | (k_high << 16)) as i32;
-                        if key == test_val {
-                            let t_low = frame.code.insns[targets_start + mid * 2] as u32;
-                            let t_high = frame.code.insns[targets_start + mid * 2 + 1] as u32;
-                            matched_target = Some((t_low | (t_high << 16)) as i32);
-                            break;
-                        } else if key < test_val {
-                            lo = mid + 1;
-                        } else {
-                            hi = mid;
-                        }
-                    }
-                    if let Some(target_offset) = matched_target {
-                        let target_pc = (pre.insn_pcs[insn_idx] as i64 + target_offset as i64) as usize;
-                        insn_idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
+                Opcode::PackedSwitch | Opcode::SparseSwitch => {
+                    if let Some(idx) = switch_cold(&frame, pre, insn_idx, insn) {
+                        insn_idx = idx;
                         continue;
                     }
                 }
@@ -1195,19 +1028,11 @@ fn execute_method_internal(
                     let obj_id = frame.get_reg(insn.vb);
                     let slot = baked_field_slot(vm, dex, pre, insn_idx, insn)?;
 
-                    let mut val = if slot != u32::MAX {
+                    let val = if slot != u32::MAX {
                         vm.heap.get_slot(obj_id, slot as usize).unwrap_or(0)
                     } else {
-                        0
+                        iget_fallback_cold(vm, dex, obj_id, insn.index)
                     };
-
-                    if slot == u32::MAX {
-                        if let Some((_, _, field_name)) = dex.get_field(insn.index) {
-                            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
-                                val = fields.get(field_name).copied().unwrap_or(0);
-                            }
-                        }
-                    }
                     frame.set_reg(insn.va, val);
                 }
 
@@ -1215,16 +1040,10 @@ fn execute_method_internal(
                     let obj_id = frame.get_reg(insn.vb);
                     let slot = baked_field_slot(vm, dex, pre, insn_idx, insn)?;
                     let slot_val = if slot != u32::MAX { vm.heap.get_slot_wide(obj_id, slot as usize) } else { None };
-                    let mut val = slot_val.unwrap_or(0);
-                    if slot_val.is_none() {
-                        if let Some((_, _, field_name)) = dex.get_field(insn.index) {
-                            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
-                                let low = fields.get(field_name).copied().unwrap_or(0) as u64;
-                                let high = with_high_key(field_name, |k| fields.get(k).copied().unwrap_or(0)) as u64;
-                                val = low | (high << 32);
-                            }
-                        }
-                    }
+                    let val = match slot_val {
+                        Some(v) => v,
+                        None => iget_wide_fallback_cold(vm, dex, obj_id, insn.index),
+                    };
                     frame.set_wide(insn.va, val);
                 }
 
@@ -1241,15 +1060,7 @@ fn execute_method_internal(
                     if slot != u32::MAX {
                         vm.heap.set_slot(obj_id, slot as usize, val);
                     } else {
-                        if let Some((_, _, field_name)) = dex.get_field(insn.index) {
-                            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
-                                if let Some(entry) = fields.get_mut(field_name) {
-                                    *entry = val;
-                                } else {
-                                    fields.insert(field_name.to_string(), val);
-                                }
-                            }
-                        }
+                        iput_fallback_cold(vm, dex, obj_id, insn.index, val);
                     }
                 }
 
@@ -1259,27 +1070,8 @@ fn execute_method_internal(
                     let slot = baked_field_slot(vm, dex, pre, insn_idx, insn)?;
                     if slot != u32::MAX {
                         vm.heap.set_slot_wide(obj_id, slot as usize, val);
-                    } else if let Some((_, _, field_name)) = dex.get_field(insn.index) {
-                    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
-                        let low = (val & 0xffffffff) as u32;
-                        let high = ((val >> 32) & 0xffffffff) as u32;
-                        if let Some(entry) = fields.get_mut(field_name) {
-                            *entry = low;
-                        } else {
-                            fields.insert(field_name.to_string(), low);
-                        }
-                        let updated = with_high_key(field_name, |k| {
-                            if let Some(entry) = fields.get_mut(k) {
-                                *entry = high;
-                                true
-                            } else {
-                                false
-                            }
-                        });
-                        if !updated {
-                            fields.insert(format!("{}_high", field_name), high);
-                        }
-                    }
+                    } else {
+                        iput_wide_fallback_cold(vm, dex, obj_id, insn.index, val);
                     }
                 }
 
@@ -1952,6 +1744,259 @@ fn execute_method_internal(
     vm.release_registers(regs);
     vm.pop_frame();
     res
+}
+
+
+
+#[cold]
+#[inline(never)]
+fn const_string_cold(vm: &mut Vm, dex: &DexFile, idx: usize, index: u32) -> Result<u32, String> {
+    let text = dex.get_string(index).ok_or_else(|| format!("Invalid string index {}", index))?;
+    let obj_id = vm.get_or_create_interned_string(text);
+    if let Some(cell) = dex.interned_string_ids.get(idx) {
+        cell.store(obj_id, std::sync::atomic::Ordering::Relaxed);
+    }
+    Ok(obj_id)
+}
+
+#[cold]
+#[inline(never)]
+fn const_class_cold(vm: &mut Vm, dex: &DexFile, idx: usize, index: u32) -> Result<u32, String> {
+    let class_str = dex.get_type_name(index).ok_or_else(|| format!("Invalid type index {}", index))?;
+    let obj_id = vm.get_or_create_class_object(class_str);
+    if let Some(cell) = dex.class_object_ids.get(idx) {
+        cell.store(obj_id, std::sync::atomic::Ordering::Relaxed);
+    }
+    Ok(obj_id)
+}
+
+#[cold]
+#[inline(never)]
+fn iget_fallback_cold(vm: &Vm, dex: &DexFile, obj_id: u32, index: u32) -> u32 {
+    if let Some((_, _, field_name)) = dex.get_field(index) {
+        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
+            return fields.get(field_name).copied().unwrap_or(0);
+        }
+    }
+    0
+}
+
+#[cold]
+#[inline(never)]
+fn iget_wide_fallback_cold(vm: &Vm, dex: &DexFile, obj_id: u32, index: u32) -> u64 {
+    if let Some((_, _, field_name)) = dex.get_field(index) {
+        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
+            let low = fields.get(field_name).copied().unwrap_or(0) as u64;
+            let high = with_high_key(field_name, |k| fields.get(k).copied().unwrap_or(0)) as u64;
+            return low | (high << 32);
+        }
+    }
+    0
+}
+
+#[cold]
+#[inline(never)]
+fn iput_fallback_cold(vm: &mut Vm, dex: &DexFile, obj_id: u32, index: u32, val: u32) {
+    if let Some((_, _, field_name)) = dex.get_field(index) {
+        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
+            if let Some(entry) = fields.get_mut(field_name) {
+                *entry = val;
+            } else {
+                fields.insert(field_name.to_string(), val);
+            }
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn iput_wide_fallback_cold(vm: &mut Vm, dex: &DexFile, obj_id: u32, index: u32, val: u64) {
+    if let Some((_, _, field_name)) = dex.get_field(index) {
+        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(obj_id) {
+            let low = (val & 0xffffffff) as u32;
+            let high = ((val >> 32) & 0xffffffff) as u32;
+            if let Some(entry) = fields.get_mut(field_name) {
+                *entry = low;
+            } else {
+                fields.insert(field_name.to_string(), low);
+            }
+            let updated = with_high_key(field_name, |k| {
+                if let Some(entry) = fields.get_mut(k) {
+                    *entry = high;
+                    true
+                } else {
+                    false
+                }
+            });
+            if !updated {
+                fields.insert(format!("{}_high", field_name), high);
+            }
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn fill_array_data_cold(vm: &mut Vm, frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) {
+    let arr_id = frame.get_reg(insn.va);
+    let table_pc = (pre.insn_pcs[insn_idx] as i64 + insn.literal) as usize;
+    if table_pc + 4 <= frame.code.insns.len() {
+        let _elem_width = frame.code.insns[table_pc + 1] as usize;
+        let size = (frame.code.insns[table_pc + 2] as u32
+            | ((frame.code.insns[table_pc + 3] as u32) << 16)) as usize;
+        let data_start = table_pc + 4;
+        if let Some(DalvikObject::Array { data, .. }) = vm.heap.get_mut(arr_id) {
+            match data {
+                ArrayData::Int(v) => {
+                    for (i, item) in v.iter_mut().enumerate().take(size) {
+                        let low = frame.code.insns[data_start + i * 2] as u32;
+                        let high = frame.code.insns[data_start + i * 2 + 1] as u32;
+                        *item = (low | (high << 16)) as i32;
+                    }
+                }
+                ArrayData::Byte(v) => {
+                    for i in 0..size {
+                        let unit = frame.code.insns[data_start + i / 2];
+                        let byte = if i % 2 == 0 { unit & 0xff } else { unit >> 8 };
+                        if i < v.len() {
+                            v[i] = byte as u8 as i8;
+                        }
+                    }
+                }
+                ArrayData::Boolean(v) => {
+                    for i in 0..size {
+                        let unit = frame.code.insns[data_start + i / 2];
+                        let byte = if i % 2 == 0 { unit & 0xff } else { unit >> 8 };
+                        if i < v.len() {
+                            v[i] = byte as u8;
+                        }
+                    }
+                }
+                ArrayData::Char(v) => {
+                    for (i, item) in v.iter_mut().enumerate().take(size) {
+                        *item = frame.code.insns[data_start + i];
+                    }
+                }
+                ArrayData::Short(v) => {
+                    for (i, item) in v.iter_mut().enumerate().take(size) {
+                        *item = frame.code.insns[data_start + i] as i16;
+                    }
+                }
+                ArrayData::Float(v) => {
+                    for (i, item) in v.iter_mut().enumerate().take(size) {
+                        let low = frame.code.insns[data_start + i * 2] as u32;
+                        let high = frame.code.insns[data_start + i * 2 + 1] as u32;
+                        *item = f32::from_bits(low | (high << 16));
+                    }
+                }
+                ArrayData::Long(v) => {
+                    for (i, item) in v.iter_mut().enumerate().take(size) {
+                        let mut bits = 0u64;
+                        for k in 0..4 {
+                            bits |= (frame.code.insns[data_start + i * 4 + k] as u64) << (16 * k);
+                        }
+                        *item = bits as i64;
+                    }
+                }
+                ArrayData::Double(v) => {
+                    for (i, item) in v.iter_mut().enumerate().take(size) {
+                        let mut bits = 0u64;
+                        for k in 0..4 {
+                            bits |= (frame.code.insns[data_start + i * 4 + k] as u64) << (16 * k);
+                        }
+                        *item = f64::from_bits(bits);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn throw_cold(vm: &mut Vm, dex: &DexFile, frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Result<usize, String> {
+    let ex_id = frame.get_reg(insn.va);
+    let pc_before = pre.insn_pcs[insn_idx] as usize;
+    vm.update_top_pc(pc_before);
+    vm.caught_exception = Some(ex_id);
+    vm.record_exception_trace(ex_id);
+    let (ex_class, msg) = match vm.heap.get(ex_id) {
+        Some(DalvikObject::Instance { class_name, fields }) => {
+            let m = fields.get("detailMessage")
+                .or_else(|| fields.get("message"))
+                .and_then(|&mid| vm.heap.get_string(mid))
+                .unwrap_or("")
+                .to_string();
+            (class_name.clone(), m)
+        }
+        _ => (crate::vm::intern_class_name("Ljava/lang/Throwable;"), String::new()),
+    };
+
+    if let Some(target_pc) = find_catch_handler(dex, frame.code, pc_before, &ex_class) {
+        return Ok(pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize);
+    }
+
+    let formatted = vm.format_exception(ex_id);
+    return Err(if !formatted.is_empty() {
+        formatted
+    } else {
+        format!("{}: {} at {}.{} (pc {})\n{}", clean_class_name(&ex_class).replace('/', "."), msg, frame.class_name, frame.method_name, pc_before, vm.format_stack_trace())
+    });
+}
+
+#[cold]
+#[inline(never)]
+fn switch_cold(frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Option<usize> {
+    if insn.opcode == Opcode::PackedSwitch {
+    let test_val = frame.get_reg(insn.va) as i32;
+    let table_pc = (pre.insn_pcs[insn_idx] as i64 + insn.literal) as usize;
+    let size = frame.code.insns[table_pc + 1] as usize;
+    let low = (frame.code.insns[table_pc + 2] as u32
+        | ((frame.code.insns[table_pc + 3] as u32) << 16)) as i32;
+    let target_offset = if test_val >= low && test_val < low + (size as i32) {
+        let idx = (test_val - low) as usize;
+        let t_low = frame.code.insns[table_pc + 4 + idx * 2] as u32;
+        let t_high = frame.code.insns[table_pc + 4 + idx * 2 + 1] as u32;
+        (t_low | (t_high << 16)) as i32
+    } else {
+        0
+    };
+    if target_offset != 0 {
+        let target_pc = (pre.insn_pcs[insn_idx] as i64 + target_offset as i64) as usize;
+        return Some(pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize);
+    }
+    } else {
+    let test_val = frame.get_reg(insn.va) as i32;
+    let table_pc = (pre.insn_pcs[insn_idx] as i64 + insn.literal) as usize;
+    let size = frame.code.insns[table_pc + 1] as usize;
+    let keys_start = table_pc + 2;
+    let targets_start = keys_start + size * 2;
+    let mut matched_target = None;
+    let mut lo = 0usize;
+    let mut hi = size;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let k_low = frame.code.insns[keys_start + mid * 2] as u32;
+        let k_high = frame.code.insns[keys_start + mid * 2 + 1] as u32;
+        let key = (k_low | (k_high << 16)) as i32;
+        if key == test_val {
+            let t_low = frame.code.insns[targets_start + mid * 2] as u32;
+            let t_high = frame.code.insns[targets_start + mid * 2 + 1] as u32;
+            matched_target = Some((t_low | (t_high << 16)) as i32);
+            break;
+        } else if key < test_val {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if let Some(target_offset) = matched_target {
+        let target_pc = (pre.insn_pcs[insn_idx] as i64 + target_offset as i64) as usize;
+        return Some(pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize);
+    }
+    }
+    None
 }
 
 #[inline(always)]
