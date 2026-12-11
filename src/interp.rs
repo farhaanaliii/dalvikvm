@@ -2958,6 +2958,21 @@ fn bake_native(nat_class: &str, method: &str, shorty: &str, sig: Option<&str>, i
     }
 }
 
+#[cold]
+fn dex_error_redirect(vm: &mut Vm, call: &TargetCall, err: String) -> Result<Option<usize>, String> {
+    if let Some(ex_id) = vm.caught_exception {
+        let ex_class = match vm.heap.get(ex_id) {
+            Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+            _ => crate::vm::intern_class_name("Ljava/lang/Throwable;"),
+        };
+        let invoke_pc = call.frame.pc;
+        if let Some(target_pc) = find_catch_handler(call.dex, call.frame.code, invoke_pc, &ex_class) {
+            return Ok(Some(redirect_idx(call.caller_pre, call.frame.code, target_pc)?));
+        }
+    }
+    Err(err)
+}
+
 #[inline]
 fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, String> {
     match call.target {
@@ -2972,8 +2987,13 @@ fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, Strin
                     if vm.profiling {
                         vm.profiler.tiny_inline_hits += 1;
                     }
-                    vm.return_val = res?;
-                    return Ok(None);
+                    match res {
+                        Ok(val) => {
+                            vm.return_val = val;
+                            return Ok(None);
+                        }
+                        Err(err) => return dex_error_redirect(vm, call, err),
+                    }
                 }
             }
             vm.update_top_pc(call.frame.pc);
@@ -2989,19 +3009,7 @@ fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, Strin
                 *layout,
             ) {
                 Ok(_) => Ok(None),
-                Err(err) => {
-                    if let Some(ex_id) = vm.caught_exception {
-                        let ex_class = match vm.heap.get(ex_id) {
-                            Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
-                            _ => crate::vm::intern_class_name("Ljava/lang/Throwable;"),
-                        };
-                        let invoke_pc = call.frame.pc;
-                        if let Some(target_pc) = find_catch_handler(call.dex, call.frame.code, invoke_pc, &ex_class) {
-                            return Ok(Some(redirect_idx(call.caller_pre, call.frame.code, target_pc)?));
-                        }
-                    }
-                    Err(err)
-                }
+                Err(err) => dex_error_redirect(vm, call, err),
             }
         }
         InlineTarget::FastNative(func) => {
