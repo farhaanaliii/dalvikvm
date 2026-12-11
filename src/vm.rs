@@ -2077,6 +2077,7 @@ pub struct Vm {
     pub method_cache: FastHashMap<u64, Vec<(Arc<str>, Arc<str>, Arc<str>, Option<Arc<str>>, ResolvedMethodTarget)>>,
     pub mega_cache: FastHashMap<u64, (u64, &'static crate::opcode::CallsiteEntry)>,
     pub callback_cache: FastHashMap<u64, Vec<CallbackEntry>>,
+    pub callback_direct: Vec<Option<CallbackEntry>>,
     pub type_compat_cache: std::cell::RefCell<FastHashMap<u64, Vec<(String, String, bool)>>>,
     pub open_files: FastHashMap<u32, std::fs::File>,
     pub interned_strings: FastHashMap<u64, ObjectId>,
@@ -2205,19 +2206,23 @@ impl CalleeLayout {
     }
 }
 
-#[derive(Clone)]
-pub enum InlineTarget {
-    Dex {
-        dex: Arc<DexFile>,
-        code: Arc<CodeItem>,
-        proto: Arc<ProtoId>,
-        pre: BakedPre,
-        tiny: Option<crate::opcode::TinyPlan>,
-        layout: CalleeLayout,
-    },
-    FastNative(crate::native::FastNativeFn),
-    Native(NativeBaked),
+pub struct DexTarget {
+    pub dex: Arc<DexFile>,
+    pub code: Arc<CodeItem>,
+    pub proto: Arc<ProtoId>,
+    pub pre: BakedPre,
+    pub tiny: Option<crate::opcode::TinyPlan>,
+    pub layout: CalleeLayout,
 }
+
+#[derive(Clone, Copy)]
+pub enum InlineTarget {
+    Dex(&'static DexTarget),
+    FastNative(crate::native::FastNativeFn),
+    Native(&'static NativeBaked),
+}
+
+const _: () = assert!(std::mem::size_of::<InlineTarget>() == 16);
 
 #[derive(Clone)]
 pub struct NativeBaked {
@@ -2233,7 +2238,7 @@ pub struct NativeBaked {
 impl std::fmt::Debug for InlineTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            InlineTarget::Dex { .. } => write!(f, "Dex"),
+            InlineTarget::Dex(_)  => write!(f, "Dex"),
             InlineTarget::FastNative(_) => write!(f, "FastNative"),
             InlineTarget::Native(baked) => write!(f, "Native({})", baked.class),
         }
@@ -2562,6 +2567,7 @@ impl Vm {
             method_cache: FastHashMap::default(),
             mega_cache: FastHashMap::default(),
             callback_cache: FastHashMap::default(),
+            callback_direct: vec![None; 1024],
             type_compat_cache: std::cell::RefCell::new(FastHashMap::default()),
             open_files: FastHashMap::default(),
             interned_strings: FastHashMap::default(),
@@ -3702,6 +3708,7 @@ impl Vm {
         self.mega_cache.clear();
         self.static_resolved_slots.clear();
         self.callback_cache.clear();
+        for slot in self.callback_direct.iter_mut() { *slot = None; }
         self.inline_cache.clear();
         self.key_override_cache.clear();
         if let Ok(mut cache) = self.type_compat_cache.try_borrow_mut() {

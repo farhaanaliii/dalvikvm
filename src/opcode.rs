@@ -1259,9 +1259,9 @@ impl<T> std::fmt::Debug for BakedCell<T> {
 
 #[derive(Debug)]
 pub struct CallsiteEntry {
+    pub target: crate::vm::InlineTarget,
     pub generation: u64,
     pub class_id: u32,
-    pub target: crate::vm::InlineTarget,
     pub actual_class: std::sync::Arc<str>,
     pub target_method: std::sync::Arc<str>,
 }
@@ -1273,10 +1273,10 @@ fn packed_callsite_key(class_id: u32, generation: u64) -> u64 {
 
 #[derive(Debug)]
 pub struct StaticEntry {
+    pub target: crate::vm::InlineTarget,
     pub generation: u64,
     pub target_class: std::sync::Arc<str>,
     pub target_method: std::sync::Arc<str>,
-    pub target: crate::vm::InlineTarget,
 }
 
 pub struct CallsiteCache {
