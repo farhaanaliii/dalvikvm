@@ -47,6 +47,45 @@ public class DelegateInvokeBehavior {
         int fail() {
             throw new IllegalStateException("boom");
         }
+
+        int divInt(int a, int b) {
+            return a / b;
+        }
+
+        int remInt(int a, int b) {
+            return a % b;
+        }
+
+        long divLong(long a, long b) {
+            return a / b;
+        }
+
+        long remLong(long a, long b) {
+            return a % b;
+        }
+
+        int divAssign(int a, int b) {
+            a /= b;
+            return a;
+        }
+
+        long remAssign(long a, long b) {
+            a %= b;
+            return a;
+        }
+
+        int divLit(int a) {
+            return a / 7;
+        }
+
+        int remLit(int a) {
+            return a % 1000;
+        }
+
+        int countedDiv(int a, int b) {
+            touches++;
+            return a / b;
+        }
     }
 
     static class Delegate {
@@ -169,6 +208,32 @@ public class DelegateInvokeBehavior {
         System.out.println(d.guardedMessage());
         for (int i = 0; i < 3; i++) {
             System.out.println(d.guarded());
+        }
+        Helper h = d.helper;
+        System.out.println(h.divInt(-17, 5));
+        System.out.println(h.remInt(-17, 5));
+        System.out.println(h.divInt(Integer.MIN_VALUE, -1));
+        System.out.println(h.remInt(Integer.MIN_VALUE, -1));
+        System.out.println(h.divLong(Long.MIN_VALUE, -1L));
+        System.out.println(h.remLong(Long.MIN_VALUE, -1L));
+        System.out.println(h.divLong(-17L, 5L));
+        System.out.println(h.remLong(17L, -5L));
+        System.out.println(h.divAssign(17, 5));
+        System.out.println(h.remAssign(-17L, 5L));
+        System.out.println(h.divLit(-100));
+        System.out.println(h.remLit(-12345));
+        int before = h.touches;
+        for (int i = 0; i < 3; i++) {
+            try {
+                System.out.println(h.countedDiv(1, 0));
+            } catch (ArithmeticException e) {
+                System.out.println("caught " + e.getMessage() + " " + (h.touches - before));
+            }
+        }
+        try {
+            System.out.println(h.divLong(1L, 0L));
+        } catch (RuntimeException e) {
+            System.out.println("caught runtime " + e.getMessage());
         }
     }
 }

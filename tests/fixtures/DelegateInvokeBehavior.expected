@@ -16,3 +16,19 @@ caught npe
 7
 7
 7
+-3
+-2
+-2147483648
+0
+-9223372036854775808
+0
+-3
+2
+3
+-2
+-14
+-345
+caught / by zero 1
+caught / by zero 2
+caught / by zero 3
+caught runtime / by zero
