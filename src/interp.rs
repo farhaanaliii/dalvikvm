@@ -2499,6 +2499,7 @@ fn tiny_opcode_supported(opcode: Opcode) -> bool {
     | Opcode::InvokeVirtual | Opcode::InvokeSuper | Opcode::InvokeDirect | Opcode::InvokeStatic | Opcode::InvokeInterface
     | Opcode::InvokeVirtualRange | Opcode::InvokeSuperRange | Opcode::InvokeDirectRange | Opcode::InvokeStaticRange | Opcode::InvokeInterfaceRange
     | Opcode::MoveResult | Opcode::MoveResultWide | Opcode::MoveResultObject
+    | Opcode::NewInstance | Opcode::Throw
     | Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide)
 }
 
@@ -2575,7 +2576,7 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
         !matches!(insn.opcode, Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 | Opcode::IfEq | Opcode::IfNe | Opcode::IfLt | Opcode::IfGe | Opcode::IfGt | Opcode::IfLe | Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez | Opcode::AddLitIfEq | Opcode::AddLitIfNe | Opcode::AddLitIfLt | Opcode::AddLitIfGe | Opcode::AddLitIfGt | Opcode::AddLitIfLe | Opcode::AddLitIfEqz | Opcode::AddLitIfNez | Opcode::AddLitIfLtz | Opcode::AddLitIfGez | Opcode::AddLitIfGtz | Opcode::AddLitIfLez)
             || ((insn.index as usize) < pre.insns.len())
     });
-    if !supported || !branches_ok || !matches!(pre.insns.last().map(|i| i.opcode), Some(Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide | Opcode::IgetReturn | Opcode::SgetReturn | Opcode::ConstReturn)) {
+    if !supported || !branches_ok || !matches!(pre.insns.last().map(|i| i.opcode), Some(Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide | Opcode::IgetReturn | Opcode::SgetReturn | Opcode::ConstReturn | Opcode::Throw)) {
         let plan = reject(vm);
         pre.tiny_plan.store(plan);
         return Ok(plan);
@@ -2603,6 +2604,35 @@ fn bake_dex_target(vm: &mut Vm, dex: std::sync::Arc<DexFile>, code: std::sync::A
     let pre_ptr = pre as *const crate::opcode::PredecodedCode;
     let layout = CalleeLayout::compute(&code, pre);
     Ok(InlineTarget::Dex(Box::leak(Box::new(crate::vm::DexTarget { dex, code, proto, pre: crate::vm::BakedPre(pre_ptr), tiny, layout }))))
+}
+
+#[cold]
+#[inline(never)]
+fn throw_tiny(vm: &mut Vm, pre: &crate::opcode::PredecodedCode, insn_idx: usize, ex_id: u32, class_name: &str, method_name: &str, code: &CodeItem, reg_ptr: usize, reg_len: usize) -> String {
+    let pc_before = pre.insn_pcs[insn_idx] as usize;
+    vm.push_frame(class_name, method_name, code.debug_info_off, reg_ptr, reg_len);
+    vm.update_top_pc(pc_before);
+    vm.caught_exception = Some(ex_id);
+    vm.record_exception_trace(ex_id);
+    let (ex_class, msg) = match vm.heap.get(ex_id) {
+        Some(DalvikObject::Instance { class_name, fields }) => {
+            let m = fields.get("detailMessage")
+                .or_else(|| fields.get("message"))
+                .and_then(|&mid| vm.heap.get_string(mid))
+                .unwrap_or("")
+                .to_string();
+            (class_name.clone(), m)
+        }
+        _ => (crate::vm::intern_class_name("Ljava/lang/Throwable;"), String::new()),
+    };
+    let formatted = vm.format_exception(ex_id);
+    let err = if !formatted.is_empty() {
+        formatted
+    } else {
+        format!("{}: {} at {}.{} (pc {})\n{}", clean_class_name(&ex_class).replace('/', "."), msg, class_name, method_name, pc_before, vm.format_stack_trace())
+    };
+    vm.pop_frame();
+    err
 }
 
 #[inline(always)]
@@ -2922,6 +2952,26 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                     insn_idx = cur_idx + 2;
                     continue;
                 }
+            }
+            Opcode::NewInstance => {
+                let cached = pre.alloc_caches.get(cur_idx).and_then(|cell| cell.get()).filter(|entry| entry.generation == vm.cache_tag);
+                let id = match cached {
+                    Some(entry) => alloc_baked_instance(vm, entry),
+                    None => {
+                        vm.push_frame(class_name, method_name, code.debug_info_off, regs.as_ptr() as usize, N);
+                        let baked = bake_alloc(vm, dex, pre, cur_idx, insn);
+                        vm.pop_frame();
+                        match baked {
+                            Ok(entry) => alloc_baked_instance(vm, entry),
+                            Err(e) => return Some(Err(e)),
+                        }
+                    }
+                };
+                regs[(insn.va as usize) & (N - 1)] = id;
+            }
+            Opcode::Throw => {
+                let ex_id = regs[(insn.va as usize) & (N - 1)];
+                return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
             }
             Opcode::MoveResult | Opcode::MoveResultObject => {
                 regs[(insn.va as usize) & (N - 1)] = vm.return_val as u32;
