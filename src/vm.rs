@@ -3465,6 +3465,10 @@ impl Vm {
             _ => self.heap.get_string(key_id)?,
         };
         let coll = self.heap.coll(this_id)?;
+        self.coll_string_lookup_in(coll, key_id, key_str, hash, kind)
+    }
+
+    fn coll_string_lookup_in(&self, coll: &CollState, key_id: ObjectId, key_str: &str, hash: u32, kind: CollKind) -> Option<Option<usize>> {
         if coll.kind != kind || coll.sorted || coll.is_identity || !coll.ensured {
             return None;
         }
@@ -3504,8 +3508,16 @@ impl Vm {
     }
 
     pub fn map_get(&mut self, this_id: ObjectId, key_id: ObjectId) -> Option<ObjectId> {
-        if let Some(found) = self.coll_string_lookup(this_id, key_id, CollKind::Map) {
-            return found.and_then(|idx| self.heap.coll(this_id).and_then(|coll| coll.vals.get(idx).copied()));
+        if let Some(hash) = self.heap.string_meta(key_id).map(|meta| meta.1 as u32) {
+            let key_str = match self.heap.get(key_id) {
+                Some(DalvikObject::String(s)) => Some(s.as_str()),
+                _ => self.heap.get_string(key_id),
+            };
+            if let (Some(key_str), Some(coll)) = (key_str, self.heap.coll(this_id)) {
+                if let Some(found) = self.coll_string_lookup_in(coll, key_id, key_str, hash, CollKind::Map) {
+                    return found.and_then(|idx| coll.vals.get(idx).copied());
+                }
+            }
         }
         self.ensure_map(this_id);
         self.gc_suppress += 1;
