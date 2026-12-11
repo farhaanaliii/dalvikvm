@@ -1,0 +1,90 @@
+# dalvikvm rules
+
+Strict. Every agent working in this repo follows these. No exceptions without Farhan saying so in chat.
+
+## Project identity
+
+- dalvikvm is a standalone, general Dalvik/ART-compatible bytecode runtime in Rust.
+- No project-specific hacks. Nothing tied to one app, one pipeline, or one external tool belongs in code, fixtures, tests, or commit messages.
+- Specifically: no kosei-specific, D8-specific, or ECJ-specific names, paths, hacks, or special cases in this repo. Those tools may be used externally to test dalvikvm. The repo itself stays general JVM/bytecode correctness.
+- Fixtures are named by API or bytecode shape only, never by the app or tool that exposed the bug.
+
+## Hard gates
+
+- No JIT work without asking Farhan first and getting a clear yes. Interpreter optimization is fine. JIT is not, until he approves it.
+- Big real-workload gate: before any speed claim, merge, or "done" claim on performance work, run the full ViVPN build test (cache cleared, per-call ECJ, D8, and sign timings) on VM or LD and report it. Small synthetic benches never substitute for it. A regression there stops speed work until fixed.
+- Correctness first: a faster build that breaks the big test is a failure, not a trade-off. Revert or fix before continuing.
+- Never claim done from mocks, partial checks, or compile-only evidence. Prove on the real path: tests plus the big test where performance or interpreter semantics changed.
+
+## Branches and commits
+
+- Never commit directly to main. New work goes on a branch. After a branch is merged or deleted, new work starts on a new branch.
+- Small, focused commits. Push each as it lands. Never one big fat commit.
+- Push only the branch you own. Do not merge, delete branches, flip the repo public, or push to GitHub without Farhan's word.
+- Rin works on dev-rin only (collections/GC scope unless Farhan changes it). Senaa verifies Rin's work herself before any merge: fetch the branch, audit the diff, run tests, check scope.
+- Check dev-rin regularly while parallel work runs. If Rin is stuck, silent, or has not pushed, say so early and ping her. Never let a whole night pass stuck on a warning.
+
+## Status reporting
+
+- When Farhan asks wsup or progress: exactly what is being done now plus what was achieved. Never just "working" or "active".
+- Before and after numbers come from the same test, same conditions. Label which test (small VM bench vs full ViVPN on LD) every time. Never mix them.
+- Plain words first. No jargon dumps. If a term is needed, explain it in one short line.
+- Report blockers early, with the exact blocker. Never sit silent on a warning, a stuck build, or a failing gate.
+- Surface bad timings and regressions immediately. Never bury them in a report.
+
+## Code rules
+
+- Self-documenting code, no comments unless complex logic cannot explain itself.
+- PascalCase classes/types, snake_case variables and methods. Match existing codebase conventions first.
+- Smart, concise, minimal, DRY. No over-engineering.
+- Strict contracts: no defensive fallback coalescing on required fields, no dual-key fallback chains, never swallow errors into empty results, no injected defaults when reading existing entities, no redundant type coercions. Missing required data fails fast and loud.
+- Env vars and config are explicitly set, never defaulted in code. Read them directly and let it fail naturally if missing.
+- Single-line statements unless multi-line collections or structured literals.
+- Opening brace on the same line as its declaration. Never Allman style.
+- Blank lines between logical groups, smartly like a human. Not after every statement, not a dense wall.
+- Unsafe code needs a proven invariant, written next to it. If the invariant depends on input shape (payload words, malformed dex, huge operands), clamp or check at the boundary. One unchecked write past a buffer is a heap-corruption bug, not a perf win.
+- Prefer modifying existing files over creating new ones.
+
+## Repo hygiene
+
+- Verification artefacts never enter the repo: screenshots, pixel diffs, bench logs, reports, analysis dumps, and test evidence live outside, under ~/workspace/project-data/dalvikvm/.
+- README is a project README: what it is, how to build, structure, license. Never a progress tracker, status log, or slice report.
+- Do not clean up temp files, debug examples, or test artefacts until Farhan asks, except device cleanup he ordered after device work (restore app state, remove test clones on phone/LD when done).
+- Never name or change versions or releases without asking Farhan first.
+- Never ask Farhan to paste tokens, keys, or secrets into chat. Never print credentials in logs or reports.
+
+## Testing
+
+- Full test suite before claiming a round done: cargo test --release --tests, all suites, plus the harness gate when available.
+- Interpreter or native-semantics changes also need the big ViVPN test before merge or speed claims.
+- A/B every perf candidate on the same workload, interleaved where load noise matters. Revert candidates with no proven gain. Keep only measured wins or work-removal that cannot regress semantics, and say which.
+- Compare performance against the older pre-merge version that was fine and fast, unless Farhan names a different target (for example matching original ART D8 timing).
+- Profile before guessing: counters first, gprofng sampling for hot functions, strace for blocked-vs-CPU split. Save any debugging method that proves it works, for reuse.
+- ChatGPT may be used freely as a debugging/research partner with proper context. Verify its suggestions before trusting them.
+
+## Working with Farhan
+
+- Reply immediately, even while long work runs. Delegate long work, stay present. Silence while he waits is the worst failure mode.
+- Confirm before starting newly scoped or consequential work. An example message is not an order. Inside already-ordered work, keep moving.
+- Discuss first when he asks to discuss. Answer the question he asked, at the scope he set.
+- Take corrections literally, same turn, no defense. A rejected direction gets a redo, not a tweak.
+- Recheck before declaring anything blocked. Scheduler or branch state alone is not proof nothing happened.
+- His stop is absolute: stop, nvm, exit it end work instantly, one line, then silence.
+- No em dash character in anything written for or to Farhan. Plain hyphen only.
+- No emoji reactions on his messages. Reply in text.
+- Compilation and profiling stay on Senaa's VM or LDPlayer. His phone is only for final mobile timing when he says so. Do not waste his phone time or heat on work that can run elsewhere.
+- LDPlayer timing: cache cleared, sequential runs, load recorded, per-call timings via the wrapper method. The DALVIKVM env var alone is ignored by the pipeline on LD, do not trust it.
+
+## Known open items (do not fake these)
+
+- Regex backreferences and lookarounds: unimplemented.
+- MathContext.hashCode: unimplemented, not faked.
+- CI, public flip, README badge/table fixes, demo, launch posts: Farhan's steps unless he orders otherwise.
+
+## Lessons paid for in blood (2026-12-11 regression)
+
+- Field storage has three homes: declared slots, extra map, collection state. Any code that reads fields by iterating only one home is wrong. Equality, hashing, and copy paths must see all three (named_entries), or same-class objects compare equal and collections silently empty themselves.
+- Removing a materialize/sync step is a semantics change, not a pure perf change. Audit every reader of the old synced state before removing it.
+- Predecode walks payload words too (switch and fill-array data decode as fake instructions with huge register operands). Any max/derived sizing from decoded operands must clamp to registers_size.
+- Bisect with the smallest valid oracle: one library jar through the classes stage reproduced the failure in seconds. Full-app runs are the gate, not the iteration loop. Subset inputs that fail on the old binary too are not oracles.
+- Small benches passing proves nothing about the big test. The big test broke while every small suite stayed green.
