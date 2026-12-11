@@ -140,6 +140,12 @@ pub fn intern_class_id(name: &str) -> u32 {
     id
 }
 
+#[inline(always)]
+pub fn string_class_id() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| intern_class_id("Ljava/lang/String;"))
+}
+
 pub fn intern_class_name(name: &str) -> Arc<str> {
     let idx = intern_cache_idx(name);
     if let Some(stored) = CLASS_INTERN_CACHE.with(|cache| {
@@ -349,6 +355,16 @@ impl InstanceFields {
         if self.declared.len() < num_slots {
             self.declared.resize(num_slots, 0);
         }
+    }
+
+    #[inline(always)]
+    pub fn with_layout(layout: Option<&'static FieldLayout>, num_slots: usize) -> Self {
+        let mut fields = Self::default();
+        fields.init_declared(num_slots);
+        if let Some(layout) = layout.filter(|l| !l.name_slots.is_empty()) {
+            fields.layout = Some(layout);
+        }
+        fields
     }
 
     pub fn wrapper(low: u32, high: Option<u32>) -> Self {
@@ -702,10 +718,7 @@ impl Heap {
                     intern_wrapped_id(b'L', clean_class_name(class_name), Some(b';'), true)
                 }
             }
-            DalvikObject::String(_) => {
-                static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-                *ID.get_or_init(|| intern_class_id("Ljava/lang/String;"))
-            }
+            DalvikObject::String(_) => string_class_id(),
             DalvikObject::Class(_) => {
                 static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
                 *ID.get_or_init(|| intern_class_id("Ljava/lang/Class;"))
@@ -1079,11 +1092,11 @@ impl Heap {
     }
 
     pub fn alloc_string(&mut self, s: &str) -> ObjectId {
-        self.alloc(DalvikObject::String(s.to_string()))
+        self.alloc_with_class_id(DalvikObject::String(s.to_string()), string_class_id())
     }
 
     pub fn alloc_string_owned(&mut self, s: String) -> ObjectId {
-        self.alloc(DalvikObject::String(s))
+        self.alloc_with_class_id(DalvikObject::String(s), string_class_id())
     }
 
     pub fn append_to_string(&mut self, dst_id: ObjectId, src_id: ObjectId) -> bool {
@@ -1191,9 +1204,7 @@ impl Heap {
                 }
             }
             Some(DalvikObject::Instance { class_name, fields })
-                if &**class_name == "Ljava/lang/String;"
-                    || &**class_name == "java/lang/String"
-                    || crate::native::common::clean_class_name(class_name) == "java/lang/String" =>
+                if crate::native::common::clean_class_name(class_name) == "java/lang/String" =>
             {
                 let vid = fields.get("value").copied().unwrap_or(0);
                 if vid == 0 || vid == id {
@@ -1214,9 +1225,7 @@ impl Heap {
         match self.get(id) {
             Some(DalvikObject::String(s)) => Some(s.as_str()),
             Some(DalvikObject::Instance { class_name, fields })
-                if &**class_name == "Ljava/lang/String;"
-                    || &**class_name == "java/lang/String"
-                    || crate::native::common::clean_class_name(class_name) == "java/lang/String" =>
+                if crate::native::common::clean_class_name(class_name) == "java/lang/String" =>
             {
                 let vid = fields.get("value").copied().unwrap_or(0);
                 self.get_string(vid)

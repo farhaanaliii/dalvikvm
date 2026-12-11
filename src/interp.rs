@@ -2153,14 +2153,7 @@ fn bake_alloc<'a>(vm: &mut Vm, dex: &DexFile, pre: &'a crate::opcode::Predecoded
 
 #[inline(always)]
 fn alloc_baked_instance(vm: &mut Vm, entry: &crate::opcode::AllocEntry) -> u32 {
-    let mut fields = crate::vm::InstanceFields::default();
-    if let Some(layout) = &entry.layout {
-        if !layout.name_slots.is_empty() {
-            fields.attach_layout(layout, entry.num_slots);
-        } else {
-            fields.init_declared(entry.num_slots);
-        }
-    }
+    let fields = crate::vm::InstanceFields::with_layout(entry.layout, entry.num_slots);
     vm.heap.alloc_with_class_id(DalvikObject::Instance { class_name: entry.type_name.clone(), fields }, entry.class_id)
 }
 
