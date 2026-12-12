@@ -198,11 +198,7 @@ pub fn fast_object_equals(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Str
 
 fn iterator_state(vm: &Vm, this_id: u32) -> Option<(Option<u32>, u32, u32)> {
     match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { fields, .. }) => Some((
-            fields.get("_delegate_iter").copied(),
-            fields.get("target").copied().unwrap_or(0),
-            fields.get("cursor").copied().unwrap_or(0),
-        )),
+        Some(DalvikObject::Instance { fields, .. }) => Some(fields.iterator_state()),
         _ => None,
     }
 }
@@ -225,8 +221,7 @@ fn fast_iterator_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> 
         return Ok(Some(0));
     };
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-        match fields.get_mut("cursor") { Some(v) => *v = cursor + 1, None => { fields.insert("cursor".to_string(), cursor + 1); } }
-        match fields.get_mut("lastret") { Some(v) => *v = cursor, None => { fields.insert("lastret".to_string(), cursor); } }
+        fields.set_iterator_cursor(cursor + 1, cursor);
     }
     if let Some(delegate) = delegate {
         return Ok(Some(crate::interp::invoke_instance_method(vm, delegate, "next", &[])?));
@@ -241,7 +236,7 @@ fn fast_iterator_has_previous(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, 
     let this_id = args.first().copied().unwrap_or(0);
 
     let cursor = match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get("cursor").copied().unwrap_or(0),
+        Some(DalvikObject::Instance { fields, .. }) => fields.iterator_state().2,
         _ => return Ok(Some(0)),
     };
 
@@ -251,8 +246,8 @@ fn fast_iterator_has_previous(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, 
 fn fast_iterator_previous(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
 
-    let (target_id, cursor) = match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { fields, .. }) => (fields.get("target").copied().unwrap_or(0), fields.get("cursor").copied().unwrap_or(0)),
+    let (_, target_id, cursor) = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.iterator_state(),
         _ => return Ok(Some(0)),
     };
 
@@ -263,8 +258,7 @@ fn fast_iterator_previous(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Stri
     let prev_idx = cursor - 1;
 
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-        match fields.get_mut("cursor") { Some(v) => *v = prev_idx, None => { fields.insert("cursor".to_string(), prev_idx); } }
-        match fields.get_mut("lastret") { Some(v) => *v = prev_idx, None => { fields.insert("lastret".to_string(), prev_idx); } }
+        fields.set_iterator_cursor(prev_idx, prev_idx);
     }
 
     if let Some(val) = vm.heap.coll_get(target_id, prev_idx as usize) {
@@ -279,7 +273,7 @@ fn fast_iterator_previous_index(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>
 
     match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => {
-            let cursor = fields.get("cursor").copied().unwrap_or(0) as i32;
+            let cursor = fields.iterator_state().2 as i32;
 
             Ok(Some((cursor - 1) as u32 as u64))
         }
@@ -291,7 +285,7 @@ fn fast_iterator_next_index(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, St
     let this_id = args.first().copied().unwrap_or(0);
 
     match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.get("cursor").copied().unwrap_or(0) as u64)),
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.iterator_state().2 as u64)),
         _ => Ok(Some(0)),
     }
 }
@@ -319,18 +313,9 @@ fn fast_collection_iterator(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, St
         _ => false,
     };
 
-    let mut iter_fields = crate::fast_hash::FastHashMap::default();
-    iter_fields.insert("target".to_string(), this_id);
-    iter_fields.insert("cursor".to_string(), start_cursor);
-    iter_fields.insert("lastret".to_string(), u32::MAX);
-
-    if unmodifiable {
-        iter_fields.insert("_unmodifiable".to_string(), 1);
-    }
-
     let id = vm.heap.alloc(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name("Ljava/util/Iterator;"),
-        fields: iter_fields.into(),
+        fields: InstanceFields::iterator(this_id, start_cursor, 0, unmodifiable),
     });
 
     Ok(Some(id as u64))

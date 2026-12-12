@@ -541,6 +541,54 @@ impl InstanceFields {
         fields
     }
 
+    fn iterator_layout() -> &'static FieldLayout {
+        static LAYOUT: std::sync::OnceLock<FieldLayout> = std::sync::OnceLock::new();
+        LAYOUT.get_or_init(|| {
+            let mut name_slots = FastHashMap::default();
+            name_slots.insert(Box::from("target"), 0);
+            name_slots.insert(Box::from("cursor"), 1);
+            name_slots.insert(Box::from("lastret"), 2);
+            name_slots.insert(Box::from("_delegate_iter"), 3);
+            name_slots.insert(Box::from("_unmodifiable"), 4);
+            FieldLayout { name_slots, class_id: 0, num_slots: 5 }
+        })
+    }
+
+    pub fn iterator(target: u32, cursor: u32, delegate: u32, unmodifiable: bool) -> Self {
+        let mut fields = Self::default();
+        fields.layout = Some(Self::iterator_layout());
+        fields.set_declared(0, target);
+        fields.set_declared(1, cursor);
+        fields.set_declared(2, u32::MAX);
+        fields.set_declared(3, delegate);
+        fields.set_declared(4, unmodifiable as u32);
+        fields
+    }
+
+    #[inline(always)]
+    pub fn iterator_state(&self) -> (Option<u32>, u32, u32) {
+        if let Some(layout) = self.layout {
+            if std::ptr::eq(layout, Self::iterator_layout()) {
+                let delegate = self.declared.get_fast(3).unwrap_or(0);
+                return (if delegate == 0 { None } else { Some(delegate) }, self.declared.get_fast(0).unwrap_or(0), self.declared.get_fast(1).unwrap_or(0));
+            }
+        }
+        (self.get("_delegate_iter").copied().filter(|&d| d != 0), self.get("target").copied().unwrap_or(0), self.get("cursor").copied().unwrap_or(0))
+    }
+
+    #[inline(always)]
+    pub fn set_iterator_cursor(&mut self, cursor: u32, lastret: u32) {
+        if let Some(layout) = self.layout {
+            if std::ptr::eq(layout, Self::iterator_layout()) {
+                self.set_declared(1, cursor);
+                self.set_declared(2, lastret);
+                return;
+            }
+        }
+        match self.get_mut("cursor") { Some(v) => *v = cursor, None => { self.insert("cursor".to_string(), cursor); } }
+        match self.get_mut("lastret") { Some(v) => *v = lastret, None => { self.insert("lastret".to_string(), lastret); } }
+    }
+
     #[inline(always)]
     pub fn value_field(&self) -> u32 {
         if let Some(layout) = self.layout {

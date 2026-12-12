@@ -5593,16 +5593,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
                     fields: snap_fields,
                 });
-                let mut iter_fields = crate::fast_hash::FastHashMap::default();
-                iter_fields.insert("target".to_string(), snap_id);
-                match iter_fields.get_mut("cursor") { Some(v) => *v = start_cursor, None => { iter_fields.insert("cursor".to_string(), start_cursor); } }
-                match iter_fields.get_mut("lastret") { Some(v) => *v = u32::MAX, None => { iter_fields.insert("lastret".to_string(), u32::MAX); } }
-                if is_unmodifiable(ctx.vm, ctx.raw_this()) {
-                    iter_fields.insert("_unmodifiable".to_string(), 1);
-                }
                 let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: crate::vm::intern_class_name("Ljava/util/Iterator;"),
-                    fields: iter_fields.into(),
+                    fields: crate::vm::InstanceFields::iterator(snap_id, start_cursor, 0, is_unmodifiable(ctx.vm, ctx.raw_this())),
                 });
                 return Some(Ok(Some(id as u64)));
             }
@@ -5616,29 +5609,15 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         return Some(Err(e));
                     }
                 }
-                let mut iter_fields = crate::fast_hash::FastHashMap::default();
-                iter_fields.insert("_delegate_iter".to_string(), delegate);
-                match iter_fields.get_mut("cursor") { Some(v) => *v = start_cursor, None => { iter_fields.insert("cursor".to_string(), start_cursor); } }
-                match iter_fields.get_mut("lastret") { Some(v) => *v = u32::MAX, None => { iter_fields.insert("lastret".to_string(), u32::MAX); } }
-                if is_unmodifiable(ctx.vm, ctx.raw_this()) {
-                    iter_fields.insert("_unmodifiable".to_string(), 1);
-                }
                 let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: crate::vm::intern_class_name("Ljava/util/Iterator;"),
-                    fields: iter_fields.into(),
+                    fields: crate::vm::InstanceFields::iterator(0, start_cursor, delegate, is_unmodifiable(ctx.vm, ctx.raw_this())),
                 });
                 return Some(Ok(Some(id as u64)));
             }
-            let mut iter_fields = crate::fast_hash::FastHashMap::default();
-            iter_fields.insert("target".to_string(), this_id);
-            match iter_fields.get_mut("cursor") { Some(v) => *v = start_cursor, None => { iter_fields.insert("cursor".to_string(), start_cursor); } }
-            match iter_fields.get_mut("lastret") { Some(v) => *v = u32::MAX, None => { iter_fields.insert("lastret".to_string(), u32::MAX); } }
-            if is_unmodifiable(ctx.vm, ctx.raw_this()) {
-                iter_fields.insert("_unmodifiable".to_string(), 1);
-            }
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/Iterator;"),
-                fields: iter_fields.into(),
+                fields: crate::vm::InstanceFields::iterator(this_id, start_cursor, 0, is_unmodifiable(ctx.vm, ctx.raw_this())),
             });
             Some(Ok(Some(id as u64)))
         }
@@ -5655,16 +5634,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     Err(e) => return Some(Err(e)),
                 }
             }
-            let mut iter_fields = crate::fast_hash::FastHashMap::default();
-            iter_fields.insert("target".to_string(), this_id);
-            match iter_fields.get_mut("cursor") { Some(v) => *v = start_cursor, None => { iter_fields.insert("cursor".to_string(), start_cursor); } }
-            match iter_fields.get_mut("lastret") { Some(v) => *v = u32::MAX, None => { iter_fields.insert("lastret".to_string(), u32::MAX); } }
-            if is_unmodifiable(ctx.vm, ctx.raw_this()) {
-                iter_fields.insert("_unmodifiable".to_string(), 1);
-            }
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/Iterator;"),
-                fields: iter_fields.into(),
+                fields: crate::vm::InstanceFields::iterator(this_id, start_cursor, 0, is_unmodifiable(ctx.vm, ctx.raw_this())),
             });
             Some(Ok(Some(id as u64)))
         }
@@ -5693,7 +5665,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/Iterator", "hasNext") | ("java/util/ListIterator", "hasNext") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&delegate) = fields.get("_delegate_iter") {
+                if let Some(delegate) = fields.iterator_state().0 {
                     return Some(match invoke_instance_method(ctx.vm, delegate, "hasNext", &[]) {
                         Ok(v) => Ok(Some(v)),
                         Err(e) => Err(e),
@@ -5711,7 +5683,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/Iterator", "next") | ("java/util/ListIterator", "next") => {
             let this_id = ctx.this();
             let delegate = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("_delegate_iter").copied(),
+                Some(DalvikObject::Instance { fields, .. }) => fields.iterator_state().0,
                 _ => None,
             };
             if let Some(delegate) = delegate {
@@ -6082,13 +6054,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
                 fields: coll_fields,
             });
-            let mut iter_fields = crate::fast_hash::FastHashMap::default();
-            iter_fields.insert("target".to_string(), coll_id);
-            match iter_fields.get_mut("cursor") { Some(v) => *v = 0, None => { iter_fields.insert("cursor".to_string(), 0); } }
-            match iter_fields.get_mut("lastret") { Some(v) => *v = u32::MAX, None => { iter_fields.insert("lastret".to_string(), u32::MAX); } }
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/Iterator;"),
-                fields: iter_fields.into(),
+                fields: crate::vm::InstanceFields::iterator(coll_id, 0, 0, false),
             });
             Some(Ok(Some(id as u64)))
         }
