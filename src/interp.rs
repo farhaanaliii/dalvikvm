@@ -2766,7 +2766,8 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
     let start = plan.start as usize;
     let copy = call_args.len().min(N.saturating_sub(start));
     for i in 0..copy {
-        regs[(start + i) & (N - 1)] = call_args.get(i).unwrap_or(0);
+        // SAFETY: copy is clamped to both the argument count and the register window past start, so i is a valid argument index and start + i is inside regs.
+        regs[start + i] = unsafe { call_args.get_unchecked(i) };
     }
     let mut insn_idx = 0usize;
     let mut invoked = false;
@@ -3222,6 +3223,18 @@ impl<'a> CallArgs<'a> {
         } else {
             // SAFETY: CallArgs is only built from a live register slice or argument slice; scattered registers were clamped at predecode into the padded caller allocation and idx is checked against len.
             Some(unsafe { *self.ptr.add(idx) })
+        }
+    }
+
+    // SAFETY: Caller contract: idx is below len, and scattered registers were clamped at predecode into the padded caller allocation.
+    #[inline(always)]
+    unsafe fn get_unchecked(&self, idx: usize) -> u32 {
+        if self.is_scattered() {
+            // SAFETY: Caller contract above; the scattered register for idx is inside the caller allocation.
+            unsafe { *self.ptr.add(((self.arg_regs >> (4 * idx)) & 0xf) as usize) }
+        } else {
+            // SAFETY: Caller contract above; idx is below len for the contiguous argument slice.
+            unsafe { *self.ptr.add(idx) }
         }
     }
 
