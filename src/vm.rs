@@ -3581,6 +3581,24 @@ impl Vm {
                 };
             }
         }
+        if let Some(found) = self.coll_sorted_string_search(this_id, key_id, CollKind::Map) {
+            let hash = self.heap.string_meta(key_id).map(|meta| meta.1 as u32).unwrap_or(0);
+            if let Some(coll) = self.heap.coll_mut(this_id) {
+                return match found {
+                    Ok(idx) => {
+                        let old = coll.vals[idx];
+                        coll.vals[idx] = val_id;
+                        Some(old)
+                    }
+                    Err(pos) => {
+                        coll.keys.insert(pos, key_id);
+                        coll.vals.insert(pos, val_id);
+                        coll.entry_hashes.insert(pos, hash);
+                        None
+                    }
+                };
+            }
+        }
         self.ensure_map(this_id);
         self.gc_suppress += 1;
         let mut coll = self.take_coll(this_id, CollKind::Map);
@@ -3681,6 +3699,46 @@ impl Vm {
         Some(None)
     }
 
+    fn coll_sorted_string_search(&self, this_id: ObjectId, key_id: ObjectId, kind: CollKind) -> Option<Result<usize, usize>> {
+        static TREE_IDS: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+        let (tree_map, tree_set) = *TREE_IDS.get_or_init(|| (intern_class_id("Ljava/util/TreeMap;"), intern_class_id("Ljava/util/TreeSet;")));
+        let class_id = self.heap.class_id(this_id);
+        if class_id != tree_map && class_id != tree_set {
+            return None;
+        }
+        let coll = self.heap.coll(this_id)?;
+        if coll.kind != kind || !coll.sorted || coll.comparator != 0 || coll.enum_keys || !coll.ensured {
+            return None;
+        }
+        let entries = match kind {
+            CollKind::Map => &coll.keys,
+            CollKind::Set => &coll.elems,
+            CollKind::List => return None,
+        };
+        if coll.entry_hashes.len() != entries.len() {
+            return None;
+        }
+        let key = match self.heap.get(key_id) {
+            Some(DalvikObject::String(s)) => s.as_str(),
+            _ => return None,
+        };
+        let mut lo = 0usize;
+        let mut hi = entries.len();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let candidate = match self.heap.get(entries[mid]) {
+                Some(DalvikObject::String(s)) => s.as_str(),
+                _ => return None,
+            };
+            match candidate.cmp(key) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Equal => return Some(Ok(mid)),
+                std::cmp::Ordering::Greater => hi = mid,
+            }
+        }
+        Some(Err(lo))
+    }
+
     pub fn map_get(&mut self, this_id: ObjectId, key_id: ObjectId) -> Option<ObjectId> {
         if let Some(hash) = self.heap.string_meta(key_id).map(|meta| meta.1 as u32) {
             if let Some(coll) = self.heap.coll(this_id) {
@@ -3688,6 +3746,12 @@ impl Vm {
                     return found.and_then(|idx| coll.vals.get(idx).copied());
                 }
             }
+        }
+        if let Some(found) = self.coll_sorted_string_search(this_id, key_id, CollKind::Map) {
+            return match found {
+                Ok(idx) => self.heap.coll(this_id).and_then(|coll| coll.vals.get(idx).copied()),
+                Err(_) => None,
+            };
         }
         self.ensure_map(this_id);
         self.gc_suppress += 1;
@@ -3705,6 +3769,16 @@ impl Vm {
                 None => None,
             };
         }
+        if let Some(found) = self.coll_sorted_string_search(this_id, key_id, CollKind::Map) {
+            return match found {
+                Ok(idx) => self.heap.coll_mut(this_id).map(|coll| {
+                    coll.keys.remove(idx);
+                    coll.entry_hashes.remove(idx);
+                    coll.vals.remove(idx)
+                }),
+                Err(_) => None,
+            };
+        }
         self.ensure_map(this_id);
         self.gc_suppress += 1;
         let mut coll = self.take_coll(this_id, CollKind::Map);
@@ -3717,6 +3791,9 @@ impl Vm {
     pub fn map_contains_key(&mut self, this_id: ObjectId, key_id: ObjectId) -> bool {
         if let Some(found) = self.coll_string_lookup(this_id, key_id, CollKind::Map) {
             return found.is_some();
+        }
+        if let Some(found) = self.coll_sorted_string_search(this_id, key_id, CollKind::Map) {
+            return found.is_ok();
         }
         self.ensure_map(this_id);
         self.gc_suppress += 1;
@@ -3752,6 +3829,18 @@ impl Vm {
                 return true;
             }
         }
+        if let Some(found) = self.coll_sorted_string_search(this_id, elem_id, CollKind::Set) {
+            if found.is_ok() {
+                return false;
+            }
+            let hash = self.heap.string_meta(elem_id).map(|meta| meta.1 as u32).unwrap_or(0);
+            if let Some(coll) = self.heap.coll_mut(this_id) {
+                let pos = found.unwrap_err();
+                coll.elems.insert(pos, elem_id);
+                coll.entry_hashes.insert(pos, hash);
+                return true;
+            }
+        }
         self.ensure_set(this_id);
         self.gc_suppress += 1;
         let mut coll = self.take_coll(this_id, CollKind::Set);
@@ -3774,6 +3863,9 @@ impl Vm {
         if let Some(found) = self.coll_string_lookup(this_id, elem_id, CollKind::Set) {
             return found.is_some();
         }
+        if let Some(found) = self.coll_sorted_string_search(this_id, elem_id, CollKind::Set) {
+            return found.is_ok();
+        }
         self.ensure_set(this_id);
         self.gc_suppress += 1;
         let mut coll = self.take_coll(this_id, CollKind::Set);
@@ -3794,6 +3886,19 @@ impl Vm {
                     None => false,
                 },
                 None => false,
+            };
+        }
+        if let Some(found) = self.coll_sorted_string_search(this_id, elem_id, CollKind::Set) {
+            return match found {
+                Ok(idx) => match self.heap.coll_mut(this_id) {
+                    Some(coll) => {
+                        coll.elems.remove(idx);
+                        coll.entry_hashes.remove(idx);
+                        true
+                    }
+                    None => false,
+                },
+                Err(_) => false,
             };
         }
         self.ensure_set(this_id);
