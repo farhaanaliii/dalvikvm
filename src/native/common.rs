@@ -755,6 +755,17 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
                     }
                 }
             }
+            if let (Some(l1), Some(l2)) = (f1.sorted_layout(), f2.sorted_layout()) {
+                if std::ptr::eq(l1, l2) {
+                    return l1.sorted_slots.iter().all(|(name, slot, _)| {
+                        let v1 = f1.declared.get(*slot as usize).copied().unwrap_or(0);
+                        let v2 = f2.declared.get(*slot as usize).copied().unwrap_or(0);
+                        v1 == v2
+                            || (matches!(name.as_ref(), "a" | "hash" | "hashCode" | "cachedHashCode") && (v1 == 0 || v2 == 0 || v1 == u32::MAX || v2 == u32::MAX))
+                            || objects_equal_depth(heap, v1, v2, depth + 1)
+                    });
+                }
+            }
             let (mut e1, e1_sorted) = f1.named_entry_refs_sorted();
             let (mut e2, e2_sorted) = f2.named_entry_refs_sorted();
             if !e1_sorted {
@@ -1103,6 +1114,18 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
                 if let Some(s) = heap.get_string(nid) {
                     return s.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c.to_ascii_lowercase() as i32)) as u32;
                 }
+            }
+            if let Some(layout) = fields.sorted_layout() {
+                let mut h = if depth == 0 { 1i32 } else { java_string_hash(clean) };
+                for (name, slot, name_hash) in &layout.sorted_slots {
+                    let v = fields.declared.get(*slot as usize).copied().unwrap_or(0);
+                    if v == 0 || matches!(name.as_ref(), "a" | "hash" | "hashCode" | "cachedHashCode") {
+                        continue;
+                    }
+                    h = h.wrapping_mul(31).wrapping_add(*name_hash);
+                    h = h.wrapping_mul(31).wrapping_add(field_value_hash(heap, v, depth) as i32);
+                }
+                return h as u32;
             }
             let (mut entries, entries_sorted) = fields.named_entry_refs_sorted();
             entries.retain(|(k, v)| !matches!(k.as_ref(), "a" | "hash" | "hashCode" | "cachedHashCode") && *v != 0);

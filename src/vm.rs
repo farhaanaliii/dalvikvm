@@ -90,15 +90,23 @@ pub enum NativeResource {
 #[derive(Debug, Clone, Default)]
 pub struct FieldLayout {
     pub name_slots: FastHashMap<Box<str>, u32>,
-    pub sorted_slots: Vec<(Box<str>, u32)>,
+    pub sorted_slots: Vec<(Box<str>, u32, i32)>,
     pub has_coll_names: bool,
     pub class_id: u32,
     pub num_slots: usize,
 }
 
+fn field_name_hash(name: &str) -> i32 {
+    if name.is_ascii() {
+        name.bytes().fold(0i32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as i32))
+    } else {
+        name.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32))
+    }
+}
+
 impl FieldLayout {
     pub fn new(name_slots: FastHashMap<Box<str>, u32>, class_id: u32, num_slots: usize) -> Self {
-        let mut sorted_slots: Vec<(Box<str>, u32)> = name_slots.iter().map(|(name, slot)| (name.clone(), *slot)).collect();
+        let mut sorted_slots: Vec<(Box<str>, u32, i32)> = name_slots.iter().map(|(name, slot)| (name.clone(), *slot, field_name_hash(name))).collect();
         sorted_slots.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let has_coll_names = name_slots.keys().any(|name| coll_index(name).is_some());
         Self { name_slots, sorted_slots, has_coll_names, class_id, num_slots }
@@ -901,6 +909,17 @@ impl InstanceFields {
         }
     }
 
+    pub fn sorted_layout(&self) -> Option<&'static FieldLayout> {
+        if self.extra.is_empty() && self.coll.is_none() {
+            if let Some(layout) = self.layout {
+                if !layout.has_coll_names {
+                    return Some(layout);
+                }
+            }
+        }
+        None
+    }
+
     pub fn named_entry_refs(&self) -> Vec<(std::borrow::Cow<'_, str>, u32)> {
         self.named_entry_refs_sorted().0
     }
@@ -909,7 +928,7 @@ impl InstanceFields {
         if self.extra.is_empty() && self.coll.is_none() {
             if let Some(layout) = &self.layout {
                 if !layout.has_coll_names {
-                    let out = layout.sorted_slots.iter().map(|(name, slot)| (std::borrow::Cow::Borrowed(name.as_ref()), self.declared.get(*slot as usize).copied().unwrap_or(0))).collect();
+                    let out = layout.sorted_slots.iter().map(|(name, slot, _)| (std::borrow::Cow::Borrowed(name.as_ref()), self.declared.get(*slot as usize).copied().unwrap_or(0))).collect();
                     return (out, true);
                 }
             }
