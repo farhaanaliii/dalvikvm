@@ -3105,6 +3105,7 @@ impl Vm {
         }
     }
 
+    #[inline(always)]
     pub fn maybe_collect(&mut self) {
         if self.gc_suppress > 0 {
             return;
