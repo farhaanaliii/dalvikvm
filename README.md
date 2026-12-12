@@ -9,7 +9,7 @@ Execute Android `classes.dex`, `.apk`, and `.jar` binaries directly on bare meta
 [![Rust](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](https://www.rust-lang.org)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey.svg)](#)
 [![Spec](https://img.shields.io/badge/spec-DEX%20035%20%7C%20037%20%7C%20038%20%7C%20039-brightgreen.svg)](#)
-[![Tests](https://img.shields.io/badge/tests-105%20passed%20%7C%200%20failed-success.svg)](#)
+[![Tests](https://img.shields.io/badge/tests-136%20passed%20%7C%200%20failed-success.svg)](#)
 
 </div>
 
@@ -20,7 +20,7 @@ dalvikvm is an independent execution engine designed to eliminate the heavy JVM 
 Instead of launching a multi-hundred-megabyte Java Virtual Machine or an Android emulator, dalvikvm directly parses DEX binary structures, executes 16-bit Dalvik register bytecode, and powers core runtime APIs through a high-performance Rust native kernel.
 
 > [!NOTE]
-> dalvikvm is a headless bytecode execution engine built for developer tooling, command-line binaries, backend utilities, and test harnesses. It executes Dalvik classes directly out of `.dex`, `.jar`, and `.apk` archives via standard entry points—it is not an interactive Android OS GUI emulator or display server.
+> dalvikvm is a headless bytecode execution engine built for developer tooling, command-line binaries, backend utilities, and test harnesses. It executes Dalvik classes directly out of `.dex`, `.jar`, and `.apk` archives via standard entry points-it is not an interactive Android OS GUI emulator or display server.
 
 | Characteristic | Traditional JVM / Android Runtime | dalvikvm (Rust) |
 | :--- | :--- | :--- |
@@ -144,7 +144,7 @@ The following standard options are supported:
 
 ## Use as a Library
 
-The same engine is exposed as a Rust library crate: DEX parsing (`dalvikvm::dex`), the virtual machine (`dalvikvm::vm`), and the interpreter (`dalvikvm::interp`). A program can parse dex bytes, load them into a `Vm`, and execute methods directly — the dex never has to exist as a file:
+The same engine is exposed as a Rust library crate: DEX parsing (`dalvikvm::dex`), the virtual machine (`dalvikvm::vm`), and the interpreter (`dalvikvm::interp`). A program can parse dex bytes, load them into a `Vm`, and execute methods directly - the dex never has to exist as a file:
 
 ```rust
 let bytes = dexbuild::build_example_dex();
@@ -160,17 +160,17 @@ execute_method(&mut vm, &dex, dexbuild::CLASS_DESC, "main", &proto, code, &[args
 
 The `examples/` directory shows the API end to end:
 
-- `inspect_dex` — print a dex file's structure (classes, methods, strings): `cargo run --release --example inspect_dex -- <file.dex>`
-- `run_dex` — run a dex file's `main` method with command-line arguments: `cargo run --release --example run_dex -- <file.dex> [args...]`
-- `embed_dex` — build a tiny dex in Rust code and run it, no dex file involved: `cargo run --release --example embed_dex`
-- `invoke_method` — call methods on a code-built dex from Rust, read `int` and `String` results back, and see Java exceptions surface as Rust errors: `cargo run --release --example invoke_method`
+- `inspect_dex` - print a dex file's structure (classes, methods, strings): `cargo run --release --example inspect_dex -- <file.dex>`
+- `run_dex` - run a dex file's `main` method with command-line arguments: `cargo run --release --example run_dex -- <file.dex> <ClassName> [args...]`
+- `embed_dex` - build a tiny dex in Rust code and run it, no dex file involved: `cargo run --release --example embed_dex`
+- `invoke_method` - call methods on a code-built dex from Rust, read `int` and `String` results back, and see Java exceptions surface as Rust errors: `cargo run --release --example invoke_method`
 
 ## JDK Parity & Verification
 
-dalvikvm maintains rigorous behavioral fidelity against the OpenJDK. The test suite includes 105 automated tests consisting of unit assertions, integration flows, and 27 end-to-end behavioral test programs that diff dalvikvm standard output directly against reference executions from the OpenJDK:
+dalvikvm maintains rigorous behavioral fidelity against the OpenJDK. The test suite includes 136 automated tests consisting of unit assertions, integration flows, and 48 end-to-end behavioral test programs that diff dalvikvm standard output directly against reference executions from the OpenJDK:
 
 ```bash
-cargo test
+cargo test --release --tests
 ```
 
 Test categories verified against reference JDK output include:
@@ -187,7 +187,7 @@ For a complete breakdown of implemented classes and framework methods, see [COMP
 
 ## Benchmarks
 
-Measured figures, not estimates. The pipeline below builds the HelloApp sample end to end — ECJ compiles the Java sources, D8 dexes the classes, apksigner signs the packaged APK and verifies it — with every tool running under the runtime shown. Medians of 3 runs on an 8-OCPU cloud instance (vps-1), measured 2026-11-13 and 2026-11-15:
+Measured figures, not estimates. The pipeline below builds the HelloApp sample end to end - ECJ compiles the Java sources, D8 dexes the classes, apksigner signs the packaged APK and verifies it - with every tool running under the runtime shown. Medians of 3 runs on an 8-OCPU cloud instance (vps-1), measured 2026-11-13 and 2026-11-15:
 
 | Phase | dalvikvm | Official Android runtime |
 | :--- | :--- | :--- |

@@ -2,7 +2,7 @@
 
 dalvikvm is a standalone Dalvik Virtual Machine written in Rust. It executes
 Android `classes.dex` files directly, with the Java standard library surface
-implemented as native Rust code — there is no host JVM involved at runtime.
+implemented as native Rust code - there is no host JVM involved at runtime.
 
 ## Prerequisites
 
@@ -26,17 +26,17 @@ dalvikvm -cp classes.dex com.example.Main
 ## Test
 
 ```sh
-cargo test --release
+cargo test --release --tests
 ```
 
 The suite has three tiers; `tests/README.md` describes them in full.
 
-- `tests/behavior.rs` — end-to-end fixtures: real programs whose output is
+- `tests/behavior.rs` - end-to-end fixtures: real programs whose output is
   diffed byte-for-byte against a real JDK. This is the gold standard and
   where new behavioral coverage belongs.
-- `tests/native_test.rs` / `tests/native_fixes.rs` — direct-call unit tests
+- `tests/native_test.rs` / `tests/native_fixes.rs` - direct-call unit tests
   that pin one native method's contract.
-- `tests/vm_test.rs` / `tests/unimplemented_native_test.rs` — small pins for
+- `tests/vm_test.rs` / `tests/unimplemented_native_test.rs` - small pins for
   VM-level decisions and bookkeeping.
 
 ### Adding behavior coverage
@@ -48,7 +48,7 @@ The suite has three tiers; `tests/README.md` describes them in full.
    `.expected` files.
 3. Add the test to `tests/behavior.rs`.
 
-Never hand-edit a `.dex` or `.expected` file — `.expected` is captured JDK
+Never hand-edit a `.dex` or `.expected` file - `.expected` is captured JDK
 output, and a divergence between the VM and the JDK is a bug to fix in the
 VM, not something to paper over in the fixture.
 
@@ -68,7 +68,7 @@ cargo run --release --example invoke_method
 - `run_dex` executes a class's `main` method through the VM.
 - `embed_dex` embeds the VM in a Rust program: it assembles a tiny dex in
   code (see `examples/shared/dexbuild.rs`), loads it from memory, and runs
-  its `main` — no dex file, no arguments.
+  its `main` - no dex file, no arguments.
 - `invoke_method` calls individual methods of that same hand-built dex from
   Rust and reads the results back: an int return, a String return, and a
   thrown exception surfacing as an `Err`.
@@ -80,7 +80,7 @@ cargo run --release --example invoke_method
 - `PascalCase` for types, `snake_case` for functions and variables.
 - Strict contracts: values guaranteed by a schema or signature are accessed
   directly. No fallback defaults, no dual-key fallback chains, and no
-  swallowed errors — if required data is missing, fail fast and visibly.
+  swallowed errors - if required data is missing, fail fast and visibly.
 - Configuration comes from the environment as-is; code carries no default
   values for ports, hosts, paths, or credentials.
 - Match the conventions of the file you are editing before introducing new

@@ -5,7 +5,7 @@ public Java class with a `main` method:
 
 | File | What it is |
 |---|---|
-| `<Name>.java` | The source program. Provenance only — it is never compiled or run by the test suite. It exists so a reader can see exactly what the fixture tests and so the fixture can be regenerated. |
+| `<Name>.java` | The source program. Provenance only - it is never compiled or run by the test suite. It exists so a reader can see exactly what the fixture tests and so the fixture can be regenerated. |
 | `<Name>.dex` | The program compiled once with `javac` and dexed once with D8. This is the artifact the VM actually executes under test. |
 | `<Name>.expected` | The program's stdout, captured once by running it on a real JDK. The JDK is the oracle: this file is never hand-written or edited to match the VM. |
 
@@ -41,8 +41,8 @@ Toolchain used for every committed fixture:
 The script `scripts/regenerate_fixtures.py` performs the whole recipe. It
 reads two environment variables (both required, no defaults):
 
-- `JDK_HOME` — root of the JDK 17 install
-- `ANDROID_BUILD_TOOLS` — the build-tools 34.0.0 directory containing `d8`
+- `JDK_HOME` - root of the JDK 17 install
+- `ANDROID_BUILD_TOOLS` - the build-tools 34.0.0 directory containing `d8`
 
 ```sh
 export JDK_HOME=/path/to/jdk17
@@ -58,7 +58,7 @@ Per fixture it runs `javac -d <tmp> <Name>.java`, then
 
 After regenerating, run `cargo test --test behavior`: a regenerated fixture
 must still pass against the current VM. If `.expected` changes for an
-unchanged `.java`, the JDK/toolchain changed, not the VM — investigate
+unchanged `.java`, the JDK/toolchain changed, not the VM - investigate
 before committing.
 
 ## D8 backport caveat
@@ -83,7 +83,7 @@ VM bugs, and prefer APIs that exist at API 21 when writing fixtures.
    above to produce the `.dex` and `.expected`.
 4. Run `cargo test --test behavior`. The fixture must pass as generated.
    If a line diverges, that is a VM bug: do not edit `.expected` and
-   do not quietly drop the line — fix the VM until the line passes. If
+   do not quietly drop the line - fix the VM until the line passes. If
    the fix is out of scope for the current change, say in the fixture
    source comment which lines are held out and why, and treat restoring
    them as follow-up work, not a permanent state.

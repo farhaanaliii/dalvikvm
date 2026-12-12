@@ -180,3 +180,15 @@ This document outlines the standard library APIs, framework classes, and native 
   - Log level filtering via `isLoggable`.
   - Exception stack formatting via `getStackTraceString`.
   - Priority constants (`VERBOSE`, `DEBUG`, `INFO`, `WARN`, `ERROR`, `ASSERT`).
+
+## Known limitations
+
+- Regular expression backreferences and lookarounds are not supported; the
+  regex engine is a finite-automaton implementation. Patterns using them
+  fail visibly instead of matching incorrectly.
+- `MathContext.hashCode()` is not implemented.
+- `HashMap` iteration order is insertion order. The Java specification
+  does not define an iteration order, and programs must not depend on a
+  particular JDK bucket order.
+- Unimplemented native methods are reported by name when reached; they
+  are never silently faked with a plausible-looking result.
