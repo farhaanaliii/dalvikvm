@@ -94,23 +94,24 @@ pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>)
         ("java/util/ArrayList", "size") if sig == Some("()I") => Some(fast_array_list_size),
         ("java/util/ArrayList", "isEmpty") if sig == Some("()Z") => Some(fast_array_list_is_empty),
         ("java/util/ArrayList", "get") if sig == Some("(I)Ljava/lang/Object;") => Some(fast_array_list_get),
-        ("java/util/HashMap", "size") if sig == Some("()I") => Some(fast_hash_map_size),
-        ("java/util/HashMap", "isEmpty") if sig == Some("()Z") => Some(fast_hash_map_is_empty),
-        ("java/util/HashMap", "get") if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some(fast_hash_map_get),
-        ("java/util/HashMap", "containsKey") if sig == Some("(Ljava/lang/Object;)Z") => Some(fast_hash_map_contains_key),
-        ("java/util/HashSet", "size") if sig == Some("()I") => Some(fast_hash_set_size),
-        ("java/util/HashSet", "isEmpty") if sig == Some("()Z") => Some(fast_hash_set_is_empty),
-        ("java/util/HashSet", "contains") if sig == Some("(Ljava/lang/Object;)Z") => Some(fast_hash_set_contains),
+        ("java/util/HashMap", "size") | ("java/util/LinkedHashMap", "size") | ("java/util/WeakHashMap", "size") | ("java/util/Hashtable", "size") | ("java/util/TreeMap", "size") if sig == Some("()I") => Some(fast_hash_map_size),
+        ("java/util/HashMap", "isEmpty") | ("java/util/LinkedHashMap", "isEmpty") | ("java/util/WeakHashMap", "isEmpty") | ("java/util/Hashtable", "isEmpty") | ("java/util/TreeMap", "isEmpty") if sig == Some("()Z") => Some(fast_hash_map_is_empty),
+        ("java/util/HashMap", "get") | ("java/util/LinkedHashMap", "get") | ("java/util/WeakHashMap", "get") | ("java/util/Hashtable", "get") | ("java/util/TreeMap", "get") if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some(fast_hash_map_get),
+        ("java/util/HashMap", "containsKey") | ("java/util/LinkedHashMap", "containsKey") | ("java/util/WeakHashMap", "containsKey") | ("java/util/Hashtable", "containsKey") | ("java/util/TreeMap", "containsKey") if sig == Some("(Ljava/lang/Object;)Z") => Some(fast_hash_map_contains_key),
+        ("java/util/HashSet", "size") | ("java/util/LinkedHashSet", "size") | ("java/util/TreeSet", "size") if sig == Some("()I") => Some(fast_hash_set_size),
+        ("java/util/HashSet", "isEmpty") | ("java/util/LinkedHashSet", "isEmpty") | ("java/util/TreeSet", "isEmpty") if sig == Some("()Z") => Some(fast_hash_set_is_empty),
+        ("java/util/HashSet", "contains") | ("java/util/LinkedHashSet", "contains") | ("java/util/TreeSet", "contains") if sig == Some("(Ljava/lang/Object;)Z") => Some(fast_hash_set_contains),
         ("java/util/concurrent/ConcurrentHashMap", "get") if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some(fast_map_get_raw),
-        ("java/util/HashMap", "getOrDefault") | ("java/util/concurrent/ConcurrentHashMap", "getOrDefault") if sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Some(fast_map_get_or_default),
-        ("java/util/HashMap", "put") | ("java/util/concurrent/ConcurrentHashMap", "put") if sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Some(fast_map_put),
+        ("java/util/HashMap", "getOrDefault") | ("java/util/LinkedHashMap", "getOrDefault") | ("java/util/WeakHashMap", "getOrDefault") | ("java/util/TreeMap", "getOrDefault") | ("java/util/concurrent/ConcurrentHashMap", "getOrDefault") if sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Some(fast_map_get_or_default),
+        ("java/util/HashMap", "put") | ("java/util/LinkedHashMap", "put") | ("java/util/WeakHashMap", "put") | ("java/util/Hashtable", "put") | ("java/util/TreeMap", "put") | ("java/util/concurrent/ConcurrentHashMap", "put") if sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Some(fast_map_put),
         ("java/util/HashSet", "add") if sig == Some("(Ljava/lang/Object;)Z") => Some(fast_hash_set_add),
+        ("java/util/HashSet", "remove") | ("java/util/LinkedHashSet", "remove") | ("java/util/TreeSet", "remove") if sig == Some("(Ljava/lang/Object;)Z") => Some(fast_hash_set_remove),
         ("java/util/ArrayList", "add") if sig == Some("(Ljava/lang/Object;)Z") => Some(fast_array_list_add),
         ("java/util/LinkedList", "add") | ("java/util/ArrayDeque", "add") if sig == Some("(Ljava/lang/Object;)Z") => Some(fast_list_add),
         ("java/util/LinkedList", "addLast") | ("java/util/ArrayDeque", "addLast") if sig == Some("(Ljava/lang/Object;)V") => Some(fast_list_add_last),
         ("java/util/LinkedList", "removeLast") | ("java/util/ArrayDeque", "removeLast") if sig == Some("()Ljava/lang/Object;") => Some(fast_list_remove_last),
         ("java/util/ArrayList", "<init>") | ("java/util/LinkedList", "<init>") if matches!(sig, Some("()V") | Some("(I)V")) => Some(fast_list_init),
-        ("java/util/IdentityHashMap", "<init>") | ("java/util/HashMap", "<init>") | ("java/util/concurrent/ConcurrentHashMap", "<init>") if matches!(sig, Some("()V") | Some("(I)V") | Some("(IF)V")) => Some(fast_map_init),
+        ("java/util/IdentityHashMap", "<init>") | ("java/util/HashMap", "<init>") | ("java/util/LinkedHashMap", "<init>") | ("java/util/WeakHashMap", "<init>") | ("java/util/Hashtable", "<init>") | ("java/util/concurrent/ConcurrentHashMap", "<init>") if matches!(sig, Some("()V") | Some("(I)V") | Some("(IF)V")) => Some(fast_map_init),
         ("java/util/Arrays", "asList") if sig == Some("([Ljava/lang/Object;)Ljava/util/List;") => Some(fast_arrays_as_list),
         ("java/util/Collections", "newSetFromMap") if sig == Some("(Ljava/util/Map;)Ljava/util/Set;") => Some(fast_new_set_from_map),
         ("java/lang/Object", "equals") if matches!(sig, None | Some("(Ljava/lang/Object;)Z")) => Some(fast_object_equals),
@@ -120,7 +121,7 @@ pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>)
         ("java/util/AbstractMap$SimpleEntry", "getValue") | ("java/util/AbstractMap$SimpleImmutableEntry", "getValue") if sig == Some("()Ljava/lang/Object;") => Some(fast_entry_get_value),
         ("java/util/ArrayDeque", "<init>") if matches!(sig, Some("()V") | Some("(I)V")) => Some(fast_list_init),
         ("java/util/IdentityHashMap", "get") if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some(fast_map_get_raw),
-        ("java/util/IdentityHashMap", "remove") | ("java/util/HashMap", "remove") | ("java/util/concurrent/ConcurrentHashMap", "remove") if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some(fast_map_remove),
+        ("java/util/IdentityHashMap", "remove") | ("java/util/HashMap", "remove") | ("java/util/LinkedHashMap", "remove") | ("java/util/WeakHashMap", "remove") | ("java/util/Hashtable", "remove") | ("java/util/TreeMap", "remove") | ("java/util/concurrent/ConcurrentHashMap", "remove") if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some(fast_map_remove),
         ("java/util/AbstractCollection", "<init>") | ("java/util/AbstractMap", "<init>") | ("java/util/AbstractList", "<init>") | ("java/util/AbstractSet", "<init>") if sig == Some("()V") => Some(fast_noop_init),
         ("java/util/Collections", "emptyList") if sig == Some("()Ljava/util/List;") => Some(fast_empty_list),
         ("java/util/Collections", "emptySet") if sig == Some("()Ljava/util/Set;") => Some(fast_empty_set),
@@ -646,6 +647,15 @@ fn fast_hash_set_add(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
 
     let elem_id = args.get(1).copied().unwrap_or(0);
     Ok(Some(if vm.set_add(this_id, elem_id) { 1 } else { 0 }))
+}
+
+fn fast_hash_set_remove(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    if is_unmodifiable_fast(vm, this_id) {
+        return Err("java.lang.UnsupportedOperationException".to_string());
+    }
+    let elem_id = args.get(1).copied().unwrap_or(0);
+    Ok(Some(if vm.set_remove(this_id, elem_id) { 1 } else { 0 }))
 }
 
 fn list_append(vm: &mut Vm, this_id: u32, item_id: u32) {
