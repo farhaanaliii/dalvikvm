@@ -4377,16 +4377,24 @@ impl Vm {
         while !method_name.is_char_boundary(method_len) {
             method_len -= 1;
         }
-        self.call_stack.push(CallStackFrame {
-            class_ptr: class_name.as_ptr(),
-            method_ptr: method_name.as_ptr(),
-            reg_ptr,
-            pc: 0,
-            debug_info_off,
-            reg_len: reg_len as u32,
-            class_len: class_len as u16,
-            method_len: method_len as u16,
-        });
+        if self.call_stack.len() == self.call_stack.capacity() {
+            self.call_stack.reserve(64);
+        }
+        let len = self.call_stack.len();
+        // SAFETY: Capacity was just ensured above, so slot len is inside the allocation; set_len publishes the fully written frame.
+        unsafe {
+            self.call_stack.as_mut_ptr().add(len).write(CallStackFrame {
+                class_ptr: class_name.as_ptr(),
+                method_ptr: method_name.as_ptr(),
+                reg_ptr,
+                pc: 0,
+                debug_info_off,
+                reg_len: reg_len as u32,
+                class_len: class_len as u16,
+                method_len: method_len as u16,
+            });
+            self.call_stack.set_len(len + 1);
+        }
     }
 
     #[inline(always)]
@@ -4399,7 +4407,11 @@ impl Vm {
 
     #[inline(always)]
     pub fn pop_frame(&mut self) {
-        self.call_stack.pop();
+        let len = self.call_stack.len();
+        if len != 0 {
+            // SAFETY: CallStackFrame is Copy with no Drop, so truncating the length drops nothing.
+            unsafe { self.call_stack.set_len(len - 1) };
+        }
     }
 
     pub fn record_exception_trace(&mut self, ex_id: ObjectId) {
