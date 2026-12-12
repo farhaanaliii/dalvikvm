@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use num_bigint::BigUint;
 use num_traits::ToPrimitive;
-use crate::vm::{ArrayData, CollKind, CollState, DalvikObject, Heap, NativeResource, Vm};
+use crate::vm::{ArrayData, Bucket, CollKind, CollState, DalvikObject, Heap, NativeResource, Vm};
 
 #[inline]
 pub fn java_string_hash(s: &str) -> i32 {
@@ -600,6 +600,24 @@ pub fn coll_equals(heap: &Heap, a: u32, b: u32) -> Option<bool> {
     coll_equals_depth(heap, a, b, 0)
 }
 
+fn coll_find_equal(heap: &Heap, coll2: &CollState, items: &[u32], probe: u32, used: &[bool], depth: usize) -> Option<usize> {
+    if coll2.ensured && !coll2.sorted && !coll2.is_identity && coll2.entry_hashes.len() == items.len() {
+        if let Some(s) = heap.get_string(probe) {
+            let hash = java_string_hash(s) as u32;
+            let equal_at = |j: usize| j < used.len() && !used[j] && objects_equal_depth(heap, probe, items[j], depth + 1);
+            let found = match coll2.buckets.get(&hash) {
+                Some(Bucket::One(j)) => Some(*j).filter(|&j| equal_at(j)),
+                Some(Bucket::Many(idxs)) => idxs.iter().copied().filter(|&j| equal_at(j)).min(),
+                _ => None,
+            };
+            if found.is_some() {
+                return found;
+            }
+        }
+    }
+    items.iter().enumerate().find(|&(j, &y)| !used[j] && objects_equal_depth(heap, probe, y, depth + 1)).map(|(j, _)| j)
+}
+
 fn coll_equals_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> Option<bool> {
     let coll1 = coll_state(heap, a)?;
     let coll2 = match coll_state(heap, b) {
@@ -614,8 +632,8 @@ fn coll_equals_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> Option<bool> 
         CollKind::Set => {
             let mut used = vec![false; coll2.elems.len()];
             coll1.elems.iter().all(|&x| {
-                match coll2.elems.iter().enumerate().find(|&(j, &y)| !used[j] && objects_equal_depth(heap, x, y, depth + 1)) {
-                    Some((j, _)) => {
+                match coll_find_equal(heap, coll2, &coll2.elems, x, &used, depth) {
+                    Some(j) => {
                         used[j] = true;
                         true
                     }
@@ -626,8 +644,8 @@ fn coll_equals_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> Option<bool> 
         CollKind::Map => {
             let mut used = vec![false; coll2.keys.len()];
             coll1.keys.iter().zip(coll1.vals.iter()).all(|(&k, &v)| {
-                match coll2.keys.iter().enumerate().find(|&(j, &k2)| !used[j] && objects_equal_depth(heap, k, k2, depth + 1)) {
-                    Some((j, _)) => {
+                match coll_find_equal(heap, coll2, &coll2.keys, k, &used, depth) {
+                    Some(j) => {
                         used[j] = true;
                         objects_equal_depth(heap, v, coll2.vals[j], depth + 1)
                     }
