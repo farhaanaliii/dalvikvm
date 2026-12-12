@@ -2828,3 +2828,37 @@ fn test_coll_presence_equals_hash() {
     let plain = alloc_instance(&mut vm, "Ljava/lang/Object;");
     assert!(!objects_equal(&vm, empty_list, plain));
 }
+
+#[test]
+fn test_coll_equals_distinct_equal_and_hash_collision() {
+    let mut vm = Vm::new();
+    let keys1: Vec<u32> = ["alpha", "Aa", "BB", "gamma"].iter().map(|s| vm.heap.alloc_string(s)).collect();
+    let keys2: Vec<u32> = ["gamma", "BB", "Aa", "alpha"].iter().map(|s| vm.heap.alloc_string(s)).collect();
+    let vals1: Vec<u32> = ["1", "2", "3", "4"].iter().map(|s| vm.heap.alloc_string(s)).collect();
+    let vals2: Vec<u32> = ["4", "3", "2", "1"].iter().map(|s| vm.heap.alloc_string(s)).collect();
+
+    let map1 = alloc_instance(&mut vm, "Ljava/util/HashMap;");
+    let map2 = alloc_instance(&mut vm, "Ljava/util/HashMap;");
+    for i in 0..4 {
+        vm.map_put(map1, keys1[i], vals1[i]);
+        vm.map_put(map2, keys2[i], vals2[i]);
+    }
+    assert_eq!(invoke_native(&mut vm, "java/util/HashMap", "equals", "ZL", None, false, &[map1, map2]), Ok(Some(1)));
+
+    let wrong_val = vm.heap.alloc_string("9");
+    vm.map_put(map2, keys2[0], wrong_val);
+    assert_eq!(invoke_native(&mut vm, "java/util/HashMap", "equals", "ZL", None, false, &[map1, map2]), Ok(Some(0)));
+
+    let set1 = alloc_instance(&mut vm, "Ljava/util/HashSet;");
+    let set2 = alloc_instance(&mut vm, "Ljava/util/HashSet;");
+    for i in 0..4 {
+        vm.set_add(set1, keys1[i]);
+        vm.set_add(set2, keys2[i]);
+    }
+    assert_eq!(invoke_native(&mut vm, "java/util/HashSet", "equals", "ZL", None, false, &[set1, set2]), Ok(Some(1)));
+
+    let other = vm.heap.alloc_string("delta");
+    vm.set_remove(set2, keys2[0]);
+    vm.set_add(set2, other);
+    assert_eq!(invoke_native(&mut vm, "java/util/HashSet", "equals", "ZL", None, false, &[set1, set2]), Ok(Some(0)));
+}
