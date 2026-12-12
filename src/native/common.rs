@@ -708,10 +708,13 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
             if let Some(equal) = coll_equals_depth(heap, a, b, depth) {
                 return equal;
             }
-            let c1_norm = clean_class_name(&c1).replace('.', "/");
-            let c2_norm = clean_class_name(&c2).replace('.', "/");
-            if c1_norm != c2_norm {
-                return false;
+            if c1 != c2 {
+                let c1_clean = clean_class_name(&c1);
+                let c2_clean = clean_class_name(&c2);
+                let same_class = c1_clean.len() == c2_clean.len() && c1_clean.bytes().zip(c2_clean.bytes()).all(|(x, y)| x == y || (matches!(x, b'.' | b'/') && matches!(y, b'.' | b'/')));
+                if !same_class {
+                    return false;
+                }
             }
             if let (Some(&v1), Some(&v2)) = (f1.get("value"), f2.get("value")) {
                 if v1 == v2 || objects_equal_depth(heap, v1, v2, depth + 1) {
@@ -725,26 +728,42 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
                     }
                 }
             }
-            let e1 = f1.named_entry_refs();
-            let e2 = f2.named_entry_refs();
-            let mut keys: Vec<&str> = Vec::with_capacity(e1.len() + e2.len());
-            keys.extend(e1.iter().map(|(k, _)| k.as_ref()));
-            keys.extend(e2.iter().map(|(k, _)| k.as_ref()));
-            keys.sort_unstable();
-            keys.dedup();
-            keys.into_iter().all(|k| {
-                let v1 = f1.get(k).copied().unwrap_or(0);
-                let v2 = f2.get(k).copied().unwrap_or(0);
-                if v1 == v2 {
+            let mut e1 = f1.named_entry_refs();
+            let mut e2 = f2.named_entry_refs();
+            for (k, v) in &mut e1 {
+                *v = f1.get(k.as_ref()).copied().unwrap_or(0);
+            }
+            for (k, v) in &mut e2 {
+                *v = f2.get(k.as_ref()).copied().unwrap_or(0);
+            }
+            e1.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            e2.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            e1.dedup_by(|a, b| a.0 == b.0);
+            e2.dedup_by(|a, b| a.0 == b.0);
+            let mut i1 = 0;
+            let mut i2 = 0;
+            loop {
+                let (k, v1, v2) = match (e1.get(i1), e2.get(i2)) {
+                    (Some((k1, v1)), Some((k2, v2))) => match k1.cmp(k2) {
+                        std::cmp::Ordering::Less => { i1 += 1; (k1.as_ref(), *v1, 0) }
+                        std::cmp::Ordering::Greater => { i2 += 1; (k2.as_ref(), 0, *v2) }
+                        std::cmp::Ordering::Equal => { i1 += 1; i2 += 1; (k1.as_ref(), *v1, *v2) }
+                    },
+                    (Some((k1, v1)), None) => { i1 += 1; (k1.as_ref(), *v1, 0) }
+                    (None, Some((k2, v2))) => { i2 += 1; (k2.as_ref(), 0, *v2) }
+                    (None, None) => break true,
+                };
+                let equal = if v1 == v2 {
                     true
-                } else if (k == "a" || k == "hash" || k == "hashCode" || k == "cachedHashCode")
-                    && (v1 == 0 || v2 == 0 || v1 == u32::MAX || v2 == u32::MAX)
-                {
+                } else if (k == "a" || k == "hash" || k == "hashCode" || k == "cachedHashCode") && (v1 == 0 || v2 == 0 || v1 == u32::MAX || v2 == u32::MAX) {
                     true
                 } else {
                     objects_equal_depth(heap, v1, v2, depth + 1)
+                };
+                if !equal {
+                    break false;
                 }
-            })
+            }
         }
         _ => false,
     }
@@ -1060,17 +1079,21 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
                     return s.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c.to_ascii_lowercase() as i32)) as u32;
                 }
             }
-            let entries = fields.named_entry_refs();
-            let mut keys: Vec<(&str, u32)> = entries.iter().map(|(k, _)| (k.as_ref(), fields.get(k.as_ref()).copied().unwrap_or(0))).filter(|(k, v)| !matches!(*k, "a" | "hash" | "hashCode" | "cachedHashCode") && *v != 0).collect();
-            keys.sort_by(|a, b| a.0.cmp(b.0));
+            let mut entries = fields.named_entry_refs();
+            for (k, v) in &mut entries {
+                *v = fields.get(k.as_ref()).copied().unwrap_or(0);
+            }
+            entries.retain(|(k, v)| !matches!(k.as_ref(), "a" | "hash" | "hashCode" | "cachedHashCode") && *v != 0);
+            entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
             let mut h = if depth == 0 {
                 1i32
             } else {
                 clean.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32))
             };
-            for (k, v) in keys {
-                h = h.wrapping_mul(31).wrapping_add(k.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32)));
-                h = h.wrapping_mul(31).wrapping_add(field_value_hash(heap, v, depth) as i32);
+            for (k, v) in &entries {
+                let key_hash = if k.is_ascii() { k.bytes().fold(0i32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as i32)) } else { k.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32)) };
+                h = h.wrapping_mul(31).wrapping_add(key_hash);
+                h = h.wrapping_mul(31).wrapping_add(field_value_hash(heap, *v, depth) as i32);
             }
             h as u32
         }
