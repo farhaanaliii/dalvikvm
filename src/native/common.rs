@@ -1039,6 +1039,19 @@ pub fn object_hash_heap(heap: &Heap, id: u32) -> u32 {
     object_hash_depth(heap, id, 0)
 }
 
+fn wrapper_class_ids() -> &'static [u32; 7] {
+    static IDS: std::sync::OnceLock<[u32; 7]> = std::sync::OnceLock::new();
+    IDS.get_or_init(|| [
+        crate::vm::intern_class_id("Ljava/lang/String;"),
+        crate::vm::intern_class_id("Ljava/lang/Integer;"),
+        crate::vm::intern_class_id("Ljava/lang/Character;"),
+        crate::vm::intern_class_id("Ljava/lang/Short;"),
+        crate::vm::intern_class_id("Ljava/lang/Byte;"),
+        crate::vm::intern_class_id("Ljava/lang/Long;"),
+        crate::vm::intern_class_id("Ljava/lang/Boolean;"),
+    ])
+}
+
 fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
     if id == 0 || depth > 8 {
         return 0;
@@ -1089,38 +1102,47 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
             }
         },
         Some(DalvikObject::Instance { class_name, fields }) => {
-            if let Some(hash) = coll_hash_depth(heap, id, depth) {
-                return hash;
+            if let Some(coll) = fields.coll.as_deref() {
+                let hash = match coll.kind {
+                    CollKind::List => coll.elems.iter().fold(1i32, |h, &e| h.wrapping_mul(31).wrapping_add(object_hash_depth(heap, e, depth + 1) as i32)),
+                    CollKind::Set => coll.elems.iter().fold(0i32, |h, &e| h.wrapping_add(object_hash_depth(heap, e, depth + 1) as i32)),
+                    CollKind::Map => coll.keys.iter().zip(coll.vals.iter()).fold(0i32, |h, (&k, &v)| h.wrapping_add((object_hash_depth(heap, k, depth + 1) ^ object_hash_depth(heap, v, depth + 1)) as i32)),
+                };
+                return hash as u32;
             }
-            let clean = clean_class_name(class_name);
-            if clean == "java/lang/String" {
-                if let Some(&vid) = fields.get("value") {
+            let layout = fields.layout;
+            let value = fields.slot_value(layout.and_then(|l| l.value_slot), "value");
+            let cid = heap.class_id(id);
+            let ids = wrapper_class_ids();
+            if cid == ids[0] {
+                if let Some(vid) = value {
                     return object_hash_depth(heap, vid, depth + 1);
                 }
-            } else if clean == "java/lang/Integer" || clean == "java/lang/Character" || clean == "java/lang/Short" || clean == "java/lang/Byte" {
-                if let Some(&v) = fields.get("value") {
+            } else if cid == ids[1] || cid == ids[2] || cid == ids[3] || cid == ids[4] {
+                if let Some(v) = value {
                     return v;
                 }
-            } else if clean == "java/lang/Long" {
-                if let Some(&low) = fields.get("value") {
-                    let high = fields.get("value_high").copied().unwrap_or(0);
+            } else if cid == ids[5] {
+                if let Some(low) = value {
+                    let high = fields.slot_value(layout.and_then(|l| l.value_high_slot), "value_high").unwrap_or(0);
                     return low ^ high;
                 }
-            } else if clean == "java/lang/Boolean" {
-                if let Some(&v) = fields.get("value") {
+            } else if cid == ids[6] {
+                if let Some(v) = value {
                     return if v != 0 { 1231 } else { 1237 };
                 }
             }
-            if let Some(&vid) = fields.get("value") {
+            if let Some(vid) = value {
                 if vid != 0 && vid != id {
                     return object_hash_depth(heap, vid, depth + 1);
                 }
             }
-            if let Some(&nid) = fields.get("name") {
+            if let Some(nid) = fields.slot_value(layout.and_then(|l| l.name_slot), "name") {
                 if let Some(s) = heap.get_string(nid) {
                     return s.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c.to_ascii_lowercase() as i32)) as u32;
                 }
             }
+            let clean = clean_class_name(class_name);
             if let Some(layout) = fields.sorted_layout() {
                 let mut h = if depth == 0 { 1i32 } else { java_string_hash(clean) };
                 for (name, slot, name_hash) in &layout.sorted_slots {

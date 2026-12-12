@@ -94,6 +94,9 @@ pub struct FieldLayout {
     pub has_coll_names: bool,
     pub class_id: u32,
     pub num_slots: usize,
+    pub value_slot: Option<u32>,
+    pub value_high_slot: Option<u32>,
+    pub name_slot: Option<u32>,
 }
 
 fn field_name_hash(name: &str) -> i32 {
@@ -109,7 +112,10 @@ impl FieldLayout {
         let mut sorted_slots: Vec<(Box<str>, u32, i32)> = name_slots.iter().map(|(name, slot)| (name.clone(), *slot, field_name_hash(name))).collect();
         sorted_slots.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let has_coll_names = name_slots.keys().any(|name| coll_index(name).is_some());
-        Self { name_slots, sorted_slots, has_coll_names, class_id, num_slots }
+        let value_slot = name_slots.get("value").copied();
+        let value_high_slot = name_slots.get("value_high").copied();
+        let name_slot = name_slots.get("name").copied();
+        Self { name_slots, sorted_slots, has_coll_names, class_id, num_slots, value_slot, value_high_slot, name_slot }
     }
 }
 
@@ -907,6 +913,16 @@ impl InstanceFields {
             coll.buckets.clear();
             coll.entry_hashes.clear();
         }
+    }
+
+    #[inline(always)]
+    pub fn slot_value(&self, slot: Option<u32>, name: &str) -> Option<u32> {
+        if let Some(slot) = slot {
+            if let Some(val) = self.declared.get(slot as usize) {
+                return Some(*val);
+            }
+        }
+        self.extra.get(name).copied()
     }
 
     pub fn sorted_layout(&self) -> Option<&'static FieldLayout> {
