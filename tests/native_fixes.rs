@@ -1,7 +1,6 @@
 //! Integration tests for dalvikvm native method fixes.
 //!
-//! These tests verify the bug fixes made during the D8/apksigner/ECJ task.
-//! Each test corresponds to a specific fix and prevents regression.
+//! Each test corresponds to a specific correctness fix and prevents regression.
 
 use dalvikvm::native::invoke_native;
 use dalvikvm::vm::{DalvikObject, Vm, ArrayData};
@@ -2861,4 +2860,85 @@ fn test_coll_equals_distinct_equal_and_hash_collision() {
     vm.set_remove(set2, keys2[0]);
     vm.set_add(set2, other);
     assert_eq!(invoke_native(&mut vm, "java/util/HashSet", "equals", "ZL", None, false, &[set1, set2]), Ok(Some(0)));
+}
+
+#[test]
+fn test_sorted_set_lookup_respects_comparator_field() {
+    let mut vm = Vm::new();
+    let set = alloc_instance(&mut vm, "Ljava/util/TreeSet;");
+    let apple = vm.heap.alloc_string("apple");
+    let banana = vm.heap.alloc_string("banana");
+    let orange = vm.heap.alloc_string("orange");
+    for elem in [orange, apple, banana] {
+        assert!(vm.set_add(set, elem));
+    }
+    assert!(vm.set_contains(set, apple));
+
+    let reverse = invoke_native(&mut vm, "java/util/Comparator", "reverseOrder", "L", None, true, &[]).unwrap().unwrap() as u32;
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(set) {
+        fields.insert("comparator".to_string(), reverse);
+    }
+
+    assert!(!vm.set_contains(set, apple), "sorted lookup must not use natural order once a comparator field is present");
+}
+
+#[test]
+fn test_declared_field_equality_hash_clone() {
+    use dalvikvm::native::common::{object_hash, objects_equal};
+
+    let mut vm = Vm::new();
+    let make_point = |vm: &mut Vm, x: u32, y: u32| {
+        let mut fields = dalvikvm::fast_hash::FastHashMap::default();
+        fields.insert("x".to_string(), x);
+        fields.insert("y".to_string(), y);
+        vm.heap.alloc(DalvikObject::Instance {
+            class_name: dalvikvm::vm::intern_class_name("Ltest/Point;"),
+            fields: fields.into(),
+        })
+    };
+    let a = make_point(&mut vm, 3, 4);
+    let b = make_point(&mut vm, 3, 4);
+    let c = make_point(&mut vm, 3, 5);
+
+    assert!(objects_equal(&vm, a, b));
+    assert_eq!(object_hash(&vm, a), object_hash(&vm, b));
+    assert!(!objects_equal(&vm, a, c));
+
+    let cloned = invoke_native(&mut vm, "java/lang/Object", "clone", "L", None, false, &[a]).unwrap().unwrap() as u32;
+    assert!(objects_equal(&vm, a, cloned));
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(cloned) {
+        fields.insert("x".to_string(), 9);
+    }
+    assert!(objects_equal(&vm, a, b), "mutating the clone must not change the original");
+    assert!(!objects_equal(&vm, a, cloned));
+}
+
+#[test]
+fn test_intern_copy_not_aliased_to_source_string() {
+    let mut vm = Vm::new();
+    let source = vm.heap.alloc_string("intern-alias-check");
+    let interned = vm.intern_string_id(source);
+    assert_ne!(interned, source, "interning must copy so later mutation cannot change the interned string");
+
+    assert!(vm.heap.append_str_to_string(source, "-mutated"));
+    assert_eq!(vm.heap.get_string(interned), Some("intern-alias-check"));
+
+    let again_source = vm.heap.alloc_string("intern-alias-check");
+    assert_eq!(vm.intern_string_id(again_source), interned);
+}
+
+#[test]
+fn test_builder_append_resolves_string_instance() {
+    let mut vm = Vm::new();
+    let value = vm.heap.alloc_string("world");
+    let mut fields = dalvikvm::fast_hash::FastHashMap::default();
+    fields.insert("value".to_string(), value);
+    let string_instance = vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name("Ljava/lang/String;"),
+        fields: fields.into(),
+    });
+    let dst = vm.heap.alloc_string("hello ");
+
+    assert!(vm.heap.append_to_string(dst, string_instance));
+    assert_eq!(vm.heap.get_string(dst), Some("hello world"));
 }
