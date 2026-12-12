@@ -2543,7 +2543,7 @@ pub struct Vm {
     pub class_layouts: FastHashMap<String, &'static FieldLayout>,
     pub class_instance_field_counts: FastHashMap<String, usize>,
     pub key_override_cache: FastHashMap<String, (bool, bool)>,
-    pub key_override_by_id: Vec<Option<(bool, bool)>>,
+    pub key_override_by_id: Vec<Option<(bool, bool, u8)>>,
     pub zip_cache: FastHashMap<String, SharedBytes>,
     pub zip_dirs: FastHashMap<String, Option<Arc<ZipDir>>>,
     pub profiling: bool,
@@ -3493,7 +3493,7 @@ impl Vm {
         v
     }
 
-    pub fn key_overrides_for(&mut self, key: ObjectId) -> (bool, bool) {
+    pub fn key_overrides_for(&mut self, key: ObjectId) -> (bool, bool, u8) {
         let class_id = self.heap.class_id(key);
         if class_id != 0 {
             if let Some(&Some(v)) = self.key_override_by_id.get(class_id as usize) {
@@ -3502,9 +3502,18 @@ impl Vm {
         }
         let class_name = match self.heap.get(key) {
             Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
-            _ => return (false, false),
+            _ => return (false, false, 0),
         };
-        let v = self.key_overrides(&class_name);
+        let (hash, eq) = self.key_overrides(&class_name);
+        let clean = crate::native::common::clean_class_name(&class_name);
+        let kind = if matches!(clean, "java/util/AbstractMap$SimpleEntry" | "java/util/AbstractMap$SimpleImmutableEntry") {
+            1
+        } else if matches!(clean, "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Short" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Float" | "java/lang/Double") {
+            2
+        } else {
+            0
+        };
+        let v = (hash, eq, kind);
         if class_id != 0 {
             if class_id as usize >= self.key_override_by_id.len() {
                 self.key_override_by_id.resize(class_id as usize + 1, None);
@@ -3589,26 +3598,24 @@ impl Vm {
         if let Some((_, hash, _)) = self.heap.string_meta(key) {
             return hash as u32;
         }
-        match self.heap.get(key) {
-            Some(DalvikObject::Instance { class_name, fields }) => {
-                if matches!(crate::native::common::clean_class_name(class_name), "java/util/AbstractMap$SimpleEntry" | "java/util/AbstractMap$SimpleImmutableEntry") {
-                    let (entry_key, entry_value, _) = fields.entry_parts();
-                    return crate::native::common::object_hash_heap(&self.heap, entry_key) ^ crate::native::common::object_hash_heap(&self.heap, entry_value);
-                }
-                if matches!(crate::native::common::clean_class_name(class_name), "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Short" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Float" | "java/lang/Double") {
-                    return crate::native::common::object_hash_heap(&self.heap, key);
-                }
-                let (hash_overridden, _) = self.key_overrides_for(key);
-                if hash_overridden {
-                    match crate::interp::invoke_instance_method(self, key, "hashCode", &[]) {
-                        Ok(v) => v as u32,
-                        Err(_) => (key as u64).wrapping_mul(0x9E3779B9) as u32,
-                    }
-                } else {
-                    (key as u64).wrapping_mul(0x9E3779B9) as u32
-                }
+        if !matches!(self.heap.get(key), Some(DalvikObject::Instance { .. })) {
+            return crate::native::common::object_hash_heap(&self.heap, key);
+        }
+        let (hash_overridden, _, kind) = self.key_overrides_for(key);
+        match kind {
+            1 => {
+                let (entry_key, entry_value, _) = match self.heap.get(key) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.entry_parts(),
+                    _ => (0, 0, 0),
+                };
+                crate::native::common::object_hash_heap(&self.heap, entry_key) ^ crate::native::common::object_hash_heap(&self.heap, entry_value)
             }
-            _ => crate::native::common::object_hash_heap(&self.heap, key),
+            2 => crate::native::common::object_hash_heap(&self.heap, key),
+            _ if hash_overridden => match crate::interp::invoke_instance_method(self, key, "hashCode", &[]) {
+                Ok(v) => v as u32,
+                Err(_) => (key as u64).wrapping_mul(0x9E3779B9) as u32,
+            },
+            _ => (key as u64).wrapping_mul(0x9E3779B9) as u32,
         }
     }
 
@@ -3625,11 +3632,11 @@ impl Vm {
         if self.heap.get_string(a).is_some() || self.heap.get_string(b).is_some() {
             return crate::native::common::objects_equal_heap(&self.heap, a, b);
         }
-        if let Some(DalvikObject::Instance { class_name, .. }) = self.heap.get(a) {
-            if matches!(crate::native::common::clean_class_name(class_name), "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Short" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Float" | "java/lang/Double") {
+        if matches!(self.heap.get(a), Some(DalvikObject::Instance { .. })) {
+            let (_, eq_overridden, kind) = self.key_overrides_for(a);
+            if kind == 2 {
                 return crate::native::common::objects_equal_heap(&self.heap, a, b);
             }
-            let (_, eq_overridden) = self.key_overrides_for(a);
             if eq_overridden {
                 return match crate::interp::invoke_instance_method(self, a, "equals", &[b]) {
                     Ok(v) => v != 0,
