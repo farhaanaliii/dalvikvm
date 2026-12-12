@@ -486,10 +486,209 @@ impl std::ops::DerefMut for DeclaredSlots {
     }
 }
 
+
+#[derive(Debug, Clone, Default)]
+pub enum ExtraFields {
+    #[default]
+    Empty,
+    One(String, u32),
+    Many(Box<FastHashMap<String, u32>>),
+}
+
+pub enum ExtraIter<'a> {
+    Empty,
+    One(std::option::IntoIter<(&'a String, &'a u32)>),
+    Many(std::collections::hash_map::Iter<'a, String, u32>),
+}
+
+impl<'a> Iterator for ExtraIter<'a> {
+    type Item = (&'a String, &'a u32);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            ExtraIter::Empty => None,
+            ExtraIter::One(iter) => iter.next(),
+            ExtraIter::Many(iter) => iter.next(),
+        }
+    }
+}
+
+pub enum ExtraKeys<'a> {
+    Empty,
+    One(std::option::IntoIter<&'a String>),
+    Many(std::collections::hash_map::Keys<'a, String, u32>),
+}
+
+impl<'a> Iterator for ExtraKeys<'a> {
+    type Item = &'a String;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            ExtraKeys::Empty => None,
+            ExtraKeys::One(iter) => iter.next(),
+            ExtraKeys::Many(iter) => iter.next(),
+        }
+    }
+}
+
+pub enum ExtraValues<'a> {
+    Empty,
+    One(std::option::IntoIter<&'a u32>),
+    Many(std::collections::hash_map::Values<'a, String, u32>),
+}
+
+impl<'a> Iterator for ExtraValues<'a> {
+    type Item = &'a u32;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            ExtraValues::Empty => None,
+            ExtraValues::One(iter) => iter.next(),
+            ExtraValues::Many(iter) => iter.next(),
+        }
+    }
+}
+
+impl ExtraFields {
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool {
+        matches!(self, ExtraFields::Empty) || matches!(self, ExtraFields::Many(map) if map.is_empty())
+    }
+
+    #[inline(always)]
+    pub fn len(&self) -> usize {
+        match self {
+            ExtraFields::Empty => 0,
+            ExtraFields::One(..) => 1,
+            ExtraFields::Many(map) => map.len(),
+        }
+    }
+
+    #[inline(always)]
+    pub fn get(&self, name: &str) -> Option<&u32> {
+        match self {
+            ExtraFields::Empty => None,
+            ExtraFields::One(key, val) => {
+                if key == name {
+                    Some(val)
+                } else {
+                    None
+                }
+            }
+            ExtraFields::Many(map) => map.get(name),
+        }
+    }
+
+    #[inline(always)]
+    pub fn get_mut(&mut self, name: &str) -> Option<&mut u32> {
+        match self {
+            ExtraFields::Empty => None,
+            ExtraFields::One(key, val) => {
+                if key == name {
+                    Some(val)
+                } else {
+                    None
+                }
+            }
+            ExtraFields::Many(map) => map.get_mut(name),
+        }
+    }
+
+    #[inline(always)]
+    pub fn contains_key(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+
+    pub fn insert(&mut self, name: String, val: u32) -> Option<u32> {
+        match std::mem::take(self) {
+            ExtraFields::Empty => {
+                *self = ExtraFields::One(name, val);
+                None
+            }
+            ExtraFields::One(key, old) => {
+                if key == name {
+                    *self = ExtraFields::One(key, val);
+                    Some(old)
+                } else {
+                    let mut map = FastHashMap::default();
+                    map.insert(key, old);
+                    map.insert(name, val);
+                    *self = ExtraFields::Many(Box::new(map));
+                    None
+                }
+            }
+            ExtraFields::Many(mut map) => {
+                let old = map.insert(name, val);
+                *self = ExtraFields::Many(map);
+                old
+            }
+        }
+    }
+
+    pub fn remove(&mut self, name: &str) -> Option<u32> {
+        match self {
+            ExtraFields::Empty => None,
+            ExtraFields::One(key, val) => {
+                if key == name {
+                    let old = *val;
+                    *self = ExtraFields::Empty;
+                    Some(old)
+                } else {
+                    None
+                }
+            }
+            ExtraFields::Many(map) => map.remove(name),
+        }
+    }
+
+    pub fn clear(&mut self) {
+        *self = ExtraFields::Empty;
+    }
+
+    pub fn retain<F: FnMut(&String, &mut u32) -> bool>(&mut self, mut f: F) {
+        match self {
+            ExtraFields::Empty => {}
+            ExtraFields::One(key, val) => {
+                if !f(key, val) {
+                    *self = ExtraFields::Empty;
+                }
+            }
+            ExtraFields::Many(map) => map.retain(f),
+        }
+    }
+
+    #[inline(always)]
+    pub fn iter(&self) -> ExtraIter<'_> {
+        match self {
+            ExtraFields::Empty => ExtraIter::Empty,
+            ExtraFields::One(key, val) => ExtraIter::One(Some((key, val)).into_iter()),
+            ExtraFields::Many(map) => ExtraIter::Many(map.iter()),
+        }
+    }
+
+    #[inline(always)]
+    pub fn keys(&self) -> ExtraKeys<'_> {
+        match self {
+            ExtraFields::Empty => ExtraKeys::Empty,
+            ExtraFields::One(key, _) => ExtraKeys::One(Some(key).into_iter()),
+            ExtraFields::Many(map) => ExtraKeys::Many(map.keys()),
+        }
+    }
+
+    #[inline(always)]
+    pub fn values(&self) -> ExtraValues<'_> {
+        match self {
+            ExtraFields::Empty => ExtraValues::Empty,
+            ExtraFields::One(_, val) => ExtraValues::One(Some(val).into_iter()),
+            ExtraFields::Many(map) => ExtraValues::Many(map.values()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct InstanceFields {
     pub declared: DeclaredSlots,
-    pub extra: FastHashMap<String, u32>,
+    pub extra: ExtraFields,
     pub layout: Option<&'static FieldLayout>,
     pub coll: Option<Box<CollState>>,
 }
@@ -883,15 +1082,15 @@ impl InstanceFields {
         self.extra.contains_key(name)
     }
 
-    pub fn keys(&self) -> impl Iterator<Item = &String> {
+    pub fn keys(&self) -> ExtraKeys<'_> {
         self.extra.keys()
     }
 
-    pub fn values(&self) -> impl Iterator<Item = &u32> {
+    pub fn values(&self) -> ExtraValues<'_> {
         self.extra.values()
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&String, &u32)> {
+    pub fn iter(&self) -> ExtraIter<'_> {
         self.extra.iter()
     }
 
@@ -953,7 +1152,7 @@ impl InstanceFields {
         let layout_len = self.layout.as_ref().map_or(0, |l| l.name_slots.len());
         let mut out = Vec::with_capacity(self.extra.len() + layout_len + coll_len);
 
-        for (k, v) in &self.extra {
+        for (k, v) in self.extra.iter() {
             let resolved = if k.as_bytes().first() == Some(&b'_') {
                 *v
             } else if let Some((kind, idx)) = coll_index(k) {
