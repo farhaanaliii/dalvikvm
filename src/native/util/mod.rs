@@ -4418,7 +4418,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let is_set = ctx.class.contains("Set") || ctx.vm.heap.coll_is_set(this_id);
             if is_set {
                 let added = ctx.vm.set_add(this_id, item_id);
-                if ctx.class == "java/util/TreeSet" {
+                if ctx.class == "java/util/TreeSet" && !ctx.vm.heap.coll(this_id).map_or(false, |coll| coll.sorted) {
                     let comp_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                         fields.get("comparator").copied().unwrap_or(0)
                     } else {
@@ -4816,7 +4816,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         changed = true;
                     }
                 }
-                if ctx.class == "java/util/TreeSet" {
+                if ctx.class == "java/util/TreeSet" && !ctx.vm.heap.coll(this_id).map_or(false, |coll| coll.sorted) {
                     let comp_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                         fields.get("comparator").copied().unwrap_or(0)
                     } else {
