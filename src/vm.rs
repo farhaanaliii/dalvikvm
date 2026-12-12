@@ -1825,11 +1825,16 @@ impl Heap {
         match self.get(id) {
             Some(DalvikObject::String(s)) => Some(s.as_str()),
             Some(DalvikObject::Instance { fields, .. }) if self.class_id(id) == string_class_id() => {
-                let vid = fields.get("value").copied().unwrap_or(0);
-                self.get_string(vid)
+                self.get_string_value(fields)
             }
             _ => None,
         }
+    }
+
+    #[cold]
+    fn get_string_value(&self, fields: &InstanceFields) -> Option<&str> {
+        let vid = fields.get("value").copied().unwrap_or(0);
+        self.get_string(vid)
     }
 }
 
