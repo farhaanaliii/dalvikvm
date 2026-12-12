@@ -3870,12 +3870,19 @@ pub(crate) fn is_type_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
         return true;
     }
     let key_hash = {
-        use std::hash::Hasher;
-        let mut hasher = crate::fast_hash::FxHasher::default();
-        hasher.write(actual.as_bytes());
-        hasher.write_u8(0xff);
-        hasher.write(target.as_bytes());
-        hasher.finish()
+        fn sample(s: &str) -> u64 {
+            let bytes = s.as_bytes();
+            let mut buf = [0u8; 8];
+            let head = bytes.len().min(8);
+            buf[..head].copy_from_slice(&bytes[..head]);
+            let mut word = u64::from_le_bytes(buf);
+            if bytes.len() > 8 {
+                buf.copy_from_slice(&bytes[bytes.len() - 8..]);
+                word ^= u64::from_le_bytes(buf).rotate_left(23);
+            }
+            word ^ (bytes.len() as u64).wrapping_mul(0x9e3779b97f4a7c15)
+        }
+        (sample(actual) ^ sample(target).rotate_left(31)).wrapping_mul(0xbf58476d1ce4e5b9)
     };
     if let Ok(cache) = vm.type_compat_cache.try_borrow() {
         if let Some(entries) = cache.get(&key_hash) {
