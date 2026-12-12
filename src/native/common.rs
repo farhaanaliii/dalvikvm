@@ -6,7 +6,13 @@ use crate::vm::{ArrayData, Bucket, CollKind, CollState, DalvikObject, Heap, Nati
 #[inline]
 pub fn java_string_hash(s: &str) -> i32 {
     if s.is_ascii() {
-        s.bytes().fold(0i32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as i32))
+        let bytes = s.as_bytes();
+        let mut acc = 0i32;
+        let mut chunks = bytes.chunks_exact(4);
+        for chunk in &mut chunks {
+            acc = acc.wrapping_mul(923521).wrapping_add((chunk[0] as i32).wrapping_mul(29791)).wrapping_add((chunk[1] as i32).wrapping_mul(961)).wrapping_add((chunk[2] as i32).wrapping_mul(31)).wrapping_add(chunk[3] as i32);
+        }
+        chunks.remainder().iter().fold(acc, |acc, &b| acc.wrapping_mul(31).wrapping_add(b as i32))
     } else {
         s.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32))
     }
