@@ -355,14 +355,14 @@ impl DeclaredSlots {
         match self {
             DeclaredSlots::Inline { buf, len } => {
                 if slot < *len as usize {
-                    Some(unsafe { *buf.get_unchecked(slot) })
+                    Some(buf[slot])
                 } else {
                     None
                 }
             }
             DeclaredSlots::Heap(vec) => {
                 if slot < vec.len() {
-                    Some(unsafe { *vec.get_unchecked(slot) })
+                    Some(vec[slot])
                 } else {
                     None
                 }
@@ -375,7 +375,7 @@ impl DeclaredSlots {
         match self {
             DeclaredSlots::Inline { buf, len } => {
                 if slot < *len as usize {
-                    unsafe { *buf.get_unchecked_mut(slot) = val; }
+                    buf[slot] = val;
                     true
                 } else {
                     false
@@ -383,7 +383,7 @@ impl DeclaredSlots {
             }
             DeclaredSlots::Heap(vec) => {
                 if slot < vec.len() {
-                    unsafe { *vec.get_unchecked_mut(slot) = val; }
+                    vec[slot] = val;
                     true
                 } else {
                     false
@@ -399,8 +399,8 @@ impl DeclaredSlots {
             DeclaredSlots::Heap(vec) => vec,
         };
         if slot < slice.len() {
-            let low = unsafe { *slice.get_unchecked(slot) } as u64;
-            let high = if slot + 1 < slice.len() { unsafe { *slice.get_unchecked(slot + 1) } } else { 0 } as u64;
+            let low = slice[slot] as u64;
+            let high = if slot + 1 < slice.len() { slice[slot + 1] } else { 0 } as u64;
             Some(low | (high << 32))
         } else {
             None
@@ -414,10 +414,8 @@ impl DeclaredSlots {
             DeclaredSlots::Heap(vec) => vec,
         };
         if slot + 1 < slice.len() {
-            unsafe {
-                *slice.get_unchecked_mut(slot) = val as u32;
-                *slice.get_unchecked_mut(slot + 1) = (val >> 32) as u32;
-            }
+            slice[slot] = val as u32;
+            slice[slot + 1] = (val >> 32) as u32;
             true
         } else {
             false
@@ -1151,6 +1149,7 @@ impl Heap {
         if id == 0 || id as usize >= self.objects.len() {
             return None;
         }
+        // SAFETY: id was bounds-checked against objects.len() immediately above.
         match unsafe { self.objects.get_unchecked(id as usize) } {
             Some(DalvikObject::Instance { fields, .. }) => fields.declared.get_fast(slot),
             _ => None,
@@ -1162,6 +1161,7 @@ impl Heap {
         if id == 0 || id as usize >= self.objects.len() {
             return None;
         }
+        // SAFETY: id was bounds-checked against objects.len() immediately above.
         match unsafe { self.objects.get_unchecked(id as usize) } {
             Some(DalvikObject::Instance { fields, .. }) => fields.declared.get_wide_fast(slot),
             _ => None,
@@ -1400,6 +1400,7 @@ impl Heap {
         if id == 0 || id as usize >= self.objects.len() {
             return;
         }
+        // SAFETY: id was bounds-checked against objects.len() immediately above.
         if let Some(DalvikObject::Instance { fields, .. }) = unsafe { self.objects.get_unchecked_mut(id as usize) } {
             fields.set_declared(slot, val);
         }
@@ -1410,6 +1411,7 @@ impl Heap {
         if id == 0 || id as usize >= self.objects.len() {
             return;
         }
+        // SAFETY: id was bounds-checked against objects.len() immediately above.
         if let Some(DalvikObject::Instance { fields, .. }) = unsafe { self.objects.get_unchecked_mut(id as usize) } {
             if !fields.declared.set_wide_fast(slot, val) {
                 fields.set_declared(slot, val as u32);
@@ -1589,12 +1591,14 @@ impl Heap {
         let (add_len, add_ascii) = match (meta, src_meta) {
             (Some(_), Some(src_meta)) => (src_meta.0, src_meta.2),
             (Some(_), None) => {
+                // SAFETY: src points into a different heap string object than dst (self-append is handled above), no code runs between capturing it and this read, and growing dst cannot move src's allocation.
                 let text = unsafe { &*src };
                 if text.is_ascii() { (text.len() as u32, true) } else { (text.encode_utf16().count() as u32, false) }
             }
             _ => (0, true),
         };
         if let Some(DalvikObject::String(s)) = self.get_mut(dst_id) {
+            // SAFETY: src points into a different heap string object than dst (self-append is handled above), no code runs between capturing it and this read, and growing dst cannot move src's allocation.
             s.push_str(unsafe { &*src });
             self.restore_builder_meta(dst_id, meta, add_len, add_ascii);
             true
@@ -1814,11 +1818,13 @@ const _: () = assert!(std::mem::size_of::<CallStackFrame>() == 40);
 impl CallStackFrame {
     #[inline(always)]
     pub fn class_name(&self) -> &str {
+        // SAFETY: ptr/len were taken from a live &str in push_frame, len is truncated only on a char boundary there, and the backing name (dex, interned, or heap class name rooted by the frame) outlives the frame.
         unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(self.class_ptr, self.class_len as usize)) }
     }
 
     #[inline(always)]
     pub fn method_name(&self) -> &str {
+        // SAFETY: ptr/len were taken from a live &str in push_frame, len is truncated only on a char boundary there, and the backing name (dex, interned, or heap class name rooted by the frame) outlives the frame.
         unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(self.method_ptr, self.method_len as usize)) }
     }
 }
@@ -2366,6 +2372,7 @@ pub fn exec_exit() {
 fn exec_reacquire() {
     let ptr = CURRENT_VM.with(|c| c.get());
     if ptr != 0 {
+        // SAFETY: CURRENT_VM was set by exec_enter on this thread and reacquire only runs inside that execution, after a GIL release, while the Vm is alive on the caller's stack. The GIL is held again here.
         unsafe { (*(ptr as *mut Vm)).swap_exec_to_current() };
     }
 }
@@ -2522,6 +2529,9 @@ impl std::fmt::Debug for ResolvedMethodTarget {
 #[derive(Clone, Copy)]
 pub struct BakedPre(pub *const crate::opcode::PredecodedCode);
 
+// SAFETY: BakedPre points into PredecodedCode owned by an Arc<CodeItem> held
+// alongside it in every target that carries one. The pointee is immutable
+// except for atomic cache cells, and execution is serialized by the GIL.
 unsafe impl Send for BakedPre {}
 unsafe impl Sync for BakedPre {}
 
@@ -3078,6 +3088,7 @@ impl Vm {
             if frame.reg_len == 0 {
                 continue;
             }
+            // SAFETY: Frame reg_ptr/reg_len describe a live frame register allocation (arena chunk, boxed and never moved or freed, or a suspended thread's stack). GC runs under the GIL, so no thread mutates those registers concurrently.
             let regs = unsafe { std::slice::from_raw_parts(frame.reg_ptr as *const u32, frame.reg_len as usize) };
             for &id in regs {
                 push(id, &mut stack, &mut marked);
@@ -3908,6 +3919,14 @@ impl Vm {
 
     #[inline(always)]
     pub fn push_frame(&mut self, class_name: &str, method_name: &str, debug_info_off: u32, reg_ptr: usize, reg_len: usize) {
+        let mut class_len = class_name.len().min(u16::MAX as usize);
+        while !class_name.is_char_boundary(class_len) {
+            class_len -= 1;
+        }
+        let mut method_len = method_name.len().min(u16::MAX as usize);
+        while !method_name.is_char_boundary(method_len) {
+            method_len -= 1;
+        }
         self.call_stack.push(CallStackFrame {
             class_ptr: class_name.as_ptr(),
             method_ptr: method_name.as_ptr(),
@@ -3915,8 +3934,8 @@ impl Vm {
             pc: 0,
             debug_info_off,
             reg_len: reg_len as u32,
-            class_len: class_name.len().min(u16::MAX as usize) as u16,
-            method_len: method_name.len().min(u16::MAX as usize) as u16,
+            class_len: class_len as u16,
+            method_len: method_len as u16,
         });
     }
 
@@ -3924,7 +3943,7 @@ impl Vm {
     pub fn update_top_pc(&mut self, pc: usize) {
         let len = self.call_stack.len();
         if len != 0 {
-            unsafe { self.call_stack.get_unchecked_mut(len - 1) }.pc = pc as u32;
+            self.call_stack[len - 1].pc = pc as u32;
         }
     }
 
@@ -4485,16 +4504,12 @@ impl Vm {
     }
 
     #[inline]
-    pub fn acquire_registers(&mut self, size: usize) -> crate::threading::RegSlice {
-        crate::threading::acquire_registers(size)
-    }
-
-    pub fn acquire_registers_zero_locals(&mut self, size: usize, zero_count: usize) -> crate::threading::RegSlice {
+    pub(crate) fn acquire_registers_zero_locals(&mut self, size: usize, zero_count: usize) -> crate::threading::RegSlice {
         crate::threading::acquire_registers_zero_locals(size, zero_count)
     }
 
     #[inline]
-    pub fn release_registers(&mut self, regs: crate::threading::RegSlice) {
+    pub(crate) fn release_registers(&mut self, regs: crate::threading::RegSlice) {
         crate::threading::release_registers(regs);
     }
 

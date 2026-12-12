@@ -47,9 +47,13 @@ impl RegisterArena {
                 self.used.push(0);
             }
         }
+        // SAFETY: cur indexes chunks and used together; both grow together and cur only advances to a pushed chunk, so cur is in bounds. The chunk region [start, start+size) was just reserved by the fit check above.
         let start = unsafe { *self.used.get_unchecked(self.cur) };
+        // SAFETY: cur indexes chunks and used together; both grow together and cur only advances to a pushed chunk, so cur is in bounds. The chunk region [start, start+size) was just reserved by the fit check above.
         unsafe { *self.used.get_unchecked_mut(self.cur) += size };
+        // SAFETY: cur indexes chunks and used together; both grow together and cur only advances to a pushed chunk, so cur is in bounds. The chunk region [start, start+size) was just reserved by the fit check above.
         let ptr = unsafe { self.chunks.get_unchecked_mut(self.cur).as_mut_ptr().add(start) };
+        // SAFETY: ptr is the reserved arena region above and zero_count is clamped to size.
         unsafe { std::ptr::write_bytes(ptr, 0, zero_count.min(size)) };
         RegSlice { ptr, len: size, chunk: self.cur as u32, start: start as u32 }
     }
@@ -88,7 +92,10 @@ impl RegSlice {
 
     // Caller owns the storage and keeps it alive while the slice is in
     // use. Chunk is out of arena range, so release is a no-op for it.
-    pub fn from_raw(ptr: *mut u32, len: usize) -> Self {
+    //
+    // SAFETY: ptr must be valid for len u32 reads and writes, properly
+    // aligned, and exclusively owned by the returned slice while it lives.
+    pub(crate) unsafe fn from_raw(ptr: *mut u32, len: usize) -> Self {
         Self { ptr, len, chunk: u32::MAX, start: 0 }
     }
 
@@ -96,22 +103,26 @@ impl RegSlice {
     // frames allocate max(registers_size, max_reg + 2), so every operand
     // and its wide pair stay inside the allocation.
     #[inline(always)]
-    pub fn get_reg(&self, reg: usize) -> u32 {
+    pub(crate) fn get_reg(&self, reg: usize) -> u32 {
+        // SAFETY: Caller contract (pub(crate)): reg and reg+1 are inside the allocation. Predecode clamps operands to registers_size and frames allocate max(registers_size, max_reg + 2).
         unsafe { *self.ptr.add(reg) }
     }
 
     #[inline(always)]
-    pub fn set_reg(&mut self, reg: usize, val: u32) {
+    pub(crate) fn set_reg(&mut self, reg: usize, val: u32) {
+        // SAFETY: Caller contract (pub(crate)): reg and reg+1 are inside the allocation. Predecode clamps operands to registers_size and frames allocate max(registers_size, max_reg + 2).
         unsafe { *self.ptr.add(reg) = val; }
     }
 
     #[inline(always)]
-    pub fn get_wide(&self, reg: usize) -> u64 {
+    pub(crate) fn get_wide(&self, reg: usize) -> u64 {
+        // SAFETY: Caller contract (pub(crate)): reg and reg+1 are inside the allocation. Predecode clamps operands to registers_size and frames allocate max(registers_size, max_reg + 2).
         unsafe { *self.ptr.add(reg) as u64 | ((*self.ptr.add(reg + 1) as u64) << 32) }
     }
 
     #[inline(always)]
-    pub fn set_wide(&mut self, reg: usize, val: u64) {
+    pub(crate) fn set_wide(&mut self, reg: usize, val: u64) {
+        // SAFETY: Caller contract (pub(crate)): reg and reg+1 are inside the allocation. Predecode clamps operands to registers_size and frames allocate max(registers_size, max_reg + 2).
         unsafe {
             *self.ptr.add(reg) = val as u32;
             *self.ptr.add(reg + 1) = (val >> 32) as u32;
@@ -122,28 +133,27 @@ impl RegSlice {
 impl std::ops::Deref for RegSlice {
     type Target = [u32];
     fn deref(&self) -> &[u32] {
+        // SAFETY: ptr/len come from the arena reservation or from_raw's caller contract; the storage outlives this slice and no other reference aliases it while borrowed.
         unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
     }
 }
 
 impl std::ops::DerefMut for RegSlice {
     fn deref_mut(&mut self) -> &mut [u32] {
+        // SAFETY: ptr/len come from the arena reservation or from_raw's caller contract; the storage outlives this slice and no other reference aliases it while borrowed.
         unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
     }
 }
 
 #[inline(always)]
-pub fn acquire_registers(size: usize) -> RegSlice {
-    REGISTER_ARENA.with(|arena| unsafe { (*arena.get()).acquire(size, size) })
-}
-
-#[inline(always)]
-pub fn acquire_registers_zero_locals(size: usize, zero_count: usize) -> RegSlice {
+pub(crate) fn acquire_registers_zero_locals(size: usize, zero_count: usize) -> RegSlice {
+    // SAFETY: REGISTER_ARENA is thread-local and acquire/release run no user code, so no re-entrant borrow of the UnsafeCell can occur.
     REGISTER_ARENA.with(|arena| unsafe { (*arena.get()).acquire(size, zero_count) })
 }
 
 #[inline(always)]
-pub fn release_registers(regs: RegSlice) {
+pub(crate) fn release_registers(regs: RegSlice) {
+    // SAFETY: REGISTER_ARENA is thread-local and acquire/release run no user code, so no re-entrant borrow of the UnsafeCell can occur.
     REGISTER_ARENA.with(|arena| unsafe { (*arena.get()).release(regs) });
 }
 

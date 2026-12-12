@@ -1241,6 +1241,7 @@ impl<T> BakedCell<T> {
     #[inline(always)]
     pub fn get(&self) -> Option<&T> {
         let ptr = self.ptr.load(std::sync::atomic::Ordering::Relaxed);
+        // SAFETY: Entries are Box::leak'ed, never freed and never mutated after publication. Cache access runs under the GIL, which orders publication against later reads.
         if ptr.is_null() { None } else { Some(unsafe { &*ptr }) }
     }
 
@@ -1308,6 +1309,7 @@ impl CallsiteCache {
             }
             let ptr = self.entries[idx].load(std::sync::atomic::Ordering::Relaxed);
             if !ptr.is_null() {
+                // SAFETY: Entries are Box::leak'ed, never freed and never mutated after publication. Cache access runs under the GIL, which orders publication against later reads.
                 let entry = unsafe { &*ptr };
                 if entry.class_id == class_id && entry.generation == generation {
                     return Some(entry);
@@ -1320,6 +1322,7 @@ impl CallsiteCache {
     pub fn has_slot(&self, class_id: u32, generation: u64) -> bool {
         self.entries.iter().any(|slot| {
             let ptr = slot.load(std::sync::atomic::Ordering::Relaxed);
+            // SAFETY: Entries are Box::leak'ed, never freed and never mutated after publication. Cache access runs under the GIL, which orders publication against later reads.
             ptr.is_null() || unsafe { (*ptr).generation != generation || (*ptr).class_id == class_id }
         })
     }
@@ -1330,6 +1333,7 @@ impl CallsiteCache {
             let idx = (preferred + offset) & 3;
             let slot = &self.entries[idx];
             let ptr = slot.load(std::sync::atomic::Ordering::Relaxed);
+            // SAFETY: Entries are Box::leak'ed, never freed and never mutated after publication. Cache access runs under the GIL, which orders publication against later reads.
             let reclaim = ptr.is_null() || unsafe { (*ptr).generation != entry.generation || (*ptr).class_id == entry.class_id };
             if reclaim {
                 let leaked = Box::leak(Box::new(entry));
@@ -1345,6 +1349,7 @@ impl CallsiteCache {
                         return Ok(leaked);
                     }
                     Err(existing) => {
+                        // SAFETY: Entries are Box::leak'ed, never freed and never mutated after publication. Cache access runs under the GIL, which orders publication against later reads.
                         let existing = unsafe { &*existing };
                         if existing.class_id == leaked.class_id && existing.generation == leaked.generation {
                             self.keys[idx].store(packed, std::sync::atomic::Ordering::Relaxed);

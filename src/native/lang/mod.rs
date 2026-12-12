@@ -1634,6 +1634,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 .spawn(move || {
                     crate::threading::set_current_thread(this_id);
                     crate::threading::acquire();
+                    // SAFETY: The spawned thread acquires the GIL before touching the Vm, so only one thread uses it at a time. Non-daemon threads are joined before the Vm is dropped in main; daemon threads end with the process.
                     let vm = unsafe { &mut *(vm_ptr as *mut Vm) };
                     let run_res = match invoke_instance_method(vm, this_id, "run", &[]) {
                         Ok(_) => Ok(()),

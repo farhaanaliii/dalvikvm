@@ -500,9 +500,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if let Some(DalvikObject::Array { data: ArrayData::Byte(out_vec), .. }) = ctx.vm.heap.get_mut(out_arr_id) {
                 let out_end = (out_off + out_len).min(out_vec.len());
                 if out_off < out_vec.len() {
-                    let out_u8: &mut [u8] = unsafe {
-                        std::slice::from_raw_parts_mut(out_vec.as_mut_ptr() as *mut u8, out_vec.len())
-                    };
+                    // SAFETY: i8 and u8 have the same size, alignment, and valid bit patterns; out_vec is exclusively borrowed from the heap and the length is unchanged.
+                    let out_u8: &mut [u8] = unsafe { std::slice::from_raw_parts_mut(out_vec.as_mut_ptr() as *mut u8, out_vec.len()) };
                     let dest = &mut out_u8[out_off..out_end];
                     let status = comp.compress(&input_bytes, dest, flush_mode);
                     is_stream_end = matches!(status, Ok(Status::StreamEnd));
@@ -696,9 +695,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if let Some(DalvikObject::Array { data: ArrayData::Byte(out_vec), .. }) = ctx.vm.heap.get_mut(out_arr_id) {
                 let out_end = (out_off + out_len).min(out_vec.len());
                 if out_off < out_vec.len() {
-                    let out_u8: &mut [u8] = unsafe {
-                        std::slice::from_raw_parts_mut(out_vec.as_mut_ptr() as *mut u8, out_vec.len())
-                    };
+                    // SAFETY: i8 and u8 have the same size, alignment, and valid bit patterns; out_vec is exclusively borrowed from the heap and the length is unchanged.
+                    let out_u8: &mut [u8] = unsafe { std::slice::from_raw_parts_mut(out_vec.as_mut_ptr() as *mut u8, out_vec.len()) };
                     let dest = &mut out_u8[out_off..out_end];
                     let status = decomp.decompress(&input_bytes, dest, FlushDecompress::None);
                     is_stream_end = matches!(status, Ok(Status::StreamEnd));

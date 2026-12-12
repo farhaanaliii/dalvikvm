@@ -206,6 +206,7 @@ fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::CallbackTarg
                 if vm.profiling {
                     vm.profiler.callback_dex_calls += 1;
                 }
+                // SAFETY: BakedPre points into the PredecodedCode inside an Arc<CodeItem> held by the same target, so it outlives this use. Its contents are immutable except atomic cache cells.
                 let pre_ref = unsafe { &*pre.0 };
                 if vm.profiling && !tiny.supported {
                     vm.profiler.tiny_reject[tiny.bucket as usize] += 1;
@@ -559,6 +560,7 @@ fn execute_method_internal(
         registers,
     );
     let dst = frame.registers.as_ptr() as *mut u32;
+    // SAFETY: dst is a fresh arena allocation of alloc_count words; copy_count is clamped to the callee register window and scattered arg registers were clamped at predecode into the caller allocation, which the fresh arena region cannot overlap.
     unsafe {
         if alloc_count > reg_count {
             std::ptr::write_bytes(dst.add(reg_count), 0, alloc_count - reg_count);
@@ -605,6 +607,7 @@ fn execute_method_internal(
         let mut gc_counter = 1024u32;
         let profiling = vm.profiling;
         while insn_idx < pre.insns.len() {
+            // SAFETY: insn_idx is checked against insns.len() by the loop condition.
             let insn = unsafe { pre.insns.get_unchecked(insn_idx) };
 
             if profiling {
@@ -697,6 +700,7 @@ fn execute_method_internal(
                     let mut is_inst = None;
                     let cid = if obj_id != 0 { vm.heap.class_id(obj_id) } else { 0 };
                     if cid != 0 {
+                        // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
                         let cache = unsafe { pre.type_caches.get_unchecked(insn_idx) };
                         is_inst = cache.lookup(cid as u64, vm.cache_tag);
                     }
@@ -707,6 +711,7 @@ fn execute_method_internal(
                                 .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
                             let result = is_instance_of(vm, obj_id, target_type);
                             if cid != 0 {
+                                // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
                                 unsafe { pre.type_caches.get_unchecked(insn_idx) }.store(cid as u64, vm.cache_tag, result);
                             }
                             result
@@ -807,6 +812,7 @@ fn execute_method_internal(
                             }
                             let taken = match consumer { 32 => vm.return_val as u32 == 0, 64 => vm.return_val as u32 != 0, 96 => (vm.return_val as i32) < 0, 160 => (vm.return_val as i32) >= 0, 192 => (vm.return_val as i32) > 0, _ => (vm.return_val as i32) <= 0 };
                             if taken {
+                                // SAFETY: The fused consumer bits are only set at predecode when i + 2 < insns.len(), and this branch only runs when those bits are set.
                                 insn_idx = unsafe { pre.insns.get_unchecked(insn_idx + 2) }.index as usize;
                             } else {
                                 insn_idx += 3;
@@ -1328,6 +1334,7 @@ fn execute_method_internal(
                         gc_counter = 1024;
                         vm.maybe_collect();
                     }
+                    // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
                     frame.pc = if insn.vc != u16::MAX { insn.vc as usize } else { (unsafe { *pre.insn_pcs.get_unchecked(insn_idx) }) as usize };
                     if let Some(redirect_idx) = dispatch_invoke(vm, dex, &mut frame, pre, insn_idx, &insn)? {
                         if redirect_idx >= pre.insns.len() {
@@ -1372,6 +1379,7 @@ fn execute_method_internal(
                             }
                             let taken = match consumer { 32 => vm.return_val as u32 == 0, 64 => vm.return_val as u32 != 0, 96 => (vm.return_val as i32) < 0, 160 => (vm.return_val as i32) >= 0, 192 => (vm.return_val as i32) > 0, _ => (vm.return_val as i32) <= 0 };
                             if taken {
+                                // SAFETY: The fused consumer bits are only set at predecode when i + 2 < insns.len(), and this branch only runs when those bits are set.
                                 insn_idx = unsafe { pre.insns.get_unchecked(insn_idx + 2) }.index as usize;
                             } else {
                                 insn_idx += 3;
@@ -2312,6 +2320,7 @@ fn field_slot(vm: &mut Vm, dex: &DexFile, field_idx: u32) -> Result<u32, String>
 
 #[inline(always)]
 fn baked_field_slot(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Result<u32, String> {
+    // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
     let cell = unsafe { pre.field_slots.get_unchecked(insn_idx) };
     if let Some(slot) = cell.load(vm.field_epoch) {
         return Ok(slot);
@@ -2323,6 +2332,7 @@ fn baked_field_slot(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedC
 #[inline(never)]
 fn baked_field_slot_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Result<u32, String> {
     let slot = field_slot(vm, dex, insn.index)?;
+    // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
     let cell = unsafe { pre.field_slots.get_unchecked(insn_idx) };
     cell.store(vm.field_epoch, slot);
     Ok(slot)
@@ -2330,9 +2340,11 @@ fn baked_field_slot_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::Predec
 
 #[inline(always)]
 fn sget_value(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, field_idx: u32) -> Result<u64, String> {
+    // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
     let cell = unsafe { pre.field_slots.get_unchecked(insn_idx) };
     if let Some(slot) = cell.load(vm.field_epoch) {
         if slot != u32::MAX {
+            // SAFETY: The slot was stored under this Vm's field_epoch only after the slot was allocated in static_slots, which never shrinks.
             return Ok(unsafe { *vm.static_slots.get_unchecked(slot as usize) });
         }
     }
@@ -2345,6 +2357,7 @@ fn sget_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCo
     if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
         let slot = cell.load(std::sync::atomic::Ordering::Relaxed);
         if slot != u32::MAX {
+            // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
             unsafe { pre.field_slots.get_unchecked(insn_idx) }.store(vm.field_epoch, slot);
             return Ok(vm.static_slots.get(slot as usize).copied().unwrap_or(0));
         }
@@ -2362,6 +2375,7 @@ fn sget_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCo
         if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
             cell.store(slot, std::sync::atomic::Ordering::Relaxed);
         }
+        // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
         unsafe { pre.field_slots.get_unchecked(insn_idx) }.store(vm.field_epoch, slot);
     }
     Ok(val)
@@ -2369,9 +2383,11 @@ fn sget_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCo
 
 #[inline(always)]
 fn sput_value(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, field_idx: u32, val: u64) -> Result<(), String> {
+    // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
     let cell = unsafe { pre.field_slots.get_unchecked(insn_idx) };
     if let Some(slot) = cell.load(vm.field_epoch) {
         if slot != u32::MAX {
+            // SAFETY: The slot was stored under this Vm's field_epoch only after the slot was allocated in static_slots, which never shrinks.
             unsafe { *vm.static_slots.get_unchecked_mut(slot as usize) = val; }
             return Ok(());
         }
@@ -2385,6 +2401,7 @@ fn sput_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCo
     if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
         let slot = cell.load(std::sync::atomic::Ordering::Relaxed);
         if slot != u32::MAX {
+            // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
             unsafe { pre.field_slots.get_unchecked(insn_idx) }.store(vm.field_epoch, slot);
             if let Some(entry) = vm.static_slots.get_mut(slot as usize) {
                 *entry = val;
@@ -2406,6 +2423,7 @@ fn sput_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCo
     if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
         cell.store(slot, std::sync::atomic::Ordering::Relaxed);
     }
+    // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
     unsafe { pre.field_slots.get_unchecked(insn_idx) }.store(vm.field_epoch, slot);
     Ok(())
 }
@@ -2677,6 +2695,7 @@ fn throw_tiny(vm: &mut Vm, pre: &crate::opcode::PredecodedCode, insn_idx: usize,
 #[inline(always)]
 fn run_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode, plan: &crate::opcode::TinyPlan, class_name: &str, method_name: &str, proto: &ProtoId, call_args: CallArgs) -> Option<Result<u64, String>> {
     if plan.shape != 0 {
+        // SAFETY: A supported tiny plan is only baked for a method with at least one instruction.
         let first = unsafe { pre.insns.get_unchecked(0) };
         let start = plan.start as usize;
         let arg = |reg: u16| call_args.get(reg as usize - start).unwrap_or(0);
@@ -2752,6 +2771,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
     let mut insn_idx = 0usize;
     let mut invoked = false;
     while insn_idx < pre.insns.len() {
+        // SAFETY: insn_idx is checked against insns.len() by the loop condition.
         let insn = unsafe { pre.insns.get_unchecked(insn_idx) };
         let cur_idx = insn_idx;
         insn_idx += 1;
@@ -2776,6 +2796,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
             }
             Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort | Opcode::IgetIfEqz | Opcode::IgetIfNez | Opcode::IgetReturn => {
                 let obj_id = regs[(insn.vb as usize) & (N - 1)];
+                // SAFETY: A supported tiny plan has at most 16 instructions and slots is a fixed [u32; 16] baked per instruction index.
                 let slot = unsafe { *plan.slots.get_unchecked(cur_idx) };
                 let mut val = if slot != u32::MAX { vm.heap.get_slot(obj_id, slot as usize).unwrap_or(0) } else { 0 };
                 if val == 0 && slot == u32::MAX {
@@ -2795,6 +2816,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
             }
             Opcode::IgetWide => {
                 let obj_id = regs[(insn.vb as usize) & (N - 1)];
+                // SAFETY: A supported tiny plan has at most 16 instructions and slots is a fixed [u32; 16] baked per instruction index.
                 let slot = unsafe { *plan.slots.get_unchecked(cur_idx) };
                 let slot_val = if slot != u32::MAX { vm.heap.get_slot_wide(obj_id, slot as usize) } else { None };
                 let (mut low, mut high) = match slot_val {
@@ -2814,6 +2836,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
             }
             Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort => {
                 let obj_id = regs[(insn.vb as usize) & (N - 1)];
+                // SAFETY: A supported tiny plan has at most 16 instructions and slots is a fixed [u32; 16] baked per instruction index.
                 let slot = unsafe { *plan.slots.get_unchecked(cur_idx) };
                 if slot == u32::MAX {
                     return None;
@@ -2822,6 +2845,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
             }
             Opcode::IputWide => {
                 let obj_id = regs[(insn.vb as usize) & (N - 1)];
+                // SAFETY: A supported tiny plan has at most 16 instructions and slots is a fixed [u32; 16] baked per instruction index.
                 let slot = unsafe { *plan.slots.get_unchecked(cur_idx) };
                 if slot == u32::MAX {
                     return None;
@@ -3015,7 +3039,10 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                     }
                 }
                 invoked = true;
-                let mut frame = CallFrame::new(class_name, method_name, proto, code, crate::threading::RegSlice::from_raw(regs.as_mut_ptr(), N));
+                // SAFETY: regs is a live [u32; N] stack array for the whole dispatch, and the frame wrapping it does not outlive this scope.
+                let regs_slice = unsafe { crate::threading::RegSlice::from_raw(regs.as_mut_ptr(), N) };
+                let mut frame = CallFrame::new(class_name, method_name, proto, code, regs_slice);
+                // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
                 frame.pc = if insn.vc != u16::MAX { insn.vc as usize } else { (unsafe { *pre.insn_pcs.get_unchecked(cur_idx) }) as usize };
                 vm.push_frame(class_name, method_name, code.debug_info_off, regs.as_ptr() as usize, N);
                 let res = dispatch_invoke(vm, dex, &mut frame, pre, cur_idx, insn);
@@ -3042,6 +3069,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                     }
                     if consumer != 0 {
                         let taken = match consumer { 32 => vm.return_val as u32 == 0, 64 => vm.return_val as u32 != 0, 96 => (vm.return_val as i32) < 0, 160 => (vm.return_val as i32) >= 0, 192 => (vm.return_val as i32) > 0, _ => (vm.return_val as i32) <= 0 };
+                        // SAFETY: The fused consumer bits are only set at predecode when i + 2 < insns.len(), and this branch only runs when those bits are set.
                         insn_idx = if taken { unsafe { pre.insns.get_unchecked(cur_idx + 2) }.index as usize } else { cur_idx + 3 };
                         continue;
                     }
@@ -3189,8 +3217,10 @@ impl<'a> CallArgs<'a> {
         if idx >= self.len as usize {
             None
         } else if self.is_scattered() {
+            // SAFETY: CallArgs is only built from a live register slice or argument slice; scattered registers were clamped at predecode into the padded caller allocation and idx is checked against len.
             Some(unsafe { *self.ptr.add(((self.arg_regs >> (4 * idx)) & 0xf) as usize) })
         } else {
+            // SAFETY: CallArgs is only built from a live register slice or argument slice; scattered registers were clamped at predecode into the padded caller allocation and idx is checked against len.
             Some(unsafe { *self.ptr.add(idx) })
         }
     }
@@ -3199,10 +3229,12 @@ impl<'a> CallArgs<'a> {
     fn as_slice(&self, buf: &'a mut [u32; 5]) -> &'a [u32] {
         if self.is_scattered() {
             for i in 0..self.len as usize {
+                // SAFETY: CallArgs is only built from a live register slice or argument slice; scattered registers were clamped at predecode into the padded caller allocation and idx is checked against len.
                 buf[i] = unsafe { *self.ptr.add(((self.arg_regs >> (4 * i)) & 0xf) as usize) };
             }
             &buf[..self.len as usize]
         } else {
+            // SAFETY: ptr/len come from the arena reservation or from_raw's caller contract; the storage outlives this slice and no other reference aliases it while borrowed.
             unsafe { std::slice::from_raw_parts(self.ptr, self.len as usize) }
         }
     }
@@ -3248,6 +3280,7 @@ fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, Strin
                 }
             }
 
+            // SAFETY: BakedPre points into the PredecodedCode inside an Arc<CodeItem> held by the same target, so it outlives this use. Its contents are immutable except atomic cache cells.
             let target_pre = unsafe { &*baked_pre.0 };
             if tiny.supported {
                 if let Some(res) = run_tiny_plan(vm, target_dex, target_code, target_pre, tiny, call.actual_class, call.target_method, target_proto, call.args) {
@@ -3319,6 +3352,7 @@ fn invoke_args<'a>(frame: &'a CallFrame, insn: &DecodedInsn, vec: &'a mut Vec<u3
     let count = insn.arg_count as usize;
     if insn.result_kind & 16 != 0 {
         let range_start = (insn.literal as u32 & 0xffff) as usize;
+        // SAFETY: Predecode clamps the range start and arg_count to registers_size, and the frame allocation is padded past registers_size.
         return CallArgs::contiguous(unsafe { frame.registers.get_unchecked(range_start..range_start + count) });
     } else if count <= 5 {
         return CallArgs::scattered(&frame.registers, insn.literal as u32, count);
@@ -3366,6 +3400,7 @@ fn dispatch_invoke(
 
     let mut callsite_checked = false;
     if !is_polymorphic {
+        // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
         if let Some(entry) = unsafe { pre.static_targets.get_unchecked(insn_idx) }.get().filter(|entry| entry.generation == vm.cache_tag) {
 
             if vm.profiling {
@@ -3382,6 +3417,7 @@ fn dispatch_invoke(
 
         if class_id != 0 && !is_annotation {
             callsite_checked = true;
+            // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
             if let Some(entry) = unsafe { pre.callsite_caches.get_unchecked(insn_idx) }.lookup(class_id, vm.cache_tag) {
                 if vm.profiling {
                     vm.profiler.method_invocations += 1;
@@ -3555,6 +3591,7 @@ fn dispatch_invoke_miss(
         };
         if let Some(ref t) = inline_target {
             {
+                // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
                 let cell = unsafe { pre.static_targets.get_unchecked(insn_idx) };
                 let _ = cell.store(crate::opcode::StaticEntry {
                     generation: vm.cache_tag,
@@ -3570,11 +3607,13 @@ fn dispatch_invoke_miss(
     }
 
     // Fast path: polymorphic calls (Virtual & Interface)
+    // SAFETY: actual_ptr points to target_class, a literal, the receiver heap class name, or actual_owned, all alive and unmutated since it was set; no dex code ran in between.
     let actual_class: &str = unsafe { &*actual_ptr };
     let actual_id = if actual_class_id != 0 { actual_class_id } else { crate::vm::intern_class_id(actual_class) };
 
     if !callsite_checked {
         {
+            // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
             let cache = unsafe { pre.callsite_caches.get_unchecked(insn_idx) };
             if let Some(entry) = cache.lookup(actual_id, vm.cache_tag) {
                 if vm.profiling {
@@ -3603,6 +3642,7 @@ fn dispatch_invoke_miss(
     };
     if let Some(t) = inline_target {
         let overflow = {
+            // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
             let cache = unsafe { pre.callsite_caches.get_unchecked(insn_idx) };
             !cache.has_slot(actual_id, vm.cache_tag)
         };
@@ -3617,6 +3657,7 @@ fn dispatch_invoke_miss(
             let stored = mega_store(vm, pre, insn_idx, entry);
             return execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: &stored.target, actual_class: actual_class, target_method: target_method, args: call_args });
         }
+        // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
         let cache = unsafe { pre.callsite_caches.get_unchecked(insn_idx) };
         return match cache.store(entry) {
             Ok(stored) => execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: &stored.target, actual_class: actual_class, target_method: target_method, args: call_args }),
