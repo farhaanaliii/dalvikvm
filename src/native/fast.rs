@@ -728,7 +728,7 @@ fn fast_object_hash_code(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Stri
 fn fast_entry_get_key(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.get("key").copied().unwrap_or(0) as u64)),
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.entry_parts().0 as u64)),
         _ => Ok(Some(0)),
     }
 }

@@ -595,8 +595,52 @@ impl InstanceFields {
             if std::ptr::eq(layout, Self::wrapper_layout(false)) || std::ptr::eq(layout, Self::wrapper_layout(true)) {
                 return self.declared.get_fast(0).unwrap_or(0);
             }
+            if std::ptr::eq(layout, Self::entry_layout()) {
+                return self.declared.get_fast(1).unwrap_or(0);
+            }
         }
         self.get("value").copied().unwrap_or(0)
+    }
+
+    fn entry_layout() -> &'static FieldLayout {
+        static LAYOUT: std::sync::OnceLock<FieldLayout> = std::sync::OnceLock::new();
+        LAYOUT.get_or_init(|| {
+            let mut name_slots = FastHashMap::default();
+            name_slots.insert(Box::from("key"), 0);
+            name_slots.insert(Box::from("value"), 1);
+            name_slots.insert(Box::from("map_id"), 2);
+            FieldLayout { name_slots, class_id: 0, num_slots: 3 }
+        })
+    }
+
+    pub fn entry(key: u32, value: u32, map_id: u32) -> Self {
+        let mut fields = Self::default();
+        fields.layout = Some(Self::entry_layout());
+        fields.set_declared(0, key);
+        fields.set_declared(1, value);
+        fields.set_declared(2, map_id);
+        fields
+    }
+
+    pub fn init_entry(&mut self, key: u32, value: u32) {
+        let map_id = self.get("map_id").copied().unwrap_or(0);
+        self.layout = Some(Self::entry_layout());
+        self.set_declared(0, key);
+        self.set_declared(1, value);
+        self.set_declared(2, map_id);
+        self.extra.remove("key");
+        self.extra.remove("value");
+        self.extra.remove("map_id");
+    }
+
+    #[inline(always)]
+    pub fn entry_parts(&self) -> (u32, u32, u32) {
+        if let Some(layout) = self.layout {
+            if std::ptr::eq(layout, Self::entry_layout()) {
+                return (self.declared.get_fast(0).unwrap_or(0), self.declared.get_fast(1).unwrap_or(0), self.declared.get_fast(2).unwrap_or(0));
+            }
+        }
+        (self.get("key").copied().unwrap_or(0), self.get("value").copied().unwrap_or(0), self.get("map_id").copied().unwrap_or(0))
     }
 
     #[inline(always)]
@@ -3399,7 +3443,11 @@ impl Vm {
             return hash as u32;
         }
         match self.heap.get(key) {
-            Some(DalvikObject::Instance { class_name, .. }) => {
+            Some(DalvikObject::Instance { class_name, fields }) => {
+                if matches!(crate::native::common::clean_class_name(class_name), "java/util/AbstractMap$SimpleEntry" | "java/util/AbstractMap$SimpleImmutableEntry") {
+                    let (entry_key, entry_value, _) = fields.entry_parts();
+                    return crate::native::common::object_hash_heap(&self.heap, entry_key) ^ crate::native::common::object_hash_heap(&self.heap, entry_value);
+                }
                 let class_name = class_name.clone();
                 if matches!(crate::native::common::clean_class_name(&class_name), "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Short" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Float" | "java/lang/Double") {
                     return crate::native::common::object_hash_heap(&self.heap, key);

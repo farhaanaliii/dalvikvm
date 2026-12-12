@@ -2862,13 +2862,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let pairs = ctx.vm.heap.map_entries(this_id);
             let pair = if ctx.method == "firstEntry" { pairs.first().copied() } else { pairs.last().copied() };
             let entry_id = pair.map(|(k, v)| {
-                let mut efields = crate::fast_hash::FastHashMap::default();
-                efields.insert("key".to_string(), k);
-                efields.insert("value".to_string(), v);
-                efields.insert("map_id".to_string(), this_id);
                 ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: crate::vm::intern_class_name("Ljava/util/AbstractMap$SimpleEntry;"),
-                    fields: efields.into(),
+                    fields: crate::vm::InstanceFields::entry(k, v, this_id),
                 })
             });
             Some(Ok(entry_id.map(|e| e as u64)))
@@ -3113,13 +3109,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let pairs: Vec<(u32, u32)> = ctx.vm.heap.map_entries(this_id);
             let mut entry_ids = Vec::with_capacity(pairs.len());
             for (k, v) in pairs {
-                let mut efields = crate::fast_hash::FastHashMap::default();
-                efields.insert("key".to_string(), k);
-                efields.insert("value".to_string(), v);
-                efields.insert("map_id".to_string(), this_id);
                 let eid = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: crate::vm::intern_class_name("Ljava/util/AbstractMap$SimpleEntry;"),
-                    fields: efields.into(),
+                    fields: crate::vm::InstanceFields::entry(k, v, this_id),
                 });
                 entry_ids.push(eid);
             }
@@ -3911,8 +3903,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let key_id = ctx.arg(1);
             let val_id = ctx.arg(2);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("key".to_string(), key_id);
-                fields.insert("value".to_string(), val_id);
+                fields.init_entry(key_id, val_id);
             }
             Some(Ok(None))
         }
@@ -3921,7 +3912,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/Map$Entry", "getKey") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                return Some(Ok(Some(fields.get("key").copied().unwrap_or(0) as u64)));
+                return Some(Ok(Some(fields.entry_parts().0 as u64)));
             }
             Some(Ok(Some(0)))
         }
@@ -3930,7 +3921,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/Map$Entry", "getValue") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                return Some(Ok(Some(fields.get("value").copied().unwrap_or(0) as u64)));
+                return Some(Ok(Some(fields.entry_parts().1 as u64)));
             }
             Some(Ok(Some(0)))
         }
@@ -3946,10 +3937,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let new_val = ctx.arg(1);
             let (old_val, map_id, key_id) = match ctx.vm.heap.get_mut(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    let old = fields.get("value").copied().unwrap_or(0);
+                    let (kid, old, mid) = fields.entry_parts();
                     fields.insert("value".to_string(), new_val);
-                    let mid = fields.get("map_id").copied().unwrap_or(0);
-                    let kid = fields.get("key").copied().unwrap_or(0);
                     (old, mid, kid)
                 }
                 _ => return Some(Err("java.lang.NullPointerException".to_string())),
@@ -3964,10 +3953,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/Map$Entry", "toString") => {
             let this_id = ctx.this();
             let (key, value) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("key").copied().unwrap_or(0),
-                    fields.get("value").copied().unwrap_or(0),
-                ),
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let (key, value, _) = fields.entry_parts();
+                    (key, value)
+                }
                 _ => (0, 0),
             };
             let text = format!("{}={}", value_to_string(ctx.vm, key), value_to_string(ctx.vm, value));
@@ -3978,10 +3967,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/Map$Entry", "hashCode") => {
             let this_id = ctx.this();
             let (key, value) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("key").copied().unwrap_or(0),
-                    fields.get("value").copied().unwrap_or(0),
-                ),
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let (key, value, _) = fields.entry_parts();
+                    (key, value)
+                }
                 _ => (0, 0),
             };
             let hash = crate::native::common::object_hash(ctx.vm, key) ^ crate::native::common::object_hash(ctx.vm, value);
@@ -3996,10 +3985,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 return Some(ctx.ok_bool(false));
             }
             let (key, value) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("key").copied().unwrap_or(0),
-                    fields.get("value").copied().unwrap_or(0),
-                ),
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let (key, value, _) = fields.entry_parts();
+                    (key, value)
+                }
                 _ => (0, 0),
             };
             let other_key = match invoke_instance_method(ctx.vm, other, "getKey", &[]) {
