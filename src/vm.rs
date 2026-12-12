@@ -246,6 +246,64 @@ pub fn intern_string(name: &str) -> &'static str {
     stored
 }
 
+fn field_name_table() -> &'static std::sync::RwLock<(FastHashMap<&'static str, u32>, Vec<&'static str>)> {
+    static TABLE: std::sync::OnceLock<std::sync::RwLock<(FastHashMap<&'static str, u32>, Vec<&'static str>)>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| std::sync::RwLock::new((FastHashMap::default(), vec![""])))
+}
+
+thread_local! {
+    static FIELD_INTERN_CACHE: std::cell::RefCell<Box<[Option<(&'static str, u32)>; 256]>> = std::cell::RefCell::new(Box::new([const { None }; 256]));
+    static FIELD_NAME_CACHE: std::cell::RefCell<Box<[Option<(u32, &'static str)>; 256]>> = std::cell::RefCell::new(Box::new([const { None }; 256]));
+}
+
+pub fn intern_field_id(name: &str) -> u32 {
+    let idx = intern_cache_idx(name);
+    if let Some(id) = FIELD_INTERN_CACHE.with(|cache| {
+        let cache = cache.borrow();
+        match &cache[idx] {
+            Some((stored, id)) if *stored == name => Some(*id),
+            _ => None,
+        }
+    }) {
+        return id;
+    }
+    let table = field_name_table();
+    let (stored, id) = {
+        if let Some((&stored, &id)) = table.read().unwrap().0.get_key_value(name) {
+            (stored, id)
+        } else {
+            let mut write = table.write().unwrap();
+            if let Some((&stored, &id)) = write.0.get_key_value(name) {
+                (stored, id)
+            } else {
+                let stored: &'static str = Box::leak(name.to_string().into_boxed_str());
+                let id = write.1.len() as u32;
+                write.0.insert(stored, id);
+                write.1.push(stored);
+                (stored, id)
+            }
+        }
+    };
+    FIELD_INTERN_CACHE.with(|cache| cache.borrow_mut()[idx] = Some((stored, id)));
+    id
+}
+
+pub fn field_name(id: u32) -> &'static str {
+    let idx = (id as usize) & 255;
+    if let Some(name) = FIELD_NAME_CACHE.with(|cache| {
+        let cache = cache.borrow();
+        match &cache[idx] {
+            Some((stored_id, name)) if *stored_id == id => Some(*name),
+            _ => None,
+        }
+    }) {
+        return name;
+    }
+    let name = field_name_table().read().unwrap().1[id as usize];
+    FIELD_NAME_CACHE.with(|cache| cache.borrow_mut()[idx] = Some((id, name)));
+    name
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CollKind {
     #[default]
@@ -491,42 +549,44 @@ impl std::ops::DerefMut for DeclaredSlots {
 pub enum ExtraFields {
     #[default]
     Empty,
-    One(&'static str, u32),
+    One(u32, u32),
     Many(Box<FastHashMap<&'static str, u32>>),
 }
 
+const _: () = assert!(std::mem::size_of::<ExtraFields>() == 16);
+
 pub enum ExtraIter<'a> {
     Empty,
-    One(std::option::IntoIter<(&'a &'static str, &'a u32)>),
+    One(std::option::IntoIter<(&'static str, &'a u32)>),
     Many(std::collections::hash_map::Iter<'a, &'static str, u32>),
 }
 
 impl<'a> Iterator for ExtraIter<'a> {
-    type Item = (&'a &'static str, &'a u32);
+    type Item = (&'static str, &'a u32);
 
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             ExtraIter::Empty => None,
             ExtraIter::One(iter) => iter.next(),
-            ExtraIter::Many(iter) => iter.next(),
+            ExtraIter::Many(iter) => iter.next().map(|(name, val)| (*name, val)),
         }
     }
 }
 
 pub enum ExtraKeys<'a> {
     Empty,
-    One(std::option::IntoIter<&'a &'static str>),
+    One(std::option::IntoIter<&'static str>),
     Many(std::collections::hash_map::Keys<'a, &'static str, u32>),
 }
 
 impl<'a> Iterator for ExtraKeys<'a> {
-    type Item = &'a &'static str;
+    type Item = &'static str;
 
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             ExtraKeys::Empty => None,
             ExtraKeys::One(iter) => iter.next(),
-            ExtraKeys::Many(iter) => iter.next(),
+            ExtraKeys::Many(iter) => iter.next().copied(),
         }
     }
 }
@@ -569,7 +629,7 @@ impl ExtraFields {
         match self {
             ExtraFields::Empty => None,
             ExtraFields::One(key, val) => {
-                if *key == name {
+                if *key == intern_field_id(name) {
                     Some(val)
                 } else {
                     None
@@ -584,7 +644,7 @@ impl ExtraFields {
         match self {
             ExtraFields::Empty => None,
             ExtraFields::One(key, val) => {
-                if *key == name {
+                if *key == intern_field_id(name) {
                     Some(val)
                 } else {
                     None
@@ -600,26 +660,26 @@ impl ExtraFields {
     }
 
     pub fn insert(&mut self, name: String, val: u32) -> Option<u32> {
-        let name = intern_string(&name);
+        let id = intern_field_id(&name);
         match std::mem::take(self) {
             ExtraFields::Empty => {
-                *self = ExtraFields::One(name, val);
+                *self = ExtraFields::One(id, val);
                 None
             }
             ExtraFields::One(key, old) => {
-                if key == name {
+                if key == id {
                     *self = ExtraFields::One(key, val);
                     Some(old)
                 } else {
                     let mut map = FastHashMap::default();
-                    map.insert(key, old);
-                    map.insert(name, val);
+                    map.insert(field_name(key), old);
+                    map.insert(field_name(id), val);
                     *self = ExtraFields::Many(Box::new(map));
                     None
                 }
             }
             ExtraFields::Many(mut map) => {
-                let old = map.insert(name, val);
+                let old = map.insert(field_name(id), val);
                 *self = ExtraFields::Many(map);
                 old
             }
@@ -630,7 +690,7 @@ impl ExtraFields {
         match self {
             ExtraFields::Empty => None,
             ExtraFields::One(key, val) => {
-                if *key == name {
+                if *key == intern_field_id(name) {
                     let old = *val;
                     *self = ExtraFields::Empty;
                     Some(old)
@@ -650,7 +710,8 @@ impl ExtraFields {
         match self {
             ExtraFields::Empty => {}
             ExtraFields::One(key, val) => {
-                if !f(key, val) {
+                let name = field_name(*key);
+                if !f(&name, val) {
                     *self = ExtraFields::Empty;
                 }
             }
@@ -662,7 +723,7 @@ impl ExtraFields {
     pub fn iter(&self) -> ExtraIter<'_> {
         match self {
             ExtraFields::Empty => ExtraIter::Empty,
-            ExtraFields::One(key, val) => ExtraIter::One(Some((key, val)).into_iter()),
+            ExtraFields::One(key, val) => ExtraIter::One(Some((field_name(*key), val)).into_iter()),
             ExtraFields::Many(map) => ExtraIter::Many(map.iter()),
         }
     }
@@ -671,7 +732,7 @@ impl ExtraFields {
     pub fn keys(&self) -> ExtraKeys<'_> {
         match self {
             ExtraFields::Empty => ExtraKeys::Empty,
-            ExtraFields::One(key, _) => ExtraKeys::One(Some(key).into_iter()),
+            ExtraFields::One(key, _) => ExtraKeys::One(Some(field_name(*key)).into_iter()),
             ExtraFields::Many(map) => ExtraKeys::Many(map.keys()),
         }
     }
@@ -1163,7 +1224,7 @@ impl InstanceFields {
             } else {
                 *v
             };
-            out.push((std::borrow::Cow::Borrowed(*k), resolved));
+            out.push((std::borrow::Cow::Borrowed(k), resolved));
         }
 
         if let Some(layout) = &self.layout {
@@ -1203,7 +1264,7 @@ impl InstanceFields {
             self.layout = Some(layout);
             return;
         }
-        let migrated: Vec<(&'static str, u32)> = self.extra.iter().filter(|(name, _)| layout.name_slots.contains_key(**name)).map(|(n, v)| (*n, *v)).collect();
+        let migrated: Vec<(&'static str, u32)> = self.extra.iter().filter(|(name, _)| layout.name_slots.contains_key(*name)).map(|(n, v)| (n, *v)).collect();
         self.layout = Some(layout);
         for (name, val) in migrated {
             self.extra.remove(name);
@@ -3423,7 +3484,7 @@ impl Vm {
                             0
                         };
                         for (name, &child) in fields.iter() {
-                            if weak_referent != 0 && *name == "referent" {
+                            if weak_referent != 0 && name == "referent" {
                                 continue;
                             }
                             push(child, &mut stack, &mut marked);
