@@ -4,6 +4,15 @@ use num_traits::ToPrimitive;
 use crate::vm::{ArrayData, CollKind, CollState, DalvikObject, Heap, NativeResource, Vm};
 
 #[inline]
+pub fn java_string_hash(s: &str) -> i32 {
+    if s.is_ascii() {
+        s.bytes().fold(0i32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as i32))
+    } else {
+        s.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32))
+    }
+}
+
+#[inline]
 pub fn clean_class_name(s: &str) -> &str {
     let s = s.strip_prefix('L').unwrap_or(s);
     s.strip_suffix(';').unwrap_or(s)
@@ -730,12 +739,6 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
             }
             let mut e1 = f1.named_entry_refs();
             let mut e2 = f2.named_entry_refs();
-            for (k, v) in &mut e1 {
-                *v = f1.get(k.as_ref()).copied().unwrap_or(0);
-            }
-            for (k, v) in &mut e2 {
-                *v = f2.get(k.as_ref()).copied().unwrap_or(0);
-            }
             e1.sort_unstable_by(|a, b| a.0.cmp(&b.0));
             e2.sort_unstable_by(|a, b| a.0.cmp(&b.0));
             e1.dedup_by(|a, b| a.0 == b.0);
@@ -1002,15 +1005,15 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
         return 0;
     }
     if let Some(s) = heap.get_string(id) {
-        return s.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32)) as u32;
+        return java_string_hash(s) as u32;
     }
     match heap.get(id) {
         Some(DalvikObject::Class(s)) => {
             let clean = clean_class_name(s).replace('.', "/");
-            clean.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32)) as u32
+            java_string_hash(&clean) as u32
         }
         Some(DalvikObject::String(s)) => {
-            s.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32)) as u32
+            java_string_hash(s) as u32
         }
         Some(DalvikObject::Array { data, .. }) => match data {
             ArrayData::Byte(b) => b.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(x as i32)) as u32,
@@ -1039,7 +1042,7 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
                     h as u32
                 } else {
                     let type_fold = match heap.get(id) {
-                        Some(DalvikObject::Array { element_type, .. }) => element_type.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32)),
+                        Some(DalvikObject::Array { element_type, .. }) => java_string_hash(element_type),
                         _ => 0,
                     };
                     type_fold.wrapping_mul(31).wrapping_add(o.len() as i32) as u32
@@ -1080,18 +1083,15 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
                 }
             }
             let mut entries = fields.named_entry_refs();
-            for (k, v) in &mut entries {
-                *v = fields.get(k.as_ref()).copied().unwrap_or(0);
-            }
             entries.retain(|(k, v)| !matches!(k.as_ref(), "a" | "hash" | "hashCode" | "cachedHashCode") && *v != 0);
             entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
             let mut h = if depth == 0 {
                 1i32
             } else {
-                clean.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32))
+                java_string_hash(clean)
             };
             for (k, v) in &entries {
-                let key_hash = if k.is_ascii() { k.bytes().fold(0i32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as i32)) } else { k.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32)) };
+                let key_hash = java_string_hash(k);
                 h = h.wrapping_mul(31).wrapping_add(key_hash);
                 h = h.wrapping_mul(31).wrapping_add(field_value_hash(heap, *v, depth) as i32);
             }
@@ -1106,7 +1106,7 @@ fn field_value_hash(heap: &Heap, v: u32, depth: usize) -> u32 {
         return 0;
     }
     if let Some(s) = heap.get_string(v) {
-        return s.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32)) as u32;
+        return java_string_hash(s) as u32;
     }
     match heap.get(v) {
         Some(DalvikObject::Array { data, .. }) => {
@@ -1136,7 +1136,7 @@ fn field_value_hash(heap: &Heap, v: u32, depth: usize) -> u32 {
         }
         Some(DalvikObject::Class(s)) => {
             let clean = clean_class_name(s).replace('.', "/");
-            clean.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32)) as u32
+            java_string_hash(&clean) as u32
         }
         _ => v,
     }

@@ -896,13 +896,30 @@ impl InstanceFields {
         let mut out = Vec::with_capacity(self.extra.len() + layout_len + coll_len);
 
         for (k, v) in &self.extra {
-            out.push((std::borrow::Cow::Borrowed(k.as_str()), *v));
+            let resolved = if k.as_bytes().first() == Some(&b'_') {
+                *v
+            } else if let Some((kind, idx)) = coll_index(k) {
+                self.coll_vec(kind).and_then(|vec| vec.get(idx)).copied().unwrap_or(0)
+            } else if let Some(slot) = self.layout_slot(k) {
+                self.declared.get(slot).copied().unwrap_or(*v)
+            } else {
+                *v
+            };
+            out.push((std::borrow::Cow::Borrowed(k.as_str()), resolved));
         }
 
         if let Some(layout) = &self.layout {
             for (name, slot) in &layout.name_slots {
                 if !self.extra.contains_key(name.as_ref()) {
-                    out.push((std::borrow::Cow::Borrowed(name.as_ref()), self.declared.get(*slot as usize).copied().unwrap_or(0)));
+                    let resolved = if name.as_bytes().first() != Some(&b'_') {
+                        match coll_index(name) {
+                            Some((kind, idx)) => self.coll_vec(kind).and_then(|vec| vec.get(idx)).copied().unwrap_or(0),
+                            None => self.declared.get(*slot as usize).copied().unwrap_or(0),
+                        }
+                    } else {
+                        self.declared.get(*slot as usize).copied().unwrap_or(0)
+                    };
+                    out.push((std::borrow::Cow::Borrowed(name.as_ref()), resolved));
                 }
             }
         }
