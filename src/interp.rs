@@ -3431,7 +3431,18 @@ fn dispatch_invoke(
         if class_id != 0 && !is_annotation {
             callsite_checked = true;
             // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+            if let Some(entry) = unsafe { pre.mono_targets.get_unchecked(insn_idx) }.get().filter(|entry| entry.class_id == class_id && entry.generation == vm.cache_tag) {
+                if vm.profiling {
+                    vm.profiler.method_invocations += 1;
+                    vm.profiler.inline_cache_hits += 1;
+                }
+
+                return execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: &entry.target, actual_class: &entry.actual_class, target_method: &entry.target_method, args: call_args });
+            }
+            // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
             if let Some(entry) = unsafe { pre.callsite_caches.get_unchecked(insn_idx) }.lookup(class_id, vm.cache_tag) {
+                // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+                unsafe { pre.mono_targets.get_unchecked(insn_idx) }.store_ptr(entry);
                 if vm.profiling {
                     vm.profiler.method_invocations += 1;
                     vm.profiler.inline_cache_hits += 1;
@@ -3443,6 +3454,8 @@ fn dispatch_invoke(
                 let site_key = mega_site_key(pre, insn_idx);
                 if let Some(&(stored_site, entry)) = vm.mega_cache.get(&mega_hash(site_key, class_id)) {
                     if stored_site == site_key && entry.class_id == class_id && entry.generation == vm.cache_tag {
+                        // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+                        unsafe { pre.mono_targets.get_unchecked(insn_idx) }.store_ptr(entry);
                         if vm.profiling {
                             vm.profiler.method_invocations += 1;
                             vm.profiler.inline_cache_hits += 1;

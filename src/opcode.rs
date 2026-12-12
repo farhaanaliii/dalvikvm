@@ -1250,6 +1250,10 @@ impl<T> BakedCell<T> {
         self.ptr.store(leaked, std::sync::atomic::Ordering::Relaxed);
         leaked
     }
+
+    pub fn store_ptr(&self, entry: &'static T) {
+        self.ptr.store(entry as *const T as *mut T, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl<T> std::fmt::Debug for BakedCell<T> {
@@ -1299,7 +1303,7 @@ impl CallsiteCache {
     }
 
     #[inline(always)]
-    pub fn lookup(&self, class_id: u32, generation: u64) -> Option<&CallsiteEntry> {
+    pub fn lookup(&self, class_id: u32, generation: u64) -> Option<&'static CallsiteEntry> {
         let preferred = (class_id as usize) & 3;
         let packed = packed_callsite_key(class_id, generation);
         for offset in 0..4 {
@@ -1472,6 +1476,7 @@ pub struct PredecodedCode {
     pub insns: Vec<DecodedInsn>,
     pub pc_to_idx: Vec<u32>,
     pub static_targets: Box<[BakedCell<StaticEntry>]>,
+    pub mono_targets: Box<[BakedCell<CallsiteEntry>]>,
     pub callsite_caches: Box<[CallsiteCache]>,
     pub type_caches: Box<[TypeCache]>,
     pub alloc_caches: Box<[BakedCell<AllocEntry>]>,
@@ -1663,6 +1668,7 @@ pub fn predecode_code(insns: &[u16], registers_size: u16) -> PredecodedCode {
 
     let count = decoded.len();
     let static_targets = (0..count).map(|_| BakedCell::new()).collect();
+    let mono_targets = (0..count).map(|_| BakedCell::new()).collect();
     let callsite_caches = (0..count).map(|_| CallsiteCache::new()).collect();
     let type_caches = (0..count).map(|_| TypeCache::new()).collect();
     let alloc_caches = (0..count).map(|_| BakedCell::new()).collect();
@@ -1671,6 +1677,7 @@ pub fn predecode_code(insns: &[u16], registers_size: u16) -> PredecodedCode {
         insns: decoded,
         pc_to_idx,
         static_targets,
+        mono_targets,
         callsite_caches,
         type_caches,
         alloc_caches,
