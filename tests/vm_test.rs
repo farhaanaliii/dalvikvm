@@ -91,3 +91,24 @@ fn test_message_format_resolves_to_native() {
     );
 }
 
+
+#[test]
+fn test_push_frame_truncates_names_on_char_boundary() {
+    let mut vm = Vm::new();
+    let class_name = format!("{}é", "a".repeat(65534));
+    let method_name = format!("{}é", "b".repeat(65534));
+
+    vm.push_frame(&class_name, &method_name, 0, 0, 0);
+
+    let frame = vm.call_stack.last().unwrap();
+    assert_eq!(frame.class_name().len(), 65534);
+    assert_eq!(frame.method_name().len(), 65534);
+    vm.pop_frame();
+}
+
+#[test]
+fn test_predecode_max_reg_clamped_to_registers_size() {
+    let insns = [0xffffu16; 16];
+    let pre = dalvikvm::opcode::predecode_code(&insns, 4);
+    assert!(pre.max_reg <= 4, "payload words must not size frames, got max_reg {}", pre.max_reg);
+}
