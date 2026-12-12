@@ -90,8 +90,19 @@ pub enum NativeResource {
 #[derive(Debug, Clone, Default)]
 pub struct FieldLayout {
     pub name_slots: FastHashMap<Box<str>, u32>,
+    pub sorted_slots: Vec<(Box<str>, u32)>,
+    pub has_coll_names: bool,
     pub class_id: u32,
     pub num_slots: usize,
+}
+
+impl FieldLayout {
+    pub fn new(name_slots: FastHashMap<Box<str>, u32>, class_id: u32, num_slots: usize) -> Self {
+        let mut sorted_slots: Vec<(Box<str>, u32)> = name_slots.iter().map(|(name, slot)| (name.clone(), *slot)).collect();
+        sorted_slots.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let has_coll_names = name_slots.keys().any(|name| coll_index(name).is_some());
+        Self { name_slots, sorted_slots, has_coll_names, class_id, num_slots }
+    }
 }
 
 fn class_name_table() -> &'static std::sync::RwLock<FastHashMap<Arc<str>, u32>> {
@@ -525,7 +536,7 @@ impl InstanceFields {
             if wide {
                 name_slots.insert(Box::from("value_high"), 1);
             }
-            FieldLayout { name_slots, class_id: 0, num_slots: if wide { 2 } else { 1 } }
+            FieldLayout::new(name_slots, 0, if wide { 2 } else { 1 })
         })
     }
 
@@ -548,7 +559,7 @@ impl InstanceFields {
             name_slots.insert(Box::from("lastret"), 2);
             name_slots.insert(Box::from("_delegate_iter"), 3);
             name_slots.insert(Box::from("_unmodifiable"), 4);
-            FieldLayout { name_slots, class_id: 0, num_slots: 5 }
+            FieldLayout::new(name_slots, 0, 5)
         })
     }
 
@@ -607,7 +618,7 @@ impl InstanceFields {
             name_slots.insert(Box::from("key"), 0);
             name_slots.insert(Box::from("value"), 1);
             name_slots.insert(Box::from("map_id"), 2);
-            FieldLayout { name_slots, class_id: 0, num_slots: 3 }
+            FieldLayout::new(name_slots, 0, 3)
         })
     }
 
@@ -891,6 +902,18 @@ impl InstanceFields {
     }
 
     pub fn named_entry_refs(&self) -> Vec<(std::borrow::Cow<'_, str>, u32)> {
+        self.named_entry_refs_sorted().0
+    }
+
+    pub fn named_entry_refs_sorted(&self) -> (Vec<(std::borrow::Cow<'_, str>, u32)>, bool) {
+        if self.extra.is_empty() && self.coll.is_none() {
+            if let Some(layout) = &self.layout {
+                if !layout.has_coll_names {
+                    let out = layout.sorted_slots.iter().map(|(name, slot)| (std::borrow::Cow::Borrowed(name.as_ref()), self.declared.get(*slot as usize).copied().unwrap_or(0))).collect();
+                    return (out, true);
+                }
+            }
+        }
         let coll_len = self.coll.as_ref().map_or(0, |c| c.elems.len() + c.keys.len() + c.vals.len());
         let layout_len = self.layout.as_ref().map_or(0, |l| l.name_slots.len());
         let mut out = Vec::with_capacity(self.extra.len() + layout_len + coll_len);
@@ -936,7 +959,7 @@ impl InstanceFields {
             }
         }
 
-        out
+        (out, false)
     }
 
     pub fn attach_layout(&mut self, layout: &'static FieldLayout, num_slots: usize) {
@@ -4841,7 +4864,7 @@ impl Vm {
                 name_slots.insert(Box::from(name.as_ref()), slot as u32);
             }
         }
-        self.class_layouts.insert(class_name.to_string(), Box::leak(Box::new(FieldLayout { name_slots, class_id: intern_class_id(class_name), num_slots: total_slots })));
+        self.class_layouts.insert(class_name.to_string(), Box::leak(Box::new(FieldLayout::new(name_slots, intern_class_id(class_name), total_slots))));
         self.class_field_layouts.insert(class_name.to_string(), slot_map);
         self.class_slot_names.insert(class_name.to_string(), slot_names);
         self.class_instance_field_counts.insert(class_name.to_string(), total_slots);

@@ -755,12 +755,16 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
                     }
                 }
             }
-            let mut e1 = f1.named_entry_refs();
-            let mut e2 = f2.named_entry_refs();
-            e1.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-            e2.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-            e1.dedup_by(|a, b| a.0 == b.0);
-            e2.dedup_by(|a, b| a.0 == b.0);
+            let (mut e1, e1_sorted) = f1.named_entry_refs_sorted();
+            let (mut e2, e2_sorted) = f2.named_entry_refs_sorted();
+            if !e1_sorted {
+                e1.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+                e1.dedup_by(|a, b| a.0 == b.0);
+            }
+            if !e2_sorted {
+                e2.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+                e2.dedup_by(|a, b| a.0 == b.0);
+            }
             let mut i1 = 0;
             let mut i2 = 0;
             loop {
@@ -1100,9 +1104,11 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
                     return s.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c.to_ascii_lowercase() as i32)) as u32;
                 }
             }
-            let mut entries = fields.named_entry_refs();
+            let (mut entries, entries_sorted) = fields.named_entry_refs_sorted();
             entries.retain(|(k, v)| !matches!(k.as_ref(), "a" | "hash" | "hashCode" | "cachedHashCode") && *v != 0);
-            entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            if !entries_sorted {
+                entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            }
             let mut h = if depth == 0 {
                 1i32
             } else {
