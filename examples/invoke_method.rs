@@ -2,7 +2,7 @@
 //!
 //! Uses the same hand-built dex as `embed_dex` (see
 //! `examples/shared/dexbuild.rs`): `add` returns an int, `greet` returns a
-//! String object on the VM heap, and `boom` throws — which is how a Java
+//! String object on the VM heap, and `boom` throws - which is how a Java
 //! exception surfaces on the Rust side, as the `Err` of `execute_method`.
 //!
 //! ```sh
@@ -56,7 +56,7 @@ fn main() {
     }
 
     let (proto, code) = find_method(&dex, dexbuild::CLASS_DESC, "add");
-    match execute_method(&mut vm, &dex, dexbuild::CLASS_DESC, "add", &proto, code, &[19, 23]) {
+    match execute_method(&mut vm, &dex, dexbuild::CLASS_DESC, "add", &proto, &code, &[19, 23]) {
         Ok(value) => println!("add(19, 23) = {}", value as i32),
         Err(err) => {
             eprintln!("invoke_method: add threw: {err}");
@@ -65,7 +65,7 @@ fn main() {
     }
 
     let (proto, code) = find_method(&dex, dexbuild::CLASS_DESC, "greet");
-    match execute_method(&mut vm, &dex, dexbuild::CLASS_DESC, "greet", &proto, code, &[]) {
+    match execute_method(&mut vm, &dex, dexbuild::CLASS_DESC, "greet", &proto, &code, &[]) {
         Ok(object_id) => match vm.heap.get(object_id as u32) {
             Some(DalvikObject::String(value)) => println!("greet() = \"{value}\""),
             other => {
@@ -80,7 +80,7 @@ fn main() {
     }
 
     let (proto, code) = find_method(&dex, dexbuild::CLASS_DESC, "boom");
-    match execute_method(&mut vm, &dex, dexbuild::CLASS_DESC, "boom", &proto, code, &[]) {
+    match execute_method(&mut vm, &dex, dexbuild::CLASS_DESC, "boom", &proto, &code, &[]) {
         Ok(_) => {
             eprintln!("invoke_method: boom returned normally, expected a throw");
             process::exit(1);

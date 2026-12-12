@@ -1,7 +1,7 @@
 //! Embed the VM in a Rust program and run a dex that never touches disk.
 //!
 //! The dex bytes are assembled in code by the shared builder in
-//! `examples/shared/dexbuild.rs` — no file, no command-line arguments:
+//! `examples/shared/dexbuild.rs` - no file, no command-line arguments:
 //!
 //! ```sh
 //! cargo run --release --example embed_dex
@@ -58,7 +58,7 @@ fn main() {
         process::exit(1);
     }
 
-    if let Err(err) = execute_method(&mut vm, &dex, dexbuild::CLASS_DESC, "main", &proto, code, &[args_array_id]) {
+    if let Err(err) = execute_method(&mut vm, &dex, dexbuild::CLASS_DESC, "main", &proto, &code, &[args_array_id]) {
         eprintln!("embed_dex: main threw: {err}");
         process::exit(1);
     }

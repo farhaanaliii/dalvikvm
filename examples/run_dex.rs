@@ -52,7 +52,7 @@ fn main() {
     }
     let args_array_id = vm.heap.alloc(DalvikObject::Array { element_type: dalvikvm::vm::intern_class_name("Ljava/lang/String;"), data: ArrayData::Object(arg_ids) });
     let _ = ensure_class_initialized(&mut vm, &target_desc);
-    if let Err(err) = execute_method(&mut vm, &dex, &target_desc, "main", &proto, code, &[args_array_id]) {
+    if let Err(err) = execute_method(&mut vm, &dex, &target_desc, "main", &proto, &code, &[args_array_id]) {
         eprintln!("Exception in thread \"main\" {}", err);
         process::exit(1);
     }
