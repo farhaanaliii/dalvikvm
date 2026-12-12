@@ -491,18 +491,18 @@ impl std::ops::DerefMut for DeclaredSlots {
 pub enum ExtraFields {
     #[default]
     Empty,
-    One(String, u32),
-    Many(Box<FastHashMap<String, u32>>),
+    One(&'static str, u32),
+    Many(Box<FastHashMap<&'static str, u32>>),
 }
 
 pub enum ExtraIter<'a> {
     Empty,
-    One(std::option::IntoIter<(&'a String, &'a u32)>),
-    Many(std::collections::hash_map::Iter<'a, String, u32>),
+    One(std::option::IntoIter<(&'a &'static str, &'a u32)>),
+    Many(std::collections::hash_map::Iter<'a, &'static str, u32>),
 }
 
 impl<'a> Iterator for ExtraIter<'a> {
-    type Item = (&'a String, &'a u32);
+    type Item = (&'a &'static str, &'a u32);
 
     fn next(&mut self) -> Option<Self::Item> {
         match self {
@@ -515,12 +515,12 @@ impl<'a> Iterator for ExtraIter<'a> {
 
 pub enum ExtraKeys<'a> {
     Empty,
-    One(std::option::IntoIter<&'a String>),
-    Many(std::collections::hash_map::Keys<'a, String, u32>),
+    One(std::option::IntoIter<&'a &'static str>),
+    Many(std::collections::hash_map::Keys<'a, &'static str, u32>),
 }
 
 impl<'a> Iterator for ExtraKeys<'a> {
-    type Item = &'a String;
+    type Item = &'a &'static str;
 
     fn next(&mut self) -> Option<Self::Item> {
         match self {
@@ -534,7 +534,7 @@ impl<'a> Iterator for ExtraKeys<'a> {
 pub enum ExtraValues<'a> {
     Empty,
     One(std::option::IntoIter<&'a u32>),
-    Many(std::collections::hash_map::Values<'a, String, u32>),
+    Many(std::collections::hash_map::Values<'a, &'static str, u32>),
 }
 
 impl<'a> Iterator for ExtraValues<'a> {
@@ -569,7 +569,7 @@ impl ExtraFields {
         match self {
             ExtraFields::Empty => None,
             ExtraFields::One(key, val) => {
-                if key == name {
+                if *key == name {
                     Some(val)
                 } else {
                     None
@@ -584,7 +584,7 @@ impl ExtraFields {
         match self {
             ExtraFields::Empty => None,
             ExtraFields::One(key, val) => {
-                if key == name {
+                if *key == name {
                     Some(val)
                 } else {
                     None
@@ -600,6 +600,7 @@ impl ExtraFields {
     }
 
     pub fn insert(&mut self, name: String, val: u32) -> Option<u32> {
+        let name = intern_string(&name);
         match std::mem::take(self) {
             ExtraFields::Empty => {
                 *self = ExtraFields::One(name, val);
@@ -629,7 +630,7 @@ impl ExtraFields {
         match self {
             ExtraFields::Empty => None,
             ExtraFields::One(key, val) => {
-                if key == name {
+                if *key == name {
                     let old = *val;
                     *self = ExtraFields::Empty;
                     Some(old)
@@ -645,7 +646,7 @@ impl ExtraFields {
         *self = ExtraFields::Empty;
     }
 
-    pub fn retain<F: FnMut(&String, &mut u32) -> bool>(&mut self, mut f: F) {
+    pub fn retain<F: FnMut(&&'static str, &mut u32) -> bool>(&mut self, mut f: F) {
         match self {
             ExtraFields::Empty => {}
             ExtraFields::One(key, val) => {
@@ -1101,7 +1102,7 @@ impl InstanceFields {
         }
     }
 
-    pub fn retain<F: FnMut(&String, &mut u32) -> bool>(&mut self, f: F) {
+    pub fn retain<F: FnMut(&&'static str, &mut u32) -> bool>(&mut self, f: F) {
         self.extra.retain(f);
     }
 
@@ -1162,7 +1163,7 @@ impl InstanceFields {
             } else {
                 *v
             };
-            out.push((std::borrow::Cow::Borrowed(k.as_str()), resolved));
+            out.push((std::borrow::Cow::Borrowed(*k), resolved));
         }
 
         if let Some(layout) = &self.layout {
@@ -1202,11 +1203,11 @@ impl InstanceFields {
             self.layout = Some(layout);
             return;
         }
-        let migrated: Vec<(String, u32)> = self.extra.iter().filter(|(name, _)| layout.name_slots.contains_key(name.as_str())).map(|(n, v)| (n.clone(), *v)).collect();
+        let migrated: Vec<(&'static str, u32)> = self.extra.iter().filter(|(name, _)| layout.name_slots.contains_key(**name)).map(|(n, v)| (*n, *v)).collect();
         self.layout = Some(layout);
         for (name, val) in migrated {
-            self.extra.remove(&name);
-            self.insert(name, val);
+            self.extra.remove(name);
+            self.insert(name.to_string(), val);
         }
     }
 }
@@ -3422,7 +3423,7 @@ impl Vm {
                             0
                         };
                         for (name, &child) in fields.iter() {
-                            if weak_referent != 0 && name == "referent" {
+                            if weak_referent != 0 && *name == "referent" {
                                 continue;
                             }
                             push(child, &mut stack, &mut marked);

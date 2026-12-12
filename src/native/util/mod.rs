@@ -933,9 +933,9 @@ fn cal_store_millis(vm: &mut Vm, id: u32, ms: i64) {
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id) {
         fields.insert("time_low".to_string(), ms as u32);
         fields.insert("time_high".to_string(), (ms >> 32) as u32);
-        let stale: Vec<String> = fields.keys().filter(|k| k.starts_with("field_")).cloned().collect();
+        let stale: Vec<&'static str> = fields.keys().filter(|k| k.starts_with("field_")).cloned().collect();
         for k in stale {
-            fields.remove(&k);
+            fields.remove(k);
         }
     }
 }
@@ -8673,7 +8673,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         }
         ("java/util/ResourceBundle", "getKeys") => {
             let this_id = ctx.this();
-            let mut keys: Vec<String> = match ctx.vm.heap.get(this_id) {
+            let mut keys: Vec<&'static str> = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.keys().cloned().collect(),
                 _ => Vec::new(),
             };
