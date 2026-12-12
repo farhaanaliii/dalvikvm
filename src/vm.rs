@@ -1584,9 +1584,7 @@ impl Heap {
         let mut resolved_src = src_id;
         loop {
             match self.get(resolved_src) {
-                Some(DalvikObject::Instance { class_name, fields })
-                    if crate::native::common::clean_class_name(class_name) == "java/lang/String" =>
-                {
+                Some(DalvikObject::Instance { fields, .. }) if self.class_id(resolved_src) == string_class_id() => {
                     let vid = fields.get("value").copied().unwrap_or(0);
                     if vid == 0 || vid == resolved_src {
                         break;
@@ -1714,9 +1712,7 @@ impl Heap {
             Some(DalvikObject::String(s)) => {
                 if s.is_ascii() { (s.len() as u32, true) } else { (s.encode_utf16().count() as u32, false) }
             }
-            Some(DalvikObject::Instance { class_name, fields })
-                if crate::native::common::clean_class_name(class_name) == "java/lang/String" =>
-            {
+            Some(DalvikObject::Instance { fields, .. }) if self.class_id(id) == string_class_id() => {
                 let vid = fields.get("value").copied().unwrap_or(0);
                 if vid == 0 || vid == id { return None; }
                 return self.string_len_ascii(vid);
@@ -1757,9 +1753,7 @@ impl Heap {
     pub fn get_string(&self, id: ObjectId) -> Option<&str> {
         match self.get(id) {
             Some(DalvikObject::String(s)) => Some(s.as_str()),
-            Some(DalvikObject::Instance { class_name, fields })
-                if crate::native::common::clean_class_name(class_name) == "java/lang/String" =>
-            {
+            Some(DalvikObject::Instance { fields, .. }) if self.class_id(id) == string_class_id() => {
                 let vid = fields.get("value").copied().unwrap_or(0);
                 self.get_string(vid)
             }
