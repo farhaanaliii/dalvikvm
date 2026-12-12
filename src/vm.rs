@@ -1540,11 +1540,35 @@ impl Heap {
     }
 
     pub fn alloc_string(&mut self, s: &str) -> ObjectId {
-        self.alloc_with_class_id(DalvikObject::String(s.to_string()), string_class_id())
+        let meta = Self::string_meta_value(s);
+        let id = self.alloc_with_class_id(DalvikObject::String(s.to_string()), string_class_id());
+        self.string_meta[id as usize] = Some(meta);
+        id
     }
 
     pub fn alloc_string_owned(&mut self, s: String) -> ObjectId {
-        self.alloc_with_class_id(DalvikObject::String(s), string_class_id())
+        let meta = Self::string_meta_value(&s);
+        let id = self.alloc_with_class_id(DalvikObject::String(s), string_class_id());
+        self.string_meta[id as usize] = Some(meta);
+        id
+    }
+
+    fn string_meta_value(s: &str) -> (u32, i32, bool, bool) {
+        let ascii = s.is_ascii();
+        let mut hash: i32 = 0;
+        if ascii {
+            for &b in s.as_bytes() {
+                hash = hash.wrapping_mul(31).wrapping_add(b as i32);
+            }
+            (s.len() as u32, hash, true, true)
+        } else {
+            let mut len = 0u32;
+            for unit in s.encode_utf16() {
+                hash = hash.wrapping_mul(31).wrapping_add(unit as i32);
+                len += 1;
+            }
+            (len, hash, false, true)
+        }
     }
 
     #[inline(always)]
@@ -1704,6 +1728,11 @@ impl Heap {
 
     pub fn string_ascii_cached(&self, id: ObjectId) -> Option<bool> {
         self.string_meta.get(id as usize).copied().flatten().map(|meta| meta.2)
+    }
+
+    #[inline(always)]
+    pub fn string_hash_cached(&self, id: ObjectId) -> Option<i32> {
+        self.string_meta.get(id as usize).copied().flatten().filter(|meta| meta.3).map(|meta| meta.1)
     }
 
     pub fn string_len_ascii(&mut self, id: ObjectId) -> Option<(u32, bool)> {

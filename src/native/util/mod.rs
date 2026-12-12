@@ -633,6 +633,7 @@ fn get_collection_items(vm: &mut Vm, coll_id: u32) -> Vec<u32> {
 
 fn list_search(vm: &mut Vm, this_id: u32, target_id: u32, reverse: bool) -> Option<i32> {
     let id = resolve_view(vm, this_id);
+    let target_hash = vm.heap.string_meta(target_id).map(|meta| meta.1);
     if let Some(DalvikObject::String(target)) = vm.heap.get(target_id) {
         let target = target.as_str();
         let elems = &vm.heap.coll(id)?.elems;
@@ -643,6 +644,11 @@ fn list_search(vm: &mut Vm, this_id: u32, target_id: u32, reverse: bool) -> Opti
             let val = elems[idx];
             if val == target_id {
                 return Some(idx as i32);
+            }
+            if let (Some(hash), Some(candidate_hash)) = (target_hash, vm.heap.string_hash_cached(val)) {
+                if hash != candidate_hash {
+                    continue;
+                }
             }
             let matched = match vm.heap.get(val) {
                 Some(DalvikObject::String(s)) => {
