@@ -3704,6 +3704,11 @@ impl Vm {
         if coll.kind != kind || !coll.sorted || coll.comparator != 0 || coll.enum_keys || !coll.ensured {
             return None;
         }
+        if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get(this_id) {
+            if fields.get("comparator").copied().unwrap_or(0) != 0 {
+                return None;
+            }
+        }
         let entries = match kind {
             CollKind::Map => &coll.keys,
             CollKind::Set => &coll.elems,
