@@ -36,7 +36,7 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
     }
     let cache_idx = ((class_name.as_ptr() as usize >> 4) ^ class_name.len()) & 511;
     if let Some(cached) = &vm.initialized_cache[cache_idx] {
-        if cached.as_ref() == class_name {
+        if *cached == class_name {
             return Ok(());
         }
     }
@@ -280,7 +280,7 @@ pub fn invoke_instance_method_sig(
                     return Ok((val as u64) | ((high as u64) << 32));
                 }
             }
-            class_name.clone()
+            *class_name
         }
         Some(crate::vm::DalvikObject::String(s)) => {
             if method_name == "toString" {
@@ -355,7 +355,7 @@ pub fn invoke_instance_method_sig(
                 vm.profiler.callback_native_calls += 1;
             }
             let route = crate::native::native_route(crate::native::common::clean_class_name(&nat_class));
-            callback_insert(vm, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Native(nat_class.clone(), crate::native::native_handler(route), route >> 4));
+            callback_insert(vm, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Native(nat_class, crate::native::native_handler(route), route >> 4));
 
             match crate::native::invoke_native_routed(vm, &nat_class, method_name, "", signature, false, full_args, route) {
                 Ok(Some(v)) => return Ok(v),
@@ -376,7 +376,7 @@ pub fn invoke_instance_method_sig(
                 code: code.clone(),
                 proto: proto.clone(),
                 param_slots: param_slots as u16,
-                class_name: class_name.clone(),
+                class_name: class_name,
                 pre: crate::vm::BakedPre(pre as *const crate::opcode::PredecodedCode),
                 tiny,
                 layout,
@@ -393,9 +393,9 @@ pub fn invoke_instance_method_sig(
         _ => {}
     }
     let expected_arity = args.len() + 1;
-    let mut found: Option<(usize, std::sync::Arc<str>, crate::dex::ProtoId, Arc<crate::dex::CodeItem>)> = None;
+    let mut found: Option<(usize, &'static str, crate::dex::ProtoId, Arc<crate::dex::CodeItem>)> = None;
     let mut name_matches = 0;
-    let mut curr_class = Some(class_name.clone());
+    let mut curr_class = Some(class_name);
     while let Some(cname) = curr_class {
         let mut next_super = None;
         for (di, dex) in vm.dex_files.iter().enumerate() {
@@ -413,7 +413,7 @@ pub fn invoke_instance_method_sig(
                             };
                             if matches {
                                 if let Some(code) = m.code.clone() {
-                                    found = Some((di, cname.clone(), proto.clone(), code));
+                                    found = Some((di, cname, proto.clone(), code));
                                     break;
                                 }
                             }
@@ -457,7 +457,7 @@ pub fn invoke_instance_method_sig(
             execute_method(vm, &dex, &target_class, method_name, &proto, &code, full_args)
         }
         None => {
-            let mut cur = Some(class_name.clone());
+            let mut cur = Some(class_name);
             let mut first = true;
             while let Some(cname) = cur {
                 if crate::native::is_native_class(&cname) {
@@ -750,7 +750,7 @@ fn execute_method_internal(
                         _ => ArrayData::Object(vec![0; len]),
                     };
                     let id = vm.heap.alloc_with_class_id(DalvikObject::Array {
-                        element_type: entry.type_name.clone(),
+                        element_type: entry.type_name,
                         data,
                     }, entry.class_id);
                     frame.set_reg(insn.va, id);
@@ -772,7 +772,7 @@ fn execute_method_internal(
                         _ => ArrayData::Object((0..count).map(|i| arg(i)).collect()),
                     };
                     let id = vm.heap.alloc_with_class_id(DalvikObject::Array {
-                        element_type: entry.type_name.clone(),
+                        element_type: entry.type_name,
                         data,
                     }, entry.class_id);
                     vm.return_val = id as u64;
@@ -2214,7 +2214,7 @@ fn throw_cold(vm: &mut Vm, dex: &DexFile, frame: &CallFrame, pre: &crate::opcode
                 .and_then(|&mid| vm.heap.get_string(mid))
                 .unwrap_or("")
                 .to_string();
-            (class_name.clone(), m)
+            (*class_name, m)
         }
         _ => (crate::vm::intern_class_name("Ljava/lang/Throwable;"), String::new()),
     };
@@ -2479,7 +2479,7 @@ fn bake_alloc<'a>(vm: &mut Vm, dex: &DexFile, pre: &'a crate::opcode::Predecoded
 #[inline(always)]
 fn alloc_baked_instance(vm: &mut Vm, entry: &crate::opcode::AllocEntry) -> u32 {
     let fields = crate::vm::InstanceFields::with_layout(entry.layout, entry.num_slots);
-    vm.heap.alloc_with_class_id(DalvikObject::Instance { class_name: entry.type_name.clone(), fields }, entry.class_id)
+    vm.heap.alloc_with_class_id(DalvikObject::Instance { class_name: entry.type_name, fields }, entry.class_id)
 }
 
 fn tiny_opcode_supported(opcode: Opcode) -> bool {
@@ -2596,7 +2596,7 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
         return Ok(plan);
     }
     let supported = pre.insns.iter().all(|insn| tiny_opcode_supported(insn.opcode));
-    let branches_ok = pre.insns.iter().enumerate().all(|(i, insn)| {
+    let branches_ok = pre.insns.iter().enumerate().all(|(_i, insn)| {
         if matches!(insn.opcode, Opcode::IgetIfEqz | Opcode::IgetIfNez | Opcode::SgetIfEqz | Opcode::SgetIfNez) {
             return (insn.literal as usize) < pre.insns.len();
         }
@@ -2678,7 +2678,7 @@ fn throw_tiny(vm: &mut Vm, pre: &crate::opcode::PredecodedCode, insn_idx: usize,
                 .and_then(|&mid| vm.heap.get_string(mid))
                 .unwrap_or("")
                 .to_string();
-            (class_name.clone(), m)
+            (*class_name, m)
         }
         _ => (crate::vm::intern_class_name("Ljava/lang/Throwable;"), String::new()),
     };
@@ -3271,7 +3271,7 @@ fn bake_native(nat_class: &str, method: &str, shorty: &str, sig: Option<&str>, i
 fn dex_error_redirect(vm: &mut Vm, call: &TargetCall, err: String) -> Result<Option<usize>, String> {
     if let Some(ex_id) = vm.caught_exception {
         let ex_class = match vm.heap.get(ex_id) {
-            Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+            Some(DalvikObject::Instance { class_name, .. }) => *class_name,
             _ => crate::vm::intern_class_name("Ljava/lang/Throwable;"),
         };
         let invoke_pc = call.frame.pc;

@@ -66,9 +66,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/lang/Object", "getClass") => {
             let this_id = ctx.arg(0);
             let class_str = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+                Some(DalvikObject::Instance { class_name, .. }) => *class_name,
                 Some(DalvikObject::String(_)) => crate::vm::intern_class_name("Ljava/lang/String;"),
-                Some(DalvikObject::Array { element_type, .. }) => std::sync::Arc::from(format!("[{}", element_type).as_str()),
+                Some(DalvikObject::Array { element_type, .. }) => crate::vm::intern_class_name(&format!("[{}", element_type)),
                 _ => crate::vm::intern_class_name("Ljava/lang/Object;"),
             };
             let id = ctx.vm.get_or_create_class_object(&class_str);
@@ -1070,7 +1070,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(DalvikObject::Instance { class_name, fields }) => {
                     let msg_id = fields.get("detailMessage").or_else(|| fields.get("message")).copied().unwrap_or(0);
 
-                    (class_name.clone(), msg_id)
+                    (*class_name, msg_id)
                 }
                 _ => (crate::vm::intern_class_name(&format!("L{};", cls)), 0),
             };

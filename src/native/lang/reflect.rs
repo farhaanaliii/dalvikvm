@@ -1,5 +1,5 @@
 
-use crate::interp::{execute_method, invoke_instance_method};
+use crate::interp::execute_method;
 use crate::native::context::NativeContext;
 use crate::vm::{ArrayData, DalvikObject, Vm};
 use crate::native::common::clean_class_name;
@@ -312,7 +312,7 @@ fn write_field_val(
     } else {
         vm.attach_layout(obj_id);
         let class_name = match vm.heap.get(obj_id) {
-            Some(DalvikObject::Instance { class_name, .. }) => Some(class_name.clone()),
+            Some(DalvikObject::Instance { class_name, .. }) => Some(*class_name),
             _ => None,
         };
         let mut slot_found = false;

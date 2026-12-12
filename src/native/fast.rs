@@ -300,7 +300,7 @@ fn fast_collection_iterator(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, St
 
     if !backed {
         let class_name = match vm.heap.get(raw_id) {
-            Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+            Some(DalvikObject::Instance { class_name, .. }) => *class_name,
             _ => return Ok(Some(0)),
         };
         let clean = crate::native::common::clean_class_name(&class_name).to_string();
@@ -434,7 +434,7 @@ fn fast_wrapper_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String>
     }
     let eq = match (vm.heap.get(a_id), vm.heap.get(b_id)) {
         (Some(DalvikObject::Instance { class_name: ca, fields: fa }), Some(DalvikObject::Instance { class_name: cb, fields: fb })) => {
-            if !(std::sync::Arc::ptr_eq(ca, cb) || ca == cb) {
+            if ca != cb {
                 false
             } else if &**ca == "Ljava/lang/Float;" {
                 let a = f32::from_bits(fa.value_field());
@@ -1431,7 +1431,7 @@ fn builder_value_id(vm: &Vm, this_id: u32) -> u32 {
 fn set_builder_value(vm: &mut Vm, this_id: u32, new_str_id: u32) {
     vm.attach_layout(this_id);
     let class_name = match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { class_name, .. }) => Some(class_name.clone()),
+        Some(DalvikObject::Instance { class_name, .. }) => Some(*class_name),
         _ => None,
     };
     let slot = class_name.and_then(|c| vm.get_or_compute_field_slot(&c, "value"));

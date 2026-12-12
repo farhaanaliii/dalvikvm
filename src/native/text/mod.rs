@@ -1508,7 +1508,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         (c, "clone") if (c == "java/text/MessageFormat" || c == "java/text/Format" || c == "java/text/ChoiceFormat") && (receiver_class(ctx.vm, ctx.this()).contains("MessageFormat") || receiver_class(ctx.vm, ctx.this()).contains("ChoiceFormat")) => {
             let this_id = ctx.this();
             let (class_name, fields) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { class_name, fields }) => (class_name.clone(), fields.clone()),
+                Some(DalvikObject::Instance { class_name, fields }) => (*class_name, fields.clone()),
                 _ => return Some(ctx.ok_val(this_id as u64)),
             };
             let id = ctx.vm.heap.alloc(DalvikObject::Instance { class_name, fields: fields.into() });
@@ -1780,8 +1780,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             let this_id = ctx.this();
             let rcv_class = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
-                _ => std::sync::Arc::from(""),
+                Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+                _ => "",
             };
             let is_mf = rcv_class.contains("MessageFormat");
             let is_cf = rcv_class.contains("ChoiceFormat");
@@ -1947,8 +1947,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         (_, "parse") => {
             let this_id = ctx.this();
             let rcv_class = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
-                _ => std::sync::Arc::from(""),
+                Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+                _ => "",
             };
             let text = ctx.string_arg(1);
             if rcv_class.contains("SimpleDateFormat") || class == "java/text/DateFormat" || class == "java/text/SimpleDateFormat" {

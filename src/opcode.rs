@@ -1267,8 +1267,8 @@ pub struct CallsiteEntry {
     pub target: crate::vm::InlineTarget,
     pub generation: u64,
     pub class_id: u32,
-    pub actual_class: std::sync::Arc<str>,
-    pub target_method: std::sync::Arc<str>,
+    pub actual_class: &'static str,
+    pub target_method: &'static str,
 }
 
 #[inline(always)]
@@ -1280,8 +1280,8 @@ fn packed_callsite_key(class_id: u32, generation: u64) -> u64 {
 pub struct StaticEntry {
     pub target: crate::vm::InlineTarget,
     pub generation: u64,
-    pub target_class: std::sync::Arc<str>,
-    pub target_method: std::sync::Arc<str>,
+    pub target_class: &'static str,
+    pub target_method: &'static str,
 }
 
 pub struct CallsiteCache {
@@ -1424,7 +1424,7 @@ pub struct AllocEntry {
     pub class_id: u32,
     pub layout: Option<&'static crate::vm::FieldLayout>,
     pub num_slots: usize,
-    pub type_name: std::sync::Arc<str>,
+    pub type_name: &'static str,
     pub array_kind: u8,
 }
 

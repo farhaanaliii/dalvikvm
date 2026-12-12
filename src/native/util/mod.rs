@@ -369,8 +369,8 @@ fn stream_key_equal(vm: &mut Vm, a: u32, b: u32) -> bool {
 
 fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> Result<u32, String> {
     let collector_class = match vm.heap.get(collector_id) {
-        Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
-        _ => std::sync::Arc::from(""),
+        Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+        _ => "",
     };
     if &*collector_class == "Ljava/util/stream/Collectors$ToList;" {
         let mut fields = crate::vm::InstanceFields::default();
@@ -2815,8 +2815,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 let arg = ctx.arg(1);
                 if arg != 0 {
                     let arg_class = match ctx.vm.heap.get(arg) {
-                        Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
-                        _ => std::sync::Arc::from(""),
+                        Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+                        _ => "",
                     };
                     if arg_class.contains("TreeMap") || arg_class.contains("SortedMap") {
                         let inherited = match ctx.vm.heap.get(arg) {
@@ -4340,7 +4340,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     let lo = ord_of(ctx.vm, from);
                     let hi = ord_of(ctx.vm, to);
                     if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(from) {
-                        let class_name = class_name.clone();
+                        let class_name = *class_name;
                         let class_id = ctx.vm.get_or_create_class_object(&class_name);
                         for c in enum_constants(ctx.vm, class_id) {
                             let o = ord_of(ctx.vm, c);
@@ -4355,7 +4355,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     let members = get_collection_items(ctx.vm, other);
                     if let Some(&first) = members.first() {
                         if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(first) {
-                            let class_name = class_name.clone();
+                            let class_name = *class_name;
                             let class_id = ctx.vm.get_or_create_class_object(&class_name);
                             for c in enum_constants(ctx.vm, class_id) {
                                 if !members.contains(&c) {
@@ -4474,8 +4474,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     let use_iterator = items_to_add.is_empty() && !collection_is_backed(ctx.vm, coll_id);
                     if use_iterator {
                         let coll_class = match ctx.vm.heap.get(coll_id) {
-                            Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
-                            _ => std::sync::Arc::from(""),
+                            Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+                            _ => "",
                         };
                         let clean_class = clean_class_name(&coll_class).to_string();
                         let iter_id = match invoke_instance_method(ctx.vm, coll_id, "iterator", &[]) {
@@ -4494,8 +4494,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                             },
                         };
                         let iter_class = match ctx.vm.heap.get(iter_id) {
-                            Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
-                            _ => std::sync::Arc::from(""),
+                            Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+                            _ => "",
                         };
                         let iter_clean = clean_class_name(&iter_class).to_string();
                         loop {
@@ -4734,8 +4734,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let use_iterator = coll_id != 0 && items_to_add.is_empty() && !collection_is_backed(ctx.vm, coll_id);
             if use_iterator {
                 let coll_class = match ctx.vm.heap.get(coll_id) {
-                    Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
-                    _ => std::sync::Arc::from(""),
+                    Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+                    _ => "",
                 };
                 let clean_class = clean_class_name(&coll_class).to_string();
                 let iter_id = match invoke_instance_method(ctx.vm, coll_id, "iterator", &[]) {
@@ -4754,8 +4754,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     },
                 };
                 let iter_class = match ctx.vm.heap.get(iter_id) {
-                    Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
-                    _ => std::sync::Arc::from(""),
+                    Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+                    _ => "",
                 };
                 let iter_clean = clean_class_name(&iter_class).to_string();
                 loop {
@@ -5381,8 +5381,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             for val in cur_items {
                 let matches = if pred_id != 0 {
                     let pred_class = match ctx.vm.heap.get(pred_id) {
-                        Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
-                        _ => std::sync::Arc::from(""),
+                        Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+                        _ => "",
                     };
                     let clean_class = clean_class_name(&pred_class).to_string();
                     match invoke_instance_method(ctx.vm, pred_id, "test", &[val]) {
@@ -5508,7 +5508,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     Some(DalvikObject::Array {
                         data: ArrayData::Object(obj_ids),
                         element_type,
-                    }) => (obj_ids.len(), element_type.clone()),
+                    }) => (obj_ids.len(), *element_type),
                     _ => (0, crate::vm::intern_class_name("Ljava/lang/Object;")),
                 };
                 if arr_len < items.len() {
@@ -5620,8 +5620,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let start_cursor = if ctx.args.len() > 1 { ctx.arg(1) } else { 0 };
             let class_name = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
-                _ => std::sync::Arc::from(""),
+                Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+                _ => "",
             };
             if ctx.vm.find_method(&class_name, "listIterator", Some("(I)Ljava/util/ListIterator;")).is_some() {
                 match invoke_instance_method(ctx.vm, this_id, "listIterator", &[start_cursor]) {
@@ -8336,7 +8336,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let new_len = ctx.arg(1) as usize;
             let new_arr = match ctx.vm.heap.get(src_id) {
                 Some(DalvikObject::Array { element_type, data }) => {
-                    let elem_type = element_type.clone();
+                    let elem_type = *element_type;
                     let new_data = match data {
                         ArrayData::Byte(v) => {
                             let mut n = v.clone();

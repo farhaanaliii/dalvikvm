@@ -283,9 +283,9 @@ pub fn invoke_native_handled(
                 return Ok(Some(id as u64));
             }
             let class_str = match vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+                Some(DalvikObject::Instance { class_name, .. }) => *class_name,
                 Some(DalvikObject::String(_)) => crate::vm::intern_class_name("Ljava/lang/String;"),
-                Some(DalvikObject::Array { element_type, .. }) => std::sync::Arc::from(format!("[{}", element_type).as_str()),
+                Some(DalvikObject::Array { element_type, .. }) => crate::vm::intern_class_name(&format!("[{}", element_type)),
                 _ => crate::vm::intern_class_name(&format!("L{};", clean_class)),
             };
             let id = vm.get_or_create_class_object(&class_str);

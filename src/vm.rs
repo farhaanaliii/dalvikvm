@@ -119,14 +119,14 @@ impl FieldLayout {
     }
 }
 
-fn class_name_table() -> &'static std::sync::RwLock<FastHashMap<Arc<str>, u32>> {
-    static TABLE: std::sync::OnceLock<std::sync::RwLock<FastHashMap<Arc<str>, u32>>> = std::sync::OnceLock::new();
+fn class_name_table() -> &'static std::sync::RwLock<FastHashMap<&'static str, u32>> {
+    static TABLE: std::sync::OnceLock<std::sync::RwLock<FastHashMap<&'static str, u32>>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| std::sync::RwLock::new(FastHashMap::default()))
 }
 
 thread_local! {
-    static CLASS_INTERN_CACHE: std::cell::RefCell<Box<[Option<(Arc<str>, u32)>; 256]>> = std::cell::RefCell::new(Box::new([const { None }; 256]));
-    static STRING_INTERN_CACHE: std::cell::RefCell<Box<[Option<Arc<str>>; 256]>> = std::cell::RefCell::new(Box::new([const { None }; 256]));
+    static CLASS_INTERN_CACHE: std::cell::RefCell<Box<[Option<(&'static str, u32)>; 256]>> = std::cell::RefCell::new(Box::new([const { None }; 256]));
+    static STRING_INTERN_CACHE: std::cell::RefCell<Box<[Option<&'static str>; 256]>> = std::cell::RefCell::new(Box::new([const { None }; 256]));
 }
 
 #[inline(always)]
@@ -148,7 +148,7 @@ pub fn intern_class_id(name: &str) -> u32 {
     if let Some(id) = CLASS_INTERN_CACHE.with(|cache| {
         let cache = cache.borrow();
         match &cache[idx] {
-            Some((stored, id)) if &**stored == name => Some(*id),
+            Some((stored, id)) if *stored == name => Some(*id),
             _ => None,
         }
     }) {
@@ -156,16 +156,16 @@ pub fn intern_class_id(name: &str) -> u32 {
     }
     let table = class_name_table();
     let (stored, id) = {
-        if let Some((stored, &id)) = table.read().unwrap().get_key_value(name) {
-            (stored.clone(), id)
+        if let Some((&stored, &id)) = table.read().unwrap().get_key_value(name) {
+            (stored, id)
         } else {
             let mut write = table.write().unwrap();
-            if let Some((stored, &id)) = write.get_key_value(name) {
-                (stored.clone(), id)
+            if let Some((&stored, &id)) = write.get_key_value(name) {
+                (stored, id)
             } else {
-                let stored: Arc<str> = Arc::from(name);
+                let stored: &'static str = Box::leak(name.to_string().into_boxed_str());
                 let id = write.len() as u32 + 1;
-                write.insert(stored.clone(), id);
+                write.insert(stored, id);
                 (stored, id)
             }
         }
@@ -180,12 +180,12 @@ pub fn string_class_id() -> u32 {
     *ID.get_or_init(|| intern_class_id("Ljava/lang/String;"))
 }
 
-pub fn intern_class_name(name: &str) -> Arc<str> {
+pub fn intern_class_name(name: &str) -> &'static str {
     let idx = intern_cache_idx(name);
     if let Some(stored) = CLASS_INTERN_CACHE.with(|cache| {
         let cache = cache.borrow();
         match &cache[idx] {
-            Some((stored, _)) if &**stored == name => Some(stored.clone()),
+            Some((stored, _)) if *stored == name => Some(*stored),
             _ => None,
         }
     }) {
@@ -193,35 +193,35 @@ pub fn intern_class_name(name: &str) -> Arc<str> {
     }
     let table = class_name_table();
     let (stored, id) = {
-        if let Some((stored, &id)) = table.read().unwrap().get_key_value(name) {
-            (stored.clone(), id)
+        if let Some((&stored, &id)) = table.read().unwrap().get_key_value(name) {
+            (stored, id)
         } else {
             let mut write = table.write().unwrap();
-            if let Some((stored, &id)) = write.get_key_value(name) {
-                (stored.clone(), id)
+            if let Some((&stored, &id)) = write.get_key_value(name) {
+                (stored, id)
             } else {
-                let stored: Arc<str> = Arc::from(name);
+                let stored: &'static str = Box::leak(name.to_string().into_boxed_str());
                 let id = write.len() as u32 + 1;
-                write.insert(stored.clone(), id);
+                write.insert(stored, id);
                 (stored, id)
             }
         }
     };
-    CLASS_INTERN_CACHE.with(|cache| cache.borrow_mut()[idx] = Some((stored.clone(), id)));
+    CLASS_INTERN_CACHE.with(|cache| cache.borrow_mut()[idx] = Some((stored, id)));
     stored
 }
 
-fn string_table() -> &'static std::sync::RwLock<FastHashMap<Arc<str>, ()>> {
-    static TABLE: std::sync::OnceLock<std::sync::RwLock<FastHashMap<Arc<str>, ()>>> = std::sync::OnceLock::new();
+fn string_table() -> &'static std::sync::RwLock<FastHashMap<&'static str, ()>> {
+    static TABLE: std::sync::OnceLock<std::sync::RwLock<FastHashMap<&'static str, ()>>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| std::sync::RwLock::new(FastHashMap::default()))
 }
 
-pub fn intern_string(name: &str) -> Arc<str> {
+pub fn intern_string(name: &str) -> &'static str {
     let idx = intern_cache_idx(name);
     if let Some(stored) = STRING_INTERN_CACHE.with(|cache| {
         let cache = cache.borrow();
         match &cache[idx] {
-            Some(stored) if &**stored == name => Some(stored.clone()),
+            Some(stored) if *stored == name => Some(*stored),
             _ => None,
         }
     }) {
@@ -229,20 +229,20 @@ pub fn intern_string(name: &str) -> Arc<str> {
     }
     let table = string_table();
     let stored = {
-        if let Some((stored, _)) = table.read().unwrap().get_key_value(name) {
-            stored.clone()
+        if let Some((&stored, _)) = table.read().unwrap().get_key_value(name) {
+            stored
         } else {
             let mut write = table.write().unwrap();
-            if let Some((stored, _)) = write.get_key_value(name) {
-                stored.clone()
+            if let Some((&stored, _)) = write.get_key_value(name) {
+                stored
             } else {
-                let stored: Arc<str> = Arc::from(name);
-                write.insert(stored.clone(), ());
+                let stored: &'static str = Box::leak(name.to_string().into_boxed_str());
+                write.insert(stored, ());
                 stored
             }
         }
     };
-    STRING_INTERN_CACHE.with(|cache| cache.borrow_mut()[idx] = Some(stored.clone()));
+    STRING_INTERN_CACHE.with(|cache| cache.borrow_mut()[idx] = Some(stored));
     stored
 }
 
@@ -1248,11 +1248,11 @@ impl FromIterator<(String, u32)> for InstanceFields {
 #[derive(Debug, Clone)]
 pub enum DalvikObject {
     Instance {
-        class_name: Arc<str>,
+        class_name: &'static str,
         fields: InstanceFields,
     },
     Array {
-        element_type: Arc<str>,
+        element_type: &'static str,
         data: ArrayData,
     },
     String(String),
@@ -1345,10 +1345,10 @@ impl Heap {
             }
         }
         let desc = match self.get(id) {
-            Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+            Some(DalvikObject::Instance { class_name, .. }) => *class_name,
             Some(DalvikObject::String(_)) => intern_class_name("Ljava/lang/String;"),
             Some(DalvikObject::Class(_)) => intern_class_name("Ljava/lang/Class;"),
-            Some(DalvikObject::Array { element_type, .. }) => std::sync::Arc::from(format!("[{}", element_type).as_str()),
+            Some(DalvikObject::Array { element_type, .. }) => intern_class_name(&format!("[{}", element_type)),
             _ => return None,
         };
         let obj_id = self.get_or_create_class_object(&desc);
@@ -2720,14 +2720,14 @@ pub struct Vm {
     pub verbose: VerboseFlags,
     pub properties: HashMap<String, String>,
     pub initialized_classes: FastHashSet<String>,
-    pub initialized_cache: Box<[Option<Arc<str>>; 512]>,
+    pub initialized_cache: Box<[Option<&'static str>; 512]>,
     pub enum_values: HashMap<String, Vec<ObjectId>>,
     pub call_stack: Vec<CallStackFrame>,
     pub exec_owner: u64,
     pub exec_states: FastHashMap<u64, ExecState>,
     pub exception_traces: FastHashMap<ObjectId, Vec<StackFrameInfo>>,
     pub inline_cache: FastHashMap<(usize, usize), InlineCacheEntry>,
-    pub method_cache: FastHashMap<u64, Vec<(Arc<str>, Arc<str>, Arc<str>, Option<Arc<str>>, ResolvedMethodTarget)>>,
+    pub method_cache: FastHashMap<u64, Vec<(&'static str, &'static str, &'static str, Option<&'static str>, ResolvedMethodTarget)>>,
     pub mega_cache: FastHashMap<u64, (u64, &'static crate::opcode::CallsiteEntry)>,
     pub callback_cache: FastHashMap<u64, Vec<CallbackEntry>>,
     pub callback_direct: Vec<Option<CallbackEntry>>,
@@ -2737,7 +2737,7 @@ pub struct Vm {
     pub interned_overflow: FastHashMap<String, ObjectId>,
     pub unimplemented_natives: FastHashMap<String, UnimplementedNativeInfo>,
     pub class_field_layouts: FastHashMap<String, FastHashMap<String, u32>>,
-    pub class_slot_names: FastHashMap<String, Vec<std::sync::Arc<str>>>,
+    pub class_slot_names: FastHashMap<String, Vec<&'static str>>,
     pub class_layouts: FastHashMap<String, &'static FieldLayout>,
     pub class_instance_field_counts: FastHashMap<String, usize>,
     pub key_override_cache: FastHashMap<String, (bool, bool)>,
@@ -2822,7 +2822,7 @@ pub enum ResolvedMethodTarget {
         proto: Arc<ProtoId>,
     },
     FastNative(crate::native::FastNativeFn),
-    Native(Arc<str>),
+    Native(&'static str),
     NotFound,
 }
 
@@ -2887,10 +2887,10 @@ const _: () = assert!(std::mem::size_of::<InlineTarget>() == 16);
 
 #[derive(Clone)]
 pub struct NativeBaked {
-    pub class: Arc<str>,
-    pub method: Arc<str>,
-    pub shorty: Arc<str>,
-    pub sig: Option<Arc<str>>,
+    pub class: &'static str,
+    pub method: &'static str,
+    pub shorty: &'static str,
+    pub sig: Option<&'static str>,
     pub handler: Option<crate::native::NativeHandlerFn>,
     pub sub: u8,
     pub is_static: bool,
@@ -2908,20 +2908,20 @@ impl std::fmt::Debug for InlineTarget {
 
 #[derive(Clone)]
 pub struct InlineCacheEntry {
-    pub class_name: Arc<str>,
+    pub class_name: &'static str,
     pub target: InlineTarget,
 }
 
 #[derive(Clone)]
 pub enum CallbackTarget {
     Fast(crate::native::FastNativeFn),
-    Native(Arc<str>, Option<crate::native::NativeHandlerFn>, u8),
+    Native(&'static str, Option<crate::native::NativeHandlerFn>, u8),
     Dex {
         dex: Arc<DexFile>,
         code: Arc<CodeItem>,
         proto: Arc<ProtoId>,
         param_slots: u16,
-        class_name: Arc<str>,
+        class_name: &'static str,
         pre: BakedPre,
         tiny: crate::opcode::TinyPlan,
         layout: CalleeLayout,
@@ -2931,8 +2931,8 @@ pub enum CallbackTarget {
 #[derive(Clone)]
 pub struct CallbackEntry {
     pub class_id: u32,
-    pub method: Arc<str>,
-    pub signature: Option<Arc<str>>,
+    pub method: &'static str,
+    pub signature: Option<&'static str>,
     pub target: &'static CallbackTarget,
 }
 
@@ -3593,7 +3593,7 @@ impl Vm {
             }
         }
         let (class_name, comparator) = match self.heap.get(id) {
-            Some(DalvikObject::Instance { class_name, fields }) => (class_name.clone(), fields.get("comparator").copied().unwrap_or(0)),
+            Some(DalvikObject::Instance { class_name, fields }) => (*class_name, fields.get("comparator").copied().unwrap_or(0)),
             _ => return,
         };
         let needs_hashes = self.heap.coll(id).map_or(true, |c| c.entry_hashes.len() != c.keys.len());
@@ -3650,7 +3650,7 @@ impl Vm {
             }
         }
         let (class_name, comparator) = match self.heap.get(id) {
-            Some(DalvikObject::Instance { class_name, fields }) => (class_name.clone(), fields.get("comparator").copied().unwrap_or(0)),
+            Some(DalvikObject::Instance { class_name, fields }) => (*class_name, fields.get("comparator").copied().unwrap_or(0)),
             _ => return,
         };
         let needs_hashes = self.heap.coll(id).map_or(true, |c| c.entry_hashes.len() != c.elems.len());
@@ -3705,7 +3705,7 @@ impl Vm {
             }
         }
         let class_name = match self.heap.get(key) {
-            Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+            Some(DalvikObject::Instance { class_name, .. }) => *class_name,
             _ => return (false, false, 0),
         };
         let (hash, eq) = self.key_overrides(&class_name);
@@ -4817,7 +4817,7 @@ impl Vm {
         };
         if let Some(entries) = self.method_cache.get(&key_hash) {
             for entry in entries {
-                if &*entry.0 == class_name && (std::ptr::eq(class_name, target_class) && std::sync::Arc::ptr_eq(&entry.0, &entry.1) || &*entry.1 == target_class) && &*entry.2 == method_name && entry.3.as_deref() == signature {
+                if entry.0 == class_name && (std::ptr::eq(class_name, target_class) && entry.0.as_ptr() == entry.1.as_ptr() || entry.1 == target_class) && entry.2 == method_name && entry.3 == signature {
                     return entry.4.clone();
                 }
             }
@@ -5016,7 +5016,7 @@ impl Vm {
 
     pub fn attach_layout(&mut self, id: ObjectId) {
         let class_name = match self.heap.get(id) {
-            Some(DalvikObject::Instance { class_name, fields }) if fields.layout.is_none() => class_name.clone(),
+            Some(DalvikObject::Instance { class_name, fields }) if fields.layout.is_none() => *class_name,
             _ => return,
         };
         let layout = self.layout_for(&class_name);
@@ -5109,7 +5109,7 @@ impl Vm {
         }
 
         let mut slot_map = FastHashMap::default();
-        let mut slot_names: Vec<std::sync::Arc<str>> = Vec::new();
+        let mut slot_names: Vec<&'static str> = Vec::new();
         let mut current_slot = 0u32;
 
         if let Some(sname) = superclass_name {
@@ -5133,11 +5133,11 @@ impl Vm {
                 slot_map.insert(key, current_slot);
                 let width = if is_wide { 2 } else { 1 };
                 if slot_names.len() <= (current_slot + width - 1) as usize {
-                    slot_names.resize((current_slot + width) as usize, std::sync::Arc::from(""));
+                    slot_names.resize((current_slot + width) as usize, "");
                 }
-                slot_names[current_slot as usize] = std::sync::Arc::from(fname.as_str());
+                slot_names[current_slot as usize] = intern_string(fname.as_str());
                 if is_wide {
-                    slot_names[(current_slot + 1) as usize] = std::sync::Arc::from(format!("{}_high", fname).as_str());
+                    slot_names[(current_slot + 1) as usize] = intern_string(&format!("{}_high", fname));
                 }
                 current_slot += width;
             }

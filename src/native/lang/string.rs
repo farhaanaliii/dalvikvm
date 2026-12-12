@@ -799,8 +799,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     ctx.vm.heap.get_string(s_id as u32).unwrap_or("").to_string()
                 } else {
                     let obj_class = match ctx.vm.heap.get(obj_id) {
-                        Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
-                        _ => std::sync::Arc::from(""),
+                        Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+                        _ => "",
                     };
                     let clean_class = clean_class_name(&obj_class).to_string();
                     match crate::native::invoke_native(ctx.vm, &clean_class, "toString", "L", None, false, &[obj_id]) {
@@ -889,7 +889,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let new_str = String::from_utf16_lossy(&chars);
             let new_str_id = ctx.vm.heap.alloc_string_owned(new_str);
             let class_name = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { class_name, .. }) => Some(class_name.clone()),
+                Some(DalvikObject::Instance { class_name, .. }) => Some(*class_name),
                 _ => None,
             };
             if let Some(cname) = &class_name {
