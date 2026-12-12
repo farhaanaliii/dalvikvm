@@ -2522,6 +2522,7 @@ pub struct Vm {
     pub class_layouts: FastHashMap<String, &'static FieldLayout>,
     pub class_instance_field_counts: FastHashMap<String, usize>,
     pub key_override_cache: FastHashMap<String, (bool, bool)>,
+    pub key_override_by_id: Vec<Option<(bool, bool)>>,
     pub zip_cache: FastHashMap<String, SharedBytes>,
     pub zip_dirs: FastHashMap<String, Option<Arc<ZipDir>>>,
     pub profiling: bool,
@@ -3019,6 +3020,7 @@ impl Vm {
             class_layouts: FastHashMap::default(),
             class_instance_field_counts: FastHashMap::default(),
             key_override_cache: FastHashMap::default(),
+            key_override_by_id: Vec::new(),
             zip_cache: FastHashMap::default(),
             zip_dirs: FastHashMap::default(),
             profiling: std::env::var("DALVIKVM_PROFILE").is_ok(),
@@ -3470,6 +3472,27 @@ impl Vm {
         v
     }
 
+    pub fn key_overrides_for(&mut self, key: ObjectId) -> (bool, bool) {
+        let class_id = self.heap.class_id(key);
+        if class_id != 0 {
+            if let Some(&Some(v)) = self.key_override_by_id.get(class_id as usize) {
+                return v;
+            }
+        }
+        let class_name = match self.heap.get(key) {
+            Some(DalvikObject::Instance { class_name, .. }) => class_name.clone(),
+            _ => return (false, false),
+        };
+        let v = self.key_overrides(&class_name);
+        if class_id != 0 {
+            if class_id as usize >= self.key_override_by_id.len() {
+                self.key_override_by_id.resize(class_id as usize + 1, None);
+            }
+            self.key_override_by_id[class_id as usize] = Some(v);
+        }
+        v
+    }
+
     pub fn key_compare(&mut self, comparator: u32, a: u32, b: u32) -> i32 {
         if a == b {
             return 0;
@@ -3551,11 +3574,10 @@ impl Vm {
                     let (entry_key, entry_value, _) = fields.entry_parts();
                     return crate::native::common::object_hash_heap(&self.heap, entry_key) ^ crate::native::common::object_hash_heap(&self.heap, entry_value);
                 }
-                let class_name = class_name.clone();
-                if matches!(crate::native::common::clean_class_name(&class_name), "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Short" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Float" | "java/lang/Double") {
+                if matches!(crate::native::common::clean_class_name(class_name), "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Short" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Float" | "java/lang/Double") {
                     return crate::native::common::object_hash_heap(&self.heap, key);
                 }
-                let (hash_overridden, _) = self.key_overrides(&class_name);
+                let (hash_overridden, _) = self.key_overrides_for(key);
                 if hash_overridden {
                     match crate::interp::invoke_instance_method(self, key, "hashCode", &[]) {
                         Ok(v) => v as u32,
@@ -3583,11 +3605,10 @@ impl Vm {
             return crate::native::common::objects_equal_heap(&self.heap, a, b);
         }
         if let Some(DalvikObject::Instance { class_name, .. }) = self.heap.get(a) {
-            let class_name = class_name.clone();
-            if matches!(crate::native::common::clean_class_name(&class_name), "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Short" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Float" | "java/lang/Double") {
+            if matches!(crate::native::common::clean_class_name(class_name), "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Short" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Float" | "java/lang/Double") {
                 return crate::native::common::objects_equal_heap(&self.heap, a, b);
             }
-            let (_, eq_overridden) = self.key_overrides(&class_name);
+            let (_, eq_overridden) = self.key_overrides_for(a);
             if eq_overridden {
                 return match crate::interp::invoke_instance_method(self, a, "equals", &[b]) {
                     Ok(v) => v != 0,
@@ -4385,6 +4406,7 @@ impl Vm {
         for slot in self.callback_direct.iter_mut() { *slot = None; }
         self.inline_cache.clear();
         self.key_override_cache.clear();
+        self.key_override_by_id.clear();
         if let Ok(mut cache) = self.type_compat_cache.try_borrow_mut() {
             cache.clear();
         }
