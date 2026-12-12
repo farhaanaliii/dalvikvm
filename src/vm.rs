@@ -1409,7 +1409,6 @@ impl Heap {
             Some(id) => {
                 self.objects[id as usize] = Some(obj);
                 self.receiver_words[id as usize] = class_id as u64;
-                self.string_meta[id as usize] = None;
                 id
             }
             None => {
@@ -3351,9 +3350,14 @@ impl Vm {
             stack.reserve(self.heap.post_gc_live - stack.capacity());
         }
         let push = |id: u32, stack: &mut Vec<ObjectId>, marked: &mut Vec<bool>| {
-            if id != 0 && (id as usize) < n && !marked[id as usize] && self.heap.objects[id as usize].is_some() {
-                marked[id as usize] = true;
-                stack.push(id);
+            if id != 0 && (id as usize) < n {
+                // SAFETY: id is bounds-checked against n, which is both marked.len() and heap.objects.len() for this collection.
+                unsafe {
+                    if !*marked.get_unchecked(id as usize) && self.heap.objects.get_unchecked(id as usize).is_some() {
+                        *marked.get_unchecked_mut(id as usize) = true;
+                        stack.push(id);
+                    }
+                }
             }
         };
         for fields in self.static_fields.values() {
@@ -3531,6 +3535,7 @@ impl Vm {
                 } else {
                     dead += 1;
                     self.heap.objects[id] = None;
+                    self.heap.string_meta[id] = None;
                     self.heap.free_list.push(id as u32);
                 }
             }
