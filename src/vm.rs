@@ -890,26 +890,35 @@ impl InstanceFields {
         }
     }
 
-    pub fn named_entries(&self) -> Vec<(String, u32)> {
-        let mut out: Vec<(String, u32)> = self.extra.iter().map(|(k, v)| (k.clone(), *v)).collect();
+    pub fn named_entry_refs(&self) -> Vec<(std::borrow::Cow<'_, str>, u32)> {
+        let coll_len = self.coll.as_ref().map_or(0, |c| c.elems.len() + c.keys.len() + c.vals.len());
+        let layout_len = self.layout.as_ref().map_or(0, |l| l.name_slots.len());
+        let mut out = Vec::with_capacity(self.extra.len() + layout_len + coll_len);
+
+        for (k, v) in &self.extra {
+            out.push((std::borrow::Cow::Borrowed(k.as_str()), *v));
+        }
+
         if let Some(layout) = &self.layout {
             for (name, slot) in &layout.name_slots {
                 if !self.extra.contains_key(name.as_ref()) {
-                    out.push((name.to_string(), self.declared.get(*slot as usize).copied().unwrap_or(0)));
+                    out.push((std::borrow::Cow::Borrowed(name.as_ref()), self.declared.get(*slot as usize).copied().unwrap_or(0)));
                 }
             }
         }
+
         if let Some(coll) = &self.coll {
             for (i, v) in coll.elems.iter().enumerate() {
-                out.push((format!("elem_{}", i), *v));
+                out.push((std::borrow::Cow::Owned(format!("elem_{}", i)), *v));
             }
             for (i, v) in coll.keys.iter().enumerate() {
-                out.push((format!("key_{}", i), *v));
+                out.push((std::borrow::Cow::Owned(format!("key_{}", i)), *v));
             }
             for (i, v) in coll.vals.iter().enumerate() {
-                out.push((format!("val_{}", i), *v));
+                out.push((std::borrow::Cow::Owned(format!("val_{}", i)), *v));
             }
         }
+
         out
     }
 

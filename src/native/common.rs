@@ -725,15 +725,13 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
                     }
                 }
             }
-            let e1 = f1.named_entries();
-            let e2 = f2.named_entries();
-            let mut keys: std::collections::HashSet<&str> = std::collections::HashSet::new();
-            for (k, _) in &e1 {
-                keys.insert(k.as_str());
-            }
-            for (k, _) in &e2 {
-                keys.insert(k.as_str());
-            }
+            let e1 = f1.named_entry_refs();
+            let e2 = f2.named_entry_refs();
+            let mut keys: Vec<&str> = Vec::with_capacity(e1.len() + e2.len());
+            keys.extend(e1.iter().map(|(k, _)| k.as_ref()));
+            keys.extend(e2.iter().map(|(k, _)| k.as_ref()));
+            keys.sort_unstable();
+            keys.dedup();
             keys.into_iter().all(|k| {
                 let v1 = f1.get(k).copied().unwrap_or(0);
                 let v2 = f2.get(k).copied().unwrap_or(0);
@@ -1062,17 +1060,17 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
                     return s.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c.to_ascii_lowercase() as i32)) as u32;
                 }
             }
-            let entries = fields.named_entries();
-            let mut keys: Vec<&String> = entries.iter().map(|(k, _)| k).filter(|k| !matches!(k.as_str(), "a" | "hash" | "hashCode" | "cachedHashCode") && fields[k.as_str()] != 0).collect();
-            keys.sort();
+            let entries = fields.named_entry_refs();
+            let mut keys: Vec<(&str, u32)> = entries.iter().map(|(k, _)| (k.as_ref(), fields.get(k.as_ref()).copied().unwrap_or(0))).filter(|(k, v)| !matches!(*k, "a" | "hash" | "hashCode" | "cachedHashCode") && *v != 0).collect();
+            keys.sort_by(|a, b| a.0.cmp(b.0));
             let mut h = if depth == 0 {
                 1i32
             } else {
                 clean.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32))
             };
-            for k in keys {
+            for (k, v) in keys {
                 h = h.wrapping_mul(31).wrapping_add(k.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32)));
-                h = h.wrapping_mul(31).wrapping_add(field_value_hash(heap, fields[k.as_str()], depth) as i32);
+                h = h.wrapping_mul(31).wrapping_add(field_value_hash(heap, v, depth) as i32);
             }
             h as u32
         }
