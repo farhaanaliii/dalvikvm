@@ -45,7 +45,7 @@ jobs:
             toolchain: stable
           - name: linux-x64-msrv
             os: ubuntu-latest
-            toolchain: "1.88"
+            toolchain: "1.89"
           - name: windows-x64
             os: windows-latest
             toolchain: stable
