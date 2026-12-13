@@ -208,6 +208,13 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             if this_id == 0 {
                 return Some(Err("NullPointerException in clone".to_string()));
             }
+            let exact_reference = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { class_name, .. }) => matches!(&**class_name, "Ljava/lang/ref/Reference;" | "Ljava/lang/ref/WeakReference;" | "Ljava/lang/ref/SoftReference;" | "Ljava/lang/ref/PhantomReference;"),
+                _ => false,
+            };
+            if exact_reference {
+                return Some(Err("java.lang.CloneNotSupportedException".to_string()));
+            }
             let cloned = match ctx.vm.heap.get(this_id) {
                 Some(obj) => obj.clone(),
                 None => return Some(Err("NullPointerException in clone".to_string())),
@@ -226,7 +233,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let new_id = ctx.vm.heap.alloc(cloned);
             ctx.vm.heap.clone_slots(this_id, new_id);
 
-            if ctx.vm.heap.has_object_flag(new_id, crate::vm::WEAK_REF_FLAG | crate::vm::SOFT_REF_FLAG) {
+            if ctx.vm.heap.has_object_flag(new_id, crate::vm::WEAK_REF_FLAG | crate::vm::SOFT_REF_FLAG | 32) {
                 // clone_slots copies the reference flag and the
                 // referent field, so the clone is a live weak/soft
                 // reference. Register it, or GC never clears it and
@@ -260,11 +267,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 fields.insert("enqueued".to_string(), 0);
             }
 
-            // The flag doubles as the registration marker: checking
-            // it is O(1), where scanning weak_refs per construction
-            // made creating n references O(n^2).
             let flag = if ctx.class == "java/lang/ref/SoftReference" {
                 crate::vm::SOFT_REF_FLAG
+            } else if ctx.class == "java/lang/ref/PhantomReference" {
+                32
             } else {
                 crate::vm::WEAK_REF_FLAG
             };

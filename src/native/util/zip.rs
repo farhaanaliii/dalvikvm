@@ -7,6 +7,24 @@ use crate::vm::{ArrayData, DalvikObject, NativeResource};
 use super::super::common::{get_file_path, get_file_path_id, to_i8_vec};
 use super::super::context::NativeContext;
 
+const MAX_ZIP_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_ZIP_ENTRIES: usize = 1_000_000;
+
+fn zip_closed(ctx: &NativeContext, id: u32) -> bool {
+    match ctx.vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("closed").copied().unwrap_or(0) != 0,
+        _ => false,
+    }
+}
+
+fn check_zip_range(off: u32, len: u32, total: usize) -> Result<(usize, usize), String> {
+    if (off as i32) < 0 || (len as i32) < 0 || off as i64 + len as i64 > total as i64 {
+        return Err("java.lang.IndexOutOfBoundsException".to_string());
+    }
+
+    Ok((off as usize, len as usize))
+}
+
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     match (ctx.class, ctx.method) {
         ("java/util/zip/ZipFile", "<init>") => {
@@ -23,10 +41,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 String::new()
             };
 
-            let path_id = ctx.vm.heap.alloc_string(&path_str);
+            match std::fs::metadata(&path_str) {
+                Ok(m) if m.is_file() => {}
+                Ok(_) => return Some(Err(format!("java.util.zip.ZipException: {}", path_str))),
+                Err(e) => return Some(Err(format!("java.io.FileNotFoundException: {} ({})", path_str, e))),
+            }
 
+            let path_id = ctx.vm.heap.alloc_string(&path_str);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("path".to_string(), path_id);
+                fields.insert("closed".to_string(), 0);
             }
 
             Some(Ok(None))
@@ -34,6 +58,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/zip/ZipFile", "getEntry") => {
             let this_id = ctx.this();
+            if zip_closed(ctx, this_id) {
+                return Some(Err("java.lang.IllegalStateException: zip file closed".to_string()));
+            }
+
             let name_id = ctx.arg(1);
             let name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
             let clean_name = name.replace('\\', "/");
@@ -72,6 +100,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/zip/ZipFile", "getInputStream") => {
             let this_id = ctx.this();
+            if zip_closed(ctx, this_id) {
+                return Some(Err("java.lang.IllegalStateException: zip file closed".to_string()));
+            }
+
             let entry_id = ctx.arg(1);
             let entry_name = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(entry_id) {
                 fields
@@ -95,7 +127,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     if let Ok(mut zf) = archive.by_name(&clean_name) {
                         use std::io::Read;
                         let mut bytes = Vec::new();
-                        if zf.read_to_end(&mut bytes).is_ok() {
+                        if zf.by_ref().take(MAX_ZIP_ENTRY_BYTES + 1).read_to_end(&mut bytes).is_ok() {
+                            if bytes.len() as u64 > MAX_ZIP_ENTRY_BYTES {
+                                return Some(Err("java.lang.OutOfMemoryError: zip entry too large".to_string()));
+                            }
+
                             entry_bytes = Some(bytes);
                         }
                     }
@@ -103,6 +139,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             if let Some(bytes) = entry_bytes {
+                if bytes.len() as u64 > MAX_ZIP_ENTRY_BYTES {
+                    return Some(Err("java.lang.OutOfMemoryError: zip entry too large".to_string()));
+                }
+
                 let len = bytes.len();
                 let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                     element_type: crate::vm::intern_class_name("B"),
@@ -127,10 +167,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/zip/ZipFile", "entries") => {
             let this_id = ctx.this();
+            if zip_closed(ctx, this_id) {
+                return Some(Err("java.lang.IllegalStateException: zip file closed".to_string()));
+            }
+
             let path_str = get_file_path(ctx.vm, this_id).unwrap_or_default();
             let mut entry_ids = Vec::new();
 
             if let Some(names) = ctx.vm.zip_names(&path_str) {
+                if names.len() > MAX_ZIP_ENTRIES {
+                    return Some(Err("java.util.zip.ZipException: too many entries".to_string()));
+                }
+
                 entry_ids.reserve(names.len());
                 let path_id = get_file_path_id(ctx.vm, this_id).unwrap_or(0);
                 for name in &names {
@@ -150,6 +198,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             } else if let Some(archive) = ctx.vm.open_zip_archive(&path_str) {
                 let len = archive.len();
+                if len > MAX_ZIP_ENTRIES {
+                    return Some(Err("java.util.zip.ZipException: too many entries".to_string()));
+                }
+
                 entry_ids.reserve(len);
                 let path_id = get_file_path_id(ctx.vm, this_id).unwrap_or(0);
 
@@ -189,6 +241,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/zip/ZipFile", "size") => {
             let this_id = ctx.this();
+            if zip_closed(ctx, this_id) {
+                return Some(Err("java.lang.IllegalStateException: zip file closed".to_string()));
+            }
+
             let path_str = get_file_path(ctx.vm, this_id).unwrap_or_default();
             if let Some(len) = ctx.vm.zip_len(&path_str) {
                 return Some(Ok(Some(len as u64)));
@@ -211,7 +267,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(0)))
         }
 
-        ("java/util/zip/ZipFile", "close") => Some(Ok(None)),
+        ("java/util/zip/ZipFile", "close") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("closed".to_string(), 1);
+            }
+
+            Some(Ok(None))
+        }
 
         ("java/util/zip/ZipEntry", "<init>") => {
             let this_id = ctx.this();
@@ -329,13 +392,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let off = ctx.args[2] as usize;
                 let len = ctx.args[3] as usize;
 
+                let total = match ctx.vm.heap.get(arr_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                };
+
+                let (off, len) = match check_zip_range(off as u32, len as u32, total) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+
                 if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(arr_id) {
-                    let end = (off + len).min(b.len());
-                    if off < b.len() {
-                        b[off..end].iter().map(|&x| x as u8).collect()
-                    } else {
-                        Vec::new()
-                    }
+                    b[off..off + len].iter().map(|&x| x as u8).collect()
                 } else {
                     Vec::new()
                 }
@@ -400,13 +468,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let off = ctx.args[2] as usize;
                 let len = ctx.args[3] as usize;
 
+                let total = match ctx.vm.heap.get(arr_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                };
+
+                let (off, len) = match check_zip_range(off as u32, len as u32, total) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+
                 if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(arr_id) {
-                    let end = (off + len).min(b.len());
-                    if off < b.len() {
-                        b[off..end].iter().map(|&x| x as u8).collect()
-                    } else {
-                        Vec::new()
-                    }
+                    b[off..off + len].iter().map(|&x| x as u8).collect()
                 } else {
                     Vec::new()
                 }
@@ -492,10 +565,20 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 (0, l)
             };
 
+            let total = match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                _ => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
+
+            let (off_usize, len_usize) = match check_zip_range(off, len, total) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("input".to_string(), arr_id);
-                fields.insert("in_off".to_string(), off);
-                fields.insert("in_len".to_string(), off + len);
+                fields.insert("in_off".to_string(), off_usize as u32);
+                fields.insert("in_len".to_string(), (off_usize + len_usize) as u32);
             }
 
             Some(Ok(None))
@@ -546,6 +629,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 (0, l)
             };
 
+            let out_total = match ctx.vm.heap.get(out_arr_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                _ => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
+
+            let (out_off, out_len) = match check_zip_range(out_off as u32, out_len as u32, out_total) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
+
             let (native_id, in_arr_id, in_off, in_len, finish, finished) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 (
                     fields.get("native").copied().unwrap_or(0),
@@ -573,7 +666,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 match ctx.vm.heap.get(in_arr_id) {
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
                         let end = in_len.min(b.len());
-                        b[in_off..end].iter().map(|&x| x as u8).collect::<Vec<u8>>()
+                        let start = in_off.min(end);
+                        b[start..end].iter().map(|&x| x as u8).collect::<Vec<u8>>()
                     }
                     _ => Vec::new(),
                 }
@@ -740,10 +834,20 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 (0, l)
             };
 
+            let total = match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                _ => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
+
+            let (off_usize, len_usize) = match check_zip_range(off, len, total) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("input".to_string(), arr_id);
-                fields.insert("in_off".to_string(), off);
-                fields.insert("in_len".to_string(), off + len);
+                fields.insert("in_off".to_string(), off_usize as u32);
+                fields.insert("in_len".to_string(), (off_usize + len_usize) as u32);
             }
 
             Some(Ok(None))
@@ -785,6 +889,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 (0, l)
             };
 
+            let out_total = match ctx.vm.heap.get(out_arr_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                _ => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
+
+            let (out_off, out_len) = match check_zip_range(out_off as u32, out_len as u32, out_total) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
+
             let (native_id, in_arr_id, in_off, in_len, finished) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 (
                     fields.get("native").copied().unwrap_or(0),
@@ -811,7 +925,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 match ctx.vm.heap.get(in_arr_id) {
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
                         let end = in_len.min(b.len());
-                        b[in_off..end].iter().map(|&x| x as u8).collect::<Vec<u8>>()
+                        let start = in_off.min(end);
+                        b[start..end].iter().map(|&x| x as u8).collect::<Vec<u8>>()
                     }
                     _ => Vec::new(),
                 }

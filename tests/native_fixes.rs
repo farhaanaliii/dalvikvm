@@ -2780,6 +2780,48 @@ fn test_gc_weak_hash_map_prunes_dead_keys() {
 }
 
 #[test]
+fn test_weak_soft_phantom_reference_gc() {
+    let mut vm = Vm::new();
+    let queue = alloc_instance(&mut vm, "Ljava/lang/ref/ReferenceQueue;");
+    let weak_referent = alloc_instance(&mut vm, "Ljava/lang/Object;");
+    let soft_referent = alloc_instance(&mut vm, "Ljava/lang/Object;");
+    let phantom_referent = alloc_instance(&mut vm, "Ljava/lang/Object;");
+    let weak = alloc_instance(&mut vm, "Ljava/lang/ref/WeakReference;");
+    let soft = alloc_instance(&mut vm, "Ljava/lang/ref/SoftReference;");
+    let phantom = alloc_instance(&mut vm, "Ljava/lang/ref/PhantomReference;");
+    invoke_native(&mut vm, "java/lang/ref/WeakReference", "<init>", "VLL", None, false, &[weak, weak_referent, queue]).unwrap();
+    invoke_native(&mut vm, "java/lang/ref/SoftReference", "<init>", "VLL", None, false, &[soft, soft_referent, queue]).unwrap();
+    invoke_native(&mut vm, "java/lang/ref/PhantomReference", "<init>", "VLL", None, false, &[phantom, phantom_referent, queue]).unwrap();
+
+    assert!(invoke_native(&mut vm, "java/lang/Object", "clone", "L", None, false, &[weak]).is_err());
+
+    let manual_queue = alloc_instance(&mut vm, "Ljava/lang/ref/ReferenceQueue;");
+    let manual_referent = alloc_instance(&mut vm, "Ljava/lang/Object;");
+    let manual = alloc_instance(&mut vm, "Ljava/lang/ref/WeakReference;");
+    invoke_native(&mut vm, "java/lang/ref/WeakReference", "<init>", "VLL", None, false, &[manual, manual_referent, manual_queue]).unwrap();
+    assert_eq!(invoke_native(&mut vm, "java/lang/ref/WeakReference", "enqueue", "Z", None, false, &[manual]), Ok(Some(1)));
+    assert_eq!(invoke_native(&mut vm, "java/lang/ref/WeakReference", "get", "L", None, false, &[manual]), Ok(Some(manual_referent as u64)));
+    assert_eq!(invoke_native(&mut vm, "java/lang/ref/ReferenceQueue", "poll", "L", None, false, &[manual_queue]), Ok(Some(manual as u64)));
+    assert_eq!(invoke_native(&mut vm, "java/lang/ref/ReferenceQueue", "poll", "L", None, false, &[manual_queue]), Ok(Some(0)));
+
+    for (name, id) in [("queue", queue), ("weak", weak), ("soft", soft), ("phantom", phantom)] {
+        vm.static_fields.entry("test".to_string()).or_default().insert(name.to_string(), id as u64);
+    }
+    for _ in 0..9000 {
+        alloc_instance(&mut vm, "Ljava/lang/Object;");
+    }
+    vm.collect_garbage();
+
+    assert_eq!(invoke_native(&mut vm, "java/lang/ref/WeakReference", "get", "L", None, false, &[weak]), Ok(Some(0)));
+    assert_eq!(invoke_native(&mut vm, "java/lang/ref/SoftReference", "get", "L", None, false, &[soft]), Ok(Some(soft_referent as u64)));
+    assert_eq!(invoke_native(&mut vm, "java/lang/ref/PhantomReference", "isEnqueued", "Z", None, false, &[phantom]), Ok(Some(1)));
+    assert!(vm.heap.get(phantom_referent).is_some());
+    let first = invoke_native(&mut vm, "java/lang/ref/ReferenceQueue", "poll", "L", None, false, &[queue]).unwrap().unwrap() as u32;
+    let second = invoke_native(&mut vm, "java/lang/ref/ReferenceQueue", "poll", "L", None, false, &[queue]).unwrap().unwrap() as u32;
+    assert!((first == weak && second == phantom) || (first == phantom && second == weak));
+}
+
+#[test]
 fn test_coll_presence_equals_hash() {
     use dalvikvm::native::common::{object_hash, objects_equal};
     let mut vm = Vm::new();

@@ -60,17 +60,16 @@ fn encode_with_flags(ctx: &NativeContext, data: &[u8]) -> String {
     out
 }
 
-fn decode_with_flags(ctx: &NativeContext, data: &[u8]) -> Vec<u8> {
+fn decode_with_flags(ctx: &NativeContext, data: &[u8]) -> Result<Vec<u8>, String> {
     let (url, pad, mime) = codec_flags(ctx);
-    if mime {
+    let result = if mime {
         let filtered: Vec<u8> = data.iter().copied().filter(|b| b.is_ascii_alphanumeric() || *b == b'+' || *b == b'/' || *b == b'=').collect();
-        return encode_engine(false, true).decode(&filtered).unwrap_or_default();
-    }
+        encode_engine(false, true).decode(&filtered)
+    } else {
+        encode_engine(url, pad).decode(data).or_else(|_| encode_engine(url, !pad).decode(data))
+    };
 
-    encode_engine(url, pad)
-        .decode(data)
-        .or_else(|_| encode_engine(url, !pad).decode(data))
-        .unwrap_or_default()
+    result.map_err(|e| format!("java.lang.IllegalArgumentException: {}", e))
 }
 
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
@@ -215,16 +214,22 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/Base64$Decoder", "decode") => {
             let arg_id = ctx.arg(1);
             let raw_bytes = if let Some(s) = ctx.vm.heap.get_string(arg_id).map(|s| s.to_string()) {
-                decode_with_flags(ctx, s.as_bytes())
+                match decode_with_flags(ctx, s.as_bytes()) {
+                    Ok(b) => b,
+                    Err(e) => return Some(Err(e)),
+                }
             } else if let Some(DalvikObject::Array {
                 data: ArrayData::Byte(bytes),
                 ..
             }) = ctx.vm.heap.get(arg_id)
             {
                 let u8_bytes = to_u8_vec(bytes);
-                decode_with_flags(ctx, &u8_bytes)
+                match decode_with_flags(ctx, &u8_bytes) {
+                    Ok(b) => b,
+                    Err(e) => return Some(Err(e)),
+                }
             } else {
-                Vec::new()
+                return Some(Err("java.lang.NullPointerException".to_string()));
             };
 
             let id = ctx.vm.heap.alloc(DalvikObject::Array {

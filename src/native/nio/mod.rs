@@ -115,10 +115,68 @@ fn decode_text(bytes: &[u8], charset_name: &str) -> String {
     }
 }
 
+const MAX_BUFFER_BYTES: i32 = 512 * 1024 * 1024;
+const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
+
+fn read_file_capped(path: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!("java.nio.file.NoSuchFileException: {}", path)
+        } else {
+            format!("java.io.IOException: {}: {}", path, e)
+        }
+    })?;
+
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)
+        .map_err(|e| format!("java.io.IOException: {}: {}", path, e))?;
+
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err("java.lang.OutOfMemoryError: file too large".to_string());
+    }
+
+    Ok(bytes)
+}
+
+fn buffer_field(ctx: &NativeContext, id: u32, name: &str) -> u32 {
+    match ctx.vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get(name).copied().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn option_named(ctx: &NativeContext, name: &str) -> bool {
+    ctx.args.iter().any(|&a| {
+        if let Some(DalvikObject::Array { data: ArrayData::Object(ids), .. }) = ctx.vm.heap.get(a) {
+            return ids.iter().any(|&oid| {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(oid) {
+                    if let Some(&name_id) = fields.get("name") {
+                        return ctx.vm.heap.get_string(name_id) == Some(name);
+                    }
+                }
+
+                false
+            });
+        }
+
+        false
+    })
+}
+
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     match (ctx.class, ctx.method) {
         ("java/nio/ByteBuffer", "allocate") | ("java/nio/ByteBuffer", "allocateDirect") => {
-            let cap = ctx.arg(0) as usize;
+            let cap_i32 = ctx.arg(0) as i32;
+            if cap_i32 < 0 {
+                return Some(Err("java.lang.IllegalArgumentException: Negative capacity".to_string()));
+            }
+
+            if cap_i32 > MAX_BUFFER_BYTES {
+                return Some(Err("java.lang.OutOfMemoryError: capacity too large".to_string()));
+            }
+
+            let cap = cap_i32 as usize;
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(vec![0i8; cap]),
@@ -150,8 +208,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => 0,
             };
 
+            if arr_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
             let (offset, length) = if ctx.args.len() >= 3 {
-                (ctx.arg(1), ctx.arg(2))
+                let off = ctx.arg(1) as i32;
+                let length = ctx.arg(2) as i32;
+                if off < 0 || length < 0 || off as i64 + length as i64 > len as i64 {
+                    return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+                }
+
+                (off as u32, length as u32)
             } else {
                 (0, len)
             };
@@ -682,9 +750,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "position") => {
             let this_id = ctx.this();
             if ctx.shorty.starts_with("LI") || ctx.shorty == "VI" {
-                let pos = ctx.arg(1);
+                let pos = ctx.arg(1) as i32;
+                let limit = buffer_field(ctx, this_id, "_limit") as i32;
+                if pos < 0 || pos > limit {
+                    return Some(Err("java.lang.IllegalArgumentException: Invalid position".to_string()));
+                }
+
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("_position".to_string(), pos);
+                    fields.insert("_position".to_string(), pos as u32);
                 }
 
                 Some(Ok(Some(this_id as u64)))
@@ -700,9 +773,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "limit") => {
             let this_id = ctx.this();
             if ctx.shorty.starts_with("LI") || ctx.shorty == "VI" {
-                let lim = ctx.arg(1);
+                let lim = ctx.arg(1) as i32;
+                let capacity = buffer_field(ctx, this_id, "_capacity") as i32;
+                if lim < 0 || lim > capacity {
+                    return Some(Err("java.lang.IllegalArgumentException: Invalid limit".to_string()));
+                }
+
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("_limit".to_string(), lim);
+                    fields.insert("_limit".to_string(), lim as u32);
+                    let pos = fields.get("_position").copied().unwrap_or(0);
+                    if pos > lim as u32 {
+                        fields.insert("_position".to_string(), lim as u32);
+                    }
                 }
 
                 Some(Ok(Some(this_id as u64)))
@@ -785,9 +867,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => return Some(Ok(Some(0))),
             };
 
-            let count = limit.saturating_sub(position) as usize;
-            let src_start = (offset + position) as usize;
-            let dst_start = offset as usize;
+            let backing = match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                _ => 0,
+            };
+
+            let src_start = (offset as usize).saturating_add(position as usize).min(backing);
+            let count = (limit.saturating_sub(position) as usize).min(backing.saturating_sub(src_start));
+            let dst_start = (offset as usize).min(backing);
 
             if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(arr_id) {
                 b.copy_within(src_start..src_start + count, dst_start);
@@ -1085,8 +1172,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => 0,
             };
 
+            if buffer_field(ctx, this_id, "closed") != 0 || buffer_field(ctx, raf_id, "closed") != 0 {
+                return Some(Err("java.nio.channels.ClosedChannelException".to_string()));
+            }
+
             if ctx.shorty.starts_with("LJ") || ctx.shorty == "VJ" {
                 let pos = ctx.arg_u64(1);
+                if (pos as i64) < 0 {
+                    return Some(Err("java.lang.IllegalArgumentException: Negative position".to_string()));
+                }
+
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(raf_id) {
                     fields.insert("pos".to_string(), (pos & 0xffffffff) as u32);
                     fields.insert("pos_hi".to_string(), (pos >> 32) as u32);
@@ -1114,6 +1209,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("raf").copied().unwrap_or(0),
                 _ => 0,
             };
+
+            if buffer_field(ctx, this_id, "closed") != 0 || buffer_field(ctx, raf_id, "closed") != 0 {
+                return Some(Err("java.nio.channels.ClosedChannelException".to_string()));
+            }
 
             let len = match ctx.vm.heap.get(raf_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields
@@ -1157,34 +1256,30 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => (0, 0, 0, 0),
             };
 
-            let rem = limit.saturating_sub(position) as usize;
+            if buffer_field(ctx, this_id, "closed") != 0 || buffer_field(ctx, raf_id, "closed") != 0 {
+                return Some(Err("java.nio.channels.ClosedChannelException".to_string()));
+            }
+
+            let backing = match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                _ => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
+
+            let start = (offset as usize).saturating_add(position as usize);
+            let rem = (limit.saturating_sub(position) as usize).min(backing.saturating_sub(start));
             if rem == 0 {
                 return Some(Ok(Some(0)));
             }
 
+            let _ = path_opt;
             use std::io::{Seek, Read};
             let mut read_buf = vec![0u8; rem];
-            let read_ok = if let Some(file) = ctx.vm.open_files.get_mut(&raf_id) {
-                if file.seek(std::io::SeekFrom::Start(pos)).is_ok() {
-                    file.read(&mut read_buf).ok()
-                } else {
-                    None
-                }
-            } else if let Some(ref path) = path_opt {
-                if let Ok(mut file) = std::fs::File::open(path) {
-                    if file.seek(std::io::SeekFrom::Start(pos)).is_ok() {
-                        let r = file.read(&mut read_buf).ok();
-
-                        ctx.vm.open_files.insert(raf_id, file);
-                        r
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
+            let read_ok = match ctx.vm.open_files.get_mut(&raf_id) {
+                Some(file) => match file.seek(std::io::SeekFrom::Start(pos)).and_then(|_| file.read(&mut read_buf)) {
+                    Ok(n) => Some(n),
+                    Err(e) => return Some(Err(format!("java.io.IOException: {}", e))),
+                },
+                None => return Some(Err("java.nio.channels.ClosedChannelException".to_string())),
             };
 
             if let Some(n) = read_ok {
@@ -1246,11 +1341,22 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => (0, 0, 0, 0),
             };
 
-            let rem = limit.saturating_sub(position) as usize;
+            if buffer_field(ctx, this_id, "closed") != 0 || buffer_field(ctx, raf_id, "closed") != 0 {
+                return Some(Err("java.nio.channels.ClosedChannelException".to_string()));
+            }
+
+            let backing = match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                _ => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
+
+            let start = (offset as usize).saturating_add(position as usize);
+            let rem = (limit.saturating_sub(position) as usize).min(backing.saturating_sub(start));
             if rem == 0 {
                 return Some(Ok(Some(0)));
             }
 
+            let _ = path_opt;
             let slice: Vec<u8> = match ctx.vm.heap.get(arr_id) {
                 Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
                     let start = (offset + position) as usize;
@@ -1264,21 +1370,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             use std::io::{Seek, Write};
-            let written = if let Some(file) = ctx.vm.open_files.get_mut(&raf_id) {
-                let _ = file.seek(std::io::SeekFrom::Start(pos));
-                file.write_all(&slice).is_ok()
-            } else if let Some(ref path) = path_opt {
-                if let Ok(mut file) = std::fs::OpenOptions::new().write(true).open(path) {
-                    let _ = file.seek(std::io::SeekFrom::Start(pos));
-                    let ok = file.write_all(&slice).is_ok();
-
-                    ctx.vm.open_files.insert(raf_id, file);
-                    ok
-                } else {
-                    false
-                }
-            } else {
-                false
+            let written = match ctx.vm.open_files.get_mut(&raf_id) {
+                Some(file) => match file.seek(std::io::SeekFrom::Start(pos)).and_then(|_| file.write_all(&slice)) {
+                    Ok(()) => true,
+                    Err(e) => return Some(Err(format!("java.io.IOException: {}", e))),
+                },
+                None => return Some(Err("java.nio.channels.ClosedChannelException".to_string())),
             };
 
             if written {
@@ -1306,6 +1403,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             ctx.vm.open_files.remove(&raf_id);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("closed".to_string(), 1);
+            }
+
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(raf_id) {
+                fields.insert("closed".to_string(), 1);
+            }
+
             Some(Ok(None))
         }
 
@@ -1554,15 +1659,20 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/nio/file/Files", "size") => {
             let path_id = ctx.this();
             let p = get_file_path(ctx.vm, path_id).unwrap_or_default();
-            let len = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-
-            Some(Ok(Some(len)))
+            match std::fs::metadata(&p) {
+                Ok(m) => Some(Ok(Some(m.len()))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Err(format!("java.nio.file.NoSuchFileException: {}", p))),
+                Err(e) => Some(Err(format!("java.io.IOException: {}: {}", p, e))),
+            }
         }
 
         ("java/nio/file/Files", "readAllBytes") => {
             let path_id = ctx.this();
             let p = get_file_path(ctx.vm, path_id).unwrap_or_default();
-            let bytes = std::fs::read(&p).unwrap_or_default();
+            let bytes = match read_file_capped(&p) {
+                Ok(b) => b,
+                Err(e) => return Some(Err(e)),
+            };
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(to_i8_vec(&bytes)),
@@ -1574,7 +1684,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/nio/file/Files", "newInputStream") => {
             let path_id = ctx.this();
             let p = get_file_path(ctx.vm, path_id).unwrap_or_default();
-            let bytes = std::fs::read(&p).unwrap_or_default();
+            let bytes = match read_file_capped(&p) {
+                Ok(b) => b,
+                Err(e) => return Some(Err(e)),
+            };
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(to_i8_vec(&bytes)),
@@ -1596,9 +1709,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/nio/file/Files", "readAllLines") => {
             let path_id = ctx.this();
             let p = get_file_path(ctx.vm, path_id).unwrap_or_default();
-            let bytes = match std::fs::read(&p) {
+            let bytes = match read_file_capped(&p) {
                 Ok(b) => b,
-                Err(_) => return Some(Err(format!("java.nio.file.NoSuchFileException: {}", p))),
+                Err(e) => return Some(Err(e)),
             };
 
             let charset_name = if ctx.args.len() > 1 { charset_name_of(ctx.vm, ctx.arg(1)) } else { String::new() };
@@ -1629,10 +1742,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let path_id = ctx.this();
             let p = get_file_path(ctx.vm, path_id).unwrap_or_default();
 
-            if !p.is_empty() {
-                if let Some(parent) = Path::new(&p).parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
+            if p.is_empty() {
+                return Some(Err("java.nio.file.NoSuchFileException: ".to_string()));
+            }
+
+            if true {
 
                 let append = ctx.args.iter().skip(2).any(|&a| options_append(ctx.vm, a));
                 let sig = ctx.sig.unwrap_or("");
@@ -1653,13 +1767,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         text.into_bytes()
                     };
 
-                    if append {
+                    let result = if append {
                         use std::io::Write as _;
-                        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
-                            let _ = f.write_all(&data);
-                        }
+                        std::fs::OpenOptions::new().create(true).append(true).open(&p).and_then(|mut f| f.write_all(&data))
                     } else {
-                        let _ = std::fs::write(&p, &data);
+                        std::fs::write(&p, &data)
+                    };
+
+                    if let Err(e) = result {
+                        return Some(Err(format!("java.io.IOException: {}: {}", p, e)));
                     }
 
                     return Some(Ok(Some(path_id as u64)));
@@ -1774,7 +1890,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 None => return Some(Err("java.lang.NullPointerException".to_string())),
             };
 
-            match std::fs::File::create(&path_str) {
+            let append = option_named(ctx, "APPEND");
+            let create_new = option_named(ctx, "CREATE_NEW");
+            let opened = std::fs::OpenOptions::new().write(true).create(!create_new).create_new(create_new).append(append).truncate(!append && !create_new).open(&path_str);
+            match opened {
                 Ok(_) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Err(format!("java.nio.file.NoSuchFileException: {}", path_str))),
                 Err(e) if e.kind() == std::io::ErrorKind::IsADirectory => return Some(Err(format!("java.nio.file.FileSystemException: {}: Is a directory", path_str))),
@@ -1784,7 +1903,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let str_id = ctx.vm.heap.alloc_string(&path_str);
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("path".to_string(), str_id);
-            fields.insert("append".to_string(), 0);
+            fields.insert("append".to_string(), if append { 1 } else { 0 });
+            fields.insert("closed".to_string(), 0);
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/io/FileOutputStream;"),
@@ -1796,42 +1916,77 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/nio/file/Files", "delete") | ("java/nio/file/Files", "deleteIfExists") => {
             let path_id = ctx.arg(0);
-            if let Some(p) = get_file_path(ctx.vm, path_id) {
-                let path = Path::new(&p);
-                if path.is_dir() {
-                    let _ = std::fs::remove_dir_all(path);
-                } else if path.exists() {
-                    let _ = std::fs::remove_file(path);
+            let p = match get_file_path(ctx.vm, path_id) {
+                Some(p) => p,
+                None => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
+
+            let path = Path::new(&p);
+            if !path.exists() && std::fs::symlink_metadata(path).is_err() {
+                if ctx.method == "deleteIfExists" {
+                    return Some(Ok(Some(0)));
                 }
+
+                return Some(Err(format!("java.nio.file.NoSuchFileException: {}", p)));
             }
 
-            if ctx.method == "deleteIfExists" {
-                Some(Ok(Some(1)))
+            let result = if path.is_dir() && !path.is_symlink() {
+                std::fs::remove_dir(path)
             } else {
-                Some(ctx.ok_void())
+                std::fs::remove_file(path)
+            };
+
+            match result {
+                Ok(()) => {
+                    if ctx.method == "deleteIfExists" {
+                        Some(Ok(Some(1)))
+                    } else {
+                        Some(ctx.ok_void())
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+                    Some(Err(format!("java.nio.file.DirectoryNotEmptyException: {}", p)))
+                }
+                Err(e) => Some(Err(format!("java.io.IOException: {}: {}", p, e))),
             }
         }
 
-        ("java/nio/file/Files", "copy") => {
+        ("java/nio/file/Files", "copy") | ("java/nio/file/Files", "move") => {
             let src_id = ctx.arg(0);
             let dst_id = ctx.arg(1);
+            let src = match get_file_path(ctx.vm, src_id) {
+                Some(p) => p,
+                None => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
 
-            if let (Some(src), Some(dst)) = (get_file_path(ctx.vm, src_id), get_file_path(ctx.vm, dst_id)) {
-                let _ = std::fs::copy(&src, &dst);
+            let dst = match get_file_path(ctx.vm, dst_id) {
+                Some(p) => p,
+                None => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
+
+            if !Path::new(&src).exists() {
+                return Some(Err(format!("java.nio.file.NoSuchFileException: {}", src)));
             }
 
-            Some(Ok(Some(dst_id as u64)))
-        }
-
-        ("java/nio/file/Files", "move") => {
-            let src_id = ctx.arg(0);
-            let dst_id = ctx.arg(1);
-
-            if let (Some(src), Some(dst)) = (get_file_path(ctx.vm, src_id), get_file_path(ctx.vm, dst_id)) {
-                let _ = std::fs::rename(&src, &dst);
+            let replace = option_named(ctx, "REPLACE_EXISTING");
+            if Path::new(&dst).exists() && !replace {
+                return Some(Err(format!("java.nio.file.FileAlreadyExistsException: {}", dst)));
             }
 
-            Some(Ok(Some(dst_id as u64)))
+            let result = if ctx.method == "copy" {
+                std::fs::copy(&src, &dst).map(|_| ())
+            } else {
+                if replace && Path::new(&dst).is_dir() && !Path::new(&dst).is_symlink() {
+                    std::fs::remove_dir(&dst).and_then(|_| std::fs::rename(&src, &dst))
+                } else {
+                    std::fs::rename(&src, &dst)
+                }
+            };
+
+            match result {
+                Ok(()) => Some(Ok(Some(dst_id as u64))),
+                Err(e) => Some(Err(format!("java.io.IOException: {}: {}", dst, e))),
+            }
         }
 
         ("java/nio/file/FileSystemException", "<init>")
@@ -1891,6 +2046,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/nio/charset/Charset", "forName") => {
             let name_id = ctx.this();
+            let name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_ascii_uppercase().replace('-', "");
+            if !matches!(name.as_str(), "UTF8" | "UTF16" | "UTF16BE" | "UTF16LE" | "UTF32" | "UTF32BE" | "UTF32LE" | "USASCII" | "ISO88591") {
+                return Some(Err("java.nio.charset.UnsupportedCharsetException".to_string()));
+            }
+
             let mut f = crate::fast_hash::FastHashMap::default();
             f.insert("name".to_string(), name_id);
 
