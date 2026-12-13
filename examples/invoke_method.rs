@@ -42,6 +42,7 @@ fn find_method(dex: &DexFile, class_desc: &str, name: &str) -> (ProtoId, Arc<Cod
 
 fn main() {
     let bytes = dexbuild::build_example_dex();
+
     let dex = Arc::new(DexFile::parse(&bytes).unwrap_or_else(|err| {
         eprintln!("invoke_method: the hand-built dex did not parse: {err}");
         process::exit(1);

@@ -51,6 +51,7 @@ fn main() {
     vm.add_dex(Arc::clone(&dex));
 
     let (proto, code) = find_method(&dex, dexbuild::CLASS_DESC, "main");
+
     let args_array_id = vm.heap.alloc(DalvikObject::Array { element_type: dalvikvm::vm::intern_class_name("Ljava/lang/String;"), data: ArrayData::Object(Vec::new()) });
 
     if let Err(err) = ensure_class_initialized(&mut vm, dexbuild::CLASS_DESC) {
