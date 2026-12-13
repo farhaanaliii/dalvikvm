@@ -61,3 +61,85 @@ fn crosssec_shared_dex_caches_keyed_by_vm() {
     assert_eq!(crosssec_run_main(&mut vm2, &dex, "LArrayInstanceofBehavior;"), expected);
 }
 
+#[test]
+fn crosssec_native_dispatch_rejects_forged_signature() {
+    let mut vm = Vm::new();
+    let name_id = vm.heap.alloc_string("PATH");
+    let extra_id = vm.heap.alloc_string("extra");
+
+    let forged = invoke_native(
+        &mut vm,
+        "java/lang/System",
+        "getenv",
+        "LLL",
+        Some("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
+        true,
+        &[name_id, extra_id],
+    );
+    assert!(forged.unwrap_err().contains("NoSuchMethodError"), "2-arg getenv spoof must not reach the native");
+
+    let legit = invoke_native(
+        &mut vm,
+        "java/lang/System",
+        "getenv",
+        "LL",
+        Some("(Ljava/lang/String;)Ljava/lang/String;"),
+        true,
+        &[name_id],
+    );
+    assert_eq!(legit.unwrap(), Some(0), "legit getenv keeps its existing null result");
+}
+
+#[test]
+fn crosssec_native_dispatch_rejects_wrong_receiver_and_arity() {
+    let mut vm = Vm::new();
+    let name_id = vm.heap.alloc_string("PATH");
+    let extra_id = vm.heap.alloc_string("extra");
+
+    let wrong_receiver = invoke_native(
+        &mut vm,
+        "java/lang/System",
+        "getenv",
+        "LL",
+        Some("(Ljava/lang/String;)Ljava/lang/String;"),
+        false,
+        &[name_id, extra_id],
+    );
+    assert!(wrong_receiver.is_err(), "instance dispatch of a static native on a String receiver must fail");
+
+    let socket_id = crosssec_instance(&mut vm, "Ljava/net/Socket;", &[]);
+    let wrong_class = invoke_native(
+        &mut vm,
+        "java/net/Socket",
+        "close",
+        "V",
+        Some("()V"),
+        false,
+        &[name_id],
+    );
+    assert!(wrong_class.is_err(), "String receiver must not dispatch Socket.close");
+    let _ = socket_id;
+
+    let bad_arity = invoke_native(
+        &mut vm,
+        "java/lang/String",
+        "length",
+        "I",
+        Some("()I"),
+        false,
+        &[name_id, extra_id],
+    );
+    assert!(bad_arity.unwrap_err().contains("NoSuchMethodError"), "args must match the declared signature");
+
+    let ok = invoke_native(
+        &mut vm,
+        "java/lang/String",
+        "length",
+        "I",
+        Some("()I"),
+        false,
+        &[name_id],
+    );
+    assert_eq!(ok.unwrap(), Some(4));
+}
+

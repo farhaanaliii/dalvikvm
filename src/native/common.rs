@@ -388,6 +388,15 @@ pub(crate) fn native_parents(clean: &str) -> &'static [&'static str] {
         "java/util/SortedMap" => &["java/util/Map"],
         "java/util/NavigableMap" => &["java/util/SortedMap"],
 
+        "java/net/Inet4Address" | "java/net/Inet6Address" => &["java/net/InetAddress"],
+        "java/net/InetAddress" => &["java/lang/Object", "java/io/Serializable"],
+        "java/net/Socket" | "java/net/ServerSocket" => &["java/lang/Object", "java/io/Closeable"],
+        "java/net/InetSocketAddress" => &["java/net/SocketAddress"],
+        "java/net/SocketAddress" => &["java/lang/Object", "java/io/Serializable"],
+        "java/net/URL" | "java/net/URI" => &["java/lang/Object", "java/io/Serializable"],
+        "java/net/HttpURLConnection" => &["java/net/URLConnection"],
+        "java/net/URLConnection" => &["java/lang/Object"],
+
         _ => &[],
     }
 }
