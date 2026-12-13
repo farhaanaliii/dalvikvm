@@ -186,7 +186,7 @@ fn load_dex_from_path(path_str: &str, verbose: bool) -> Result<Vec<Arc<DexFile>>
             let mut dex_names = Vec::new();
             for i in 0..archive.len() {
                 let zip_file = archive.by_index(i).map_err(|e| format!("Zip entry error: {}", e))?;
-                let name = zip_file.name().to_string();
+                let name = zip_file.name().map_err(|e| format!("Zip entry error: {}", e))?.into_owned();
                 if name.ends_with(".dex") {
                     dex_names.push(name);
                 }

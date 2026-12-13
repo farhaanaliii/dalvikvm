@@ -3853,3 +3853,109 @@ fn csec_file_url_size_bounded() {
 
     std::fs::remove_file(&path).unwrap();
 }
+
+fn zip_crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &byte in data {
+        crc ^= byte as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+        }
+    }
+
+    !crc
+}
+
+fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let offset = out.len() as u32;
+        let crc = zip_crc32(data);
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0x0800u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(data);
+
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0x0800u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name.as_bytes());
+    }
+
+    let central_offset = out.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    out.extend_from_slice(&central_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[test]
+fn test_zip_file_entries_enumerates_names_and_directories() {
+    let dir = std::env::temp_dir().join(format!("dalvikvm-zip-entries-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("entries.zip");
+    std::fs::write(&path, stored_zip(&[("dir/", b""), ("dir/file.txt", b"hello")])).unwrap();
+
+    let mut vm = Vm::new();
+    let zip_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name("Ljava/util/zip/ZipFile;"),
+        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+    });
+    let path_id = vm.heap.alloc_string(&path.to_string_lossy());
+    invoke_native(&mut vm, "java/util/zip/ZipFile", "<init>", "VL", None, false, &[zip_id, path_id]).unwrap();
+
+    let enumeration_id = invoke_native(&mut vm, "java/util/zip/ZipFile", "entries", "L", None, false, &[zip_id]).unwrap().unwrap() as u32;
+    let elements_id = match vm.heap.get(enumeration_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("elements").copied().unwrap(),
+        _ => panic!("enumeration object missing"),
+    };
+    let entry_ids = match vm.heap.get(elements_id) {
+        Some(DalvikObject::Array { data: ArrayData::Object(ids), .. }) => ids.clone(),
+        _ => panic!("enumeration elements missing"),
+    };
+    assert_eq!(entry_ids.len(), 2);
+
+    let mut names = Vec::new();
+    for entry_id in entry_ids {
+        match vm.heap.get(entry_id) {
+            Some(DalvikObject::Instance { fields, .. }) => {
+                let name_id = fields.get("name").copied().unwrap();
+                names.push((vm.heap.get_string(name_id).unwrap().to_string(), fields.get("is_dir").copied().unwrap()));
+            }
+            _ => panic!("zip entry object missing"),
+        }
+    }
+    assert_eq!(names, vec![("dir/".to_string(), 1), ("dir/file.txt".to_string(), 0)]);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}

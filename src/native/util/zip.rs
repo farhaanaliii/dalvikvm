@@ -206,8 +206,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let path_id = get_file_path_id(ctx.vm, this_id).unwrap_or(0);
 
                 for name in archive.file_names() {
+                    let name = match name {
+                        Ok(name) => name,
+                        Err(e) => return Some(Err(format!("java.util.zip.ZipException: {e}"))),
+                    };
                     let is_dir = name.ends_with('/');
-                    let name_id = ctx.vm.heap.alloc_string(name);
+                    let name_id = ctx.vm.heap.alloc_string(&name);
                     let mut f = crate::fast_hash::FastHashMap::default();
                     f.insert("name".to_string(), name_id);
                     f.insert("is_dir".to_string(), if is_dir { 1 } else { 0 });
