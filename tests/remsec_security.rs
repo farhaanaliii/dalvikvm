@@ -327,3 +327,19 @@ fn remsec_budget_checkpoint_charges_and_aborts() {
     vm.reset_after_budget_abort();
     assert_eq!(vm.budget_steps_used(), 0);
 }
+
+#[test]
+fn remsec_system_exit_throw_behavior_does_not_kill_host() {
+    let mut vm = Vm::new();
+    assert_eq!(vm.exit_behavior, dalvikvm::vm::ExitBehavior::Process);
+    vm.exit_behavior = dalvikvm::vm::ExitBehavior::Throw;
+
+    let err = remsec_call(&mut vm, "java/lang/System", "exit", "VI", &[42]).unwrap_err();
+    assert!(err.contains("java.lang.SecurityException"), "got: {}", err);
+    assert_eq!(vm.requested_exit_code, Some(42));
+
+    let runtime = remsec_instance(&mut vm, "Ljava/lang/Runtime;");
+    let err = remsec_call(&mut vm, "java/lang/Runtime", "halt", "VI", &[runtime, 7]).unwrap_err();
+    assert!(err.contains("java.lang.SecurityException"), "got: {}", err);
+    assert_eq!(vm.requested_exit_code, Some(7));
+}

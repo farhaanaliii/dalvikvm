@@ -3166,6 +3166,18 @@ impl std::error::Error for ExecutionBudgetExceeded {}
 // aborts a tight guest loop within one checkpoint of the limit.
 pub const BUDGET_CHECKPOINT_STEPS: u64 = 1024;
 
+// What System.exit / Runtime.exit / Runtime.halt do. Process is the
+// Java behavior and the CLI default. Throw is for embedders: the
+// call raises SecurityException in guest code instead of killing
+// the host process, and the requested code is recorded in
+// Vm::requested_exit_code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExitBehavior {
+    #[default]
+    Process,
+    Throw,
+}
+
 fn exec_reacquire() {
     let ptr = CURRENT_VM.with(|c| c.get());
     if ptr != 0 {
@@ -3239,6 +3251,8 @@ pub struct Vm {
     pub execution_budget: Option<u64>,
     pub budget_steps: u64,
     pub budget_exceeded: bool,
+    pub exit_behavior: ExitBehavior,
+    pub requested_exit_code: Option<i32>,
     pub pending_oom: bool,
     pub gc_suppress: usize,
     pub gc_mark_buf: Vec<bool>,
@@ -3772,6 +3786,8 @@ impl Vm {
             execution_budget: None,
             budget_steps: 0,
             budget_exceeded: false,
+            exit_behavior: ExitBehavior::Process,
+            requested_exit_code: None,
             pending_oom: false,
             gc_suppress: 0,
             gc_mark_buf: Vec::new(),

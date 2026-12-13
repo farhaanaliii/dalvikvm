@@ -87,6 +87,29 @@ fn normalize_resource_path(path: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
+fn guest_exit(ctx: &mut NativeContext, code: i32) -> Option<Result<Option<u64>, String>> {
+    use std::io::Write;
+
+    if ctx.vm.exit_behavior == crate::vm::ExitBehavior::Throw {
+        ctx.vm.requested_exit_code = Some(code);
+        return Some(Err(format!("java.lang.SecurityException: exit({}) blocked by embedder exit behavior", code)));
+    }
+
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    if code != 0 {
+        eprintln!("[dalvikvm] System.exit({}) called from:\n{}", code, ctx.vm.format_stack_trace());
+        if let Some(ex_id) = ctx.vm.caught_exception {
+            eprintln!("[dalvikvm] Last caught exception:");
+            eprint!("{}", ctx.vm.format_exception(ex_id));
+        }
+    }
+
+    ctx.vm.print_unimplemented_natives_summary();
+    ctx.vm.print_profile();
+    std::process::exit(code);
+}
+
 pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
     let clean = clean_class_name(ctx.class);
 
@@ -1712,24 +1735,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/System", "exit") => {
-            use std::io::Write;
-            let _ = std::io::stdout().flush();
-            let _ = std::io::stderr().flush();
-            let code = ctx.arg_i32(0);
+        ("java/lang/System", "exit") => guest_exit(ctx, ctx.arg_i32(0)),
 
-            if code != 0 {
-                eprintln!("[dalvikvm] System.exit({}) called from:\n{}", code, ctx.vm.format_stack_trace());
-                if let Some(ex_id) = ctx.vm.caught_exception {
-                    eprintln!("[dalvikvm] Last caught exception:");
-                    eprint!("{}", ctx.vm.format_exception(ex_id));
-                }
-            }
-
-            ctx.vm.print_unimplemented_natives_summary();
-            ctx.vm.print_profile();
-            std::process::exit(code);
-        }
+        ("java/lang/Runtime", "exit") | ("java/lang/Runtime", "halt") => guest_exit(ctx, ctx.arg_i32(1)),
 
         ("java/lang/System", "arraycopy") => {
             let src_id = ctx.arg(0);
