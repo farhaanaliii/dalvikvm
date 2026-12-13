@@ -20,6 +20,73 @@ fn current_thread_id(vm: &mut Vm) -> u32 {
     vm.get_static_field("java/lang/Thread", "__currentThread") as u32
 }
 
+
+// Native implementation state stored in the same field map as guest
+// fields. Reflection must never hand these to guest code on a native
+// class: they are cipher keys, IVs, SecureRandom state, and socket
+// handles. A dex-defined class may legitimately declare a field with
+// one of these names; that field is guest state and stays accessible.
+pub(crate) fn is_protected_native_field(name: &str) -> bool {
+    matches!(name, "handle" | "socket_handle" | "key" | "iv" | "sr_state")
+}
+
+pub(crate) fn class_defined_in_dex(vm: &Vm, class_desc: &str) -> bool {
+    vm.dex_files.iter().any(|dex| dex.find_class(class_desc).is_some())
+}
+
+fn dex_class_chain(vm: &Vm, class_desc: &str, declared_only: bool) -> Vec<String> {
+    let mut chain = Vec::new();
+    let mut current = class_desc.to_string();
+    loop {
+        if chain.contains(&current) || chain.len() > 64 {
+            break;
+        }
+
+        let superclass = vm.dex_files.iter().find_map(|dex| {
+            let def = dex.find_class(&current)?;
+            if def.superclass_idx == u32::MAX {
+                return Some(String::new());
+            }
+
+            Some(dex.get_type_name(def.superclass_idx).unwrap_or("").to_string())
+        });
+
+        match superclass {
+            Some(super_desc) => {
+                chain.push(current);
+                if declared_only || super_desc.is_empty() {
+                    break;
+                }
+
+                current = super_desc;
+            }
+            None => break,
+        }
+    }
+
+    chain
+}
+
+fn normalize_resource_path(path: &str) -> Option<String> {
+    let cleaned = path.replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for part in cleaned.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            _ => parts.push(part),
+        }
+    }
+
+    if parts.is_empty() {
+        return None;
+    }
+
+    Some(parts.join("/"))
+}
+
 pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
     let clean = clean_class_name(ctx.class);
 
@@ -418,48 +485,56 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 _ => None,
             };
 
+            let declared_only = ctx.method == "getDeclaredMethod";
+            let chain = dex_class_chain(ctx.vm, &class_desc, declared_only);
             let mut ret_desc = "V".to_string();
             let mut param_types = Vec::new();
             let mut access_flags = 0x0001;
-            let mut name_matches = 0usize;
             let mut exact_found = false;
 
-            for dex in &ctx.vm.dex_files {
-                if let Some(def) = dex.find_class(&class_desc) {
-                    for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
-                        if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
-                            if name == method_name {
-                                name_matches += 1;
-                                let cand_params: Vec<String> = proto.parameters.iter().map(|&pidx| dex.get_type_name(pidx as u32).unwrap_or("").to_string()).collect();
-                                let is_exact = match &want_params {
-                                    Some(want) => *want == cand_params,
-                                    None => !exact_found && param_types.is_empty() && name_matches == 1,
-                                };
+            for chain_desc in &chain {
+                for dex in &ctx.vm.dex_files {
+                    if let Some(def) = dex.find_class(chain_desc) {
+                        for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
+                            if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
+                                if name == method_name {
+                                    let cand_params: Vec<String> = proto.parameters.iter().map(|&pidx| dex.get_type_name(pidx as u32).unwrap_or("").to_string()).collect();
+                                    let is_exact = match &want_params {
+                                        Some(want) => *want == cand_params,
+                                        None => !exact_found,
+                                    };
 
-                                if is_exact {
-                                    exact_found = true;
-                                    access_flags = m.access_flags;
+                                    if is_exact {
+                                        exact_found = true;
+                                        access_flags = m.access_flags;
 
-                                    if let Some(rtype) = dex.get_type_name(proto.return_type_idx) {
-                                        ret_desc = rtype.to_string();
-                                    }
+                                        if let Some(rtype) = dex.get_type_name(proto.return_type_idx) {
+                                            ret_desc = rtype.to_string();
+                                        }
 
-                                    param_types = cand_params.iter().map(|ptype| ctx.vm.heap.get_or_create_class_object(ptype)).collect();
-                                    if want_params.is_some() {
+                                        param_types = cand_params.iter().map(|ptype| ctx.vm.heap.get_or_create_class_object(ptype)).collect();
                                         break;
                                     }
                                 }
                             }
                         }
-                    }
 
+                        break;
+                    }
+                }
+
+                if exact_found {
                     break;
                 }
             }
 
-            if want_params.is_some() && name_matches > 0 && !exact_found {
-                return Some(Err("java.lang.NoSuchMethodException".to_string()));
+            if !exact_found && !chain.is_empty() {
+                let object_method = !declared_only && matches!(method_name.as_str(), "toString" | "hashCode" | "equals" | "getClass" | "notify" | "notifyAll" | "wait" | "clone");
+                if !object_method {
+                    return Some(Err(format!("java.lang.NoSuchMethodException: {}.{}", class_desc, method_name)));
+                }
             }
+
             let ret_id = ctx.vm.get_or_create_class_object(&ret_desc);
             let param_arr = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("Ljava/lang/Class;"),
@@ -540,6 +615,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
             };
 
+            let res_path = match normalize_resource_path(&res_path) {
+                Some(path) => path,
+                None => return Some(ctx.ok_val(0)),
+            };
+
             let mut found_bytes = None;
             if let Some(cp) = ctx.vm.properties.get("java.class.path").cloned() {
                 for entry in crate::vm::split_paths(&cp) {
@@ -580,15 +660,6 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                             found_bytes = Some(data);
                             break;
                         }
-                    }
-                }
-            }
-
-            if found_bytes.is_none() {
-                let p = std::path::Path::new(&res_path);
-                if p.exists() {
-                    if let Ok(data) = std::fs::read(p) {
-                        found_bytes = Some(data);
                     }
                 }
             }
@@ -702,25 +773,44 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             };
 
             let _ = crate::interp::ensure_class_initialized(ctx.vm, &class_desc);
+            let declared_only = ctx.method == "getDeclaredField";
+            let chain = dex_class_chain(ctx.vm, &class_desc, declared_only);
+
+            if chain.is_empty() && is_protected_native_field(&field_name) {
+                return Some(Err(format!("java.lang.NoSuchFieldException: {}", field_name)));
+            }
+
             let mut access_flags = 0x0001;
             let mut type_desc = "Ljava/lang/Object;".to_string();
             let mut field_sig: Option<String> = None;
+            let mut found = false;
 
-            for dex in &ctx.vm.dex_files {
-                if let Some(def) = dex.find_class(&class_desc) {
-                    for f in def.instance_fields.iter().chain(def.static_fields.iter()) {
-                        if let Some((_, type_name, fname)) = dex.get_field(f.field_idx) {
-                            if fname == field_name {
-                                access_flags = f.access_flags;
-                                type_desc = type_name.to_string();
-                                field_sig = annotation::get_field_signature(def, fname);
-                                break;
+            for chain_desc in &chain {
+                for dex in &ctx.vm.dex_files {
+                    if let Some(def) = dex.find_class(chain_desc) {
+                        for f in def.instance_fields.iter().chain(def.static_fields.iter()) {
+                            if let Some((_, type_name, fname)) = dex.get_field(f.field_idx) {
+                                if fname == field_name {
+                                    access_flags = f.access_flags;
+                                    type_desc = type_name.to_string();
+                                    field_sig = annotation::get_field_signature(def, fname);
+                                    found = true;
+                                    break;
+                                }
                             }
                         }
-                    }
 
+                        break;
+                    }
+                }
+
+                if found {
                     break;
                 }
+            }
+
+            if !found && !chain.is_empty() {
+                return Some(Err(format!("java.lang.NoSuchFieldException: {}", field_name)));
             }
 
             let type_id = ctx.vm.get_or_create_class_object(&type_desc);
@@ -1934,36 +2024,39 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let spawned = std::thread::Builder::new()
                 .stack_size(64 * 1024 * 1024)
                 .spawn(move || {
-                    crate::threading::set_current_thread(this_id);
-                    crate::threading::acquire();
-                    // SAFETY: The spawned thread acquires the GIL before touching the Vm, so only one thread uses it at a time. Non-daemon threads are joined before the Vm is dropped in main; daemon threads end with the process.
-                    let vm = unsafe { &mut *(vm_ptr as *mut Vm) };
-                    let run_res = match invoke_instance_method(vm, this_id, "run", &[]) {
-                        Ok(_) => Ok(()),
-                        Err(e) if target_id != 0 => {
-                            if e.contains("not found") {
-                                invoke_instance_method(vm, target_id, "run", &[]).map(|_| ())
-                            } else {
-                                Err(e)
+                    crate::threading::run_guest_thread(move || {
+                        crate::threading::set_current_thread(this_id);
+                        // SAFETY: run_guest_thread holds the GIL for the whole body, so only one thread uses the Vm at a time. The Vm must outlive this thread: the CLI exits the process rather than dropping the Vm while daemon threads live, and embedders must join_all_threads before dropping it.
+                        let vm = unsafe { &mut *(vm_ptr as *mut Vm) };
+                        let run_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match invoke_instance_method(vm, this_id, "run", &[]) {
+                            Ok(_) => Ok(()),
+                            Err(e) if target_id != 0 => {
+                                if e.contains("not found") {
+                                    invoke_instance_method(vm, target_id, "run", &[]).map(|_| ())
+                                } else {
+                                    Err(e)
+                                }
                             }
+                            Err(e) if e.contains("not found") => Ok(()),
+                            Err(e) => Err(e),
+                        }));
+
+                        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                            fields.insert("alive".to_string(), 0);
+                            fields.insert("done".to_string(), 1);
                         }
-                        Err(e) if e.contains("not found") => Ok(()),
-                        Err(e) => Err(e),
-                    };
-                    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-                        fields.insert("alive".to_string(), 0);
-                        fields.insert("done".to_string(), 1);
-                    }
-                    if let Err(e) = run_res {
-                        eprintln!("Exception in thread \"{}\" {}", this_id, e);
-                    }
-                    crate::threading::release_all();
-                    crate::threading::set_current_thread(0);
+
+                        match run_res {
+                            Ok(Ok(())) => {}
+                            Ok(Err(e)) => eprintln!("Exception in thread \"{}\" {}", this_id, e),
+                            Err(_) => eprintln!("Exception in thread \"{}\" host panic caught, thread terminated", this_id),
+                        }
+                    });
                 });
 
             match spawned {
                 Ok(handle) => {
-                    crate::threading::register(handle, daemon);
+                    crate::threading::register_for(handle, daemon, vm_ptr);
                     Some(ctx.ok_void())
                 }
 

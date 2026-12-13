@@ -31,6 +31,21 @@ fn field_info(vm: &Vm, field_id: u32) -> (String, String, String, u32) {
     }
 }
 
+fn protected_native_access(vm: &Vm, fname: &str, dclass: &str, obj_id: u32) -> bool {
+    if !super::is_protected_native_field(fname) {
+        return false;
+    }
+
+    if obj_id != 0 {
+        return match vm.heap.get(obj_id) {
+            Some(DalvikObject::Instance { class_name, .. }) => !super::class_defined_in_dex(vm, class_name),
+            _ => true,
+        };
+    }
+
+    !super::class_defined_in_dex(vm, dclass)
+}
+
 fn read_field_val(vm: &mut Vm, obj_id: u32, fname: &str, dclass: &str, mods: u32) -> (u32, u32) {
     let is_static = (mods & 0x0008) != 0 || obj_id == 0;
     if is_static {
@@ -628,6 +643,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let obj_id = ctx.arg(1);
             let (fname, dclass, type_desc, mods) = field_info(ctx.vm, this_id);
+            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
+                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
+            }
             let (low, high) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
 
             let res_id = match type_desc.as_str() {
@@ -715,6 +733,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let obj_id = ctx.arg(1);
             let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
+            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
+                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
+            }
             let (low, _) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
 
             Some(ctx.ok_val(low as i32 as u32 as u64))
@@ -724,6 +745,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let obj_id = ctx.arg(1);
             let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
+            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
+                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
+            }
             let (low, _) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
 
             Some(ctx.ok_bool(low != 0))
@@ -733,6 +757,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let obj_id = ctx.arg(1);
             let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
+            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
+                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
+            }
             let (low, high) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
 
             Some(ctx.ok_val((low as u64) | ((high as u64) << 32)))
@@ -742,6 +769,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let obj_id = ctx.arg(1);
             let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
+            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
+                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
+            }
             let (low, _) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
 
             Some(ctx.ok_val((low as i8 as u8) as u64))
@@ -751,6 +781,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let obj_id = ctx.arg(1);
             let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
+            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
+                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
+            }
             let (low, _) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
 
             Some(ctx.ok_val(low as u16 as u64))
@@ -760,6 +793,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let obj_id = ctx.arg(1);
             let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
+            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
+                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
+            }
             let (low, _) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
 
             Some(ctx.ok_val(low as i16 as u16 as u64))
@@ -769,6 +805,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let obj_id = ctx.arg(1);
             let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
+            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
+                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
+            }
             let (low, _) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
 
             Some(ctx.ok_val(low as u64))
@@ -778,6 +817,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let obj_id = ctx.arg(1);
             let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
+            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
+                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
+            }
             let (low, high) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
 
             Some(ctx.ok_val((low as u64) | ((high as u64) << 32)))
@@ -788,6 +830,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let obj_id = ctx.arg(1);
             let val_id = ctx.arg(2);
             let (fname, dclass, ftype, mods) = field_info(ctx.vm, this_id);
+            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
+                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
+            }
 
             if let Some(err) = validate_field_set(ctx.vm, &ftype, val_id) {
                 return Some(Err(err));
@@ -830,6 +875,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let obj_id = ctx.arg(1);
             let val = ctx.arg(2);
             let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
+            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
+                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
+            }
 
             write_field_val(ctx.vm, obj_id, &fname, &dclass, mods, val, 0, false);
             Some(ctx.ok_void())
@@ -840,6 +888,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let obj_id = ctx.arg(1);
             let val = ctx.arg_u64(2);
             let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
+            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
+                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
+            }
 
             write_field_val(
                 ctx.vm,
