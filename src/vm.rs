@@ -3115,19 +3115,30 @@ pub struct ExecState {
 
 thread_local! {
     static CURRENT_VM: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CURRENT_VM_KEY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static EXEC_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-pub fn exec_enter(vm: &mut Vm) {
+// Stable per-Vm identity for owner-keyed dex caches. cache_tag packs a
+// globally unique Vm number in its high half; add_dex only advances
+// the low half, so the key never changes for a live Vm and is never
+// reused by a later Vm at the same address.
+#[inline(always)]
+pub(crate) fn current_vm_key() -> u32 {
+    CURRENT_VM_KEY.with(|c| c.get())
+}
+
+pub(crate) fn exec_enter(vm: &mut Vm) {
     crate::threading::set_reacquire_hook(exec_reacquire);
     CURRENT_VM.with(|c| c.set(vm as *mut Vm as usize));
+    CURRENT_VM_KEY.with(|c| c.set((vm.cache_tag >> 32) as u32));
     let depth = EXEC_DEPTH.with(|c| { let d = c.get() + 1; c.set(d); d });
     if depth == 1 {
         vm.swap_exec_to_current();
     }
 }
 
-pub fn exec_exit() {
+pub(crate) fn exec_exit() {
     EXEC_DEPTH.with(|c| c.set(c.get().saturating_sub(1)));
 }
 
@@ -5419,6 +5430,14 @@ impl Vm {
         for d in &self.dex_files {
             for cell in &d.static_field_slots {
                 cell.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
+            }
+
+            for cell in &d.interned_string_ids {
+                cell.store(0, std::sync::atomic::Ordering::Relaxed);
+            }
+
+            for cell in &d.class_object_ids {
+                cell.store(0, std::sync::atomic::Ordering::Relaxed);
             }
         }
     }
