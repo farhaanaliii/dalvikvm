@@ -4189,6 +4189,14 @@ impl Vm {
         self.budget_steps
     }
 
+    pub fn budget_exceeded(&self) -> bool {
+        self.budget_exceeded
+    }
+
+    pub fn weak_ref_count(&self) -> usize {
+        self.weak_refs.len()
+    }
+
     // Call on the executing thread after catching an
     // ExecutionBudgetExceeded panic, before reusing or dropping the
     // Vm. The unwind skipped the interpreter's frame pop and GIL

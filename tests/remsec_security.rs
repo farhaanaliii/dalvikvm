@@ -49,10 +49,10 @@ fn remsec_weak_ref_registration_is_not_quadratic_scan() {
         refs.push(remsec_make_ref(&mut vm, "java/lang/ref/WeakReference", referent, 0));
     }
 
-    assert_eq!(vm.weak_refs.len(), 2000);
+    assert_eq!(vm.weak_ref_count(), 2000);
     let first = refs[0];
     remsec_call(&mut vm, "java/lang/ref/WeakReference", "<init>", "VLL", &[first, referent, 0]).unwrap();
-    assert_eq!(vm.weak_refs.len(), 2000, "re-running <init> must not duplicate the registration");
+    assert_eq!(vm.weak_ref_count(), 2000, "re-running <init> must not duplicate the registration");
 }
 
 fn remsec_put_u32(bytes: &mut [u8], offset: usize, value: u32) {
@@ -212,12 +212,12 @@ fn remsec_cleared_weak_ref_registration_dropped_at_gc() {
     remsec_root(&mut vm, referent);
     let weak = remsec_make_ref(&mut vm, "java/lang/ref/WeakReference", referent, 0);
     remsec_root(&mut vm, weak);
-    assert_eq!(vm.weak_refs.len(), 1);
+    assert_eq!(vm.weak_ref_count(), 1);
 
     remsec_call(&mut vm, "java/lang/ref/WeakReference", "clear", "V", &[weak]).unwrap();
     vm.collect_garbage();
 
-    assert!(vm.weak_refs.is_empty(), "a cleared reference must not stay registered forever");
+    assert!(vm.weak_ref_count() == 0, "a cleared reference must not stay registered forever");
 }
 
 fn remsec_minimal_dex() -> dalvikvm::dex::DexFile {
@@ -283,7 +283,7 @@ fn remsec_budget_aborts_infinite_guest_loop_and_vm_reusable_after_reset() {
     let exceeded = payload.downcast::<dalvikvm::vm::ExecutionBudgetExceeded>().expect("typed budget payload");
     assert_eq!(exceeded.limit, 10_000);
     assert!(exceeded.steps > 10_000 && exceeded.steps <= 10_000 + dalvikvm::vm::BUDGET_CHECKPOINT_STEPS);
-    assert!(vm.budget_exceeded);
+    assert!(vm.budget_exceeded());
     assert!(vm.call_stack.is_empty(), "abort must not leave stale frames");
 
     vm.reset_after_budget_abort();
@@ -309,7 +309,7 @@ fn remsec_budget_default_unlimited_and_generous_budget_completes() {
     vm.set_execution_budget(Some(10_000_000));
     let result = dalvikvm::interp::execute_method(&mut vm, &dex, "LLoop;", "count", &proto, &countdown, &[]);
     assert_eq!(result.unwrap(), 0);
-    assert!(!vm.budget_exceeded);
+    assert!(!vm.budget_exceeded());
 }
 
 #[test]
