@@ -2,22 +2,30 @@
 
 # dalvikvm
 
-An independent, high-performance Dalvik Virtual Machine runtime implemented from scratch in Rust.
-Execute Android `classes.dex`, `.apk`, and `.jar` binaries directly on bare metal with zero dependencies on Java or Android.
+Run Dalvik dex anywhere. No Android, no JDK, no emulator.
+
+A single Rust binary that executes `classes.dex`, `.jar`, and `.apk` bytecode on Windows and Linux, runs real tools like D8 and ECJ as plain dex programs, and embeds into Rust programs that need to execute dex.
 
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](https://www.rust-lang.org)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey.svg)](#)
 [![Spec](https://img.shields.io/badge/spec-DEX%20035%20%7C%20037%20%7C%20038%20%7C%20039-brightgreen.svg)](#)
-[![Tests](https://img.shields.io/badge/tests-136%20passed%20%7C%200%20failed-success.svg)](#)
+[![Tests](https://img.shields.io/badge/tests-137%20passed%20%7C%200%20failed-success.svg)](#)
+[![Version](https://img.shields.io/badge/version-0.1.0-blue.svg)](#)
 
 </div>
 
+```bash
+cargo build --release
+./target/release/dalvikvm -cp classes.dex com.example.Main
+./target/release/dalvikvm -cp d8.dex com.android.tools.r8.D8 --output ./build/ build/classes/
+```
+
+That is the whole pitch: dex is a portable bytecode format, so run it like one. On a desktop, in CI, in Termux on a phone, or embedded in your own Rust program. No JVM install, no Android SDK, no emulator image.
+
 ## Overview
 
-dalvikvm is an independent execution engine designed to eliminate the heavy JVM and Android OS requirement when running Android bytecode. Engineered in pure Rust, it runs Dalvik bytecode from standard executables (`classes.dex`), Java archives (`.jar`), and Android packages (`.apk`) natively on Windows and Linux.
-
-Instead of launching a multi-hundred-megabyte Java Virtual Machine or an Android emulator, dalvikvm directly parses DEX binary structures, executes 16-bit Dalvik register bytecode, and powers core runtime APIs through a high-performance Rust native kernel.
+dalvikvm is an independent Dalvik execution engine written from scratch in Rust. It parses DEX directly, executes 16-bit register bytecode in an interpreter (no JIT), and implements the Java class-library surface it supports as native Rust code.
 
 > [!NOTE]
 > dalvikvm is a headless bytecode execution engine built for developer tooling, command-line binaries, backend utilities, and test harnesses. It executes Dalvik classes directly out of `.dex`, `.jar`, and `.apk` archives via standard entry points-it is not an interactive Android OS GUI emulator or display server.
@@ -167,7 +175,7 @@ The `examples/` directory shows the API end to end:
 
 ## JDK Parity & Verification
 
-dalvikvm maintains rigorous behavioral fidelity against the OpenJDK. The test suite includes 136 automated tests consisting of unit assertions, integration flows, and 48 end-to-end behavioral test programs that diff dalvikvm standard output directly against reference executions from the OpenJDK:
+dalvikvm maintains rigorous behavioral fidelity against the OpenJDK. The test suite includes 137 automated tests consisting of unit assertions, integration flows, and 48 end-to-end behavioral test programs that diff dalvikvm standard output directly against reference executions from the OpenJDK:
 
 ```bash
 cargo test --release --tests
@@ -187,16 +195,17 @@ For a complete breakdown of implemented classes and framework methods, see [COMP
 
 ## Benchmarks
 
-Measured figures, not estimates. The pipeline below builds the HelloApp sample end to end - ECJ compiles the Java sources, D8 dexes the classes, apksigner signs the packaged APK and verifies it - with every tool running under the runtime shown. Medians of 3 runs on an 8-OCPU cloud instance (vps-1), measured 2026-11-13 and 2026-11-15:
+Measured figures, not estimates. One real Android app build, same input everywhere, each step timed separately with every tool (ECJ, D8, apksigner) running under dalvikvm. Medians of 2 controlled runs, 2026-12-13, dex output byte-identical on every run:
 
-| Phase | dalvikvm | Official Android runtime |
-| :--- | :--- | :--- |
-| ECJ compile | 0.62s | 0.42s |
-| D8 dex | 0.73s | 0.63s |
-| apksigner sign + verify | ~0.07s | 0.43s (0.22s sign, 0.21s verify) |
-| **Total** | **1.41s** | **1.48s** |
+| Step | Windows x64 | LDPlayer (emulator) | Phone (Termux, ARM) |
+| :--- | :--- | :--- | :--- |
+| ECJ compile | 5.844s | 5.509s | 14.789s |
+| D8 dex | 31.422s | 37.199s | 69.533s |
+| apksigner sign | 0.375s | 0.378s | 0.593s |
 
-The release binary is 7.12 MB, and `dalvikvm -version` starts in ~6 ms (median of 5 runs).
+For reference, the original Android runtime (ART, with JIT and multiple cores) on the same emulator build: ECJ 8.169s, D8 29.230s, sign 0.337s, each step separately. dalvikvm is a single-threaded interpreter with no JIT, so D8 is still behind ART, and on a phone ART pulls much further ahead. ECJ already beats ART on the emulator. The phone numbers had high run-to-run variance under load, treat them as indicative.
+
+The release binary is about 7.1 MB, and `dalvikvm -version` starts in ~6 ms (median of 5 runs).
 
 ## Limitations
 
