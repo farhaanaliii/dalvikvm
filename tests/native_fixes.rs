@@ -3720,3 +3720,90 @@ fn csec_negative_timeouts_rejected() {
     let res = invoke_native(&mut vm, "java/net/Socket", "connect", "VLI", None, false, &[socket, endpoint, u32::MAX]);
     assert!(res.unwrap_err().contains("IllegalArgumentException"));
 }
+
+fn csec_http_connect(vm: &mut Vm, response: Vec<u8>) -> Result<u32, String> {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request);
+            let _ = stream.write_all(&response);
+        }
+    });
+
+    let url = csec_instance(vm, "Ljava/net/URL;", &[]);
+    let spec = vm.heap.alloc_string(&format!("http://127.0.0.1:{}/", port));
+    invoke_native(vm, "java/net/URL", "<init>", "VL", None, false, &[url, spec]).unwrap();
+    let conn = invoke_native(vm, "java/net/URL", "openConnection", "L", None, false, &[url]).unwrap().unwrap() as u32;
+    let result = invoke_native(vm, "java/net/HttpURLConnection", "connect", "V", None, false, &[conn]).map(|_| conn);
+    let _ = server.join();
+    result
+}
+
+#[test]
+fn csec_chunked_overflow_and_truncation_rejected() {
+    let mut vm = Vm::new();
+
+    for body in [
+        "ffffffffffffffff\r\nabc\r\n0\r\n\r\n",
+        "5\r\nabc",
+        "3\r\nabcXX0\r\n\r\n",
+        "zz\r\nabc\r\n0\r\n\r\n",
+    ] {
+        let response = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{}", body).into_bytes();
+        let res = csec_http_connect(&mut vm, response);
+        assert!(res.unwrap_err().contains("IOException"), "chunked body {:?} must be rejected", body);
+    }
+
+    let response = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3; ext=1\r\nabc\r\n0\r\n\r\n".to_vec();
+    let conn = csec_http_connect(&mut vm, response).unwrap();
+    assert_eq!(csec_field(&vm, conn, "contentLength"), 3);
+}
+
+#[test]
+fn csec_http_response_validation() {
+    let mut vm = Vm::new();
+
+    let res = csec_http_connect(&mut vm, b"GARBAGE\r\n\r\n".to_vec());
+    assert!(res.unwrap_err().contains("IOException"));
+
+    let res = csec_http_connect(&mut vm, b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc".to_vec());
+    assert!(res.unwrap_err().contains("IOException"), "truncated body must be rejected");
+
+    let mut response = String::from("HTTP/1.1 200 OK\r\n");
+    for i in 0..1025 {
+        response.push_str(&format!("X-H-{}: v\r\n", i));
+    }
+    response.push_str("Content-Length: 0\r\n\r\n");
+    let res = csec_http_connect(&mut vm, response.into_bytes());
+    assert!(res.unwrap_err().contains("IOException"), "header flood must be rejected");
+}
+
+#[test]
+fn csec_http_response_size_bounded() {
+    let mut vm = Vm::new();
+    let mut response = b"HTTP/1.1 200 OK\r\nContent-Length: 33554433\r\n\r\n".to_vec();
+    response.resize(response.len() + 33 * 1024 * 1024, b'x');
+    let res = csec_http_connect(&mut vm, response);
+    assert!(res.unwrap_err().contains("IOException"), "oversized buffered response must fail closed");
+}
+
+#[test]
+fn csec_file_url_size_bounded() {
+    let path = std::env::temp_dir().join(format!("csec-file-url-{}.bin", std::process::id()));
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(33 * 1024 * 1024).unwrap();
+    drop(file);
+
+    let mut vm = Vm::new();
+    let url = csec_instance(&mut vm, "Ljava/net/URL;", &[]);
+    let spec = vm.heap.alloc_string(&format!("file:{}", path.display()));
+    invoke_native(&mut vm, "java/net/URL", "<init>", "VL", None, false, &[url, spec]).unwrap();
+    let conn = invoke_native(&mut vm, "java/net/URL", "openConnection", "L", None, false, &[url]).unwrap().unwrap() as u32;
+    let res = invoke_native(&mut vm, "java/net/URLConnection", "connect", "V", None, false, &[conn]);
+    assert!(res.unwrap_err().contains("IOException"));
+
+    std::fs::remove_file(&path).unwrap();
+}

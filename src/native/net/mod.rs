@@ -341,6 +341,10 @@ fn parse_url(spec: &str) -> Result<ParsedUrl, String> {
 }
 
 const MAX_REQUEST_HEADERS: u32 = 1024;
+const MAX_RESPONSE_HEADERS: usize = 1024;
+// Responses are buffered whole in the guest heap, so bound the buffer
+// and fail visibly instead of letting a server or file OOM the host.
+const MAX_BUFFERED_RESPONSE_BYTES: u64 = 32 * 1024 * 1024;
 
 fn validate_header(name: &str, value: &str) -> Result<(), String> {
     let name_ok = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
@@ -376,63 +380,68 @@ fn validate_http_request(method: &str, host: &str, target: &str, headers: &[(Str
     Ok(())
 }
 
-fn decode_chunked(body: &[u8]) -> Vec<u8> {
+fn decode_chunked(body: &[u8]) -> Result<Vec<u8>, String> {
+    let invalid = || "java.io.IOException: Invalid chunked encoding".to_string();
     let mut result = Vec::new();
     let mut cursor = 0;
 
-    while cursor < body.len() {
-        let line_end = match body[cursor..].windows(2).position(|w| w == b"\r\n") {
-            Some(p) => cursor + p,
-            None => break,
-        };
-
-        let hex_str = String::from_utf8_lossy(&body[cursor..line_end]).trim().to_string();
-        let chunk_size = match usize::from_str_radix(&hex_str, 16) {
-            Ok(sz) => sz,
-            Err(_) => break,
-        };
-
-        if chunk_size == 0 {
-            break;
+    loop {
+        let line_end = body[cursor..].windows(2).position(|w| w == b"\r\n").map(|p| cursor + p).ok_or_else(invalid)?;
+        let line = std::str::from_utf8(&body[cursor..line_end]).map_err(|_| invalid())?;
+        let hex_str = line.split(';').next().unwrap_or("").trim();
+        if hex_str.is_empty() || !hex_str.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid());
         }
 
+        let chunk_size = usize::from_str_radix(hex_str, 16).map_err(|_| invalid())?;
         let chunk_start = line_end + 2;
-        let chunk_end = chunk_start + chunk_size;
+        if chunk_size == 0 {
+            return Ok(result);
+        }
 
-        if chunk_end > body.len() {
-            result.extend_from_slice(&body[chunk_start..]);
-            break;
+        let chunk_end = chunk_start.checked_add(chunk_size).ok_or_else(invalid)?;
+        let next = chunk_end.checked_add(2).ok_or_else(invalid)?;
+        if next > body.len() || &body[chunk_end..next] != b"\r\n" {
+            return Err(invalid());
         }
 
         result.extend_from_slice(&body[chunk_start..chunk_end]);
-        cursor = chunk_end + 2;
+        cursor = next;
     }
-
-    result
 }
 
-fn parse_http_response(raw: &[u8]) -> (i32, String, Vec<(String, String)>, Vec<u8>) {
+fn parse_http_response(raw: &[u8]) -> Result<(i32, String, Vec<(String, String)>, Vec<u8>), String> {
     let (headers_bytes, body_bytes) = if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
         (&raw[..pos], &raw[pos + 4..])
     } else if let Some(pos) = raw.windows(2).position(|w| w == b"\n\n") {
         (&raw[..pos], &raw[pos + 2..])
     } else {
-        (raw, &[][..])
+        return Err("java.io.IOException: Invalid HTTP response".to_string());
     };
 
     let headers_str = String::from_utf8_lossy(headers_bytes);
     let mut lines = headers_str.lines();
     let status_line = lines.next().unwrap_or("");
     let mut parts = status_line.split_whitespace();
-    let _http_ver = parts.next().unwrap_or("HTTP/1.1");
-    let status_code = parts.next().and_then(|s| s.parse::<i32>().ok()).unwrap_or(200);
+    let http_ver = parts.next().unwrap_or("");
+    if !http_ver.starts_with("HTTP/") {
+        return Err(format!("java.io.IOException: Invalid HTTP response: {:?}", status_line));
+    }
+
+    let status_code = parts.next().and_then(|s| s.parse::<i32>().ok()).filter(|c| (100..=999).contains(c))
+        .ok_or_else(|| format!("java.io.IOException: Invalid HTTP response: {:?}", status_line))?;
     let reason_phrase = parts.collect::<Vec<_>>().join(" ");
 
     let mut headers = Vec::new();
     let mut is_chunked = false;
+    let mut content_length: Option<usize> = None;
 
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
+            if headers.len() >= MAX_RESPONSE_HEADERS {
+                return Err("java.io.IOException: too many response headers".to_string());
+            }
+
             let key = k.trim().to_string();
             let val = v.trim().to_string();
 
@@ -440,17 +449,27 @@ fn parse_http_response(raw: &[u8]) -> (i32, String, Vec<(String, String)>, Vec<u
                 is_chunked = true;
             }
 
+            if key.eq_ignore_ascii_case("content-length") {
+                content_length = Some(val.parse::<usize>().map_err(|_| "java.io.IOException: Invalid Content-Length".to_string())?);
+            }
+
             headers.push((key, val));
         }
     }
 
     let final_body = if is_chunked {
-        decode_chunked(body_bytes)
+        decode_chunked(body_bytes)?
+    } else if let Some(len) = content_length {
+        if body_bytes.len() < len {
+            return Err("java.io.IOException: Truncated HTTP response".to_string());
+        }
+
+        body_bytes[..len].to_vec()
     } else {
         body_bytes.to_vec()
     };
 
-    (status_code, if reason_phrase.is_empty() { "OK".to_string() } else { reason_phrase }, headers, final_body)
+    Ok((status_code, if reason_phrase.is_empty() { "OK".to_string() } else { reason_phrase }, headers, final_body))
 }
 
 fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
@@ -482,9 +501,15 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
 
     if protocol == "file" {
         let clean_path = path.strip_prefix('/').unwrap_or(&path);
-        let bytes = std::fs::read(clean_path)
-            .or_else(|_| std::fs::read(&path))
+        let mut file = std::fs::File::open(clean_path)
+            .or_else(|_| std::fs::File::open(&path))
             .map_err(|e| format!("java.io.FileNotFoundException: {}", e))?;
+        let mut bytes = Vec::new();
+        std::io::Read::by_ref(&mut file).take(MAX_BUFFERED_RESPONSE_BYTES + 1).read_to_end(&mut bytes)
+            .map_err(|e| format!("java.io.IOException: {}", e))?;
+        if bytes.len() as u64 > MAX_BUFFERED_RESPONSE_BYTES {
+            return Err("java.io.IOException: response too large to buffer".to_string());
+        }
 
         let len = bytes.len();
         let arr_id = vm.heap.alloc(DalvikObject::Array {
@@ -628,10 +653,13 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
         stream.flush().map_err(|e| format!("java.io.IOException: {}", e))?;
 
         let mut resp_raw = Vec::new();
-        stream.read_to_end(&mut resp_raw)
+        std::io::Read::by_ref(&mut stream).take(MAX_BUFFERED_RESPONSE_BYTES + 1).read_to_end(&mut resp_raw)
             .map_err(|e| format!("java.io.IOException: {}", e))?;
+        if resp_raw.len() as u64 > MAX_BUFFERED_RESPONSE_BYTES {
+            return Err("java.io.IOException: response too large to buffer".to_string());
+        }
 
-        let (code, msg, headers, body) = parse_http_response(&resp_raw);
+        let (code, msg, headers, body) = parse_http_response(&resp_raw)?;
         let msg_id = vm.heap.alloc_string(&msg);
         let body_len = body.len();
         let body_arr = vm.heap.alloc(DalvikObject::Array {
@@ -1996,7 +2024,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let key = ctx.string_arg(1);
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let count = fields.get("hdr_count").copied().unwrap_or(0);
+                let count = fields.get("hdr_count").copied().unwrap_or(0).min(MAX_RESPONSE_HEADERS as u32);
                 for i in 0..count {
                     let kid = fields.get(&format!("hdr_k_{}", i)).copied().unwrap_or(0);
                     let k = ctx.vm.heap.get_string(kid).unwrap_or("");
@@ -2040,7 +2068,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("sun/net/www/protocol/http/HttpURLConnection", "getContentType") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let count = fields.get("hdr_count").copied().unwrap_or(0);
+                let count = fields.get("hdr_count").copied().unwrap_or(0).min(MAX_RESPONSE_HEADERS as u32);
                 for i in 0..count {
                     let kid = fields.get(&format!("hdr_k_{}", i)).copied().unwrap_or(0);
                     let k = ctx.vm.heap.get_string(kid).unwrap_or("");
