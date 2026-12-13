@@ -3377,7 +3377,6 @@ pub struct Vm {
     pub(crate) exec_owner: u64,
     pub(crate) exec_states: FastHashMap<u64, ExecState>,
     pub(crate) exception_traces: FastHashMap<ObjectId, Vec<StackFrameInfo>>,
-    pub(crate) inline_cache: FastHashMap<(usize, usize), InlineCacheEntry>,
     pub(crate) method_cache: FastHashMap<u64, Vec<(&'static str, &'static str, &'static str, Option<&'static str>, ResolvedMethodTarget)>>,
     pub(crate) mega_cache: FastHashMap<u64, (u64, &'static crate::opcode::CallsiteEntry)>,
     pub(crate) callback_cache: FastHashMap<u64, Vec<CallbackEntry>>,
@@ -3584,12 +3583,6 @@ impl std::fmt::Debug for InlineTarget {
             InlineTarget::Native(baked) => write!(f, "Native({})", baked.class),
         }
     }
-}
-
-#[derive(Clone)]
-pub struct InlineCacheEntry {
-    pub(crate) class_name: &'static str,
-    pub(crate) target: InlineTarget,
 }
 
 #[derive(Clone)]
@@ -4077,7 +4070,6 @@ impl Vm {
             exec_owner: 0,
             exec_states: FastHashMap::default(),
             exception_traces: FastHashMap::default(),
-            inline_cache: FastHashMap::default(),
             method_cache: FastHashMap::default(),
             mega_cache: FastHashMap::default(),
             callback_cache: FastHashMap::default(),
@@ -6682,7 +6674,6 @@ impl Vm {
         self.callback_cache.clear();
 
         for slot in self.callback_direct.iter_mut() { *slot = None; }
-        self.inline_cache.clear();
         self.key_override_cache.clear();
         self.key_override_by_id.clear();
 
