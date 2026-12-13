@@ -356,3 +356,81 @@ fn thrsec2_interrupt_wakes_sleep_and_join() {
         assert!(!vm.thread_interrupted(main_thread), "sleep must clear the interrupt flag");
     });
 }
+
+#[test]
+fn thrsec2_synchronized_instance_method_blocks_on_receiver_monitor() {
+    let _serial = serial();
+    let mut vm = Box::new(Vm::new());
+    let dex_bytes = std::fs::read("tests/fixtures/ConcurrencyBehavior.dex").unwrap();
+    vm.add_dex(std::sync::Arc::new(dalvikvm::dex::DexFile::parse(&dex_bytes).unwrap()));
+    let counter = thrsec2_instance(&mut vm, "LConcurrencyBehavior$Counter;", &[("v", 0)]);
+    let main_thread = thrsec2_thread(&mut vm);
+    let worker_thread = thrsec2_thread(&mut vm);
+    let vm_ptr = &mut *vm as *mut Vm as usize;
+
+    thrsec2_with_gil(vm_ptr, main_thread, |vm| {
+        vm.monitor_enter(counter);
+    });
+
+    let done = Arc::new(AtomicBool::new(false));
+    let done_flag = Arc::clone(&done);
+    let worker = thrsec2_spawn(vm_ptr, worker_thread, move |vm| {
+        dalvikvm::interp::invoke_instance_method(vm, counter, "inc", &[]).unwrap();
+        done_flag.store(true, Ordering::SeqCst);
+    });
+
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(!done.load(Ordering::SeqCst), "synchronized inc must block while the receiver monitor is held");
+
+    thrsec2_with_gil(vm_ptr, main_thread, |vm| {
+        vm.monitor_exit(counter);
+    });
+
+    assert!(thrsec2_wait_until(&done, Duration::from_secs(5)), "synchronized inc must run once the monitor is released");
+    worker.join().unwrap();
+
+    let value = thrsec2_with_gil(vm_ptr, main_thread, |vm| {
+        dalvikvm::interp::invoke_instance_method(vm, counter, "get", &[]).unwrap()
+    });
+    assert_eq!(value, 1, "the blocked synchronized inc must still execute exactly once");
+}
+
+#[test]
+fn thrsec2_synchronized_static_method_blocks_on_class_monitor() {
+    let _serial = serial();
+    let mut vm = Box::new(Vm::new());
+    let dex_bytes = std::fs::read("tests/fixtures/KnownThreadDouble.dex").unwrap();
+    vm.add_dex(std::sync::Arc::new(dalvikvm::dex::DexFile::parse(&dex_bytes).unwrap()));
+    let class_object = vm.get_or_create_class_object("LKnownThreadDouble;");
+    let main_thread = thrsec2_thread(&mut vm);
+    let worker_thread = thrsec2_thread(&mut vm);
+    let vm_ptr = &mut *vm as *mut Vm as usize;
+
+    thrsec2_with_gil(vm_ptr, main_thread, |vm| {
+        vm.monitor_enter(class_object);
+    });
+
+    let done = Arc::new(AtomicBool::new(false));
+    let done_flag = Arc::clone(&done);
+    let worker = thrsec2_spawn(vm_ptr, worker_thread, move |vm| {
+        let (dex, method, proto) = vm.find_method("LKnownThreadDouble;", "bump", None).unwrap();
+        let code = method.code.clone().unwrap();
+        dalvikvm::interp::execute_method(vm, &dex, "LKnownThreadDouble;", "bump", &proto, &code, &[]).unwrap();
+        done_flag.store(true, Ordering::SeqCst);
+    });
+
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(!done.load(Ordering::SeqCst), "static synchronized bump must block while the class monitor is held");
+
+    thrsec2_with_gil(vm_ptr, main_thread, |vm| {
+        vm.monitor_exit(class_object);
+    });
+
+    assert!(thrsec2_wait_until(&done, Duration::from_secs(5)), "static synchronized bump must run once the class monitor is released");
+    worker.join().unwrap();
+
+    let counter = thrsec2_with_gil(vm_ptr, main_thread, |vm| {
+        vm.get_static_field("LKnownThreadDouble;", "counter")
+    });
+    assert_eq!(counter, 1000, "the blocked static synchronized bump must still execute");
+}

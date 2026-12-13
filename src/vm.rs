@@ -2484,6 +2484,28 @@ impl FrameInfo {
         }
         Self { class_ptr: class_name.as_ptr(), method_ptr: method_name.as_ptr(), debug_info_off, class_len: class_len as u16, method_len: method_len as u16 }
     }
+
+    #[inline(always)]
+    pub fn class_name(&self) -> &str {
+        // SAFETY: ptr/len were taken from a live &str truncated on a char boundary in FrameInfo::new, and the caller keeps the backing name alive for the whole activation.
+        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(self.class_ptr, self.class_len as usize)) }
+    }
+
+    #[inline(always)]
+    pub fn method_name(&self) -> &str {
+        // SAFETY: ptr/len were taken from a live &str truncated on a char boundary in FrameInfo::new, and the caller keeps the backing name alive for the whole activation.
+        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(self.method_ptr, self.method_len as usize)) }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct SyncMethodEntry {
+    class_name: &'static str,
+    method_name: &'static str,
+    debug_info_off: u32,
+    kind: u8,
+    this_reg: u16,
+    class_object: ObjectId,
 }
 
 #[derive(Clone, Copy)]
@@ -3109,6 +3131,7 @@ impl AsRef<[u8]> for SharedBytes {
 #[derive(Default)]
 pub struct ExecState {
     pub call_stack: Vec<CallStackFrame>,
+    pub sync_frame_monitors: Vec<ObjectId>,
     pub return_val: u64,
     pub caught_exception: Option<ObjectId>,
 }
@@ -3175,6 +3198,9 @@ pub struct Vm {
     pub initialized_cache: Box<[Option<&'static str>; 512]>,
     pub enum_values: HashMap<String, Vec<ObjectId>>,
     pub call_stack: Vec<CallStackFrame>,
+    pub sync_frame_monitors: Vec<ObjectId>,
+    pub has_synchronized_methods: bool,
+    sync_method_cache: Vec<SyncMethodEntry>,
     pub exec_owner: u64,
     pub exec_states: FastHashMap<u64, ExecState>,
     pub exception_traces: FastHashMap<ObjectId, Vec<StackFrameInfo>>,
@@ -3708,6 +3734,9 @@ impl Vm {
             initialized_cache: Box::new(std::array::from_fn(|_| None)),
             enum_values,
             call_stack: Vec::with_capacity(1024),
+            sync_frame_monitors: Vec::with_capacity(1024),
+            has_synchronized_methods: false,
+            sync_method_cache: vec![SyncMethodEntry::default(); 1024],
             exec_owner: 0,
             exec_states: FastHashMap::default(),
             exception_traces: FastHashMap::default(),
@@ -3752,6 +3781,7 @@ impl Vm {
         if self.exec_owner != 0 {
             let state = ExecState {
                 call_stack: std::mem::take(&mut self.call_stack),
+                sync_frame_monitors: std::mem::take(&mut self.sync_frame_monitors),
                 return_val: self.return_val,
                 caught_exception: self.caught_exception.take(),
             };
@@ -3761,10 +3791,12 @@ impl Vm {
 
         if let Some(state) = self.exec_states.remove(&me) {
             self.call_stack = state.call_stack;
+            self.sync_frame_monitors = state.sync_frame_monitors;
             self.return_val = state.return_val;
             self.caught_exception = state.caught_exception;
         } else {
             self.call_stack = Vec::with_capacity(1024);
+            self.sync_frame_monitors = Vec::with_capacity(1024);
             self.return_val = 0;
             self.caught_exception = None;
         }
@@ -4173,11 +4205,17 @@ impl Vm {
             push(id, &mut stack, &mut marked);
         }
         push(self.return_val as u32, &mut stack, &mut marked);
+        for &id in &self.sync_frame_monitors {
+            push(id, &mut stack, &mut marked);
+        }
         for state in self.exec_states.values() {
             if let Some(id) = state.caught_exception {
                 push(id, &mut stack, &mut marked);
             }
             push(state.return_val as u32, &mut stack, &mut marked);
+            for &id in &state.sync_frame_monitors {
+                push(id, &mut stack, &mut marked);
+            }
         }
 
         let recent_budget = (self.effective_max_heap_bytes() / 8).min(8 * 1024 * 1024).max(64 * 1024);
@@ -5355,6 +5393,148 @@ impl Vm {
 
             self.call_stack.set_len(len + 1);
         }
+
+        self.sync_frame_monitors.push(0);
+        if self.has_synchronized_methods {
+            let target = self.synchronized_method_target(info, reg_ptr, reg_len);
+            if target != 0 {
+                if let Some(slot) = self.sync_frame_monitors.last_mut() {
+                    *slot = target;
+                }
+
+                self.monitor_enter(target);
+            }
+        }
+    }
+
+    // A synchronized dex method locks its receiver, or the declaring
+    // class object for a static method, for the whole activation.
+    // Frame push/pop is the one entry/exit pair every non-tiny dex
+    // activation goes through, so the monitor is taken here and
+    // released in pop_frame, including on exception exits. Tiny
+    // plans bypass frames, so add_dex excludes synchronized methods
+    // from the tiny path. The frame is already pushed (and therefore
+    // a GC root) before monitor_enter can release the GIL.
+    fn synchronized_method_target(&mut self, info: &FrameInfo, reg_ptr: usize, reg_len: usize) -> ObjectId {
+        let class_name = info.class_name();
+        let method_name = info.method_name();
+        let idx = (((class_name.as_ptr() as usize) >> 4) ^ ((method_name.as_ptr() as usize) >> 4) ^ (info.debug_info_off as usize).wrapping_mul(0x9e3779b1)) & 1023;
+        let cached = self.sync_method_cache[idx];
+        let entry = if !cached.class_name.is_empty() && cached.class_name == class_name && cached.method_name == method_name && cached.debug_info_off == info.debug_info_off {
+            cached
+        } else {
+            let resolved = self.resolve_synchronized_method(class_name, method_name, info.debug_info_off);
+            self.sync_method_cache[idx] = resolved;
+            resolved
+        };
+
+        match entry.kind {
+            1 if (entry.this_reg as usize) < reg_len => {
+                // SAFETY: reg_ptr/reg_len describe the frame register allocation the caller just filled with arguments; this_reg is registers_size - ins_size from the method code, inside that allocation.
+                unsafe { *(reg_ptr as *const u32).add(entry.this_reg as usize) }
+            }
+            2 => entry.class_object,
+            _ => 0,
+        }
+    }
+
+    fn resolve_synchronized_method(&mut self, class_name: &str, method_name: &str, debug_info_off: u32) -> SyncMethodEntry {
+        let mut entry = SyncMethodEntry {
+            class_name: intern_class_name(class_name),
+            method_name: intern_string(method_name),
+            debug_info_off,
+            kind: 0,
+            this_reg: 0,
+            class_object: 0,
+        };
+
+        if method_name == "<init>" || method_name == "<clinit>" {
+            return entry;
+        }
+
+        let mut current = if class_name.starts_with('L') && class_name.ends_with(';') {
+            class_name.to_string()
+        } else {
+            format!("L{};", class_name.replace('.', "/"))
+        };
+
+        // Candidates from the nearest class declaring this name, used
+        // when debug info cannot tell overloads apart. If overloads
+        // disagree, the synchronized reading wins: locking a method
+        // that did not ask for it is visible contention, while not
+        // locking a synchronized method silently breaks exclusion.
+        let mut nearest: Vec<(u32, u16, u16, String)> = Vec::new();
+        for _ in 0..64 {
+            let found = self.dex_files.iter().find_map(|dex| {
+                let def = dex.find_class(&current)?;
+                let superclass = if def.superclass_idx == u32::MAX {
+                    None
+                } else {
+                    dex.get_type_name(def.superclass_idx).map(|name| name.to_string())
+                };
+
+                let mut candidates = Vec::new();
+                for method in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
+                    if let Some((_, name, _)) = dex.get_method(method.method_idx) {
+                        if name == method_name {
+                            if let Some(code) = &method.code {
+                                candidates.push((method.access_flags, code.registers_size, code.ins_size, code.debug_info_off));
+                            }
+                        }
+                    }
+                }
+
+                Some((superclass, candidates))
+            });
+
+            let Some((superclass, candidates)) = found else {
+                break;
+            };
+
+            if debug_info_off != 0 {
+                if let Some(&(flags, registers_size, ins_size, _)) = candidates.iter().find(|candidate| candidate.3 == debug_info_off) {
+                    return self.sync_entry(entry, flags, registers_size, ins_size, &current);
+                }
+            } else if !candidates.is_empty() {
+                nearest = candidates.into_iter().map(|(flags, registers_size, ins_size, _)| (flags, registers_size, ins_size, current.clone())).collect();
+                break;
+            }
+
+            if nearest.is_empty() && !candidates.is_empty() {
+                nearest = candidates.into_iter().map(|(flags, registers_size, ins_size, _)| (flags, registers_size, ins_size, current.clone())).collect();
+            }
+
+            match superclass {
+                Some(superclass) if superclass != current => current = superclass,
+                _ => break,
+            }
+        }
+
+        if let Some((flags, registers_size, ins_size, declaring)) = nearest.iter().find(|candidate| candidate.0 & 0x0020 != 0 && candidate.0 & 0x0008 == 0).cloned() {
+            return self.sync_entry(entry, flags, registers_size, ins_size, &declaring);
+        }
+
+        if let Some((flags, registers_size, ins_size, declaring)) = nearest.iter().find(|candidate| candidate.0 & 0x0020 != 0).cloned() {
+            return self.sync_entry(entry, flags, registers_size, ins_size, &declaring);
+        }
+
+        entry
+    }
+
+    fn sync_entry(&mut self, mut entry: SyncMethodEntry, flags: u32, registers_size: u16, ins_size: u16, declaring: &str) -> SyncMethodEntry {
+        if flags & 0x0020 == 0 {
+            return entry;
+        }
+
+        if flags & 0x0008 != 0 {
+            entry.kind = 2;
+            entry.class_object = self.get_or_create_class_object(declaring);
+        } else if ins_size > 0 && registers_size >= ins_size {
+            entry.kind = 1;
+            entry.this_reg = registers_size - ins_size;
+        }
+
+        entry
     }
 
     pub fn push_frame(&mut self, class_name: &str, method_name: &str, debug_info_off: u32, reg_ptr: usize, reg_len: usize) {
@@ -5372,6 +5552,12 @@ impl Vm {
 
     #[inline(always)]
     pub fn pop_frame(&mut self) {
+        if let Some(target) = self.sync_frame_monitors.pop() {
+            if target != 0 {
+                self.monitor_exit(target);
+            }
+        }
+
         let len = self.call_stack.len();
         if len != 0 {
             // SAFETY: CallStackFrame is Copy with no Drop, so truncating the length drops nothing.
@@ -5632,6 +5818,46 @@ impl Vm {
         for d in &self.dex_files {
             for cell in &d.static_field_slots {
                 cell.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+
+        for entry in self.sync_method_cache.iter_mut() {
+            *entry = SyncMethodEntry::default();
+        }
+
+        // Synchronized dex methods lock in push_frame_info, which the
+        // frameless tiny path bypasses. Exclude them from tiny plans
+        // for this cache generation so every activation takes the
+        // frame path. Recomputed on every add_dex because the cache
+        // tag moves; a dex shared across Vm instances is already
+        // outside the supported embedding contract.
+        self.has_synchronized_methods = false;
+        for d in &self.dex_files {
+            for def in &d.class_defs {
+                for method in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
+                    if method.access_flags & 0x0020 == 0 {
+                        continue;
+                    }
+
+                    if let Some((_, name, _)) = d.get_method(method.method_idx) {
+                        if name == "<init>" || name == "<clinit>" {
+                            continue;
+                        }
+                    }
+
+                    if let Some(code) = &method.code {
+                        self.has_synchronized_methods = true;
+                        let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns, code.registers_size));
+                        pre.tiny_plan.store(crate::opcode::TinyPlan {
+                            generation: self.cache_tag,
+                            supported: false,
+                            bucket: 0,
+                            start: 0,
+                            shape: 0,
+                            slots: [u32::MAX; 16],
+                        });
+                    }
+                }
             }
         }
     }
