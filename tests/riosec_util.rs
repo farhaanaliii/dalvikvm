@@ -72,3 +72,26 @@ fn riosec_base64_invalid_decode() {
     let res = invoke_native(&mut vm, "java/util/Base64$Decoder", "decode", "[BL", None, false, &[decoder, bad]);
     assert!(res.unwrap_err().contains("IllegalArgumentException"));
 }
+
+#[test]
+fn riosec_util_negative_sizes_and_bitset() {
+    let mut vm = Vm::new();
+    let arr = byte_array(&mut vm, b"abc");
+
+    let bad_copy = invoke_native(&mut vm, "java/util/Arrays", "copyOf", "[B[BI", None, true, &[arr, u32::MAX]);
+    assert!(bad_copy.unwrap_err().contains("NegativeArraySizeException"));
+
+    let obj = vm.heap.alloc_string("x");
+    let bad_copies = invoke_native(&mut vm, "java/util/Collections", "nCopies", "LIL", None, true, &[u32::MAX, obj]);
+    assert!(bad_copies.is_err());
+
+    let bitset = instance(&mut vm, "Ljava/util/BitSet;");
+    invoke_native(&mut vm, "java/util/BitSet", "<init>", "V", None, false, &[bitset]).unwrap();
+
+    let bad_set = invoke_native(&mut vm, "java/util/BitSet", "set", "VI", None, false, &[bitset, u32::MAX]);
+    assert!(bad_set.is_err());
+
+    let tz_name = vm.heap.alloc_string("GMT+12é");
+    let tz = invoke_native(&mut vm, "java/util/TimeZone", "getTimeZone", "LL", None, true, &[tz_name]);
+    assert!(tz.is_ok());
+}

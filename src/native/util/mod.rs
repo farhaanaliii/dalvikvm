@@ -1045,6 +1045,10 @@ fn tz_parse(id: &str) -> (i32, String) {
                 (1i64, rest)
             };
 
+            if !digits.bytes().all(|b| b.is_ascii_digit() || b == b':') {
+                return (0, "GMT".to_string());
+            }
+
             let (hh, mm) = if let Some((h, m)) = digits.split_once(':') {
                 (h.parse::<i64>().unwrap_or(-1), m.parse::<i64>().unwrap_or(-1))
             } else if digits.len() >= 4 {
@@ -1053,8 +1057,9 @@ fn tz_parse(id: &str) -> (i32, String) {
                 (digits.parse::<i64>().unwrap_or(-1), 0)
             };
 
-            if hh >= 0 && mm >= 0 {
-                return ((sign * (hh * 3600000 + mm * 60000)) as i32, id.to_string());
+            if (0..=23).contains(&hh) && (0..=59).contains(&mm) {
+                let offset = sign.checked_mul(hh * 3600000 + mm * 60000).unwrap_or(0);
+                return (offset as i32, id.to_string());
             }
         }
     }
@@ -7252,6 +7257,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/util/BitSet", "get") => {
             let this_id = ctx.this();
+            if (ctx.arg(1) as i32) < 0 {
+                return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+            }
+
             let bit_idx = ctx.arg(1) as usize;
             let word_idx = bit_idx / 32;
             let bit_off = bit_idx % 32;
@@ -7267,6 +7276,22 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/util/BitSet", "set") => {
             let this_id = ctx.this();
+            if (ctx.arg(1) as i32) < 0 {
+                return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+            }
+
+            if ctx.args.len() == 3 && ctx.sig.map(|s| s.contains("(II)")).unwrap_or(false) {
+                let from = ctx.arg(1) as i32;
+                let to = ctx.arg(2) as i32;
+                if to < from {
+                    return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+                }
+
+                if to as i64 - from as i64 > 16 * 1024 * 1024 {
+                    return Some(Err("java.lang.OutOfMemoryError: BitSet range too large".to_string()));
+                }
+            }
+
             if ctx.args.len() == 2 {
                 let bit_idx = ctx.arg(1) as usize;
                 let word_idx = bit_idx / 32;
@@ -8832,7 +8857,16 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         }
 
         ("java/util/Collections", "nCopies") => {
-            let n = ctx.this() as usize;
+            let n_i32 = ctx.this() as i32;
+            if n_i32 < 0 {
+                return Some(Err("java.lang.IllegalArgumentException".to_string()));
+            }
+
+            if n_i32 > 16 * 1024 * 1024 {
+                return Some(Err("java.lang.OutOfMemoryError: nCopies too large".to_string()));
+            }
+
+            let n = n_i32 as usize;
             let obj_id = ctx.arg(1);
             let mut fields = crate::vm::InstanceFields::default();
 
@@ -9700,7 +9734,16 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/util/Arrays", "copyOf") => {
             let src_id = ctx.this();
-            let new_len = ctx.arg(1) as usize;
+            let new_len_i32 = ctx.arg(1) as i32;
+            if new_len_i32 < 0 {
+                return Some(Err("java.lang.NegativeArraySizeException".to_string()));
+            }
+
+            if new_len_i32 > 128 * 1024 * 1024 {
+                return Some(Err("java.lang.OutOfMemoryError: copy too large".to_string()));
+            }
+
+            let new_len = new_len_i32 as usize;
             let new_arr = match ctx.vm.heap.get(src_id) {
                 Some(DalvikObject::Array { element_type, data }) => {
                     let elem_type = *element_type;

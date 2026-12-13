@@ -581,7 +581,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 };
 
                 let (pos, count) = if ctx.args.len() >= 4 {
-                    (ctx.args[2], ctx.args[2] + ctx.args[3])
+                    let off = (ctx.args[2] as i32).max(0) as u32;
+                    let len = (ctx.args[3] as i32).max(0) as u32;
+                    let pos = off.min(total);
+                    let count = pos.saturating_add(len).min(total);
+
+                    (pos, count)
                 } else {
                     (0, total)
                 };
@@ -655,11 +660,18 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 let off = ctx.args[2] as usize;
                 let len = ctx.args[3] as usize;
 
+                let total = match ctx.vm.heap.get(arr_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                };
+
+                let (off, len) = match check_stream_range(off as u32, len as u32, total) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+
                 match ctx.vm.heap.get(arr_id) {
-                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
-                        let end = (off + len).min(b.len());
-                        if off < b.len() { b[off..end].to_vec() } else { Vec::new() }
-                    }
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b[off..off + len].to_vec(),
                     _ => Vec::new(),
                 }
             } else if ctx.args.len() == 3 {
@@ -1070,11 +1082,19 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 let arr_id = ctx.args[1];
                 let off = ctx.args[2] as usize;
                 let len = ctx.args[3] as usize;
+                let total = match ctx.vm.heap.get(arr_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                };
+
+                let (off, len) = match check_stream_range(off as u32, len as u32, total) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+
                 let bytes: Vec<u8> = match ctx.vm.heap.get(arr_id) {
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
-                        let end = (off + len).min(b.len());
-
-                        if off < b.len() { b[off..end].iter().map(|&x| x as u8).collect() } else { Vec::new() }
+                        b[off..off + len].iter().map(|&x| x as u8).collect()
                     }
                     _ => Vec::new(),
                 };

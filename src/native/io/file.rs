@@ -188,6 +188,23 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             let pos = field_u32(ctx, this_id, "pos") as u64 | ((field_u32(ctx, this_id, "pos_hi") as u64) << 32);
+            if ctx.args.len() == 2 && ctx.shorty == "VI" {
+                let byte = ctx.arg(1) as u8;
+                use std::io::{Seek, Write};
+                match ctx.vm.open_files.get_mut(&this_id) {
+                    Some(file) => {
+                        if let Err(e) = file.seek(std::io::SeekFrom::Start(pos)).and_then(|_| file.write_all(&[byte])) {
+                            return Some(Err(format!("java.io.IOException: {}", e)));
+                        }
+                    }
+                    None => return Some(Err("java.io.IOException: Stream closed".to_string())),
+                }
+
+                set_field(ctx, this_id, "pos", ((pos + 1) & 0xffffffff) as u32);
+                set_field(ctx, this_id, "pos_hi", ((pos + 1) >> 32) as u32);
+                return Some(Ok(None));
+            }
+
             let bytes_id = ctx.arg(1);
             let total = match ctx.vm.heap.get(bytes_id) {
                 Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),

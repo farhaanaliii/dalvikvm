@@ -139,3 +139,27 @@ fn riosec_wrapper_close_and_baos_bounds() {
     let bad = invoke_native(&mut vm, "java/io/ByteArrayOutputStream", "write", "V[BII", None, false, &[baos, src, 99, 1]);
     assert!(bad.is_err());
 }
+
+#[test]
+fn riosec_bais_count_clamped_and_raf_write_int() {
+    let mut vm = Vm::new();
+    let buf = byte_array(&mut vm, b"hi");
+    let bais = instance(&mut vm, "Ljava/io/ByteArrayInputStream;", &[]);
+
+    invoke_native(&mut vm, "java/io/ByteArrayInputStream", "<init>", "V[BII", None, false, &[bais, buf, 0, 100]).unwrap();
+    let avail = invoke_native(&mut vm, "java/io/ByteArrayInputStream", "available", "I", None, false, &[bais]).unwrap().unwrap();
+    assert_eq!(avail, 2);
+
+    let path = temp_path("raf-int.bin");
+    std::fs::write(&path, b"").unwrap();
+    let raf = instance(&mut vm, "Ljava/io/RandomAccessFile;", &[]);
+    let path_id = vm.heap.alloc_string(&path.to_string_lossy());
+    let mode_id = vm.heap.alloc_string("rw");
+
+    invoke_native(&mut vm, "java/io/RandomAccessFile", "<init>", "VLL", None, false, &[raf, path_id, mode_id]).unwrap();
+    invoke_native(&mut vm, "java/io/RandomAccessFile", "write", "VI", None, false, &[raf, 0x41]).unwrap();
+    invoke_native(&mut vm, "java/io/RandomAccessFile", "close", "V", None, false, &[raf]).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"A");
+
+    std::fs::remove_file(path).ok();
+}
