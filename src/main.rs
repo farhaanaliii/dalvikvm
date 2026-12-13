@@ -147,6 +147,20 @@ fn parse_size(s: &str) -> Option<usize> {
     }
 }
 
+const MAX_ARCHIVE_ENTRIES: usize = 100_000;
+const MAX_DEX_ENTRIES: usize = 1_024;
+const MAX_DEX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_TOTAL_DEX_BYTES: u64 = 512 * 1024 * 1024;
+
+fn read_capped_file(path: &Path, label: &str) -> Result<Vec<u8>, String> {
+    let size = fs::metadata(path).map_err(|e| format!("Failed to stat '{}': {}", label, e))?.len();
+    if size > MAX_DEX_ENTRY_BYTES {
+        return Err(format!("Dex file '{}' is {} bytes, over the {} byte limit", label, size, MAX_DEX_ENTRY_BYTES));
+    }
+
+    fs::read(path).map_err(|e| format!("Failed to read '{}': {}", label, e))
+}
+
 fn load_dex_from_path(path_str: &str, verbose: bool) -> Result<Vec<Arc<DexFile>>, String> {
     let path = Path::new(path_str);
     if !path.exists() {
@@ -160,8 +174,11 @@ fn load_dex_from_path(path_str: &str, verbose: bool) -> Result<Vec<Arc<DexFile>>
         if data.starts_with(b"PK\x03\x04") {
             let cursor = std::io::Cursor::new(&data);
             let mut archive = zip::ZipArchive::new(cursor).map_err(|e| format!("Invalid zip archive '{}': {}", path_str, e))?;
-            let mut dex_names = Vec::new();
+            if archive.len() > MAX_ARCHIVE_ENTRIES {
+                return Err(format!("Archive '{}' has {} entries, over the {} entry limit", path_str, archive.len(), MAX_ARCHIVE_ENTRIES));
+            }
 
+            let mut dex_names = Vec::new();
             for i in 0..archive.len() {
                 let zip_file = archive.by_index(i).map_err(|e| format!("Zip entry error: {}", e))?;
                 let name = zip_file.name().to_string();
@@ -171,15 +188,33 @@ fn load_dex_from_path(path_str: &str, verbose: bool) -> Result<Vec<Arc<DexFile>>
             }
 
             dex_names.sort();
+            dex_names.dedup();
 
             if dex_names.is_empty() {
                 return Err(format!("No .dex files found inside archive '{}'", path_str));
             }
 
+            if dex_names.len() > MAX_DEX_ENTRIES {
+                return Err(format!("Archive '{}' has {} dex entries, over the {} dex entry limit", path_str, dex_names.len(), MAX_DEX_ENTRIES));
+            }
+
+            let mut total_dex_bytes: u64 = 0;
             for name in dex_names {
                 let mut zip_file = archive.by_name(&name).map_err(|e| format!("Zip entry error: {}", e))?;
+                if zip_file.size() > MAX_DEX_ENTRY_BYTES {
+                    return Err(format!("Dex entry '{}' in '{}' is {} bytes, over the {} byte limit", name, path_str, zip_file.size(), MAX_DEX_ENTRY_BYTES));
+                }
+
+                total_dex_bytes += zip_file.size();
+                if total_dex_bytes > MAX_TOTAL_DEX_BYTES {
+                    return Err(format!("Dex entries in '{}' total over the {} byte limit", path_str, MAX_TOTAL_DEX_BYTES));
+                }
+
                 let mut buf = Vec::new();
-                zip_file.read_to_end(&mut buf).map_err(|e| format!("Failed to read '{}' in '{}': {}", name, path_str, e))?;
+                zip_file.by_ref().take(MAX_DEX_ENTRY_BYTES + 1).read_to_end(&mut buf).map_err(|e| format!("Failed to read '{}' in '{}': {}", name, path_str, e))?;
+                if buf.len() as u64 > MAX_DEX_ENTRY_BYTES {
+                    return Err(format!("Dex entry '{}' in '{}' expands over the {} byte limit", name, path_str, MAX_DEX_ENTRY_BYTES));
+                }
 
                 let dex = DexFile::parse(&buf)?;
 
@@ -190,6 +225,10 @@ fn load_dex_from_path(path_str: &str, verbose: bool) -> Result<Vec<Arc<DexFile>>
                 result.push(Arc::new(dex));
             }
         } else {
+            if data.len() as u64 > MAX_DEX_ENTRY_BYTES {
+                return Err(format!("Dex file '{}' is {} bytes, over the {} byte limit", path_str, data.len(), MAX_DEX_ENTRY_BYTES));
+            }
+
             let dex = DexFile::parse(&data)?;
             if verbose {
                 eprintln!("[Loaded {}]", path.display());
@@ -198,11 +237,21 @@ fn load_dex_from_path(path_str: &str, verbose: bool) -> Result<Vec<Arc<DexFile>>
             result.push(Arc::new(dex));
         }
     } else if path.is_dir() {
+        let mut total_dex_bytes: u64 = 0;
         for entry in fs::read_dir(path).map_err(|e| format!("Failed to read directory '{}': {}", path_str, e))? {
             let entry = entry.map_err(|e| e.to_string())?;
             let p = entry.path();
             if p.is_file() && p.extension().map_or(false, |ext| ext.eq_ignore_ascii_case("dex")) {
-                let data = fs::read(&p).map_err(|e| format!("Failed to read '{}': {}", p.display(), e))?;
+                if result.len() >= MAX_DEX_ENTRIES {
+                    return Err(format!("Directory '{}' has over {} dex files", path_str, MAX_DEX_ENTRIES));
+                }
+
+                let data = read_capped_file(&p, &p.display().to_string())?;
+                total_dex_bytes += data.len() as u64;
+                if total_dex_bytes > MAX_TOTAL_DEX_BYTES {
+                    return Err(format!("Dex files in '{}' total over the {} byte limit", path_str, MAX_TOTAL_DEX_BYTES));
+                }
+
                 let dex = DexFile::parse(&data)?;
                 if verbose {
                     eprintln!("[Loaded {}]", p.display());
