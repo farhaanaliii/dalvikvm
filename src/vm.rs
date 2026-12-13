@@ -187,6 +187,16 @@ pub fn unmodifiable_list_class_id() -> u32 {
     *ID.get_or_init(|| intern_class_id("Ljava/util/Collections$UnmodifiableList;"))
 }
 
+pub fn iterator_class_name() -> &'static str {
+    static NAME: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    *NAME.get_or_init(|| intern_class_name("Ljava/util/Iterator;"))
+}
+
+pub fn unmodifiable_list_class_name() -> &'static str {
+    static NAME: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    *NAME.get_or_init(|| intern_class_name("Ljava/util/Collections$UnmodifiableList;"))
+}
+
 pub fn string_class_id() -> u32 {
     static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *ID.get_or_init(|| intern_class_id("Ljava/lang/String;"))
@@ -845,13 +855,7 @@ impl InstanceFields {
     }
 
     pub fn wrapper(low: u32, high: Option<u32>) -> Self {
-        let mut fields = Self::default();
-        fields.layout = Some(Self::wrapper_layout(high.is_some()));
-        fields.set_declared(0, low);
-        if let Some(high) = high {
-            fields.set_declared(1, high);
-        }
-        fields
+        Self { declared: DeclaredSlots::Inline { buf: [low, high.unwrap_or(0), 0, 0, 0, 0, 0], len: if high.is_some() { 2 } else { 1 } }, extra: ExtraFields::Empty, layout: Some(Self::wrapper_layout(high.is_some())), coll: None }
     }
 
     fn iterator_layout() -> &'static FieldLayout {
@@ -868,14 +872,27 @@ impl InstanceFields {
     }
 
     pub fn iterator(target: u32, cursor: u32, delegate: u32, unmodifiable: bool) -> Self {
-        let mut fields = Self::default();
-        fields.layout = Some(Self::iterator_layout());
-        fields.set_declared(0, target);
-        fields.set_declared(1, cursor);
-        fields.set_declared(2, u32::MAX);
-        fields.set_declared(3, delegate);
-        fields.set_declared(4, unmodifiable as u32);
-        fields
+        Self { declared: DeclaredSlots::Inline { buf: [target, cursor, u32::MAX, delegate, unmodifiable as u32, 0, 0], len: 5 }, extra: ExtraFields::Empty, layout: Some(Self::iterator_layout()), coll: None }
+    }
+
+    #[inline(always)]
+    pub fn view_target(&self) -> Option<u32> {
+        if let Some(layout) = self.layout {
+            if std::ptr::eq(layout, Self::view_layout()) {
+                return self.declared.get_fast(0).filter(|&t| t != 0);
+            }
+        }
+        self.get("_view_of").copied().filter(|&t| t != 0)
+    }
+
+    #[inline(always)]
+    pub fn view_unmodifiable(&self) -> bool {
+        if let Some(layout) = self.layout {
+            if std::ptr::eq(layout, Self::view_layout()) {
+                return self.declared.get_fast(1).unwrap_or(0) != 0;
+            }
+        }
+        self.get("_unmodifiable").copied().unwrap_or(0) != 0
     }
 
     #[inline(always)]
@@ -937,20 +954,11 @@ impl InstanceFields {
     }
 
     pub fn view(target: u32, unmodifiable: bool) -> Self {
-        let mut fields = Self::default();
-        fields.layout = Some(Self::view_layout());
-        fields.set_declared(0, target);
-        fields.set_declared(1, unmodifiable as u32);
-        fields
+        Self { declared: DeclaredSlots::Inline { buf: [target, unmodifiable as u32, 0, 0, 0, 0, 0], len: 2 }, extra: ExtraFields::Empty, layout: Some(Self::view_layout()), coll: None }
     }
 
     pub fn entry(key: u32, value: u32, map_id: u32) -> Self {
-        let mut fields = Self::default();
-        fields.layout = Some(Self::entry_layout());
-        fields.set_declared(0, key);
-        fields.set_declared(1, value);
-        fields.set_declared(2, map_id);
-        fields
+        Self { declared: DeclaredSlots::Inline { buf: [key, value, map_id, 0, 0, 0, 0], len: 3 }, extra: ExtraFields::Empty, layout: Some(Self::entry_layout()), coll: None }
     }
 
     pub fn init_entry(&mut self, key: u32, value: u32) {
@@ -1503,7 +1511,7 @@ impl Heap {
             return self.empty_iterator_id;
         }
         let id = self.alloc_with_class_id(DalvikObject::Instance {
-            class_name: intern_class_name("Ljava/util/Iterator;"),
+            class_name: iterator_class_name(),
             fields: InstanceFields::iterator(0, 0, 0, true),
         }, iterator_class_id());
         self.empty_iterator_id = id;
