@@ -3317,6 +3317,38 @@ fn intern_hash(s: &str) -> u64 {
     hash
 }
 
+// State for one java.util.concurrent.locks.ReentrantLock (or a Lock
+// view object), keyed by the lock object's heap id in the Vm. Keeping
+// it out of guest-visible fields means a forged field write or a
+// repeated constructor call cannot reset ownership and break mutual
+// exclusion. Waiters are (host thread key, guest Thread object id).
+#[derive(Default)]
+pub(crate) struct ReentrantLockState {
+    pub(crate) owner_key: u64,
+    pub(crate) owner_thread: ObjectId,
+    pub(crate) hold_count: u32,
+    pub(crate) fair: bool,
+    pub(crate) waiters: VecDeque<(u64, ObjectId)>,
+}
+
+pub(crate) struct ConditionWaiter {
+    pub(crate) key: u64,
+    pub(crate) thread: ObjectId,
+    pub(crate) blocker: Arc<crate::threading::Blocker>,
+}
+
+pub(crate) struct ConditionState {
+    pub(crate) lock_id: ObjectId,
+    pub(crate) waiters: VecDeque<ConditionWaiter>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConditionOutcome {
+    Signalled,
+    Timeout,
+    Interrupted,
+}
+
 pub struct Vm {
     pub(crate) cache_tag: u64,
     pub(crate) field_epoch: u32,
@@ -3367,6 +3399,8 @@ pub struct Vm {
     pub(crate) monitors: FastHashMap<ObjectId, (u64, u32)>,
     pub(crate) monitor_waiters: FastHashMap<ObjectId, VecDeque<u64>>,
     pub(crate) wait_sets: FastHashMap<ObjectId, VecDeque<Arc<crate::threading::Blocker>>>,
+    pub(crate) reentrant_locks: FastHashMap<ObjectId, ReentrantLockState>,
+    pub(crate) condition_states: FastHashMap<ObjectId, ConditionState>,
     pub(crate) thread_blockers: FastHashMap<ObjectId, Arc<crate::threading::Blocker>>,
     pub(crate) weak_refs: Vec<ObjectId>,
     pub execution_budget: Option<u64>,
@@ -3682,6 +3716,33 @@ pub fn native_method_overloads(clean_class: &str, method_name: &str) -> Option<(
 
         ("java/security/MessageDigest", "digest") => (false, &["()[B", "([B)[B", "([BII)I"][..]),
         ("java/security/MessageDigest", "update") => (false, &["(B)V", "([B)V", "([BII)V", "(Ljava/nio/ByteBuffer;)V"][..]),
+
+        ("java/util/concurrent/locks/ReentrantLock", "<init>") => (false, &["()V", "(Z)V"][..]),
+        ("java/util/concurrent/locks/ReentrantLock", "lock") | ("java/util/concurrent/locks/ReentrantLock", "unlock") | ("java/util/concurrent/locks/ReentrantLock", "lockInterruptibly") => (false, &["()V"][..]),
+        ("java/util/concurrent/locks/ReentrantLock", "tryLock") => (false, &["()Z", "(JLjava/util/concurrent/TimeUnit;)Z"][..]),
+        ("java/util/concurrent/locks/ReentrantLock", "newCondition") => (false, &["()Ljava/util/concurrent/locks/Condition;"][..]),
+        ("java/util/concurrent/locks/ReentrantLock", "getHoldCount") | ("java/util/concurrent/locks/ReentrantLock", "getQueueLength") => (false, &["()I"][..]),
+        ("java/util/concurrent/locks/ReentrantLock", "getWaitQueueLength") => (false, &["(Ljava/util/concurrent/locks/Condition;)I"][..]),
+        ("java/util/concurrent/locks/ReentrantLock", "isHeldByCurrentThread") | ("java/util/concurrent/locks/ReentrantLock", "isLocked") | ("java/util/concurrent/locks/ReentrantLock", "isFair") | ("java/util/concurrent/locks/ReentrantLock", "hasQueuedThreads") => (false, &["()Z"][..]),
+        ("java/util/concurrent/locks/ReentrantLock", "hasQueuedThread") => (false, &["(Ljava/lang/Thread;)Z"][..]),
+        ("java/util/concurrent/locks/ReentrantLock", "hasWaiters") => (false, &["(Ljava/util/concurrent/locks/Condition;)Z"][..]),
+        ("java/util/concurrent/locks/ReentrantLock", "getOwner") => (false, &["()Ljava/lang/Thread;"][..]),
+        ("java/util/concurrent/locks/ReentrantLock", "getQueuedThreads") => (false, &["()Ljava/util/Collection;"][..]),
+        ("java/util/concurrent/locks/ReentrantLock", "getWaitingThreads") => (false, &["(Ljava/util/concurrent/locks/Condition;)Ljava/util/Collection;"][..]),
+        ("java/util/concurrent/locks/ReentrantLock", "toString") => (false, &["()Ljava/lang/String;"][..]),
+
+        ("java/util/concurrent/locks/Lock", "lock") | ("java/util/concurrent/locks/Lock", "unlock") | ("java/util/concurrent/locks/Lock", "lockInterruptibly") => (false, &["()V"][..]),
+        ("java/util/concurrent/locks/Lock", "tryLock") => (false, &["()Z", "(JLjava/util/concurrent/TimeUnit;)Z"][..]),
+        ("java/util/concurrent/locks/Lock", "newCondition") => (false, &["()Ljava/util/concurrent/locks/Condition;"][..]),
+
+        ("java/util/concurrent/locks/Condition", "await") => (false, &["()V", "(JLjava/util/concurrent/TimeUnit;)Z"][..]),
+        ("java/util/concurrent/locks/Condition", "awaitUninterruptibly") | ("java/util/concurrent/locks/Condition", "signal") | ("java/util/concurrent/locks/Condition", "signalAll") => (false, &["()V"][..]),
+        ("java/util/concurrent/locks/Condition", "awaitNanos") => (false, &["(J)J"][..]),
+        ("java/util/concurrent/locks/Condition", "awaitUntil") => (false, &["(Ljava/util/Date;)Z"][..]),
+        ("java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject", "await") => (false, &["()V", "(JLjava/util/concurrent/TimeUnit;)Z"][..]),
+        ("java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject", "awaitUninterruptibly") | ("java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject", "signal") | ("java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject", "signalAll") => (false, &["()V"][..]),
+        ("java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject", "awaitNanos") => (false, &["(J)J"][..]),
+        ("java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject", "awaitUntil") => (false, &["(Ljava/util/Date;)Z"][..]),
 
         _ => return None,
     };
@@ -4036,6 +4097,8 @@ impl Vm {
             monitors: FastHashMap::default(),
             monitor_waiters: FastHashMap::default(),
             wait_sets: FastHashMap::default(),
+            reentrant_locks: FastHashMap::default(),
+            condition_states: FastHashMap::default(),
             thread_blockers: FastHashMap::default(),
             weak_refs: Vec::new(),
             execution_budget: None,
@@ -4326,6 +4389,335 @@ impl Vm {
         Ok(())
     }
 
+    // ReentrantLock semantics. Acquisition polls like monitor_enter:
+    // the GIL serializes state checks, and a contended thread
+    // releases the GIL while sleeping so the owner can unlock. A
+    // fair lock serves its waiter queue in arrival order. A nonfair
+    // lock lets a newly arriving thread barge ahead of queued
+    // waiters, matching the JDK, while queued waiters themselves are
+    // served head first. tryLock barges even on a fair lock, also
+    // matching the JDK; timed tryLock honors fairness.
+    pub fn init_reentrant_lock(&mut self, id: ObjectId, fair: bool) {
+        let state = self.reentrant_locks.entry(id).or_default();
+        if state.owner_key != 0 || !state.waiters.is_empty() {
+            return;
+        }
+
+        state.fair = fair;
+        state.owner_thread = 0;
+        state.hold_count = 0;
+    }
+
+    fn try_acquire_lock(&mut self, id: ObjectId, thread: ObjectId, barging: bool, fresh_hold_count: u32) -> Result<bool, String> {
+        let key = crate::threading::thread_key();
+        let state = self.reentrant_locks.entry(id).or_default();
+        if state.owner_key == key {
+            let next = state.hold_count.checked_add(fresh_hold_count).filter(|count| *count <= i32::MAX as u32);
+            match next {
+                Some(count) => state.hold_count = count,
+                None => return Err("java.lang.Error: Maximum lock count exceeded".to_string()),
+            }
+
+            return Ok(true);
+        }
+
+        if state.owner_key != 0 {
+            return Ok(false);
+        }
+
+        let queued = state.waiters.iter().any(|(waiter_key, _)| *waiter_key == key);
+        let head = state.waiters.front().map_or(true, |(waiter_key, _)| *waiter_key == key);
+        if !head && !(barging && !queued) {
+            return Ok(false);
+        }
+
+        state.waiters.retain(|(waiter_key, _)| *waiter_key != key);
+        state.owner_key = key;
+        state.owner_thread = thread;
+        state.hold_count = fresh_hold_count;
+
+        Ok(true)
+    }
+
+    fn enqueue_lock_waiter(&mut self, id: ObjectId, key: u64, thread: ObjectId) {
+        let state = self.reentrant_locks.entry(id).or_default();
+        if !state.waiters.iter().any(|(waiter_key, _)| *waiter_key == key) {
+            state.waiters.push_back((key, thread));
+        }
+    }
+
+    fn dequeue_lock_waiter(&mut self, id: ObjectId, key: u64) {
+        if let Some(state) = self.reentrant_locks.get_mut(&id) {
+            state.waiters.retain(|(waiter_key, _)| *waiter_key != key);
+        }
+    }
+
+    fn lock_is_fair_state(&self, id: ObjectId) -> bool {
+        self.reentrant_locks.get(&id).map_or(false, |state| state.fair)
+    }
+
+    // Shared acquisition loop. An interruptible acquisition checks
+    // the interrupted flag before the first attempt, so it throws
+    // without acquiring even a free lock, and again after each park,
+    // clearing the flag as InterruptedException requires. An
+    // uninterruptible acquisition never touches the flag, so an
+    // interrupt delivered while waiting stays set after lock()
+    // returns, matching the JDK.
+    pub fn acquire_reentrant_lock(&mut self, id: ObjectId, interruptible: bool, timeout: Option<std::time::Duration>) -> Result<bool, String> {
+        let thread = self.current_thread_object();
+        let key = crate::threading::thread_key();
+        if interruptible && self.take_interrupted(thread) {
+            return Err("java.lang.InterruptedException".to_string());
+        }
+
+        let deadline = timeout.map(|duration| std::time::Instant::now() + duration);
+        loop {
+            let barging = !self.lock_is_fair_state(id);
+            if self.try_acquire_lock(id, thread, barging, 1)? {
+                return Ok(true);
+            }
+
+            if let Some(deadline) = deadline {
+                if std::time::Instant::now() >= deadline {
+                    self.dequeue_lock_waiter(id, key);
+                    return Ok(false);
+                }
+            }
+
+            self.enqueue_lock_waiter(id, key, thread);
+            let slice = match deadline {
+                Some(deadline) => deadline.saturating_duration_since(std::time::Instant::now()).min(std::time::Duration::from_millis(1)),
+                None => std::time::Duration::from_millis(1),
+            };
+
+            crate::threading::sleep_releasing(slice);
+            if interruptible && self.take_interrupted(thread) {
+                self.dequeue_lock_waiter(id, key);
+                return Err("java.lang.InterruptedException".to_string());
+            }
+        }
+    }
+
+    pub fn try_reentrant_lock(&mut self, id: ObjectId) -> Result<bool, String> {
+        let thread = self.current_thread_object();
+        self.try_acquire_lock(id, thread, true, 1)
+    }
+
+    pub fn unlock_reentrant_lock(&mut self, id: ObjectId) -> Result<(), String> {
+        let key = crate::threading::thread_key();
+        let state = match self.reentrant_locks.get_mut(&id) {
+            Some(state) if state.owner_key == key => state,
+            _ => return Err("java.lang.IllegalMonitorStateException: current thread is not owner".to_string()),
+        };
+
+        state.hold_count -= 1;
+        if state.hold_count == 0 {
+            state.owner_key = 0;
+            state.owner_thread = 0;
+        }
+
+        Ok(())
+    }
+
+    pub fn lock_hold_count(&self, id: ObjectId) -> u32 {
+        let key = crate::threading::thread_key();
+        match self.reentrant_locks.get(&id) {
+            Some(state) if state.owner_key == key => state.hold_count,
+            _ => 0,
+        }
+    }
+
+    pub fn lock_is_locked(&self, id: ObjectId) -> bool {
+        self.reentrant_locks.get(&id).map_or(false, |state| state.owner_key != 0)
+    }
+
+    pub fn lock_is_fair(&self, id: ObjectId) -> bool {
+        self.lock_is_fair_state(id)
+    }
+
+    pub fn lock_owner_thread(&self, id: ObjectId) -> ObjectId {
+        self.reentrant_locks.get(&id).map_or(0, |state| state.owner_thread)
+    }
+
+    pub fn lock_queue_length(&self, id: ObjectId) -> usize {
+        self.reentrant_locks.get(&id).map_or(0, |state| state.waiters.len())
+    }
+
+    pub fn lock_queued_threads(&self, id: ObjectId) -> Vec<ObjectId> {
+        match self.reentrant_locks.get(&id) {
+            Some(state) => state.waiters.iter().map(|(_, thread)| *thread).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    pub fn lock_has_queued_thread(&self, id: ObjectId, thread: ObjectId) -> bool {
+        self.reentrant_locks.get(&id).map_or(false, |state| state.waiters.iter().any(|(_, waiter)| *waiter == thread))
+    }
+
+    // Embedder budget abort cleanup, mirroring release_monitors: the
+    // aborted thread will never unlock, so its locks and queue
+    // tickets are dropped instead of wedging every later acquirer.
+    // Ordinary guest thread death does not do this; a lock leaked by
+    // a dead guest thread stays locked, as in Java.
+    pub fn release_reentrant_locks(&mut self) {
+        let key = crate::threading::thread_key();
+        for state in self.reentrant_locks.values_mut() {
+            if state.owner_key == key {
+                state.owner_key = 0;
+                state.owner_thread = 0;
+                state.hold_count = 0;
+            }
+
+            state.waiters.retain(|(waiter_key, _)| *waiter_key != key);
+        }
+
+        for state in self.condition_states.values_mut() {
+            state.waiters.retain(|waiter| waiter.key != key);
+        }
+    }
+
+    pub fn new_lock_condition(&mut self, lock_id: ObjectId) -> ObjectId {
+        let mut fields = FastHashMap::default();
+        fields.insert("_lock".to_string(), lock_id);
+        let condition_id = self.heap.alloc(DalvikObject::Instance {
+            class_name: intern_class_name("Ljava/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject;"),
+            fields: fields.into(),
+        });
+
+        self.condition_states.insert(condition_id, ConditionState { lock_id, waiters: VecDeque::new() });
+        condition_id
+    }
+
+    fn condition_lock_id(&self, condition_id: ObjectId) -> Option<ObjectId> {
+        self.condition_states.get(&condition_id).map(|state| state.lock_id)
+    }
+
+    pub fn condition_wait_queue_length(&self, lock_id: ObjectId, condition_id: ObjectId) -> Result<usize, String> {
+        match self.condition_states.get(&condition_id) {
+            Some(state) if state.lock_id == lock_id => Ok(state.waiters.len()),
+            _ => Err("java.lang.IllegalArgumentException: not owner".to_string()),
+        }
+    }
+
+    pub fn condition_waiting_threads(&self, lock_id: ObjectId, condition_id: ObjectId) -> Result<Vec<ObjectId>, String> {
+        match self.condition_states.get(&condition_id) {
+            Some(state) if state.lock_id == lock_id => Ok(state.waiters.iter().map(|waiter| waiter.thread).collect()),
+            _ => Err("java.lang.IllegalArgumentException: not owner".to_string()),
+        }
+    }
+
+    // Condition.await family: release the full hold count, park
+    // until signal, timeout, or interrupt, then reacquire with the
+    // same hold count before returning or throwing. A signal
+    // transfers the waiter into the lock queue at signal time, so
+    // fair ordering against later arrivals is preserved. An
+    // interrupt that arrives before the signal wins and throws
+    // after reacquisition with the flag cleared; an interrupt after
+    // the signal leaves the flag set and the await returns normally.
+    pub fn condition_await(&mut self, condition_id: ObjectId, timeout: Option<std::time::Duration>, interruptible: bool) -> Result<ConditionOutcome, String> {
+        let lock_id = match self.condition_lock_id(condition_id) {
+            Some(lock_id) => lock_id,
+            None => return Err("java.lang.IllegalMonitorStateException: current thread is not owner".to_string()),
+        };
+
+        let thread = self.current_thread_object();
+        let key = crate::threading::thread_key();
+        if interruptible && self.take_interrupted(thread) {
+            return Err("java.lang.InterruptedException".to_string());
+        }
+
+        let saved_hold_count = self.lock_hold_count(lock_id);
+        if saved_hold_count == 0 {
+            return Err("java.lang.IllegalMonitorStateException: current thread is not owner".to_string());
+        }
+
+        if let Some(state) = self.reentrant_locks.get_mut(&lock_id) {
+            state.owner_key = 0;
+            state.owner_thread = 0;
+            state.hold_count = 0;
+        }
+
+        // awaitUninterruptibly parks again after an interrupt wakeup
+        // with a fresh blocker, keeping its place in the condition
+        // queue and leaving the interrupted flag set. Every other
+        // await leaves the queue on the first wakeup.
+        let signalled = loop {
+            let blocker = crate::threading::Blocker::new();
+            if let Some(state) = self.condition_states.get_mut(&condition_id) {
+                match state.waiters.iter_mut().find(|waiter| waiter.key == key) {
+                    Some(waiter) => waiter.blocker = Arc::clone(&blocker),
+                    None => state.waiters.push_back(ConditionWaiter { key, thread, blocker: Arc::clone(&blocker) }),
+                }
+            }
+
+            self.thread_blockers.insert(thread, Arc::clone(&blocker));
+            blocker.block_releasing_gil(timeout);
+            self.thread_blockers.remove(&thread);
+
+            let signalled = match self.condition_states.get(&condition_id) {
+                Some(state) => !state.waiters.iter().any(|waiter| waiter.key == key),
+                None => true,
+            };
+
+            if signalled || interruptible {
+                break signalled;
+            }
+        };
+
+        if !signalled {
+            if let Some(state) = self.condition_states.get_mut(&condition_id) {
+                state.waiters.retain(|waiter| waiter.key != key);
+            }
+        }
+
+        loop {
+            let barging = !self.lock_is_fair_state(lock_id);
+            if self.try_acquire_lock(lock_id, thread, barging, saved_hold_count)? {
+                break;
+            }
+
+            self.enqueue_lock_waiter(lock_id, key, thread);
+            crate::threading::sleep_releasing(std::time::Duration::from_millis(1));
+        }
+
+        if signalled {
+            return Ok(ConditionOutcome::Signalled);
+        }
+
+        if interruptible && self.take_interrupted(thread) {
+            return Ok(ConditionOutcome::Interrupted);
+        }
+
+        Ok(ConditionOutcome::Timeout)
+    }
+
+    pub fn condition_signal(&mut self, condition_id: ObjectId, all: bool) -> Result<(), String> {
+        let lock_id = match self.condition_lock_id(condition_id) {
+            Some(lock_id) => lock_id,
+            None => return Err("java.lang.IllegalMonitorStateException: current thread is not owner".to_string()),
+        };
+
+        if self.lock_hold_count(lock_id) == 0 {
+            return Err("java.lang.IllegalMonitorStateException: current thread is not owner".to_string());
+        }
+
+        let mut woken: Vec<ConditionWaiter> = Vec::new();
+        if let Some(state) = self.condition_states.get_mut(&condition_id) {
+            if all {
+                woken.extend(state.waiters.drain(..));
+            } else if let Some(waiter) = state.waiters.pop_front() {
+                woken.push(waiter);
+            }
+        }
+
+        for waiter in woken {
+            self.enqueue_lock_waiter(lock_id, waiter.key, waiter.thread);
+            waiter.blocker.wake_notified();
+        }
+
+        Ok(())
+    }
+
     pub fn effective_max_heap_bytes(&self) -> usize {
         if self.max_heap_bytes == 0 {
             DEFAULT_MAX_HEAP_BYTES
@@ -4450,6 +4842,7 @@ impl Vm {
         self.budget_exceeded = true;
         self.call_stack.clear();
         self.release_monitors();
+        self.release_reentrant_locks();
         self.gc_suppress = 0;
         std::panic::panic_any(ExecutionBudgetExceeded { limit, steps: self.budget_steps });
     }
@@ -4550,6 +4943,31 @@ impl Vm {
         }
         for &id in self.wait_sets.keys() {
             push!(id, &mut stack, &mut marked);
+        }
+        // A locked or contended lock and a condition with waiters are
+        // roots, with their owner and waiter threads. An unlocked,
+        // uncontended lock is not rooted by its state entry, so
+        // unreachable locks still collect and their entries drop in
+        // the sweep retain below.
+        for (&id, state) in &self.reentrant_locks {
+            if state.owner_key != 0 || !state.waiters.is_empty() {
+                push!(id, &mut stack, &mut marked);
+            }
+
+            push!(state.owner_thread, &mut stack, &mut marked);
+            for &(_, thread) in &state.waiters {
+                push!(thread, &mut stack, &mut marked);
+            }
+        }
+        for (&id, state) in &self.condition_states {
+            if !state.waiters.is_empty() {
+                push!(id, &mut stack, &mut marked);
+                push!(state.lock_id, &mut stack, &mut marked);
+            }
+
+            for waiter in &state.waiters {
+                push!(waiter.thread, &mut stack, &mut marked);
+            }
         }
         for &id in self.thread_blockers.keys() {
             push!(id, &mut stack, &mut marked);
@@ -4795,6 +5213,8 @@ impl Vm {
             self.monitors.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
             self.monitor_waiters.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
             self.wait_sets.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
+            self.reentrant_locks.retain(|id, state| marked.get(*id as usize).copied().unwrap_or(false) || state.owner_key != 0 || !state.waiters.is_empty());
+            self.condition_states.retain(|id, state| marked.get(*id as usize).copied().unwrap_or(false) || !state.waiters.is_empty());
             self.thread_blockers.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
         }
         self.gc_mark_buf = marked;

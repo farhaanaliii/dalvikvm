@@ -388,6 +388,11 @@ pub(crate) fn native_parents(clean: &str) -> &'static [&'static str] {
         "java/util/SortedMap" => &["java/util/Map"],
         "java/util/NavigableMap" => &["java/util/SortedMap"],
 
+        "java/util/concurrent/locks/ReentrantLock" => &["java/util/concurrent/locks/AbstractQueuedSynchronizer", "java/util/concurrent/locks/Lock", "java/io/Serializable"],
+        "java/util/concurrent/locks/AbstractQueuedSynchronizer" => &["java/lang/Object", "java/io/Serializable"],
+        "java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject" => &["java/lang/Object", "java/util/concurrent/locks/Condition"],
+        "java/util/concurrent/locks/ReentrantReadWriteLock" => &["java/lang/Object", "java/util/concurrent/locks/ReadWriteLock", "java/io/Serializable"],
+
         "java/net/Inet4Address" | "java/net/Inet6Address" => &["java/net/InetAddress"],
         "java/net/InetAddress" => &["java/lang/Object", "java/io/Serializable"],
         "java/net/Socket" | "java/net/ServerSocket" => &["java/lang/Object", "java/io/Closeable"],
