@@ -1,6 +1,7 @@
 use base64::prelude::*;
 
 use crate::vm::{ArrayData, DalvikObject};
+
 use super::super::common::{to_i8_vec, to_u8_vec};
 use super::super::context::NativeContext;
 
@@ -42,16 +43,20 @@ fn encode_with_flags(ctx: &NativeContext, data: &[u8]) -> String {
     if !mime || encoded.len() <= 76 {
         return encoded;
     }
+
     let mut out = String::new();
     let mut i = 0;
+
     while i < encoded.len() {
         if i > 0 {
             out.push_str("\r\n");
         }
+
         let end = (i + 76).min(encoded.len());
         out.push_str(&encoded[i..end]);
         i = end;
     }
+
     out
 }
 
@@ -61,6 +66,7 @@ fn decode_with_flags(ctx: &NativeContext, data: &[u8]) -> Vec<u8> {
         let filtered: Vec<u8> = data.iter().copied().filter(|b| b.is_ascii_alphanumeric() || *b == b'+' || *b == b'/' || *b == b'=').collect();
         return encode_engine(false, true).decode(&filtered).unwrap_or_default();
     }
+
     encode_engine(url, pad)
         .decode(data)
         .or_else(|_| encode_engine(url, !pad).decode(data))
@@ -73,31 +79,39 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let id = make_codec(ctx, "Ljava/util/Base64$Encoder;", 0, 1, 0);
             Some(Ok(Some(id as u64)))
         }
+
         ("java/util/Base64", "getDecoder") => {
             let id = make_codec(ctx, "Ljava/util/Base64$Decoder;", 0, 1, 0);
             Some(Ok(Some(id as u64)))
         }
+
         ("java/util/Base64", "getUrlEncoder") => {
             let id = make_codec(ctx, "Ljava/util/Base64$Encoder;", 1, 1, 0);
             Some(Ok(Some(id as u64)))
         }
+
         ("java/util/Base64", "getUrlDecoder") => {
             let id = make_codec(ctx, "Ljava/util/Base64$Decoder;", 1, 1, 0);
             Some(Ok(Some(id as u64)))
         }
+
         ("java/util/Base64", "getMimeEncoder") => {
             let id = make_codec(ctx, "Ljava/util/Base64$Encoder;", 0, 1, 1);
             Some(Ok(Some(id as u64)))
         }
+
         ("java/util/Base64", "getMimeDecoder") => {
             let id = make_codec(ctx, "Ljava/util/Base64$Decoder;", 0, 1, 1);
             Some(Ok(Some(id as u64)))
         }
+
         ("java/util/Base64$Encoder", "withoutPadding") => {
             let (url, _, mime) = codec_flags(ctx);
             let id = make_codec(ctx, "Ljava/util/Base64$Encoder;", url as u32, 0, mime as u32);
+
             Some(Ok(Some(id as u64)))
         }
+
         ("java/util/logging/Logger", "getLogger") => {
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("name".to_string(), ctx.this());
@@ -105,8 +119,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 class_name: crate::vm::intern_class_name("Ljava/util/logging/Logger;"),
                 fields: fields.into(),
             });
+
             Some(Ok(Some(id as u64)))
         }
+
         ("java/util/logging/Logger", "log") => {
             let level_id = ctx.arg(1);
             let level_val = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(level_id) {
@@ -114,6 +130,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 0
             };
+
             if level_val >= 900 {
                 let name = match ctx.vm.heap.get(ctx.this()) {
                     Some(DalvikObject::Instance { fields, .. }) => fields
@@ -122,7 +139,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         .unwrap_or("?"),
                     _ => "?",
                 };
+
                 let msg_id = ctx.arg(2);
+
                 if let Some(mut msg) = ctx.vm.heap.get_string(msg_id).map(|s| s.to_string()) {
                     for i in 3..ctx.args.len() {
                         let param_id = ctx.arg(i);
@@ -134,13 +153,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         } else {
                             crate::native::common::format_arg(ctx.vm, "LL", &[param_id])
                         };
+
                         msg = msg.replace(&placeholder, &rep);
                     }
+
                     eprintln!("[{}] {}", name, msg);
                 }
             }
+
             Some(Ok(None))
         }
+
         ("java/util/logging/Logger", "isLoggable") => Some(Ok(Some(0))),
         ("java/util/logging/Logger", "info")
         | ("java/util/logging/Logger", "warning")
@@ -149,6 +172,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/logging/Logger", "finer")
         | ("java/util/logging/Logger", "finest")
         | ("java/util/logging/Logger", "config") => Some(Ok(None)),
+
         ("java/util/Base64$Encoder", "encodeToString") => {
             let arr_id = ctx.arg(1);
             let b64_str = if let Some(DalvikObject::Array {
@@ -161,9 +185,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 String::new()
             };
+
             let str_id = ctx.vm.heap.alloc_string(&b64_str);
+
             Some(Ok(Some(str_id as u64)))
         }
+
         ("java/util/Base64$Encoder", "encode") => {
             let arr_id = ctx.arg(1);
             let encoded_bytes = if let Some(DalvikObject::Array {
@@ -176,12 +203,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 Vec::new()
             };
+
             let id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(encoded_bytes),
             });
+
             Some(Ok(Some(id as u64)))
         }
+
         ("java/util/Base64$Decoder", "decode") => {
             let arg_id = ctx.arg(1);
             let raw_bytes = if let Some(s) = ctx.vm.heap.get_string(arg_id).map(|s| s.to_string()) {
@@ -196,12 +226,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 Vec::new()
             };
+
             let id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(to_i8_vec(&raw_bytes)),
             });
+
             Some(Ok(Some(id as u64)))
         }
+
         ("java/util/StringTokenizer", "<init>") => {
             let this_id = ctx.this();
             let text = ctx
@@ -209,6 +242,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 .get(1)
                 .map(|&id| ctx.vm.heap.get_string(id).unwrap_or("").to_string())
                 .unwrap_or_default();
+
             let delimiters = if ctx.args.len() > 2 {
                 ctx.args
                     .get(2)
@@ -218,15 +252,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 " \t\n\r\x0c".to_string()
             };
+
             let return_delims = ctx.arg(3) != 0;
             let mut tokens = Vec::new();
             let mut current = String::new();
+
             for ch in text.chars() {
                 if delimiters.contains(ch) {
                     if !current.is_empty() {
                         tokens.push(current.clone());
                         current.clear();
                     }
+
                     if return_delims {
                         tokens.push(ch.to_string());
                     }
@@ -234,20 +271,25 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     current.push(ch);
                 }
             }
+
             if !current.is_empty() {
                 tokens.push(current);
             }
+
             let token_ids: Vec<u32> = tokens.iter().map(|t| ctx.vm.heap.alloc_string(t)).collect();
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("Ljava/lang/String;"),
                 data: ArrayData::Object(token_ids),
             });
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("tokens".to_string(), arr_id);
                 fields.insert("pos".to_string(), 0);
             }
+
             Some(Ok(None))
         }
+
         ("java/util/StringTokenizer", "hasMoreTokens")
         | ("java/util/StringTokenizer", "hasMoreElements") => {
             let this_id = ctx.this();
@@ -266,8 +308,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 false
             };
+
             Some(Ok(Some(if has_more { 1 } else { 0 })))
         }
+
         ("java/util/StringTokenizer", "nextToken")
         | ("java/util/StringTokenizer", "nextElement") => {
             let this_id = ctx.this();
@@ -279,6 +323,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 (0, 0)
             };
+
             let token_id = if let Some(DalvikObject::Array {
                 data: ArrayData::Object(ids),
                 ..
@@ -292,13 +337,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 0
             };
+
             if token_id != 0 {
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                     fields.insert("pos".to_string(), (pos + 1) as u32);
                 }
             }
+
             Some(Ok(Some(token_id as u64)))
         }
+
         ("java/util/StringTokenizer", "countTokens") => {
             let this_id = ctx.this();
             let count = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -316,8 +364,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 0
             };
+
             Some(Ok(Some(count as u64)))
         }
+
         _ => None,
     }
 }
