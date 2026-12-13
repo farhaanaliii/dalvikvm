@@ -219,3 +219,111 @@ fn remsec_cleared_weak_ref_registration_dropped_at_gc() {
 
     assert!(vm.weak_refs.is_empty(), "a cleared reference must not stay registered forever");
 }
+
+fn remsec_minimal_dex() -> dalvikvm::dex::DexFile {
+    let mut bytes = vec![0u8; 1024];
+    bytes[0..8].copy_from_slice(b"dex\n035\0");
+    remsec_put_u32(&mut bytes, 32, 1024);
+    remsec_put_u32(&mut bytes, 36, 112);
+    remsec_put_u32(&mut bytes, 40, 0x1234_5678);
+    remsec_put_u32(&mut bytes, 56, 1);
+    remsec_put_u32(&mut bytes, 60, 112);
+    remsec_put_u32(&mut bytes, 64, 1);
+    remsec_put_u32(&mut bytes, 68, 116);
+    remsec_put_u32(&mut bytes, 96, 1);
+    remsec_put_u32(&mut bytes, 100, 120);
+    remsec_put_u32(&mut bytes, 112, 152);
+    remsec_put_u32(&mut bytes, 116, 0);
+    remsec_put_u32(&mut bytes, 120, 0);
+    remsec_put_u32(&mut bytes, 124, 1);
+    remsec_put_u32(&mut bytes, 128, u32::MAX);
+    remsec_put_u32(&mut bytes, 136, u32::MAX);
+    bytes[152..157].copy_from_slice(&[3, b'L', b'A', b';', 0]);
+    let checksum = dalvikvm::dex::adler32(&bytes[12..]);
+    remsec_put_u32(&mut bytes, 8, checksum);
+    dalvikvm::dex::DexFile::parse(&bytes).unwrap()
+}
+
+fn remsec_code(insns: Vec<u16>) -> dalvikvm::dex::CodeItem {
+    dalvikvm::dex::CodeItem {
+        registers_size: 1,
+        ins_size: 0,
+        outs_size: 0,
+        tries_size: 0,
+        debug_info_off: 0,
+        insns_size: insns.len() as u32,
+        insns,
+        tries: Vec::new(),
+        handlers: Vec::new(),
+        predecoded: std::sync::OnceLock::new(),
+    }
+}
+
+fn remsec_proto() -> dalvikvm::dex::ProtoId {
+    dalvikvm::dex::ProtoId {
+        shorty_idx: 0,
+        return_type_idx: 0,
+        parameters: Vec::new(),
+        signature: "()I".to_string(),
+    }
+}
+
+#[test]
+fn remsec_budget_aborts_infinite_guest_loop_and_vm_reusable_after_reset() {
+    let dex = remsec_minimal_dex();
+    let proto = remsec_proto();
+    let spin = remsec_code(vec![0x0028]);
+    let mut vm = Vm::new();
+    vm.set_execution_budget(Some(10_000));
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        dalvikvm::interp::execute_method(&mut vm, &dex, "LLoop;", "spin", &proto, &spin, &[])
+    }));
+    let payload = result.expect_err("infinite loop must abort under a budget");
+    let exceeded = payload.downcast::<dalvikvm::vm::ExecutionBudgetExceeded>().expect("typed budget payload");
+    assert_eq!(exceeded.limit, 10_000);
+    assert!(exceeded.steps > 10_000 && exceeded.steps <= 10_000 + dalvikvm::vm::BUDGET_CHECKPOINT_STEPS);
+    assert!(vm.budget_exceeded);
+    assert!(vm.call_stack.is_empty(), "abort must not leave stale frames");
+
+    vm.reset_after_budget_abort();
+    vm.set_execution_budget(None);
+    let done = remsec_code(vec![0x000e]);
+    let result = dalvikvm::interp::execute_method(&mut vm, &dex, "LLoop;", "done", &proto, &done, &[]);
+    assert!(result.is_ok(), "Vm must be reusable after reset: {:?}", result.err());
+}
+
+#[test]
+fn remsec_budget_default_unlimited_and_generous_budget_completes() {
+    let dex = remsec_minimal_dex();
+    let proto = remsec_proto();
+    // const/16 v0, 30000; loop: v0 -= 1; if-nez v0, loop; return v0
+    let countdown = remsec_code(vec![0x0013, 30000, 0x00d8, 0xff00, 0x0039, 0xfffe, 0x000f]);
+
+    let mut vm = Vm::new();
+    assert_eq!(vm.execution_budget, None);
+    let result = dalvikvm::interp::execute_method(&mut vm, &dex, "LLoop;", "count", &proto, &countdown, &[]);
+    assert_eq!(result.unwrap(), 0);
+
+    let mut vm = Vm::new();
+    vm.set_execution_budget(Some(10_000_000));
+    let result = dalvikvm::interp::execute_method(&mut vm, &dex, "LLoop;", "count", &proto, &countdown, &[]);
+    assert_eq!(result.unwrap(), 0);
+    assert!(!vm.budget_exceeded);
+}
+
+#[test]
+fn remsec_budget_checkpoint_charges_and_aborts() {
+    let mut vm = Vm::new();
+    vm.set_execution_budget(Some(2048));
+    vm.maybe_collect();
+    vm.maybe_collect();
+    assert_eq!(vm.budget_steps_used(), 2048);
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vm.maybe_collect()));
+    let payload = result.expect_err("third checkpoint must exceed the budget");
+    let exceeded = payload.downcast::<dalvikvm::vm::ExecutionBudgetExceeded>().unwrap();
+    assert_eq!(exceeded.steps, 3072);
+    vm.reset_after_budget_abort();
+    assert_eq!(vm.budget_steps_used(), 0);
+}

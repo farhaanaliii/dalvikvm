@@ -14,6 +14,16 @@
 //!   thread panics, do not reuse the `Vm`.
 //! - Do not share one parsed dex across multiple `Vm` instances;
 //!   per-dex caches are not keyed by `Vm`.
+//!
+//! Untrusted dex can loop forever. `Vm::set_execution_budget` caps
+//! guest execution at roughly a step limit (checked every 1024
+//! backward branches or invokes); exceeding it panics with
+//! `vm::ExecutionBudgetExceeded` out of `execute_method`. Catch it
+//! with `catch_unwind`, then call `Vm::reset_after_budget_abort` on
+//! the same thread before reusing or dropping the `Vm`. The default
+//! is unlimited. A native operation interrupted mid-update by the
+//! abort may leave the object it was mutating inconsistent, so
+//! dropping the `Vm` after an abort is the safest option.
 
 #![warn(clippy::undocumented_unsafe_blocks)]
 
