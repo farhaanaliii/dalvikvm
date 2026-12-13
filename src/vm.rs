@@ -3648,7 +3648,7 @@ pub fn native_method_overloads(clean_class: &str, method_name: &str) -> Option<(
         ("java/util/zip/ZipFile", "getInputStream") => (false, &["(Ljava/util/zip/ZipEntry;)Ljava/io/InputStream;"][..]),
 
         ("java/nio/file/Files", "readAllBytes") => (true, &["(Ljava/nio/file/Path;)[B"][..]),
-        ("java/nio/file/Files", "write") => (true, &["(Ljava/nio/file/Path;[B[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;", "(Ljava/nio/file/Path;Ljava/lang/Iterable;[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;"][..]),
+        ("java/nio/file/Files", "write") => (true, &["(Ljava/nio/file/Path;[B[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;", "(Ljava/nio/file/Path;Ljava/lang/Iterable;[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;", "(Ljava/nio/file/Path;Ljava/lang/Iterable;Ljava/nio/charset/Charset;[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;"][..]),
         ("java/nio/file/Files", "delete") => (true, &["(Ljava/nio/file/Path;)V"][..]),
         ("java/nio/file/Files", "exists") => (true, &["(Ljava/nio/file/Path;[Ljava/nio/file/LinkOption;)Z"][..]),
 
