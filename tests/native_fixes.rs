@@ -3653,3 +3653,70 @@ fn csec_server_socket_default_wildcard_and_ctor_address() {
     assert_eq!(vm.heap.get_string(csec_field(&vm, server, "bindIp")), Some("127.0.0.1"));
     invoke_native(&mut vm, "java/net/ServerSocket", "close", "V", None, false, &[server]).unwrap();
 }
+
+#[test]
+fn csec_socket_stream_bounds_checked() {
+    let mut vm = Vm::new();
+    let server = csec_instance(&mut vm, "Ljava/net/ServerSocket;", &[]);
+    invoke_native(&mut vm, "java/net/ServerSocket", "<init>", "VI", None, false, &[server, 0]).unwrap();
+    let port = csec_field(&vm, server, "port");
+
+    let client = csec_instance(&mut vm, "Ljava/net/Socket;", &[]);
+    let host = vm.heap.alloc_string("127.0.0.1");
+    invoke_native(&mut vm, "java/net/Socket", "<init>", "VLI", None, false, &[client, host, port]).unwrap();
+    let accepted = invoke_native(&mut vm, "java/net/ServerSocket", "accept", "L", None, false, &[server]).unwrap().unwrap() as u32;
+    let in_stream = invoke_native(&mut vm, "java/net/Socket", "getInputStream", "L", None, false, &[accepted]).unwrap().unwrap() as u32;
+    let out_stream = invoke_native(&mut vm, "java/net/Socket", "getOutputStream", "L", None, false, &[client]).unwrap().unwrap() as u32;
+
+    let buf = vm.heap.alloc(DalvikObject::Array {
+        element_type: dalvikvm::vm::intern_class_name("B"),
+        data: ArrayData::Byte(vec![0; 4]),
+    });
+
+    for (off, len) in [(0u32, u32::MAX), (u32::MAX, 1), (0, 5), (3, 2), (5, 0)] {
+        let res = invoke_native(&mut vm, "java/net/SocketInputStream", "read", "ILII", None, false, &[in_stream, buf, off, len]);
+        assert!(res.unwrap_err().contains("IndexOutOfBoundsException"), "read off {} len {} must be rejected", off as i32, len as i32);
+
+        let res = invoke_native(&mut vm, "java/net/SocketOutputStream", "write", "VLII", None, false, &[out_stream, buf, off, len]);
+        assert!(res.unwrap_err().contains("IndexOutOfBoundsException"), "write off {} len {} must be rejected", off as i32, len as i32);
+    }
+
+    let res = invoke_native(&mut vm, "java/net/SocketInputStream", "read", "ILII", None, false, &[in_stream, 0, 0, 1]);
+    assert!(res.unwrap_err().contains("NullPointerException"));
+    let res = invoke_native(&mut vm, "java/net/SocketOutputStream", "write", "VLII", None, false, &[out_stream, 0, 0, 1]);
+    assert!(res.unwrap_err().contains("NullPointerException"));
+
+    let zero = invoke_native(&mut vm, "java/net/SocketInputStream", "read", "ILII", None, false, &[in_stream, buf, 0, 0]).unwrap().unwrap();
+    assert_eq!(zero, 0);
+
+    invoke_native(&mut vm, "java/net/SocketOutputStream", "write", "VI", None, false, &[out_stream, 42]).unwrap();
+    let n = invoke_native(&mut vm, "java/net/SocketInputStream", "read", "ILII", None, false, &[in_stream, buf, 1, 2]).unwrap().unwrap();
+    assert_eq!(n, 1);
+    match vm.heap.get(buf) {
+        Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) => assert_eq!(bytes[1], 42),
+        _ => panic!("buffer missing"),
+    }
+
+    invoke_native(&mut vm, "java/net/Socket", "close", "V", None, false, &[client]).unwrap();
+    invoke_native(&mut vm, "java/net/Socket", "close", "V", None, false, &[accepted]).unwrap();
+    invoke_native(&mut vm, "java/net/ServerSocket", "close", "V", None, false, &[server]).unwrap();
+}
+
+#[test]
+fn csec_negative_timeouts_rejected() {
+    let mut vm = Vm::new();
+    let conn = csec_instance(&mut vm, "Ljava/net/HttpURLConnection;", &[]);
+
+    for method in ["setConnectTimeout", "setReadTimeout"] {
+        let res = invoke_native(&mut vm, "java/net/HttpURLConnection", method, "VI", None, false, &[conn, u32::MAX]);
+        assert!(res.unwrap_err().contains("IllegalArgumentException"), "{}(-1) must be rejected", method);
+    }
+
+    let socket = csec_instance(&mut vm, "Ljava/net/Socket;", &[]);
+    let res = invoke_native(&mut vm, "java/net/Socket", "setSoTimeout", "VI", None, false, &[socket, u32::MAX]);
+    assert!(res.unwrap_err().contains("IllegalArgumentException"));
+
+    let endpoint = csec_instance(&mut vm, "Ljava/net/InetSocketAddress;", &[("port", 80)]);
+    let res = invoke_native(&mut vm, "java/net/Socket", "connect", "VLI", None, false, &[socket, endpoint, u32::MAX]);
+    assert!(res.unwrap_err().contains("IllegalArgumentException"));
+}

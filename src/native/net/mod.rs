@@ -97,6 +97,22 @@ pub fn flush_socket_stream(handle: u32) -> Result<(), String> {
     Ok(())
 }
 
+fn check_stream_bounds(total: usize, off: i32, len: i32) -> Result<(usize, usize), String> {
+    if off < 0 || len < 0 || off as usize > total || len as usize > total - off as usize {
+        return Err(format!("java.lang.IndexOutOfBoundsException: off {} len {} array length {}", off, len, total));
+    }
+
+    Ok((off as usize, len as usize))
+}
+
+fn validate_timeout(timeout: i32) -> Result<u32, String> {
+    if timeout < 0 {
+        Err(format!("java.lang.IllegalArgumentException: timeout value is negative: {}", timeout))
+    } else {
+        Ok(timeout as u32)
+    }
+}
+
 pub fn read_socket_stream(
     vm: &mut Vm,
     handle: u32,
@@ -107,45 +123,53 @@ pub fn read_socket_stream(
         None => return Err("java.net.SocketException: Socket is closed".to_string()),
     };
 
-    let mut stream = stream_arc.lock().map_err(|e| e.to_string())?;
-
-    if args.len() <= 1 {
-        let mut buf = [0u8; 1];
-        match stream.read(&mut buf) {
-            Ok(0) => Ok(Some(0xFFFFFFFF)),
-            Ok(1) => Ok(Some(buf[0] as u64)),
-            Ok(_) => Ok(Some(0xFFFFFFFF)),
-            Err(e) => Err(format!("java.io.IOException: {}", e)),
-        }
-    } else {
+    if args.len() > 1 {
         let arr_id = args[1];
-        let (off, len) = if args.len() >= 4 {
-            (args[2] as usize, args[3] as usize)
-        } else {
-            let total_len = match vm.heap.get(arr_id) {
-                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
-                _ => 0,
-            };
+        if arr_id == 0 {
+            return Err("java.lang.NullPointerException".to_string());
+        }
 
-            (0, total_len)
+        let total = match vm.heap.get(arr_id) {
+            Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+            _ => return Err("java.lang.IllegalArgumentException: buffer is not a byte array".to_string()),
         };
 
-        let mut tmp = vec![0u8; len];
-        match stream.read(&mut tmp) {
-            Ok(0) => Ok(Some(0xFFFFFFFF)),
-            Ok(n) => {
-                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get_mut(arr_id) {
-                    for i in 0..n {
-                        if off + i < b.len() {
-                            b[off + i] = tmp[i] as i8;
-                        }
-                    }
-                }
+        let (off, len) = if args.len() >= 4 {
+            check_stream_bounds(total, args[2] as i32, args[3] as i32)?
+        } else {
+            (0, total)
+        };
 
-                Ok(Some(n as u64))
-            }
-            Err(e) => Err(format!("java.io.IOException: {}", e)),
+        if len == 0 {
+            return Ok(Some(0));
         }
+
+        let mut tmp = vec![0u8; len];
+        let n = {
+            let mut stream = stream_arc.lock().map_err(|e| e.to_string())?;
+            match stream.read(&mut tmp) {
+                Ok(0) => return Ok(Some(0xFFFFFFFF)),
+                Ok(n) => n,
+                Err(e) => return Err(format!("java.io.IOException: {}", e)),
+            }
+        };
+
+        if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get_mut(arr_id) {
+            for i in 0..n {
+                b[off + i] = tmp[i] as i8;
+            }
+        }
+
+        return Ok(Some(n as u64));
+    }
+
+    let mut stream = stream_arc.lock().map_err(|e| e.to_string())?;
+    let mut buf = [0u8; 1];
+    match stream.read(&mut buf) {
+        Ok(0) => Ok(Some(0xFFFFFFFF)),
+        Ok(1) => Ok(Some(buf[0] as u64)),
+        Ok(_) => Ok(Some(0xFFFFFFFF)),
+        Err(e) => Err(format!("java.io.IOException: {}", e)),
     }
 }
 
@@ -159,29 +183,35 @@ pub fn write_socket_stream(
         None => return Err("java.net.SocketException: Socket is closed".to_string()),
     };
 
-    let mut stream = stream_arc.lock().map_err(|e| e.to_string())?;
-
     if args.len() <= 1 {
         return Ok(None);
     }
 
     let arg1 = args[1];
-    match vm.heap.get(arg1) {
-        Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) => {
-            let (off, len) = if args.len() >= 4 {
-                (args[2] as usize, args[3] as usize)
-            } else {
-                (0, bytes.len())
-            };
-
-            let slice: Vec<u8> = bytes.iter().skip(off).take(len).map(|&b| b as u8).collect();
-            stream.write_all(&slice).map_err(|e| format!("java.io.IOException: {}", e))?;
+    let is_array = matches!(vm.heap.get(arg1), Some(DalvikObject::Array { data: ArrayData::Byte(_), .. }));
+    if is_array || args.len() >= 4 {
+        if arg1 == 0 {
+            return Err("java.lang.NullPointerException".to_string());
         }
 
-        _ => {
-            let b = [arg1 as u8];
-            stream.write_all(&b).map_err(|e| format!("java.io.IOException: {}", e))?;
-        }
+        let slice: Vec<u8> = match vm.heap.get(arg1) {
+            Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) => {
+                let (off, len) = if args.len() >= 4 {
+                    check_stream_bounds(bytes.len(), args[2] as i32, args[3] as i32)?
+                } else {
+                    (0, bytes.len())
+                };
+
+                bytes[off..off + len].iter().map(|&b| b as u8).collect()
+            }
+            _ => return Err("java.lang.IllegalArgumentException: buffer is not a byte array".to_string()),
+        };
+
+        let mut stream = stream_arc.lock().map_err(|e| e.to_string())?;
+        stream.write_all(&slice).map_err(|e| format!("java.io.IOException: {}", e))?;
+    } else {
+        let mut stream = stream_arc.lock().map_err(|e| e.to_string())?;
+        stream.write_all(&[arg1 as u8]).map_err(|e| format!("java.io.IOException: {}", e))?;
     }
 
     Ok(None)
@@ -510,6 +540,8 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
             }
         };
 
+        let connect_timeout = validate_timeout(connect_timeout as i32)?;
+        let read_timeout = validate_timeout(read_timeout as i32)?;
         let mut request_headers: Vec<(String, String)> = Vec::new();
         if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(conn_id) {
             let hdr_count = fields.get("req_hdr_count").copied().unwrap_or(0);
@@ -2077,7 +2109,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/net/HttpURLConnection", "setConnectTimeout")
         | ("sun/net/www/protocol/http/HttpURLConnection", "setConnectTimeout") => {
             let this_id = ctx.this();
-            let to = ctx.arg(1);
+            let to = match validate_timeout(ctx.arg_i32(1)) {
+                Ok(t) => t,
+                Err(e) => return Some(Err(e)),
+            };
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("connectTimeout".to_string(), to);
@@ -2102,7 +2137,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/net/HttpURLConnection", "setReadTimeout")
         | ("sun/net/www/protocol/http/HttpURLConnection", "setReadTimeout") => {
             let this_id = ctx.this();
-            let to = ctx.arg(1);
+            let to = match validate_timeout(ctx.arg_i32(1)) {
+                Ok(t) => t,
+                Err(e) => return Some(Err(e)),
+            };
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("readTimeout".to_string(), to);
@@ -2397,7 +2435,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/net/Socket", "connect") => {
             let this_id = ctx.this();
             let endpoint_id = ctx.arg(1);
-            let timeout = ctx.args.get(2).copied().unwrap_or(0);
+            let timeout = match validate_timeout(ctx.args.get(2).copied().unwrap_or(0) as i32) {
+                Ok(t) => t,
+                Err(e) => return Some(Err(e)),
+            };
             let (host_str, port) = match ctx.vm.heap.get(endpoint_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     let pt = fields.get("port").copied().unwrap_or(0);
@@ -2574,7 +2615,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/net/Socket", "setSoTimeout") => {
             let this_id = ctx.this();
-            let to = ctx.arg(1);
+            let to = match validate_timeout(ctx.arg_i32(1)) {
+                Ok(t) => t,
+                Err(e) => return Some(Err(e)),
+            };
             let handle = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("handle").copied().unwrap_or(0),
                 _ => 0,
