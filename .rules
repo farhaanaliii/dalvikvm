@@ -33,9 +33,10 @@ network is needed to build or test; the test suite is self-contained.
 
 ```sh
 cargo build --release            # binary: target/release/dalvikvm
-cargo test --release --tests     # full suite
-cargo test --release --test behavior        # one suite
-cargo test --release --test behavior <name> # one fixture test
+cargo test --profile fast-release --tests   # dev loop, incremental
+cargo test --release --tests     # final gate only, slow full rebuild
+cargo test --profile fast-release --test behavior        # one suite
+cargo test --profile fast-release --test behavior <name> # one fixture test
 cargo check --release --lib --bins
 cargo clippy --release --all-targets
 cargo fmt --check                # only if the change touches formatting
