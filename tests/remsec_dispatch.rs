@@ -81,3 +81,56 @@ fn remsec_dispatch_untabled_method_unchanged() {
     assert!(validate_native_dispatch("java/util/ArrayList", "add", Some("(Ljava/lang/Object;)Z"), true).is_ok());
     assert!(!resolves_to_not_found("Ljava/util/ArrayList;", "Ljava/util/ArrayList;", "add", Some("(Ljava/lang/Object;)Z")));
 }
+
+#[test]
+fn remsec_dispatch_encapsulated_state_readable_via_accessors() {
+    let mut vm = Vm::new();
+
+    assert_eq!(vm.profiler().native_invocations, 0);
+    assert!(!vm.is_class_initialized("Ljava/lang/String;"));
+    assert!(vm.exception_trace(999).is_none());
+    assert!(vm.heap.live_count() > 0);
+    assert_eq!(vm.heap.max_bytes(), dalvikvm::vm::DEFAULT_MAX_HEAP_BYTES);
+
+    let _id = vm.heap.alloc_string("remsec");
+    assert!(vm.heap.live_count() > 1);
+}
+
+#[test]
+fn remsec_dispatch_forged_declared_slots_len_cannot_panic() {
+    let mut slots = dalvikvm::vm::DeclaredSlots::Inline { buf: [1, 2, 3, 4, 5, 6, 7], len: 255 };
+
+    assert_eq!(slots.len(), 7);
+    assert_eq!(slots.get_fast(6), Some(7));
+    assert_eq!(slots.get_fast(100), None);
+    assert!(!slots.set_fast(100, 9));
+    assert_eq!(slots.get_wide_fast(0), Some(1 | (2u64 << 32)));
+
+    slots.resize(3, 0);
+    assert_eq!(&slots[..], &[1, 2, 3]);
+}
+
+#[test]
+fn remsec_dispatch_forged_field_id_cannot_panic() {
+    assert_eq!(dalvikvm::vm::field_name(u32::MAX), "");
+
+    let mut extra = dalvikvm::vm::ExtraFields::One(u32::MAX, 42);
+    assert_eq!(extra.keys().collect::<Vec<_>>(), vec![""]);
+    extra.insert("remsec_field".to_string(), 1);
+    assert_eq!(extra.get("remsec_field"), Some(&1));
+}
+
+#[test]
+fn remsec_dispatch_coll_state_via_accessor() {
+    let mut vm = Vm::new();
+    let list_id = vm.heap.alloc_list("Ljava/util/ArrayList;", &[10, 20]);
+
+    match vm.heap.get(list_id) {
+        Some(dalvikvm::vm::DalvikObject::Instance { fields, .. }) => {
+            let coll = fields.coll_state().expect("list must carry coll state");
+            assert_eq!(coll.kind(), dalvikvm::vm::CollKind::List);
+            assert_eq!(coll.len(), 2);
+        }
+        _ => panic!("expected instance"),
+    }
+}

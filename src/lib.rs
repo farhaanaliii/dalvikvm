@@ -16,6 +16,16 @@
 //!   caches that hold Vm-local ids or slots are owner-keyed and
 //!   re-resolve when a different `Vm` reads them.
 //!
+//! Forged method references to tabled native methods (file and
+//! stream I/O, thread and process control, reflection, zip and
+//! datagram sockets, Object wait/notify) are rejected at resolve
+//! time when the signature is not a real overload, and
+//! `vm::validate_native_dispatch` checks the real static-ness for
+//! guest-originated calls. Internal Vm state that carries
+//! invariants (collection state, heap counters, profiler, class
+//! initialization set, exception traces, frame registers) is
+//! crate-private; embedders read it through accessors.
+//!
 //! Untrusted dex can loop forever. `Vm::set_execution_budget` caps
 //! guest execution at roughly a step limit (checked every 1024
 //! backward branches or invokes); exceeding it panics with

@@ -108,7 +108,7 @@ fn field_name_hash(name: &str) -> i32 {
 }
 
 impl FieldLayout {
-    pub fn new(name_slots: FastHashMap<Box<str>, u32>, class_id: u32, num_slots: usize) -> Self {
+    pub(crate) fn new(name_slots: FastHashMap<Box<str>, u32>, class_id: u32, num_slots: usize) -> Self {
         let mut sorted_slots: Vec<(Box<str>, u32, i32)> = name_slots.iter().map(|(name, slot)| (name.clone(), *slot, field_name_hash(name))).collect();
         sorted_slots.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let has_coll_names = name_slots.keys().any(|name| coll_index(name).is_some());
@@ -335,7 +335,7 @@ pub fn field_name(id: u32) -> &'static str {
         return name;
     }
 
-    let name = field_name_table().read().unwrap().1[id as usize];
+    let name = field_name_table().read().unwrap().1.get(id as usize).copied().unwrap_or("");
     FIELD_NAME_CACHE.with(|cache| cache.borrow_mut()[idx] = Some((id, name)));
     name
 }
@@ -400,23 +400,35 @@ pub const BUCKET_DEFER_MAX: usize = 16;
 
 #[derive(Debug, Clone, Default)]
 pub struct CollState {
-    pub kind: CollKind,
-    pub elems: Vec<u32>,
-    pub keys: Vec<u32>,
-    pub vals: Vec<u32>,
-    pub is_identity: bool,
-    pub sorted: bool,
-    pub enum_keys: bool,
-    pub comparator: u32,
-    pub buckets: FastHashMap<u32, Bucket>,
-    pub entry_hashes: Vec<u32>,
-    pub repair_cursor: usize,
-    pub drift_prone: bool,
-    pub weak_keys: bool,
-    pub ensured: bool,
+    pub(crate) kind: CollKind,
+    pub(crate) elems: Vec<u32>,
+    pub(crate) keys: Vec<u32>,
+    pub(crate) vals: Vec<u32>,
+    pub(crate) is_identity: bool,
+    pub(crate) sorted: bool,
+    pub(crate) enum_keys: bool,
+    pub(crate) comparator: u32,
+    pub(crate) buckets: FastHashMap<u32, Bucket>,
+    pub(crate) entry_hashes: Vec<u32>,
+    pub(crate) repair_cursor: usize,
+    pub(crate) drift_prone: bool,
+    pub(crate) weak_keys: bool,
+    pub(crate) ensured: bool,
 }
 
 impl CollState {
+    pub fn kind(&self) -> CollKind {
+        self.kind
+    }
+
+    pub fn comparator(&self) -> u32 {
+        self.comparator
+    }
+
+    pub fn drift_prone(&self) -> bool {
+        self.drift_prone
+    }
+
     pub fn len(&self) -> usize {
         match self.kind {
             CollKind::Map => self.keys.len(),
@@ -489,10 +501,15 @@ impl Default for DeclaredSlots {
 
 impl DeclaredSlots {
     #[inline(always)]
+    fn inline_len(len: u8) -> usize {
+        (len as usize).min(7)
+    }
+
+    #[inline(always)]
     pub fn get_fast(&self, slot: usize) -> Option<u32> {
         match self {
             DeclaredSlots::Inline { buf, len } => {
-                if slot < *len as usize {
+                if slot < Self::inline_len(*len) {
                     Some(buf[slot])
                 } else {
                     None
@@ -513,7 +530,7 @@ impl DeclaredSlots {
     pub fn set_fast(&mut self, slot: usize, val: u32) -> bool {
         match self {
             DeclaredSlots::Inline { buf, len } => {
-                if slot < *len as usize {
+                if slot < Self::inline_len(*len) {
                     buf[slot] = val;
                     true
                 } else {
@@ -535,7 +552,7 @@ impl DeclaredSlots {
     #[inline(always)]
     pub fn get_wide_fast(&self, slot: usize) -> Option<u64> {
         let slice: &[u32] = match self {
-            DeclaredSlots::Inline { buf, len } => &buf[..*len as usize],
+            DeclaredSlots::Inline { buf, len } => &buf[..Self::inline_len(*len)],
             DeclaredSlots::Heap(vec) => vec,
         };
 
@@ -551,7 +568,7 @@ impl DeclaredSlots {
     #[inline(always)]
     pub fn set_wide_fast(&mut self, slot: usize, val: u64) -> bool {
         let slice: &mut [u32] = match self {
-            DeclaredSlots::Inline { buf, len } => &mut buf[..*len as usize],
+            DeclaredSlots::Inline { buf, len } => &mut buf[..Self::inline_len(*len)],
             DeclaredSlots::Heap(vec) => vec,
         };
 
@@ -568,12 +585,12 @@ impl DeclaredSlots {
         match self {
             DeclaredSlots::Inline { buf, len } => {
                 if new_len <= 7 {
-                    if new_len > *len as usize {
-                        buf[*len as usize..new_len].fill(value);
+                    if new_len > Self::inline_len(*len) {
+                        buf[Self::inline_len(*len)..new_len].fill(value);
                     }
                     *len = new_len as u8;
                 } else {
-                    let mut vec = buf[..*len as usize].to_vec();
+                    let mut vec = buf[..Self::inline_len(*len)].to_vec();
                     vec.resize(new_len, value);
                     *self = DeclaredSlots::Heap(vec);
                 }
@@ -589,7 +606,7 @@ impl std::ops::Deref for DeclaredSlots {
 
     fn deref(&self) -> &[u32] {
         match self {
-            DeclaredSlots::Inline { buf, len } => &buf[..*len as usize],
+            DeclaredSlots::Inline { buf, len } => &buf[..Self::inline_len(*len)],
             DeclaredSlots::Heap(vec) => vec,
         }
     }
@@ -598,7 +615,7 @@ impl std::ops::Deref for DeclaredSlots {
 impl std::ops::DerefMut for DeclaredSlots {
     fn deref_mut(&mut self) -> &mut [u32] {
         match self {
-            DeclaredSlots::Inline { buf, len } => &mut buf[..*len as usize],
+            DeclaredSlots::Inline { buf, len } => &mut buf[..Self::inline_len(*len)],
             DeclaredSlots::Heap(vec) => vec,
         }
     }
@@ -815,9 +832,9 @@ impl ExtraFields {
 #[derive(Debug, Clone, Default)]
 pub struct InstanceFields {
     pub declared: DeclaredSlots,
-    pub extra: ExtraFields,
+    pub(crate) extra: ExtraFields,
     pub(crate) layout: Option<&'static FieldLayout>,
-    pub coll: Option<Box<CollState>>,
+    pub(crate) coll: Option<Box<CollState>>,
 }
 
 #[inline(always)]
@@ -840,6 +857,14 @@ fn coll_index(name: &str) -> Option<(u8, usize)> {
 }
 
 impl InstanceFields {
+    pub fn coll_state(&self) -> Option<&CollState> {
+        self.coll.as_deref()
+    }
+
+    pub fn extra_fields(&self) -> &ExtraFields {
+        &self.extra
+    }
+
     #[inline(always)]
     pub fn get_declared(&self, slot: usize) -> Option<u32> {
         self.declared.get_fast(slot)
@@ -1487,12 +1512,12 @@ pub struct Heap {
     free_list: Vec<ObjectId>,
     recent: Vec<ObjectId>,
     recent_idx: usize,
-    pub live_count: usize,
-    pub post_gc_live: usize,
-    pub allocs_since_gc: usize,
+    pub(crate) live_count: usize,
+    pub(crate) post_gc_live: usize,
+    pub(crate) allocs_since_gc: usize,
     pub allocated_bytes: usize,
     pub post_gc_bytes: usize,
-    pub max_bytes: usize,
+    pub(crate) max_bytes: usize,
     pub oom_pending: bool,
 }
 
@@ -1539,6 +1564,22 @@ impl Heap {
             max_bytes: DEFAULT_MAX_HEAP_BYTES,
             oom_pending: false,
         }
+    }
+
+    pub fn live_count(&self) -> usize {
+        self.live_count
+    }
+
+    pub fn post_gc_live(&self) -> usize {
+        self.post_gc_live
+    }
+
+    pub fn allocs_since_gc(&self) -> usize {
+        self.allocs_since_gc
+    }
+
+    pub fn max_bytes(&self) -> usize {
+        self.max_bytes
     }
 
     pub fn get_or_create_class_object(&mut self, desc: &str) -> ObjectId {
@@ -2406,12 +2447,12 @@ impl Heap {
 }
 
 pub struct CallFrame<'a> {
-    pub registers: crate::threading::RegSlice,
-    pub pc: usize,
-    pub class_name: &'a str,
-    pub method_name: &'a str,
-    pub proto: &'a ProtoId,
-    pub code: &'a CodeItem,
+    pub(crate) registers: crate::threading::RegSlice,
+    pub(crate) pc: usize,
+    pub(crate) class_name: &'a str,
+    pub(crate) method_name: &'a str,
+    pub(crate) proto: &'a ProtoId,
+    pub(crate) code: &'a CodeItem,
 }
 
 impl<'a> CallFrame<'a> {
@@ -2431,6 +2472,18 @@ impl<'a> CallFrame<'a> {
             proto,
             code,
         }
+    }
+
+    pub fn class_name(&self) -> &'a str {
+        self.class_name
+    }
+
+    pub fn method_name(&self) -> &'a str {
+        self.method_name
+    }
+
+    pub fn pc(&self) -> usize {
+        self.pc
     }
 
     // Register allocation is padded past the highest register operand in
@@ -2475,7 +2528,7 @@ pub struct FrameInfo {
 
 impl FrameInfo {
     #[inline(always)]
-    pub fn new(class_name: &str, method_name: &str, debug_info_off: u32) -> Self {
+    pub(crate) fn new(class_name: &str, method_name: &str, debug_info_off: u32) -> Self {
         let mut class_len = class_name.len().min(u16::MAX as usize);
         while !class_name.is_char_boundary(class_len) {
             class_len -= 1;
@@ -2995,16 +3048,44 @@ impl CollState {
 
 #[derive(Debug, Clone)]
 pub struct ZipEntryMeta {
-    pub local_offset: u64,
-    pub method: u16,
-    pub comp_size: u64,
-    pub size: u64,
+    pub(crate) local_offset: u64,
+    pub(crate) method: u16,
+    pub(crate) comp_size: u64,
+    pub(crate) size: u64,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct ZipDir {
-    pub order: Vec<String>,
-    pub entries: FastHashMap<String, ZipEntryMeta>,
+    pub(crate) order: Vec<String>,
+    pub(crate) entries: FastHashMap<String, ZipEntryMeta>,
+}
+
+impl ZipEntryMeta {
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn comp_size(&self) -> u64 {
+        self.comp_size
+    }
+
+    pub fn method(&self) -> u16 {
+        self.method
+    }
+
+    pub fn local_offset(&self) -> u64 {
+        self.local_offset
+    }
+}
+
+impl ZipDir {
+    pub fn order(&self) -> &[String] {
+        &self.order
+    }
+
+    pub fn entries(&self) -> &FastHashMap<String, ZipEntryMeta> {
+        &self.entries
+    }
 }
 
 pub fn parse_zip_dir(bytes: &[u8]) -> Option<ZipDir> {
@@ -3132,10 +3213,10 @@ impl AsRef<[u8]> for SharedBytes {
 
 #[derive(Default)]
 pub struct ExecState {
-    pub call_stack: Vec<CallStackFrame>,
-    pub sync_frame_monitors: Vec<ObjectId>,
-    pub return_val: u64,
-    pub caught_exception: Option<ObjectId>,
+    pub(crate) call_stack: Vec<CallStackFrame>,
+    pub(crate) sync_frame_monitors: Vec<ObjectId>,
+    pub(crate) return_val: u64,
+    pub(crate) caught_exception: Option<ObjectId>,
 }
 
 thread_local! {
@@ -3252,7 +3333,7 @@ pub struct Vm {
     pub max_heap_bytes: usize,
     pub verbose: VerboseFlags,
     pub properties: HashMap<String, String>,
-    pub initialized_classes: FastHashSet<String>,
+    pub(crate) initialized_classes: FastHashSet<String>,
     pub(crate) initialized_cache: Box<[Option<&'static str>; 512]>,
     pub enum_values: HashMap<String, Vec<ObjectId>>,
     pub call_stack: Vec<CallStackFrame>,
@@ -3261,7 +3342,7 @@ pub struct Vm {
     sync_method_cache: Vec<SyncMethodEntry>,
     pub(crate) exec_owner: u64,
     pub(crate) exec_states: FastHashMap<u64, ExecState>,
-    pub exception_traces: FastHashMap<ObjectId, Vec<StackFrameInfo>>,
+    pub(crate) exception_traces: FastHashMap<ObjectId, Vec<StackFrameInfo>>,
     pub(crate) inline_cache: FastHashMap<(usize, usize), InlineCacheEntry>,
     pub(crate) method_cache: FastHashMap<u64, Vec<(&'static str, &'static str, &'static str, Option<&'static str>, ResolvedMethodTarget)>>,
     pub(crate) mega_cache: FastHashMap<u64, (u64, &'static crate::opcode::CallsiteEntry)>,
@@ -3282,7 +3363,7 @@ pub struct Vm {
     pub(crate) zip_dirs: FastHashMap<String, Option<Arc<ZipDir>>>,
     pub profiling: bool,
     pub report_unimplemented: bool,
-    pub profiler: VmProfiler,
+    pub(crate) profiler: VmProfiler,
     pub(crate) monitors: FastHashMap<ObjectId, (u64, u32)>,
     pub(crate) monitor_waiters: FastHashMap<ObjectId, VecDeque<u64>>,
     pub(crate) wait_sets: FastHashMap<ObjectId, VecDeque<Arc<crate::threading::Blocker>>>,
@@ -4307,6 +4388,18 @@ impl Vm {
     // waits) are not interrupted; the abort lands at the next
     // checkpoint after they return. Setting a budget resets the
     // step counter.
+    pub fn profiler(&self) -> &VmProfiler {
+        &self.profiler
+    }
+
+    pub fn is_class_initialized(&self, class_name: &str) -> bool {
+        self.initialized_classes.contains(class_name)
+    }
+
+    pub fn exception_trace(&self, ex_id: ObjectId) -> Option<&[StackFrameInfo]> {
+        self.exception_traces.get(&ex_id).map(Vec::as_slice)
+    }
+
     pub fn set_execution_budget(&mut self, budget: Option<u64>) {
         self.execution_budget = budget;
         self.budget_steps = 0;
