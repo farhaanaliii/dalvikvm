@@ -108,7 +108,7 @@ fn field_name_hash(name: &str) -> i32 {
 }
 
 impl FieldLayout {
-    pub fn new(name_slots: FastHashMap<Box<str>, u32>, class_id: u32, num_slots: usize) -> Self {
+    pub(crate) fn new(name_slots: FastHashMap<Box<str>, u32>, class_id: u32, num_slots: usize) -> Self {
         let mut sorted_slots: Vec<(Box<str>, u32, i32)> = name_slots.iter().map(|(name, slot)| (name.clone(), *slot, field_name_hash(name))).collect();
         sorted_slots.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let has_coll_names = name_slots.keys().any(|name| coll_index(name).is_some());
@@ -335,7 +335,7 @@ pub fn field_name(id: u32) -> &'static str {
         return name;
     }
 
-    let name = field_name_table().read().unwrap().1[id as usize];
+    let name = field_name_table().read().unwrap().1.get(id as usize).copied().unwrap_or("");
     FIELD_NAME_CACHE.with(|cache| cache.borrow_mut()[idx] = Some((id, name)));
     name
 }
@@ -400,23 +400,35 @@ pub const BUCKET_DEFER_MAX: usize = 16;
 
 #[derive(Debug, Clone, Default)]
 pub struct CollState {
-    pub kind: CollKind,
-    pub elems: Vec<u32>,
-    pub keys: Vec<u32>,
-    pub vals: Vec<u32>,
-    pub is_identity: bool,
-    pub sorted: bool,
-    pub enum_keys: bool,
-    pub comparator: u32,
-    pub buckets: FastHashMap<u32, Bucket>,
-    pub entry_hashes: Vec<u32>,
-    pub repair_cursor: usize,
-    pub drift_prone: bool,
-    pub weak_keys: bool,
-    pub ensured: bool,
+    pub(crate) kind: CollKind,
+    pub(crate) elems: Vec<u32>,
+    pub(crate) keys: Vec<u32>,
+    pub(crate) vals: Vec<u32>,
+    pub(crate) is_identity: bool,
+    pub(crate) sorted: bool,
+    pub(crate) enum_keys: bool,
+    pub(crate) comparator: u32,
+    pub(crate) buckets: FastHashMap<u32, Bucket>,
+    pub(crate) entry_hashes: Vec<u32>,
+    pub(crate) repair_cursor: usize,
+    pub(crate) drift_prone: bool,
+    pub(crate) weak_keys: bool,
+    pub(crate) ensured: bool,
 }
 
 impl CollState {
+    pub fn kind(&self) -> CollKind {
+        self.kind
+    }
+
+    pub fn comparator(&self) -> u32 {
+        self.comparator
+    }
+
+    pub fn drift_prone(&self) -> bool {
+        self.drift_prone
+    }
+
     pub fn len(&self) -> usize {
         match self.kind {
             CollKind::Map => self.keys.len(),
@@ -489,10 +501,15 @@ impl Default for DeclaredSlots {
 
 impl DeclaredSlots {
     #[inline(always)]
+    fn inline_len(len: u8) -> usize {
+        (len as usize).min(7)
+    }
+
+    #[inline(always)]
     pub fn get_fast(&self, slot: usize) -> Option<u32> {
         match self {
             DeclaredSlots::Inline { buf, len } => {
-                if slot < *len as usize {
+                if slot < Self::inline_len(*len) {
                     Some(buf[slot])
                 } else {
                     None
@@ -513,7 +530,7 @@ impl DeclaredSlots {
     pub fn set_fast(&mut self, slot: usize, val: u32) -> bool {
         match self {
             DeclaredSlots::Inline { buf, len } => {
-                if slot < *len as usize {
+                if slot < Self::inline_len(*len) {
                     buf[slot] = val;
                     true
                 } else {
@@ -535,7 +552,7 @@ impl DeclaredSlots {
     #[inline(always)]
     pub fn get_wide_fast(&self, slot: usize) -> Option<u64> {
         let slice: &[u32] = match self {
-            DeclaredSlots::Inline { buf, len } => &buf[..*len as usize],
+            DeclaredSlots::Inline { buf, len } => &buf[..Self::inline_len(*len)],
             DeclaredSlots::Heap(vec) => vec,
         };
 
@@ -551,7 +568,7 @@ impl DeclaredSlots {
     #[inline(always)]
     pub fn set_wide_fast(&mut self, slot: usize, val: u64) -> bool {
         let slice: &mut [u32] = match self {
-            DeclaredSlots::Inline { buf, len } => &mut buf[..*len as usize],
+            DeclaredSlots::Inline { buf, len } => &mut buf[..Self::inline_len(*len)],
             DeclaredSlots::Heap(vec) => vec,
         };
 
@@ -568,12 +585,12 @@ impl DeclaredSlots {
         match self {
             DeclaredSlots::Inline { buf, len } => {
                 if new_len <= 7 {
-                    if new_len > *len as usize {
-                        buf[*len as usize..new_len].fill(value);
+                    if new_len > Self::inline_len(*len) {
+                        buf[Self::inline_len(*len)..new_len].fill(value);
                     }
                     *len = new_len as u8;
                 } else {
-                    let mut vec = buf[..*len as usize].to_vec();
+                    let mut vec = buf[..Self::inline_len(*len)].to_vec();
                     vec.resize(new_len, value);
                     *self = DeclaredSlots::Heap(vec);
                 }
@@ -589,7 +606,7 @@ impl std::ops::Deref for DeclaredSlots {
 
     fn deref(&self) -> &[u32] {
         match self {
-            DeclaredSlots::Inline { buf, len } => &buf[..*len as usize],
+            DeclaredSlots::Inline { buf, len } => &buf[..Self::inline_len(*len)],
             DeclaredSlots::Heap(vec) => vec,
         }
     }
@@ -598,7 +615,7 @@ impl std::ops::Deref for DeclaredSlots {
 impl std::ops::DerefMut for DeclaredSlots {
     fn deref_mut(&mut self) -> &mut [u32] {
         match self {
-            DeclaredSlots::Inline { buf, len } => &mut buf[..*len as usize],
+            DeclaredSlots::Inline { buf, len } => &mut buf[..Self::inline_len(*len)],
             DeclaredSlots::Heap(vec) => vec,
         }
     }
@@ -815,9 +832,9 @@ impl ExtraFields {
 #[derive(Debug, Clone, Default)]
 pub struct InstanceFields {
     pub declared: DeclaredSlots,
-    pub extra: ExtraFields,
+    pub(crate) extra: ExtraFields,
     pub(crate) layout: Option<&'static FieldLayout>,
-    pub coll: Option<Box<CollState>>,
+    pub(crate) coll: Option<Box<CollState>>,
 }
 
 #[inline(always)]
@@ -840,6 +857,14 @@ fn coll_index(name: &str) -> Option<(u8, usize)> {
 }
 
 impl InstanceFields {
+    pub fn coll_state(&self) -> Option<&CollState> {
+        self.coll.as_deref()
+    }
+
+    pub fn extra_fields(&self) -> &ExtraFields {
+        &self.extra
+    }
+
     #[inline(always)]
     pub fn get_declared(&self, slot: usize) -> Option<u32> {
         self.declared.get_fast(slot)
@@ -1487,12 +1512,12 @@ pub struct Heap {
     free_list: Vec<ObjectId>,
     recent: Vec<ObjectId>,
     recent_idx: usize,
-    pub live_count: usize,
-    pub post_gc_live: usize,
-    pub allocs_since_gc: usize,
+    pub(crate) live_count: usize,
+    pub(crate) post_gc_live: usize,
+    pub(crate) allocs_since_gc: usize,
     pub allocated_bytes: usize,
     pub post_gc_bytes: usize,
-    pub max_bytes: usize,
+    pub(crate) max_bytes: usize,
     pub oom_pending: bool,
 }
 
@@ -1539,6 +1564,22 @@ impl Heap {
             max_bytes: DEFAULT_MAX_HEAP_BYTES,
             oom_pending: false,
         }
+    }
+
+    pub fn live_count(&self) -> usize {
+        self.live_count
+    }
+
+    pub fn post_gc_live(&self) -> usize {
+        self.post_gc_live
+    }
+
+    pub fn allocs_since_gc(&self) -> usize {
+        self.allocs_since_gc
+    }
+
+    pub fn max_bytes(&self) -> usize {
+        self.max_bytes
     }
 
     pub fn get_or_create_class_object(&mut self, desc: &str) -> ObjectId {
@@ -2406,12 +2447,12 @@ impl Heap {
 }
 
 pub struct CallFrame<'a> {
-    pub registers: crate::threading::RegSlice,
-    pub pc: usize,
-    pub class_name: &'a str,
-    pub method_name: &'a str,
-    pub proto: &'a ProtoId,
-    pub code: &'a CodeItem,
+    pub(crate) registers: crate::threading::RegSlice,
+    pub(crate) pc: usize,
+    pub(crate) class_name: &'a str,
+    pub(crate) method_name: &'a str,
+    pub(crate) proto: &'a ProtoId,
+    pub(crate) code: &'a CodeItem,
 }
 
 impl<'a> CallFrame<'a> {
@@ -2431,6 +2472,18 @@ impl<'a> CallFrame<'a> {
             proto,
             code,
         }
+    }
+
+    pub fn class_name(&self) -> &'a str {
+        self.class_name
+    }
+
+    pub fn method_name(&self) -> &'a str {
+        self.method_name
+    }
+
+    pub fn pc(&self) -> usize {
+        self.pc
     }
 
     // Register allocation is padded past the highest register operand in
@@ -2475,7 +2528,7 @@ pub struct FrameInfo {
 
 impl FrameInfo {
     #[inline(always)]
-    pub fn new(class_name: &str, method_name: &str, debug_info_off: u32) -> Self {
+    pub(crate) fn new(class_name: &str, method_name: &str, debug_info_off: u32) -> Self {
         let mut class_len = class_name.len().min(u16::MAX as usize);
         while !class_name.is_char_boundary(class_len) {
             class_len -= 1;
@@ -2995,16 +3048,44 @@ impl CollState {
 
 #[derive(Debug, Clone)]
 pub struct ZipEntryMeta {
-    pub local_offset: u64,
-    pub method: u16,
-    pub comp_size: u64,
-    pub size: u64,
+    pub(crate) local_offset: u64,
+    pub(crate) method: u16,
+    pub(crate) comp_size: u64,
+    pub(crate) size: u64,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct ZipDir {
-    pub order: Vec<String>,
-    pub entries: FastHashMap<String, ZipEntryMeta>,
+    pub(crate) order: Vec<String>,
+    pub(crate) entries: FastHashMap<String, ZipEntryMeta>,
+}
+
+impl ZipEntryMeta {
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn comp_size(&self) -> u64 {
+        self.comp_size
+    }
+
+    pub fn method(&self) -> u16 {
+        self.method
+    }
+
+    pub fn local_offset(&self) -> u64 {
+        self.local_offset
+    }
+}
+
+impl ZipDir {
+    pub fn order(&self) -> &[String] {
+        &self.order
+    }
+
+    pub fn entries(&self) -> &FastHashMap<String, ZipEntryMeta> {
+        &self.entries
+    }
 }
 
 pub fn parse_zip_dir(bytes: &[u8]) -> Option<ZipDir> {
@@ -3132,10 +3213,10 @@ impl AsRef<[u8]> for SharedBytes {
 
 #[derive(Default)]
 pub struct ExecState {
-    pub call_stack: Vec<CallStackFrame>,
-    pub sync_frame_monitors: Vec<ObjectId>,
-    pub return_val: u64,
-    pub caught_exception: Option<ObjectId>,
+    pub(crate) call_stack: Vec<CallStackFrame>,
+    pub(crate) sync_frame_monitors: Vec<ObjectId>,
+    pub(crate) return_val: u64,
+    pub(crate) caught_exception: Option<ObjectId>,
 }
 
 thread_local! {
@@ -3252,7 +3333,7 @@ pub struct Vm {
     pub max_heap_bytes: usize,
     pub verbose: VerboseFlags,
     pub properties: HashMap<String, String>,
-    pub initialized_classes: FastHashSet<String>,
+    pub(crate) initialized_classes: FastHashSet<String>,
     pub(crate) initialized_cache: Box<[Option<&'static str>; 512]>,
     pub enum_values: HashMap<String, Vec<ObjectId>>,
     pub call_stack: Vec<CallStackFrame>,
@@ -3261,7 +3342,7 @@ pub struct Vm {
     sync_method_cache: Vec<SyncMethodEntry>,
     pub(crate) exec_owner: u64,
     pub(crate) exec_states: FastHashMap<u64, ExecState>,
-    pub exception_traces: FastHashMap<ObjectId, Vec<StackFrameInfo>>,
+    pub(crate) exception_traces: FastHashMap<ObjectId, Vec<StackFrameInfo>>,
     pub(crate) inline_cache: FastHashMap<(usize, usize), InlineCacheEntry>,
     pub(crate) method_cache: FastHashMap<u64, Vec<(&'static str, &'static str, &'static str, Option<&'static str>, ResolvedMethodTarget)>>,
     pub(crate) mega_cache: FastHashMap<u64, (u64, &'static crate::opcode::CallsiteEntry)>,
@@ -3282,7 +3363,7 @@ pub struct Vm {
     pub(crate) zip_dirs: FastHashMap<String, Option<Arc<ZipDir>>>,
     pub profiling: bool,
     pub report_unimplemented: bool,
-    pub profiler: VmProfiler,
+    pub(crate) profiler: VmProfiler,
     pub(crate) monitors: FastHashMap<ObjectId, (u64, u32)>,
     pub(crate) monitor_waiters: FastHashMap<ObjectId, VecDeque<u64>>,
     pub(crate) wait_sets: FastHashMap<ObjectId, VecDeque<Arc<crate::threading::Blocker>>>,
@@ -3497,6 +3578,134 @@ pub struct CallbackEntry {
     pub(crate) method: &'static str,
     pub(crate) signature: Option<&'static str>,
     pub(crate) target: &'static CallbackTarget,
+}
+
+// Real overloads for native methods whose handlers read fixed arg
+// slots and trust receiver fields (file and socket handles, thread
+// and process state, reflection targets). A forged method reference
+// can otherwise call an instance native through invoke-static with
+// the receiver smuggled in as a fake first parameter, or a static
+// native through invoke-virtual with the receiver shifting every
+// argument, and the handler cannot tell. The sensitive-method list
+// in native dispatch covers env, exit, socket and URL entry points;
+// this table covers the remaining resource and reflection surface.
+// Entries are exact declaring class plus method, with the real
+// static-ness and every real overload signature, so a legit guest
+// reference always matches and only a forged one is rejected.
+// Methods absent from the table keep the previous behaviour.
+pub fn native_method_overloads(clean_class: &str, method_name: &str) -> Option<(bool, &'static [&'static str])> {
+    let entry = match (clean_class, method_name) {
+        ("java/lang/Object", "getClass") => (false, &["()Ljava/lang/Class;"][..]),
+        ("java/lang/Object", "equals") => (false, &["(Ljava/lang/Object;)Z"][..]),
+        ("java/lang/Object", "hashCode") => (false, &["()I"][..]),
+        ("java/lang/Object", "toString") => (false, &["()Ljava/lang/String;"][..]),
+        ("java/lang/Object", "wait") => (false, &["()V", "(J)V", "(JI)V"][..]),
+        ("java/lang/Object", "notify") | ("java/lang/Object", "notifyAll") => (false, &["()V"][..]),
+
+        ("java/lang/String", "length") => (false, &["()I"][..]),
+        ("java/lang/String", "charAt") => (false, &["(I)C"][..]),
+        ("java/lang/String", "isEmpty") => (false, &["()Z"][..]),
+        ("java/lang/String", "equals") => (false, &["(Ljava/lang/Object;)Z"][..]),
+        ("java/lang/String", "valueOf") => (true, &["(Z)Ljava/lang/String;", "(C)Ljava/lang/String;", "(I)Ljava/lang/String;", "(J)Ljava/lang/String;", "(F)Ljava/lang/String;", "(D)Ljava/lang/String;", "([C)Ljava/lang/String;", "([CII)Ljava/lang/String;", "(Ljava/lang/Object;)Ljava/lang/String;"][..]),
+
+        ("java/lang/Integer", "parseInt") => (true, &["(Ljava/lang/String;)I", "(Ljava/lang/String;I)I"][..]),
+        ("java/lang/Integer", "valueOf") => (true, &["(I)Ljava/lang/Integer;", "(Ljava/lang/String;)Ljava/lang/Integer;", "(Ljava/lang/String;I)Ljava/lang/Integer;"][..]),
+        ("java/lang/Long", "parseLong") => (true, &["(Ljava/lang/String;)J", "(Ljava/lang/String;I)J"][..]),
+        ("java/lang/Long", "valueOf") => (true, &["(J)Ljava/lang/Long;", "(Ljava/lang/String;)Ljava/lang/Long;", "(Ljava/lang/String;I)Ljava/lang/Long;"][..]),
+
+        ("java/lang/Math", "max") | ("java/lang/Math", "min") => (true, &["(II)I", "(JJ)J", "(FF)F", "(DD)D"][..]),
+        ("java/lang/Math", "abs") => (true, &["(I)I", "(J)J", "(F)F", "(D)D"][..]),
+
+        ("java/lang/System", "arraycopy") => (true, &["(Ljava/lang/Object;ILjava/lang/Object;II)V"][..]),
+
+        ("java/util/Arrays", "equals") => (true, &["([Z[Z)Z", "([B[B)Z", "([C[C)Z", "([S[S)Z", "([I[I)Z", "([J[J)Z", "([F[F)Z", "([D[D)Z", "([Ljava/lang/Object;[Ljava/lang/Object;)Z"][..]),
+
+        ("java/io/File", "delete") | ("java/io/File", "exists") | ("java/io/File", "mkdir") | ("java/io/File", "mkdirs") | ("java/io/File", "createNewFile") => (false, &["()Z"][..]),
+        ("java/io/File", "renameTo") => (false, &["(Ljava/io/File;)Z"][..]),
+        ("java/io/File", "length") | ("java/io/File", "lastModified") => (false, &["()J"][..]),
+        ("java/io/File", "listFiles") => (false, &["()[Ljava/io/File;", "(Ljava/io/FilenameFilter;)[Ljava/io/File;", "(Ljava/io/FileFilter;)[Ljava/io/File;"][..]),
+
+        ("java/io/FileInputStream", "read") => (false, &["()I", "([B)I", "([BII)I"][..]),
+        ("java/io/FileInputStream", "close") => (false, &["()V"][..]),
+        ("java/io/FileInputStream", "available") => (false, &["()I"][..]),
+        ("java/io/FileInputStream", "skip") => (false, &["(J)J"][..]),
+
+        ("java/io/FileOutputStream", "write") => (false, &["(I)V", "([B)V", "([BII)V"][..]),
+        ("java/io/FileOutputStream", "close") | ("java/io/FileOutputStream", "flush") => (false, &["()V"][..]),
+
+        ("java/io/RandomAccessFile", "read") => (false, &["()I", "([B)I", "([BII)I"][..]),
+        ("java/io/RandomAccessFile", "write") => (false, &["(I)V", "([B)V", "([BII)V"][..]),
+        ("java/io/RandomAccessFile", "close") => (false, &["()V"][..]),
+        ("java/io/RandomAccessFile", "seek") => (false, &["(J)V"][..]),
+        ("java/io/RandomAccessFile", "length") | ("java/io/RandomAccessFile", "getFilePointer") => (false, &["()J"][..]),
+
+        ("java/io/ObjectInputStream", "readObject") => (false, &["()Ljava/lang/Object;"][..]),
+        ("java/io/ObjectInputStream", "close") => (false, &["()V"][..]),
+
+        ("java/util/zip/ZipFile", "close") => (false, &["()V"][..]),
+        ("java/util/zip/ZipFile", "entries") => (false, &["()Ljava/util/Enumeration;"][..]),
+        ("java/util/zip/ZipFile", "getEntry") => (false, &["(Ljava/lang/String;)Ljava/util/zip/ZipEntry;"][..]),
+        ("java/util/zip/ZipFile", "getInputStream") => (false, &["(Ljava/util/zip/ZipEntry;)Ljava/io/InputStream;"][..]),
+
+        ("java/nio/file/Files", "readAllBytes") => (true, &["(Ljava/nio/file/Path;)[B"][..]),
+        ("java/nio/file/Files", "write") => (true, &["(Ljava/nio/file/Path;[B[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;", "(Ljava/nio/file/Path;Ljava/lang/Iterable;[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;", "(Ljava/nio/file/Path;Ljava/lang/Iterable;Ljava/nio/charset/Charset;[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;"][..]),
+        ("java/nio/file/Files", "delete") => (true, &["(Ljava/nio/file/Path;)V"][..]),
+        ("java/nio/file/Files", "exists") => (true, &["(Ljava/nio/file/Path;[Ljava/nio/file/LinkOption;)Z"][..]),
+
+        ("java/lang/Thread", "start") | ("java/lang/Thread", "interrupt") => (false, &["()V"][..]),
+        ("java/lang/Thread", "join") => (false, &["()V", "(J)V", "(JI)V"][..]),
+        ("java/lang/Thread", "isAlive") => (false, &["()Z"][..]),
+
+        ("java/lang/Process", "destroy") => (false, &["()V"][..]),
+        ("java/lang/Process", "waitFor") | ("java/lang/Process", "exitValue") => (false, &["()I"][..]),
+        ("java/lang/Process", "getInputStream") | ("java/lang/Process", "getErrorStream") => (false, &["()Ljava/io/InputStream;"][..]),
+        ("java/lang/Process", "getOutputStream") => (false, &["()Ljava/io/OutputStream;"][..]),
+
+        ("java/lang/Runtime", "getRuntime") => (true, &["()Ljava/lang/Runtime;"][..]),
+        ("java/lang/Runtime", "exec") => (false, &["(Ljava/lang/String;)Ljava/lang/Process;", "([Ljava/lang/String;)Ljava/lang/Process;", "(Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/Process;", "(Ljava/lang/String;[Ljava/lang/String;Ljava/io/File;)Ljava/lang/Process;", "([Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/Process;", "([Ljava/lang/String;[Ljava/lang/String;Ljava/io/File;)Ljava/lang/Process;"][..]),
+        ("java/lang/Runtime", "load") | ("java/lang/Runtime", "loadLibrary") => (false, &["(Ljava/lang/String;)V"][..]),
+
+        ("java/lang/ProcessBuilder", "start") => (false, &["()Ljava/lang/Process;"][..]),
+
+        ("java/lang/ClassLoader", "loadClass") => (false, &["(Ljava/lang/String;)Ljava/lang/Class;", "(Ljava/lang/String;Z)Ljava/lang/Class;"][..]),
+
+        ("java/lang/reflect/Method", "invoke") => (false, &["(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;"][..]),
+        ("java/lang/reflect/Field", "get") => (false, &["(Ljava/lang/Object;)Ljava/lang/Object;"][..]),
+        ("java/lang/reflect/Field", "set") => (false, &["(Ljava/lang/Object;Ljava/lang/Object;)V"][..]),
+        ("java/lang/reflect/Constructor", "newInstance") => (false, &["([Ljava/lang/Object;)Ljava/lang/Object;"][..]),
+
+        ("java/net/DatagramSocket", "close") => (false, &["()V"][..]),
+        ("java/net/DatagramSocket", "send") | ("java/net/DatagramSocket", "receive") => (false, &["(Ljava/net/DatagramPacket;)V"][..]),
+        ("java/net/DatagramSocket", "connect") => (false, &["(Ljava/net/InetAddress;I)V", "(Ljava/net/SocketAddress;)V"][..]),
+
+        ("java/net/HttpURLConnection", "disconnect") => (false, &["()V"][..]),
+
+        ("java/security/MessageDigest", "digest") => (false, &["()[B", "([B)[B", "([BII)I"][..]),
+        ("java/security/MessageDigest", "update") => (false, &["(B)V", "([B)V", "([BII)V", "(Ljava/nio/ByteBuffer;)V"][..]),
+
+        _ => return None,
+    };
+
+    Some(entry)
+}
+
+// Guest-originated dispatch validation for the table above: the
+// signature must be a real overload and the invoke static-ness must
+// match the real method. A missing signature marks an internal
+// native-to-native call, which keeps its existing contract and is
+// not checked here, mirroring native dispatch validation.
+pub fn validate_native_dispatch(clean_class: &str, method_name: &str, signature: Option<&str>, is_static: bool) -> Result<(), String> {
+    let Some(signature) = signature else {
+        return Ok(());
+    };
+
+    if let Some((want_static, overloads)) = native_method_overloads(clean_class, method_name) {
+        if is_static != want_static || !overloads.contains(&signature) {
+            return Err(format!("java.lang.NoSuchMethodError: {}.{}{}", clean_class.replace('/', "."), method_name, signature));
+        }
+    }
+
+    Ok(())
 }
 
 impl Vm {
@@ -4179,6 +4388,18 @@ impl Vm {
     // waits) are not interrupted; the abort lands at the next
     // checkpoint after they return. Setting a budget resets the
     // step counter.
+    pub fn profiler(&self) -> &VmProfiler {
+        &self.profiler
+    }
+
+    pub fn is_class_initialized(&self, class_name: &str) -> bool {
+        self.initialized_classes.contains(class_name)
+    }
+
+    pub fn exception_trace(&self, ex_id: ObjectId) -> Option<&[StackFrameInfo]> {
+        self.exception_traces.get(&ex_id).map(Vec::as_slice)
+    }
+
     pub fn set_execution_budget(&mut self, budget: Option<u64>) {
         self.execution_budget = budget;
         self.budget_steps = 0;
@@ -6243,6 +6464,7 @@ impl Vm {
                 }
             });
 
+        let dex_found = dex_res.is_some();
         if let Some((dex, m, proto)) = dex_res {
             if let Some(code) = m.code {
                 let res = ResolvedMethodTarget::Dex {
@@ -6254,7 +6476,31 @@ impl Vm {
                 cache_insert!(res.clone());
                 return res;
             }
-        } else if method_name == "equals" && signature == Some("(Ljava/lang/Object;)Z") {
+        }
+
+        // No dex code backs this reference, so it can only reach a
+        // native or fast-native handler. For tabled methods a
+        // signature that is not a real overload is a forged
+        // reference (typically invoke-static smuggling the receiver
+        // in as a fake first parameter, or extra args a fixed-slot
+        // handler would silently ignore); resolve it to NotFound so
+        // the caller raises NoSuchMethodError instead of dispatching.
+        // The declaring class may arrive as either the receiver class
+        // or the reference target class, so check both. A missing
+        // signature is an internal call and keeps its contract.
+        if let Some(sig) = signature {
+            for candidate in [class_name, target_class] {
+                if let Some((_, overloads)) = native_method_overloads(clean_class_name(candidate), method_name) {
+                    if !overloads.contains(&sig) {
+                        let res = ResolvedMethodTarget::NotFound;
+                        cache_insert!(res.clone());
+                        return res;
+                    }
+                }
+            }
+        }
+
+        if !dex_found && method_name == "equals" && signature == Some("(Ljava/lang/Object;)Z") {
             let mut eligible = class_name.starts_with('[');
             let mut curr = class_name;
             for _ in 0..64 {

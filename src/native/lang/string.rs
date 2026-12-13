@@ -1761,6 +1761,28 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/lang/String", "intern") => {
+            // Interned strings are GC roots for the life of the Vm, so
+            // an unbounded table lets guest code pin memory forever by
+            // interning distinct strings. Bound the table: new entries
+            // past the cap fail with OutOfMemoryError instead of
+            // silently returning a non-canonical string, and strings
+            // already interned still resolve to their canonical id.
+            const MAX_INTERNED_STRINGS: usize = 262_144;
+            let total = ctx.vm.interned_strings.len() + ctx.vm.interned_overflow.len();
+            if total >= MAX_INTERNED_STRINGS {
+                let text = ctx.vm.heap.get_string(ctx.this()).unwrap_or("").to_string();
+                if let Some(&id) = ctx.vm.interned_overflow.get(&text) {
+                    return Some(ctx.ok_val(id as u64));
+                }
+
+                let existing = ctx.vm.interned_strings.values().copied().find(|&id| ctx.vm.heap.get_string(id) == Some(text.as_str()));
+                if let Some(id) = existing {
+                    return Some(ctx.ok_val(id as u64));
+                }
+
+                return Some(Err("java.lang.OutOfMemoryError: interned string table full".to_string()));
+            }
+
             let id = ctx.vm.intern_string_id(ctx.this());
             Some(ctx.ok_val(id as u64))
         }

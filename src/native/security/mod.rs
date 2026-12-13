@@ -7,6 +7,8 @@ use crate::vm::{ArrayData, DalvikObject, NativeResource};
 use super::common::{to_i8_vec, to_u8_vec};
 use super::context::NativeContext;
 
+mod digest_state;
+
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     let clean = crate::native::common::clean_class_name(ctx.class);
     match (clean, ctx.method) {
@@ -898,19 +900,21 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/security/MessageDigest", "update") => {
             let this_id = ctx.this();
+            if !matches!(ctx.vm.heap.get(this_id), Some(DalvikObject::Native(NativeResource::Hasher(_, _)))) {
+                return Some(Err("java.lang.IllegalStateException: not a MessageDigest".to_string()));
+            }
+
             let arg1 = ctx.arg(1);
             let bytes_to_add: Vec<u8> = match ctx.vm.heap.get(arg1) {
                 Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) => {
                     if ctx.args.len() >= 4 {
                         let off = ctx.arg(2) as usize;
                         let len = ctx.arg(3) as usize;
-                        let end = (off + len).min(bytes.len());
-
-                        if off < bytes.len() {
-                            bytes[off..end].iter().map(|&x| x as u8).collect()
-                        } else {
-                            Vec::new()
+                        if off > bytes.len() || len > bytes.len() - off {
+                            return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
                         }
+
+                        bytes[off..off + len].iter().map(|&x| x as u8).collect()
                     } else {
                         to_u8_vec(bytes)
                     }
@@ -944,46 +948,92 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => {
                     if ctx.shorty == "VB" || ctx.shorty.starts_with("VB") {
                         vec![arg1 as u8]
+                    } else if arg1 == 0 {
+                        return Some(Err("java.lang.NullPointerException".to_string()));
                     } else {
-                        Vec::new()
+                        return Some(Err("java.lang.IllegalArgumentException: update argument is not a byte array".to_string()));
                     }
                 }
             };
 
-            if let Some(DalvikObject::Native(NativeResource::Hasher(_, buffer))) = ctx.vm.heap.get_mut(this_id) {
-                buffer.extend_from_slice(&bytes_to_add);
+            // Stream into the bounded serialized state instead of
+            // buffering every byte until digest().
+            let result = match ctx.vm.heap.get_mut(this_id) {
+                Some(DalvikObject::Native(NativeResource::Hasher(algo, buffer))) => {
+                    match digest_state::DigestState::load(algo, buffer) {
+                        Ok(mut state) => {
+                            state.update(&bytes_to_add);
+                            state.store(buffer);
+                            Ok(())
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+                _ => Err("java.lang.IllegalStateException: not a MessageDigest".to_string()),
+            };
+            match result {
+                Ok(()) => Some(Ok(None)),
+                Err(e) => Some(Err(e)),
             }
-            Some(Ok(None))
+        }
+
+        ("java/security/MessageDigest", "reset") => {
+            let this_id = ctx.this();
+            match ctx.vm.heap.get_mut(this_id) {
+                Some(DalvikObject::Native(NativeResource::Hasher(_, buffer))) => {
+                    buffer.clear();
+                    Some(Ok(None))
+                }
+                _ => Some(Err("java.lang.IllegalStateException: not a MessageDigest".to_string())),
+            }
         }
 
         ("java/security/MessageDigest", "digest") => {
             let this_id = ctx.this();
+            let algo = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Native(NativeResource::Hasher(algo, _))) => algo.clone(),
+                _ => return Some(Err("java.lang.IllegalStateException: not a MessageDigest".to_string())),
+            };
+
+            // Validate the output slice before consuming any state:
+            // too little room is a DigestException, not a truncated
+            // digest written over part of the array.
+            if ctx.args.len() >= 4 {
+                let out_id = ctx.arg(1);
+                let off = ctx.arg(2) as usize;
+                let len = ctx.arg(3) as usize;
+                let dst_len = match ctx.vm.heap.get(out_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) => dst.len(),
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                };
+                if off > dst_len || len > dst_len - off {
+                    return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+                }
+                if len < digest_length(&algo) {
+                    return Some(Err("java.security.DigestException: output buffer too small".to_string()));
+                }
+            }
+
+            let mut input: Vec<u8> = Vec::new();
             if ctx.args.len() == 2 {
                 let arr_id = ctx.args[1];
-                if let Some(DalvikObject::Array {
-                    data: ArrayData::Byte(bytes),
-                    ..
-                }) = ctx.vm.heap.get(arr_id)
-                {
-                    let u8_bytes = to_u8_vec(bytes);
-
-                    if let Some(DalvikObject::Native(NativeResource::Hasher(_, buffer))) =
-                        ctx.vm.heap.get_mut(this_id)
-                    {
-                        buffer.extend_from_slice(&u8_bytes);
+                match ctx.vm.heap.get(arr_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) => {
+                        input = to_u8_vec(bytes);
                     }
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
                 }
             }
 
             let result_bytes = match ctx.vm.heap.get_mut(this_id) {
                 Some(DalvikObject::Native(NativeResource::Hasher(algo, buffer))) => {
-                    let digest = match hash_data(algo, buffer) {
-                        Ok(d) => d,
+                    let mut state = match digest_state::DigestState::load(algo, buffer) {
+                        Ok(state) => state,
                         Err(e) => return Some(Err(e)),
                     };
-
+                    state.update(&input);
                     buffer.clear();
-                    digest
+                    state.finalize()
                 }
                 _ => return Some(Err("java.lang.IllegalStateException: not a MessageDigest".to_string())),
             };
@@ -991,23 +1041,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if ctx.args.len() >= 4 {
                 let out_id = ctx.arg(1);
                 let off = ctx.arg(2) as usize;
-                let len = ctx.arg(3) as usize;
-                if let Some(DalvikObject::Array {
-                    data: ArrayData::Byte(dst),
-                    ..
-                }) = ctx.vm.heap.get_mut(out_id)
-                {
-                    let to_copy = len.min(result_bytes.len());
-
-                    for i in 0..to_copy {
-                        if off + i < dst.len() {
-                            dst[off + i] = result_bytes[i] as i8;
-                        }
+                if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = ctx.vm.heap.get_mut(out_id) {
+                    for (i, byte) in result_bytes.iter().enumerate() {
+                        dst[off + i] = *byte as i8;
                     }
-                    return Some(Ok(Some(to_copy as u64)));
+                    return Some(Ok(Some(result_bytes.len() as u64)));
                 }
 
-                return Some(Ok(Some(0)));
+                return Some(Err("java.lang.NullPointerException".to_string()));
             }
 
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
@@ -2579,20 +2620,6 @@ fn cert_info_from_object(vm: &crate::vm::Vm, cert_id: u32) -> Option<crate::cryp
     };
 
     crate::crypto::parse_x509_cert(&der)
-}
-
-fn hash_data(algo: &str, data: &[u8]) -> Result<Vec<u8>, String> {
-    let digest = match algo.to_ascii_uppercase().as_str() {
-        "SHA-256" | "SHA256" => sha2::Sha256::digest(data).to_vec(),
-        "SHA-1" | "SHA1" | "SHA" => sha1::Sha1::digest(data).to_vec(),
-        "MD5" => md5::Md5::digest(data).to_vec(),
-        "SHA-512" | "SHA512" => sha2::Sha512::digest(data).to_vec(),
-        "SHA-384" | "SHA384" => sha2::Sha384::digest(data).to_vec(),
-        "SHA-224" | "SHA224" => sha2::Sha224::digest(data).to_vec(),
-        _ => return Err(no_such_algorithm(algo)),
-    };
-
-    Ok(digest)
 }
 
 fn compute_hmac(algo: &str, key: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {

@@ -358,6 +358,8 @@ fn validate_dispatch(
         return Err(format!("java.lang.NoSuchMethodError: {}.{}{}", clean_class.replace('/', "."), method_name, sig));
     }
 
+    crate::vm::validate_native_dispatch(clean_class, method_name, Some(sig), is_static)?;
+
     if let Some((want_static, overloads)) = sensitive_overload(clean_class, method_name) {
         if is_static != want_static || !overloads.contains(&sig) {
             return Err(format!("java.lang.NoSuchMethodError: {}.{}{}", clean_class.replace('/', "."), method_name, sig));
