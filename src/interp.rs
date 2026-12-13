@@ -44,6 +44,7 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
         vm.initialized_cache[cache_idx] = Some(crate::vm::intern_class_name(class_name));
         return Ok(());
     }
+
     let desc: Cow<str> = if class_name.starts_with('L') && class_name.ends_with(';') {
         Cow::Borrowed(class_name)
     } else {
@@ -85,6 +86,7 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
                     }
                 }
             }
+
             break;
         }
     }
@@ -101,12 +103,14 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
                 fields.insert("cause".to_string(), cause_id);
                 fields.insert("exception".to_string(), cause_id);
             }
+
             let msg_id = vm.heap.alloc_string(&inner);
             fields.insert("detailMessage".to_string(), msg_id);
             let ex_id = vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/ExceptionInInitializerError;"),
                 fields: fields.into(),
             });
+
             vm.record_exception_trace(ex_id);
             vm.caught_exception = Some(ex_id);
             return Err(vm.format_exception(ex_id));
@@ -118,10 +122,12 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
 
 fn callback_key(class_id: u32, method_name: &str, signature: Option<&str>) -> u64 {
     use std::hash::Hasher;
+
     let mut hasher = crate::fast_hash::FxHasher::default();
     hasher.write_u32(class_id);
     hasher.write_usize(method_name.as_ptr() as usize);
     hasher.write_usize(method_name.len());
+
     match signature {
         Some(sig) => {
             hasher.write_usize(sig.as_ptr() as usize);
@@ -129,6 +135,7 @@ fn callback_key(class_id: u32, method_name: &str, signature: Option<&str>) -> u6
         }
         None => hasher.write_usize(0),
     }
+
     hasher.finish()
 }
 
@@ -154,16 +161,19 @@ fn callback_insert(vm: &mut Vm, class_id: u32, method_name: &str, signature: Opt
     if class_id == 0 {
         return;
     }
+
     let key = callback_key(class_id, method_name, signature);
     if vm.callback_cache.get(&key).map_or(false, |entries| entries.len() >= 8 || entries.iter().any(|entry| entry.class_id == class_id && &*entry.method == method_name && entry.signature.as_deref() == signature)) {
         return;
     }
+
     let entry = crate::vm::CallbackEntry {
         class_id,
         method: crate::vm::intern_string(method_name),
         signature: signature.map(crate::vm::intern_string),
         target: Box::leak(Box::new(target)),
     };
+
     let idx = callback_direct_idx(class_id, method_name);
     vm.callback_direct[idx] = Some(entry.clone());
     vm.callback_cache.entry(key).or_default().push(entry);
@@ -191,6 +201,7 @@ fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::CallbackTarg
                 Err(e) => Err(e),
             })
         }
+
         crate::vm::CallbackTarget::Native(nat_class, handler, sub) => {
             if vm.profiling {
                 vm.profiler.callback_native_calls += 1;
@@ -201,16 +212,19 @@ fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::CallbackTarg
                 Err(e) => Err(e),
             })
         }
+
         crate::vm::CallbackTarget::Dex { dex, code, proto, param_slots, class_name: cached_class, pre, tiny, layout } => {
             if *param_slots as usize == args_len {
                 if vm.profiling {
                     vm.profiler.callback_dex_calls += 1;
                 }
+
                 // SAFETY: BakedPre points into the PredecodedCode inside an Arc<CodeItem> held by the same target, so it outlives this use. Its contents are immutable except atomic cache cells.
                 let pre_ref = unsafe { &*pre.0 };
                 if vm.profiling && !tiny.supported {
                     vm.profiler.tiny_reject[tiny.bucket as usize] += 1;
                 }
+
                 if tiny.supported {
                     if let Some(res) = run_tiny_plan(vm, dex, code, pre_ref, tiny, cached_class, method_name, proto, CallArgs::contiguous(full_args)) {
                         if vm.profiling {
@@ -219,6 +233,7 @@ fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::CallbackTarg
                         return Some(res.inspect(|v| vm.return_val = *v));
                     }
                 }
+
                 Some(execute_method_nested(vm, dex, cached_class, method_name, proto, code, CallArgs::contiguous(full_args), pre_ref, *layout))
             } else {
                 None
@@ -254,6 +269,7 @@ pub fn invoke_instance_method_sig(
                 vec.extend_from_slice(args);
                 &vec
             };
+
             if let Some(res) = execute_callback_target(vm, target, method_name, signature, args.len(), full_args) {
                 return res;
             }
@@ -280,8 +296,10 @@ pub fn invoke_instance_method_sig(
                     return Ok((val as u64) | ((high as u64) << 32));
                 }
             }
+
             *class_name
         }
+
         Some(crate::vm::DalvikObject::String(s)) => {
             if method_name == "toString" {
                 return Ok(this_id as u64);
@@ -299,8 +317,10 @@ pub fn invoke_instance_method_sig(
                 let other_s = vm.heap.get_string(other_id).unwrap_or("");
                 return Ok(if s == other_s { 1 } else { 0 });
             }
+
             crate::vm::intern_class_name("Ljava/lang/String;")
         }
+
         _ => return Err(format!("invoke_instance_method: object {} not an instance", this_id)),
     };
     if &*class_name == "Ljava/util/function/Function$Identity;" && method_name == "apply" {
@@ -316,6 +336,7 @@ pub fn invoke_instance_method_sig(
         let mid = invoke_instance_method(vm, first_id, "apply", &[arg0])?;
         return invoke_instance_method(vm, after_id, "apply", &[mid as u32]);
     }
+
     let mut full_args_buf = [0u32; 16];
     let mut full_args_vec;
     let full_args: &[u32] = if args.len() < 16 {
@@ -328,6 +349,7 @@ pub fn invoke_instance_method_sig(
         full_args_vec.extend_from_slice(args);
         &full_args_vec
     };
+
     let callback_class_id = vm.heap.class_id(this_id);
     if callback_class_id != 0 {
         if let Some(target) = callback_lookup(vm, callback_class_id, method_name, signature) {
@@ -336,6 +358,7 @@ pub fn invoke_instance_method_sig(
             }
         }
     }
+
     let clean = crate::native::common::clean_class_name(&class_name);
     if let Some(f) = crate::native::fast::find_fast_native(clean, method_name, signature) {
         callback_insert(vm, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Fast(f));
@@ -349,6 +372,7 @@ pub fn invoke_instance_method_sig(
             Err(e) => return Err(e),
         }
     }
+
     match vm.resolve_method_target(&class_name, &class_name, method_name, signature) {
         crate::vm::ResolvedMethodTarget::Native(nat_class) => {
             if vm.profiling {
@@ -363,6 +387,7 @@ pub fn invoke_instance_method_sig(
                 Err(e) => return Err(e),
             }
         }
+
         crate::vm::ResolvedMethodTarget::Dex { dex, code, proto } => {
             let param_slots = proto.parameters.iter().map(|&t| match dex.get_type_name(t as u32) { Some("J") | Some("D") => 2, _ => 1 }).sum::<usize>();
             let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns, code.registers_size));
@@ -370,6 +395,7 @@ pub fn invoke_instance_method_sig(
                 Ok(plan) => plan,
                 Err(_) => crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 16, start: 0, shape: 0, slots: [u32::MAX; 16] },
             };
+
             let layout = CalleeLayout::compute(&code, pre);
             callback_insert(vm, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Dex {
                 dex: dex.clone(),
@@ -390,6 +416,7 @@ pub fn invoke_instance_method_sig(
                 return execute_method(vm, &dex, &class_name, method_name, &proto, &code, full_args);
             }
         }
+
         _ => {}
     }
     let expected_arity = args.len() + 1;
@@ -404,6 +431,7 @@ pub fn invoke_instance_method_sig(
                     if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
                         if name == method_name {
                             name_matches += 1;
+
                             let matches = match signature {
                                 Some(sig) => dex.get_proto_signature(proto).as_deref() == Some(sig),
                                 None => {
@@ -411,6 +439,7 @@ pub fn invoke_instance_method_sig(
                                     param_slots + 1 == expected_arity
                                 }
                             };
+
                             if matches {
                                 if let Some(code) = m.code.clone() {
                                     found = Some((di, cname, proto.clone(), code));
@@ -420,6 +449,7 @@ pub fn invoke_instance_method_sig(
                         }
                     }
                 }
+
                 if found.is_some() { break; }
                 if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
                     if let Some(sname) = dex.get_type_name(def.superclass_idx) {
@@ -428,12 +458,14 @@ pub fn invoke_instance_method_sig(
                         }
                     }
                 }
+
                 break;
             }
         }
         if found.is_some() { break; }
         curr_class = next_super;
     }
+
     if found.is_none() && name_matches > 0 {
         return Err(match signature {
             Some(sig) => format!(
@@ -446,6 +478,7 @@ pub fn invoke_instance_method_sig(
             ),
         });
     }
+
     match found {
         Some((di, target_class, proto, code)) => {
             let dex = vm.dex_files[di].clone();
@@ -477,6 +510,7 @@ pub fn invoke_instance_method_sig(
                         Err(e) => return Err(e),
                     }
                 }
+
                 first = false;
                 let mut next = None;
                 for dex in &vm.dex_files {
@@ -487,11 +521,13 @@ pub fn invoke_instance_method_sig(
                         break;
                     }
                 }
+
                 if next.is_none() && &*cname == "Ljava/lang/Enum;" {
                     next = Some(crate::vm::intern_class_name("Ljava/lang/Object;"));
                 }
                 cur = next;
             }
+
             Err(format!("invoke_instance_method: {}.{} not found", class_name, method_name))
         }
     }
@@ -559,12 +595,14 @@ fn execute_method_internal(
         code,
         registers,
     );
+
     let dst = frame.registers.as_ptr() as *mut u32;
     // SAFETY: dst is a fresh arena allocation of alloc_count words; copy_count is clamped to the callee register window and scattered arg registers were clamped at predecode into the caller allocation, which the fresh arena region cannot overlap.
     unsafe {
         if alloc_count > reg_count {
             std::ptr::write_bytes(dst.add(reg_count), 0, alloc_count - reg_count);
         }
+
         if !args.is_scattered() {
             std::ptr::copy_nonoverlapping(args.ptr, dst.add(start_reg), copy_count);
         } else {
@@ -574,15 +612,18 @@ fn execute_method_internal(
                 match copy_count {
                     0 => {}
                     1 => *dst.add(start_reg) = *src.add((arg_regs & 0xf) as usize),
+
                     2 => {
                         *dst.add(start_reg) = *src.add((arg_regs & 0xf) as usize);
                         *dst.add(start_reg + 1) = *src.add(((arg_regs >> 4) & 0xf) as usize);
                     }
+
                     3 => {
                         *dst.add(start_reg) = *src.add((arg_regs & 0xf) as usize);
                         *dst.add(start_reg + 1) = *src.add(((arg_regs >> 4) & 0xf) as usize);
                         *dst.add(start_reg + 2) = *src.add(((arg_regs >> 8) & 0xf) as usize);
                     }
+
                     4 => {
                         *dst.add(start_reg) = *src.add((arg_regs & 0xf) as usize);
                         *dst.add(start_reg + 1) = *src.add(((arg_regs >> 4) & 0xf) as usize);
@@ -598,6 +639,7 @@ fn execute_method_internal(
             }
         }
     }
+
     let frame_info = crate::vm::FrameInfo::new(class_name, method_name, code.debug_info_off);
     vm.push_frame_info(&frame_info, frame.registers.as_ptr() as usize, frame.registers.len());
     if vm.verbose.class {
@@ -705,6 +747,7 @@ fn execute_method_internal(
                         let cache = unsafe { pre.type_caches.get_unchecked(insn_idx) };
                         is_inst = cache.lookup(cid as u64, vm.cache_tag);
                     }
+
                     let is_inst = match is_inst {
                         Some(v) => v,
                         None => {
@@ -718,6 +761,7 @@ fn execute_method_internal(
                             result
                         }
                     };
+
                     frame.set_reg(insn.va, if is_inst { 1 } else { 0 });
                 }
 
@@ -750,10 +794,12 @@ fn execute_method_internal(
                         8 => ArrayData::Double(vec![0.0; len]),
                         _ => ArrayData::Object(vec![0; len]),
                     };
+
                     let id = vm.heap.alloc_with_class_id(DalvikObject::Array {
                         element_type: entry.type_name,
                         data,
                     }, entry.class_id);
+
                     frame.set_reg(insn.va, id);
                 }
 
@@ -772,10 +818,12 @@ fn execute_method_internal(
                         8 => ArrayData::Double((0..count / 2).map(|i| f64::from_bits(arg(2 * i) as u64 | ((arg(2 * i + 1) as u64) << 32))).collect()),
                         _ => ArrayData::Object((0..count).map(|i| arg(i)).collect()),
                     };
+
                     let id = vm.heap.alloc_with_class_id(DalvikObject::Array {
                         element_type: entry.type_name,
                         data,
                     }, entry.class_id);
+
                     vm.return_val = id as u64;
                     let result_kind = insn.result_kind & 3;
                     if result_kind != 0 {
@@ -783,6 +831,7 @@ fn execute_method_internal(
                             3 => frame.set_wide(insn.result_reg as u32, vm.return_val),
                             _ => frame.set_reg(insn.result_reg as u32, vm.return_val as u32),
                         }
+
                         if profiling {
                             vm.profiler.instruction_count += 1;
                             let result_opcode = match result_kind {
@@ -792,6 +841,7 @@ fn execute_method_internal(
                             };
                             vm.profiler.opcode_counts[result_opcode as usize] += 1;
                         }
+
                         let consumer = insn.result_kind & 0xe0;
                         if consumer != 0 {
                             if profiling {
@@ -805,12 +855,14 @@ fn execute_method_internal(
                                     224 => Opcode::IfLez,
                                     _ => Opcode::Return,
                                 };
+
                                 vm.profiler.opcode_counts[consumer_opcode as usize] += 1;
                             }
                             if consumer == 128 {
                                 vm.return_val = vm.return_val as u32 as u64;
                                 return Ok(vm.return_val);
                             }
+
                             let taken = match consumer { 32 => vm.return_val as u32 == 0, 64 => vm.return_val as u32 != 0, 96 => (vm.return_val as i32) < 0, 160 => (vm.return_val as i32) >= 0, 192 => (vm.return_val as i32) > 0, _ => (vm.return_val as i32) <= 0 };
                             if taken {
                                 // SAFETY: The fused consumer bits are only set at predecode when i + 2 < insns.len(), and this branch only runs when those bits are set.
@@ -818,6 +870,7 @@ fn execute_method_internal(
                             } else {
                                 insn_idx += 3;
                             }
+
                             continue;
                         }
                         insn_idx += 2;
@@ -866,6 +919,7 @@ fn execute_method_internal(
                     } else {
                         0
                     };
+
                     frame.set_reg(insn.va, res as u32);
                 }
 
@@ -881,6 +935,7 @@ fn execute_method_internal(
                     } else {
                         0
                     };
+
                     frame.set_reg(insn.va, res as u32);
                 }
 
@@ -908,6 +963,7 @@ fn execute_method_internal(
                         continue;
                     }
                 }
+
                 Opcode::IfNe => {
                     if frame.get_reg(insn.va) != frame.get_reg(insn.vb) {
                         if insn.result_kind & 32 != 0 {
@@ -921,6 +977,7 @@ fn execute_method_internal(
                         continue;
                     }
                 }
+
                 Opcode::IfLt => {
                     if (frame.get_reg(insn.va) as i32) < (frame.get_reg(insn.vb) as i32) {
                         if insn.result_kind & 32 != 0 {
@@ -934,6 +991,7 @@ fn execute_method_internal(
                         continue;
                     }
                 }
+
                 Opcode::IfGe => {
                     if (frame.get_reg(insn.va) as i32) >= (frame.get_reg(insn.vb) as i32) {
                         if insn.result_kind & 32 != 0 {
@@ -947,6 +1005,7 @@ fn execute_method_internal(
                         continue;
                     }
                 }
+
                 Opcode::IfGt => {
                     if (frame.get_reg(insn.va) as i32) > (frame.get_reg(insn.vb) as i32) {
                         if insn.result_kind & 32 != 0 {
@@ -960,6 +1019,7 @@ fn execute_method_internal(
                         continue;
                     }
                 }
+
                 Opcode::IfLe => {
                     if (frame.get_reg(insn.va) as i32) <= (frame.get_reg(insn.vb) as i32) {
                         if insn.result_kind & 32 != 0 {
@@ -987,6 +1047,7 @@ fn execute_method_internal(
                         continue;
                     }
                 }
+
                 Opcode::IfNez => {
                     if frame.get_reg(insn.va) != 0 {
                         if insn.result_kind & 32 != 0 {
@@ -1000,6 +1061,7 @@ fn execute_method_internal(
                         continue;
                     }
                 }
+
                 Opcode::IfLtz => {
                     if (frame.get_reg(insn.va) as i32) < 0 {
                         if insn.result_kind & 32 != 0 {
@@ -1013,6 +1075,7 @@ fn execute_method_internal(
                         continue;
                     }
                 }
+
                 Opcode::IfGez => {
                     if (frame.get_reg(insn.va) as i32) >= 0 {
                         if insn.result_kind & 32 != 0 {
@@ -1026,6 +1089,7 @@ fn execute_method_internal(
                         continue;
                     }
                 }
+
                 Opcode::IfGtz => {
                     if (frame.get_reg(insn.va) as i32) > 0 {
                         if insn.result_kind & 32 != 0 {
@@ -1039,6 +1103,7 @@ fn execute_method_internal(
                         continue;
                     }
                 }
+
                 Opcode::IfLez => {
                     if (frame.get_reg(insn.va) as i32) <= 0 {
                         if insn.result_kind & 32 != 0 {
@@ -1080,6 +1145,7 @@ fn execute_method_internal(
                                 typed.ok_or_else(|| data.len())
                             }
                         }
+
                         None => Ok(0),
                     };
                     match fetched {
@@ -1111,6 +1177,7 @@ fn execute_method_internal(
                                 typed.ok_or_else(|| data.len())
                             }
                         }
+
                         None => Ok(0),
                     };
                     match fetched {
@@ -1195,6 +1262,7 @@ fn execute_method_internal(
                     } else {
                         iget_fallback_cold(vm, dex, obj_id, insn.index)
                     };
+
                     frame.set_reg(insn.va, val);
                     let taken = if insn.opcode == Opcode::IgetIfEqz { val == 0 } else { val != 0 };
                     if taken {
@@ -1209,6 +1277,7 @@ fn execute_method_internal(
                     } else {
                         insn_idx += 2;
                     }
+
                     continue;
                 }
 
@@ -1290,6 +1359,7 @@ fn execute_method_internal(
                     } else {
                         insn_idx += 2;
                     }
+
                     continue;
                 }
 
@@ -1335,6 +1405,7 @@ fn execute_method_internal(
                         gc_counter = 1024;
                         vm.maybe_collect();
                     }
+
                     // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
                     frame.pc = if insn.vc != u16::MAX { insn.vc as usize } else { (unsafe { *pre.insn_pcs.get_unchecked(insn_idx) }) as usize };
                     if let Some(redirect_idx) = dispatch_invoke(vm, dex, &mut frame, pre, insn_idx, &insn)? {
@@ -1344,12 +1415,14 @@ fn execute_method_internal(
                         insn_idx = redirect_idx;
                         continue;
                     }
+
                     let result_kind = insn.result_kind & 3;
                     if result_kind != 0 {
                         match result_kind {
                             3 => frame.set_wide(insn.result_reg as u32, vm.return_val),
                             _ => frame.set_reg(insn.result_reg as u32, vm.return_val as u32),
                         }
+
                         if profiling {
                             vm.profiler.instruction_count += 1;
                             let result_opcode = match result_kind {
@@ -1359,6 +1432,7 @@ fn execute_method_internal(
                             };
                             vm.profiler.opcode_counts[result_opcode as usize] += 1;
                         }
+
                         let consumer = insn.result_kind & 0xe0;
                         if consumer != 0 {
                             if profiling {
@@ -1372,12 +1446,14 @@ fn execute_method_internal(
                                     224 => Opcode::IfLez,
                                     _ => Opcode::Return,
                                 };
+
                                 vm.profiler.opcode_counts[consumer_opcode as usize] += 1;
                             }
                             if consumer == 128 {
                                 vm.return_val = vm.return_val as u32 as u64;
                                 return Ok(vm.return_val);
                             }
+
                             let taken = match consumer { 32 => vm.return_val as u32 == 0, 64 => vm.return_val as u32 != 0, 96 => (vm.return_val as i32) < 0, 160 => (vm.return_val as i32) >= 0, 192 => (vm.return_val as i32) > 0, _ => (vm.return_val as i32) <= 0 };
                             if taken {
                                 // SAFETY: The fused consumer bits are only set at predecode when i + 2 < insns.len(), and this branch only runs when those bits are set.
@@ -1385,6 +1461,7 @@ fn execute_method_internal(
                             } else {
                                 insn_idx += 3;
                             }
+
                             continue;
                         }
                         insn_idx += 2;
@@ -1400,6 +1477,7 @@ fn execute_method_internal(
                     let a = !frame.get_reg(insn.vb);
                     frame.set_reg(insn.va, a);
                 }
+
                 Opcode::NegLong => {
                     let a = (frame.get_wide(insn.vb) as i64).wrapping_neg();
                     frame.set_wide(insn.va, a as u64);
@@ -1408,10 +1486,12 @@ fn execute_method_internal(
                     let a = !frame.get_wide(insn.vb);
                     frame.set_wide(insn.va, a);
                 }
+
                 Opcode::NegFloat => {
                     let f = -f32::from_bits(frame.get_reg(insn.vb));
                     frame.set_reg(insn.va, f.to_bits());
                 }
+
                 Opcode::NegDouble => {
                     let d = -f64::from_bits(frame.get_wide(insn.vb));
                     frame.set_wide(insn.va, d.to_bits());
@@ -1429,6 +1509,7 @@ fn execute_method_internal(
                     let val = (frame.get_reg(insn.vb) as i32) as f64;
                     frame.set_wide(insn.va, val.to_bits());
                 }
+
                 Opcode::LongToInt => {
                     let val = (frame.get_wide(insn.vb) as i64) as i32;
                     frame.set_reg(insn.va, val as u32);
@@ -1441,6 +1522,7 @@ fn execute_method_internal(
                     let val = (frame.get_wide(insn.vb) as i64) as f64;
                     frame.set_wide(insn.va, val.to_bits());
                 }
+
                 Opcode::FloatToInt => {
                     let val = f32::from_bits(frame.get_reg(insn.vb)) as i32;
                     frame.set_reg(insn.va, val as u32);
@@ -1453,6 +1535,7 @@ fn execute_method_internal(
                     let val = f32::from_bits(frame.get_reg(insn.vb)) as f64;
                     frame.set_wide(insn.va, val.to_bits());
                 }
+
                 Opcode::DoubleToInt => {
                     let val = f64::from_bits(frame.get_wide(insn.vb)) as i32;
                     frame.set_reg(insn.va, val as u32);
@@ -1465,6 +1548,7 @@ fn execute_method_internal(
                     let val = f64::from_bits(frame.get_wide(insn.vb)) as f32;
                     frame.set_reg(insn.va, val.to_bits());
                 }
+
                 Opcode::IntToByte => {
                     let val = (frame.get_reg(insn.vb) as i32) as i8 as i32;
                     frame.set_reg(insn.va, val as u32);
@@ -1493,6 +1577,7 @@ fn execute_method_internal(
                     let b = frame.get_reg(insn.vc) as i32;
                     frame.set_reg(insn.va, a.wrapping_mul(b) as u32);
                 }
+
                 Opcode::DivInt => {
                     let a = frame.get_reg(insn.vb) as i32;
                     let b = frame.get_reg(insn.vc) as i32;
@@ -1505,8 +1590,10 @@ fn execute_method_internal(
                             Err(e) => return Err(e),
                         }
                     }
+
                     frame.set_reg(insn.va, a.wrapping_div(b) as u32);
                 }
+
                 Opcode::RemInt => {
                     let a = frame.get_reg(insn.vb) as i32;
                     let b = frame.get_reg(insn.vc) as i32;
@@ -1519,8 +1606,10 @@ fn execute_method_internal(
                             Err(e) => return Err(e),
                         }
                     }
+
                     frame.set_reg(insn.va, a.wrapping_rem(b) as u32);
                 }
+
                 Opcode::AndInt => {
                     frame.set_reg(insn.va, frame.get_reg(insn.vb) & frame.get_reg(insn.vc));
                 }
@@ -1530,6 +1619,7 @@ fn execute_method_internal(
                 Opcode::XorInt => {
                     frame.set_reg(insn.va, frame.get_reg(insn.vb) ^ frame.get_reg(insn.vc));
                 }
+
                 Opcode::ShlInt => {
                     let a = frame.get_reg(insn.vb);
                     let shift = frame.get_reg(insn.vc) & 0x1f;
@@ -1561,6 +1651,7 @@ fn execute_method_internal(
                     let b = frame.get_wide(insn.vc) as i64;
                     frame.set_wide(insn.va, a.wrapping_mul(b) as u64);
                 }
+
                 Opcode::DivLong => {
                     let a = frame.get_wide(insn.vb) as i64;
                     let b = frame.get_wide(insn.vc) as i64;
@@ -1573,8 +1664,10 @@ fn execute_method_internal(
                             Err(e) => return Err(e),
                         }
                     }
+
                     frame.set_wide(insn.va, a.wrapping_div(b) as u64);
                 }
+
                 Opcode::RemLong => {
                     let a = frame.get_wide(insn.vb) as i64;
                     let b = frame.get_wide(insn.vc) as i64;
@@ -1587,8 +1680,10 @@ fn execute_method_internal(
                             Err(e) => return Err(e),
                         }
                     }
+
                     frame.set_wide(insn.va, a.wrapping_rem(b) as u64);
                 }
+
                 Opcode::AndLong => {
                     frame.set_wide(insn.va, frame.get_wide(insn.vb) & frame.get_wide(insn.vc));
                 }
@@ -1598,6 +1693,7 @@ fn execute_method_internal(
                 Opcode::XorLong => {
                     frame.set_wide(insn.va, frame.get_wide(insn.vb) ^ frame.get_wide(insn.vc));
                 }
+
                 Opcode::ShlLong => {
                     let a = frame.get_wide(insn.vb);
                     let shift = frame.get_reg(insn.vc) & 0x3f;
@@ -1629,6 +1725,7 @@ fn execute_method_internal(
                     let b = f32::from_bits(frame.get_reg(insn.vc));
                     frame.set_reg(insn.va, (a * b).to_bits());
                 }
+
                 Opcode::DivFloat => {
                     let a = f32::from_bits(frame.get_reg(insn.vb));
                     let b = f32::from_bits(frame.get_reg(insn.vc));
@@ -1655,6 +1752,7 @@ fn execute_method_internal(
                     let b = f64::from_bits(frame.get_wide(insn.vc));
                     frame.set_wide(insn.va, (a * b).to_bits());
                 }
+
                 Opcode::DivDouble => {
                     let a = f64::from_bits(frame.get_wide(insn.vb));
                     let b = f64::from_bits(frame.get_wide(insn.vc));
@@ -1681,6 +1779,7 @@ fn execute_method_internal(
                     let b = frame.get_reg(insn.vb) as i32;
                     frame.set_reg(insn.va, a.wrapping_mul(b) as u32);
                 }
+
                 Opcode::DivInt2Addr => {
                     let a = frame.get_reg(insn.va) as i32;
                     let b = frame.get_reg(insn.vb) as i32;
@@ -1693,8 +1792,10 @@ fn execute_method_internal(
                             Err(e) => return Err(e),
                         }
                     }
+
                     frame.set_reg(insn.va, a.wrapping_div(b) as u32);
                 }
+
                 Opcode::RemInt2Addr => {
                     let a = frame.get_reg(insn.va) as i32;
                     let b = frame.get_reg(insn.vb) as i32;
@@ -1707,8 +1808,10 @@ fn execute_method_internal(
                             Err(e) => return Err(e),
                         }
                     }
+
                     frame.set_reg(insn.va, a.wrapping_rem(b) as u32);
                 }
+
                 Opcode::AndInt2Addr => {
                     frame.set_reg(insn.va, frame.get_reg(insn.va) & frame.get_reg(insn.vb));
                 }
@@ -1718,6 +1821,7 @@ fn execute_method_internal(
                 Opcode::XorInt2Addr => {
                     frame.set_reg(insn.va, frame.get_reg(insn.va) ^ frame.get_reg(insn.vb));
                 }
+
                 Opcode::ShlInt2Addr => {
                     let a = frame.get_reg(insn.va);
                     let shift = frame.get_reg(insn.vb) & 0x1f;
@@ -1749,6 +1853,7 @@ fn execute_method_internal(
                     let b = frame.get_wide(insn.vb) as i64;
                     frame.set_wide(insn.va, a.wrapping_mul(b) as u64);
                 }
+
                 Opcode::DivLong2Addr => {
                     let a = frame.get_wide(insn.va) as i64;
                     let b = frame.get_wide(insn.vb) as i64;
@@ -1761,8 +1866,10 @@ fn execute_method_internal(
                             Err(e) => return Err(e),
                         }
                     }
+
                     frame.set_wide(insn.va, a.wrapping_div(b) as u64);
                 }
+
                 Opcode::RemLong2Addr => {
                     let a = frame.get_wide(insn.va) as i64;
                     let b = frame.get_wide(insn.vb) as i64;
@@ -1775,8 +1882,10 @@ fn execute_method_internal(
                             Err(e) => return Err(e),
                         }
                     }
+
                     frame.set_wide(insn.va, a.wrapping_rem(b) as u64);
                 }
+
                 Opcode::AndLong2Addr => {
                     frame.set_wide(insn.va, frame.get_wide(insn.va) & frame.get_wide(insn.vb));
                 }
@@ -1786,6 +1895,7 @@ fn execute_method_internal(
                 Opcode::XorLong2Addr => {
                     frame.set_wide(insn.va, frame.get_wide(insn.va) ^ frame.get_wide(insn.vb));
                 }
+
                 Opcode::ShlLong2Addr => {
                     let a = frame.get_wide(insn.va);
                     let shift = frame.get_reg(insn.vb) & 0x3f;
@@ -1817,6 +1927,7 @@ fn execute_method_internal(
                     let b = f32::from_bits(frame.get_reg(insn.vb));
                     frame.set_reg(insn.va, (a * b).to_bits());
                 }
+
                 Opcode::DivFloat2Addr => {
                     let a = f32::from_bits(frame.get_reg(insn.va));
                     let b = f32::from_bits(frame.get_reg(insn.vb));
@@ -1843,6 +1954,7 @@ fn execute_method_internal(
                     let b = f64::from_bits(frame.get_wide(insn.vb));
                     frame.set_wide(insn.va, (a * b).to_bits());
                 }
+
                 Opcode::DivDouble2Addr => {
                     let a = f64::from_bits(frame.get_wide(insn.va));
                     let b = f64::from_bits(frame.get_wide(insn.vb));
@@ -1880,6 +1992,7 @@ fn execute_method_internal(
                         Opcode::AddLitIfLtz => a < 0,
                         Opcode::AddLitIfGez => a >= 0,
                         Opcode::AddLitIfGtz => a > 0,
+
                         _ => a <= 0,
                     };
                     if taken {
@@ -1894,6 +2007,7 @@ fn execute_method_internal(
                     } else {
                         insn_idx += 2;
                     }
+
                     continue;
                 }
 
@@ -1909,6 +2023,7 @@ fn execute_method_internal(
                     let a = frame.get_reg(insn.vb) as i32;
                     frame.set_reg(insn.va, a.wrapping_mul(insn.literal as i32) as u32);
                 }
+
                 Opcode::DivIntLit16 => {
                     let a = frame.get_reg(insn.vb) as i32;
                     let b = insn.literal as i32;
@@ -1921,8 +2036,10 @@ fn execute_method_internal(
                             Err(e) => return Err(e),
                         }
                     }
+
                     frame.set_reg(insn.va, a.wrapping_div(b) as u32);
                 }
+
                 Opcode::RemIntLit16 => {
                     let a = frame.get_reg(insn.vb) as i32;
                     let b = insn.literal as i32;
@@ -1935,8 +2052,10 @@ fn execute_method_internal(
                             Err(e) => return Err(e),
                         }
                     }
+
                     frame.set_reg(insn.va, a.wrapping_rem(b) as u32);
                 }
+
                 Opcode::AndIntLit16 => {
                     frame.set_reg(insn.va, frame.get_reg(insn.vb) & (insn.literal as u32));
                 }
@@ -1959,6 +2078,7 @@ fn execute_method_internal(
                     let a = frame.get_reg(insn.vb) as i32;
                     frame.set_reg(insn.va, a.wrapping_mul(insn.literal as i32) as u32);
                 }
+
                 Opcode::DivIntLit8 => {
                     let a = frame.get_reg(insn.vb) as i32;
                     let b = insn.literal as i32;
@@ -1971,8 +2091,10 @@ fn execute_method_internal(
                             Err(e) => return Err(e),
                         }
                     }
+
                     frame.set_reg(insn.va, a.wrapping_div(b) as u32);
                 }
+
                 Opcode::RemIntLit8 => {
                     let a = frame.get_reg(insn.vb) as i32;
                     let b = insn.literal as i32;
@@ -1985,8 +2107,10 @@ fn execute_method_internal(
                             Err(e) => return Err(e),
                         }
                     }
+
                     frame.set_reg(insn.va, a.wrapping_rem(b) as u32);
                 }
+
                 Opcode::AndIntLit8 => {
                     frame.set_reg(insn.va, frame.get_reg(insn.vb) & (insn.literal as u32));
                 }
@@ -1996,6 +2120,7 @@ fn execute_method_internal(
                 Opcode::XorIntLit8 => {
                     frame.set_reg(insn.va, frame.get_reg(insn.vb) ^ (insn.literal as u32));
                 }
+
                 Opcode::ShlIntLit8 => {
                     let a = frame.get_reg(insn.vb);
                     let shift = (insn.literal as u32) & 0x1f;
@@ -2027,13 +2152,12 @@ fn execute_method_internal(
         }
         res => res,
     };
+
     let regs = std::mem::take(&mut frame.registers);
     vm.release_registers(regs);
     vm.pop_frame();
     res
 }
-
-
 
 #[cold]
 #[inline(never)]
@@ -2107,6 +2231,7 @@ fn iput_wide_fallback_cold(vm: &mut Vm, dex: &DexFile, obj_id: u32, index: u32, 
             } else {
                 fields.insert(field_name.to_string(), low);
             }
+
             let updated = with_high_key(field_name, |k| {
                 if let Some(entry) = fields.get_mut(k) {
                     *entry = high;
@@ -2115,6 +2240,7 @@ fn iput_wide_fallback_cold(vm: &mut Vm, dex: &DexFile, obj_id: u32, index: u32, 
                     false
                 }
             });
+
             if !updated {
                 fields.insert(format!("{}_high", field_name), high);
             }
@@ -2131,6 +2257,7 @@ fn fill_array_data_cold(vm: &mut Vm, frame: &CallFrame, pre: &crate::opcode::Pre
         let _elem_width = frame.code.insns[table_pc + 1] as usize;
         let size = (frame.code.insns[table_pc + 2] as u32
             | ((frame.code.insns[table_pc + 3] as u32) << 16)) as usize;
+
         let data_start = table_pc + 4;
         if let Some(DalvikObject::Array { data, .. }) = vm.heap.get_mut(arr_id) {
             match data {
@@ -2141,6 +2268,7 @@ fn fill_array_data_cold(vm: &mut Vm, frame: &CallFrame, pre: &crate::opcode::Pre
                         *item = (low | (high << 16)) as i32;
                     }
                 }
+
                 ArrayData::Byte(v) => {
                     for i in 0..size {
                         let unit = frame.code.insns[data_start + i / 2];
@@ -2150,6 +2278,7 @@ fn fill_array_data_cold(vm: &mut Vm, frame: &CallFrame, pre: &crate::opcode::Pre
                         }
                     }
                 }
+
                 ArrayData::Boolean(v) => {
                     for i in 0..size {
                         let unit = frame.code.insns[data_start + i / 2];
@@ -2159,16 +2288,19 @@ fn fill_array_data_cold(vm: &mut Vm, frame: &CallFrame, pre: &crate::opcode::Pre
                         }
                     }
                 }
+
                 ArrayData::Char(v) => {
                     for (i, item) in v.iter_mut().enumerate().take(size) {
                         *item = frame.code.insns[data_start + i];
                     }
                 }
+
                 ArrayData::Short(v) => {
                     for (i, item) in v.iter_mut().enumerate().take(size) {
                         *item = frame.code.insns[data_start + i] as i16;
                     }
                 }
+
                 ArrayData::Float(v) => {
                     for (i, item) in v.iter_mut().enumerate().take(size) {
                         let low = frame.code.insns[data_start + i * 2] as u32;
@@ -2176,6 +2308,7 @@ fn fill_array_data_cold(vm: &mut Vm, frame: &CallFrame, pre: &crate::opcode::Pre
                         *item = f32::from_bits(low | (high << 16));
                     }
                 }
+
                 ArrayData::Long(v) => {
                     for (i, item) in v.iter_mut().enumerate().take(size) {
                         let mut bits = 0u64;
@@ -2185,6 +2318,7 @@ fn fill_array_data_cold(vm: &mut Vm, frame: &CallFrame, pre: &crate::opcode::Pre
                         *item = bits as i64;
                     }
                 }
+
                 ArrayData::Double(v) => {
                     for (i, item) in v.iter_mut().enumerate().take(size) {
                         let mut bits = 0u64;
@@ -2194,6 +2328,7 @@ fn fill_array_data_cold(vm: &mut Vm, frame: &CallFrame, pre: &crate::opcode::Pre
                         *item = f64::from_bits(bits);
                     }
                 }
+
                 _ => {}
             }
         }
@@ -2241,6 +2376,7 @@ fn switch_cold(frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx:
     let size = frame.code.insns[table_pc + 1] as usize;
     let low = (frame.code.insns[table_pc + 2] as u32
         | ((frame.code.insns[table_pc + 3] as u32) << 16)) as i32;
+
     let target_offset = if test_val >= low && test_val < low + (size as i32) {
         let idx = (test_val - low) as usize;
         let t_low = frame.code.insns[table_pc + 4 + idx * 2] as u32;
@@ -2249,6 +2385,7 @@ fn switch_cold(frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx:
     } else {
         0
     };
+
     if target_offset != 0 {
         let target_pc = (pre.insn_pcs[insn_idx] as i64 + target_offset as i64) as usize;
         return Some(pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize);
@@ -2267,6 +2404,7 @@ fn switch_cold(frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx:
         let k_low = frame.code.insns[keys_start + mid * 2] as u32;
         let k_high = frame.code.insns[keys_start + mid * 2 + 1] as u32;
         let key = (k_low | (k_high << 16)) as i32;
+
         if key == test_val {
             let t_low = frame.code.insns[targets_start + mid * 2] as u32;
             let t_high = frame.code.insns[targets_start + mid * 2 + 1] as u32;
@@ -2283,6 +2421,7 @@ fn switch_cold(frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx:
         return Some(pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize);
     }
     }
+
     None
 }
 
@@ -2301,10 +2440,12 @@ fn resolve_static_field<'a>(
                 return Ok((decl.as_str(), field_name, *found));
             }
         }
+
         let (decl, found) = match vm.find_static_field_declaring_class(cls, field_name) {
             Some(decl) => (decl, true),
             None => (cls.to_string(), false),
         };
+
         let stored = cell.store((vm.cache_tag, decl, found));
         Ok((stored.1.as_str(), field_name, stored.2))
     } else {
@@ -2363,6 +2504,7 @@ fn sget_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCo
             return Ok(vm.static_slots.get(slot as usize).copied().unwrap_or(0));
         }
     }
+
     let (decl_cls, field_name, found) = resolve_static_field(vm, dex, field_idx)?;
     let _ = ensure_class_initialized(vm, decl_cls);
     let val = if found { vm.get_static_field_resolved(decl_cls, field_name) } else { vm.get_static_field(decl_cls, field_name) };
@@ -2373,12 +2515,15 @@ fn sget_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCo
                 *entry = val;
             }
         }
+
         if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
             cell.store(slot, std::sync::atomic::Ordering::Relaxed);
         }
+
         // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
         unsafe { pre.field_slots.get_unchecked(insn_idx) }.store(vm.field_epoch, slot);
     }
+
     Ok(val)
 }
 
@@ -2410,6 +2555,7 @@ fn sput_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCo
             return Ok(());
         }
     }
+
     let (decl_cls, field_name, found) = resolve_static_field(vm, dex, field_idx)?;
     let _ = ensure_class_initialized(vm, decl_cls);
     if found {
@@ -2417,13 +2563,16 @@ fn sput_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCo
     } else {
         vm.set_static_field(decl_cls, field_name, val);
     }
+
     let slot = vm.static_slot_id(decl_cls, field_name);
     if let Some(entry) = vm.static_slots.get_mut(slot as usize) {
         *entry = val;
     }
+
     if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
         cell.store(slot, std::sync::atomic::Ordering::Relaxed);
     }
+
     // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
     unsafe { pre.field_slots.get_unchecked(insn_idx) }.store(vm.field_epoch, slot);
     Ok(())
@@ -2471,6 +2620,7 @@ fn bake_alloc<'a>(vm: &mut Vm, dex: &DexFile, pre: &'a crate::opcode::Predecoded
             array_kind: array_kind(type_name),
         }
     };
+
     match pre.alloc_caches.get(insn_idx) {
         Some(cell) => Ok(cell.store(entry)),
         None => Err(format!("Invalid type index {}", insn.index)),
@@ -2538,15 +2688,18 @@ fn tiny_reject_bucket(code: &CodeItem, pre: &crate::opcode::PredecodedCode, need
     if code.registers_size > 64 || needed > 64 {
         return 1;
     }
+
     let len = pre.insns.len();
     if len == 0 {
         return 16;
     }
+
     let mut groups = 0u32;
     for insn in &pre.insns {
         if tiny_opcode_supported(insn.opcode) {
             continue;
         }
+
         groups |= match insn.opcode {
             Opcode::Aget | Opcode::AgetWide | Opcode::AgetObject | Opcode::AgetBoolean | Opcode::AgetByte | Opcode::AgetChar | Opcode::AgetShort | Opcode::Aput | Opcode::AputWide | Opcode::AputObject | Opcode::AputBoolean | Opcode::AputByte | Opcode::AputChar | Opcode::AputShort => 1,
             Opcode::DivInt | Opcode::RemInt | Opcode::DivLong | Opcode::RemLong | Opcode::DivInt2Addr | Opcode::RemInt2Addr | Opcode::DivLong2Addr | Opcode::RemLong2Addr | Opcode::DivIntLit16 | Opcode::RemIntLit16 | Opcode::DivIntLit8 | Opcode::RemIntLit8 => 2,
@@ -2557,6 +2710,7 @@ fn tiny_reject_bucket(code: &CodeItem, pre: &crate::opcode::PredecodedCode, need
             _ => 64,
         };
     }
+
     if groups == 0 {
         if len <= 16 {
             return 14;
@@ -2566,6 +2720,7 @@ fn tiny_reject_bucket(code: &CodeItem, pre: &crate::opcode::PredecodedCode, need
     if len > 16 {
         return if len <= 32 { 13 } else { 17 };
     }
+
     match groups {
         1 => 5,
         2 => 6,
@@ -2590,12 +2745,14 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
         33..=64 => 64,
         _ => 0,
     };
+
     let reject = |vm: &Vm| crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: tiny_reject_bucket(code, pre, needed), start: 0, shape: 0, slots: [u32::MAX; 16] };
     if !code.tries.is_empty() || code.registers_size > 64 || code.insns.len() > 80 || bucket == 0 || pre.insns.is_empty() || pre.insns.len() > 16 {
         let plan = reject(vm);
         pre.tiny_plan.store(plan);
         return Ok(plan);
     }
+
     let supported = pre.insns.iter().all(|insn| tiny_opcode_supported(insn.opcode));
     let branches_ok = pre.insns.iter().enumerate().all(|(_i, insn)| {
         if matches!(insn.opcode, Opcode::IgetIfEqz | Opcode::IgetIfNez | Opcode::SgetIfEqz | Opcode::SgetIfNez) {
@@ -2604,11 +2761,13 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
         !matches!(insn.opcode, Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 | Opcode::IfEq | Opcode::IfNe | Opcode::IfLt | Opcode::IfGe | Opcode::IfGt | Opcode::IfLe | Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez | Opcode::AddLitIfEq | Opcode::AddLitIfNe | Opcode::AddLitIfLt | Opcode::AddLitIfGe | Opcode::AddLitIfGt | Opcode::AddLitIfLe | Opcode::AddLitIfEqz | Opcode::AddLitIfNez | Opcode::AddLitIfLtz | Opcode::AddLitIfGez | Opcode::AddLitIfGtz | Opcode::AddLitIfLez)
             || ((insn.index as usize) < pre.insns.len())
     });
+
     if !supported || !branches_ok || !matches!(pre.insns.last().map(|i| i.opcode), Some(Opcode::ReturnVoid | Opcode::Return | Opcode::ReturnObject | Opcode::ReturnWide | Opcode::IgetReturn | Opcode::SgetReturn | Opcode::ConstReturn | Opcode::Throw)) {
         let plan = reject(vm);
         pre.tiny_plan.store(plan);
         return Ok(plan);
     }
+
     let mut slots = [u32::MAX; 16];
     for (i, insn) in pre.insns.iter().enumerate() {
         if matches!(insn.opcode, Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort | Opcode::IgetIfEqz | Opcode::IgetIfNez | Opcode::IgetReturn | Opcode::IgetWide | Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide) {
@@ -2620,35 +2779,50 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
             }
         }
     }
+
     let start = code.registers_size.saturating_sub(code.ins_size) as u8;
     let first = pre.insns[0];
     let arg_reg = |reg: u16| reg >= start as u16;
     let shape = match first.opcode {
         Opcode::IgetReturn if arg_reg(first.vb) => 1,
+
         Opcode::SgetReturn => 2,
+
         Opcode::ConstReturn => 3,
+
         Opcode::ReturnVoid if pre.insns.len() == 1 => 4,
         Opcode::Return | Opcode::ReturnObject if pre.insns.len() == 1 && arg_reg(first.va) => 5,
+
         Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort
             if pre.insns.len() == 2 && matches!(pre.insns[1].opcode, Opcode::Return | Opcode::ReturnObject) && arg_reg(first.vb) && (pre.insns[1].va == first.va || arg_reg(pre.insns[1].va)) => 6,
+
         Opcode::Sget | Opcode::SgetObject | Opcode::SgetBoolean | Opcode::SgetByte | Opcode::SgetChar | Opcode::SgetShort
             if pre.insns.len() == 2 && matches!(pre.insns[1].opcode, Opcode::Return | Opcode::ReturnObject) && (pre.insns[1].va == first.va || arg_reg(pre.insns[1].va)) => 7,
+
         Opcode::Const4 | Opcode::Const16 | Opcode::Const | Opcode::ConstHigh16
             if pre.insns.len() == 2 && matches!(pre.insns[1].opcode, Opcode::Return | Opcode::ReturnObject) && (pre.insns[1].va == first.va || arg_reg(pre.insns[1].va)) => 8,
+
         Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort
             if pre.insns.len() == 2 && pre.insns[1].opcode == Opcode::ReturnVoid && arg_reg(first.va) && arg_reg(first.vb) && slots[0] != u32::MAX => 9,
+
         Opcode::Sput | Opcode::SputObject | Opcode::SputBoolean | Opcode::SputByte | Opcode::SputChar | Opcode::SputShort
             if pre.insns.len() == 2 && pre.insns[1].opcode == Opcode::ReturnVoid && arg_reg(first.va) => 10,
+
         Opcode::IputWide
             if pre.insns.len() == 2 && pre.insns[1].opcode == Opcode::ReturnVoid && arg_reg(first.va) && arg_reg(first.va + 1) && arg_reg(first.vb) && slots[0] != u32::MAX => 11,
+
         Opcode::SputWide
             if pre.insns.len() == 2 && pre.insns[1].opcode == Opcode::ReturnVoid && arg_reg(first.va) && arg_reg(first.va + 1) => 12,
+
         Opcode::Move | Opcode::MoveObject | Opcode::MoveFrom16 | Opcode::MoveObjectFrom16 | Opcode::Move16 | Opcode::MoveObject16
             if pre.insns.len() == 2 && matches!(pre.insns[1].opcode, Opcode::Return | Opcode::ReturnObject) && arg_reg(first.vb) && (pre.insns[1].va == first.va || arg_reg(pre.insns[1].va)) => 13,
+
         Opcode::ArrayLength
             if pre.insns.len() == 2 && matches!(pre.insns[1].opcode, Opcode::Return | Opcode::ReturnObject) && arg_reg(first.vb) && (pre.insns[1].va == first.va || arg_reg(pre.insns[1].va)) => 14,
+
         Opcode::ConstString | Opcode::ConstStringJumbo
             if pre.insns.len() == 2 && matches!(pre.insns[1].opcode, Opcode::Return | Opcode::ReturnObject) && (pre.insns[1].va == first.va || arg_reg(pre.insns[1].va)) => 15,
+
         _ => 0,
     };
     let plan = crate::opcode::TinyPlan { generation: vm.cache_tag, supported: true, bucket: bucket as u8, start, shape, slots };
@@ -2673,6 +2847,7 @@ fn throw_tiny(vm: &mut Vm, pre: &crate::opcode::PredecodedCode, insn_idx: usize,
     vm.update_top_pc(pc_before);
     vm.caught_exception = Some(ex_id);
     vm.record_exception_trace(ex_id);
+
     let (ex_class, msg) = match vm.heap.get(ex_id) {
         Some(DalvikObject::Instance { class_name, fields }) => {
             let m = fields.get("detailMessage")
@@ -2684,12 +2859,14 @@ fn throw_tiny(vm: &mut Vm, pre: &crate::opcode::PredecodedCode, insn_idx: usize,
         }
         _ => (crate::vm::intern_class_name("Ljava/lang/Throwable;"), String::new()),
     };
+
     let formatted = vm.format_exception(ex_id);
     let err = if !formatted.is_empty() {
         formatted
     } else {
         format!("{}: {} at {}.{} (pc {})\n{}", clean_class_name(&ex_class).replace('/', "."), msg, class_name, method_name, pc_before, vm.format_stack_trace())
     };
+
     vm.pop_frame();
     err
 }
@@ -2713,31 +2890,40 @@ fn run_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcod
                         }
                     }
                 }
+
                 Ok(if plan.shape == 1 || pre.insns[1].va == first.va { val } else { arg(pre.insns[1].va) } as u64)
             }
+
             2 | 7 => match sget_value(vm, dex, pre, 0, first.index) {
                 Ok(v) => Ok(if plan.shape == 2 || pre.insns[1].va == first.va { v as u32 } else { arg(pre.insns[1].va) } as u64),
                 Err(e) => Err(e),
             },
+
             3 | 8 => Ok(if plan.shape == 3 || pre.insns[1].va == first.va { first.literal as u32 } else { arg(pre.insns[1].va) } as u64),
             4 => Ok(0),
+
             9 => {
                 vm.heap.set_slot(arg(first.vb), plan.slots[0] as usize, arg(first.va));
                 Ok(0)
             }
+
             10 => match sput_value(vm, dex, pre, 0, first.index, arg(first.va) as u64) {
                 Ok(()) => Ok(0),
                 Err(e) => Err(e),
             },
+
             11 => {
                 vm.heap.set_slot_wide(arg(first.vb), plan.slots[0] as usize, arg(first.va) as u64 | ((arg(first.va + 1) as u64) << 32));
                 Ok(0)
             }
+
             12 => match sput_value(vm, dex, pre, 0, first.index, arg(first.va) as u64 | ((arg(first.va + 1) as u64) << 32)) {
                 Ok(()) => Ok(0),
                 Err(e) => Err(e),
             },
+
             13 => Ok(if pre.insns[1].va == first.va { arg(first.vb) } else { arg(pre.insns[1].va) } as u64),
+
             14 => {
                 let len = match vm.heap.get(arg(first.vb)) {
                     Some(DalvikObject::Array { data, .. }) => data.len() as u32,
@@ -2745,6 +2931,7 @@ fn run_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcod
                 };
                 Ok(if pre.insns[1].va == first.va { len } else { arg(pre.insns[1].va) } as u64)
             }
+
             15 => {
                 let idx = first.index as usize;
                 let obj_id = dex.interned_string_ids.get(idx).map(|cell| cell.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0);
@@ -2754,6 +2941,7 @@ fn run_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcod
             _ => Ok(arg(first.va) as u64),
         });
     }
+
     match plan.bucket {
         8 => run_tiny_plan_regs::<8>(vm, dex, code, pre, plan, class_name, method_name, proto, call_args),
         16 => run_tiny_plan_regs::<16>(vm, dex, code, pre, plan, class_name, method_name, proto, call_args),
@@ -2772,6 +2960,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
         // SAFETY: copy is clamped to both the argument count and the register window past start, so i is a valid argument index and start + i is inside regs.
         regs[start + i] = unsafe { call_args.get_unchecked(i) };
     }
+
     let mut insn_idx = 0usize;
     let mut invoked = false;
     while insn_idx < pre.insns.len() {
@@ -2779,8 +2968,10 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
         let insn = unsafe { pre.insns.get_unchecked(insn_idx) };
         let cur_idx = insn_idx;
         insn_idx += 1;
+
         match insn.opcode {
             Opcode::Nop => {}
+
             Opcode::Move | Opcode::MoveObject | Opcode::MoveFrom16 | Opcode::MoveObjectFrom16 | Opcode::Move16 | Opcode::MoveObject16 => {
                 regs[(insn.va as usize) & (N - 1)] = regs[(insn.vb as usize) & (N - 1)];
             }
@@ -2788,6 +2979,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                 regs[(insn.va as usize) & (N - 1)] = regs[(insn.vb as usize) & (N - 1)];
                 regs[(insn.va as usize + 1) & (N - 1)] = regs[(insn.vb as usize + 1) & (N - 1)];
             }
+
             Opcode::Const4 | Opcode::Const16 | Opcode::Const | Opcode::ConstHigh16 => {
                 regs[(insn.va as usize) & (N - 1)] = insn.literal as u32;
             }
@@ -2798,6 +2990,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                 regs[(insn.va as usize) & (N - 1)] = insn.literal as u32;
                 regs[(insn.va as usize + 1) & (N - 1)] = (insn.literal >> 32) as u32;
             }
+
             Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort | Opcode::IgetIfEqz | Opcode::IgetIfNez | Opcode::IgetReturn => {
                 let obj_id = regs[(insn.vb as usize) & (N - 1)];
                 // SAFETY: A supported tiny plan has at most 16 instructions and slots is a fixed [u32; 16] baked per instruction index.
@@ -2810,6 +3003,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                         }
                     }
                 }
+
                 regs[(insn.va as usize) & (N - 1)] = val;
                 match insn.opcode {
                     Opcode::IgetReturn => return Some(Ok(val as u64)),
@@ -2818,6 +3012,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                     _ => {}
                 }
             }
+
             Opcode::IgetWide => {
                 let obj_id = regs[(insn.vb as usize) & (N - 1)];
                 // SAFETY: A supported tiny plan has at most 16 instructions and slots is a fixed [u32; 16] baked per instruction index.
@@ -2827,6 +3022,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                     Some(v) => (v as u32, (v >> 32) as u32),
                     None => (0, 0),
                 };
+
                 if slot_val.is_none() {
                     if let Some((_, _, field_name)) = dex.get_field(insn.index) {
                         if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(obj_id) {
@@ -2835,9 +3031,11 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                         }
                     }
                 }
+
                 regs[(insn.va as usize) & (N - 1)] = low;
                 regs[(insn.va as usize + 1) & (N - 1)] = high;
             }
+
             Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort => {
                 let obj_id = regs[(insn.vb as usize) & (N - 1)];
                 // SAFETY: A supported tiny plan has at most 16 instructions and slots is a fixed [u32; 16] baked per instruction index.
@@ -2847,6 +3045,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                 }
                 vm.heap.set_slot(obj_id, slot as usize, regs[(insn.va as usize) & (N - 1)]);
             }
+
             Opcode::IputWide => {
                 let obj_id = regs[(insn.vb as usize) & (N - 1)];
                 // SAFETY: A supported tiny plan has at most 16 instructions and slots is a fixed [u32; 16] baked per instruction index.
@@ -2856,6 +3055,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                 }
                 vm.heap.set_slot_wide(obj_id, slot as usize, regs[(insn.va as usize) & (N - 1)] as u64 | ((regs[(insn.va as usize + 1) & (N - 1)] as u64) << 32));
             }
+
             Opcode::Sget | Opcode::SgetObject | Opcode::SgetBoolean | Opcode::SgetByte | Opcode::SgetChar | Opcode::SgetShort | Opcode::SgetIfEqz | Opcode::SgetIfNez | Opcode::SgetReturn => {
                 match sget_value(vm, dex, pre, cur_idx, insn.index) {
                     Ok(v) => {
@@ -2867,9 +3067,11 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                             _ => {}
                         }
                     }
+
                     Err(e) => return Some(Err(e)),
                 }
             }
+
             Opcode::SgetWide => {
                 match sget_value(vm, dex, pre, cur_idx, insn.index) {
                     Ok(v) => {
@@ -2879,6 +3081,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                     Err(e) => return Some(Err(e)),
                 }
             }
+
             Opcode::Sput | Opcode::SputObject | Opcode::SputBoolean | Opcode::SputByte | Opcode::SputChar | Opcode::SputShort => {
                 match sput_value(vm, dex, pre, cur_idx, insn.index, regs[(insn.va as usize) & (N - 1)] as u64) {
                     Ok(()) => {}
@@ -2892,17 +3095,22 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                     Err(e) => return Some(Err(e)),
                 }
             }
+
             Opcode::NegInt => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.vb as usize) & (N - 1)] as i32).wrapping_neg() as u32,
             Opcode::NotInt => regs[(insn.va as usize) & (N - 1)] = !regs[(insn.vb as usize) & (N - 1)],
+
             Opcode::IntToByte => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.vb as usize) & (N - 1)] as i32) as i8 as i32 as u32,
             Opcode::IntToChar => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.vb as usize) & (N - 1)] as i32) as u16 as u32,
             Opcode::IntToShort => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.vb as usize) & (N - 1)] as i32) as i16 as i32 as u32,
+
             Opcode::IntToLong => {
                 let val = regs[(insn.vb as usize) & (N - 1)] as i32 as i64 as u64;
                 regs[(insn.va as usize) & (N - 1)] = val as u32;
                 regs[(insn.va as usize + 1) & (N - 1)] = (val >> 32) as u32;
             }
+
             Opcode::LongToInt => regs[(insn.va as usize) & (N - 1)] = regs[(insn.vb as usize) & (N - 1)],
+
             Opcode::AddInt => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.vb as usize) & (N - 1)] as i32).wrapping_add(regs[(insn.vc as usize) & (N - 1)] as i32) as u32,
             Opcode::SubInt => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.vb as usize) & (N - 1)] as i32).wrapping_sub(regs[(insn.vc as usize) & (N - 1)] as i32) as u32,
             Opcode::MulInt => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.vb as usize) & (N - 1)] as i32).wrapping_mul(regs[(insn.vc as usize) & (N - 1)] as i32) as u32,
@@ -2912,6 +3120,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
             Opcode::ShlInt => regs[(insn.va as usize) & (N - 1)] = regs[(insn.vb as usize) & (N - 1)] << (regs[(insn.vc as usize) & (N - 1)] & 0x1f),
             Opcode::ShrInt => regs[(insn.va as usize) & (N - 1)] = ((regs[(insn.vb as usize) & (N - 1)] as i32) >> (regs[(insn.vc as usize) & (N - 1)] & 0x1f)) as u32,
             Opcode::UshrInt => regs[(insn.va as usize) & (N - 1)] = regs[(insn.vb as usize) & (N - 1)] >> (regs[(insn.vc as usize) & (N - 1)] & 0x1f),
+
             Opcode::AddInt2Addr => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.va as usize) & (N - 1)] as i32).wrapping_add(regs[(insn.vb as usize) & (N - 1)] as i32) as u32,
             Opcode::SubInt2Addr => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.va as usize) & (N - 1)] as i32).wrapping_sub(regs[(insn.vb as usize) & (N - 1)] as i32) as u32,
             Opcode::MulInt2Addr => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.va as usize) & (N - 1)] as i32).wrapping_mul(regs[(insn.vb as usize) & (N - 1)] as i32) as u32,
@@ -2921,19 +3130,23 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
             Opcode::ShlInt2Addr => regs[(insn.va as usize) & (N - 1)] <<= regs[(insn.vb as usize) & (N - 1)] & 0x1f,
             Opcode::ShrInt2Addr => regs[(insn.va as usize) & (N - 1)] = ((regs[(insn.va as usize) & (N - 1)] as i32) >> (regs[(insn.vb as usize) & (N - 1)] & 0x1f)) as u32,
             Opcode::UshrInt2Addr => regs[(insn.va as usize) & (N - 1)] >>= regs[(insn.vb as usize) & (N - 1)] & 0x1f,
+
             Opcode::AddIntLit16 | Opcode::AddIntLit8 => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.vb as usize) & (N - 1)] as i32).wrapping_add(insn.literal as i32) as u32,
             Opcode::RsubInt | Opcode::RsubIntLit8 => regs[(insn.va as usize) & (N - 1)] = (insn.literal as i32).wrapping_sub(regs[(insn.vb as usize) & (N - 1)] as i32) as u32,
             Opcode::MulIntLit16 | Opcode::MulIntLit8 => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.vb as usize) & (N - 1)] as i32).wrapping_mul(insn.literal as i32) as u32,
             Opcode::AndIntLit16 | Opcode::AndIntLit8 => regs[(insn.va as usize) & (N - 1)] = regs[(insn.vb as usize) & (N - 1)] & insn.literal as u32,
             Opcode::OrIntLit16 | Opcode::OrIntLit8 => regs[(insn.va as usize) & (N - 1)] = regs[(insn.vb as usize) & (N - 1)] | insn.literal as u32,
             Opcode::XorIntLit16 | Opcode::XorIntLit8 => regs[(insn.va as usize) & (N - 1)] = regs[(insn.vb as usize) & (N - 1)] ^ insn.literal as u32,
+
             Opcode::ShlIntLit8 => regs[(insn.va as usize) & (N - 1)] = regs[(insn.vb as usize) & (N - 1)] << ((insn.literal as u32) & 0x1f),
             Opcode::ShrIntLit8 => regs[(insn.va as usize) & (N - 1)] = ((regs[(insn.vb as usize) & (N - 1)] as i32) >> ((insn.literal as u32) & 0x1f)) as u32,
             Opcode::UshrIntLit8 => regs[(insn.va as usize) & (N - 1)] = regs[(insn.vb as usize) & (N - 1)] >> ((insn.literal as u32) & 0x1f),
+
             Opcode::NegLong => { let v = ((regs[(insn.vb as usize) & (N - 1)] as u64 | ((regs[(insn.vb as usize + 1) & (N - 1)] as u64) << 32)) as i64).wrapping_neg() as u64; regs[(insn.va as usize) & (N - 1)] = v as u32; regs[(insn.va as usize + 1) & (N - 1)] = (v >> 32) as u32; }
             Opcode::NotLong => { regs[(insn.va as usize) & (N - 1)] = !regs[(insn.vb as usize) & (N - 1)]; regs[(insn.va as usize + 1) & (N - 1)] = !regs[(insn.vb as usize + 1) & (N - 1)]; }
             Opcode::NegFloat => regs[(insn.va as usize) & (N - 1)] = (-f32::from_bits(regs[(insn.vb as usize) & (N - 1)])).to_bits(),
             Opcode::NegDouble => { let v = (-f64::from_bits(regs[(insn.vb as usize) & (N - 1)] as u64 | ((regs[(insn.vb as usize + 1) & (N - 1)] as u64) << 32))).to_bits(); regs[(insn.va as usize) & (N - 1)] = v as u32; regs[(insn.va as usize + 1) & (N - 1)] = (v >> 32) as u32; }
+
             Opcode::IntToFloat => regs[(insn.va as usize) & (N - 1)] = ((regs[(insn.vb as usize) & (N - 1)] as i32) as f32).to_bits(),
             Opcode::IntToDouble => { let v = ((regs[(insn.vb as usize) & (N - 1)] as i32) as f64).to_bits(); regs[(insn.va as usize) & (N - 1)] = v as u32; regs[(insn.va as usize + 1) & (N - 1)] = (v >> 32) as u32; }
             Opcode::LongToFloat => regs[(insn.va as usize) & (N - 1)] = (((regs[(insn.vb as usize) & (N - 1)] as u64 | ((regs[(insn.vb as usize + 1) & (N - 1)] as u64) << 32)) as i64) as f32).to_bits(),
@@ -2944,55 +3157,66 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
             Opcode::DoubleToInt => regs[(insn.va as usize) & (N - 1)] = (f64::from_bits(regs[(insn.vb as usize) & (N - 1)] as u64 | ((regs[(insn.vb as usize + 1) & (N - 1)] as u64) << 32)) as i32) as u32,
             Opcode::DoubleToLong => { let v = (f64::from_bits(regs[(insn.vb as usize) & (N - 1)] as u64 | ((regs[(insn.vb as usize + 1) & (N - 1)] as u64) << 32)) as i64) as u64; regs[(insn.va as usize) & (N - 1)] = v as u32; regs[(insn.va as usize + 1) & (N - 1)] = (v >> 32) as u32; }
             Opcode::DoubleToFloat => regs[(insn.va as usize) & (N - 1)] = (f64::from_bits(regs[(insn.vb as usize) & (N - 1)] as u64 | ((regs[(insn.vb as usize + 1) & (N - 1)] as u64) << 32)) as f32).to_bits(),
+
             Opcode::AddLong | Opcode::SubLong | Opcode::MulLong | Opcode::AndLong | Opcode::OrLong | Opcode::XorLong | Opcode::ShlLong | Opcode::ShrLong | Opcode::UshrLong => {
                 let a = regs[(insn.vb as usize) & (N - 1)] as u64 | ((regs[(insn.vb as usize + 1) & (N - 1)] as u64) << 32);
                 let b = regs[(insn.vc as usize) & (N - 1)] as u64 | ((regs[(insn.vc as usize + 1) & (N - 1)] as u64) << 32);
                 let v = match insn.opcode { Opcode::AddLong => (a as i64).wrapping_add(b as i64) as u64, Opcode::SubLong => (a as i64).wrapping_sub(b as i64) as u64, Opcode::MulLong => (a as i64).wrapping_mul(b as i64) as u64, Opcode::AndLong => a & b, Opcode::OrLong => a | b, Opcode::XorLong => a ^ b, Opcode::ShlLong => a << (regs[(insn.vc as usize) & (N - 1)] & 0x3f), Opcode::ShrLong => ((a as i64) >> (regs[(insn.vc as usize) & (N - 1)] & 0x3f)) as u64, _ => a >> (regs[(insn.vc as usize) & (N - 1)] & 0x3f) };
                 regs[(insn.va as usize) & (N - 1)] = v as u32; regs[(insn.va as usize + 1) & (N - 1)] = (v >> 32) as u32;
             }
+
             Opcode::AddLong2Addr | Opcode::SubLong2Addr | Opcode::MulLong2Addr | Opcode::AndLong2Addr | Opcode::OrLong2Addr | Opcode::XorLong2Addr | Opcode::ShlLong2Addr | Opcode::ShrLong2Addr | Opcode::UshrLong2Addr => {
                 let a = regs[(insn.va as usize) & (N - 1)] as u64 | ((regs[(insn.va as usize + 1) & (N - 1)] as u64) << 32);
                 let b = regs[(insn.vb as usize) & (N - 1)] as u64 | ((regs[(insn.vb as usize + 1) & (N - 1)] as u64) << 32);
                 let v = match insn.opcode { Opcode::AddLong2Addr => (a as i64).wrapping_add(b as i64) as u64, Opcode::SubLong2Addr => (a as i64).wrapping_sub(b as i64) as u64, Opcode::MulLong2Addr => (a as i64).wrapping_mul(b as i64) as u64, Opcode::AndLong2Addr => a & b, Opcode::OrLong2Addr => a | b, Opcode::XorLong2Addr => a ^ b, Opcode::ShlLong2Addr => a << (regs[(insn.vb as usize) & (N - 1)] & 0x3f), Opcode::ShrLong2Addr => ((a as i64) >> (regs[(insn.vb as usize) & (N - 1)] & 0x3f)) as u64, _ => a >> (regs[(insn.vb as usize) & (N - 1)] & 0x3f) };
                 regs[(insn.va as usize) & (N - 1)] = v as u32; regs[(insn.va as usize + 1) & (N - 1)] = (v >> 32) as u32;
             }
+
             Opcode::AddFloat | Opcode::SubFloat | Opcode::MulFloat | Opcode::DivFloat | Opcode::RemFloat => {
                 let a = f32::from_bits(regs[(insn.vb as usize) & (N - 1)]); let b = f32::from_bits(regs[(insn.vc as usize) & (N - 1)]);
                 regs[(insn.va as usize) & (N - 1)] = (match insn.opcode { Opcode::AddFloat => a + b, Opcode::SubFloat => a - b, Opcode::MulFloat => a * b, Opcode::DivFloat => a / b, _ => a % b }).to_bits();
             }
+
             Opcode::AddFloat2Addr | Opcode::SubFloat2Addr | Opcode::MulFloat2Addr | Opcode::DivFloat2Addr | Opcode::RemFloat2Addr => {
                 let a = f32::from_bits(regs[(insn.va as usize) & (N - 1)]); let b = f32::from_bits(regs[(insn.vb as usize) & (N - 1)]);
                 regs[(insn.va as usize) & (N - 1)] = (match insn.opcode { Opcode::AddFloat2Addr => a + b, Opcode::SubFloat2Addr => a - b, Opcode::MulFloat2Addr => a * b, Opcode::DivFloat2Addr => a / b, _ => a % b }).to_bits();
             }
+
             Opcode::AddDouble | Opcode::SubDouble | Opcode::MulDouble | Opcode::DivDouble | Opcode::RemDouble => {
                 let a = f64::from_bits(regs[(insn.vb as usize) & (N - 1)] as u64 | ((regs[(insn.vb as usize + 1) & (N - 1)] as u64) << 32));
                 let b = f64::from_bits(regs[(insn.vc as usize) & (N - 1)] as u64 | ((regs[(insn.vc as usize + 1) & (N - 1)] as u64) << 32));
                 let v = (match insn.opcode { Opcode::AddDouble => a + b, Opcode::SubDouble => a - b, Opcode::MulDouble => a * b, Opcode::DivDouble => a / b, _ => a % b }).to_bits();
                 regs[(insn.va as usize) & (N - 1)] = v as u32; regs[(insn.va as usize + 1) & (N - 1)] = (v >> 32) as u32;
             }
+
             Opcode::AddDouble2Addr | Opcode::SubDouble2Addr | Opcode::MulDouble2Addr | Opcode::DivDouble2Addr | Opcode::RemDouble2Addr => {
                 let a = f64::from_bits(regs[(insn.va as usize) & (N - 1)] as u64 | ((regs[(insn.va as usize + 1) & (N - 1)] as u64) << 32));
                 let b = f64::from_bits(regs[(insn.vb as usize) & (N - 1)] as u64 | ((regs[(insn.vb as usize + 1) & (N - 1)] as u64) << 32));
                 let v = (match insn.opcode { Opcode::AddDouble2Addr => a + b, Opcode::SubDouble2Addr => a - b, Opcode::MulDouble2Addr => a * b, Opcode::DivDouble2Addr => a / b, _ => a % b }).to_bits();
                 regs[(insn.va as usize) & (N - 1)] = v as u32; regs[(insn.va as usize + 1) & (N - 1)] = (v >> 32) as u32;
             }
+
             Opcode::CmpLong => {
                 let a = (regs[(insn.vb as usize) & (N - 1)] as u64 | ((regs[(insn.vb as usize + 1) & (N - 1)] as u64) << 32)) as i64;
                 let b = (regs[(insn.vc as usize) & (N - 1)] as u64 | ((regs[(insn.vc as usize + 1) & (N - 1)] as u64) << 32)) as i64;
                 regs[(insn.va as usize) & (N - 1)] = (match a.cmp(&b) { std::cmp::Ordering::Greater => 1i32, std::cmp::Ordering::Less => -1, std::cmp::Ordering::Equal => 0 }) as u32;
             }
+
             Opcode::CmplFloat | Opcode::CmpgFloat => {
                 let a = f32::from_bits(regs[(insn.vb as usize) & (N - 1)]); let b = f32::from_bits(regs[(insn.vc as usize) & (N - 1)]);
                 regs[(insn.va as usize) & (N - 1)] = (if a.is_nan() || b.is_nan() { if insn.opcode == Opcode::CmplFloat { -1i32 } else { 1 } } else if a > b { 1 } else if a < b { -1 } else { 0 }) as u32;
             }
+
             Opcode::CmplDouble | Opcode::CmpgDouble => {
                 let a = f64::from_bits(regs[(insn.vb as usize) & (N - 1)] as u64 | ((regs[(insn.vb as usize + 1) & (N - 1)] as u64) << 32));
                 let b = f64::from_bits(regs[(insn.vc as usize) & (N - 1)] as u64 | ((regs[(insn.vc as usize + 1) & (N - 1)] as u64) << 32));
                 regs[(insn.va as usize) & (N - 1)] = (if a.is_nan() || b.is_nan() { if insn.opcode == Opcode::CmplDouble { -1i32 } else { 1 } } else if a > b { 1 } else if a < b { -1 } else { 0 }) as u32;
             }
+
             Opcode::ArrayLength => {
                 regs[(insn.va as usize) & (N - 1)] = match vm.heap.get(regs[(insn.vb as usize) & (N - 1)]) { Some(DalvikObject::Array { data, .. }) => data.len() as u32, _ => 0 };
             }
+
             Opcode::ConstString | Opcode::ConstStringJumbo => {
                 let idx = insn.index as usize;
                 let obj_id = dex.interned_string_ids.get(idx).map(|cell| cell.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0);
@@ -3003,16 +3227,21 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                 let obj_id = dex.class_object_ids.get(idx).map(|cell| cell.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0);
                 regs[(insn.va as usize) & (N - 1)] = if obj_id != 0 { obj_id } else { match const_class_cold(vm, dex, idx, insn.index) { Ok(id) => id, Err(e) => return Some(Err(e)) } };
             }
+
             Opcode::CheckCast => {}
+
             Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 => insn_idx = insn.index as usize,
+
             Opcode::IfEq | Opcode::IfNe | Opcode::IfLt | Opcode::IfGe | Opcode::IfGt | Opcode::IfLe => {
                 let a = regs[(insn.va as usize) & (N - 1)] as i32; let b = regs[(insn.vb as usize) & (N - 1)] as i32;
                 if match insn.opcode { Opcode::IfEq => a == b, Opcode::IfNe => a != b, Opcode::IfLt => a < b, Opcode::IfGe => a >= b, Opcode::IfGt => a > b, _ => a <= b } { insn_idx = insn.index as usize; }
             }
+
             Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez => {
                 let a = regs[(insn.va as usize) & (N - 1)] as i32;
                 if match insn.opcode { Opcode::IfEqz => a == 0, Opcode::IfNez => a != 0, Opcode::IfLtz => a < 0, Opcode::IfGez => a >= 0, Opcode::IfGtz => a > 0, _ => a <= 0 } { insn_idx = insn.index as usize; }
             }
+
             Opcode::AddLitIfEq | Opcode::AddLitIfNe | Opcode::AddLitIfLt | Opcode::AddLitIfGe | Opcode::AddLitIfGt | Opcode::AddLitIfLe | Opcode::AddLitIfEqz | Opcode::AddLitIfNez | Opcode::AddLitIfLtz | Opcode::AddLitIfGez | Opcode::AddLitIfGtz | Opcode::AddLitIfLez => {
                 let a = (regs[(insn.vb as usize) & (N - 1)] as i32).wrapping_add(insn.literal as i32);
                 regs[(insn.va as usize) & (N - 1)] = a as u32;
@@ -3028,10 +3257,12 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                     Opcode::AddLitIfLtz => a < 0,
                     Opcode::AddLitIfGez => a >= 0,
                     Opcode::AddLitIfGtz => a > 0,
+
                     _ => a <= 0,
                 };
                 insn_idx = if taken { insn.index as usize } else { cur_idx + 2 };
             }
+
             Opcode::InvokeVirtual | Opcode::InvokeSuper | Opcode::InvokeDirect | Opcode::InvokeStatic | Opcode::InvokeInterface | Opcode::InvokeVirtualRange | Opcode::InvokeSuperRange | Opcode::InvokeDirectRange | Opcode::InvokeStaticRange | Opcode::InvokeInterfaceRange => {
                 if vm.call_stack.len() > vm.max_stack_depth {
                     return Some(Err(format!("StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name)));
@@ -3042,15 +3273,18 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                         vm.profiler.tiny_invoke_executions += 1;
                     }
                 }
+
                 invoked = true;
                 // SAFETY: regs is a live [u32; N] stack array for the whole dispatch, and the frame wrapping it does not outlive this scope.
                 let regs_slice = unsafe { crate::threading::RegSlice::from_raw(regs.as_mut_ptr(), N) };
                 let mut frame = CallFrame::new(class_name, method_name, proto, code, regs_slice);
+
                 // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
                 frame.pc = if insn.vc != u16::MAX { insn.vc as usize } else { (unsafe { *pre.insn_pcs.get_unchecked(cur_idx) }) as usize };
                 vm.push_frame_info(&frame_info, regs.as_ptr() as usize, N);
                 let res = dispatch_invoke(vm, dex, &mut frame, pre, cur_idx, insn);
                 vm.pop_frame();
+
                 match res {
                     Ok(Some(redirect_idx)) => {
                         insn_idx = redirect_idx;
@@ -3059,6 +3293,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                     Ok(None) => {}
                     Err(e) => return Some(Err(e)),
                 }
+
                 let result_kind = insn.result_kind & 3;
                 if result_kind != 0 {
                     if result_kind == 3 {
@@ -3067,20 +3302,24 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                     } else {
                         regs[(insn.result_reg as usize) & (N - 1)] = vm.return_val as u32;
                     }
+
                     let consumer = insn.result_kind & 0xe0;
                     if consumer == 128 {
                         return Some(Ok(vm.return_val as u32 as u64));
                     }
                     if consumer != 0 {
                         let taken = match consumer { 32 => vm.return_val as u32 == 0, 64 => vm.return_val as u32 != 0, 96 => (vm.return_val as i32) < 0, 160 => (vm.return_val as i32) >= 0, 192 => (vm.return_val as i32) > 0, _ => (vm.return_val as i32) <= 0 };
+
                         // SAFETY: The fused consumer bits are only set at predecode when i + 2 < insns.len(), and this branch only runs when those bits are set.
                         insn_idx = if taken { unsafe { pre.insns.get_unchecked(cur_idx + 2) }.index as usize } else { cur_idx + 3 };
                         continue;
                     }
+
                     insn_idx = cur_idx + 2;
                     continue;
                 }
             }
+
             Opcode::NewInstance => {
                 let cached = pre.alloc_caches.get(cur_idx).and_then(|cell| cell.get()).filter(|entry| entry.generation == vm.cache_tag);
                 let id = match cached {
@@ -3095,12 +3334,15 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                         }
                     }
                 };
+
                 regs[(insn.va as usize) & (N - 1)] = id;
             }
+
             Opcode::Throw => {
                 let ex_id = regs[(insn.va as usize) & (N - 1)];
                 return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
             }
+
             Opcode::MoveResult | Opcode::MoveResultObject => {
                 regs[(insn.va as usize) & (N - 1)] = vm.return_val as u32;
             }
@@ -3108,6 +3350,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                 regs[(insn.va as usize) & (N - 1)] = vm.return_val as u32;
                 regs[(insn.va as usize + 1) & (N - 1)] = (vm.return_val >> 32) as u32;
             }
+
             Opcode::ReturnVoid => return Some(Ok(0)),
             Opcode::Return | Opcode::ReturnObject => return Some(Ok(regs[(insn.va as usize) & (N - 1)] as u64)),
             Opcode::ReturnWide => {
@@ -3115,12 +3358,14 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                 let high = regs[(insn.va as usize + 1) & (N - 1)] as u64;
                 return Some(Ok(low | (high << 32)));
             }
+
             _ => return None,
         }
     }
     if invoked {
         return Some(Ok(vm.return_val));
     }
+
     None
 }
 
@@ -3154,6 +3399,7 @@ fn native_error_target(vm: &mut Vm, call: &TargetCall, err: String, record_befor
         Some((c, m)) => (c.trim(), m.trim()),
         None => (err.as_str(), ""),
     };
+
     let dex_name = format!("L{};", class_name.replace('.', "/"));
     let msg_id = vm.heap.alloc_string(msg);
     let mut fields = crate::fast_hash::FastHashMap::default();
@@ -3162,6 +3408,7 @@ fn native_error_target(vm: &mut Vm, call: &TargetCall, err: String, record_befor
     if record_before_catch {
         vm.record_exception_trace(ex_id);
     }
+
     vm.caught_exception = Some(ex_id);
     let invoke_pc = call.frame.pc;
     if let Some(target_pc) = find_catch_handler(call.dex, call.frame.code, invoke_pc, &dex_name) {
@@ -3170,6 +3417,7 @@ fn native_error_target(vm: &mut Vm, call: &TargetCall, err: String, record_befor
     if !record_before_catch {
         vm.record_exception_trace(ex_id);
     }
+
     let formatted = vm.format_exception(ex_id);
     Err(if !formatted.is_empty() {
         formatted
@@ -3312,6 +3560,7 @@ fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, Strin
                     }
                 }
             }
+
             vm.update_top_pc(call.frame.pc);
             match execute_method_nested(
                 vm,
@@ -3328,11 +3577,13 @@ fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, Strin
                 Err(err) => dex_error_redirect(vm, call, err),
             }
         }
+
         InlineTarget::FastNative(func) => {
             if vm.profiling {
                 vm.profiler.native_invocations += 1;
                 vm.profiler.fast_native_invocations += 1;
             }
+
             let mut args_buf = [0u32; 5];
             match (func)(vm, call.args.as_slice(&mut args_buf)) {
                 Ok(res) => {
@@ -3344,6 +3595,7 @@ fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, Strin
                 Err(err) => native_error_target(vm, call, err, true)
             }
         }
+
         InlineTarget::Native(baked) => {
             if vm.profiling {
                 vm.profiler.generic_native_invocations += 1;
@@ -3368,11 +3620,13 @@ fn invoke_args<'a>(frame: &'a CallFrame, insn: &DecodedInsn, vec: &'a mut Vec<u3
     let count = insn.arg_count as usize;
     if insn.result_kind & 16 != 0 {
         let range_start = (insn.literal as u32 & 0xffff) as usize;
+
         // SAFETY: Predecode clamps the range start and arg_count to registers_size, and the frame allocation is padded past registers_size.
         return CallArgs::contiguous(unsafe { frame.registers.get_unchecked(range_start..range_start + count) });
     } else if count <= 5 {
         return CallArgs::scattered(&frame.registers, insn.literal as u32, count);
     }
+
     vec.reserve(count);
     for i in 0..count {
         vec.push(frame.get_reg(insn.get_arg(i)));
@@ -3400,7 +3654,6 @@ fn mega_store(vm: &mut Vm, pre: &crate::opcode::PredecodedCode, insn_idx: usize,
     leaked
 }
 
-
 /// Frameless hit path for cached invokes, stage 2: the flattened
 /// kind/payload descriptor dispatches every target kind directly from the
 /// dispatch site with no InlineTarget enum load, no TargetCall construction
@@ -3419,6 +3672,7 @@ fn dispatch_hit(vm: &mut Vm, dex: &DexFile, caller_pre: &crate::opcode::Predecod
                     vm.profiler.tiny_reject[tiny.bucket as usize] += 1;
                 }
             }
+
             // SAFETY: BakedPre points into the PredecodedCode inside an Arc<CodeItem> held by the same target, so it outlives this use. Its contents are immutable except atomic cache cells.
             let target_pre = unsafe { &*baked_pre.0 };
             if tiny.supported {
@@ -3438,6 +3692,7 @@ fn dispatch_hit(vm: &mut Vm, dex: &DexFile, caller_pre: &crate::opcode::Predecod
                     };
                 }
             }
+
             vm.update_top_pc(frame.pc);
             match execute_method_nested(vm, target_dex, actual_class, target_method, target_proto, target_code, args, target_pre, *layout) {
                 Ok(_) => Ok(None),
@@ -3447,6 +3702,7 @@ fn dispatch_hit(vm: &mut Vm, dex: &DexFile, caller_pre: &crate::opcode::Predecod
                 }
             }
         }
+
         crate::vm::TARGET_FAST_NATIVE => {
             // SAFETY: payload came from kind_payload of a FastNativeFn function pointer.
             let func: crate::native::FastNativeFn = unsafe { std::mem::transmute(payload) };
@@ -3454,6 +3710,7 @@ fn dispatch_hit(vm: &mut Vm, dex: &DexFile, caller_pre: &crate::opcode::Predecod
                 vm.profiler.native_invocations += 1;
                 vm.profiler.fast_native_invocations += 1;
             }
+
             let mut args_buf = [0u32; 5];
             match (func)(vm, args.as_slice(&mut args_buf)) {
                 Ok(res) => {
@@ -3468,6 +3725,7 @@ fn dispatch_hit(vm: &mut Vm, dex: &DexFile, caller_pre: &crate::opcode::Predecod
                 }
             }
         }
+
         _ => {
             // SAFETY: payload came from kind_payload of a Native target leaked for the process lifetime.
             let baked = unsafe { &*(payload as *const crate::vm::NativeBaked) };
@@ -3475,6 +3733,7 @@ fn dispatch_hit(vm: &mut Vm, dex: &DexFile, caller_pre: &crate::opcode::Predecod
                 vm.profiler.generic_native_invocations += 1;
             }
             vm.update_top_pc(frame.pc);
+
             let mut args_buf = [0u32; 5];
             match crate::native::invoke_native_handled(vm, &baked.class, &baked.method, &baked.shorty, baked.sig.as_deref(), baked.is_static, args.as_slice(&mut args_buf), baked.handler, baked.sub) {
                 Ok(res) => {
@@ -3510,7 +3769,6 @@ fn dispatch_invoke(
     if !is_polymorphic {
         // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
         if let Some(entry) = unsafe { pre.static_targets.get_unchecked(insn_idx) }.get().filter(|entry| entry.generation == vm.cache_tag) {
-
             if vm.profiling {
                 vm.profiler.method_invocations += 1;
                 vm.profiler.inline_cache_hits += 1;
@@ -3600,6 +3858,7 @@ fn dispatch_invoke_miss(
             Opcode::InvokeInterface | Opcode::InvokeInterfaceRange => "interface",
             _ => "virtual",
         };
+
         let msg = format!(
             "Attempt to invoke {} method '{}.{}{}' on a null object reference in '{}.{}' (pc {})",
             invoke_type,
@@ -3610,10 +3869,12 @@ fn dispatch_invoke_miss(
             frame.method_name,
             invoke_pc,
         );
+
         if debug_npe_enabled() {
             eprintln!("[NPE] {}", msg);
             eprintln!("{}", vm.format_stack_trace());
         }
+
         let msg_id = vm.heap.alloc_string(&msg);
         let mut fields = crate::fast_hash::FastHashMap::default();
         fields.insert("detailMessage".to_string(), msg_id);
@@ -3621,10 +3882,12 @@ fn dispatch_invoke_miss(
             class_name: crate::vm::intern_class_name("Ljava/lang/NullPointerException;"),
             fields: fields.into(),
         });
+
         vm.caught_exception = Some(ex_id);
         if let Some(target_pc) = find_catch_handler(dex, frame.code, invoke_pc, "Ljava/lang/NullPointerException;") {
             return Ok(Some(redirect_idx(pre, frame.code, target_pc)?));
         }
+
         vm.record_exception_trace(ex_id);
         let formatted = vm.format_exception(ex_id);
         return Err(if !formatted.is_empty() {
@@ -3668,6 +3931,7 @@ fn dispatch_invoke_miss(
                     }
                 }
             }
+
             Some(DalvikObject::String(_)) => {
                 if target_method == "toString" {
                     vm.return_val = this_id as u64;
@@ -3676,9 +3940,11 @@ fn dispatch_invoke_miss(
 
                 actual_ptr = "Ljava/lang/String;" as *const str;
             }
+
             Some(DalvikObject::Class(_)) => {
                 actual_ptr = "Ljava/lang/Class;" as *const str;
             }
+
             Some(DalvikObject::Array { element_type, .. }) => {
                 actual_owned = Some(format!("[{}", element_type));
                 actual_ptr = actual_owned.as_deref().unwrap() as *const str;
@@ -3710,6 +3976,7 @@ fn dispatch_invoke_miss(
             }
             crate::vm::ResolvedMethodTarget::NotFound => None,
         };
+
         if let Some(ref t) = inline_target {
             {
                 // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
@@ -3723,6 +3990,7 @@ fn dispatch_invoke_miss(
                     target_method: crate::vm::intern_string(target_method),
                 });
             }
+
             return execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: t, actual_class: target_class, target_method: target_method, args: call_args });
         }
         let trace = vm.format_stack_trace();
@@ -3763,12 +4031,14 @@ fn dispatch_invoke_miss(
         }
         crate::vm::ResolvedMethodTarget::NotFound => None,
     };
+
     if let Some(t) = inline_target {
         let overflow = {
             // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
             let cache = unsafe { pre.callsite_caches.get_unchecked(insn_idx) };
             !cache.has_slot(actual_id, vm.cache_tag)
         };
+
         let (kind, payload) = t.kind_payload();
         let entry = crate::opcode::CallsiteEntry {
             kind,
@@ -3778,10 +4048,12 @@ fn dispatch_invoke_miss(
             actual_class: crate::vm::intern_class_name(actual_class),
             target_method: crate::vm::intern_string(target_method),
         };
+
         if overflow {
             let stored = mega_store(vm, pre, insn_idx, entry);
             return dispatch_hit(vm, dex, pre, frame, stored.kind, stored.payload, actual_class, target_method, call_args);
         }
+
         // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
         let cache = unsafe { pre.callsite_caches.get_unchecked(insn_idx) };
         return match cache.store(entry) {
@@ -3813,11 +4085,13 @@ fn throw_new_exception(
     vm.update_top_pc(pc_before);
     vm.caught_exception = Some(ex_id);
     vm.record_exception_trace(ex_id);
+
     if let Some(target_pc) = find_catch_handler(dex, frame.code, pc_before, ex_desc) {
         let idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
         frame.pc = pre.insn_pcs.get(idx).copied().unwrap_or(target_pc as u32) as usize;
         return Ok(idx);
     }
+
     let formatted = vm.format_exception(ex_id);
     Err(if !formatted.is_empty() {
         formatted
@@ -3849,6 +4123,7 @@ fn find_catch_handler(
             }
         }
     }
+
     None
 }
 
@@ -3856,6 +4131,7 @@ fn is_exception_subclass(ex: &str, target: &str) -> bool {
     if ex == target || target == "Ljava/lang/Throwable;" || target == "Ljava/lang/Object;" {
         return true;
     }
+
     let ex_clean = clean_class_name(ex).replace('/', ".");
     let target_clean = clean_class_name(target).replace('/', ".");
 
@@ -3943,16 +4219,19 @@ pub(crate) fn is_instance_of(vm: &Vm, obj_id: u32, target_type: &str) -> bool {
     if target_type == "Ljava/lang/Object;" || target_type == "java.lang.Object" {
         return true;
     }
+
     match vm.heap.get(obj_id) {
         Some(DalvikObject::Instance { class_name, .. }) => {
             is_type_compatible(vm, class_name, target_type)
         }
+
         Some(DalvikObject::Array { element_type, .. }) => {
             target_type == "Ljava/lang/Object;"
                 || target_type == "Ljava/lang/Cloneable;"
                 || target_type == "Ljava/io/Serializable;"
                 || (target_type.starts_with('[') && array_element_compatible(vm, element_type, &target_type[1..]))
         }
+
         Some(DalvikObject::String(_)) => {
             let t = clean_class_name(target_type).replace('/', ".");
             matches!(
@@ -3964,6 +4243,7 @@ pub(crate) fn is_instance_of(vm: &Vm, obj_id: u32, target_type: &str) -> bool {
                     | "java.lang.Object"
             )
         }
+
         Some(DalvikObject::Class(_)) => {
             let t = clean_class_name(target_type).replace('/', ".");
             t == "java.lang.Class"
@@ -3973,6 +4253,7 @@ pub(crate) fn is_instance_of(vm: &Vm, obj_id: u32, target_type: &str) -> bool {
                 || t == "java.lang.reflect.GenericDeclaration"
                 || t == "java.lang.reflect.AnnotatedElement"
         }
+
         _ => target_type == "Ljava/lang/Object;",
     }
 }
@@ -3981,6 +4262,7 @@ pub(crate) fn is_type_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
     if actual == target {
         return true;
     }
+
     let key_hash = {
         fn sample(s: &str) -> u64 {
             let bytes = s.as_bytes();
@@ -3994,6 +4276,7 @@ pub(crate) fn is_type_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
             }
             word ^ (bytes.len() as u64).wrapping_mul(0x9e3779b97f4a7c15)
         }
+
         (sample(actual) ^ sample(target).rotate_left(31)).wrapping_mul(0xbf58476d1ce4e5b9)
     };
     if let Ok(cache) = vm.type_compat_cache.try_borrow() {
@@ -4005,6 +4288,7 @@ pub(crate) fn is_type_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
             }
         }
     }
+
     let result = is_type_compatible_uncached(vm, actual, target);
 
     if let Ok(mut cache) = vm.type_compat_cache.try_borrow_mut() {
@@ -4040,6 +4324,7 @@ fn is_type_compatible_uncached(vm: &Vm, actual: &str, target: &str) -> bool {
             return true;
         }
     }
+
     // Crypto interface hierarchy
     if a_clean.contains("RSAPrivateKey") || a_clean.contains("PrivateKey") {
         if matches!(t_clean.as_str(),
@@ -4075,6 +4360,7 @@ fn is_type_compatible_uncached(vm: &Vm, actual: &str, target: &str) -> bool {
         if curr == target_desc {
             return true;
         }
+
         for dex in &vm.dex_files {
             if let Some(def) = dex.find_class(&curr) {
                 if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
@@ -4087,6 +4373,7 @@ fn is_type_compatible_uncached(vm: &Vm, actual: &str, target: &str) -> bool {
                         }
                     }
                 }
+
                 for &iface_idx in &def.interfaces {
                     if let Some(iface_name) = dex.get_type_name(iface_idx as u32) {
                         if iface_name == target_desc {
@@ -4095,6 +4382,7 @@ fn is_type_compatible_uncached(vm: &Vm, actual: &str, target: &str) -> bool {
                         queue.push_back(iface_name.to_string());
                     }
                 }
+
                 break;
             }
         }

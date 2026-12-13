@@ -115,6 +115,7 @@ impl FieldLayout {
         let value_slot = name_slots.get("value").copied();
         let value_high_slot = name_slots.get("value_high").copied();
         let name_slot = name_slots.get("name").copied();
+
         Self { name_slots, sorted_slots, has_coll_names, class_id, num_slots, value_slot, value_high_slot, name_slot }
     }
 }
@@ -136,10 +137,12 @@ fn intern_cache_idx(name: &str) -> usize {
     if len == 0 {
         return 0;
     }
+
     let sample = (bytes[0] as u32)
         | ((bytes[len / 4] as u32) << 8)
         | ((bytes[len / 2] as u32) << 16)
         | ((bytes[(3 * len) / 4] as u32) << 24);
+
     ((sample.wrapping_mul(0x9e3779b1) >> 24) as usize ^ len) & 255
 }
 
@@ -154,6 +157,7 @@ pub fn intern_class_id(name: &str) -> u32 {
     }) {
         return id;
     }
+
     let table = class_name_table();
     let (stored, id) = {
         if let Some((&stored, &id)) = table.read().unwrap().get_key_value(name) {
@@ -166,10 +170,12 @@ pub fn intern_class_id(name: &str) -> u32 {
                 let stored: &'static str = Box::leak(name.to_string().into_boxed_str());
                 let id = write.len() as u32 + 1;
                 write.insert(stored, id);
+
                 (stored, id)
             }
         }
     };
+
     CLASS_INTERN_CACHE.with(|cache| cache.borrow_mut()[idx] = Some((stored, id)));
     id
 }
@@ -212,6 +218,7 @@ pub fn intern_class_name(name: &str) -> &'static str {
     }) {
         return stored;
     }
+
     let table = class_name_table();
     let (stored, id) = {
         if let Some((&stored, &id)) = table.read().unwrap().get_key_value(name) {
@@ -224,10 +231,12 @@ pub fn intern_class_name(name: &str) -> &'static str {
                 let stored: &'static str = Box::leak(name.to_string().into_boxed_str());
                 let id = write.len() as u32 + 1;
                 write.insert(stored, id);
+
                 (stored, id)
             }
         }
     };
+
     CLASS_INTERN_CACHE.with(|cache| cache.borrow_mut()[idx] = Some((stored, id)));
     stored
 }
@@ -248,6 +257,7 @@ pub fn intern_string(name: &str) -> &'static str {
     }) {
         return stored;
     }
+
     let table = string_table();
     let stored = {
         if let Some((&stored, _)) = table.read().unwrap().get_key_value(name) {
@@ -263,6 +273,7 @@ pub fn intern_string(name: &str) -> &'static str {
             }
         }
     };
+
     STRING_INTERN_CACHE.with(|cache| cache.borrow_mut()[idx] = Some(stored));
     stored
 }
@@ -288,6 +299,7 @@ pub fn intern_field_id(name: &str) -> u32 {
     }) {
         return id;
     }
+
     let table = field_name_table();
     let (stored, id) = {
         if let Some((&stored, &id)) = table.read().unwrap().0.get_key_value(name) {
@@ -301,10 +313,12 @@ pub fn intern_field_id(name: &str) -> u32 {
                 let id = write.1.len() as u32;
                 write.0.insert(stored, id);
                 write.1.push(stored);
+
                 (stored, id)
             }
         }
     };
+
     FIELD_INTERN_CACHE.with(|cache| cache.borrow_mut()[idx] = Some((stored, id)));
     id
 }
@@ -320,6 +334,7 @@ pub fn field_name(id: u32) -> &'static str {
     }) {
         return name;
     }
+
     let name = field_name_table().read().unwrap().1[id as usize];
     FIELD_NAME_CACHE.with(|cache| cache.borrow_mut()[idx] = Some((id, name)));
     name
@@ -368,6 +383,7 @@ impl Bucket {
                     *slot = new;
                 }
             }
+
             Bucket::Many(idxs) => {
                 for slot in idxs.iter_mut() {
                     if *slot == old {
@@ -422,6 +438,7 @@ impl CollState {
         if self.entry_hashes.len() <= BUCKET_DEFER_MAX {
             return;
         }
+
         for idx in 0..self.entry_hashes.len() {
             let hash = self.entry_hashes[idx];
             self.bucket_insert(hash, idx);
@@ -481,6 +498,7 @@ impl DeclaredSlots {
                     None
                 }
             }
+
             DeclaredSlots::Heap(vec) => {
                 if slot < vec.len() {
                     Some(vec[slot])
@@ -502,6 +520,7 @@ impl DeclaredSlots {
                     false
                 }
             }
+
             DeclaredSlots::Heap(vec) => {
                 if slot < vec.len() {
                     vec[slot] = val;
@@ -519,6 +538,7 @@ impl DeclaredSlots {
             DeclaredSlots::Inline { buf, len } => &buf[..*len as usize],
             DeclaredSlots::Heap(vec) => vec,
         };
+
         if slot < slice.len() {
             let low = slice[slot] as u64;
             let high = if slot + 1 < slice.len() { slice[slot + 1] } else { 0 } as u64;
@@ -534,6 +554,7 @@ impl DeclaredSlots {
             DeclaredSlots::Inline { buf, len } => &mut buf[..*len as usize],
             DeclaredSlots::Heap(vec) => vec,
         };
+
         if slot + 1 < slice.len() {
             slice[slot] = val as u32;
             slice[slot + 1] = (val >> 32) as u32;
@@ -557,6 +578,7 @@ impl DeclaredSlots {
                     *self = DeclaredSlots::Heap(vec);
                 }
             }
+
             DeclaredSlots::Heap(vec) => vec.resize(new_len, value),
         }
     }
@@ -581,7 +603,6 @@ impl std::ops::DerefMut for DeclaredSlots {
         }
     }
 }
-
 
 #[derive(Debug, Clone, Default)]
 pub enum ExtraFields {
@@ -673,6 +694,7 @@ impl ExtraFields {
                     None
                 }
             }
+
             ExtraFields::Many(map) => map.get(name),
         }
     }
@@ -688,6 +710,7 @@ impl ExtraFields {
                     None
                 }
             }
+
             ExtraFields::Many(map) => map.get_mut(name),
         }
     }
@@ -713,9 +736,11 @@ impl ExtraFields {
                     map.insert(field_name(key), old);
                     map.insert(field_name(id), val);
                     *self = ExtraFields::Many(Box::new(map));
+
                     None
                 }
             }
+
             ExtraFields::Many(mut map) => {
                 let old = map.insert(field_name(id), val);
                 *self = ExtraFields::Many(map);
@@ -736,6 +761,7 @@ impl ExtraFields {
                     None
                 }
             }
+
             ExtraFields::Many(map) => map.remove(name),
         }
     }
@@ -753,6 +779,7 @@ impl ExtraFields {
                     *self = ExtraFields::Empty;
                 }
             }
+
             ExtraFields::Many(map) => map.retain(f),
         }
     }
@@ -798,14 +825,17 @@ fn coll_index(name: &str) -> Option<(u8, usize)> {
     if !matches!(name.as_bytes().first(), Some(b'e' | b'k' | b'v')) {
         return None;
     }
+
     for (kind, prefix) in [(0u8, "elem_"), (1, "key_"), (2, "val_")] {
         if let Some(rest) = name.strip_prefix(prefix) {
             if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
                 return rest.parse().ok().map(|i| (kind, i));
             }
+
             return None;
         }
     }
+
     None
 }
 
@@ -866,6 +896,7 @@ impl InstanceFields {
             name_slots.insert(Box::from("lastret"), 2);
             name_slots.insert(Box::from("_delegate_iter"), 3);
             name_slots.insert(Box::from("_unmodifiable"), 4);
+
             FieldLayout::new(name_slots, 0, 5)
         })
     }
@@ -881,6 +912,7 @@ impl InstanceFields {
                 return self.declared.get_fast(0).filter(|&t| t != 0);
             }
         }
+
         self.get("_view_of").copied().filter(|&t| t != 0)
     }
 
@@ -891,6 +923,7 @@ impl InstanceFields {
                 return self.declared.get_fast(1).unwrap_or(0) != 0;
             }
         }
+
         self.get("_unmodifiable").copied().unwrap_or(0) != 0
     }
 
@@ -902,6 +935,7 @@ impl InstanceFields {
                 return (if delegate == 0 { None } else { Some(delegate) }, self.declared.get_fast(0).unwrap_or(0), self.declared.get_fast(1).unwrap_or(0));
             }
         }
+
         (self.get("_delegate_iter").copied().filter(|&d| d != 0), self.get("target").copied().unwrap_or(0), self.get("cursor").copied().unwrap_or(0))
     }
 
@@ -914,6 +948,7 @@ impl InstanceFields {
                 return;
             }
         }
+
         match self.get_mut("cursor") { Some(v) => *v = cursor, None => { self.insert("cursor".to_string(), cursor); } }
         match self.get_mut("lastret") { Some(v) => *v = lastret, None => { self.insert("lastret".to_string(), lastret); } }
     }
@@ -928,6 +963,7 @@ impl InstanceFields {
                 return self.declared.get_fast(1).unwrap_or(0);
             }
         }
+
         self.get("value").copied().unwrap_or(0)
     }
 
@@ -938,6 +974,7 @@ impl InstanceFields {
             name_slots.insert(Box::from("key"), 0);
             name_slots.insert(Box::from("value"), 1);
             name_slots.insert(Box::from("map_id"), 2);
+
             FieldLayout::new(name_slots, 0, 3)
         })
     }
@@ -948,6 +985,7 @@ impl InstanceFields {
             let mut name_slots = FastHashMap::default();
             name_slots.insert(Box::from("_view_of"), 0);
             name_slots.insert(Box::from("_unmodifiable"), 1);
+
             FieldLayout::new(name_slots, 0, 2)
         })
     }
@@ -978,6 +1016,7 @@ impl InstanceFields {
                 return (self.declared.get_fast(0).unwrap_or(0), self.declared.get_fast(1).unwrap_or(0), self.declared.get_fast(2).unwrap_or(0));
             }
         }
+
         (self.get("key").copied().unwrap_or(0), self.get("value").copied().unwrap_or(0), self.get("map_id").copied().unwrap_or(0))
     }
 
@@ -990,6 +1029,7 @@ impl InstanceFields {
                 return low | (high << 32);
             }
         }
+
         let low = self.get("value").copied().unwrap_or(0) as u64;
         let high = self.get("value_high").copied().unwrap_or(0) as u64;
         low | (high << 32)
@@ -1021,8 +1061,10 @@ impl InstanceFields {
             if let Some(slot) = self.layout_slot(name) {
                 return self.declared.get(slot);
             }
+
             return None;
         }
+
         if let Some((kind, idx)) = coll_index(name) {
             return self.coll_vec(kind).and_then(|v| v.get(idx));
         }
@@ -1031,6 +1073,7 @@ impl InstanceFields {
                 return Some(val);
             }
         }
+
         self.extra.get(name)
     }
 
@@ -1043,6 +1086,7 @@ impl InstanceFields {
             self.init_declared(slot + 1);
             return self.declared.get_mut(slot);
         }
+
         self.extra.get_mut(name)
     }
 
@@ -1055,13 +1099,16 @@ impl InstanceFields {
                 vec[idx] = val;
                 return None;
             }
+
             return Some(std::mem::replace(&mut vec[idx], val));
         }
+
         if let Some(slot) = self.layout_slot(&name) {
             let old = self.declared.get(slot).copied();
             self.set_declared(slot, val);
             return old;
         }
+
         self.extra.insert(name, val)
     }
 
@@ -1071,6 +1118,7 @@ impl InstanceFields {
             if idx >= vec.len() {
                 return None;
             }
+
             let old = vec[idx];
             if idx + 1 == vec.len() {
                 vec.pop();
@@ -1079,11 +1127,13 @@ impl InstanceFields {
             }
             return Some(old);
         }
+
         if let Some(slot) = self.layout_slot(name) {
             let old = self.declared.get(slot).copied()?;
             self.declared[slot] = 0;
             return Some(old);
         }
+
         self.extra.remove(name)
     }
 
@@ -1136,6 +1186,7 @@ impl InstanceFields {
         if idx >= vec.len() {
             return None;
         }
+
         let old = vec[idx];
         if idx + 1 == vec.len() {
             vec.pop();
@@ -1174,6 +1225,7 @@ impl InstanceFields {
                     coll.rebuild_buckets();
                 }
             }
+
             CollKind::List | CollKind::Set => {
                 coll.elems.resize(len, 0);
                 coll.entry_hashes.truncate(len);
@@ -1182,6 +1234,7 @@ impl InstanceFields {
                 }
             }
         }
+
         if !self.extra.is_empty() {
             self.extra.remove("_size");
         }
@@ -1195,6 +1248,7 @@ impl InstanceFields {
         if self.layout_slot(name).is_some() {
             return true;
         }
+
         self.extra.contains_key(name)
     }
 
@@ -1237,6 +1291,7 @@ impl InstanceFields {
                 return Some(*val);
             }
         }
+
         self.extra.get(name).copied()
     }
 
@@ -1248,6 +1303,7 @@ impl InstanceFields {
                 }
             }
         }
+
         None
     }
 
@@ -1264,6 +1320,7 @@ impl InstanceFields {
                 }
             }
         }
+
         let coll_len = self.coll.as_ref().map_or(0, |c| c.elems.len() + c.keys.len() + c.vals.len());
         let layout_len = self.layout.as_ref().map_or(0, |l| l.name_slots.len());
         let mut out = Vec::with_capacity(self.extra.len() + layout_len + coll_len);
@@ -1278,6 +1335,7 @@ impl InstanceFields {
             } else {
                 *v
             };
+
             out.push((std::borrow::Cow::Borrowed(k), resolved));
         }
 
@@ -1292,6 +1350,7 @@ impl InstanceFields {
                     } else {
                         self.declared.get(*slot as usize).copied().unwrap_or(0)
                     };
+
                     out.push((std::borrow::Cow::Borrowed(name.as_ref()), resolved));
                 }
             }
@@ -1318,6 +1377,7 @@ impl InstanceFields {
             self.layout = Some(layout);
             return;
         }
+
         let migrated: Vec<(&'static str, u32)> = self.extra.iter().filter(|(name, _)| layout.name_slots.contains_key(*name)).map(|(n, v)| (n, *v)).collect();
         self.layout = Some(layout);
         for (name, val) in migrated {
@@ -1403,6 +1463,7 @@ fn intern_wrapped_id(prefix: u8, body: &str, suffix: Option<u8>, dots_to_slashes
             None => intern_class_id(&format!("{}{}", prefix as char, body)),
         };
     }
+
     buf[0] = prefix;
     for (i, b) in body.bytes().enumerate() {
         buf[1 + i] = if dots_to_slashes && b == b'.' { b'/' } else { b };
@@ -1440,15 +1501,18 @@ impl Heap {
                 return id;
             }
         }
+
         let norm = inner.replace('.', "/");
         if let Some(&id) = self.class_objects.get(&norm) {
             return id;
         }
+
         let formatted = if desc.starts_with('[') || (desc.len() == 1 && matches!(desc.as_bytes()[0], b'Z' | b'B' | b'C' | b'S' | b'I' | b'J' | b'F' | b'D' | b'V')) {
             desc.to_string()
         } else {
             format!("L{};", norm)
         };
+
         let id = self.alloc(DalvikObject::Class(formatted));
         self.class_objects.insert(norm, id);
         id
@@ -1464,6 +1528,7 @@ impl Heap {
                 return Some(cached);
             }
         }
+
         let desc = match self.get(id) {
             Some(DalvikObject::Instance { class_name, .. }) => *class_name,
             Some(DalvikObject::String(_)) => intern_class_name("Ljava/lang/String;"),
@@ -1471,6 +1536,7 @@ impl Heap {
             Some(DalvikObject::Array { element_type, .. }) => intern_class_name(&format!("[{}", element_type)),
             _ => return None,
         };
+
         let obj_id = self.get_or_create_class_object(&desc);
         if class_id as usize >= self.class_object_by_id.len() {
             self.class_object_by_id.resize(class_id as usize + 1, 0);
@@ -1478,7 +1544,6 @@ impl Heap {
         self.class_object_by_id[class_id as usize] = obj_id;
         Some(obj_id)
     }
-
 
     pub fn alloc(&mut self, obj: DalvikObject) -> ObjectId {
         self.alloc_with_class_id(obj, 0)
@@ -1492,6 +1557,7 @@ impl Heap {
             if cached != 0 {
                 return cached;
             }
+
             let id = self.alloc(DalvikObject::Instance {
                 class_name: intern_class_name("Ljava/lang/Integer;"),
                 fields: InstanceFields::wrapper(val, None),
@@ -1499,6 +1565,7 @@ impl Heap {
             self.integer_cache[idx] = id;
             return id;
         }
+
         self.alloc(DalvikObject::Instance {
             class_name: intern_class_name("Ljava/lang/Integer;"),
             fields: InstanceFields::wrapper(val, None),
@@ -1509,11 +1576,13 @@ impl Heap {
         if self.empty_iterator_id != 0 {
             return self.empty_iterator_id;
         }
+
         let id = self.alloc_with_class_id(DalvikObject::Instance {
             class_name: iterator_class_name(),
             fields: InstanceFields::iterator(0, 0, 0, true),
         }, iterator_class_id());
         self.empty_iterator_id = id;
+
         id
     }
 
@@ -1529,6 +1598,7 @@ impl Heap {
                     intern_wrapped_id(b'L', clean_class_name(class_name), Some(b';'), true)
                 }
             }
+
             DalvikObject::String(_) => string_class_id(),
             DalvikObject::Class(_) => {
                 static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
@@ -1547,6 +1617,7 @@ impl Heap {
                 "Ljava/lang/Object;" => { static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *ID.get_or_init(|| intern_class_id("[Ljava/lang/Object;")) }
                 _ => intern_wrapped_id(b'[', element_type, None, false),
             },
+
             _ => 0,
         }
     }
@@ -1558,24 +1629,29 @@ impl Heap {
         } else {
             Self::derive_class_id(&obj)
         };
+
         let id = match self.free_list.pop() {
             Some(id) => {
                 self.objects[id as usize] = Some(obj);
                 self.receiver_words[id as usize] = class_id as u64;
                 id
             }
+
             None => {
                 let id = self.objects.len() as u32;
                 self.objects.push(Some(obj));
                 self.receiver_words.push(class_id as u64);
                 self.string_meta.push(None);
+
                 id
             }
         };
+
         self.live_count += 1;
         self.allocs_since_gc += 1;
         self.recent[self.recent_idx] = id;
         self.recent_idx = (self.recent_idx + 1) & 8191;
+
         id
     }
 
@@ -1584,6 +1660,7 @@ impl Heap {
         if id == 0 || id as usize >= self.objects.len() {
             return None;
         }
+
         // SAFETY: id was bounds-checked against objects.len() immediately above.
         match unsafe { self.objects.get_unchecked(id as usize) } {
             Some(DalvikObject::Instance { fields, .. }) => fields.declared.get_fast(slot),
@@ -1596,6 +1673,7 @@ impl Heap {
         if id == 0 || id as usize >= self.objects.len() {
             return None;
         }
+
         // SAFETY: id was bounds-checked against objects.len() immediately above.
         match unsafe { self.objects.get_unchecked(id as usize) } {
             Some(DalvikObject::Instance { fields, .. }) => fields.declared.get_wide_fast(slot),
@@ -1629,6 +1707,7 @@ impl Heap {
             Some(DalvikObject::Instance { fields, .. }) => fields.clone(),
             _ => return,
         };
+
         if let Some(DalvikObject::Instance { fields, .. }) = self.get_mut(dst_id) {
             *fields = cloned_fields;
         }
@@ -1666,6 +1745,7 @@ impl Heap {
                             return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
+
                     ArrayData::Byte(v) => {
                         if src_pos + length <= v.len() && dst_pos + length <= v.len() {
                             v.copy_within(src_pos..src_pos + length, dst_pos);
@@ -1673,6 +1753,7 @@ impl Heap {
                             return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
+
                     ArrayData::Boolean(v) => {
                         if src_pos + length <= v.len() && dst_pos + length <= v.len() {
                             v.copy_within(src_pos..src_pos + length, dst_pos);
@@ -1680,6 +1761,7 @@ impl Heap {
                             return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
+
                     ArrayData::Char(v) => {
                         if src_pos + length <= v.len() && dst_pos + length <= v.len() {
                             v.copy_within(src_pos..src_pos + length, dst_pos);
@@ -1687,6 +1769,7 @@ impl Heap {
                             return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
+
                     ArrayData::Short(v) => {
                         if src_pos + length <= v.len() && dst_pos + length <= v.len() {
                             v.copy_within(src_pos..src_pos + length, dst_pos);
@@ -1694,6 +1777,7 @@ impl Heap {
                             return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
+
                     ArrayData::Long(v) => {
                         if src_pos + length <= v.len() && dst_pos + length <= v.len() {
                             v.copy_within(src_pos..src_pos + length, dst_pos);
@@ -1701,6 +1785,7 @@ impl Heap {
                             return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
+
                     ArrayData::Float(v) => {
                         if src_pos + length <= v.len() && dst_pos + length <= v.len() {
                             v.copy_within(src_pos..src_pos + length, dst_pos);
@@ -1708,6 +1793,7 @@ impl Heap {
                             return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
+
                     ArrayData::Double(v) => {
                         if src_pos + length <= v.len() && dst_pos + length <= v.len() {
                             v.copy_within(src_pos..src_pos + length, dst_pos);
@@ -1715,6 +1801,7 @@ impl Heap {
                             return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
+
                     ArrayData::Object(v) => {
                         if src_pos + length <= v.len() && dst_pos + length <= v.len() {
                             v.copy_within(src_pos..src_pos + length, dst_pos);
@@ -1723,8 +1810,10 @@ impl Heap {
                         }
                     }
                 },
+
                 _ => return Err("java.lang.ArrayStoreException: src is not an array".to_string()),
             }
+
             return Ok(());
         }
 
@@ -1732,6 +1821,7 @@ impl Heap {
             if (dst_id as usize) >= self.objects.len() {
                 return Err("java.lang.ArrayStoreException: dst is not an array".to_string());
             }
+
             let (left, right) = self.objects.split_at_mut(dst_id as usize);
             let s = left.get(src_id as usize).and_then(|o| o.as_ref());
             let d = right.first_mut().and_then(|o| o.as_mut());
@@ -1744,6 +1834,7 @@ impl Heap {
             if (src_id as usize) >= self.objects.len() {
                 return Err("java.lang.ArrayStoreException: src is not an array".to_string());
             }
+
             let (left, right) = self.objects.split_at_mut(src_id as usize);
             let s = right.first().and_then(|o| o.as_ref());
             let d = left.get_mut(dst_id as usize).and_then(|o| o.as_mut());
@@ -1764,6 +1855,7 @@ impl Heap {
                             return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
+
                     (ArrayData::Byte(s), ArrayData::Byte(d)) => {
                         if src_pos + length <= s.len() && dst_pos + length <= d.len() {
                             d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
@@ -1771,6 +1863,7 @@ impl Heap {
                             return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
+
                     (ArrayData::Boolean(s), ArrayData::Boolean(d)) => {
                         if src_pos + length <= s.len() && dst_pos + length <= d.len() {
                             d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
@@ -1778,6 +1871,7 @@ impl Heap {
                             return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
+
                     (ArrayData::Char(s), ArrayData::Char(d)) => {
                         if src_pos + length <= s.len() && dst_pos + length <= d.len() {
                             d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
@@ -1785,6 +1879,7 @@ impl Heap {
                             return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
+
                     (ArrayData::Short(s), ArrayData::Short(d)) => {
                         if src_pos + length <= s.len() && dst_pos + length <= d.len() {
                             d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
@@ -1792,6 +1887,7 @@ impl Heap {
                             return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
+
                     (ArrayData::Long(s), ArrayData::Long(d)) => {
                         if src_pos + length <= s.len() && dst_pos + length <= d.len() {
                             d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
@@ -1799,6 +1895,7 @@ impl Heap {
                             return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
+
                     (ArrayData::Float(s), ArrayData::Float(d)) => {
                         if src_pos + length <= s.len() && dst_pos + length <= d.len() {
                             d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
@@ -1806,6 +1903,7 @@ impl Heap {
                             return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
+
                     (ArrayData::Double(s), ArrayData::Double(d)) => {
                         if src_pos + length <= s.len() && dst_pos + length <= d.len() {
                             d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
@@ -1813,6 +1911,7 @@ impl Heap {
                             return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
+
                     (ArrayData::Object(s), ArrayData::Object(d)) => {
                         if src_pos + length <= s.len() && dst_pos + length <= d.len() {
                             d[dst_pos..dst_pos + length].copy_from_slice(&s[src_pos..src_pos + length]);
@@ -1820,9 +1919,11 @@ impl Heap {
                             return Err("java.lang.ArrayIndexOutOfBoundsException".to_string());
                         }
                     }
+
                     _ => return Err("java.lang.ArrayStoreException: incompatible array types".to_string()),
                 }
             }
+
             (DalvikObject::Array { .. }, _) => return Err("java.lang.ArrayStoreException: dst is not an array".to_string()),
             (_, _) => return Err("java.lang.ArrayStoreException: src is not an array".to_string()),
         }
@@ -1835,6 +1936,7 @@ impl Heap {
         if id == 0 || id as usize >= self.objects.len() {
             return;
         }
+
         // SAFETY: id was bounds-checked against objects.len() immediately above.
         if let Some(DalvikObject::Instance { fields, .. }) = unsafe { self.objects.get_unchecked_mut(id as usize) } {
             fields.set_declared(slot, val);
@@ -1846,6 +1948,7 @@ impl Heap {
         if id == 0 || id as usize >= self.objects.len() {
             return;
         }
+
         // SAFETY: id was bounds-checked against objects.len() immediately above.
         if let Some(DalvikObject::Instance { fields, .. }) = unsafe { self.objects.get_unchecked_mut(id as usize) } {
             if !fields.declared.set_wide_fast(slot, val) {
@@ -1883,6 +1986,7 @@ impl Heap {
                 coll.kind = kind;
                 Some(coll)
             }
+
             _ => None,
         }
     }
@@ -1945,6 +2049,7 @@ impl Heap {
             vals: pairs.iter().map(|&(_, v)| v).collect(),
             ..CollState::default()
         }));
+
         self.alloc(DalvikObject::Instance { class_name: intern_class_name(class_name), fields })
     }
 
@@ -1952,6 +2057,7 @@ impl Heap {
         let meta = Self::string_meta_value(s);
         let id = self.alloc_with_class_id(DalvikObject::String(s.to_string()), string_class_id());
         self.string_meta[id as usize] = Some(meta);
+
         id
     }
 
@@ -1959,6 +2065,7 @@ impl Heap {
         let meta = Self::string_meta_value(&s);
         let id = self.alloc_with_class_id(DalvikObject::String(s), string_class_id());
         self.string_meta[id as usize] = Some(meta);
+
         id
     }
 
@@ -2001,6 +2108,7 @@ impl Heap {
         } else {
             (0, true)
         };
+
         if let Some(DalvikObject::String(s)) = self.get_mut(dst_id) {
             s.push_str(text);
             self.restore_builder_meta(dst_id, meta, add_len, add_ascii);
@@ -2014,6 +2122,7 @@ impl Heap {
         if dst_id == 0 {
             return false;
         }
+
         let mut resolved_src = src_id;
         loop {
             match self.get(resolved_src) {
@@ -2022,11 +2131,14 @@ impl Heap {
                     if vid == 0 || vid == resolved_src {
                         break;
                     }
+
                     resolved_src = vid;
                 }
+
                 _ => break,
             }
         }
+
         if resolved_src == dst_id {
             let meta = self.string_meta_slot(dst_id);
             if let Some(DalvikObject::String(s)) = self.get_mut(dst_id) {
@@ -2037,14 +2149,17 @@ impl Heap {
                 }
                 return true;
             }
+
             return false;
         }
+
         let meta = self.string_meta_slot(dst_id);
         let src_meta = if meta.is_some() { self.string_meta_slot(resolved_src) } else { None };
         let src = match self.get_string(src_id) {
             Some(s) => s as *const str,
             None => return false,
         };
+
         let (add_len, add_ascii) = match (meta, src_meta) {
             (Some(_), Some(src_meta)) => (src_meta.0, src_meta.2),
             (Some(_), None) => {
@@ -2052,8 +2167,10 @@ impl Heap {
                 let text = unsafe { &*src };
                 if text.is_ascii() { (text.len() as u32, true) } else { (text.encode_utf16().count() as u32, false) }
             }
+
             _ => (0, true),
         };
+
         if let Some(DalvikObject::String(s)) = self.get_mut(dst_id) {
             // SAFETY: src points into a different heap string object than dst (self-append is handled above), no code runs between capturing it and this read, and growing dst cannot move src's allocation.
             s.push_str(unsafe { &*src });
@@ -2100,6 +2217,7 @@ impl Heap {
         if id == 0 {
             return None;
         }
+
         let obj = self.objects.get_mut(id as usize).and_then(|o| o.as_mut())?;
         if matches!(obj, DalvikObject::String(_)) {
             if let Some(meta) = self.string_meta.get_mut(id as usize) {
@@ -2122,6 +2240,7 @@ impl Heap {
         if id == 0 {
             return None;
         }
+
         match self.objects.get_mut(id as usize).and_then(|o| o.as_mut()) {
             Some(DalvikObject::Array { data, .. }) => Some(data),
             _ => None,
@@ -2146,6 +2265,7 @@ impl Heap {
         if let Some(meta) = self.string_meta.get(id as usize).copied().flatten() {
             return Some((meta.0, meta.2));
         }
+
         let (len, ascii) = match self.get(id) {
             Some(DalvikObject::String(s)) => {
                 if s.is_ascii() { (s.len() as u32, true) } else { (s.encode_utf16().count() as u32, false) }
@@ -2155,8 +2275,10 @@ impl Heap {
                 if vid == 0 || vid == id { return None; }
                 return self.string_len_ascii(vid);
             }
+
             _ => return None,
         };
+
         if let Some(slot) = self.string_meta.get_mut(id as usize) {
             *slot = Some((len, 0, ascii, false));
         }
@@ -2169,6 +2291,7 @@ impl Heap {
                 return Some((meta.0, meta.1, meta.2));
             }
         }
+
         let (len, ascii) = self.string_len_ascii(id)?;
         let s = self.get_string(id)?;
         let mut hash: i32 = 0;
@@ -2181,6 +2304,7 @@ impl Heap {
                 hash = hash.wrapping_mul(31).wrapping_add(unit as i32);
             }
         }
+
         if let Some(slot) = self.string_meta.get_mut(id as usize) {
             *slot = Some((len, hash, ascii, true));
         }
@@ -2355,8 +2479,10 @@ impl CollState {
                     _ => 0,
                 }
             };
+
             return ord_of(a).cmp(&ord_of(b)) as i32 * 1;
         }
+
         vm.key_compare(self.comparator, a, b)
     }
 
@@ -2375,6 +2501,7 @@ impl CollState {
                 hi = mid;
             }
         }
+
         Err(lo)
     }
 
@@ -2386,6 +2513,7 @@ impl CollState {
         if self.sorted {
             return self.map_sorted_index(vm, key);
         }
+
         let hash = self.map_hash_key(vm, key);
         self.map_get_index_hashed(vm, key, hash)
     }
@@ -2401,14 +2529,17 @@ impl CollState {
                     }
                 }
             }
+
             return None;
         }
+
         if let Some(bucket) = self.buckets.get(&hash) {
             let (first, rest) = match bucket {
                 Bucket::Empty => return None,
                 Bucket::One(idx) => (*idx, &[][..]),
                 Bucket::Many(idxs) => (idxs[0], &idxs[1..]),
             };
+
             for idx in std::iter::once(first).chain(rest.iter().copied()) {
                 if let Some(&k) = self.keys.get(idx) {
                     if self.map_keys_equal(vm, k, key) {
@@ -2417,6 +2548,7 @@ impl CollState {
                 }
             }
         }
+
         None
     }
 
@@ -2424,12 +2556,11 @@ impl CollState {
         self.map_get_index(vm, key).map(|idx| self.vals[idx])
     }
 
-
-
     pub fn map_find_index(&mut self, vm: &mut Vm, key: u32) -> Option<usize> {
         if self.sorted {
             return self.map_sorted_index(vm, key);
         }
+
         self.map_get_index(vm, key)
     }
 
@@ -2444,13 +2575,16 @@ impl CollState {
             self.keys.insert(pos, key);
             self.vals.insert(pos, val);
             self.entry_hashes.insert(pos, hash);
+
             return pos;
         }
+
         let idx = self.keys.len();
         self.keys.push(key);
         self.vals.push(val);
         self.bucket_push(hash, idx);
         self.entry_hashes.push(hash);
+
         idx
     }
 
@@ -2462,9 +2596,11 @@ impl CollState {
                     self.vals[idx] = val;
                     (Some(old), idx)
                 }
+
                 None => (None, self.map_insert_new(vm, key, val)),
             };
         }
+
         let hash = self.map_hash_key(vm, key);
         match self.map_get_index_hashed(vm, key, hash) {
             Some(idx) => {
@@ -2472,6 +2608,7 @@ impl CollState {
                 self.vals[idx] = val;
                 (Some(old), idx)
             }
+
             None => (None, self.map_insert_new_hashed(vm, key, val, hash)),
         }
     }
@@ -2482,9 +2619,11 @@ impl CollState {
                 self.vals[idx] = val;
                 return;
             }
+
             self.map_insert_new(vm, key, val);
             return;
         }
+
         let idx = self.keys.len();
         let hash = self.map_hash_key(vm, key);
         self.keys.push(key);
@@ -2500,6 +2639,7 @@ impl CollState {
                 None => (None, Some(self.map_insert_new(vm, key, val))),
             };
         }
+
         let hash = self.map_hash_key(vm, key);
         match self.map_get_index_hashed(vm, key, hash) {
             Some(idx) => (Some(self.vals[idx]), None),
@@ -2518,9 +2658,11 @@ impl CollState {
                 b.replace(last_idx, idx);
             }
         }
+
         self.keys.swap_remove(idx);
         self.vals.swap_remove(idx);
         self.entry_hashes.swap_remove(idx);
+
         old_val
     }
 
@@ -2531,12 +2673,15 @@ impl CollState {
                 self.keys.remove(idx);
                 self.vals.remove(idx);
                 self.entry_hashes.remove(idx);
+
                 return (Some(old_val), Some(idx));
             }
+
             (Some(self.map_remove_at(idx)), Some(idx))
         } else {
             (None, None)
         };
+
         result
     }
 
@@ -2568,12 +2713,14 @@ impl CollState {
                     _ => 0,
                 }
             };
+
             return match ord_of(a).cmp(&ord_of(b)) {
                 std::cmp::Ordering::Less => -1,
                 std::cmp::Ordering::Equal => 0,
                 std::cmp::Ordering::Greater => 1,
             };
         }
+
         vm.key_compare(self.comparator, a, b)
     }
 
@@ -2592,6 +2739,7 @@ impl CollState {
                 hi = mid;
             }
         }
+
         Err(lo)
     }
 
@@ -2603,6 +2751,7 @@ impl CollState {
         if self.sorted {
             return self.set_sorted_index(vm, elem);
         }
+
         let hash = self.set_hash_elem(vm, elem);
         self.set_get_index_hashed(vm, elem, hash)
     }
@@ -2618,14 +2767,17 @@ impl CollState {
                     }
                 }
             }
+
             return None;
         }
+
         if let Some(bucket) = self.buckets.get(&hash) {
             let (first, rest) = match bucket {
                 Bucket::Empty => return None,
                 Bucket::One(idx) => (*idx, &[][..]),
                 Bucket::Many(idxs) => (idxs[0], &idxs[1..]),
             };
+
             for idx in std::iter::once(first).chain(rest.iter().copied()) {
                 if let Some(&item) = self.elems.get(idx) {
                     if self.set_elems_equal(vm, item, elem) {
@@ -2634,6 +2786,7 @@ impl CollState {
                 }
             }
         }
+
         None
     }
 
@@ -2641,12 +2794,11 @@ impl CollState {
         self.set_get_index(vm, elem).is_some()
     }
 
-
-
     pub fn set_find_index(&mut self, vm: &mut Vm, elem: u32) -> Option<usize> {
         if self.sorted {
             return self.set_sorted_index(vm, elem);
         }
+
         self.set_get_index(vm, elem)
     }
 
@@ -2660,12 +2812,15 @@ impl CollState {
             let pos = self.set_sorted_search(vm, elem).unwrap_or_else(|pos| pos);
             self.elems.insert(pos, elem);
             self.entry_hashes.insert(pos, hash);
+
             return pos;
         }
+
         let idx = self.elems.len();
         self.elems.push(elem);
         self.bucket_push(hash, idx);
         self.entry_hashes.push(hash);
+
         idx
     }
 
@@ -2676,6 +2831,7 @@ impl CollState {
                 None => (true, self.set_insert_new(vm, elem)),
             };
         }
+
         let hash = self.set_hash_elem(vm, elem);
         match self.set_get_index_hashed(vm, elem, hash) {
             Some(idx) => (false, idx),
@@ -2709,6 +2865,7 @@ impl CollState {
                 b.replace(last_idx, idx);
             }
         }
+
         self.elems.swap_remove(idx);
         self.entry_hashes.swap_remove(idx);
     }
@@ -2720,11 +2877,13 @@ impl CollState {
                 self.entry_hashes.remove(idx);
                 return (true, Some(idx));
             }
+
             self.set_remove_at(idx);
             (true, Some(idx))
         } else {
             (false, None)
         };
+
         result
     }
 
@@ -2755,12 +2914,14 @@ pub fn parse_zip_dir(bytes: &[u8]) -> Option<ZipDir> {
     if len < 22 {
         return None;
     }
+
     let rd16 = |b: &[u8], o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
     let rd32 = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
     let rd64 = |b: &[u8], o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
     let tail_start = len.saturating_sub(65557);
     let mut eocd = None;
     let mut i = len - 22;
+
     loop {
         if bytes[i..i + 4] == [0x50, 0x4b, 0x05, 0x06] {
             eocd = Some(i);
@@ -2769,8 +2930,10 @@ pub fn parse_zip_dir(bytes: &[u8]) -> Option<ZipDir> {
         if i <= tail_start {
             break;
         }
+
         i -= 1;
     }
+
     let eocd = eocd?;
     let mut total = rd16(bytes, eocd + 10) as u64;
     let mut cd_offset = rd32(bytes, eocd + 16) as u64;
@@ -2778,27 +2941,33 @@ pub fn parse_zip_dir(bytes: &[u8]) -> Option<ZipDir> {
         if eocd < 20 {
             return None;
         }
+
         let loc = eocd - 20;
         if bytes[loc..loc + 4] != [0x50, 0x4b, 0x06, 0x07] {
             return None;
         }
+
         let z64 = rd64(bytes, loc + 8) as usize;
         if z64 + 56 > len || bytes[z64..z64 + 4] != [0x50, 0x4b, 0x06, 0x06] {
             return None;
         }
+
         total = rd64(bytes, z64 + 32);
         cd_offset = rd64(bytes, z64 + 48);
     }
+
     let mut dir = ZipDir::default();
     let mut p = cd_offset as usize;
     for _ in 0..total {
         if p + 46 > len || bytes[p..p + 4] != [0x50, 0x4b, 0x01, 0x02] {
             return None;
         }
+
         let flags = rd16(bytes, p + 8);
         if flags & 0x1 != 0 {
             return None;
         }
+
         let method = rd16(bytes, p + 10);
         let mut comp_size = rd32(bytes, p + 20) as u64;
         let mut size = rd32(bytes, p + 24) as u64;
@@ -2810,12 +2979,14 @@ pub fn parse_zip_dir(bytes: &[u8]) -> Option<ZipDir> {
         if name_start + name_len + extra_len + comment_len > len {
             return None;
         }
+
         let name = String::from_utf8_lossy(&bytes[name_start..name_start + name_len]).into_owned();
         if comp_size == 0xFFFF_FFFF || size == 0xFFFF_FFFF || local_offset == 0xFFFF_FFFF {
             let extra_start = name_start + name_len;
             let extra_end = extra_start + extra_len;
             let mut q = extra_start;
             let mut ok = false;
+
             while q + 4 <= extra_end {
                 let tag = rd16(bytes, q);
                 let sz = rd16(bytes, q + 2) as usize;
@@ -2835,16 +3006,20 @@ pub fn parse_zip_dir(bytes: &[u8]) -> Option<ZipDir> {
                     ok = true;
                     break;
                 }
+
                 q += 4 + sz;
             }
+
             if !ok {
                 return None;
             }
         }
+
         dir.order.push(name.clone());
         dir.entries.insert(name, ZipEntryMeta { local_offset, method, comp_size, size });
         p = name_start + name_len + extra_len + comment_len;
     }
+
     Some(dir)
 }
 
@@ -3090,7 +3265,9 @@ pub enum InlineTarget {
 const _: () = assert!(std::mem::size_of::<InlineTarget>() == 16);
 
 pub const TARGET_DEX: u8 = 0;
+
 pub const TARGET_FAST_NATIVE: u8 = 1;
+
 pub const TARGET_NATIVE: u8 = 2;
 
 impl InlineTarget {
@@ -3102,7 +3279,6 @@ impl InlineTarget {
             InlineTarget::Native(b) => (TARGET_NATIVE, b as *const NativeBaked as usize),
         }
     }
-
 }
 
 #[derive(Clone)]
@@ -3198,9 +3374,11 @@ impl Vm {
                 let mut f = InstanceFields::default();
                 f.coll = Some(Box::new(CollState { kind: CollKind::List, ..CollState::default() }));
                 f.insert("_unmodifiable".to_string(), 1);
+
                 f
             },
         });
+
         set_static("Ljava/util/Collections;", "EMPTY_LIST", empty_list_id as u64);
 
         let empty_set_id = heap.alloc(DalvikObject::Instance {
@@ -3209,9 +3387,11 @@ impl Vm {
                 let mut f = InstanceFields::default();
                 f.coll = Some(Box::new(CollState { kind: CollKind::Set, ..CollState::default() }));
                 f.insert("_unmodifiable".to_string(), 1);
+
                 f
             },
         });
+
         set_static("Ljava/util/Collections;", "EMPTY_SET", empty_set_id as u64);
 
         let empty_map_id = heap.alloc(DalvikObject::Instance {
@@ -3220,21 +3400,25 @@ impl Vm {
                 let mut f = InstanceFields::default();
                 f.coll = Some(Box::new(CollState { kind: CollKind::Map, ..CollState::default() }));
                 f.insert("_unmodifiable".to_string(), 1);
+
                 f
             },
         });
+
         set_static("Ljava/util/Collections;", "EMPTY_MAP", empty_map_id as u64);
 
         let out_id = heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/io/PrintStream;"),
             fields: crate::fast_hash::FastHashMap::default().into(),
         });
+
         let mut err_fields = crate::fast_hash::FastHashMap::default();
         err_fields.insert("is_err".to_string(), 1);
         let err_id = heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/io/PrintStream;"),
             fields: err_fields.into(),
         });
+
         let in_id = heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/io/InputStream;"),
             fields: crate::fast_hash::FastHashMap::default().into(),
@@ -3283,6 +3467,7 @@ impl Vm {
             ("Ljava/util/concurrent/TimeUnit;", &["NANOSECONDS", "MICROSECONDS", "MILLISECONDS", "SECONDS", "MINUTES", "HOURS", "DAYS"]),
             ("Ljava/util/logging/Level;", &["OFF", "SEVERE", "WARNING", "INFO", "CONFIG", "FINE", "FINER", "FINEST", "ALL"]),
         ];
+
         for (class, names) in jdk_enums {
             let mut ids = Vec::with_capacity(names.len());
             for (ordinal, name) in names.iter().enumerate() {
@@ -3298,6 +3483,7 @@ impl Vm {
                 element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(vec![val]),
             });
+
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("bytes".to_string(), arr_id);
             let id = heap.alloc(DalvikObject::Instance {
@@ -3312,6 +3498,7 @@ impl Vm {
                 element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(vec![val]),
             });
+
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("unscaled_bytes".to_string(), arr_id);
             fields.insert("scale".to_string(), 0);
@@ -3328,6 +3515,7 @@ impl Vm {
                 "HALF_UP" => rounding_modes.get(4).copied().unwrap_or(0),
                 _ => rounding_modes.get(6).copied().unwrap_or(0),
             };
+
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("precision".to_string(), precision);
             fields.insert("roundingMode".to_string(), mode_id as u32);
@@ -3343,6 +3531,7 @@ impl Vm {
         set_static("Ljava/io/File;", "separatorChar", std::path::MAIN_SEPARATOR as u64);
         let path_sep_char = if cfg!(windows) { ';' } else { ':' };
         set_static("Ljava/io/File;", "pathSeparatorChar", path_sep_char as u64);
+
         let path_sep_id = heap.alloc_string_owned(path_sep_char.to_string());
         set_static("Ljava/io/File;", "pathSeparator", path_sep_id as u64);
 
@@ -3484,8 +3673,10 @@ impl Vm {
                 return_val: self.return_val,
                 caught_exception: self.caught_exception.take(),
             };
+
             self.exec_states.insert(self.exec_owner, state);
         }
+
         if let Some(state) = self.exec_states.remove(&me) {
             self.call_stack = state.call_stack;
             self.return_val = state.return_val;
@@ -3495,6 +3686,7 @@ impl Vm {
             self.return_val = 0;
             self.caught_exception = None;
         }
+
         self.exec_owner = me;
     }
 
@@ -3502,6 +3694,7 @@ impl Vm {
         if id == 0 {
             return;
         }
+
         let key = crate::threading::thread_key();
         loop {
             match self.monitors.get_mut(&id) {
@@ -3552,10 +3745,12 @@ impl Vm {
         if self.gc_suppress > 0 {
             return;
         }
+
         let threshold = self.heap.post_gc_live.max(100_000);
         if self.heap.allocs_since_gc < threshold {
             return;
         }
+
         self.collect_garbage();
     }
 
@@ -3564,6 +3759,7 @@ impl Vm {
         let mut marked = std::mem::take(&mut self.gc_mark_buf);
         marked.clear();
         marked.resize(n, false);
+
         let mut weak_map_ids: Vec<ObjectId> = Vec::new();
         let mut stack: Vec<ObjectId> = std::mem::take(&mut self.gc_stack_buf);
         stack.clear();
@@ -3581,6 +3777,7 @@ impl Vm {
                 }
             }
         };
+
         for fields in self.static_fields.values() {
             for &v in fields.values() {
                 push(v as u32, &mut stack, &mut marked);
@@ -3595,6 +3792,7 @@ impl Vm {
         for &id in self.interned_overflow.values() {
             push(id, &mut stack, &mut marked);
         }
+
         for &id in self.heap.class_objects.values() {
             push(id, &mut stack, &mut marked);
         }
@@ -3609,6 +3807,7 @@ impl Vm {
         if self.heap.empty_iterator_id != 0 {
             push(self.heap.empty_iterator_id, &mut stack, &mut marked);
         }
+
         for ids in self.enum_values.values() {
             for &id in ids {
                 push(id, &mut stack, &mut marked);
@@ -3628,6 +3827,7 @@ impl Vm {
             }
             push(state.return_val as u32, &mut stack, &mut marked);
         }
+
         for &id in &self.heap.recent {
             push(id, &mut stack, &mut marked);
         }
@@ -3635,12 +3835,14 @@ impl Vm {
             if frame.reg_len == 0 {
                 continue;
             }
+
             // SAFETY: Frame reg_ptr/reg_len describe a live frame register allocation (arena chunk, boxed and never moved or freed, or a suspended thread's stack). GC runs under the GIL, so no thread mutates those registers concurrently.
             let regs = unsafe { std::slice::from_raw_parts(frame.reg_ptr as *const u32, frame.reg_len as usize) };
             for &id in regs {
                 push(id, &mut stack, &mut marked);
             }
         }
+
         while let Some(id) = stack.pop() {
             if let Some(obj) = &self.heap.objects[id as usize] {
                 match obj {
@@ -3650,12 +3852,15 @@ impl Vm {
                         } else {
                             0
                         };
+
                         for (name, &child) in fields.iter() {
                             if weak_referent != 0 && name == "referent" {
                                 continue;
                             }
+
                             push(child, &mut stack, &mut marked);
                         }
+
                         if weak_referent != 0 {
                             for &child in &*fields.declared {
                                 if child != weak_referent {
@@ -3667,6 +3872,7 @@ impl Vm {
                                 push(child, &mut stack, &mut marked);
                             }
                         }
+
                         if let Some(coll) = &fields.coll {
                             push(coll.comparator, &mut stack, &mut marked);
                             for &child in &coll.elems {
@@ -3681,30 +3887,36 @@ impl Vm {
                                     push(child, &mut stack, &mut marked);
                                 }
                             }
+
                             for &child in &coll.vals {
                                 push(child, &mut stack, &mut marked);
                             }
                         }
                     }
+
                     DalvikObject::Array { data: ArrayData::Object(ids), .. } => {
                         for &child in ids {
                             push(child, &mut stack, &mut marked);
                         }
                     }
+
                     DalvikObject::Native(NativeResource::Stream(ids)) => {
                         for &child in ids {
                             push(child, &mut stack, &mut marked);
                         }
                     }
+
                     _ => {}
                 }
             }
         }
+
         let weak_refs = std::mem::take(&mut self.weak_refs);
         for ref_id in weak_refs {
             if !marked.get(ref_id as usize).copied().unwrap_or(false) {
                 continue;
             }
+
             self.weak_refs.push(ref_id);
             let (referent, queue, enqueued) = match self.heap.get(ref_id) {
                 Some(DalvikObject::Instance { fields, .. }) => (
@@ -3714,6 +3926,7 @@ impl Vm {
                 ),
                 _ => (0, 0, 0),
             };
+
             if referent == 0 || marked.get(referent as usize).copied().unwrap_or(false) {
                 continue;
             }
@@ -3723,6 +3936,7 @@ impl Vm {
                     fields.insert("enqueued".to_string(), 1);
                 }
             }
+
             if queue != 0 && enqueued == 0 && marked.get(queue as usize).copied().unwrap_or(false) {
                 if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(queue) {
                     let count = fields.get("queue_count").copied().unwrap_or(0);
@@ -3731,6 +3945,7 @@ impl Vm {
                 }
             }
         }
+
         for id in weak_map_ids {
             if let Some(DalvikObject::Instance { fields, .. }) = &mut self.heap.objects[id as usize] {
                 if let Some(coll) = &mut fields.coll {
@@ -3746,6 +3961,7 @@ impl Vm {
                             write += 1;
                         }
                     }
+
                     if write != coll.keys.len() {
                         coll.keys.truncate(write);
                         coll.vals.truncate(write);
@@ -3755,6 +3971,7 @@ impl Vm {
                 }
             }
         }
+
         let mut live = 0usize;
         let mut dead = 0usize;
         for id in 1..n {
@@ -3769,6 +3986,7 @@ impl Vm {
                 }
             }
         }
+
         self.heap.live_count = live;
         self.heap.post_gc_live = live;
         self.heap.allocs_since_gc = 0;
@@ -3791,6 +4009,7 @@ impl Vm {
                 coll.kind = kind;
                 coll
             }
+
             _ => Box::new(CollState { kind, ..CollState::default() }),
         }
     }
@@ -3812,29 +4031,35 @@ impl Vm {
                         Some(DalvikObject::Instance { fields, .. }) => fields.get("comparator").copied().unwrap_or(0),
                         _ => 0,
                     };
+
                     if comparator != 0 {
                         if let Some(coll) = self.heap.coll_mut(id) {
                             coll.comparator = comparator;
                         }
                     }
                 }
+
                 return;
             }
         }
+
         let (class_name, comparator) = match self.heap.get(id) {
             Some(DalvikObject::Instance { class_name, fields }) => (*class_name, fields.get("comparator").copied().unwrap_or(0)),
             _ => return,
         };
+
         let needs_hashes = self.heap.coll(id).map_or(true, |c| c.entry_hashes.len() != c.keys.len());
         let mut coll = self.take_coll(id, CollKind::Map);
         coll.is_identity = class_name.contains("IdentityHashMap");
         coll.weak_keys = class_name.contains("WeakHashMap");
+
         if class_name.contains("TreeMap") {
             coll.sorted = true;
             if comparator != 0 {
                 coll.comparator = comparator;
             }
         }
+
         if class_name.contains("EnumMap") {
             coll.sorted = true;
             coll.enum_keys = true;
@@ -3855,8 +4080,10 @@ impl Vm {
             } else {
                 coll.rebuild_buckets();
             }
+
             self.gc_suppress -= 1;
         }
+
         coll.ensured = true;
         self.put_coll(id, coll);
     }
@@ -3869,19 +4096,23 @@ impl Vm {
                         Some(DalvikObject::Instance { fields, .. }) => fields.get("comparator").copied().unwrap_or(0),
                         _ => 0,
                     };
+
                     if comparator != 0 {
                         if let Some(coll) = self.heap.coll_mut(id) {
                             coll.comparator = comparator;
                         }
                     }
                 }
+
                 return;
             }
         }
+
         let (class_name, comparator) = match self.heap.get(id) {
             Some(DalvikObject::Instance { class_name, fields }) => (*class_name, fields.get("comparator").copied().unwrap_or(0)),
             _ => return,
         };
+
         let needs_hashes = self.heap.coll(id).map_or(true, |c| c.entry_hashes.len() != c.elems.len());
         let mut coll = self.take_coll(id, CollKind::Set);
         if class_name.contains("TreeSet") {
@@ -3890,6 +4121,7 @@ impl Vm {
                 coll.comparator = comparator;
             }
         }
+
         if class_name.contains("EnumSet") {
             coll.sorted = true;
             coll.enum_keys = true;
@@ -3908,8 +4140,10 @@ impl Vm {
             } else {
                 coll.rebuild_buckets();
             }
+
             self.gc_suppress -= 1;
         }
+
         coll.ensured = true;
         self.put_coll(id, coll);
     }
@@ -3918,11 +4152,13 @@ impl Vm {
         if let Some(&v) = self.key_override_cache.get(class_name) {
             return v;
         }
+
         let clean = crate::native::common::clean_class_name(class_name).to_string();
         let hash = self.find_method(&clean, "hashCode", Some("()I")).is_some();
         let eq = self.find_method(&clean, "equals", Some("(Ljava/lang/Object;)Z")).is_some();
         let v = (hash, eq);
         self.key_override_cache.insert(class_name.to_string(), v);
+
         v
     }
 
@@ -3933,10 +4169,12 @@ impl Vm {
                 return v;
             }
         }
+
         let class_name = match self.heap.get(key) {
             Some(DalvikObject::Instance { class_name, .. }) => *class_name,
             _ => return (false, false, 0),
         };
+
         let (hash, eq) = self.key_overrides(&class_name);
         let clean = crate::native::common::clean_class_name(&class_name);
         let kind = if matches!(clean, "java/util/AbstractMap$SimpleEntry" | "java/util/AbstractMap$SimpleImmutableEntry") {
@@ -3946,6 +4184,7 @@ impl Vm {
         } else {
             0
         };
+
         let v = (hash, eq, kind);
         if class_id != 0 {
             if class_id as usize >= self.key_override_by_id.len() {
@@ -3953,6 +4192,7 @@ impl Vm {
             }
             self.key_override_by_id[class_id as usize] = Some(v);
         }
+
         v
     }
 
@@ -3969,10 +4209,12 @@ impl Vm {
         if comparator != 0 {
             return crate::interp::invoke_instance_method(self, comparator, "compare", &[a, b]).map(|v| v as u32 as i32).unwrap_or(0);
         }
+
         let pair = match (self.heap.get(a), self.heap.get(b)) {
             (Some(DalvikObject::String(x)), Some(DalvikObject::String(y))) => Some(x.cmp(y)),
             _ => None,
         };
+
         if let Some(ord) = pair {
             return match ord {
                 std::cmp::Ordering::Less => -1,
@@ -3980,6 +4222,7 @@ impl Vm {
                 std::cmp::Ordering::Greater => 1,
             };
         }
+
         let nums = match (self.heap.get(a), self.heap.get(b)) {
             (Some(DalvikObject::Instance { class_name: ca, fields: fa }), Some(DalvikObject::Instance { class_name: cb, fields: fb })) if ca == cb => {
                 match crate::native::common::clean_class_name(ca) {
@@ -3992,28 +4235,35 @@ impl Vm {
                             "java/lang/Character" => (x as i64, y as i64),
                             _ => (x as i32 as i64, y as i32 as i64),
                         };
+
                         Some(sx.cmp(&sy))
                     }
+
                     "java/lang/Long" => {
                         let x = (fa.get("value").copied().unwrap_or(0) as u64) | ((fa.get("value_high").copied().unwrap_or(0) as u64) << 32);
                         let y = (fb.get("value").copied().unwrap_or(0) as u64) | ((fb.get("value_high").copied().unwrap_or(0) as u64) << 32);
                         Some((x as i64).cmp(&(y as i64)))
                     }
+
                     "java/lang/Float" => {
                         let x = f32::from_bits(fa.get("value").copied().unwrap_or(0));
                         let y = f32::from_bits(fb.get("value").copied().unwrap_or(0));
                         Some(x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal))
                     }
+
                     "java/lang/Double" => {
                         let x = f64::from_bits((fa.get("value").copied().unwrap_or(0) as u64) | ((fa.get("value_high").copied().unwrap_or(0) as u64) << 32));
                         let y = f64::from_bits((fb.get("value").copied().unwrap_or(0) as u64) | ((fb.get("value_high").copied().unwrap_or(0) as u64) << 32));
                         Some(x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal))
                     }
+
                     _ => None,
                 }
             }
+
             _ => None,
         };
+
         if let Some(ord) = nums {
             return match ord {
                 std::cmp::Ordering::Less => -1,
@@ -4021,6 +4271,7 @@ impl Vm {
                 std::cmp::Ordering::Greater => 1,
             };
         }
+
         crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u32 as i32).unwrap_or(0)
     }
 
@@ -4034,6 +4285,7 @@ impl Vm {
         if !matches!(self.heap.get(key), Some(DalvikObject::Instance { .. })) {
             return crate::native::common::object_hash_heap(&self.heap, key);
         }
+
         let (hash_overridden, _, kind) = self.key_overrides_for(key);
         match kind {
             1 => {
@@ -4041,8 +4293,10 @@ impl Vm {
                     Some(DalvikObject::Instance { fields, .. }) => fields.entry_parts(),
                     _ => (0, 0, 0),
                 };
+
                 crate::native::common::object_hash_heap(&self.heap, entry_key) ^ crate::native::common::object_hash_heap(&self.heap, entry_value)
             }
+
             2 => crate::native::common::object_hash_heap(&self.heap, key),
             _ if hash_overridden => match crate::interp::invoke_instance_method(self, key, "hashCode", &[]) {
                 Ok(v) => v as u32,
@@ -4067,6 +4321,7 @@ impl Vm {
         }
         if matches!(self.heap.get(a), Some(DalvikObject::Instance { .. })) {
             let (_, eq_overridden, kind) = self.key_overrides_for(a);
+
             if kind == 2 {
                 return crate::native::common::objects_equal_heap(&self.heap, a, b);
             }
@@ -4077,6 +4332,7 @@ impl Vm {
                 };
             }
         }
+
         false
     }
 
@@ -4089,17 +4345,20 @@ impl Vm {
                         coll.vals[idx] = val_id;
                         Some(old)
                     }
+
                     None => {
                         let idx = coll.keys.len();
                         coll.keys.push(key_id);
                         coll.vals.push(val_id);
                         coll.bucket_push(hash, idx);
                         coll.entry_hashes.push(hash);
+
                         None
                     }
                 };
             }
         }
+
         if let Some(found) = self.coll_sorted_string_search(this_id, key_id, CollKind::Map) {
             let hash = self.heap.string_meta(key_id).map(|meta| meta.1 as u32).unwrap_or(0);
             if let Some(coll) = self.heap.coll_mut(this_id) {
@@ -4109,21 +4368,25 @@ impl Vm {
                         coll.vals[idx] = val_id;
                         Some(old)
                     }
+
                     Err(pos) => {
                         coll.keys.insert(pos, key_id);
                         coll.vals.insert(pos, val_id);
                         coll.entry_hashes.insert(pos, hash);
+
                         None
                     }
                 };
             }
         }
+
         self.ensure_map(this_id);
         self.gc_suppress += 1;
         let mut coll = self.take_coll(this_id, CollKind::Map);
         let (old, _) = coll.map_put_state(self, key_id, val_id);
         self.gc_suppress -= 1;
         self.put_coll(this_id, coll);
+
         old
     }
 
@@ -4139,19 +4402,23 @@ impl Vm {
                             coll.vals.push(val_id);
                             coll.bucket_push(hash, idx);
                             coll.entry_hashes.push(hash);
+
                             return None;
                         }
                     }
+
                     None => {}
                 }
             }
         }
+
         self.ensure_map(this_id);
         self.gc_suppress += 1;
         let mut coll = self.take_coll(this_id, CollKind::Map);
         let (existing, _) = coll.map_put_if_absent_state(self, key_id, val_id);
         self.gc_suppress -= 1;
         self.put_coll(this_id, coll);
+
         existing
     }
 
@@ -4171,14 +4438,17 @@ impl Vm {
         if coll.kind != kind || coll.sorted || coll.is_identity || !coll.ensured {
             return None;
         }
+
         let entries = match kind {
             CollKind::Map => &coll.keys,
             CollKind::Set => &coll.elems,
             CollKind::List => return None,
         };
+
         if coll.entry_hashes.len() != entries.len() {
             return None;
         }
+
         let mut deferred_idx = 0usize;
         let (first, rest): (Option<usize>, &[usize]) = if coll.buckets.is_empty() {
             (None, &[][..])
@@ -4189,6 +4459,7 @@ impl Vm {
                 Some(Bucket::Many(idxs)) => (Some(idxs[0]), &idxs[1..]),
             }
         };
+
         let mut key_str: Option<Option<&str>> = None;
         loop {
             let idx = if coll.buckets.is_empty() {
@@ -4201,6 +4472,7 @@ impl Vm {
                         break;
                     }
                 }
+
                 match found {
                     Some(idx) => idx,
                     None => break,
@@ -4215,10 +4487,12 @@ impl Vm {
             } else {
                 break;
             };
+
             let candidate = entries[idx];
             if candidate == key_id {
                 return Some(Some(idx));
             }
+
             let key_str = match key_str {
                 Some(loaded) => loaded?,
                 None => {
@@ -4226,10 +4500,12 @@ impl Vm {
                         Some(DalvikObject::String(s)) => Some(s.as_str()),
                         _ => self.heap.get_string(key_id),
                     };
+
                     key_str = Some(loaded);
                     loaded?
                 }
             };
+
             match self.heap.get(candidate) {
                 Some(DalvikObject::String(s)) if s.as_str() == key_str => return Some(Some(idx)),
                 Some(DalvikObject::String(_)) => {}
@@ -4240,6 +4516,7 @@ impl Vm {
                 },
             }
         }
+
         Some(None)
     }
 
@@ -4250,6 +4527,7 @@ impl Vm {
         if class_id != tree_map && class_id != tree_set {
             return None;
         }
+
         let coll = self.heap.coll(this_id)?;
         if coll.kind != kind || !coll.sorted || coll.comparator != 0 || coll.enum_keys || !coll.ensured {
             return None;
@@ -4259,18 +4537,22 @@ impl Vm {
                 return None;
             }
         }
+
         let entries = match kind {
             CollKind::Map => &coll.keys,
             CollKind::Set => &coll.elems,
             CollKind::List => return None,
         };
+
         if coll.entry_hashes.len() != entries.len() {
             return None;
         }
+
         let key = match self.heap.get(key_id) {
             Some(DalvikObject::String(s)) => s.as_str(),
             _ => return None,
         };
+
         let mut lo = 0usize;
         let mut hi = entries.len();
         while lo < hi {
@@ -4279,12 +4561,14 @@ impl Vm {
                 Some(DalvikObject::String(s)) => s.as_str(),
                 _ => return None,
             };
+
             match candidate.cmp(key) {
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Equal => return Some(Ok(mid)),
                 std::cmp::Ordering::Greater => hi = mid,
             }
         }
+
         Some(Err(lo))
     }
 
@@ -4296,18 +4580,21 @@ impl Vm {
                 }
             }
         }
+
         if let Some(found) = self.coll_sorted_string_search(this_id, key_id, CollKind::Map) {
             return match found {
                 Ok(idx) => self.heap.coll(this_id).and_then(|coll| coll.vals.get(idx).copied()),
                 Err(_) => None,
             };
         }
+
         self.ensure_map(this_id);
         self.gc_suppress += 1;
         let mut coll = self.take_coll(this_id, CollKind::Map);
         let result = coll.map_find_index(self, key_id).map(|idx| coll.vals[idx]);
         self.gc_suppress -= 1;
         self.put_coll(this_id, coll);
+
         result
     }
 
@@ -4318,6 +4605,7 @@ impl Vm {
                 None => None,
             };
         }
+
         if let Some(found) = self.coll_sorted_string_search(this_id, key_id, CollKind::Map) {
             return match found {
                 Ok(idx) => self.heap.coll_mut(this_id).map(|coll| {
@@ -4328,12 +4616,14 @@ impl Vm {
                 Err(_) => None,
             };
         }
+
         self.ensure_map(this_id);
         self.gc_suppress += 1;
         let mut coll = self.take_coll(this_id, CollKind::Map);
         let (old, _) = coll.map_remove_state(self, key_id);
         self.gc_suppress -= 1;
         self.put_coll(this_id, coll);
+
         old
     }
 
@@ -4344,12 +4634,14 @@ impl Vm {
         if let Some(found) = self.coll_sorted_string_search(this_id, key_id, CollKind::Map) {
             return found.is_ok();
         }
+
         self.ensure_map(this_id);
         self.gc_suppress += 1;
         let coll = self.take_coll(this_id, CollKind::Map);
         let result = coll.map_get_index(self, key_id).is_some();
         self.gc_suppress -= 1;
         self.put_coll(this_id, coll);
+
         result
     }
 
@@ -4375,27 +4667,33 @@ impl Vm {
                 coll.elems.push(elem_id);
                 coll.bucket_push(hash, idx);
                 coll.entry_hashes.push(hash);
+
                 return true;
             }
         }
+
         if let Some(found) = self.coll_sorted_string_search(this_id, elem_id, CollKind::Set) {
             if found.is_ok() {
                 return false;
             }
+
             let hash = self.heap.string_meta(elem_id).map(|meta| meta.1 as u32).unwrap_or(0);
             if let Some(coll) = self.heap.coll_mut(this_id) {
                 let pos = found.unwrap_err();
                 coll.elems.insert(pos, elem_id);
                 coll.entry_hashes.insert(pos, hash);
+
                 return true;
             }
         }
+
         self.ensure_set(this_id);
         self.gc_suppress += 1;
         let mut coll = self.take_coll(this_id, CollKind::Set);
         let (added, _) = coll.set_add_state(self, elem_id);
         self.gc_suppress -= 1;
         self.put_coll(this_id, coll);
+
         added
     }
 
@@ -4415,12 +4713,14 @@ impl Vm {
         if let Some(found) = self.coll_sorted_string_search(this_id, elem_id, CollKind::Set) {
             return found.is_ok();
         }
+
         self.ensure_set(this_id);
         self.gc_suppress += 1;
         let mut coll = self.take_coll(this_id, CollKind::Set);
         let result = coll.set_find_index(self, elem_id).is_some();
         self.gc_suppress -= 1;
         self.put_coll(this_id, coll);
+
         result
     }
 
@@ -4434,9 +4734,11 @@ impl Vm {
                     }
                     None => false,
                 },
+
                 None => false,
             };
         }
+
         if let Some(found) = self.coll_sorted_string_search(this_id, elem_id, CollKind::Set) {
             return match found {
                 Ok(idx) => match self.heap.coll_mut(this_id) {
@@ -4445,17 +4747,21 @@ impl Vm {
                         coll.entry_hashes.remove(idx);
                         true
                     }
+
                     None => false,
                 },
+
                 Err(_) => false,
             };
         }
+
         self.ensure_set(this_id);
         self.gc_suppress += 1;
         let mut coll = self.take_coll(this_id, CollKind::Set);
         let (removed, _) = coll.set_remove_state(self, elem_id);
         self.gc_suppress -= 1;
         self.put_coll(this_id, coll);
+
         removed
     }
 
@@ -4483,6 +4789,7 @@ impl Vm {
         if coll.elems.is_empty() {
             return None;
         }
+
         let idx = if first { 0 } else { coll.elems.len() - 1 };
         let elem = coll.elems.remove(idx);
         if idx < coll.entry_hashes.len() {
@@ -4515,6 +4822,7 @@ impl Vm {
             self.zip_cache.insert(path.to_string(), shared.clone());
             return Some(shared);
         }
+
         None
     }
 
@@ -4522,6 +4830,7 @@ impl Vm {
         if let Some(dir) = self.zip_dirs.get(path) {
             return dir.clone();
         }
+
         let parsed = self.get_zip_bytes(path).and_then(|bytes| parse_zip_dir(bytes.as_ref()).map(Arc::new));
         self.zip_dirs.insert(path.to_string(), parsed.clone());
         parsed
@@ -4553,6 +4862,7 @@ impl Vm {
         if lo + 30 > b.len() || b[lo..lo + 4] != [0x50, 0x4b, 0x03, 0x04] {
             return None;
         }
+
         let name_len = u16::from_le_bytes([b[lo + 26], b[lo + 27]]) as usize;
         let extra_len = u16::from_le_bytes([b[lo + 28], b[lo + 29]]) as usize;
         let start = lo + 30 + name_len + extra_len;
@@ -4560,6 +4870,7 @@ impl Vm {
         if end > b.len() {
             return None;
         }
+
         let comp = &b[start..end];
         match method {
             0 => Some(comp.to_vec()),
@@ -4568,8 +4879,10 @@ impl Vm {
                 let mut dec = flate2::read::DeflateDecoder::new(comp);
                 use std::io::Read;
                 dec.read_to_end(&mut out).ok()?;
+
                 if out.len() as u64 == size { Some(out) } else { None }
             }
+
             _ => None,
         }
     }
@@ -4589,10 +4902,12 @@ impl Vm {
             if let Some(&id) = self.interned_overflow.get(s) {
                 return id;
             }
+
             let id = self.heap.alloc_string(s);
             self.interned_overflow.insert(s.to_string(), id);
             return id;
         }
+
         let id = self.heap.alloc_string(s);
         self.interned_strings.insert(hash, id);
         id
@@ -4604,11 +4919,13 @@ impl Vm {
             Some(s) => intern_hash(s),
             None => return this_id,
         };
+
         if let Some(&id) = self.interned_strings.get(&hash) {
             let same = match (self.heap.get_string(id), self.heap.get_string(this_id)) {
                 (Some(a), Some(b)) => a == b,
                 _ => false,
             };
+
             if same {
                 return id;
             }
@@ -4618,6 +4935,7 @@ impl Vm {
                 }
             }
         }
+
         let text = self.heap.get_string(this_id).unwrap_or("").to_string();
         self.get_or_create_interned_string(&text)
     }
@@ -4632,6 +4950,7 @@ impl Vm {
             self.call_stack.reserve(64);
         }
         let len = self.call_stack.len();
+
         // SAFETY: Capacity was just ensured above, so slot len is inside the allocation; set_len publishes the fully written frame. The caller owns info for the whole activation and pops this frame before info goes out of scope.
         unsafe {
             self.call_stack.as_mut_ptr().add(len).write(CallStackFrame {
@@ -4640,6 +4959,7 @@ impl Vm {
                 pc: 0,
                 reg_len: reg_len as u32,
             });
+
             self.call_stack.set_len(len + 1);
         }
     }
@@ -4681,6 +5001,7 @@ impl Vm {
                     break;
                 }
             }
+
             if frames.is_empty() {
                 frames = self.call_stack.iter().map(|f| StackFrameInfo {
                     class_name: f.class_name().to_string(),
@@ -4689,6 +5010,7 @@ impl Vm {
                     debug_info_off: f.debug_info_off(),
                 }).collect();
             }
+
             self.exception_traces.insert(ex_id, frames);
         }
     }
@@ -4702,9 +5024,11 @@ impl Vm {
                 } else {
                     None
                 };
+
                 return (src.to_string(), line);
             }
         }
+
         let simple_name = clean_cls.rsplit('.').next().unwrap_or(&clean_cls);
         let default_source = format!("{}.java", simple_name.split('$').next().unwrap_or(simple_name));
         (default_source, None)
@@ -4722,6 +5046,7 @@ impl Vm {
             None if !source_file.is_empty() => source_file,
             None => "Unknown Source".to_string(),
         };
+
         format!("\tat {}.{}({}) [pc {}]\n", clean_cls, method_name, loc, pc)
     }
 
@@ -4753,6 +5078,7 @@ impl Vm {
                     .or_else(|| fields.get("message"))
                     .and_then(|&mid| self.heap.get_string(mid))
                     .unwrap_or("");
+
                 let prefix = if depth == 0 { "" } else { "Caused by: " };
                 if msg.is_empty() {
                     out.push_str(&format!("{}{}\n", prefix, clean_cls));
@@ -4779,6 +5105,7 @@ impl Vm {
                 break;
             }
         }
+
         if out.is_empty() {
             out = self.format_stack_trace();
         }
@@ -4803,6 +5130,7 @@ impl Vm {
                 count: 0,
             }
         });
+
         entry.count += 1;
 
         if entry.count == 1 && self.report_unimplemented {
@@ -4830,11 +5158,13 @@ impl Vm {
         if !self.profiling {
             return;
         }
+
         eprintln!("============================================================");
         eprintln!("DALVIKVM RUNTIME PROFILE");
         eprintln!("============================================================");
         eprintln!("  Total Instructions:   {}", self.profiler.instruction_count);
         eprintln!("  Method Invocations:   {}", self.profiler.method_invocations);
+
         let pct = if self.profiler.method_invocations > 0 {
             (self.profiler.inline_cache_hits as f64 / self.profiler.method_invocations as f64) * 100.0
         } else { 0.0 };
@@ -4843,6 +5173,7 @@ impl Vm {
         eprintln!("    Dex Calls:           {}", self.profiler.dex_invocations);
         eprintln!("    Tiny Inline Hits:    {}", self.profiler.tiny_inline_hits);
         eprintln!("    Tiny Invokes:        {} in {} executions", self.profiler.tiny_invokes, self.profiler.tiny_invoke_executions);
+
         let tiny_reject_labels = ["tries", "registers>64", "len17-24 supported", "len25-32 supported", "len33+ supported", "len<=16 aget/aput", "len<=16 div/rem", "len<=16 new", "len<=16 instanceof", "len<=16 monitor/throw", "len<=16 switch/fill", "len<=16 other opcode", "len<=16 mixed opcodes", "len17-32 unsupported", "branch/end shape", "iput slot unresolved", "other", "len33+ unsupported", "unused18", "unused19"];
         for (label, count) in tiny_reject_labels.iter().zip(self.profiler.tiny_reject.iter()) {
             if *count > 0 {
@@ -4860,6 +5191,7 @@ impl Vm {
         eprintln!("    resolve_method Calls:{}", self.profiler.resolve_method_calls);
         eprintln!("    Class Init Checks:   {}", self.profiler.class_init_checks);
         eprintln!("  Top Opcodes:");
+
         let mut sorted_ops: Vec<(usize, u64)> = self.profiler.opcode_counts.iter().copied().enumerate().filter(|(_, c)| *c > 0).collect();
         sorted_ops.sort_by(|a, b| b.1.cmp(&a.1));
         for (op_byte, count) in sorted_ops.iter().take(15) {
@@ -4876,6 +5208,7 @@ impl Vm {
                 eprintln!("    {:45}.{:20}: {:8} ({:4.1}%)", cls, meth, count, pct);
             }
         }
+
         eprintln!("============================================================");
     }
 
@@ -4894,10 +5227,12 @@ impl Vm {
         self.mega_cache.clear();
         self.static_resolved_slots.clear();
         self.callback_cache.clear();
+
         for slot in self.callback_direct.iter_mut() { *slot = None; }
         self.inline_cache.clear();
         self.key_override_cache.clear();
         self.key_override_by_id.clear();
+
         if let Ok(mut cache) = self.type_compat_cache.try_borrow_mut() {
             cache.clear();
         }
@@ -4920,8 +5255,10 @@ impl Vm {
                     } else {
                         s.clone()
                     };
+
                     format!("0x{:08x} [String: \"{}\"]", r, preview.replace('\n', "\\n"))
                 }
+
                 DalvikObject::Instance { class_name, .. } => {
                     let clean = clean_class_name(class_name).replace('/', ".");
                     format!("0x{:08x} [Instance: {}]", r, clean)
@@ -4957,12 +5294,14 @@ impl Vm {
             Ok(insn) => describe_insn(dex, &insn),
             Err(_) => "<could not decode instruction>".to_string(),
         };
+
         let mut out = String::new();
         out.push_str(FAULT_REPORT_MARKER);
         out.push('\n');
         out.push_str(&format!("fault at {} (pc {})\n", at, pc));
         out.push_str(&format!("    {}\n", insn_line));
         out.push_str("  registers:\n");
+
         if frame.registers.is_empty() {
             out.push_str("    (none)\n");
         } else {
@@ -4970,6 +5309,7 @@ impl Vm {
                 out.push_str(&format!("    v{:2} = {}\n", i, self.describe_register_val(r)));
             }
         }
+
         out.push_str("  dalvik stack:\n");
         for f in self.call_stack.iter().rev() {
             out.push_str(&self.format_call_frame(f));
@@ -5001,6 +5341,7 @@ impl Vm {
             if visited.iter().any(|seen| seen.as_ref() == desc.as_ref()) {
                 continue;
             }
+
             visited.push(desc.clone());
             for dex in &self.dex_files {
                 if let Some(def) = dex.find_class(desc.as_ref()) {
@@ -5014,6 +5355,7 @@ impl Vm {
                                         }
                                     }
                                 }
+
                                 if m.code.is_some() {
                                     return Some((Arc::clone(dex), m.clone(), proto.clone()));
                                 } else if fallback.is_none() {
@@ -5040,6 +5382,7 @@ impl Vm {
                 }
             }
         }
+
         fallback
     }
 
@@ -5057,11 +5400,13 @@ impl Vm {
             let mut h = (class_name.as_ptr() as u64).rotate_left(17) ^ (class_name.len() as u64);
             h = (h ^ (target_class.as_ptr() as u64)).rotate_left(13) ^ (target_class.len() as u64);
             h = (h ^ (method_name.as_ptr() as u64)).rotate_left(7) ^ (method_name.len() as u64);
+
             if let Some(sig) = signature {
                 h = (h ^ (sig.as_ptr() as u64)).rotate_left(11) ^ (sig.len() as u64);
             }
             h.wrapping_mul(0x9e3779b97f4a7c15)
         };
+
         if let Some(entries) = self.method_cache.get(&key_hash) {
             for entry in entries {
                 if entry.0 == class_name && (std::ptr::eq(class_name, target_class) && entry.0.as_ptr() == entry.1.as_ptr() || entry.1 == target_class) && entry.2 == method_name && entry.3 == signature {
@@ -5069,6 +5414,7 @@ impl Vm {
                 }
             }
         }
+
         macro_rules! cache_insert {
             ($res:expr) => {
                 self.method_cache.entry(key_hash).or_default().push((intern_class_name(class_name), intern_class_name(target_class), intern_string(method_name), signature.map(intern_string), $res))
@@ -5082,6 +5428,7 @@ impl Vm {
         } else {
             None
         };
+
         if let Some(oc) = override_class {
             let res = ResolvedMethodTarget::Native(intern_class_name(oc));
             cache_insert!(res.clone());
@@ -5105,6 +5452,7 @@ impl Vm {
                     code,
                     proto: Arc::new(proto),
                 };
+
                 cache_insert!(res.clone());
                 return res;
             }
@@ -5115,6 +5463,7 @@ impl Vm {
                 if eligible {
                     break;
                 }
+
                 let mut super_name = None;
                 for dex in &self.dex_files {
                     if let Some(def) = dex.find_class(curr) {
@@ -5127,14 +5476,17 @@ impl Vm {
                                 super_name = Some(sname);
                             }
                         }
+
                         break;
                     }
                 }
+
                 match super_name {
                     Some(sname) => curr = sname,
                     None => break,
                 }
             }
+
             if eligible {
                 let res = ResolvedMethodTarget::FastNative(crate::native::fast::fast_object_equals);
                 cache_insert!(res.clone());
@@ -5151,6 +5503,7 @@ impl Vm {
                     None
                 }
             });
+
         if let Some(fast_fn) = fast_fn {
             let res = ResolvedMethodTarget::FastNative(fast_fn);
             cache_insert!(res.clone());
@@ -5162,6 +5515,7 @@ impl Vm {
             cache_insert!(res.clone());
             return res;
         }
+
         if crate::native::common::clean_class_name(target_class) != "java/lang/Object"
             && crate::native::is_native_class(target_class)
         {
@@ -5180,6 +5534,7 @@ impl Vm {
                 cache_insert!(res.clone());
                 return res;
             }
+
             let mut next_super = None;
             if curr_check.starts_with('[') {
                 next_super = Some(Cow::Borrowed("Ljava/lang/Object;"));
@@ -5195,12 +5550,14 @@ impl Vm {
                     }
                 }
             }
+
             if next_super.is_none() {
                 let clean = crate::native::common::clean_class_name(curr_check.as_ref());
                 if let Some(parent) = crate::native::common::native_parents(clean).first() {
                     next_super = Some(Cow::Owned(format!("L{};", parent)));
                 }
             }
+
             match next_super {
                 Some(s) => curr_check = s,
                 None => break,
@@ -5234,9 +5591,11 @@ impl Vm {
         } else {
             std::borrow::Cow::Owned(format!("L{};", clean_class_name(class_name).replace('.', "/")))
         };
+
         if let Some(layout) = self.class_layouts.get(desc.as_ref()) {
             return Some(layout);
         }
+
         self.compute_class_field_layout(desc.as_ref());
         self.class_layouts.get(desc.as_ref()).copied()
     }
@@ -5253,6 +5612,7 @@ impl Vm {
                 fields.init_declared(layout.num_slots);
             }
         }
+
         self.heap.alloc_with_class_id(DalvikObject::Instance { class_name: crate::vm::intern_class_name(class_name), fields }, class_id)
     }
 
@@ -5266,6 +5626,7 @@ impl Vm {
             Some(DalvikObject::Instance { class_name, fields }) if fields.layout.is_none() => *class_name,
             _ => return,
         };
+
         let layout = self.layout_for(&class_name);
         if let Some(layout) = layout.filter(|l| !l.name_slots.is_empty()) {
             if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(id) {
@@ -5321,9 +5682,11 @@ impl Vm {
             let clean = clean_class_name(class_name);
             std::borrow::Cow::Owned(format!("L{};", clean.replace('.', "/")))
         };
+
         if let Some(&count) = self.class_instance_field_counts.get(desc.as_ref()) {
             return count;
         }
+
         self.compute_class_field_layout(desc.as_ref());
         self.class_instance_field_counts
             .get(desc.as_ref())
@@ -5351,6 +5714,7 @@ impl Vm {
                         declared_fields.push((name.to_string(), matches!(ftype, "J" | "D")));
                     }
                 }
+
                 break;
             }
         }
@@ -5454,6 +5818,7 @@ impl Vm {
                 }
             }
         }
+
         None
     }
 
@@ -5462,10 +5827,12 @@ impl Vm {
         if let Some(&slot) = self.static_slot_ids.get(&key) {
             return slot;
         }
+
         let slot = self.static_slots.len() as u32;
         let init = self.static_fields.get(decl_cls).and_then(|map| map.get(field_name)).copied().unwrap_or(0);
         self.static_slots.push(init);
         self.static_slot_ids.insert(key, slot);
+
         slot
     }
 
@@ -5474,6 +5841,7 @@ impl Vm {
         if let Some(&slot) = self.static_slot_ids.get(&key) {
             return self.static_slots.get(slot as usize).copied().unwrap_or(0);
         }
+
         self.static_fields.get(decl_cls).and_then(|map| map.get(field_name)).copied().unwrap_or(0)
     }
 
@@ -5490,6 +5858,7 @@ impl Vm {
                 return;
             }
         }
+
         self.static_fields.entry(decl_cls.to_string()).or_default().insert(field_name.to_string(), val);
     }
 
@@ -5502,15 +5871,18 @@ impl Vm {
         if let Some(&slot) = self.static_resolved_slots.get(&key) {
             return slot;
         }
+
         let canonical = if class_name.starts_with('L') && class_name.ends_with(';') {
             class_name.to_string()
         } else {
             let clean = clean_class_name(class_name);
             format!("L{};", clean.replace('.', "/"))
         };
+
         let decl_cls = self.find_static_field_declaring_class(&canonical, field_name).unwrap_or(canonical);
         let slot = self.static_slot_id(&decl_cls, field_name);
         self.static_resolved_slots.insert(key, slot);
+
         slot
     }
 
@@ -5553,14 +5925,17 @@ pub fn split_paths(s: &str) -> Vec<&str> {
                 start = i + 1;
             }
         }
+
         i += 1;
     }
+
     if start < len {
         let part = s[start..len].trim();
         if !part.is_empty() {
             result.push(part);
         }
     }
+
     result
 }
 

@@ -80,6 +80,7 @@ impl<'a> BinaryReader<'a> {
                 return Err("Malformed ULEB128".to_string());
             }
         }
+
         Ok(result)
     }
 
@@ -98,6 +99,7 @@ impl<'a> BinaryReader<'a> {
                 return Err("Malformed SLEB128".to_string());
             }
         }
+
         if shift < 32 && (byte & 0x40) != 0 {
             result |= -1 << shift;
         }
@@ -118,11 +120,13 @@ impl<'a> BinaryReader<'a> {
         if bytes.iter().all(|&b| b < 0x80) {
             return Ok(String::from_utf8_lossy(&bytes).into_owned());
         }
+
         let mut units: Vec<u16> = Vec::new();
         let mut i = 0;
         while i < bytes.len() {
             let b1 = bytes[i];
             i += 1;
+
             if b1 < 0x80 {
                 units.push(b1 as u16);
             } else if (b1 & 0xe0) == 0xc0 {
@@ -148,6 +152,7 @@ impl<'a> BinaryReader<'a> {
                 units.push(0xFFFD);
             }
         }
+
         Ok(String::from_utf16_lossy(&units))
     }
 }
@@ -157,24 +162,33 @@ pub struct DexHeader {
     pub magic: [u8; 8],
     pub checksum: u32,
     pub signature: [u8; 20],
+
     pub file_size: u32,
     pub header_size: u32,
     pub endian_tag: u32,
+
     pub link_size: u32,
     pub link_off: u32,
     pub map_off: u32,
+
     pub string_ids_size: u32,
     pub string_ids_off: u32,
+
     pub type_ids_size: u32,
     pub type_ids_off: u32,
+
     pub proto_ids_size: u32,
     pub proto_ids_off: u32,
+
     pub field_ids_size: u32,
     pub field_ids_off: u32,
+
     pub method_ids_size: u32,
     pub method_ids_off: u32,
+
     pub class_defs_size: u32,
     pub class_defs_off: u32,
+
     pub data_size: u32,
     pub data_off: u32,
 }
@@ -249,11 +263,14 @@ pub struct CodeItem {
     pub ins_size: u16,
     pub outs_size: u16,
     pub tries_size: u16,
+
     pub debug_info_off: u32,
     pub insns_size: u32,
     pub insns: Vec<u16>,
+
     pub tries: Vec<TryItem>,
     pub handlers: Vec<CatchHandler>,
+
     pub predecoded: OnceLock<crate::opcode::PredecodedCode>,
 }
 
@@ -305,15 +322,18 @@ pub struct ClassDef {
     pub class_idx: u32,
     pub access_flags: u32,
     pub superclass_idx: u32,
+
     pub interfaces: Vec<u16>,
     pub source_file_idx: u32,
     pub annotations_off: u32,
     pub class_data_off: u32,
     pub static_values_off: u32,
+
     pub static_fields: Vec<EncodedField>,
     pub instance_fields: Vec<EncodedField>,
     pub direct_methods: Vec<EncodedMethod>,
     pub virtual_methods: Vec<EncodedMethod>,
+
     pub annotations: Vec<EncodedAnnotation>,
     pub field_annotations: HashMap<String, Vec<EncodedAnnotation>>,
     pub method_annotations: HashMap<u32, Vec<EncodedAnnotation>>,
@@ -321,16 +341,19 @@ pub struct ClassDef {
 
 pub struct DexFile {
     pub header: DexHeader,
+
     pub strings: Vec<String>,
     pub types: Vec<u32>,
     pub protos: Vec<ProtoId>,
     pub fields: Vec<FieldId>,
     pub methods: Vec<MethodId>,
     pub class_defs: Vec<ClassDef>,
+
     class_map: HashMap<String, usize>,
     pub type_names: Vec<String>,
     pub resolved_fields: Vec<ResolvedField>,
     pub resolved_methods: Vec<ResolvedMethod>,
+
     pub raw_bytes: Arc<Vec<u8>>,
     pub interned_string_ids: Box<[std::sync::atomic::AtomicU32]>,
     pub class_object_ids: Box<[std::sync::atomic::AtomicU32]>,
@@ -374,18 +397,25 @@ impl DexFile {
         let link_size = reader.read_u32()?;
         let link_off = reader.read_u32()?;
         let map_off = reader.read_u32()?;
+
         let string_ids_size = reader.read_u32()?;
         let string_ids_off = reader.read_u32()?;
+
         let type_ids_size = reader.read_u32()?;
         let type_ids_off = reader.read_u32()?;
+
         let proto_ids_size = reader.read_u32()?;
         let proto_ids_off = reader.read_u32()?;
+
         let field_ids_size = reader.read_u32()?;
         let field_ids_off = reader.read_u32()?;
+
         let method_ids_size = reader.read_u32()?;
         let method_ids_off = reader.read_u32()?;
+
         let class_defs_size = reader.read_u32()?;
         let class_defs_off = reader.read_u32()?;
+
         let data_size = reader.read_u32()?;
         let data_off = reader.read_u32()?;
 
@@ -393,24 +423,33 @@ impl DexFile {
             magic: magic_arr,
             checksum,
             signature,
+
             file_size,
             header_size,
             endian_tag,
+
             link_size,
             link_off,
             map_off,
+
             string_ids_size,
             string_ids_off,
+
             type_ids_size,
             type_ids_off,
+
             proto_ids_size,
             proto_ids_off,
+
             field_ids_size,
             field_ids_off,
+
             method_ids_size,
             method_ids_off,
+
             class_defs_size,
             class_defs_off,
+
             data_size,
             data_off,
         };
@@ -454,6 +493,7 @@ impl DexFile {
                     .map(|s| s.as_str())
                     .unwrap_or("")
             };
+
             let ret = get_type(return_type_idx);
             let mut signature = String::from("(");
             for &p_idx in &parameters {
@@ -559,6 +599,7 @@ impl DexFile {
                     } else {
                         None
                     };
+
                     direct_methods.push(EncodedMethod {
                         method_idx: last_idx,
                         access_flags: flags,
@@ -578,6 +619,7 @@ impl DexFile {
                     } else {
                         None
                     };
+
                     virtual_methods.push(EncodedMethod {
                         method_idx: last_idx,
                         access_flags: flags,
@@ -654,6 +696,7 @@ impl DexFile {
             (0..types.len()).map(|_| std::sync::atomic::AtomicU32::new(0)).collect();
         let static_field_declaring_classes: Box<[crate::opcode::BakedCell<(u64, String, bool)>]> =
             (0..fields.len()).map(|_| crate::opcode::BakedCell::new()).collect();
+
         let static_field_slots: Box<[std::sync::atomic::AtomicU32]> =
             (0..fields.len()).map(|_| std::sync::atomic::AtomicU32::new(u32::MAX)).collect();
 
@@ -683,6 +726,7 @@ impl DexFile {
         let ins_size = reader.read_u16()?;
         let outs_size = reader.read_u16()?;
         let tries_size = reader.read_u16()?;
+
         let debug_info_off = reader.read_u32()?;
         let insns_size = reader.read_u32()?;
 
@@ -719,11 +763,13 @@ impl DexFile {
                     let addr = reader.read_uleb128()?;
                     pairs.push((type_idx, addr));
                 }
+
                 let catch_all_addr = if size <= 0 {
                     Some(reader.read_uleb128()?)
                 } else {
                     None
                 };
+
                 handlers.push(CatchHandler {
                     offset: handler_offset,
                     pairs,
@@ -811,8 +857,10 @@ impl DexFile {
                 Ok(op) => op,
                 Err(_) => break,
             };
+
             match opcode {
                 0x00 => break,
+
                 0x01 => {
                     let addr_diff = reader.read_uleb128().ok()? as usize;
                     current_pc += addr_diff;
@@ -822,6 +870,7 @@ impl DexFile {
                         break;
                     }
                 }
+
                 0x02 => {
                     let line_diff = reader.read_sleb128().ok()?;
                     current_line = (current_line as i32 + line_diff) as u32;
@@ -829,24 +878,30 @@ impl DexFile {
                         best_line = current_line;
                     }
                 }
+
                 0x03 => {
                     let _ = reader.read_uleb128().ok()?;
                     let _ = reader.read_uleb128().ok()?;
                     let _ = reader.read_uleb128().ok()?;
                 }
+
                 0x04 => {
                     let _ = reader.read_uleb128().ok()?;
                     let _ = reader.read_uleb128().ok()?;
                     let _ = reader.read_uleb128().ok()?;
                     let _ = reader.read_uleb128().ok()?;
                 }
+
                 0x05 | 0x06 => {
                     let _ = reader.read_uleb128().ok()?;
                 }
+
                 0x07 | 0x08 => {}
+
                 0x09 => {
                     let _ = reader.read_uleb128().ok()?;
                 }
+
                 special => {
                     let adjusted = (special - 0x0a) as u32;
                     let pc_diff = (adjusted / 15) as usize;
@@ -861,6 +916,7 @@ impl DexFile {
                 }
             }
         }
+
         Some(best_line)
     }
 }
@@ -908,6 +964,7 @@ fn parse_annotations_directory(
         } else {
             String::new()
         };
+
         if ann_off != 0 && !fname.is_empty() {
             let mut set_reader = BinaryReader::at(bytes, ann_off);
             let count = set_reader.read_u32()? as usize;
@@ -920,6 +977,7 @@ fn parse_annotations_directory(
                     list.push(ann);
                 }
             }
+
             field_annotations.insert(fname, list);
         }
     }
@@ -940,6 +998,7 @@ fn parse_annotations_directory(
                     list.push(ann);
                 }
             }
+
             method_annotations.insert(method_idx, list);
         }
     }
@@ -964,6 +1023,7 @@ fn parse_annotation_item(
     } else {
         String::new()
     };
+
     let num_elements = reader.read_uleb128()? as usize;
     let mut elements = HashMap::new();
     for _ in 0..num_elements {
@@ -972,6 +1032,7 @@ fn parse_annotation_item(
         let value = parse_encoded_value(&mut reader, bytes, strings, types, fields, methods)?;
         elements.insert(elem_name, value);
     }
+
     Ok(EncodedAnnotation {
         visibility,
         type_name,
@@ -996,6 +1057,7 @@ fn parse_encoded_value(
             let b = reader.read_u8()? as i8;
             Ok(AnnotationValue::Byte(b))
         }
+
         0x02 => {
             let mut val: i32 = 0;
             for i in 0..size {
@@ -1006,6 +1068,7 @@ fn parse_encoded_value(
             val = (val << shift) >> shift;
             Ok(AnnotationValue::Short(val as i16))
         }
+
         0x03 => {
             let mut val: u32 = 0;
             for i in 0..size {
@@ -1014,6 +1077,7 @@ fn parse_encoded_value(
             }
             Ok(AnnotationValue::Char(val as u16))
         }
+
         0x04 => {
             let mut val: i32 = 0;
             for i in 0..size {
@@ -1024,6 +1088,7 @@ fn parse_encoded_value(
             val = (val << shift) >> shift;
             Ok(AnnotationValue::Int(val))
         }
+
         0x06 => {
             let mut val: i64 = 0;
             for i in 0..size {
@@ -1034,6 +1099,7 @@ fn parse_encoded_value(
             val = (val << shift) >> shift;
             Ok(AnnotationValue::Long(val))
         }
+
         0x10 => {
             let mut bits: u32 = 0;
             for i in 0..size {
@@ -1042,6 +1108,7 @@ fn parse_encoded_value(
             }
             Ok(AnnotationValue::Float(f32::from_bits(bits)))
         }
+
         0x11 => {
             let mut bits: u64 = 0;
             for i in 0..size {
@@ -1050,6 +1117,7 @@ fn parse_encoded_value(
             }
             Ok(AnnotationValue::Double(f64::from_bits(bits)))
         }
+
         0x17 => {
             let mut idx: u32 = 0;
             for i in 0..size {
@@ -1059,26 +1127,31 @@ fn parse_encoded_value(
             let s = strings.get(idx as usize).cloned().unwrap_or_default();
             Ok(AnnotationValue::String(s))
         }
+
         0x18 => {
             let mut idx: u32 = 0;
             for i in 0..size {
                 let byte = reader.read_u8()? as u32;
                 idx |= byte << (i * 8);
             }
+
             let t = if (idx as usize) < types.len() {
                 let str_idx = types[idx as usize] as usize;
                 strings.get(str_idx).cloned().unwrap_or_default()
             } else {
                 String::new()
             };
+
             Ok(AnnotationValue::Type(t))
         }
+
         0x19 => {
             let mut idx: u32 = 0;
             for i in 0..size {
                 let byte = reader.read_u8()? as u32;
                 idx |= byte << (i * 8);
             }
+
             if let Some(f) = fields.get(idx as usize) {
                 let c_idx = types.get(f.class_idx as usize).copied().unwrap_or(0) as usize;
                 let cname = strings.get(c_idx).cloned().unwrap_or_default();
@@ -1088,12 +1161,14 @@ fn parse_encoded_value(
                 Ok(AnnotationValue::Null)
             }
         }
+
         0x1b => {
             let mut idx: u32 = 0;
             for i in 0..size {
                 let byte = reader.read_u8()? as u32;
                 idx |= byte << (i * 8);
             }
+
             if let Some(f) = fields.get(idx as usize) {
                 let c_idx = types.get(f.class_idx as usize).copied().unwrap_or(0) as usize;
                 let cname = strings.get(c_idx).cloned().unwrap_or_default();
@@ -1103,6 +1178,7 @@ fn parse_encoded_value(
                 Ok(AnnotationValue::Null)
             }
         }
+
         0x1c => {
             let count = reader.read_uleb128()? as usize;
             let mut arr = Vec::with_capacity(count);
@@ -1111,6 +1187,7 @@ fn parse_encoded_value(
             }
             Ok(AnnotationValue::Array(arr))
         }
+
         0x1d => {
             let type_idx = reader.read_uleb128()? as usize;
             let type_name = if type_idx < types.len() {
@@ -1119,6 +1196,7 @@ fn parse_encoded_value(
             } else {
                 String::new()
             };
+
             let num_elements = reader.read_uleb128()? as usize;
             let mut elements = HashMap::new();
             for _ in 0..num_elements {
@@ -1127,12 +1205,14 @@ fn parse_encoded_value(
                 let value = parse_encoded_value(reader, bytes, strings, types, fields, methods)?;
                 elements.insert(elem_name, value);
             }
+
             Ok(AnnotationValue::Annotation(EncodedAnnotation {
                 visibility: 0,
                 type_name,
                 elements,
             }))
         }
+
         0x1e => Ok(AnnotationValue::Null),
         0x1f => Ok(AnnotationValue::Boolean(val_arg != 0)),
         _ => {
