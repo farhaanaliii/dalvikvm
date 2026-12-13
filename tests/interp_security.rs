@@ -1,0 +1,679 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use dalvikvm::dex::DexFile;
+use dalvikvm::vm::{ArrayData, DalvikObject, Vm};
+
+// Hand-crafted dex builder: malformed payloads and cross-type bytecode
+// cannot be produced by a Java compiler, so these regressions build dex
+// bytes directly and run them through execute_method.
+
+#[derive(Clone)]
+struct TrySpec {
+    start: u32,
+    count: u16,
+    catches: Vec<(String, u32)>,
+}
+
+#[derive(Clone)]
+struct CodeSpec {
+    registers: u16,
+    ins: u16,
+    outs: u16,
+    insns: Vec<u16>,
+    tries: Vec<TrySpec>,
+}
+
+impl CodeSpec {
+    fn new(registers: u16, ins: u16, insns: Vec<u16>) -> Self {
+        Self { registers, ins, outs: 1, insns, tries: Vec::new() }
+    }
+
+    fn catching(mut self, start: u32, count: u16, catch_type: &str, addr: u32) -> Self {
+        self.tries.push(TrySpec { start, count, catches: vec![(catch_type.to_string(), addr)] });
+        self
+    }
+}
+
+struct MethodSpec {
+    method_idx: u32,
+    code: CodeSpec,
+}
+
+struct ClassSpec {
+    desc: String,
+    access: u32,
+    superclass: Option<String>,
+    interfaces: Vec<String>,
+    field_idxs: Vec<u32>,
+    methods: Vec<MethodSpec>,
+}
+
+#[derive(Default)]
+struct DexBuilder {
+    strings: Vec<String>,
+    string_map: HashMap<String, u32>,
+    types: Vec<String>,
+    protos: Vec<(String, Vec<String>)>,
+    fields: Vec<(String, String, String)>,
+    methods: Vec<(String, String, String, Vec<String>)>,
+    classes: Vec<ClassSpec>,
+}
+
+fn uleb(mut value: u32, out: &mut Vec<u8>) {
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+fn align4(offset: usize) -> usize {
+    (offset + 3) & !3
+}
+
+impl DexBuilder {
+    fn new() -> Self {
+        let mut builder = Self::default();
+        builder.type_idx("V");
+        builder
+    }
+
+    fn string_idx(&mut self, value: &str) -> u32 {
+        if let Some(&idx) = self.string_map.get(value) {
+            return idx;
+        }
+
+        let idx = self.strings.len() as u32;
+        self.strings.push(value.to_string());
+        self.string_map.insert(value.to_string(), idx);
+        idx
+    }
+
+    fn type_idx(&mut self, desc: &str) -> u32 {
+        if let Some(idx) = self.types.iter().position(|t| t == desc) {
+            return idx as u32;
+        }
+
+        self.string_idx(desc);
+        self.types.push(desc.to_string());
+        (self.types.len() - 1) as u32
+    }
+
+    fn proto_idx(&mut self, ret: &str, params: &[&str]) -> u32 {
+        let params: Vec<String> = params.iter().map(|p| p.to_string()).collect();
+        if let Some(idx) = self.protos.iter().position(|(r, ps)| r == ret && *ps == params) {
+            return idx as u32;
+        }
+
+        self.type_idx(ret);
+        for param in &params {
+            self.type_idx(param);
+        }
+
+        let shorty_char = |desc: &str| match desc.chars().next().unwrap() {
+            'L' | '[' => 'L',
+            other => other,
+        };
+        let mut shorty = String::new();
+        shorty.push(shorty_char(ret));
+        for param in &params {
+            shorty.push(shorty_char(param));
+        }
+        self.string_idx(&shorty);
+
+        self.protos.push((ret.to_string(), params));
+        (self.protos.len() - 1) as u32
+    }
+
+    fn method_idx(&mut self, class: &str, name: &str, ret: &str, params: &[&str]) -> u32 {
+        let key = (class.to_string(), name.to_string(), ret.to_string(), params.iter().map(|p| p.to_string()).collect::<Vec<_>>());
+        if let Some(idx) = self.methods.iter().position(|m| *m == key) {
+            return idx as u32;
+        }
+
+        self.type_idx(class);
+        self.string_idx(name);
+        self.proto_idx(ret, params);
+        self.methods.push(key);
+        (self.methods.len() - 1) as u32
+    }
+
+    fn field_idx(&mut self, class: &str, field_type: &str, name: &str) -> u32 {
+        let key = (class.to_string(), field_type.to_string(), name.to_string());
+        if let Some(idx) = self.fields.iter().position(|f| *f == key) {
+            return idx as u32;
+        }
+
+        self.type_idx(class);
+        self.type_idx(field_type);
+        self.string_idx(name);
+        self.fields.push(key);
+        (self.fields.len() - 1) as u32
+    }
+
+    fn add_class(&mut self, desc: &str, superclass: Option<&str>, interfaces: &[&str], field_idxs: Vec<u32>, methods: Vec<MethodSpec>) {
+        self.type_idx(desc);
+        if let Some(superclass) = superclass {
+            self.type_idx(superclass);
+        }
+        for iface in interfaces {
+            self.type_idx(iface);
+        }
+
+        self.classes.push(ClassSpec {
+            desc: desc.to_string(),
+            access: 0x1,
+            superclass: superclass.map(|s| s.to_string()),
+            interfaces: interfaces.iter().map(|s| s.to_string()).collect(),
+            field_idxs,
+            methods,
+        });
+    }
+
+    fn add_interface(&mut self, desc: &str) {
+        self.add_class(desc, Some("Ljava/lang/Object;"), &[], Vec::new(), Vec::new());
+        self.classes.last_mut().unwrap().access = 0x601;
+    }
+
+    fn encode_code(&mut self, code: &CodeSpec) -> Vec<u8> {
+        let mut out = Vec::new();
+        let put_u16 = |out: &mut Vec<u8>, value: u16| out.extend_from_slice(&value.to_le_bytes());
+        let put_u32 = |out: &mut Vec<u8>, value: u32| out.extend_from_slice(&value.to_le_bytes());
+
+        put_u16(&mut out, code.registers);
+        put_u16(&mut out, code.ins);
+        put_u16(&mut out, code.outs);
+        put_u16(&mut out, code.tries.len() as u16);
+        put_u32(&mut out, 0);
+        put_u32(&mut out, code.insns.len() as u32);
+        for insn in &code.insns {
+            put_u16(&mut out, *insn);
+        }
+
+        if !code.tries.is_empty() {
+            if code.insns.len() % 2 == 1 {
+                put_u16(&mut out, 0);
+            }
+
+            let mut handler_blobs = Vec::new();
+            for try_spec in &code.tries {
+                let mut blob = Vec::new();
+                uleb(try_spec.catches.len() as u32, &mut blob);
+                for (catch_type, addr) in &try_spec.catches {
+                    let type_idx = self.type_idx(catch_type);
+                    uleb(type_idx, &mut blob);
+                    uleb(*addr, &mut blob);
+                }
+                handler_blobs.push(blob);
+            }
+
+            let mut handler_offset = 1u16;
+            let mut handler_offsets = Vec::new();
+            for blob in &handler_blobs {
+                handler_offsets.push(handler_offset);
+                handler_offset += blob.len() as u16;
+            }
+
+            for (try_spec, offset) in code.tries.iter().zip(&handler_offsets) {
+                put_u32(&mut out, try_spec.start);
+                put_u16(&mut out, try_spec.count);
+                put_u16(&mut out, *offset);
+            }
+
+            uleb(handler_blobs.len() as u32, &mut out);
+            for blob in handler_blobs {
+                out.extend_from_slice(&blob);
+            }
+        }
+
+        out
+    }
+
+    fn build(&mut self) -> Vec<u8> {
+        let mut code_blobs: Vec<Vec<Vec<u8>>> = Vec::new();
+        for class_idx in 0..self.classes.len() {
+            let mut blobs = Vec::new();
+            for method_idx in 0..self.classes[class_idx].methods.len() {
+                let code = self.classes[class_idx].methods[method_idx].code.clone();
+                blobs.push(self.encode_code(&code));
+            }
+            code_blobs.push(blobs);
+        }
+
+        let string_ids_off = 112usize;
+        let type_ids_off = string_ids_off + self.strings.len() * 4;
+        let proto_ids_off = type_ids_off + self.types.len() * 4;
+        let field_ids_off = proto_ids_off + self.protos.len() * 12;
+        let method_ids_off = field_ids_off + self.fields.len() * 8;
+        let class_defs_off = method_ids_off + self.methods.len() * 8;
+        let data_off = align4(class_defs_off + self.classes.len() * 32);
+
+        let mut cursor = data_off;
+        let mut string_offsets = Vec::new();
+        for string in &self.strings {
+            string_offsets.push(cursor);
+            let mut len_blob = Vec::new();
+            uleb(string.len() as u32, &mut len_blob);
+            cursor += len_blob.len() + string.len() + 1;
+        }
+
+        let mut proto_param_offsets = Vec::new();
+        for (_, params) in &self.protos {
+            if params.is_empty() {
+                proto_param_offsets.push(0usize);
+            } else {
+                cursor = align4(cursor);
+                proto_param_offsets.push(cursor);
+                cursor += 4 + params.len() * 2;
+            }
+        }
+
+        let mut iface_offsets = Vec::new();
+        for class in &self.classes {
+            if class.interfaces.is_empty() {
+                iface_offsets.push(0usize);
+            } else {
+                cursor = align4(cursor);
+                iface_offsets.push(cursor);
+                cursor += 4 + class.interfaces.len() * 2;
+            }
+        }
+
+        let mut code_offsets: Vec<Vec<usize>> = Vec::new();
+        for blobs in &code_blobs {
+            let mut offsets = Vec::new();
+            for blob in blobs {
+                cursor = align4(cursor);
+                offsets.push(cursor);
+                cursor += blob.len();
+            }
+            code_offsets.push(offsets);
+        }
+
+        let mut class_data_blobs = Vec::new();
+        let mut class_data_offsets = Vec::new();
+        for (class_idx, class) in self.classes.iter().enumerate() {
+            let mut blob = Vec::new();
+            uleb(0, &mut blob);
+            uleb(class.field_idxs.len() as u32, &mut blob);
+            uleb(class.methods.len() as u32, &mut blob);
+            uleb(0, &mut blob);
+
+            let mut field_idxs = class.field_idxs.clone();
+            field_idxs.sort_unstable();
+            let mut last = 0u32;
+            for field_idx in field_idxs {
+                uleb(field_idx - last, &mut blob);
+                uleb(0x1, &mut blob);
+                last = field_idx;
+            }
+
+            let mut method_order: Vec<usize> = (0..class.methods.len()).collect();
+            method_order.sort_by_key(|&i| class.methods[i].method_idx);
+            let mut last = 0u32;
+            for method_pos in method_order {
+                let method = &class.methods[method_pos];
+                uleb(method.method_idx - last, &mut blob);
+                uleb(0x9, &mut blob);
+                uleb(code_offsets[class_idx][method_pos] as u32, &mut blob);
+                last = method.method_idx;
+            }
+
+            class_data_offsets.push(cursor);
+            cursor += blob.len();
+            class_data_blobs.push(blob);
+        }
+
+        let file_size = cursor;
+        let mut bytes = vec![0u8; file_size];
+        let put_u32 = |bytes: &mut [u8], offset: usize, value: u32| {
+            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        };
+        let put_u16 = |bytes: &mut [u8], offset: usize, value: u16| {
+            bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+        };
+
+        bytes[0..8].copy_from_slice(b"dex\n035\0");
+        put_u32(&mut bytes, 32, file_size as u32);
+        put_u32(&mut bytes, 36, 112);
+        put_u32(&mut bytes, 40, 0x1234_5678);
+        put_u32(&mut bytes, 56, self.strings.len() as u32);
+        put_u32(&mut bytes, 60, string_ids_off as u32);
+        put_u32(&mut bytes, 64, self.types.len() as u32);
+        put_u32(&mut bytes, 68, type_ids_off as u32);
+        put_u32(&mut bytes, 72, self.protos.len() as u32);
+        put_u32(&mut bytes, 76, proto_ids_off as u32);
+        put_u32(&mut bytes, 80, self.fields.len() as u32);
+        put_u32(&mut bytes, 84, field_ids_off as u32);
+        put_u32(&mut bytes, 88, self.methods.len() as u32);
+        put_u32(&mut bytes, 92, method_ids_off as u32);
+        put_u32(&mut bytes, 96, self.classes.len() as u32);
+        put_u32(&mut bytes, 100, class_defs_off as u32);
+        put_u32(&mut bytes, 104, (file_size - data_off) as u32);
+        put_u32(&mut bytes, 108, data_off as u32);
+
+        for (i, offset) in string_offsets.iter().enumerate() {
+            put_u32(&mut bytes, string_ids_off + i * 4, *offset as u32);
+            let string = &self.strings[i];
+            let mut len_blob = Vec::new();
+            uleb(string.len() as u32, &mut len_blob);
+            bytes[*offset..*offset + len_blob.len()].copy_from_slice(&len_blob);
+            bytes[*offset + len_blob.len()..*offset + len_blob.len() + string.len()].copy_from_slice(string.as_bytes());
+        }
+
+        for (i, desc) in self.types.iter().enumerate() {
+            let string_idx = self.string_map[desc];
+            put_u32(&mut bytes, type_ids_off + i * 4, string_idx);
+        }
+
+        let shorty_char = |desc: &str| -> char {
+            match desc.chars().next().unwrap() {
+                'L' | '[' => 'L',
+                other => other,
+            }
+        };
+        for (i, (ret, params)) in self.protos.iter().enumerate() {
+            let mut shorty = String::new();
+            shorty.push(shorty_char(ret));
+            for param in params {
+                shorty.push(shorty_char(param));
+            }
+
+            let shorty_idx = *self.string_map.get(&shorty).unwrap_or(&0);
+            let ret_idx = self.types.iter().position(|t| t == ret).unwrap() as u32;
+            put_u32(&mut bytes, proto_ids_off + i * 12, shorty_idx);
+            put_u32(&mut bytes, proto_ids_off + i * 12 + 4, ret_idx);
+            put_u32(&mut bytes, proto_ids_off + i * 12 + 8, proto_param_offsets[i] as u32);
+
+            if !params.is_empty() {
+                let offset = proto_param_offsets[i];
+                put_u32(&mut bytes, offset, params.len() as u32);
+                for (j, param) in params.iter().enumerate() {
+                    let param_idx = self.types.iter().position(|t| t == param).unwrap() as u16;
+                    put_u16(&mut bytes, offset + 4 + j * 2, param_idx);
+                }
+            }
+        }
+
+        for (i, (class, field_type, name)) in self.fields.iter().enumerate() {
+            let class_idx = self.types.iter().position(|t| t == class).unwrap() as u16;
+            let type_idx = self.types.iter().position(|t| t == field_type).unwrap() as u16;
+            put_u16(&mut bytes, field_ids_off + i * 8, class_idx);
+            put_u16(&mut bytes, field_ids_off + i * 8 + 2, type_idx);
+            put_u32(&mut bytes, field_ids_off + i * 8 + 4, self.string_map[name]);
+        }
+
+        for (i, (class, name, ret, params)) in self.methods.iter().enumerate() {
+            let class_idx = self.types.iter().position(|t| t == class).unwrap() as u16;
+            let proto_idx = self.protos.iter().position(|(r, ps)| r == ret && ps == params).unwrap() as u16;
+            put_u16(&mut bytes, method_ids_off + i * 8, class_idx);
+            put_u16(&mut bytes, method_ids_off + i * 8 + 2, proto_idx);
+            put_u32(&mut bytes, method_ids_off + i * 8 + 4, self.string_map[name]);
+        }
+
+        for (i, class) in self.classes.iter().enumerate() {
+            let offset = class_defs_off + i * 32;
+            let class_idx = self.types.iter().position(|t| t == &class.desc).unwrap() as u32;
+            let superclass_idx = match &class.superclass {
+                Some(superclass) => self.types.iter().position(|t| t == superclass).unwrap() as u32,
+                None => 0xffff_ffff,
+            };
+
+            put_u32(&mut bytes, offset, class_idx);
+            put_u32(&mut bytes, offset + 4, class.access);
+            put_u32(&mut bytes, offset + 8, superclass_idx);
+            put_u32(&mut bytes, offset + 12, iface_offsets[i] as u32);
+            put_u32(&mut bytes, offset + 16, 0xffff_ffff);
+            put_u32(&mut bytes, offset + 24, class_data_offsets[i] as u32);
+
+            if !class.interfaces.is_empty() {
+                let iface_offset = iface_offsets[i];
+                put_u32(&mut bytes, iface_offset, class.interfaces.len() as u32);
+                for (j, iface) in class.interfaces.iter().enumerate() {
+                    let iface_idx = self.types.iter().position(|t| t == iface).unwrap() as u16;
+                    put_u16(&mut bytes, iface_offset + 4 + j * 2, iface_idx);
+                }
+            }
+
+            for (j, blob) in code_blobs[i].iter().enumerate() {
+                let code_offset = code_offsets[i][j];
+                bytes[code_offset..code_offset + blob.len()].copy_from_slice(blob);
+            }
+            let data_offset = class_data_offsets[i];
+            bytes[data_offset..data_offset + class_data_blobs[i].len()].copy_from_slice(&class_data_blobs[i]);
+        }
+
+        let checksum = dalvikvm::dex::adler32(&bytes[12..]);
+        put_u32(&mut bytes, 8, checksum);
+        bytes
+    }
+}
+
+fn const4(reg: u16, lit: i32) -> u16 {
+    0x12 | (reg << 8) | (((lit & 0xf) as u16) << 12)
+}
+
+fn const16(reg: u16, lit: i32) -> [u16; 2] {
+    [0x13 | (reg << 8), lit as u16]
+}
+
+fn const32(reg: u16, lit: i32) -> [u16; 3] {
+    [0x14 | (reg << 8), lit as u16, ((lit as u32) >> 16) as u16]
+}
+
+fn ret(reg: u16) -> u16 {
+    0x0f | (reg << 8)
+}
+
+fn move_ex(reg: u16) -> u16 {
+    0x0d | (reg << 8)
+}
+
+fn check_cast(reg: u16, type_idx: u32) -> [u16; 2] {
+    [0x1f | (reg << 8), type_idx as u16]
+}
+
+fn new_instance(reg: u16, type_idx: u32) -> [u16; 2] {
+    [0x22 | (reg << 8), type_idx as u16]
+}
+
+fn new_array(dst: u16, size_reg: u16, type_idx: u32) -> [u16; 2] {
+    [0x23 | (dst << 8) | (size_reg << 12), type_idx as u16]
+}
+
+fn array_length(dst: u16, src: u16) -> u16 {
+    0x21 | (dst << 8) | (src << 12)
+}
+
+fn aget(op: u16, dst: u16, arr: u16, idx: u16) -> [u16; 2] {
+    [op | (dst << 8), arr | (idx << 8)]
+}
+
+fn aput(op: u16, value: u16, arr: u16, idx: u16) -> [u16; 2] {
+    [op | (value << 8), arr | (idx << 8)]
+}
+
+fn payload_insn(op: u16, reg: u16, offset: i32) -> [u16; 3] {
+    [op | (reg << 8), offset as u16, ((offset as u32) >> 16) as u16]
+}
+
+fn invoke_static1(method_idx: u32, arg: u16) -> [u16; 3] {
+    [0x71 | (1 << 12), method_idx as u16, arg]
+}
+
+fn move_result_object(reg: u16) -> u16 {
+    0x0c | (reg << 8)
+}
+
+fn interpsec_setup(vm: &mut Vm, builder: &mut DexBuilder) -> Arc<DexFile> {
+    let bytes = builder.build();
+    let dex = Arc::new(DexFile::parse(&bytes).expect("crafted dex must parse"));
+    vm.dex_files.push(dex.clone());
+    dex
+}
+
+fn interpsec_run(vm: &mut Vm, dex: &Arc<DexFile>, class: &str, method: &str, args: &[u32]) -> Result<u64, String> {
+    let def = dex.find_class(class).expect("crafted class");
+    for encoded in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
+        let (_, name, proto) = dex.get_method(encoded.method_idx).expect("crafted method");
+        if name == method {
+            let code = encoded.code.as_ref().expect("crafted code");
+            return dalvikvm::interp::execute_method(vm, dex, class, method, proto, code, args);
+        }
+    }
+    panic!("crafted method {} not found", method);
+}
+
+fn interpsec_instance(vm: &mut Vm, desc: &str) -> u32 {
+    vm.alloc_instance(desc, dalvikvm::vm::InstanceFields::default())
+}
+
+fn interpsec_array(vm: &mut Vm, element_type: &str, data: ArrayData) -> u32 {
+    vm.heap.alloc(DalvikObject::Array {
+        element_type: dalvikvm::vm::intern_class_name(element_type),
+        data,
+    })
+}
+
+// try { const4 v0, 1; check-cast v3, target; return v0; }
+// catch (ClassCastException) { return 7; }  with registers=4, ins=1 (arg v3)
+fn interpsec_cast_code(target_idx: u32) -> CodeSpec {
+    let mut insns = vec![const4(0, 1)];
+    insns.extend_from_slice(&check_cast(3, target_idx));
+    insns.extend_from_slice(&[ret(0), move_ex(1), const4(0, 7), ret(0)]);
+    CodeSpec::new(4, 1, insns).catching(0, 4, "Ljava/lang/ClassCastException;", 4)
+}
+
+#[test]
+fn interpsec_checkcast_mismatch_throws_catchable() {
+    let mut builder = DexBuilder::new();
+    let integer_idx = builder.type_idx("Ljava/lang/Integer;");
+    let method_idx = builder.method_idx("LMain;", "cast", "I", &["Ljava/lang/Object;"]);
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![MethodSpec { method_idx, code: interpsec_cast_code(integer_idx) }]);
+
+    let mut vm = Vm::new();
+    let dex = interpsec_setup(&mut vm, &mut builder);
+    let string_id = vm.heap.alloc_string("not an integer");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "cast", &[string_id]).unwrap(), 7, "String cast to Integer must throw ClassCastException");
+
+    let integer_id = interpsec_instance(&mut vm, "Ljava/lang/Integer;");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "cast", &[integer_id]).unwrap(), 1, "Integer cast to Integer must pass");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "cast", &[0]).unwrap(), 1, "null cast must pass");
+}
+
+#[test]
+fn interpsec_checkcast_subclass_interface_and_downcast() {
+    let mut builder = DexBuilder::new();
+    builder.add_interface("LIface;");
+    let a_idx = builder.type_idx("LA;");
+    let b_idx = builder.type_idx("LB;");
+    let iface_idx = builder.type_idx("LIface;");
+    let cast_a = builder.method_idx("LMain;", "castA", "I", &["Ljava/lang/Object;"]);
+    let cast_b = builder.method_idx("LMain;", "castB", "I", &["Ljava/lang/Object;"]);
+    let cast_iface = builder.method_idx("LMain;", "castIface", "I", &["Ljava/lang/Object;"]);
+    builder.add_class("LA;", Some("Ljava/lang/Object;"), &["LIface;"], Vec::new(), Vec::new());
+    builder.add_class("LB;", Some("LA;"), &[], Vec::new(), Vec::new());
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![
+        MethodSpec { method_idx: cast_a, code: interpsec_cast_code(a_idx) },
+        MethodSpec { method_idx: cast_b, code: interpsec_cast_code(b_idx) },
+        MethodSpec { method_idx: cast_iface, code: interpsec_cast_code(iface_idx) },
+    ]);
+
+    let mut vm = Vm::new();
+    let dex = interpsec_setup(&mut vm, &mut builder);
+    let b_id = interpsec_instance(&mut vm, "LB;");
+    let a_id = interpsec_instance(&mut vm, "LA;");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "castA", &[b_id]).unwrap(), 1, "subclass cast to superclass must pass");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "castIface", &[b_id]).unwrap(), 1, "implementor cast to interface must pass");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "castB", &[a_id]).unwrap(), 7, "superclass cast to subclass must throw");
+}
+
+#[test]
+fn interpsec_checkcast_array_and_forged_id_throw() {
+    let mut builder = DexBuilder::new();
+    let string_array_idx = builder.type_idx("[Ljava/lang/String;");
+    let int_array_idx = builder.type_idx("[I");
+    let object_idx = builder.type_idx("Ljava/lang/Object;");
+    let string_idx = builder.type_idx("Ljava/lang/String;");
+    let cast_string_array = builder.method_idx("LMain;", "castStringArray", "I", &["Ljava/lang/Object;"]);
+    let cast_int_array = builder.method_idx("LMain;", "castIntArray", "I", &["Ljava/lang/Object;"]);
+    let cast_object = builder.method_idx("LMain;", "castObject", "I", &["Ljava/lang/Object;"]);
+    let cast_string = builder.method_idx("LMain;", "castString", "I", &["Ljava/lang/Object;"]);
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![
+        MethodSpec { method_idx: cast_string_array, code: interpsec_cast_code(string_array_idx) },
+        MethodSpec { method_idx: cast_int_array, code: interpsec_cast_code(int_array_idx) },
+        MethodSpec { method_idx: cast_object, code: interpsec_cast_code(object_idx) },
+        MethodSpec { method_idx: cast_string, code: interpsec_cast_code(string_idx) },
+    ]);
+
+    let mut vm = Vm::new();
+    let dex = interpsec_setup(&mut vm, &mut builder);
+    let int_array_id = interpsec_array(&mut vm, "I", ArrayData::Int(vec![1, 2]));
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "castStringArray", &[int_array_id]).unwrap(), 7, "int[] cast to String[] must throw");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "castIntArray", &[int_array_id]).unwrap(), 1, "int[] cast to int[] must pass");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "castObject", &[int_array_id]).unwrap(), 1, "array cast to Object must pass");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "castString", &[999_999]).unwrap(), 7, "forged heap id cast to String must throw");
+}
+
+#[test]
+fn interpsec_checkcast_tiny_method_throws_to_caller() {
+    let mut builder = DexBuilder::new();
+    let integer_idx = builder.type_idx("Ljava/lang/Integer;");
+    let callee_idx = builder.method_idx("LMain;", "callee", "Ljava/lang/Object;", &["Ljava/lang/Object;"]);
+    let caller_idx = builder.method_idx("LMain;", "caller", "I", &["Ljava/lang/Object;"]);
+
+    // Tiny-eligible callee: check-cast v1, Integer; return-object v1.
+    let mut callee_insns = Vec::new();
+    callee_insns.extend_from_slice(&check_cast(1, integer_idx));
+    callee_insns.push(0x11 | (1 << 8));
+    let callee = CodeSpec::new(2, 1, callee_insns);
+
+    // Caller: try { invoke-static callee(v3); move-result-object v0;
+    // const4 v0, 1; return v0; } catch (ClassCastException) { return 7; }
+    let mut caller_insns = Vec::new();
+    caller_insns.extend_from_slice(&invoke_static1(callee_idx, 3));
+    caller_insns.extend_from_slice(&[move_result_object(0), const4(0, 1), ret(0), move_ex(1), const4(0, 7), ret(0)]);
+    let caller = CodeSpec::new(4, 1, caller_insns).catching(0, 6, "Ljava/lang/ClassCastException;", 6);
+
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![
+        MethodSpec { method_idx: callee_idx, code: callee },
+        MethodSpec { method_idx: caller_idx, code: caller },
+    ]);
+
+    let mut vm = Vm::new();
+    let dex = interpsec_setup(&mut vm, &mut builder);
+    let string_id = vm.heap.alloc_string("tiny cast");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "caller", &[string_id]).unwrap(), 7, "tiny checkcast must throw to caller catch");
+    let integer_id = interpsec_instance(&mut vm, "Ljava/lang/Integer;");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "caller", &[integer_id]).unwrap(), 1, "tiny checkcast of matching type must pass");
+}
+
+#[test]
+fn interpsec_checkcast_known_native_throws_unknown_native_lenient() {
+    let mut builder = DexBuilder::new();
+    let string_idx = builder.type_idx("Ljava/lang/String;");
+    let serializable_idx = builder.type_idx("Ljava/io/Serializable;");
+    let cast_string = builder.method_idx("LMain;", "castString", "I", &["Ljava/lang/Object;"]);
+    let cast_serializable = builder.method_idx("LMain;", "castSerializable", "I", &["Ljava/lang/Object;"]);
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![
+        MethodSpec { method_idx: cast_string, code: interpsec_cast_code(string_idx) },
+        MethodSpec { method_idx: cast_serializable, code: interpsec_cast_code(serializable_idx) },
+    ]);
+
+    let mut vm = Vm::new();
+    let dex = interpsec_setup(&mut vm, &mut builder);
+    let list_id = interpsec_instance(&mut vm, "Ljava/util/ArrayList;");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "castString", &[list_id]).unwrap(), 7, "ArrayList cast to String must throw");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "castSerializable", &[list_id]).unwrap(), 1, "ArrayList cast to Serializable must pass");
+
+    // Partial pin: native classes with no hierarchy table entry cannot be
+    // proven incompatible, so the cast stays lenient instead of breaking
+    // legitimate casts to interfaces the VM does not model yet.
+    let pattern_id = interpsec_instance(&mut vm, "Ljava/util/regex/Pattern;");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "castSerializable", &[pattern_id]).unwrap(), 1);
+}

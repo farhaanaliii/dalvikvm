@@ -737,7 +737,39 @@ fn execute_method_internal(
                 Opcode::MonitorEnter => vm.monitor_enter(frame.get_reg(insn.va)),
                 Opcode::MonitorExit => vm.monitor_exit(frame.get_reg(insn.va)),
 
-                Opcode::CheckCast => {}
+                Opcode::CheckCast => {
+                    let obj_id = frame.get_reg(insn.va);
+                    if obj_id != 0 {
+                        let cid = vm.heap.class_id(obj_id);
+                        // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+                        let cached = if cid != 0 { unsafe { pre.type_caches.get_unchecked(insn_idx) }.lookup(cid as u64, vm.cache_tag) } else { None };
+                        let ok = match cached {
+                            Some(v) => v,
+                            None => {
+                                let target_type = dex.get_type_name(insn.index)
+                                    .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
+                                let result = checkcast_ok(vm, obj_id, target_type);
+                                if cid != 0 {
+                                    // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+                                    unsafe { pre.type_caches.get_unchecked(insn_idx) }.store(cid as u64, vm.cache_tag, result);
+                                }
+                                result
+                            }
+                        };
+
+                        if !ok {
+                            let target_type = dex.get_type_name(insn.index).unwrap_or("");
+                            let message = format!("cannot be cast to {}", clean_class_name(target_type).replace('/', "."));
+                            match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ClassCastException;", &message) {
+                                Ok(next_idx) => {
+                                    insn_idx = next_idx;
+                                    continue;
+                                }
+                                Err(e) => return Err(e),
+                            }
+                        }
+                    }
+                }
                 Opcode::InstanceOf => {
                     let obj_id = frame.get_reg(insn.vb);
                     let mut is_inst = None;
@@ -3228,7 +3260,21 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                 regs[(insn.va as usize) & (N - 1)] = if obj_id != 0 { obj_id } else { match const_class_cold(vm, dex, idx, insn.index) { Ok(id) => id, Err(e) => return Some(Err(e)) } };
             }
 
-            Opcode::CheckCast => {}
+            Opcode::CheckCast => {
+                let obj_id = regs[(insn.va as usize) & (N - 1)];
+                if obj_id != 0 {
+                    let target_type = match dex.get_type_name(insn.index) {
+                        Some(target_type) => target_type,
+                        None => return Some(Err(format!("Invalid type index {}", insn.index))),
+                    };
+
+                    if !checkcast_ok(vm, obj_id, target_type) {
+                        let message = format!("cannot be cast to {}", clean_class_name(target_type).replace('/', "."));
+                        let ex_id = new_exception_id(vm, "Ljava/lang/ClassCastException;", &message);
+                        return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                    }
+                }
+            }
 
             Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 => insn_idx = insn.index as usize,
 
@@ -4069,6 +4115,13 @@ fn dispatch_invoke_miss(
     Err(format!("NoSuchMethodError: Method not found: {}.{}\n{}", actual_class, target_method, trace))
 }
 
+fn new_exception_id(vm: &mut Vm, ex_desc: &str, message: &str) -> u32 {
+    let msg_id = vm.heap.alloc_string(message);
+    let mut fields = crate::fast_hash::FastHashMap::default();
+    fields.insert("detailMessage".to_string(), msg_id);
+    vm.alloc_instance(ex_desc, fields.into())
+}
+
 fn throw_new_exception(
     vm: &mut Vm,
     dex: &DexFile,
@@ -4078,10 +4131,7 @@ fn throw_new_exception(
     ex_desc: &str,
     message: &str,
 ) -> Result<usize, String> {
-    let msg_id = vm.heap.alloc_string(message);
-    let mut fields = crate::fast_hash::FastHashMap::default();
-    fields.insert("detailMessage".to_string(), msg_id);
-    let ex_id = vm.alloc_instance(ex_desc, fields.into());
+    let ex_id = new_exception_id(vm, ex_desc, message);
     vm.update_top_pc(pc_before);
     vm.caught_exception = Some(ex_id);
     vm.record_exception_trace(ex_id);
@@ -4256,6 +4306,89 @@ pub(crate) fn is_instance_of(vm: &Vm, obj_id: u32, target_type: &str) -> bool {
 
         _ => target_type == "Ljava/lang/Object;",
     }
+}
+
+// Checkcast throws only on provable incompatibility. The native hierarchy
+// table is incomplete, so an instance of a native class with no modeled
+// parents cast to an unmodeled interface cannot be proven wrong and stays
+// lenient; forged ids, array/primitive mismatches, dex-defined targets,
+// final targets, and complete hierarchies that never reach the target all
+// throw ClassCastException.
+pub(crate) fn checkcast_ok(vm: &Vm, obj_id: u32, target_type: &str) -> bool {
+    if obj_id == 0 || is_instance_of(vm, obj_id, target_type) {
+        return true;
+    }
+
+    let class_name = match vm.heap.get(obj_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+        _ => return false,
+    };
+
+    if target_type.starts_with('[') || target_type.len() == 1 {
+        return false;
+    }
+
+    let target_clean = clean_class_name(target_type);
+    if matches!(
+        target_clean,
+        "java/lang/String" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Double" | "java/lang/Float"
+            | "java/lang/Short" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Boolean"
+            | "java/lang/StringBuilder" | "java/lang/StringBuffer" | "java/lang/Class"
+            | "java/util/regex/Pattern" | "java/util/UUID"
+    ) {
+        return false;
+    }
+
+    if vm.dex_files.iter().any(|dex| dex.find_class(target_type).is_some()) {
+        return false;
+    }
+
+    !hierarchy_reaches_object(vm, class_name)
+}
+
+fn hierarchy_reaches_object(vm: &Vm, actual: &str) -> bool {
+    let start = if actual.starts_with('L') && actual.ends_with(';') {
+        actual.to_string()
+    } else {
+        format!("L{};", clean_class_name(actual).replace('.', "/"))
+    };
+
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(start);
+    let mut visited = std::collections::HashSet::new();
+
+    while let Some(curr) = queue.pop_front() {
+        if curr == "Ljava/lang/Object;" {
+            return true;
+        }
+        if !visited.insert(curr.clone()) {
+            continue;
+        }
+
+        for dex in &vm.dex_files {
+            if let Some(def) = dex.find_class(&curr) {
+                if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
+                    if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                        queue.push_back(super_name.to_string());
+                    }
+                }
+
+                for &iface_idx in &def.interfaces {
+                    if let Some(iface_name) = dex.get_type_name(iface_idx as u32) {
+                        queue.push_back(iface_name.to_string());
+                    }
+                }
+
+                break;
+            }
+        }
+
+        for parent in crate::native::common::native_parents(clean_class_name(&curr)) {
+            queue.push_back(format!("L{};", parent));
+        }
+    }
+
+    false
 }
 
 pub(crate) fn is_type_compatible(vm: &Vm, actual: &str, target: &str) -> bool {

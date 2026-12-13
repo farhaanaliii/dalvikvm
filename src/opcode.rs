@@ -1597,7 +1597,7 @@ pub fn predecode_code(insns: &[u16], registers_size: u16) -> PredecodedCode {
         match decode_insn(insns, pc) {
             Ok(insn) => {
                 let len = insn.length as usize;
-                if matches!(insn.opcode, Opcode::Nop | Opcode::CheckCast)
+                if matches!(insn.opcode, Opcode::Nop)
                     && !decoded.is_empty()
                     && decoded.last().unwrap().length as usize + len <= u8::MAX as usize
                 {
