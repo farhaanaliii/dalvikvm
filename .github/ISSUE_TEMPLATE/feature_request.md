@@ -1,21 +1,18 @@
 ---
-name: Feature request
-about: Request a missing class, method, or capability
+name: Missing API
+about: A class or method your program needs that dalvikvm does not have yet
 labels: enhancement
 ---
 
-## What is missing
+**Missing class or method** - exact name and signature if you have it,
+for example `java.util.Foo.bar(I)Ljava/lang/String;`:
 
-<!-- The class, method, or capability, with its exact signature if known. -->
 
-## Why it is needed
+**What program needs it, and for what?**
 
-<!-- The program or use case that needs it. -->
 
-## Current behavior
+**What dalvikvm does today** - paste the unimplemented error if there
+is one:
 
-<!-- What dalvikvm does today: unimplemented report, wrong result, crash. -->
 
-## JDK behavior
-
-<!-- What a real JDK does, with a small example if possible. -->
+**What a JDK does** - small example and its output, if you can:

@@ -1,32 +1,29 @@
 ---
 name: Bug report
-about: Report incorrect behavior, a crash, or a divergence from the JDK
+about: Wrong output, crash, or behavior that differs from a JDK or ART
 labels: bug
 ---
 
-## What happened
+**What went wrong?**
 
-<!-- What dalvikvm did, and what a real JDK or Android runtime does instead. -->
 
-## Reproduction
-
-- dalvikvm version or commit:
-- Command line:
-- Minimal Java source or dex file that reproduces it:
+**Smallest repro** - Java source or a dex file, trimmed down as far as
+you can:
 
 ```java
-// smallest program that shows the bug
+
 ```
 
-## Expected behavior
+**Command you ran:**
 
-<!-- Output or exception the JDK produces. -->
+```sh
+dalvikvm -cp ...
+```
 
-## Actual behavior
+**Expected** (what a JDK or ART prints):
 
-<!-- Output, exception, or crash dalvikvm produces. Paste the full error. -->
 
-## Environment
+**Got instead** (full output or error, not a summary):
 
-- OS and architecture:
-- Built from source or downloaded binary:
+
+**Version or commit, OS and arch:**

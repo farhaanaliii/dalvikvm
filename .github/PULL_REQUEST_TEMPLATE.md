@@ -1,19 +1,13 @@
-## What changed
+**What changed, and why?** One concern per PR. Link the issue if
+there is one.
 
-<!-- One concern per pull request. Link the issue if there is one. -->
 
-## Why
-
-<!-- The bug, gap, or measured improvement behind the change. -->
-
-## How it was tested
+**Tested how?**
 
 - [ ] `cargo test --release --tests` passes
-- [ ] New behavior has a fixture in `tests/behavior.rs`, or the reason it
-      cannot is stated below
-- [ ] Performance change: A/B numbers on the same workload, baseline named
+- [ ] New behavior has a fixture in `tests/behavior.rs`, or say below
+      why it cannot
+- [ ] Speed change: A/B numbers on the same workload, baseline named
 - [ ] `COMPATIBILITY.md` updated if the implemented surface changed
 
-## Known gaps
-
-<!-- Anything left unimplemented, untested, or held out, stated plainly. -->
+**Left undone or untested:** say it plainly here, or write "nothing".
