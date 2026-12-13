@@ -3499,6 +3499,134 @@ pub struct CallbackEntry {
     pub(crate) target: &'static CallbackTarget,
 }
 
+// Real overloads for native methods whose handlers read fixed arg
+// slots and trust receiver fields (file and socket handles, thread
+// and process state, reflection targets). A forged method reference
+// can otherwise call an instance native through invoke-static with
+// the receiver smuggled in as a fake first parameter, or a static
+// native through invoke-virtual with the receiver shifting every
+// argument, and the handler cannot tell. The sensitive-method list
+// in native dispatch covers env, exit, socket and URL entry points;
+// this table covers the remaining resource and reflection surface.
+// Entries are exact declaring class plus method, with the real
+// static-ness and every real overload signature, so a legit guest
+// reference always matches and only a forged one is rejected.
+// Methods absent from the table keep the previous behaviour.
+pub fn native_method_overloads(clean_class: &str, method_name: &str) -> Option<(bool, &'static [&'static str])> {
+    let entry = match (clean_class, method_name) {
+        ("java/lang/Object", "getClass") => (false, &["()Ljava/lang/Class;"][..]),
+        ("java/lang/Object", "equals") => (false, &["(Ljava/lang/Object;)Z"][..]),
+        ("java/lang/Object", "hashCode") => (false, &["()I"][..]),
+        ("java/lang/Object", "toString") => (false, &["()Ljava/lang/String;"][..]),
+        ("java/lang/Object", "wait") => (false, &["()V", "(J)V", "(JI)V"][..]),
+        ("java/lang/Object", "notify") | ("java/lang/Object", "notifyAll") => (false, &["()V"][..]),
+
+        ("java/lang/String", "length") => (false, &["()I"][..]),
+        ("java/lang/String", "charAt") => (false, &["(I)C"][..]),
+        ("java/lang/String", "isEmpty") => (false, &["()Z"][..]),
+        ("java/lang/String", "equals") => (false, &["(Ljava/lang/Object;)Z"][..]),
+        ("java/lang/String", "valueOf") => (true, &["(Z)Ljava/lang/String;", "(C)Ljava/lang/String;", "(I)Ljava/lang/String;", "(J)Ljava/lang/String;", "(F)Ljava/lang/String;", "(D)Ljava/lang/String;", "([C)Ljava/lang/String;", "([CII)Ljava/lang/String;", "(Ljava/lang/Object;)Ljava/lang/String;"][..]),
+
+        ("java/lang/Integer", "parseInt") => (true, &["(Ljava/lang/String;)I", "(Ljava/lang/String;I)I"][..]),
+        ("java/lang/Integer", "valueOf") => (true, &["(I)Ljava/lang/Integer;", "(Ljava/lang/String;)Ljava/lang/Integer;", "(Ljava/lang/String;I)Ljava/lang/Integer;"][..]),
+        ("java/lang/Long", "parseLong") => (true, &["(Ljava/lang/String;)J", "(Ljava/lang/String;I)J"][..]),
+        ("java/lang/Long", "valueOf") => (true, &["(J)Ljava/lang/Long;", "(Ljava/lang/String;)Ljava/lang/Long;", "(Ljava/lang/String;I)Ljava/lang/Long;"][..]),
+
+        ("java/lang/Math", "max") | ("java/lang/Math", "min") => (true, &["(II)I", "(JJ)J", "(FF)F", "(DD)D"][..]),
+        ("java/lang/Math", "abs") => (true, &["(I)I", "(J)J", "(F)F", "(D)D"][..]),
+
+        ("java/lang/System", "arraycopy") => (true, &["(Ljava/lang/Object;ILjava/lang/Object;II)V"][..]),
+
+        ("java/util/Arrays", "equals") => (true, &["([Z[Z)Z", "([B[B)Z", "([C[C)Z", "([S[S)Z", "([I[I)Z", "([J[J)Z", "([F[F)Z", "([D[D)Z", "([Ljava/lang/Object;[Ljava/lang/Object;)Z"][..]),
+
+        ("java/io/File", "delete") | ("java/io/File", "exists") | ("java/io/File", "mkdir") | ("java/io/File", "mkdirs") | ("java/io/File", "createNewFile") => (false, &["()Z"][..]),
+        ("java/io/File", "renameTo") => (false, &["(Ljava/io/File;)Z"][..]),
+        ("java/io/File", "length") | ("java/io/File", "lastModified") => (false, &["()J"][..]),
+        ("java/io/File", "listFiles") => (false, &["()[Ljava/io/File;", "(Ljava/io/FilenameFilter;)[Ljava/io/File;", "(Ljava/io/FileFilter;)[Ljava/io/File;"][..]),
+
+        ("java/io/FileInputStream", "read") => (false, &["()I", "([B)I", "([BII)I"][..]),
+        ("java/io/FileInputStream", "close") => (false, &["()V"][..]),
+        ("java/io/FileInputStream", "available") => (false, &["()I"][..]),
+        ("java/io/FileInputStream", "skip") => (false, &["(J)J"][..]),
+
+        ("java/io/FileOutputStream", "write") => (false, &["(I)V", "([B)V", "([BII)V"][..]),
+        ("java/io/FileOutputStream", "close") | ("java/io/FileOutputStream", "flush") => (false, &["()V"][..]),
+
+        ("java/io/RandomAccessFile", "read") => (false, &["()I", "([B)I", "([BII)I"][..]),
+        ("java/io/RandomAccessFile", "write") => (false, &["(I)V", "([B)V", "([BII)V"][..]),
+        ("java/io/RandomAccessFile", "close") => (false, &["()V"][..]),
+        ("java/io/RandomAccessFile", "seek") => (false, &["(J)V"][..]),
+        ("java/io/RandomAccessFile", "length") | ("java/io/RandomAccessFile", "getFilePointer") => (false, &["()J"][..]),
+
+        ("java/io/ObjectInputStream", "readObject") => (false, &["()Ljava/lang/Object;"][..]),
+        ("java/io/ObjectInputStream", "close") => (false, &["()V"][..]),
+
+        ("java/util/zip/ZipFile", "close") => (false, &["()V"][..]),
+        ("java/util/zip/ZipFile", "entries") => (false, &["()Ljava/util/Enumeration;"][..]),
+        ("java/util/zip/ZipFile", "getEntry") => (false, &["(Ljava/lang/String;)Ljava/util/zip/ZipEntry;"][..]),
+        ("java/util/zip/ZipFile", "getInputStream") => (false, &["(Ljava/util/zip/ZipEntry;)Ljava/io/InputStream;"][..]),
+
+        ("java/nio/file/Files", "readAllBytes") => (true, &["(Ljava/nio/file/Path;)[B"][..]),
+        ("java/nio/file/Files", "write") => (true, &["(Ljava/nio/file/Path;[B[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;", "(Ljava/nio/file/Path;Ljava/lang/Iterable;[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;"][..]),
+        ("java/nio/file/Files", "delete") => (true, &["(Ljava/nio/file/Path;)V"][..]),
+        ("java/nio/file/Files", "exists") => (true, &["(Ljava/nio/file/Path;[Ljava/nio/file/LinkOption;)Z"][..]),
+
+        ("java/lang/Thread", "start") | ("java/lang/Thread", "interrupt") => (false, &["()V"][..]),
+        ("java/lang/Thread", "join") => (false, &["()V", "(J)V", "(JI)V"][..]),
+        ("java/lang/Thread", "isAlive") => (false, &["()Z"][..]),
+
+        ("java/lang/Process", "destroy") => (false, &["()V"][..]),
+        ("java/lang/Process", "waitFor") | ("java/lang/Process", "exitValue") => (false, &["()I"][..]),
+        ("java/lang/Process", "getInputStream") | ("java/lang/Process", "getErrorStream") => (false, &["()Ljava/io/InputStream;"][..]),
+        ("java/lang/Process", "getOutputStream") => (false, &["()Ljava/io/OutputStream;"][..]),
+
+        ("java/lang/Runtime", "getRuntime") => (true, &["()Ljava/lang/Runtime;"][..]),
+        ("java/lang/Runtime", "exec") => (false, &["(Ljava/lang/String;)Ljava/lang/Process;", "([Ljava/lang/String;)Ljava/lang/Process;", "(Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/Process;", "(Ljava/lang/String;[Ljava/lang/String;Ljava/io/File;)Ljava/lang/Process;", "([Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/Process;", "([Ljava/lang/String;[Ljava/lang/String;Ljava/io/File;)Ljava/lang/Process;"][..]),
+        ("java/lang/Runtime", "load") | ("java/lang/Runtime", "loadLibrary") => (false, &["(Ljava/lang/String;)V"][..]),
+
+        ("java/lang/ProcessBuilder", "start") => (false, &["()Ljava/lang/Process;"][..]),
+
+        ("java/lang/ClassLoader", "loadClass") => (false, &["(Ljava/lang/String;)Ljava/lang/Class;", "(Ljava/lang/String;Z)Ljava/lang/Class;"][..]),
+
+        ("java/lang/reflect/Method", "invoke") => (false, &["(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;"][..]),
+        ("java/lang/reflect/Field", "get") => (false, &["(Ljava/lang/Object;)Ljava/lang/Object;"][..]),
+        ("java/lang/reflect/Field", "set") => (false, &["(Ljava/lang/Object;Ljava/lang/Object;)V"][..]),
+        ("java/lang/reflect/Constructor", "newInstance") => (false, &["([Ljava/lang/Object;)Ljava/lang/Object;"][..]),
+
+        ("java/net/DatagramSocket", "close") => (false, &["()V"][..]),
+        ("java/net/DatagramSocket", "send") | ("java/net/DatagramSocket", "receive") => (false, &["(Ljava/net/DatagramPacket;)V"][..]),
+        ("java/net/DatagramSocket", "connect") => (false, &["(Ljava/net/InetAddress;I)V", "(Ljava/net/SocketAddress;)V"][..]),
+
+        ("java/net/HttpURLConnection", "disconnect") => (false, &["()V"][..]),
+
+        ("java/security/MessageDigest", "digest") => (false, &["()[B", "([B)[B", "([BII)I"][..]),
+        ("java/security/MessageDigest", "update") => (false, &["(B)V", "([B)V", "([BII)V", "(Ljava/nio/ByteBuffer;)V"][..]),
+
+        _ => return None,
+    };
+
+    Some(entry)
+}
+
+// Guest-originated dispatch validation for the table above: the
+// signature must be a real overload and the invoke static-ness must
+// match the real method. A missing signature marks an internal
+// native-to-native call, which keeps its existing contract and is
+// not checked here, mirroring native dispatch validation.
+pub fn validate_native_dispatch(clean_class: &str, method_name: &str, signature: Option<&str>, is_static: bool) -> Result<(), String> {
+    let Some(signature) = signature else {
+        return Ok(());
+    };
+
+    if let Some((want_static, overloads)) = native_method_overloads(clean_class, method_name) {
+        if is_static != want_static || !overloads.contains(&signature) {
+            return Err(format!("java.lang.NoSuchMethodError: {}.{}{}", clean_class.replace('/', "."), method_name, signature));
+        }
+    }
+
+    Ok(())
+}
+
 impl Vm {
     pub fn new() -> Self {
         let mut props = HashMap::new();
@@ -6243,6 +6371,7 @@ impl Vm {
                 }
             });
 
+        let dex_found = dex_res.is_some();
         if let Some((dex, m, proto)) = dex_res {
             if let Some(code) = m.code {
                 let res = ResolvedMethodTarget::Dex {
@@ -6254,7 +6383,31 @@ impl Vm {
                 cache_insert!(res.clone());
                 return res;
             }
-        } else if method_name == "equals" && signature == Some("(Ljava/lang/Object;)Z") {
+        }
+
+        // No dex code backs this reference, so it can only reach a
+        // native or fast-native handler. For tabled methods a
+        // signature that is not a real overload is a forged
+        // reference (typically invoke-static smuggling the receiver
+        // in as a fake first parameter, or extra args a fixed-slot
+        // handler would silently ignore); resolve it to NotFound so
+        // the caller raises NoSuchMethodError instead of dispatching.
+        // The declaring class may arrive as either the receiver class
+        // or the reference target class, so check both. A missing
+        // signature is an internal call and keeps its contract.
+        if let Some(sig) = signature {
+            for candidate in [class_name, target_class] {
+                if let Some((_, overloads)) = native_method_overloads(clean_class_name(candidate), method_name) {
+                    if !overloads.contains(&sig) {
+                        let res = ResolvedMethodTarget::NotFound;
+                        cache_insert!(res.clone());
+                        return res;
+                    }
+                }
+            }
+        }
+
+        if !dex_found && method_name == "equals" && signature == Some("(Ljava/lang/Object;)Z") {
             let mut eligible = class_name.starts_with('[');
             let mut curr = class_name;
             for _ in 0..64 {
