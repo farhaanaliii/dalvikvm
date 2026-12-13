@@ -3597,3 +3597,59 @@ fn csec_url_port_validation() {
     let res = invoke_native(&mut vm, "java/net/URL", "<init>", "VLLIL", None, false, &[url, proto, host, 65536, file]);
     assert!(res.unwrap_err().contains("MalformedURLException"));
 }
+
+#[test]
+fn csec_server_socket_bind_address_honored() {
+    let mut vm = Vm::new();
+
+    let server = csec_instance(&mut vm, "Ljava/net/ServerSocket;", &[]);
+    invoke_native(&mut vm, "java/net/ServerSocket", "<init>", "V", None, false, &[server]).unwrap();
+    let unbound_port = invoke_native(&mut vm, "java/net/ServerSocket", "getLocalPort", "I", None, false, &[server]).unwrap().unwrap() as u32;
+    assert_eq!(unbound_port, u32::MAX, "unbound getLocalPort is -1");
+    let unbound_addr = invoke_native(&mut vm, "java/net/ServerSocket", "getInetAddress", "L", None, false, &[server]).unwrap().unwrap();
+    assert_eq!(unbound_addr, 0, "unbound getInetAddress is null");
+
+    let endpoint = csec_instance(&mut vm, "Ljava/net/InetSocketAddress;", &[]);
+    let host = vm.heap.alloc_string("127.0.0.1");
+    invoke_native(&mut vm, "java/net/InetSocketAddress", "<init>", "VLI", None, false, &[endpoint, host, 0]).unwrap();
+    invoke_native(&mut vm, "java/net/ServerSocket", "bind", "VL", None, false, &[server, endpoint]).unwrap();
+    assert_eq!(vm.heap.get_string(csec_field(&vm, server, "bindIp")), Some("127.0.0.1"));
+    let port = csec_field(&vm, server, "port");
+    assert!(port != 0);
+
+    let inet = invoke_native(&mut vm, "java/net/ServerSocket", "getInetAddress", "L", None, false, &[server]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(csec_field(&vm, inet, "ip")), Some("127.0.0.1"));
+
+    let res = invoke_native(&mut vm, "java/net/ServerSocket", "bind", "VL", None, false, &[server, endpoint]);
+    assert!(res.unwrap_err().contains("BindException"), "second bind must fail");
+
+    let socket = csec_instance(&mut vm, "Ljava/net/Socket;", &[]);
+    invoke_native(&mut vm, "java/net/Socket", "<init>", "VLI", None, false, &[socket, host, port]).unwrap();
+    invoke_native(&mut vm, "java/net/Socket", "close", "V", None, false, &[socket]).unwrap();
+    invoke_native(&mut vm, "java/net/ServerSocket", "close", "V", None, false, &[server]).unwrap();
+
+    let server = csec_instance(&mut vm, "Ljava/net/ServerSocket;", &[]);
+    invoke_native(&mut vm, "java/net/ServerSocket", "<init>", "V", None, false, &[server]).unwrap();
+    let endpoint = csec_instance(&mut vm, "Ljava/net/InetSocketAddress;", &[]);
+    let host = vm.heap.alloc_string("192.0.2.1");
+    invoke_native(&mut vm, "java/net/InetSocketAddress", "<init>", "VLI", None, false, &[endpoint, host, 0]).unwrap();
+    let res = invoke_native(&mut vm, "java/net/ServerSocket", "bind", "VL", None, false, &[server, endpoint]);
+    assert!(res.unwrap_err().contains("BindException"), "non-local bind address must fail, not fall back to loopback");
+    assert_eq!(csec_field(&vm, server, "bound"), 0);
+}
+
+#[test]
+fn csec_server_socket_default_wildcard_and_ctor_address() {
+    let mut vm = Vm::new();
+
+    let server = csec_instance(&mut vm, "Ljava/net/ServerSocket;", &[]);
+    invoke_native(&mut vm, "java/net/ServerSocket", "<init>", "VI", None, false, &[server, 0]).unwrap();
+    assert_eq!(vm.heap.get_string(csec_field(&vm, server, "bindIp")), Some("0.0.0.0"), "Java default is the wildcard address");
+    invoke_native(&mut vm, "java/net/ServerSocket", "close", "V", None, false, &[server]).unwrap();
+
+    let loopback = invoke_native(&mut vm, "java/net/InetAddress", "getLoopbackAddress", "L", None, true, &[]).unwrap().unwrap() as u32;
+    let server = csec_instance(&mut vm, "Ljava/net/ServerSocket;", &[]);
+    invoke_native(&mut vm, "java/net/ServerSocket", "<init>", "VIIL", None, false, &[server, 0, 50, loopback]).unwrap();
+    assert_eq!(vm.heap.get_string(csec_field(&vm, server, "bindIp")), Some("127.0.0.1"));
+    invoke_native(&mut vm, "java/net/ServerSocket", "close", "V", None, false, &[server]).unwrap();
+}

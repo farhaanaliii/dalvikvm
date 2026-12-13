@@ -695,15 +695,17 @@ fn alloc_inet_address(vm: &mut Vm, host: &str, ip: IpAddr) -> u32 {
     })
 }
 
-fn inet_ip(ctx: &NativeContext, this_id: u32) -> Option<IpAddr> {
-    let addr_id = match ctx.vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get("address").copied().unwrap_or(0),
+fn inet_address_ip(vm: &Vm, this_id: u32) -> Option<IpAddr> {
+    let (addr_id, ip_id) = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => (fields.get("address").copied().unwrap_or(0), fields.get("ip").copied().unwrap_or(0)),
         _ => return None,
     };
-    let octets = match ctx.vm.heap.get(addr_id) {
+
+    let octets = match vm.heap.get(addr_id) {
         Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => to_u8_vec(b),
-        _ => return None,
+        _ => Vec::new(),
     };
+
     match octets.len() {
         4 => Some(IpAddr::V4(Ipv4Addr::new(octets[0], octets[1], octets[2], octets[3]))),
         16 => {
@@ -712,8 +714,61 @@ fn inet_ip(ctx: &NativeContext, this_id: u32) -> Option<IpAddr> {
             let v6 = Ipv6Addr::from(arr);
             Some(v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4))
         }
-        _ => None,
+        _ => vm.heap.get_string(ip_id).and_then(|s| s.parse::<IpAddr>().ok()),
     }
+}
+
+fn inet_ip(ctx: &NativeContext, this_id: u32) -> Option<IpAddr> {
+    inet_address_ip(ctx.vm, this_id)
+}
+
+fn endpoint_ip(vm: &Vm, endpoint_id: u32) -> Result<IpAddr, String> {
+    let (host_id, addr_id) = match vm.heap.get(endpoint_id) {
+        Some(DalvikObject::Instance { fields, .. }) => (fields.get("host").copied().unwrap_or(0), fields.get("addr").copied().unwrap_or(0)),
+        _ => return Err("java.net.SocketException: invalid endpoint".to_string()),
+    };
+
+    if addr_id != 0 {
+        return inet_address_ip(vm, addr_id).ok_or_else(|| "java.net.SocketException: invalid bind address".to_string());
+    }
+
+    let host = vm.heap.get_string(host_id).unwrap_or("").trim().trim_start_matches('[').trim_end_matches(']').to_string();
+    if host.is_empty() || host == "0.0.0.0" {
+        return Ok(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+    }
+
+    resolve_host(&host)?.into_iter().next().ok_or_else(|| format!("java.net.UnknownHostException: {}", host))
+}
+
+fn bind_server_socket(vm: &mut Vm, this_id: u32, ip: IpAddr, port: u16) -> Result<(), String> {
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+        if fields.get("closed").copied().unwrap_or(0) != 0 {
+            return Err("java.net.SocketException: Socket is closed".to_string());
+        }
+
+        if fields.get("bound").copied().unwrap_or(0) != 0 {
+            return Err("java.net.BindException: Already bound".to_string());
+        }
+    }
+
+    let listener = TcpListener::bind((ip, port)).map_err(|e| format!("java.net.BindException: {}", e))?;
+    let local = listener.local_addr().map_err(|e| format!("java.net.SocketException: {}", e))?;
+    let handle = next_handle();
+
+    if let Ok(mut map) = LISTENERS.lock() {
+        map.insert(handle, (vm_key(vm), Arc::new(Mutex::new(listener))));
+    }
+
+    let bind_ip_id = vm.heap.alloc_string(&java_ip_string(local.ip()));
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        fields.insert("handle".to_string(), handle);
+        fields.insert("bound".to_string(), 1);
+        fields.insert("closed".to_string(), 0);
+        fields.insert("port".to_string(), local.port() as u32);
+        fields.insert("bindIp".to_string(), bind_ip_id);
+    }
+
+    Ok(())
 }
 
 fn parse_ipv4_literal(host: &str) -> Option<Result<Ipv4Addr, ()>> {
@@ -2087,23 +2142,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     Err(e) => return Some(Err(e)),
                 };
 
-                let listener = match TcpListener::bind(("127.0.0.1", port)) {
-                    Ok(l) => l,
-                    Err(e) => return Some(Err(format!("java.net.BindException: {}", e))),
+                let ip = if ctx.args.len() >= 4 && ctx.arg(3) != 0 {
+                    match inet_address_ip(ctx.vm, ctx.arg(3)) {
+                        Some(ip) => ip,
+                        None => return Some(Err("java.net.SocketException: invalid bind address".to_string())),
+                    }
+                } else {
+                    IpAddr::V4(Ipv4Addr::UNSPECIFIED)
                 };
 
-                let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
-                let handle = next_handle();
-
-                if let Ok(mut map) = LISTENERS.lock() {
-                    map.insert(handle, (vm_key(ctx.vm), Arc::new(Mutex::new(listener))));
-                }
-
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("handle".to_string(), handle);
-                    fields.insert("bound".to_string(), 1);
-                    fields.insert("closed".to_string(), 0);
-                    fields.insert("port".to_string(), bound_port as u32);
+                if let Err(e) = bind_server_socket(ctx.vm, this_id, ip, port) {
+                    return Some(Err(e));
                 }
             } else if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("handle".to_string(), 0);
@@ -2118,36 +2167,29 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/net/ServerSocket", "bind") => {
             let this_id = ctx.this();
             let endpoint_id = ctx.arg(1);
-            let port = if endpoint_id != 0 {
-                match ctx.vm.heap.get(endpoint_id) {
+            let (ip, port) = if endpoint_id != 0 {
+                let port = match ctx.vm.heap.get(endpoint_id) {
                     Some(DalvikObject::Instance { fields, .. }) => fields.get("port").copied().unwrap_or(0) as i32,
-                    _ => 0,
-                }
+                    _ => return Some(Err("java.net.SocketException: invalid endpoint".to_string())),
+                };
+
+                let port = match validate_port(port) {
+                    Ok(p) => p,
+                    Err(e) => return Some(Err(e)),
+                };
+
+                let ip = match endpoint_ip(ctx.vm, endpoint_id) {
+                    Ok(ip) => ip,
+                    Err(e) => return Some(Err(e)),
+                };
+
+                (ip, port)
             } else {
-                0
+                (IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
             };
 
-            let port = match validate_port(port) {
-                Ok(p) => p,
-                Err(e) => return Some(Err(e)),
-            };
-
-            let listener = match TcpListener::bind(("127.0.0.1", port)) {
-                Ok(l) => l,
-                Err(e) => return Some(Err(format!("java.net.BindException: {}", e))),
-            };
-
-            let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
-            let handle = next_handle();
-
-            if let Ok(mut map) = LISTENERS.lock() {
-                map.insert(handle, (vm_key(ctx.vm), Arc::new(Mutex::new(listener))));
-            }
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("handle".to_string(), handle);
-                fields.insert("bound".to_string(), 1);
-                fields.insert("port".to_string(), bound_port as u32);
+            if let Err(e) = bind_server_socket(ctx.vm, this_id, ip, port) {
+                return Some(Err(e));
             }
 
             Some(ctx.ok_void())
@@ -2221,11 +2263,55 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/net/ServerSocket", "getLocalPort") => {
             let this_id = ctx.this();
             let pt = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("port").copied().unwrap_or(0),
-                _ => 0,
+                Some(DalvikObject::Instance { fields, .. }) if fields.get("bound").copied().unwrap_or(0) != 0 => fields.get("port").copied().unwrap_or(0),
+                _ => u32::MAX,
             };
 
             Some(ctx.ok_val(pt as u64))
+        }
+
+        ("java/net/ServerSocket", "getInetAddress") => {
+            let this_id = ctx.this();
+            let ip = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) if fields.get("bound").copied().unwrap_or(0) != 0 => {
+                    let ip_id = fields.get("bindIp").copied().unwrap_or(0);
+                    ctx.vm.heap.get_string(ip_id).and_then(|s| s.parse::<IpAddr>().ok())
+                }
+                _ => None,
+            };
+
+            match ip {
+                Some(ip) => {
+                    let id = alloc_inet_address(ctx.vm, "", ip);
+                    Some(ctx.ok_val(id as u64))
+                }
+                None => Some(ctx.ok_val(0)),
+            }
+        }
+
+        ("java/net/ServerSocket", "getLocalSocketAddress") => {
+            let this_id = ctx.this();
+            let (bind_ip_id, port) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) if fields.get("bound").copied().unwrap_or(0) != 0 => {
+                    (fields.get("bindIp").copied().unwrap_or(0), fields.get("port").copied().unwrap_or(0))
+                }
+                _ => (0, 0),
+            };
+
+            if bind_ip_id == 0 {
+                return Some(ctx.ok_val(0));
+            }
+
+            let mut fields = crate::fast_hash::FastHashMap::default();
+            fields.insert("host".to_string(), bind_ip_id);
+            fields.insert("port".to_string(), port);
+            fields.insert("addr".to_string(), 0);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/net/InetSocketAddress;"),
+                fields: fields.into(),
+            });
+
+            Some(ctx.ok_val(id as u64))
         }
 
         ("java/net/ServerSocket", "isBound") => {
