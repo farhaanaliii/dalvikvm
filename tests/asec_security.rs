@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use dalvikvm::dex::DexFile;
-use dalvikvm::vm::{ArrayData, DalvikObject, Vm};
+use dalvikvm::vm::Vm;
 
 // Hand-crafted dex builder: malformed payloads and cross-type bytecode
 // cannot be produced by a Java compiler, so these regressions build dex
@@ -178,11 +178,6 @@ impl DexBuilder {
             field_idxs,
             methods,
         });
-    }
-
-    fn add_interface(&mut self, desc: &str) {
-        self.add_class(desc, Some("Ljava/lang/Object;"), &[], Vec::new(), Vec::new());
-        self.classes.last_mut().unwrap().access = 0x601;
     }
 
     fn encode_code(&mut self, code: &CodeSpec) -> Vec<u8> {
@@ -463,56 +458,12 @@ fn const4(reg: u16, lit: i32) -> u16 {
     0x12 | (reg << 8) | (((lit & 0xf) as u16) << 12)
 }
 
-fn const16(reg: u16, lit: i32) -> [u16; 2] {
-    [0x13 | (reg << 8), lit as u16]
-}
-
-fn const32(reg: u16, lit: i32) -> [u16; 3] {
-    [0x14 | (reg << 8), lit as u16, ((lit as u32) >> 16) as u16]
-}
-
 fn ret(reg: u16) -> u16 {
     0x0f | (reg << 8)
 }
 
 fn move_ex(reg: u16) -> u16 {
     0x0d | (reg << 8)
-}
-
-fn check_cast(reg: u16, type_idx: u32) -> [u16; 2] {
-    [0x1f | (reg << 8), type_idx as u16]
-}
-
-fn new_instance(reg: u16, type_idx: u32) -> [u16; 2] {
-    [0x22 | (reg << 8), type_idx as u16]
-}
-
-fn new_array(dst: u16, size_reg: u16, type_idx: u32) -> [u16; 2] {
-    [0x23 | (dst << 8) | (size_reg << 12), type_idx as u16]
-}
-
-fn array_length(dst: u16, src: u16) -> u16 {
-    0x21 | (dst << 8) | (src << 12)
-}
-
-fn aget(op: u16, dst: u16, arr: u16, idx: u16) -> [u16; 2] {
-    [op | (dst << 8), arr | (idx << 8)]
-}
-
-fn aput(op: u16, value: u16, arr: u16, idx: u16) -> [u16; 2] {
-    [op | (value << 8), arr | (idx << 8)]
-}
-
-fn payload_insn(op: u16, reg: u16, offset: i32) -> [u16; 3] {
-    [op | (reg << 8), offset as u16, ((offset as u32) >> 16) as u16]
-}
-
-fn invoke_static1(method_idx: u32, arg: u16) -> [u16; 3] {
-    [0x71 | (1 << 12), method_idx as u16, arg]
-}
-
-fn move_result_object(reg: u16) -> u16 {
-    0x0c | (reg << 8)
 }
 
 fn asec_setup(vm: &mut Vm, builder: &mut DexBuilder) -> Arc<DexFile> {
@@ -536,13 +487,6 @@ fn asec_run(vm: &mut Vm, dex: &Arc<DexFile>, class: &str, method: &str, args: &[
 
 fn asec_instance(vm: &mut Vm, desc: &str) -> u32 {
     vm.alloc_instance(desc, dalvikvm::vm::InstanceFields::default())
-}
-
-fn asec_array(vm: &mut Vm, element_type: &str, data: ArrayData) -> u32 {
-    vm.heap.alloc(DalvikObject::Array {
-        element_type: dalvikvm::vm::intern_class_name(element_type),
-        data,
-    })
 }
 
 use std::sync::atomic::{AtomicBool, Ordering};
