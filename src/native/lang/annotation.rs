@@ -22,6 +22,7 @@ pub fn instantiate_annotation(vm: &mut Vm, ann: &EncodedAnnotation) -> u32 {
                     }
                 }
             }
+
             break;
         }
     }
@@ -35,6 +36,7 @@ pub fn instantiate_annotation(vm: &mut Vm, ann: &EncodedAnnotation) -> u32 {
     } else {
         format!("L{};", ann.type_name.replace('.', "/"))
     };
+
     let cls_id = vm.get_or_create_class_object(&cls_desc);
 
     let mut fields = crate::fast_hash::FastHashMap::default();
@@ -44,6 +46,7 @@ pub fn instantiate_annotation(vm: &mut Vm, ann: &EncodedAnnotation) -> u32 {
     for (k, v) in combined_elements {
         let (low, high) = annotation_value_to_registers(vm, &v);
         fields.insert(k.clone(), low);
+
         if high != 0 {
             fields.insert(format!("{}_high", k), high);
         }
@@ -51,6 +54,7 @@ pub fn instantiate_annotation(vm: &mut Vm, ann: &EncodedAnnotation) -> u32 {
 
     let id = vm.alloc_instance(&cls_desc, fields.into());
     vm.heap.set_object_flag(id, 1);
+
     id
 }
 
@@ -65,20 +69,24 @@ fn annotation_value_to_registers(vm: &mut Vm, v: &AnnotationValue) -> (u32, u32)
         AnnotationValue::Double(d) => (d.to_bits() as u32, (d.to_bits() >> 32) as u32),
         AnnotationValue::Boolean(b) => (if *b { 1 } else { 0 }, 0),
         AnnotationValue::String(s) => (vm.heap.alloc_string(s), 0),
+
         AnnotationValue::Type(t) => {
             let desc = if t.starts_with('L') || t.starts_with('[') {
                 t.clone()
             } else {
                 format!("L{};", t.replace('.', "/"))
             };
+
             (vm.get_or_create_class_object(&desc), 0)
         }
+
         AnnotationValue::Enum(cls, name) => {
             let desc = if cls.starts_with('L') {
                 cls.clone()
             } else {
                 format!("L{};", cls.replace('.', "/"))
             };
+
             let _ = crate::interp::ensure_class_initialized(vm, &desc);
             let val = vm.get_static_field(&desc, name);
             if val != 0 {
@@ -89,28 +97,36 @@ fn annotation_value_to_registers(vm: &mut Vm, v: &AnnotationValue) -> (u32, u32)
                 (id, 0)
             }
         }
+
         AnnotationValue::Field(cls, name) => {
             let desc = if cls.starts_with('L') {
                 cls.clone()
             } else {
                 format!("L{};", cls.replace('.', "/"))
             };
+
             let val = vm.get_static_field(&desc, name);
             (val as u32, (val >> 32) as u32)
         }
+
         AnnotationValue::Annotation(sub) => (instantiate_annotation(vm, sub), 0),
+
         AnnotationValue::Array(items) => {
             let mut obj_ids = Vec::new();
+
             for item in items {
                 let (low, _) = annotation_value_to_registers(vm, item);
                 obj_ids.push(low);
             }
+
             let arr_id = vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("Ljava/lang/Object;"),
                 data: ArrayData::Object(obj_ids),
             });
+
             (arr_id, 0)
         }
+
         AnnotationValue::Null => (0, 0),
     }
 }
@@ -121,14 +137,17 @@ pub fn get_class_annotation(vm: &mut Vm, class_id: u32, ann_class_id: u32) -> u3
         Some(DalvikObject::Instance { class_name, .. }) => class_name.to_string(),
         _ => return 0,
     };
+
     let req_ann_desc = match vm.heap.get(ann_class_id) {
         Some(DalvikObject::Class(d)) => d.clone(),
         Some(DalvikObject::Instance { class_name, .. }) => class_name.to_string(),
         _ => return 0,
     };
+
     let norm_req = normalize_name(&req_ann_desc);
 
     let mut target_ann = None;
+
     for dex in &vm.dex_files {
         if let Some(def) = dex.find_class(&class_desc) {
             for ann in &def.annotations {
@@ -137,9 +156,11 @@ pub fn get_class_annotation(vm: &mut Vm, class_id: u32, ann_class_id: u32) -> u3
                     break;
                 }
             }
+
             break;
         }
     }
+
     if let Some(ann) = target_ann {
         instantiate_annotation(vm, &ann)
     } else {
@@ -153,7 +174,9 @@ pub fn get_class_annotations_array(vm: &mut Vm, class_id: u32) -> u32 {
         Some(DalvikObject::Instance { class_name, .. }) => class_name.to_string(),
         _ => return 0,
     };
+
     let mut matching_anns = Vec::new();
+
     for dex in &vm.dex_files {
         if let Some(def) = dex.find_class(&class_desc) {
             for ann in &def.annotations {
@@ -161,13 +184,17 @@ pub fn get_class_annotations_array(vm: &mut Vm, class_id: u32) -> u32 {
                     matching_anns.push(ann.clone());
                 }
             }
+
             break;
         }
     }
+
     let mut anns = Vec::new();
+
     for ann in matching_anns {
         anns.push(instantiate_annotation(vm, &ann));
     }
+
     vm.heap.alloc(DalvikObject::Array {
         element_type: crate::vm::intern_class_name("Ljava/lang/annotation/Annotation;"),
         data: ArrayData::Object(anns),
@@ -184,18 +211,23 @@ pub fn get_field_annotation(vm: &mut Vm, field_id: u32, ann_class_id: u32) -> u3
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => String::new(),
             };
+
             (name, dclass)
         }
+
         _ => return 0,
     };
+
     let req_ann_desc = match vm.heap.get(ann_class_id) {
         Some(DalvikObject::Class(d)) => d.clone(),
         Some(DalvikObject::Instance { class_name, .. }) => class_name.to_string(),
         _ => return 0,
     };
+
     let norm_req = normalize_name(&req_ann_desc);
 
     let mut target_ann = None;
+
     for dex in &vm.dex_files {
         if let Some(def) = dex.find_class(&dclass_desc) {
             if let Some(list) = def.field_annotations.get(&fname) {
@@ -206,9 +238,11 @@ pub fn get_field_annotation(vm: &mut Vm, field_id: u32, ann_class_id: u32) -> u3
                     }
                 }
             }
+
             break;
         }
     }
+
     if let Some(ann) = target_ann {
         instantiate_annotation(vm, &ann)
     } else {
@@ -226,11 +260,15 @@ pub fn get_field_annotations_array(vm: &mut Vm, field_id: u32) -> u32 {
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => String::new(),
             };
+
             (name, dclass)
         }
+
         _ => return 0,
     };
+
     let mut matching_anns = Vec::new();
+
     for dex in &vm.dex_files {
         if let Some(def) = dex.find_class(&dclass_desc) {
             if let Some(list) = def.field_annotations.get(&fname) {
@@ -240,13 +278,17 @@ pub fn get_field_annotations_array(vm: &mut Vm, field_id: u32) -> u32 {
                     }
                 }
             }
+
             break;
         }
     }
+
     let mut anns = Vec::new();
+
     for ann in matching_anns {
         anns.push(instantiate_annotation(vm, &ann));
     }
+
     vm.heap.alloc(DalvikObject::Array {
         element_type: crate::vm::intern_class_name("Ljava/lang/annotation/Annotation;"),
         data: ArrayData::Object(anns),
@@ -263,18 +305,23 @@ pub fn get_method_annotation(vm: &mut Vm, method_id: u32, ann_class_id: u32) -> 
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => String::new(),
             };
+
             (name, dclass)
         }
+
         _ => return 0,
     };
+
     let req_ann_desc = match vm.heap.get(ann_class_id) {
         Some(DalvikObject::Class(d)) => d.clone(),
         Some(DalvikObject::Instance { class_name, .. }) => class_name.to_string(),
         _ => return 0,
     };
+
     let norm_req = normalize_name(&req_ann_desc);
 
     let mut target_ann = None;
+
     for dex in &vm.dex_files {
         if let Some(def) = dex.find_class(&dclass_desc) {
             for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
@@ -291,9 +338,11 @@ pub fn get_method_annotation(vm: &mut Vm, method_id: u32, ann_class_id: u32) -> 
                     }
                 }
             }
+
             break;
         }
     }
+
     if let Some(ann) = target_ann {
         instantiate_annotation(vm, &ann)
     } else {
@@ -311,11 +360,15 @@ pub fn get_method_annotations_array(vm: &mut Vm, method_id: u32) -> u32 {
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => String::new(),
             };
+
             (name, dclass)
         }
+
         _ => return 0,
     };
+
     let mut matching_anns = Vec::new();
+
     for dex in &vm.dex_files {
         if let Some(def) = dex.find_class(&dclass_desc) {
             for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
@@ -331,13 +384,17 @@ pub fn get_method_annotations_array(vm: &mut Vm, method_id: u32) -> u32 {
                     }
                 }
             }
+
             break;
         }
     }
+
     let mut anns = Vec::new();
+
     for ann in matching_anns {
         anns.push(instantiate_annotation(vm, &ann));
     }
+
     vm.heap.alloc(DalvikObject::Array {
         element_type: crate::vm::intern_class_name("Ljava/lang/annotation/Annotation;"),
         data: ArrayData::Object(anns),
@@ -349,6 +406,7 @@ pub fn sig_to_type_name(sig: &str) -> String {
     let bytes = sig.as_bytes();
     let mut i = 0;
     let mut in_type_args = 0;
+
     while i < bytes.len() {
         let ch = bytes[i];
         if ch == b'L' {
@@ -359,6 +417,7 @@ pub fn sig_to_type_name(sig: &str) -> String {
             if let Ok(part) = std::str::from_utf8(&bytes[i + 1..j]) {
                 res.push_str(&part.replace('/', "."));
             }
+
             i = j;
         } else if ch == b'<' {
             in_type_args += 1;
@@ -368,6 +427,7 @@ pub fn sig_to_type_name(sig: &str) -> String {
             in_type_args -= 1;
             res.push('>');
             i += 1;
+
             if i < bytes.len() && bytes[i] == b';' {
                 i += 1;
             }
@@ -381,6 +441,7 @@ pub fn sig_to_type_name(sig: &str) -> String {
             i += 1;
         }
     }
+
     res
 }
 
@@ -390,11 +451,13 @@ pub fn get_field_signature(def: &crate::dex::ClassDef, fname: &str) -> Option<St
             if ann.type_name == "Ldalvik/annotation/Signature;" {
                 if let Some(AnnotationValue::Array(items)) = ann.elements.get("value") {
                     let mut s = String::new();
+
                     for item in items {
                         if let AnnotationValue::String(part) = item {
                             s.push_str(part);
                         }
                     }
+
                     if !s.is_empty() {
                         return Some(s);
                     }
@@ -402,5 +465,6 @@ pub fn get_field_signature(def: &crate::dex::ClassDef, fname: &str) -> Option<St
             }
         }
     }
+
     None
 }

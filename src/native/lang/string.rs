@@ -37,6 +37,7 @@ fn classify_format_arg(vm: &mut crate::vm::Vm, oid: u32) -> FmtArg {
     if let Some(DalvikObject::Instance { class_name, fields }) = vm.heap.get(oid).cloned() {
         let value = fields.get("value").copied().unwrap_or(0);
         let value_high = fields.get("value_high").copied().unwrap_or(0);
+
         return match clean_class_name(&class_name) {
             "java/lang/Integer" => FmtArg::Int(value as i32 as i64, 32),
             "java/lang/Long" => FmtArg::Int((value as u64 | ((value_high as u64) << 32)) as i64, 64),
@@ -49,6 +50,7 @@ fn classify_format_arg(vm: &mut crate::vm::Vm, oid: u32) -> FmtArg {
             _ => FmtArg::Obj(crate::native::util::value_to_string(vm, oid), oid),
         };
     }
+
     FmtArg::Obj(crate::native::util::value_to_string(vm, oid), oid)
 }
 
@@ -57,11 +59,13 @@ fn fmt_pad(body: &str, width: Option<usize>, left: bool, zero: bool) -> String {
         Some(w) => w,
         None => return body.to_string(),
     };
+
     let cur = body.chars().count();
     if cur >= w {
         return body.to_string();
     }
     let padn = w - cur;
+
     if left {
         format!("{}{}", body, " ".repeat(padn))
     } else if zero {
@@ -74,6 +78,7 @@ fn fmt_pad(body: &str, width: Option<usize>, left: bool, zero: bool) -> String {
         } else {
             ("", body)
         };
+
         let (prefix, rest2) = if let Some(r) = rest.strip_prefix("0x") {
             ("0x", r)
         } else if let Some(r) = rest.strip_prefix("0X") {
@@ -81,6 +86,7 @@ fn fmt_pad(body: &str, width: Option<usize>, left: bool, zero: bool) -> String {
         } else {
             ("", rest)
         };
+
         format!("{}{}{}{}", sign, prefix, "0".repeat(padn), rest2)
     } else {
         format!("{}{}", " ".repeat(padn), body)
@@ -90,12 +96,15 @@ fn fmt_pad(body: &str, width: Option<usize>, left: bool, zero: bool) -> String {
 fn fmt_group_digits(int_part: &str) -> String {
     let bytes = int_part.as_bytes();
     let mut out = String::new();
+
     for (i, b) in bytes.iter().enumerate() {
         if i > 0 && (bytes.len() - i) % 3 == 0 {
             out.push(',');
         }
+
         out.push(*b as char);
     }
+
     out
 }
 
@@ -105,20 +114,25 @@ fn shortest_digits(v: f64) -> (String, i32) {
         Some((m, e)) => (m, e.parse::<i32>().unwrap_or(0)),
         None => (s.as_str(), 0),
     };
+
     let (int_part, frac_part) = match mant.split_once('.') {
         Some((a, b)) => (a, b),
         None => (mant, ""),
     };
+
     let all = format!("{}{}", int_part, frac_part);
     let bytes = all.as_bytes();
     let mut first = 0usize;
+
     while first < bytes.len() && bytes[first] == b'0' {
         first += 1;
     }
+
     let mut digits = all[first..].to_string();
     while digits.len() > 1 && digits.ends_with('0') {
         digits.pop();
     }
+
     let exp = int_part.len() as i32 - 1 - first as i32 + exp_part;
     (digits, exp)
 }
@@ -128,12 +142,14 @@ fn round_half_up_digits(digits: &str, exp: i32, keep: usize) -> (String, i32) {
         return (digits.to_string(), exp);
     }
     let kept = &digits[..keep];
+
     if digits.as_bytes()[keep] < b'5' {
         return (kept.to_string(), exp);
     }
     let mut out: Vec<u8> = kept.bytes().collect();
     let mut pos = out.len();
     let mut carry = true;
+
     while carry && pos > 0 {
         pos -= 1;
         if out[pos] == b'9' {
@@ -143,15 +159,18 @@ fn round_half_up_digits(digits: &str, exp: i32, keep: usize) -> (String, i32) {
             carry = false;
         }
     }
+
     if carry {
         return ("1".to_string(), exp + 1);
     }
+
     (String::from_utf8(out).unwrap(), exp)
 }
 
 fn render_fixed(digits: &str, exp: i32, frac_digits: usize) -> String {
     let int_part: String;
     let mut frac_part = String::new();
+
     if exp >= 0 {
         let int_len = (exp + 1) as usize;
         if digits.len() >= int_len {
@@ -162,18 +181,23 @@ fn render_fixed(digits: &str, exp: i32, frac_digits: usize) -> String {
             while s.len() < int_len {
                 s.push('0');
             }
+
             int_part = s;
         }
     } else {
         int_part = "0".to_string();
+
         for _ in 0..(-exp - 1) {
             frac_part.push('0');
         }
+
         frac_part.push_str(digits);
     }
+
     while frac_part.len() < frac_digits {
         frac_part.push('0');
     }
+
     frac_part.truncate(frac_digits);
     if frac_digits == 0 {
         int_part
@@ -204,6 +228,7 @@ fn double_hex_body(v: f64) -> String {
     let hex = format!("{:013x}", mant);
     let hex = hex.trim_end_matches('0');
     let frac = if hex.is_empty() { "0" } else { hex };
+
     if exp_field == 0 {
         format!("0.{}p-1022", frac)
     } else {
@@ -218,9 +243,11 @@ fn hex_double(d: f64, prec: i32) -> String {
     let mut dd = d;
     let exp_field = ((dd.to_bits() >> 52) & 0x7ff) as i32;
     let subnormal = exp_field == 0;
+
     if subnormal {
         dd *= 18014398509481984.0;
     }
+
     let precision_bits = 1 + prec * 4;
     let shift = 53 - precision_bits;
     let doppel = dd.to_bits();
@@ -229,19 +256,23 @@ fn hex_double(d: f64, prec: i32) -> String {
     let least_zero = new_signif & 1 == 0;
     let round = ((1u64 << (shift - 1)) & rounding_bits) != 0;
     let sticky = shift > 1 && ((!(1u64 << (shift - 1))) & rounding_bits) != 0;
+
     if (least_zero && round && sticky) || (!least_zero && round) {
         new_signif += 1;
     }
+
     let result = f64::from_bits(new_signif << shift);
     if result.is_infinite() {
         return "1.0p1024".to_string();
     }
     let res = double_hex_body(result);
+
     if !subnormal {
         return res;
     }
     let (mant_part, exp_part) = res.split_once('p').unwrap();
     let e: i32 = exp_part.parse().unwrap();
+
     format!("{}p{}", mant_part, e - 54)
 }
 
@@ -251,6 +282,7 @@ fn hex_format_a(v: f64, precision: Option<usize>) -> String {
         Some(0) => 1,
         Some(p) => p as i32,
     };
+
     let s = hex_double(v, prec);
     if prec == 0 {
         return s;
@@ -258,9 +290,11 @@ fn hex_format_a(v: f64, precision: Option<usize>) -> String {
     let (mant_part, exp_part) = s.split_once('p').unwrap();
     let (ip, fp) = mant_part.split_once('.').unwrap();
     let mut frac = fp.to_string();
+
     while (frac.len() as i32) < prec {
         frac.push('0');
     }
+
     format!("{}.{}p{}", ip, frac, exp_part)
 }
 
@@ -270,12 +304,14 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
     let mut i = 0usize;
     let mut ordinary = 0usize;
     let mut last_used: Option<usize> = None;
+
     while i < chars.len() {
         if chars[i] != '%' {
             out.push(chars[i]);
             i += 1;
             continue;
         }
+
         i += 1;
         if i >= chars.len() {
             return Err("java.util.UnknownFormatConversionException: Conversion = '%'".to_string());
@@ -285,24 +321,29 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
             i += 1;
             continue;
         }
+
         if chars[i] == 'n' {
             out.push('\n');
             i += 1;
             continue;
         }
+
         let mut explicit: Option<usize> = None;
         {
             let mut j = i;
             let mut num = String::new();
+
             while j < chars.len() && chars[j].is_ascii_digit() {
                 num.push(chars[j]);
                 j += 1;
             }
+
             if j < chars.len() && chars[j] == '$' && !num.is_empty() {
                 explicit = Some(num.parse::<usize>().unwrap_or(0));
                 i = j + 1;
             }
         }
+
         let mut left = false;
         let mut zero = false;
         let mut plus = false;
@@ -310,6 +351,7 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
         let mut group = false;
         let mut alt = false;
         let mut reuse = false;
+
         while i < chars.len() {
             match chars[i] {
                 '-' => left = true,
@@ -321,42 +363,53 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
                 '<' => reuse = true,
                 _ => break,
             }
+
             i += 1;
         }
+
         let mut width: Option<usize> = None;
         {
             let mut num = String::new();
+
             while i < chars.len() && chars[i].is_ascii_digit() {
                 num.push(chars[i]);
                 i += 1;
             }
+
             if !num.is_empty() {
                 width = num.parse::<usize>().ok();
             }
         }
+
         let mut precision: Option<usize> = None;
         if i < chars.len() && chars[i] == '.' {
             i += 1;
             let mut num = String::new();
+
             while i < chars.len() && chars[i].is_ascii_digit() {
                 num.push(chars[i]);
                 i += 1;
             }
+
             precision = num.parse::<usize>().ok();
         }
+
         if i >= chars.len() {
             return Err("java.util.UnknownFormatConversionException: Conversion = '%'".to_string());
         }
         let conv = chars[i];
         i += 1;
+
         if conv == '%' {
             out.push_str(&fmt_pad("%", width, left, false));
             continue;
         }
+
         if conv == 'n' {
             out.push('\n');
             continue;
         }
+
         let arg_idx = if let Some(e) = explicit {
             if e == 0 {
                 return Err("java.util.MissingFormatArgumentException: Format specifier expects an argument".to_string());
@@ -372,13 +425,16 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
             ordinary += 1;
             idx
         };
+
         let arg = match args.get(arg_idx) {
             Some(a) => {
                 last_used = Some(arg_idx);
                 a.clone()
             }
+
             None => return Err(format!("java.util.MissingFormatArgumentException: Format specifier '%{}'", conv)),
         };
+
         let rendered: String = match conv {
             'd' => {
                 if precision.is_some() {
@@ -388,10 +444,13 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
                     FmtArg::Int(v, _) => v,
                     _ => return Err("java.util.IllegalFormatConversionException: d".to_string()),
                 };
+
                 let digits = if group { fmt_group_digits(&v.unsigned_abs().to_string()) } else { v.unsigned_abs().to_string() };
                 let sign = if v < 0 { "-" } else if plus { "+" } else if space { " " } else { "" };
+
                 fmt_pad(&format!("{}{}", sign, digits), width, left, zero && !group)
             }
+
             'x' | 'X' => {
                 if precision.is_some() {
                     return Err("java.util.IllegalFormatPrecisionException".to_string());
@@ -400,12 +459,15 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
                     FmtArg::Int(v, bits) => (v, bits),
                     _ => return Err("java.util.IllegalFormatConversionException: x".to_string()),
                 };
+
                 let mask: u64 = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
                 let raw = format!("{:x}", (v as u64) & mask);
                 let raw = if conv == 'X' { raw.to_uppercase() } else { raw };
                 let prefix = if alt { if conv == 'X' { "0X" } else { "0x" } } else { "" };
+
                 fmt_pad(&format!("{}{}", prefix, raw), width, left, zero)
             }
+
             'o' => {
                 if precision.is_some() {
                     return Err("java.util.IllegalFormatPrecisionException".to_string());
@@ -414,15 +476,19 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
                     FmtArg::Int(v, bits) => (v, bits),
                     _ => return Err("java.util.IllegalFormatConversionException: o".to_string()),
                 };
+
                 let mask: u64 = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
                 let prefix = if alt { "0" } else { "" };
+
                 fmt_pad(&format!("{}{:o}", prefix, (v as u64) & mask), width, left, zero)
             }
+
             'f' => {
                 let v = match arg {
                     FmtArg::Float(v) => v,
                     _ => return Err("java.util.IllegalFormatConversionException: f".to_string()),
                 };
+
                 if v.is_nan() {
                     fmt_pad("NaN", width, left, false)
                 } else if v.is_infinite() {
@@ -446,11 +512,14 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
                         } else {
                             round_half_up_digits(&digits, exp, keep as usize)
                         };
+
                         render_fixed(&rdigits, rexp, p)
                     };
+
                     let body = if group {
                         let (ip, fp) = body.split_once('.').unwrap_or((&body, ""));
                         let grouped = fmt_group_digits(ip);
+
                         if fp.is_empty() {
                             grouped
                         } else {
@@ -459,14 +528,17 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
                     } else {
                         body
                     };
+
                     fmt_pad(&format!("{}{}", fmt_sign(v, plus, space), body), width, left, zero && !group)
                 }
             }
+
             'e' | 'E' => {
                 let v = match arg {
                     FmtArg::Float(v) => v,
                     _ => return Err("java.util.IllegalFormatConversionException: e".to_string()),
                 };
+
                 if v.is_nan() {
                     fmt_pad("NaN", width, left, false)
                 } else if v.is_infinite() {
@@ -477,14 +549,17 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
                     let (digits, exp) = if v == 0.0 { ("0".to_string(), 0) } else { shortest_digits(v.abs()) };
                     let (rdigits, rexp) = round_half_up_digits(&digits, exp, p + 1);
                     let mut mant = rdigits[..1].to_string();
+
                     if p > 0 {
                         mant.push('.');
                         let frac = if rdigits.len() > 1 { &rdigits[1..] } else { "" };
                         mant.push_str(frac);
+
                         for _ in frac.len()..p {
                             mant.push('0');
                         }
                     }
+
                     let mut body = format!("{}{}e{:+03}", fmt_sign(v, plus, space), mant, rexp);
                     if conv == 'E' {
                         body = body.to_uppercase();
@@ -492,11 +567,13 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
                     fmt_pad(&body, width, left, zero)
                 }
             }
+
             'g' | 'G' => {
                 let v = match arg {
                     FmtArg::Float(v) => v,
                     _ => return Err("java.util.IllegalFormatConversionException: g".to_string()),
                 };
+
                 if v.is_nan() {
                     fmt_pad("NaN", width, left, false)
                 } else if v.is_infinite() {
@@ -508,11 +585,13 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
                         Some(0) => 1,
                         Some(p) => p,
                     };
+
                     let body = if v == 0.0 {
                         render_fixed("0", 0, p - 1)
                     } else {
                         let (digits, exp) = shortest_digits(v.abs());
                         let (rdigits, rexp) = round_half_up_digits(&digits, exp, p);
+
                         if rexp >= -4 && rexp < p as i32 {
                             render_fixed(&rdigits, rexp, (p as i32 - 1 - rexp) as usize)
                         } else {
@@ -521,13 +600,16 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
                                 mant.push('.');
                                 let frac = if rdigits.len() > 1 { &rdigits[1..] } else { "" };
                                 mant.push_str(frac);
+
                                 for _ in frac.len()..(p - 1) {
                                     mant.push('0');
                                 }
                             }
+
                             format!("{}e{:+03}", mant, rexp)
                         }
                     };
+
                     let mut body = format!("{}{}", fmt_sign(v, plus, space), body);
                     if conv == 'G' {
                         body = body.to_uppercase();
@@ -535,11 +617,13 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
                     fmt_pad(&body, width, left, zero)
                 }
             }
+
             'a' | 'A' => {
                 let v = match arg {
                     FmtArg::Float(v) => v,
                     _ => return Err("java.util.IllegalFormatConversionException: a".to_string()),
                 };
+
                 let body = if v.is_nan() {
                     "NaN".to_string()
                 } else if v.is_infinite() {
@@ -547,9 +631,11 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
                 } else {
                     format!("{}0x{}", fmt_sign(v, plus, space), hex_format_a(v.abs(), precision))
                 };
+
                 let body = if conv == 'A' { body.to_uppercase() } else { body };
                 fmt_pad(&body, width, left, false)
             }
+
             's' | 'S' => {
                 let mut text = arg.as_text();
                 if let Some(p) = precision {
@@ -558,33 +644,42 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
                 if conv == 'S' {
                     text = text.to_uppercase();
                 }
+
                 fmt_pad(&text, width, left, false)
             }
+
             'b' | 'B' => {
                 let mut text = match arg {
                     FmtArg::Null => "false".to_string(),
                     FmtArg::Bool(b) => b.to_string(),
                     _ => "true".to_string(),
                 };
+
                 if let Some(p) = precision {
                     text = text.chars().take(p).collect();
                 }
                 if conv == 'B' {
                     text = text.to_uppercase();
                 }
+
                 fmt_pad(&text, width, left, false)
             }
+
             'c' | 'C' => {
                 let ch = match arg {
                     FmtArg::Char(c) => c,
+
                     FmtArg::Int(v, _) => match char::from_u32(v as u32) {
                         Some(c) => c,
                         None => return Err("java.util.IllegalFormatCodePointException".to_string()),
                     },
+
                     _ => return Err("java.util.IllegalFormatConversionException: c".to_string()),
                 };
+
                 fmt_pad(&ch.to_string(), width, left, false)
             }
+
             'h' | 'H' => {
                 let raw = match &arg {
                     FmtArg::Null => "null".to_string(),
@@ -595,13 +690,17 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
                     FmtArg::Char(c) => format!("{:x}", *c as u32),
                     FmtArg::Float(v) => format!("{:x}", v.to_bits() as u32 ^ (v.to_bits() >> 32) as u32),
                 };
+
                 let raw = if conv == 'H' { raw.to_uppercase() } else { raw };
                 fmt_pad(&raw, width, left, false)
             }
+
             _ => return Err(format!("java.util.UnknownFormatConversionException: Conversion = '{}'", conv)),
         };
+
         out.push_str(&rendered);
     }
+
     Ok(out)
 }
 
@@ -611,12 +710,14 @@ fn builder_string(ctx: &NativeContext, this_id: u32) -> String {
             return ctx.vm.heap.get_string(str_id).unwrap_or("").to_string();
         }
     }
+
     String::new()
 }
 
 fn set_builder_string(ctx: &mut NativeContext, this_id: u32, s: &str) {
     let str_id = ctx.vm.heap.alloc_string(s);
     ctx.vm.attach_layout(this_id);
+
     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
         fields.remove_extra("value");
         fields.insert("value".to_string(), str_id);
@@ -646,16 +747,19 @@ fn char_sequence_units(ctx: &mut NativeContext, obj_id: u32) -> Vec<u16> {
             _ => {}
         }
     }
+
     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(obj_id) {
         if fields.contains_key("value") {
             return builder_string(ctx, obj_id).encode_utf16().collect();
         }
     }
+
     if let Ok(s_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, "toString", &[]) {
         if let Some(s) = ctx.vm.heap.get_string(s_id as u32) {
             return s.encode_utf16().collect();
         }
     }
+
     Vec::new()
 }
 
@@ -664,6 +768,7 @@ fn subrange_units(ctx: &mut NativeContext, obj_id: u32, start: i32, end: i32) ->
     if start < 0 || start > end || end < 0 || end as usize > units.len() {
         return Err(format!("java.lang.IndexOutOfBoundsException: start {}, end {}, length {}", start, end, units.len()));
     }
+
     Ok(units[start as usize..end as usize].to_vec())
 }
 
@@ -693,6 +798,7 @@ fn offset_by_code_points(units: &[u16], index: i32, offset: i32) -> Result<i32, 
         return Err(());
     }
     let mut pos = index as usize;
+
     if offset >= 0 {
         let mut remaining = offset;
         while remaining > 0 {
@@ -702,6 +808,7 @@ fn offset_by_code_points(units: &[u16], index: i32, offset: i32) -> Result<i32, 
             if is_high_surrogate(units[pos]) && pos + 1 < units.len() && is_low_surrogate(units[pos + 1]) {
                 pos += 1;
             }
+
             pos += 1;
             remaining -= 1;
         }
@@ -712,12 +819,15 @@ fn offset_by_code_points(units: &[u16], index: i32, offset: i32) -> Result<i32, 
                 return Err(());
             }
             pos -= 1;
+
             if is_low_surrogate(units[pos]) && pos >= 1 && is_high_surrogate(units[pos - 1]) {
                 pos -= 1;
             }
+
             remaining -= 1;
         }
     }
+
     Ok(pos as i32)
 }
 
@@ -732,6 +842,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 String::new()
             };
+
             let capacity = if ctx.sig == Some("(I)V") {
                 let cap = ctx.arg(1) as i32;
                 if cap < 0 {
@@ -743,16 +854,20 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 16 + init_str.encode_utf16().count() as u32
             };
+
             let str_id = ctx.vm.heap.alloc_string_owned(init_str);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("value".to_string(), str_id);
                 fields.insert("_capacity".to_string(), capacity);
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/lang/StringBuilder", "append") | ("java/lang/StringBuffer", "append") => {
             let this_id = ctx.arg(0);
             let rest_args = if ctx.args.len() > 1 { &ctx.args[1..] } else { &[] };
+
             let append_str = if ctx.sig == Some("([C)Ljava/lang/StringBuilder;") || ctx.sig == Some("([C)Ljava/lang/StringBuffer;") {
                 let arr_id = rest_args.first().copied().unwrap_or(0);
                 match ctx.vm.heap.get(arr_id) {
@@ -761,24 +876,28 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         ArrayData::Short(s) => s.iter().map(|&ch| char::from_u32((ch as u16) as u32).unwrap_or('\u{FFFD}')).collect(),
                         _ => String::new(),
                     },
+
                     _ => "null".to_string(),
                 }
             } else if ctx.sig == Some("([CII)Ljava/lang/StringBuilder;") || ctx.sig == Some("([CII)Ljava/lang/StringBuffer;") {
                 let arr_id = rest_args.first().copied().unwrap_or(0);
                 let offset = rest_args.get(1).copied().unwrap_or(0) as usize;
                 let len = rest_args.get(2).copied().unwrap_or(0) as usize;
+
                 match ctx.vm.heap.get(arr_id) {
                     Some(DalvikObject::Array { data, .. }) => match data {
                         ArrayData::Char(c) => c.iter().skip(offset).take(len).map(|&ch| char::from_u32(ch as u32).unwrap_or('\u{FFFD}')).collect(),
                         ArrayData::Short(s) => s.iter().skip(offset).take(len).map(|&ch| char::from_u32((ch as u16) as u32).unwrap_or('\u{FFFD}')).collect(),
                         _ => String::new(),
                     },
+
                     _ => String::new(),
                 }
             } else if ctx.sig == Some("(Ljava/lang/CharSequence;II)Ljava/lang/StringBuilder;") || ctx.sig == Some("(Ljava/lang/CharSequence;II)Ljava/lang/StringBuffer;") {
                 let obj_id = rest_args.first().copied().unwrap_or(0);
                 let start = rest_args.get(1).copied().unwrap_or(0) as i32;
                 let end = rest_args.get(2).copied().unwrap_or(0) as i32;
+
                 match subrange_units(ctx, obj_id, start, end) {
                     Ok(units) => String::from_utf16_lossy(&units),
                     Err(e) => return Some(Err(e)),
@@ -802,6 +921,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         Some(DalvikObject::Instance { class_name, .. }) => *class_name,
                         _ => "",
                     };
+
                     let clean_class = clean_class_name(&obj_class).to_string();
                     match crate::native::invoke_native(ctx.vm, &clean_class, "toString", "L", None, false, &[obj_id]) {
                         Ok(Some(s_id)) => ctx.vm.heap.get_string(s_id as u32).unwrap_or("").to_string(),
@@ -816,6 +936,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0),
                 _ => 0,
             };
+
             let mut done = false;
             if value_id != 0 {
                 if let Some(DalvikObject::String(s)) = ctx.vm.heap.get_mut(value_id) {
@@ -823,14 +944,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     done = true;
                 }
             }
+
             if !done {
                 let new_str_id = ctx.vm.heap.alloc_string(&append_str);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                     fields.insert("value".to_string(), new_str_id);
                 }
             }
+
             Some(ctx.ok_val(this_id as u64))
         }
+
         ("java/lang/StringBuilder", "insert") | ("java/lang/StringBuffer", "insert") => {
             let this_id = ctx.arg(0);
             let offset = ctx.arg(1) as i32;
@@ -839,16 +963,19 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 0
             };
+
             if offset < 0 || offset > cur_len {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", offset)));
             }
             let offset = offset as usize;
             let rest_args = if ctx.args.len() > 2 { &ctx.args[2..] } else { &[] };
             let param_char = ctx.shorty.chars().nth(2).unwrap_or('L');
+
             let insert_str = if ctx.sig == Some("(ILjava/lang/CharSequence;II)Ljava/lang/StringBuilder;") || ctx.sig == Some("(ILjava/lang/CharSequence;II)Ljava/lang/StringBuffer;") {
                 let obj_id = rest_args.first().copied().unwrap_or(0);
                 let start = rest_args.get(1).copied().unwrap_or(0) as i32;
                 let end = rest_args.get(2).copied().unwrap_or(0) as i32;
+
                 match subrange_units(ctx, obj_id, start, end) {
                     Ok(units) => String::from_utf16_lossy(&units),
                     Err(e) => return Some(Err(e)),
@@ -882,9 +1009,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     }
                 }
             }
+
             let mut chars: Vec<u16> = current.encode_utf16().collect();
             let ins_chars: Vec<u16> = insert_str.encode_utf16().collect();
             let off = offset.min(chars.len());
+
             chars.splice(off..off, ins_chars);
             let new_str = String::from_utf16_lossy(&chars);
             let new_str_id = ctx.vm.heap.alloc_string_owned(new_str);
@@ -892,18 +1021,22 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(DalvikObject::Instance { class_name, .. }) => Some(*class_name),
                 _ => None,
             };
+
             if let Some(cname) = &class_name {
                 if let Some(slot) = ctx.vm.get_or_compute_field_slot(cname, "value") {
                     ctx.vm.heap.set_slot(this_id, slot as usize, new_str_id);
                 }
             }
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 if !fields.layout.as_ref().map_or(false, |l| l.name_slots.contains_key("value")) {
                     fields.insert("value".to_string(), new_str_id);
                 }
             }
+
             Some(ctx.ok_val(this_id as u64))
         }
+
         ("java/lang/StringBuilder", "length") | ("java/lang/StringBuffer", "length") => {
             let this_id = ctx.arg(0);
             let len = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -915,8 +1048,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 0
             };
+
             Some(ctx.ok_val(len as u64))
         }
+
         ("java/lang/StringBuilder", "getChars") | ("java/lang/StringBuffer", "getChars") => {
             let this_id = ctx.arg(0);
             let src_begin = ctx.arg(1) as usize;
@@ -932,6 +1067,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 String::new()
             };
+
             let chars: Vec<u16> = s.encode_utf16().collect();
             if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get_mut(dst_id) {
                 let count = if src_end >= src_begin { src_end - src_begin } else { 0 };
@@ -943,6 +1079,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             }
                         }
                     }
+
                     ArrayData::Short(dst) => {
                         for i in 0..count {
                             if src_begin + i < chars.len() && dst_begin + i < dst.len() {
@@ -950,11 +1087,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             }
                         }
                     }
+
                     _ => {}
                 }
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/lang/StringBuilder", "setLength") | ("java/lang/StringBuffer", "setLength") => {
             let this_id = ctx.arg(0);
             let new_len_raw = ctx.arg(1) as i32;
@@ -971,6 +1111,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 String::new()
             };
+
             let chars: Vec<u16> = s.encode_utf16().collect();
             if new_len < chars.len() {
                 s = String::from_utf16_lossy(&chars[..new_len]);
@@ -979,12 +1120,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 extended.resize(new_len, 0);
                 s = String::from_utf16_lossy(&extended);
             }
+
             let str_id = ctx.vm.heap.alloc_string_owned(s);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("value".to_string(), str_id);
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/lang/StringBuilder", "charAt") | ("java/lang/StringBuffer", "charAt") => {
             let this_id = ctx.arg(0);
             let index = ctx.arg(1) as i32;
@@ -997,11 +1141,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 Vec::new()
             };
+
             if index < 0 || index as usize >= units.len() {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", index)));
             }
+
             Some(ctx.ok_val(units[index as usize] as u64))
         }
+
         ("java/lang/StringBuilder", "delete") | ("java/lang/StringBuffer", "delete") => {
             let this_id = ctx.arg(0);
             let start = ctx.arg(1) as i32;
@@ -1015,6 +1162,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 Vec::new()
             };
+
             if start < 0 {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", start)));
             }
@@ -1025,11 +1173,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             units.drain(start as usize..end_clamped as usize);
             let s = String::from_utf16_lossy(&units);
             let str_id = ctx.vm.heap.alloc_string_owned(s);
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("value".to_string(), str_id);
             }
+
             Some(ctx.ok_val(this_id as u64))
         }
+
         ("java/lang/StringBuilder", "deleteCharAt") | ("java/lang/StringBuffer", "deleteCharAt") => {
             let this_id = ctx.arg(0);
             let index = ctx.arg(1) as i32;
@@ -1042,17 +1193,21 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 Vec::new()
             };
+
             if index < 0 || index as usize >= units.len() {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", index)));
             }
             units.remove(index as usize);
             let s = String::from_utf16_lossy(&units);
             let str_id = ctx.vm.heap.alloc_string_owned(s);
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("value".to_string(), str_id);
             }
+
             Some(ctx.ok_val(this_id as u64))
         }
+
         ("java/lang/StringBuilder", "setCharAt") | ("java/lang/StringBuffer", "setCharAt") => {
             let this_id = ctx.arg(0);
             let index = ctx.arg(1) as i32;
@@ -1066,17 +1221,21 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 Vec::new()
             };
+
             if index < 0 || index as usize >= units.len() {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", index)));
             }
             units[index as usize] = ch;
             let s = String::from_utf16_lossy(&units);
             let str_id = ctx.vm.heap.alloc_string_owned(s);
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("value".to_string(), str_id);
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/lang/StringBuilder", "reverse") | ("java/lang/StringBuffer", "reverse") => {
             let this_id = ctx.arg(0);
             let cur = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -1088,13 +1247,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 String::new()
             };
+
             let reversed: String = cur.chars().rev().collect();
             let str_id = ctx.vm.heap.alloc_string_owned(reversed);
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("value".to_string(), str_id);
             }
+
             Some(ctx.ok_val(this_id as u64))
         }
+
         ("java/lang/StringBuilder", "capacity") | ("java/lang/StringBuffer", "capacity") => {
             let this_id = ctx.arg(0);
             let (len, stored) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -1108,22 +1271,27 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 (0, None)
             };
             let capacity = stored.map(|c| c as usize).unwrap_or(16).max(len);
+
             Some(ctx.ok_val(capacity as u64))
         }
+
         ("java/lang/StringBuilder", "toString") | ("java/lang/StringBuffer", "toString") => {
             let this_id = ctx.arg(0);
             let value_id = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0),
                 _ => 0,
             };
+
             let text = if value_id != 0 {
                 ctx.vm.heap.get_string(value_id).unwrap_or("").to_string()
             } else {
                 String::new()
             };
+
             let result_id = ctx.vm.heap.alloc_string_owned(text);
             Some(ctx.ok_val(result_id as u64))
         }
+
         ("java/lang/StringBuilder", "appendCodePoint") | ("java/lang/StringBuffer", "appendCodePoint") => {
             let this_id = ctx.arg(0);
             let cp = ctx.arg(1) as i32;
@@ -1131,35 +1299,43 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err(format!("java.lang.IllegalArgumentException: Not a valid Unicode code point: 0x{:X}", cp)));
             }
             let mut s = builder_string(ctx, this_id);
+
             if let Some(ch) = char::from_u32(cp as u32) {
                 s.push(ch);
             }
+
             set_builder_string(ctx, this_id, &s);
             Some(ctx.ok_val(this_id as u64))
         }
+
         ("java/lang/StringBuilder", "replace") | ("java/lang/StringBuffer", "replace") => {
             let this_id = ctx.arg(0);
             let start = ctx.arg(1) as i32;
             let end = ctx.arg(2) as i32;
             let str_id = ctx.arg(3);
+
             if str_id == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
             let replacement = ctx.vm.heap.get_string(str_id).unwrap_or("").to_string();
             let mut units = builder_units(ctx, this_id);
+
             if start < 0 || start as usize > units.len() || start > end {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", start)));
             }
             let end_clamped = (end as usize).min(units.len());
             let rep_units: Vec<u16> = replacement.encode_utf16().collect();
             let mut new_units: Vec<u16> = Vec::with_capacity(units.len() - (end_clamped - start as usize) + rep_units.len());
+
             new_units.extend_from_slice(&units[..start as usize]);
             new_units.extend_from_slice(&rep_units);
             new_units.extend_from_slice(&units[end_clamped..]);
             units = new_units;
             set_builder_units(ctx, this_id, &units);
+
             Some(ctx.ok_val(this_id as u64))
         }
+
         ("java/lang/StringBuilder", "indexOf") | ("java/lang/StringBuffer", "indexOf") => {
             let this_id = ctx.arg(0);
             let needle_id = ctx.arg(1);
@@ -1170,6 +1346,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let from = if ctx.args.len() > 2 { ctx.arg(2) as i32 } else { 0 };
             let units = builder_units(ctx, this_id);
             let start = from.max(0) as usize;
+
             if needle.is_empty() {
                 return Some(ctx.ok_val(start.min(units.len()) as u64));
             }
@@ -1177,6 +1354,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(ctx.ok_val((-1i32) as u32 as u64));
             }
             let mut result = -1i32;
+
             if needle.len() <= units.len() - start {
                 for i in start..=(units.len() - needle.len()) {
                     if units[i..i + needle.len()] == needle[..] {
@@ -1185,8 +1363,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     }
                 }
             }
+
             Some(ctx.ok_val(result as u32 as u64))
         }
+
         ("java/lang/StringBuilder", "lastIndexOf") | ("java/lang/StringBuffer", "lastIndexOf") => {
             let this_id = ctx.arg(0);
             let needle_id = ctx.arg(1);
@@ -1196,6 +1376,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let needle: Vec<u16> = ctx.vm.heap.get_string(needle_id).unwrap_or("").encode_utf16().collect();
             let units = builder_units(ctx, this_id);
             let from = if ctx.args.len() > 2 { ctx.arg(2) as i32 } else { units.len() as i32 };
+
             if from < 0 {
                 return Some(ctx.ok_val((-1i32) as u32 as u64));
             }
@@ -1205,41 +1386,52 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let max_start = (units.len() as i32 - needle.len() as i32).min(from);
             let mut result = -1i32;
             let mut i = max_start;
+
             while i >= 0 {
                 if units[i as usize..i as usize + needle.len()] == needle[..] {
                     result = i;
                     break;
                 }
+
                 i -= 1;
             }
+
             Some(ctx.ok_val(result as u32 as u64))
         }
+
         ("java/lang/StringBuilder", "substring") | ("java/lang/StringBuffer", "substring") | ("java/lang/StringBuilder", "subSequence") | ("java/lang/StringBuffer", "subSequence") => {
             let this_id = ctx.arg(0);
             let start = ctx.arg(1) as i32;
             let units = builder_units(ctx, this_id);
             let end = if ctx.args.len() > 2 { ctx.arg(2) as i32 } else { units.len() as i32 };
+
             if start < 0 || end < 0 || end as usize > units.len() || start > end {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: begin {}, end {}, length {}", start, end, units.len())));
             }
             let s = String::from_utf16_lossy(&units[start as usize..end as usize]);
             let str_id = ctx.vm.heap.alloc_string_owned(s);
+
             Some(ctx.ok_val(str_id as u64))
         }
+
         ("java/lang/StringBuilder", "codePointAt") | ("java/lang/StringBuffer", "codePointAt") => {
             let this_id = ctx.arg(0);
             let index = ctx.arg(1) as i32;
             let units = builder_units(ctx, this_id);
+
             if index < 0 || index as usize >= units.len() {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", index)));
             }
             let cp = code_point_at_units(&units, index as usize);
+
             Some(ctx.ok_val(cp as u64))
         }
+
         ("java/lang/StringBuilder", "codePointBefore") | ("java/lang/StringBuffer", "codePointBefore") => {
             let this_id = ctx.arg(0);
             let index = ctx.arg(1) as i32;
             let units = builder_units(ctx, this_id);
+
             if index < 1 || index as usize > units.len() {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", index)));
             }
@@ -1249,46 +1441,57 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 units[i - 1] as u32
             };
+
             Some(ctx.ok_val(cp as u64))
         }
+
         ("java/lang/StringBuilder", "codePointCount") | ("java/lang/StringBuffer", "codePointCount") => {
             let this_id = ctx.arg(0);
             let begin = ctx.arg(1) as i32;
             let end = ctx.arg(2) as i32;
             let units = builder_units(ctx, this_id);
+
             if begin < 0 || end as usize > units.len() || begin > end {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: begin {}, end {}, length {}", begin, end, units.len())));
             }
             let mut count = 0u32;
             let mut i = begin as usize;
+
             while i < end as usize {
                 if is_high_surrogate(units[i]) && i + 1 < end as usize && is_low_surrogate(units[i + 1]) {
                     i += 1;
                 }
+
                 count += 1;
                 i += 1;
             }
+
             Some(ctx.ok_val(count as u64))
         }
+
         ("java/lang/StringBuilder", "offsetByCodePoints") | ("java/lang/StringBuffer", "offsetByCodePoints") => {
             let this_id = ctx.arg(0);
             let index = ctx.arg(1) as i32;
             let offset = ctx.arg(2) as i32;
             let units = builder_units(ctx, this_id);
+
             match offset_by_code_points(&units, index, offset) {
                 Ok(pos) => Some(ctx.ok_val(pos as u64)),
                 Err(()) => Some(Err("java.lang.IndexOutOfBoundsException".to_string())),
             }
         }
+
         ("java/lang/StringBuilder", "ensureCapacity") | ("java/lang/StringBuffer", "ensureCapacity") => {
             let this_id = ctx.arg(0);
             let minimum = ctx.arg(1) as i32;
+
             if minimum > 0 {
                 let current = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                     fields.get("_capacity").copied().unwrap_or(16)
                 } else {
                     16
                 };
+
                 if (minimum as u32) > current {
                     let grown = (current as u64 * 2 + 2).max(minimum as u64);
                     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -1296,16 +1499,21 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     }
                 }
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/lang/StringBuilder", "trimToSize") | ("java/lang/StringBuffer", "trimToSize") => {
             let this_id = ctx.arg(0);
             let len = builder_units(ctx, this_id).len() as u32;
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("_capacity".to_string(), len);
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/lang/StringBuilder", "compareTo") | ("java/lang/StringBuffer", "compareTo") => {
             let this_id = ctx.arg(0);
             let other_id = ctx.arg(1);
@@ -1316,15 +1524,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let b = builder_units(ctx, other_id);
             let mut result = 0i32;
             let shared = a.len().min(b.len());
+
             for i in 0..shared {
                 if a[i] != b[i] {
                     result = a[i] as i32 - b[i] as i32;
                     break;
                 }
             }
+
             if result == 0 {
                 result = a.len() as i32 - b.len() as i32;
             }
+
             Some(ctx.ok_val(result as u32 as u64))
         }
 
@@ -1339,10 +1550,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     Some(DalvikObject::Instance { class_name, fields }) if &**class_name == "Ljava/lang/String;" => {
                         fields.get("value").and_then(|&vid| ctx.vm.heap.get_string(vid)).unwrap_or("").to_string()
                     }
+
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
                         let u8_vec: Vec<u8> = b.iter().map(|&x| x as u8).collect();
                         String::from_utf8_lossy(&u8_vec).into_owned()
                     }
+
                     Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => {
                         c.iter().map(|&ch| char::from_u32(ch as u32).unwrap_or('\u{FFFD}')).collect()
                     }
@@ -1358,6 +1571,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         let u8_vec: Vec<u8> = b.iter().map(|&x| x as u8).collect();
                         String::from_utf8_lossy(&u8_vec).into_owned()
                     }
+
                     Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => {
                         c.iter().map(|&ch| char::from_u32(ch as u32).unwrap_or('\u{FFFD}')).collect()
                     }
@@ -1372,6 +1586,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 } else {
                     (ctx.args[3], ctx.args[1] as usize, ctx.args[2] as usize)
                 };
+
                 match ctx.vm.heap.get(arr_arg) {
                     Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) => {
                         chars
@@ -1381,6 +1596,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             .map(|&c| char::from_u32(c as u32).unwrap_or('\u{FFFD}'))
                             .collect()
                     }
+
                     Some(DalvikObject::Array { data: ArrayData::Short(s), .. }) => {
                         s
                             .iter()
@@ -1389,6 +1605,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             .map(|&c| char::from_u32((c as u16) as u32).unwrap_or('\u{FFFD}'))
                             .collect()
                     }
+
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
                         let end = (offset + count).min(b.len());
                         if offset < b.len() {
@@ -1398,12 +1615,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             String::new()
                         }
                     }
+
                     _ => String::new(),
                 }
             } else if ctx.args.len() >= 5 {
                 let arg1 = ctx.args[1];
                 let offset = ctx.args[2] as usize;
                 let count = ctx.args[3] as usize;
+
                 match ctx.vm.heap.get(arg1) {
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
                         let end = (offset + count).min(b.len());
@@ -1414,17 +1633,21 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             String::new()
                         }
                     }
+
                     _ => String::new(),
                 }
             } else {
                 String::new()
             };
+
             let str_id = ctx.vm.heap.alloc_string_owned(init_str);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("value".to_string(), str_id);
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/lang/String", "getChars") | ("java/lang/String", "_getChars") => {
             let this_id = ctx.arg(0);
             let src_begin = ctx.arg(1) as i32;
@@ -1437,6 +1660,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(DalvikObject::Array { data, .. }) => data.len() as i32,
                 _ => 0,
             };
+
             if src_begin < 0 || src_begin > src_end || src_end > chars.len() as i32 || dst_begin < 0 || dst_begin + (src_end - src_begin) > dst_len {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: srcBegin {}, srcEnd {}, length {}, dstBegin {}, dst length {}", src_begin, src_end, chars.len(), dst_begin, dst_len)));
             }
@@ -1445,8 +1669,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     dst[dst_begin as usize + i] = chars[src_begin as usize + i];
                 }
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/lang/String", "valueOf") => {
             if ctx.sig == Some("([C)Ljava/lang/String;") || (ctx.shorty == "LL" && ctx.args.len() == 1) {
                 let arr_id = ctx.arg(0);
@@ -1458,20 +1684,25 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     let s: String = match data {
                         ArrayData::Char(c) => c.iter().map(|&ch| char::from_u32(ch as u32).unwrap_or('\u{FFFD}')).collect(),
                         ArrayData::Short(s) => s.iter().map(|&ch| char::from_u32((ch as u16) as u32).unwrap_or('\u{FFFD}')).collect(),
+
                         ArrayData::Byte(b) => {
                             let u8_vec: Vec<u8> = b.iter().map(|&x| x as u8).collect();
                             String::from_utf8_lossy(&u8_vec).into_owned()
                         }
+
                         _ => String::new(),
                     };
+
                     let id = ctx.vm.heap.alloc_string_owned(s);
                     return Some(ctx.ok_val(id as u64));
                 }
             }
+
             if ctx.sig == Some("([CII)Ljava/lang/String;") || (ctx.shorty == "LLII" && ctx.args.len() >= 3) {
                 let arr_id = ctx.arg(0);
                 let offset = ctx.arg(1) as usize;
                 let count = ctx.arg(2) as usize;
+
                 let s: String = match ctx.vm.heap.get(arr_id) {
                     Some(DalvikObject::Array { data, .. }) => match data {
                         ArrayData::Char(c) => c.iter().skip(offset).take(count).map(|&ch| char::from_u32(ch as u32).unwrap_or('\u{FFFD}')).collect(),
@@ -1485,13 +1716,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                                 String::new()
                             }
                         }
+
                         _ => String::new(),
                     },
+
                     _ => String::new(),
                 };
+
                 let id = ctx.vm.heap.alloc_string_owned(s);
                 return Some(ctx.ok_val(id as u64));
             }
+
             if ctx.shorty == "LL" || ctx.shorty.starts_with("LL") {
                 let obj_id = ctx.arg(0);
                 if obj_id == 0 {
@@ -1508,47 +1743,59 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         }
                     }
                 }
+
                 if let Ok(res_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, "toString", &[]) {
                     return Some(ctx.ok_val(res_id));
                 }
             }
+
             let text = format_arg(ctx.vm, ctx.shorty, ctx.args);
             let id = ctx.vm.heap.alloc_string_owned(text);
+
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/String", "toString") => {
             let this_id = ctx.this();
             Some(ctx.ok_val(this_id as u64))
         }
+
         ("java/lang/String", "intern") => {
             let id = ctx.vm.intern_string_id(ctx.this());
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/String", "format") => {
             let (fmt_id, varargs_id) = if ctx.args.len() >= 3 && ctx.vm.heap.get_string(ctx.args[0]).is_none() {
                 (ctx.args[1], ctx.args[2])
             } else {
                 (ctx.args[0], ctx.args.get(1).copied().unwrap_or(0))
             };
+
             let fmt_str = ctx.vm.heap.get_string(fmt_id).unwrap_or("").to_string();
             let mut fmt_args: Vec<FmtArg> = Vec::new();
+
             if let Some(DalvikObject::Array { data: ArrayData::Object(obj_ids), .. }) = ctx.vm.heap.get(varargs_id) {
                 let ids = obj_ids.clone();
                 for oid in ids {
                     fmt_args.push(classify_format_arg(ctx.vm, oid));
                 }
             }
+
             let formatted = match java_format(&fmt_str, &fmt_args) {
                 Ok(f) => f,
                 Err(e) => return Some(Err(e)),
             };
+
             let id = ctx.vm.heap.alloc_string_owned(formatted);
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/String", "codePointBefore") => {
             let this_id = ctx.arg(0);
             let index = ctx.arg(1) as i32;
             let units: Vec<u16> = ctx.vm.heap.get_string(this_id).map(|s| s.encode_utf16().collect()).unwrap_or_default();
+
             if index < 1 || index as usize > units.len() {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", index)));
             }
@@ -1558,55 +1805,70 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 units[i - 1] as u32
             };
+
             Some(ctx.ok_val(cp as u64))
         }
+
         ("java/lang/String", "codePointCount") => {
             let this_id = ctx.arg(0);
             let begin = ctx.arg(1) as i32;
             let end = ctx.arg(2) as i32;
             let units: Vec<u16> = ctx.vm.heap.get_string(this_id).map(|s| s.encode_utf16().collect()).unwrap_or_default();
+
             if begin < 0 || end as usize > units.len() || begin > end {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: begin {}, end {}, length {}", begin, end, units.len())));
             }
             let mut count = 0u32;
             let mut i = begin as usize;
+
             while i < end as usize {
                 if is_high_surrogate(units[i]) && i + 1 < end as usize && is_low_surrogate(units[i + 1]) {
                     i += 1;
                 }
+
                 count += 1;
                 i += 1;
             }
+
             Some(ctx.ok_val(count as u64))
         }
+
         ("java/lang/String", "offsetByCodePoints") => {
             let this_id = ctx.arg(0);
             let index = ctx.arg(1) as i32;
             let offset = ctx.arg(2) as i32;
             let units: Vec<u16> = ctx.vm.heap.get_string(this_id).map(|s| s.encode_utf16().collect()).unwrap_or_default();
+
             match offset_by_code_points(&units, index, offset) {
                 Ok(pos) => Some(ctx.ok_val(pos as u64)),
                 Err(()) => Some(Err("java.lang.IndexOutOfBoundsException".to_string())),
             }
         }
+
         ("java/lang/String", "length") => {
             let this_id = ctx.arg(0);
             let len = ctx.vm.heap.get_string(this_id).map(|s| s.encode_utf16().count()).unwrap_or(0);
+
             Some(ctx.ok_val(len as u64))
         }
+
         ("java/lang/String", "charAt") => {
             let this_id = ctx.arg(0);
             let idx = ctx.arg(1) as i32;
             let units: Vec<u16> = ctx.vm.heap.get_string(this_id).map(|s| s.encode_utf16().collect()).unwrap_or_default();
+
             if idx < 0 || idx as usize >= units.len() {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx)));
             }
+
             Some(ctx.ok_val(units[idx as usize] as u64))
         }
+
         ("java/lang/String", "codePointAt") => {
             let this_id = ctx.arg(0);
             let idx = ctx.arg(1) as i32;
             let units: Vec<u16> = ctx.vm.heap.get_string(this_id).map(|s| s.encode_utf16().collect()).unwrap_or_default();
+
             if idx < 0 || idx as usize >= units.len() {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx)));
             }
@@ -1615,8 +1877,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let cp = 0x10000 + (((first as u32 - 0xD800) << 10) | (units[idx as usize + 1] as u32 - 0xDC00));
                 return Some(ctx.ok_val(cp as u64));
             }
+
             Some(ctx.ok_val(first as u64))
         }
+
         ("java/lang/String", "equals") => {
             let a_id = ctx.arg(0);
             let b_id = ctx.arg(1);
@@ -1624,22 +1888,29 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 (Some(a), Some(b)) => a == b,
                 _ => false,
             };
+
             Some(ctx.ok_bool(eq))
         }
+
         ("java/lang/String", "hashCode") => {
             let this_id = ctx.arg(0);
             let h = match ctx.vm.heap.get_string(this_id) {
                 Some(s) => {
                     let mut hash: i32 = 0;
+
                     for ch in s.encode_utf16() {
                         hash = hash.wrapping_mul(31).wrapping_add(ch as i32);
                     }
+
                     hash as u32
                 }
+
                 None => 0,
             };
+
             Some(ctx.ok_val(h as u64))
         }
+
         ("java/lang/String", "isEmpty") => {
             let this_id = ctx.arg(0);
             let empty = ctx
@@ -1650,6 +1921,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 .unwrap_or(true);
             Some(ctx.ok_bool(empty))
         }
+
         ("java/lang/String", "startsWith") => {
             let this_id = ctx.arg(0);
             let prefix_id = ctx.arg(1);
@@ -1660,8 +1932,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 (Some(s), Some(pre)) => s.starts_with(pre),
                 _ => false,
             };
+
             Some(ctx.ok_bool(matches))
         }
+
         ("java/lang/String", "regionMatches") => {
             let this_id = ctx.arg(0);
             let (ignore_case, toffset, other_id, ooffset, len) = if ctx.args.len() >= 6 {
@@ -1669,11 +1943,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 (false, ctx.arg(1) as i64, ctx.arg(2), ctx.arg(3) as i64, ctx.arg(4) as i64)
             };
+
             let a: Vec<u16> = ctx.vm.heap.get_string(this_id).map(|s| s.encode_utf16().collect()).unwrap_or_default();
             let b: Vec<u16> = ctx.vm.heap.get_string(other_id).map(|s| s.encode_utf16().collect()).unwrap_or_default();
             let mut matches = false;
+
             if toffset >= 0 && ooffset >= 0 && len >= 0 && toffset + len <= a.len() as i64 && ooffset + len <= b.len() as i64 {
                 matches = true;
+
                 for k in 0..len as usize {
                     let ca = a[toffset as usize + k];
                     let cb = b[ooffset as usize + k];
@@ -1684,20 +1961,24 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         matches = false;
                         break;
                     }
+
                     let fa = char::from_u32(ca as u32);
                     let fb = char::from_u32(cb as u32);
                     let eq = match (fa, fb) {
                         (Some(x), Some(y)) => x.to_uppercase().to_string() == y.to_uppercase().to_string() || x.to_lowercase().to_string() == y.to_lowercase().to_string(),
                         _ => false,
                     };
+
                     if !eq {
                         matches = false;
                         break;
                     }
                 }
             }
+
             Some(ctx.ok_bool(matches))
         }
+
         ("java/lang/String", "endsWith") => {
             let this_id = ctx.arg(0);
             let suffix_id = ctx.arg(1);
@@ -1708,12 +1989,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 (Some(s), Some(suf)) => s.ends_with(suf),
                 _ => false,
             };
+
             Some(ctx.ok_bool(matches))
         }
+
         ("java/lang/String", "substring") => {
             let this_id = ctx.arg(0);
             let start = ctx.arg(1) as i32;
             let src = ctx.vm.heap.get_string(this_id).unwrap_or("");
+
             if src.is_ascii() {
                 let len = src.len() as i32;
                 let end = if ctx.args.len() > 2 { ctx.arg(2) as i32 } else { len };
@@ -1722,8 +2006,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
                 let sub = src[start as usize..end as usize].to_string();
                 let id = ctx.vm.heap.alloc_string_owned(sub);
+
                 return Some(ctx.ok_val(id as u64));
             }
+
             let units: Vec<u16> = src.encode_utf16().collect();
             let end = if ctx.args.len() > 2 { ctx.arg(2) as i32 } else { units.len() as i32 };
             if start < 0 || end > units.len() as i32 || start > end {
@@ -1731,8 +2017,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             let sub = String::from_utf16_lossy(&units[start as usize..end as usize]);
             let id = ctx.vm.heap.alloc_string_owned(sub);
+
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/String", "getBytes") => {
             let this_id = ctx.arg(0);
             let bytes = to_i8_vec(ctx.vm.heap.get_string(this_id).unwrap_or("").as_bytes());
@@ -1740,8 +2028,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(bytes),
             });
+
             Some(ctx.ok_val(arr_id as u64))
         }
+
         ("java/lang/String", "trim") => {
             let this_id = ctx.arg(0);
             let trimmed = ctx
@@ -1751,26 +2041,34 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 .map(|s| s.trim().to_string())
                 .unwrap_or_default();
             let id = ctx.vm.heap.alloc_string_owned(trimmed);
+
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/String", "strip") => {
             let this_id = ctx.arg(0);
             let out = ctx.vm.heap.get_string(this_id).map(|s| s.trim_matches(|c: char| c.is_whitespace()).to_string()).unwrap_or_default();
             let id = ctx.vm.heap.alloc_string_owned(out);
+
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/String", "stripLeading") => {
             let this_id = ctx.arg(0);
             let out = ctx.vm.heap.get_string(this_id).map(|s| s.trim_start_matches(|c: char| c.is_whitespace()).to_string()).unwrap_or_default();
             let id = ctx.vm.heap.alloc_string_owned(out);
+
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/String", "stripTrailing") => {
             let this_id = ctx.arg(0);
             let out = ctx.vm.heap.get_string(this_id).map(|s| s.trim_end_matches(|c: char| c.is_whitespace()).to_string()).unwrap_or_default();
             let id = ctx.vm.heap.alloc_string_owned(out);
+
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/String", "concat") => {
             let this_id = ctx.arg(0);
             let other_id = ctx.arg(1);
@@ -1780,8 +2078,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let base = ctx.vm.heap.get_string(this_id).unwrap_or("").to_string();
             let other = ctx.vm.heap.get_string(other_id).unwrap_or("");
             let id = ctx.vm.heap.alloc_string_owned(format!("{}{}", base, other));
+
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/String", "toLowerCase") => {
             let this_id = ctx.arg(0);
             let lower = ctx
@@ -1791,8 +2091,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 .map(|s| s.to_lowercase())
                 .unwrap_or_default();
             let id = ctx.vm.heap.alloc_string_owned(lower);
+
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/String", "toUpperCase") => {
             let this_id = ctx.arg(0);
             let upper = ctx
@@ -1802,12 +2104,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 .map(|s| s.to_uppercase())
                 .unwrap_or_default();
             let id = ctx.vm.heap.alloc_string_owned(upper);
+
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/String", "replace") => {
             let this_id = ctx.arg(0);
             let from_id = ctx.arg(1);
             let to_id = ctx.arg(2);
+
             let res = if let Some(s) = ctx.vm.heap.get_string(this_id) {
                 let is_char_overload = ctx.shorty.chars().nth(2) == Some('C');
                 let from_str = if is_char_overload {
@@ -1815,6 +2120,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 } else {
                     ctx.vm.heap.get_string(from_id).unwrap_or("").to_string()
                 };
+
                 let to_str = if is_char_overload {
                     char::from_u32(to_id).map(|c| c.to_string()).unwrap_or_default()
                 } else {
@@ -1824,9 +2130,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 String::new()
             };
+
             let id = ctx.vm.heap.alloc_string_owned(res);
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/String", "replaceAll") => {
             let this_id = ctx.arg(0);
             let pattern_id = ctx.arg(1);
@@ -1838,20 +2146,24 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 (Some(s), Some(pattern)) => (s.to_string(), pattern.to_string()),
                 _ => return Some(ctx.ok_val(0)),
             };
+
             let replacement = ctx.vm.heap.get_string(replacement_id).unwrap_or("").to_string();
             let translated = crate::native::common::java_regex_translate(&pattern);
             let re = match regex::Regex::new(&translated) {
                 Ok(re) => re,
                 Err(e) => return Some(Err(format!("java.util.regex.PatternSyntaxException: {}", e))),
             };
+
             match crate::native::common::regex_replace_java(&re, &s, &replacement, false) {
                 Ok(res) => {
                     let id = ctx.vm.heap.alloc_string_owned(res);
                     Some(ctx.ok_val(id as u64))
                 }
+
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/lang/String", "replaceFirst") => {
             let this_id = ctx.arg(0);
             let pattern_id = ctx.arg(1);
@@ -1863,20 +2175,24 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 (Some(s), Some(pattern)) => (s.to_string(), pattern.to_string()),
                 _ => return Some(ctx.ok_val(0)),
             };
+
             let replacement = ctx.vm.heap.get_string(replacement_id).unwrap_or("").to_string();
             let translated = crate::native::common::java_regex_translate(&pattern);
             let re = match regex::Regex::new(&translated) {
                 Ok(re) => re,
                 Err(e) => return Some(Err(format!("java.util.regex.PatternSyntaxException: {}", e))),
             };
+
             match crate::native::common::regex_replace_java(&re, &s, &replacement, true) {
                 Ok(res) => {
                     let id = ctx.vm.heap.alloc_string_owned(res);
                     Some(ctx.ok_val(id as u64))
                 }
+
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/lang/String", "indexOf") => {
             let this_id = ctx.arg(0);
             let target_id = ctx.arg(1);
@@ -1894,13 +2210,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     char::from_u32(target_id).map(|c| c.to_string()).unwrap_or_default(),
                 )
             };
+
             let idx = if start_pos <= s.len() {
                 s[start_pos..].find(sub.as_ref()).map(|i| (i + start_pos) as i32).unwrap_or(-1)
             } else {
                 -1
             };
+
             Some(ctx.ok_val(idx as u32 as u64))
         }
+
         ("java/lang/String", "lastIndexOf") => {
             let this_id = ctx.arg(0);
             let target_id = ctx.arg(1);
@@ -1917,16 +2236,20 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     char::from_u32(target_id).map(|c| c.to_string()).unwrap_or_default(),
                 )
             };
+
             let idx = s.rfind(sub.as_ref()).map(|i| i as i32).unwrap_or(-1);
             Some(ctx.ok_val(idx as u32 as u64))
         }
+
         ("java/lang/String", "contains") => {
             let this_id = ctx.arg(0);
             let target_id = ctx.arg(1);
             let s = ctx.vm.heap.get_string(this_id).unwrap_or("");
             let target = ctx.vm.heap.get_string(target_id).unwrap_or("");
+
             Some(ctx.ok_bool(s.contains(target)))
         }
+
         ("java/lang/String", "equalsIgnoreCase") => {
             let a_id = ctx.arg(0);
             let b_id = ctx.arg(1);
@@ -1934,8 +2257,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
                 _ => false,
             };
+
             Some(ctx.ok_bool(eq))
         }
+
         ("java/lang/String", "compareTo") => {
             let a_id = ctx.arg(0);
             let b_id = ctx.arg(1);
@@ -1943,19 +2268,23 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 (Some(a), Some(b)) => a.cmp(b) as i32,
                 _ => 0,
             };
+
             Some(ctx.ok_val(cmp as u32 as u64))
         }
+
         ("java/lang/String", "matches") => {
             let this_id = ctx.arg(0);
             let regex_id = ctx.arg(1);
             let s = ctx.vm.heap.get_string(this_id).unwrap_or("");
             let re_str = ctx.vm.heap.get_string(regex_id).unwrap_or("");
             let anchored = format!("^(?:{})$", crate::native::common::java_regex_translate(re_str));
+
             match regex::Regex::new(&anchored) {
                 Ok(re) => Some(ctx.ok_bool(re.is_match(s))),
                 Err(e) => Some(Err(format!("java.util.regex.PatternSyntaxException: {}", e))),
             }
         }
+
         ("java/lang/String", "split") => {
             let this_id = ctx.arg(0);
             let delim_id = ctx.arg(1);
@@ -1975,21 +2304,27 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             list.pop();
                         }
                     }
+
                     list
                 }
             } else {
                 s.split(delim).map(|p| p.to_string()).collect()
             };
+
             let mut obj_ids = Vec::with_capacity(parts.len());
+
             for p in &parts {
                 obj_ids.push(ctx.vm.heap.alloc_string(p));
             }
+
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("Ljava/lang/String;"),
                 data: ArrayData::Object(obj_ids),
             });
+
             Some(ctx.ok_val(arr_id as u64))
         }
+
         ("java/lang/String", "toCharArray") => {
             let this_id = ctx.arg(0);
             let s = ctx.vm.heap.get_string(this_id).unwrap_or("");
@@ -1998,8 +2333,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 element_type: crate::vm::intern_class_name("C"),
                 data: ArrayData::Char(chars),
             });
+
             Some(ctx.ok_val(arr_id as u64))
         }
+
         _ => None,
     }
 }

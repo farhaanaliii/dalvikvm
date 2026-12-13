@@ -33,6 +33,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
     match (clean, ctx.method) {
         ("java/lang/Object", "<init>") | ("java/lang/Object", "<clinit>") => Some(ctx.ok_void()),
+
         ("java/lang/Package", "getName") => {
             let this_id = ctx.arg(0);
             let name_id = match ctx.vm.heap.get(this_id) {
@@ -41,28 +42,36 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
                 _ => 0,
             };
+
             Some(ctx.ok_val(name_id as u64))
         }
+
         ("java/lang/Package", "getPackage") => {
             let mut fields = crate::fast_hash::FastHashMap::default();
             if let Some(&name_id) = ctx.args.first() {
                 fields.insert("name".to_string(), name_id);
             }
+
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/Package;"),
                 fields: fields.into(),
             });
+
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/Object", "hashCode") => {
             let this_id = ctx.arg(0);
             Some(ctx.ok_val(this_id as u64))
         }
+
         ("java/lang/Object", "equals") | ("java/lang/Class", "equals") => {
             let a = ctx.arg(0);
             let b = ctx.arg(1);
+
             Some(ctx.ok_bool(a == b))
         }
+
         ("java/lang/Object", "getClass") => {
             let this_id = ctx.arg(0);
             let class_str = match ctx.vm.heap.get(this_id) {
@@ -71,9 +80,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(DalvikObject::Array { element_type, .. }) => crate::vm::intern_class_name(&format!("[{}", element_type)),
                 _ => crate::vm::intern_class_name("Ljava/lang/Object;"),
             };
+
             let id = ctx.vm.get_or_create_class_object(&class_str);
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/Object", "toString") => {
             let this_id = ctx.arg(0);
             let class_name = match ctx.vm.heap.get(this_id) {
@@ -87,10 +98,13 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(DalvikObject::Class(_)) => "java.lang.Class".to_string(),
                 _ => "java.lang.Object".to_string(),
             };
+
             let s = format!("{}@{:x}", class_name, this_id);
             let id = ctx.vm.heap.alloc_string(&s);
+
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/Class", "toString") => {
             let this_id = ctx.arg(0);
             let name = match ctx.vm.heap.get(this_id) {
@@ -102,10 +116,13 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
                 _ => "java.lang.Object".to_string(),
             };
+
             let s = format!("class {}", name);
             let id = ctx.vm.heap.alloc_string(&s);
+
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/Object", "clone") => {
             let this_id = ctx.arg(0);
             if this_id == 0 {
@@ -115,25 +132,32 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(obj) => obj.clone(),
                 None => return Some(Err("NullPointerException in clone".to_string())),
             };
+
             let builder_value = match &cloned {
                 DalvikObject::Instance { class_name, fields }
                     if &**class_name == "Ljava/lang/StringBuilder;" || &**class_name == "Ljava/lang/StringBuffer;" =>
                 {
                     fields.get("value").copied().unwrap_or(0)
                 }
+
                 _ => 0,
             };
+
             let new_id = ctx.vm.heap.alloc(cloned);
             ctx.vm.heap.clone_slots(this_id, new_id);
+
             if builder_value != 0 {
                 let text = ctx.vm.heap.get_string(builder_value).unwrap_or("").to_string();
                 let copy_id = ctx.vm.heap.alloc_string(&text);
+
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(new_id) {
                     fields.insert("value".to_string(), copy_id);
                 }
             }
+
             Some(ctx.ok_val(new_id as u64))
         }
+
         ("java/lang/ref/Reference", "<init>")
         | ("java/lang/ref/WeakReference", "<init>")
         | ("java/lang/ref/SoftReference", "<init>")
@@ -141,17 +165,21 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let referent = ctx.arg(1);
             let queue = ctx.arg(2);
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("referent".to_string(), referent);
                 fields.insert("queue".to_string(), queue);
                 fields.insert("enqueued".to_string(), 0);
             }
+
             ctx.vm.heap.set_object_flag(this_id, 8);
             if !ctx.vm.weak_refs.contains(&this_id) {
                 ctx.vm.weak_refs.push(this_id);
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/lang/ref/Reference", "get")
         | ("java/lang/ref/WeakReference", "get")
         | ("java/lang/ref/SoftReference", "get") => {
@@ -162,9 +190,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
                 _ => 0,
             };
+
             Some(ctx.ok_val(referent as u64))
         }
+
         ("java/lang/ref/PhantomReference", "get") => Some(ctx.ok_val(0)),
+
         ("java/lang/ref/Reference", "clear")
         | ("java/lang/ref/WeakReference", "clear")
         | ("java/lang/ref/SoftReference", "clear")
@@ -173,8 +204,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("referent".to_string(), 0);
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/lang/ref/Reference", "enqueue")
         | ("java/lang/ref/WeakReference", "enqueue")
         | ("java/lang/ref/SoftReference", "enqueue")
@@ -187,6 +220,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 ),
                 _ => (0, 0),
             };
+
             if queue == 0 || enqueued != 0 {
                 return Some(ctx.ok_bool(false));
             }
@@ -195,12 +229,15 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 fields.insert(format!("queue_{}", count), this_id);
                 fields.insert("queue_count".to_string(), count + 1);
             }
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("enqueued".to_string(), 1);
                 fields.insert("referent".to_string(), 0);
             }
+
             Some(ctx.ok_bool(true))
         }
+
         ("java/lang/ref/Reference", "isEnqueued")
         | ("java/lang/ref/WeakReference", "isEnqueued")
         | ("java/lang/ref/SoftReference", "isEnqueued")
@@ -212,26 +249,34 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
                 _ => 0,
             };
+
             Some(ctx.ok_bool(enqueued != 0))
         }
+
         ("java/lang/ref/ReferenceQueue", "<init>") => Some(ctx.ok_void()),
+
         ("java/lang/ref/ReferenceQueue", "poll")
         | ("java/lang/ref/ReferenceQueue", "remove") => {
             let this_id = ctx.this();
             let mut result = 0;
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 let count = fields.get("queue_count").copied().unwrap_or(0);
                 if count > 0 {
                     result = fields.get("queue_0").copied().unwrap_or(0);
+
                     for i in 1..count {
                         let next = fields.get(&format!("queue_{}", i)).copied().unwrap_or(0);
                         fields.insert(format!("queue_{}", i - 1), next);
                     }
+
                     fields.insert("queue_count".to_string(), count - 1);
                 }
             }
+
             Some(ctx.ok_val(result as u64))
         }
+
         ("java/lang/Object", "wait") => {
             let this_id = ctx.this();
             if this_id == 0 {
@@ -246,6 +291,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             } else {
                 (ctx.arg_u64(1) as i64, ctx.arg(3))
             };
+
             if timeout < 0 {
                 return Some(Err("java.lang.IllegalArgumentException: timeout value is negative".to_string()));
             }
@@ -253,6 +299,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 return Some(Err("java.lang.IllegalArgumentException: nanosecond timeout value out of range".to_string()));
             }
             let cur_thread = current_thread_id(ctx.vm);
+
             if cur_thread != 0 {
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(cur_thread) {
                     if fields.get("interrupted") == Some(&1) {
@@ -261,6 +308,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     }
                 }
             }
+
             let held = ctx.vm.release_monitors();
             if timeout > 0 || nanos > 0 {
                 crate::threading::sleep_releasing(
@@ -270,14 +318,17 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             } else {
                 crate::threading::yield_releasing();
             }
+
             ctx.vm.reacquire_monitors(held);
             Some(ctx.ok_void())
         }
+
         ("java/lang/Object", "notify") | ("java/lang/Object", "notifyAll") => {
             let this_id = ctx.this();
             if this_id == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
+
             Some(ctx.ok_void())
         }
 
@@ -300,19 +351,23 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                             "D" => "double".to_string(),
                             _ => elem,
                         };
+
                         format!("{}{}", elem, "[]".repeat(dims))
                     } else {
                         desc.replace('/', ".")
                     }
                 }
+
                 Some(DalvikObject::Class(desc)) => {
                     clean_class_name(desc).replace('/', ".")
                 }
                 _ => "java.lang.Object".to_string(),
             };
+
             let id = ctx.vm.heap.alloc_string(&name);
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/Class", "getPackage") => {
             let this_id = ctx.arg(0);
             let pkg_name = match ctx.vm.heap.get(this_id) {
@@ -325,6 +380,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
                 _ => String::new(),
             };
+
             let name_id = ctx.vm.heap.alloc_string(&pkg_name);
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("name".to_string(), name_id);
@@ -332,8 +388,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 class_name: crate::vm::intern_class_name("Ljava/lang/Package;"),
                 fields: fields.into(),
             });
+
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/Class", "getMethod") | ("java/lang/Class", "getDeclaredMethod") => {
             let class_id = ctx.arg(0);
             let name_id = ctx.arg(1);
@@ -342,24 +400,30 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => String::new(),
             };
+
             let want_params: Option<Vec<String>> = match ctx.vm.heap.get(ctx.arg(2)) {
                 Some(DalvikObject::Array { data: ArrayData::Object(elems), .. }) => {
                     let mut v = Vec::new();
+
                     for &cid in elems {
                         match ctx.vm.heap.get(cid) {
                             Some(DalvikObject::Class(d)) => v.push(d.clone()),
                             _ => v.push(String::new()),
                         }
                     }
+
                     Some(v)
                 }
+
                 _ => None,
             };
+
             let mut ret_desc = "V".to_string();
             let mut param_types = Vec::new();
             let mut access_flags = 0x0001;
             let mut name_matches = 0usize;
             let mut exact_found = false;
+
             for dex in &ctx.vm.dex_files {
                 if let Some(def) = dex.find_class(&class_desc) {
                     for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
@@ -371,12 +435,15 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                                     Some(want) => *want == cand_params,
                                     None => !exact_found && param_types.is_empty() && name_matches == 1,
                                 };
+
                                 if is_exact {
                                     exact_found = true;
                                     access_flags = m.access_flags;
+
                                     if let Some(rtype) = dex.get_type_name(proto.return_type_idx) {
                                         ret_desc = rtype.to_string();
                                     }
+
                                     param_types = cand_params.iter().map(|ptype| ctx.vm.heap.get_or_create_class_object(ptype)).collect();
                                     if want_params.is_some() {
                                         break;
@@ -385,9 +452,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                             }
                         }
                     }
+
                     break;
                 }
             }
+
             if want_params.is_some() && name_matches > 0 && !exact_found {
                 return Some(Err("java.lang.NoSuchMethodException".to_string()));
             }
@@ -396,38 +465,47 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 element_type: crate::vm::intern_class_name("Ljava/lang/Class;"),
                 data: ArrayData::Object(param_types),
             });
+
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("name".to_string(), name_id);
             fields.insert("declaringClass".to_string(), class_id);
             fields.insert("returnType".to_string(), ret_id);
             fields.insert("parameterTypes".to_string(), param_arr);
             fields.insert("modifiers".to_string(), access_flags);
+
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/reflect/Method;"),
                 fields: fields.into(),
             });
+
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/Class", "getSimpleName") => {
             let this_id = ctx.arg(0);
             let name = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Class(desc)) => simple_name_for_desc(desc),
                 _ => "Object".to_string(),
             };
+
             let id = ctx.vm.heap.alloc_string(&name);
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/Class", "getClassLoader") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/ClassLoader;"),
                 fields: crate::fast_hash::FastHashMap::default().into(),
             });
+
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/Class", "getResource")
         | ("java/lang/ClassLoader", "getResource") => {
             Some(ctx.ok_val(0))
         }
+
         ("java/lang/Class", "getResourceAsStream")
         | ("java/lang/ClassLoader", "getResourceAsStream")
         | ("java/lang/ClassLoader", "getSystemResourceAsStream") => {
@@ -435,6 +513,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = if is_static_sys { 0 } else { ctx.arg(0) };
             let name_id = if is_static_sys { ctx.arg(0) } else { ctx.arg(1) };
             let name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
+
             if name.is_empty() {
                 return Some(ctx.ok_val(0));
             }
@@ -452,6 +531,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 } else {
                     "".to_string()
                 };
+
                 let clean_cn = clean_class_name(&class_name).replace('.', "/");
                 if let Some(idx) = clean_cn.rfind('/') {
                     format!("{}/{}", &clean_cn[..idx], name)
@@ -468,6 +548,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         found_bytes = Some(buf);
                         break;
                     }
+
                     if let Some(mut archive) = ctx.vm.open_zip_archive(entry) {
                         let clean_res = res_path.replace('\\', "/");
                         if let Ok(mut zf) = archive.by_name(&clean_res) {
@@ -492,6 +573,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                             }
                         }
                     }
+
                     let disk_path = std::path::Path::new(entry).join(&res_path);
                     if disk_path.exists() {
                         if let Ok(data) = std::fs::read(disk_path) {
@@ -501,6 +583,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     }
                 }
             }
+
             if found_bytes.is_none() {
                 let p = std::path::Path::new(&res_path);
                 if p.exists() {
@@ -509,6 +592,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     }
                 }
             }
+
             if found_bytes.is_none() {
                 found_bytes = get_embedded_resource(&res_path).map(|b| b.to_vec());
             }
@@ -519,36 +603,46 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     element_type: crate::vm::intern_class_name("B"),
                     data: ArrayData::Byte(to_i8_vec(&bytes)),
                 });
+
                 let mut stream_fields = crate::fast_hash::FastHashMap::default();
                 stream_fields.insert("buf".to_string(), arr_id);
                 stream_fields.insert("pos".to_string(), 0);
                 stream_fields.insert("count".to_string(), len as u32);
+
                 let stream_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: crate::vm::intern_class_name("Ljava/io/ByteArrayInputStream;"),
                     fields: stream_fields.into(),
                 });
+
                 return Some(ctx.ok_val(stream_id as u64));
             }
+
             Some(ctx.ok_val(0))
         }
+
         ("java/lang/Class", "desiredAssertionStatus") => Some(ctx.ok_val(0)),
+
         ("java/lang/Class", "forName") => {
             let name_id = ctx.arg(0);
             let name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
             let desc = format!("L{};", name.replace('.', "/"));
             let exists = name.starts_with('[') || crate::native::is_native_class(&desc) || ctx.vm.dex_files.iter().any(|dex| dex.find_class(&desc).is_some());
+
             if !exists {
                 return Some(Err(format!("java.lang.ClassNotFoundException: {}", name)));
             }
             let id = ctx.vm.get_or_create_class_object(&desc);
+
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/Class", "getComponentType") => {
             let this_id = ctx.arg(0);
             let comp_type = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Class(desc)) if desc.starts_with('[') => desc[1..].to_string(),
                 _ => "".to_string(),
             };
+
             if comp_type.is_empty() {
                 Some(ctx.ok_val(0))
             } else {
@@ -556,14 +650,17 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(ctx.ok_val(id as u64))
             }
         }
+
         ("java/lang/Class", "isArray") => {
             let this_id = ctx.arg(0);
             let is_arr = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Class(desc)) => desc.starts_with('['),
                 _ => false,
             };
+
             Some(ctx.ok_bool(is_arr))
         }
+
         ("java/lang/Class", "isInstance") => {
             let class_id = ctx.this();
             let obj_id = ctx.arg(1);
@@ -571,11 +668,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => return Some(ctx.ok_val(0)),
             };
+
             if obj_id == 0 || is_primitive_desc(&target_desc) {
                 return Some(ctx.ok_val(0));
             }
+
             Some(ctx.ok_bool(crate::interp::is_instance_of(ctx.vm, obj_id, &target_desc)))
         }
+
         ("java/lang/Class", "isAssignableFrom") => {
             let class_id = ctx.this();
             let other_id = ctx.arg(1);
@@ -583,12 +683,15 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => return Some(ctx.ok_val(0)),
             };
+
             let from_desc = match ctx.vm.heap.get(other_id) {
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => return Some(ctx.ok_val(0)),
             };
+
             Some(ctx.ok_bool(class_assignable(ctx.vm, &from_desc, &to_desc)))
         }
+
         ("java/lang/Class", "getField") | ("java/lang/Class", "getDeclaredField") => {
             let class_id = ctx.this();
             let name_id = ctx.arg(1);
@@ -597,10 +700,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => String::new(),
             };
+
             let _ = crate::interp::ensure_class_initialized(ctx.vm, &class_desc);
             let mut access_flags = 0x0001;
             let mut type_desc = "Ljava/lang/Object;".to_string();
             let mut field_sig: Option<String> = None;
+
             for dex in &ctx.vm.dex_files {
                 if let Some(def) = dex.find_class(&class_desc) {
                     for f in def.instance_fields.iter().chain(def.static_fields.iter()) {
@@ -613,14 +718,18 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                             }
                         }
                     }
+
                     break;
                 }
             }
+
             let type_id = ctx.vm.get_or_create_class_object(&type_desc);
+
             let generic_type_id = if let Some(ref sig) = field_sig {
                 let formatted = annotation::sig_to_type_name(sig);
                 let tn_id = ctx.vm.heap.alloc_string(&formatted);
                 let mut pfields = crate::fast_hash::FastHashMap::default();
+
                 pfields.insert("typeName".to_string(), tn_id);
                 pfields.insert("rawType".to_string(), type_id);
                 ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -630,18 +739,22 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             } else {
                 type_id
             };
+
             let mut f_fields = crate::fast_hash::FastHashMap::default();
             f_fields.insert("name".to_string(), name_id);
             f_fields.insert("declaringClass".to_string(), class_id);
             f_fields.insert("type".to_string(), type_id);
             f_fields.insert("genericType".to_string(), generic_type_id);
             f_fields.insert("modifiers".to_string(), access_flags);
+
             let fid = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/reflect/Field;"),
                 fields: f_fields.into(),
             });
+
             Some(ctx.ok_val(fid as u64))
         }
+
         ("java/lang/Class", "getFields") | ("java/lang/Class", "getDeclaredFields") => {
             let class_id = ctx.this();
             let is_declared = ctx.method == "getDeclaredFields";
@@ -649,8 +762,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => String::new(),
             };
+
             let _ = crate::interp::ensure_class_initialized(ctx.vm, &class_desc);
             let mut field_ids = Vec::new();
+
             for dex in &ctx.vm.dex_files {
                 if let Some(def) = dex.find_class(&class_desc) {
                     for f in def.instance_fields.iter().chain(def.static_fields.iter()) {
@@ -662,10 +777,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                             let type_id =
                                 ctx.vm.heap.get_or_create_class_object(type_name);
                             let field_sig = annotation::get_field_signature(def, fname);
+
                             let generic_type_id = if let Some(ref sig) = field_sig {
                                 let formatted = annotation::sig_to_type_name(sig);
                                 let tn_id = ctx.vm.heap.alloc_string(&formatted);
                                 let mut pfields = crate::fast_hash::FastHashMap::default();
+
                                 pfields.insert("typeName".to_string(), tn_id);
                                 pfields.insert("rawType".to_string(), type_id);
                                 ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -675,33 +792,41 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                             } else {
                                 type_id
                             };
+
                             let mut f_fields = crate::fast_hash::FastHashMap::default();
                             f_fields.insert("name".to_string(), name_id);
                             f_fields.insert("declaringClass".to_string(), class_id);
                             f_fields.insert("type".to_string(), type_id);
                             f_fields.insert("genericType".to_string(), generic_type_id);
                             f_fields.insert("modifiers".to_string(), f.access_flags);
+
                             let fid = ctx.vm.heap.alloc(DalvikObject::Instance {
                                 class_name: crate::vm::intern_class_name("Ljava/lang/reflect/Field;"),
                                 fields: f_fields.into(),
                             });
+
                             field_ids.push(fid);
                         }
                     }
+
                     break;
                 }
             }
+
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("Ljava/lang/reflect/Field;"),
                 data: ArrayData::Object(field_ids),
             });
+
             Some(ctx.ok_val(arr_id as u64))
         }
+
         ("java/lang/Class", "getConstructor") | ("java/lang/Class", "getDeclaredConstructor") => {
             let class_id = ctx.this();
             let mut c_fields = crate::fast_hash::FastHashMap::default();
             c_fields.insert("declaringClass".to_string(), class_id);
             c_fields.insert("modifiers".to_string(), 0x0001);
+
             if let Some(&param_arr_id) = ctx.args.get(1) {
                 c_fields.insert("parameterTypes".to_string(), param_arr_id);
             } else {
@@ -709,14 +834,18 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     element_type: crate::vm::intern_class_name("Ljava/lang/Class;"),
                     data: ArrayData::Object(Vec::new()),
                 });
+
                 c_fields.insert("parameterTypes".to_string(), empty_arr);
             }
+
             let cid = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/reflect/Constructor;"),
                 fields: c_fields.into(),
             });
+
             Some(ctx.ok_val(cid as u64))
         }
+
         ("java/lang/Class", "getConstructors")
         | ("java/lang/Class", "getDeclaredConstructors") => {
             let class_id = ctx.this();
@@ -724,8 +853,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => String::new(),
             };
+
             let mut ctor_ids = Vec::new();
             let mut found_any = false;
+
             for dex in &ctx.vm.dex_files {
                 if let Some(def) = dex.find_class(&class_desc) {
                     for m in def.direct_methods.iter() {
@@ -733,6 +864,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                             if name == "<init>" {
                                 found_any = true;
                                 let mut param_class_ids = Vec::new();
+
                                 for &pidx in &proto.parameters {
                                     if let Some(ptype) = dex.get_type_name(pidx as u32) {
                                         param_class_ids.push(
@@ -740,46 +872,58 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                                         );
                                     }
                                 }
+
                                 let param_arr = ctx.vm.heap.alloc(DalvikObject::Array {
                                     element_type: crate::vm::intern_class_name("Ljava/lang/Class;"),
                                     data: ArrayData::Object(param_class_ids),
                                 });
+
                                 let mut c_fields = crate::fast_hash::FastHashMap::default();
                                 c_fields.insert("declaringClass".to_string(), class_id);
                                 c_fields.insert("modifiers".to_string(), m.access_flags);
                                 c_fields.insert("parameterTypes".to_string(), param_arr);
+
                                 let cid = ctx.vm.heap.alloc(DalvikObject::Instance {
                                     class_name: crate::vm::intern_class_name("Ljava/lang/reflect/Constructor;"),
                                     fields: c_fields.into(),
                                 });
+
                                 ctor_ids.push(cid);
                             }
                         }
                     }
+
                     break;
                 }
             }
+
             if !found_any {
                 let empty_arr = ctx.vm.heap.alloc(DalvikObject::Array {
                     element_type: crate::vm::intern_class_name("Ljava/lang/Class;"),
                     data: ArrayData::Object(Vec::new()),
                 });
+
                 let mut c_fields = crate::fast_hash::FastHashMap::default();
                 c_fields.insert("declaringClass".to_string(), class_id);
                 c_fields.insert("modifiers".to_string(), 0x0001);
                 c_fields.insert("parameterTypes".to_string(), empty_arr);
+
                 let cid = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: crate::vm::intern_class_name("Ljava/lang/reflect/Constructor;"),
                     fields: c_fields.into(),
                 });
+
                 ctor_ids.push(cid);
             }
+
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("Ljava/lang/reflect/Constructor;"),
                 data: ArrayData::Object(ctor_ids),
             });
+
             Some(ctx.ok_val(arr_id as u64))
         }
+
         ("java/lang/Class", "getMethods") | ("java/lang/Class", "getDeclaredMethods") => {
             let class_id = ctx.this();
             let is_declared = ctx.method == "getDeclaredMethods";
@@ -787,7 +931,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => String::new(),
             };
+
             let mut method_ids = Vec::new();
+
             for dex in &ctx.vm.dex_files {
                 if let Some(def) = dex.find_class(&class_desc) {
                     for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
@@ -804,6 +950,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                             let ret_id =
                                 ctx.vm.heap.get_or_create_class_object(ret_type);
                             let mut param_class_ids = Vec::new();
+
                             for &pidx in &proto.parameters {
                                 if let Some(ptype) = dex.get_type_name(pidx as u32) {
                                     param_class_ids.push(
@@ -811,38 +958,47 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                                     );
                                 }
                             }
+
                             let param_arr = ctx.vm.heap.alloc(DalvikObject::Array {
                                 element_type: crate::vm::intern_class_name("Ljava/lang/Class;"),
                                 data: ArrayData::Object(param_class_ids),
                             });
+
                             let mut m_fields = crate::fast_hash::FastHashMap::default();
                             m_fields.insert("name".to_string(), name_id);
                             m_fields.insert("declaringClass".to_string(), class_id);
                             m_fields.insert("returnType".to_string(), ret_id);
                             m_fields.insert("parameterTypes".to_string(), param_arr);
                             m_fields.insert("modifiers".to_string(), m.access_flags);
+
                             let mid = ctx.vm.heap.alloc(DalvikObject::Instance {
                                 class_name: crate::vm::intern_class_name("Ljava/lang/reflect/Method;"),
                                 fields: m_fields.into(),
                             });
+
                             method_ids.push(mid);
                         }
                     }
+
                     break;
                 }
             }
+
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("Ljava/lang/reflect/Method;"),
                 data: ArrayData::Object(method_ids),
             });
+
             Some(ctx.ok_val(arr_id as u64))
         }
+
         ("java/lang/Class", "newInstance") => {
             let this_id = ctx.this();
             let class_desc = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => "Ljava/lang/Object;".to_string(),
             };
+
             let new_id = ctx.vm.alloc_instance(&class_desc, crate::vm::InstanceFields::default());
             if invoke_instance_method(ctx.vm, new_id, "<init>", &[]).is_err() {
                 let _ = crate::native::invoke_native(
@@ -855,14 +1011,17 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     &[new_id],
                 );
             }
+
             Some(ctx.ok_val(new_id as u64))
         }
+
         ("java/lang/Class", "getSuperclass") => {
             let this_id = ctx.this();
             let class_desc = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => String::new(),
             };
+
             for dex in &ctx.vm.dex_files {
                 if let Some(def) = dex.find_class(&class_desc) {
                     if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
@@ -875,6 +1034,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     }
                 }
             }
+
             if class_desc != "Ljava/lang/Object;"
                 && !class_desc.is_empty()
                 && !class_desc.starts_with('[')
@@ -884,22 +1044,28 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     Some(parent) => format!("L{};", parent),
                     None => "Ljava/lang/Object;".to_string(),
                 };
+
                 let id = ctx.vm.get_or_create_class_object(&super_desc);
                 return Some(ctx.ok_val(id as u64));
             }
+
             Some(ctx.ok_val(0))
         }
+
         ("java/lang/Class", "getInterfaces") => {
             let this_id = ctx.this();
             let class_desc = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => String::new(),
             };
+
             let mut iface_ids = Vec::new();
             let mut found_def = false;
+
             for dex in &ctx.vm.dex_files {
                 if let Some(def) = dex.find_class(&class_desc) {
                     found_def = true;
+
                     for &iface_idx in &def.interfaces {
                         if let Some(iname) = dex.get_type_name(iface_idx as u32) {
                             iface_ids.push(
@@ -907,9 +1073,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                             );
                         }
                     }
+
                     break;
                 }
             }
+
             if !found_def {
                 let clean = crate::native::common::clean_class_name(&class_desc);
                 for parent in crate::native::common::native_parents(clean).iter().skip(1) {
@@ -917,12 +1085,15 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     iface_ids.push(ctx.vm.get_or_create_class_object(&desc));
                 }
             }
+
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("Ljava/lang/Class;"),
                 data: ArrayData::Object(iface_ids),
             });
+
             Some(ctx.ok_val(arr_id as u64))
         }
+
         ("java/lang/Class", "isPrimitive") => {
             let this_id = ctx.this();
             let is_prim = match ctx.vm.heap.get(this_id) {
@@ -932,42 +1103,54 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         "Z" | "B" | "C" | "S" | "I" | "J" | "F" | "D" | "V"
                     )
                 }
+
                 _ => false,
             };
+
             Some(ctx.ok_bool(is_prim))
         }
+
         ("java/lang/Class", "getModifiers") => {
             let this_id = ctx.this();
             let class_desc = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => String::new(),
             };
+
             let mut flags = 0x0001;
+
             for dex in &ctx.vm.dex_files {
                 if let Some(def) = dex.find_class(&class_desc) {
                     flags = def.access_flags;
                     break;
                 }
             }
+
             Some(ctx.ok_val(flags as u64))
         }
+
         ("java/lang/Class", "getAnnotation")
         | ("java/lang/Class", "getDeclaredAnnotation") => {
             let this_id = ctx.this();
             let ann_class_id = ctx.arg(1);
             let ann_obj = annotation::get_class_annotation(ctx.vm, this_id, ann_class_id);
+
             Some(ctx.ok_val(ann_obj as u64))
         }
+
         ("java/lang/Class", "isAnnotationPresent") => {
             let this_id = ctx.this();
             let ann_class_id = ctx.arg(1);
             let ann_obj = annotation::get_class_annotation(ctx.vm, this_id, ann_class_id);
+
             Some(ctx.ok_bool(ann_obj != 0))
         }
+
         ("java/lang/Class", "getAnnotations")
         | ("java/lang/Class", "getDeclaredAnnotations") => {
             let this_id = ctx.this();
             let arr_id = annotation::get_class_annotations_array(ctx.vm, this_id);
+
             Some(ctx.ok_val(arr_id as u64))
         }
 
@@ -976,13 +1159,16 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 class_name: crate::vm::intern_class_name("Ljava/lang/ClassLoader;"),
                 fields: crate::fast_hash::FastHashMap::default().into(),
             });
+
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/ClassLoader", "loadClass") => {
             let name_id = ctx.arg(1);
             let name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
             let desc = format!("L{};", name.replace('.', "/"));
             let id = ctx.vm.get_or_create_class_object(&desc);
+
             Some(ctx.ok_val(id as u64))
         }
 
@@ -1016,6 +1202,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     }
                 }
             }
+
             if ctx.args.len() > 2 {
                 let arg2 = ctx.args[2];
                 if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(arg2) {
@@ -1032,8 +1219,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     }
                 }
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/lang/ExceptionInInitializerError", "getException") => {
             let this_id = ctx.arg(0);
             let ex_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id)
@@ -1046,8 +1235,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             } else {
                 0
             };
+
             Some(ctx.ok_val(ex_id as u64))
         }
+
         (cls, "getMessage") | (cls, "getLocalizedMessage")
             if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
             let this_id = ctx.arg(0);
@@ -1061,8 +1252,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             } else {
                 0
             };
+
             Some(ctx.ok_val(msg_id as u64))
         }
+
         (cls, "toString")
             if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
             let this_id = ctx.arg(0);
@@ -1072,6 +1265,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
                     (*class_name, msg_id)
                 }
+
                 _ => (crate::vm::intern_class_name(&format!("L{};", cls)), 0),
             };
 
@@ -1080,10 +1274,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(msg) => format!("{}: {}", name, msg),
                 None => name,
             };
+
             let id = ctx.vm.heap.alloc_string(&text);
 
             Some(ctx.ok_val(id as u64))
         }
+
         (cls, "getCause")
             if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
             let this_id = ctx.arg(0);
@@ -1097,26 +1293,33 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             } else {
                 0
             };
+
             Some(ctx.ok_val(cause_id as u64))
         }
+
         (cls, "initCause")
             if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
             let this_id = ctx.arg(0);
             let cause_id = ctx.arg(1);
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("cause".to_string(), cause_id);
                 fields.insert("exception".to_string(), cause_id);
             }
+
             Some(ctx.ok_val(this_id as u64))
         }
+
         (cls, "fillInStackTrace")
             if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
             let this_id = ctx.arg(0);
             if this_id != 0 {
                 ctx.vm.record_exception_trace(this_id);
             }
+
             Some(ctx.ok_val(this_id as u64))
         }
+
         (cls, "getStackTrace")
             if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
             let this_id = ctx.arg(0);
@@ -1125,6 +1328,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     return Some(ctx.ok_val(arr_id as u64));
                 }
             }
+
             let frames: Vec<crate::vm::StackFrameInfo> = ctx.vm.exception_traces.get(&this_id).cloned().unwrap_or_else(|| {
                 ctx.vm.call_stack.iter().map(|f| crate::vm::StackFrameInfo {
                     class_name: f.class_name().to_string(),
@@ -1133,7 +1337,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     debug_info_off: f.debug_info_off(),
                 }).collect()
             });
+
             let mut elem_ids = Vec::with_capacity(frames.len());
+
             for f in frames.iter().rev() {
                 let clean_cls = clean_class_name(&f.class_name).replace('/', ".");
                 let cls_str_id = ctx.vm.heap.alloc_string(&clean_cls);
@@ -1142,46 +1348,59 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 let file_str_id = ctx.vm.heap.alloc_string(&source_file);
                 let line_val = line_num.unwrap_or(0);
                 let mut fields = crate::fast_hash::FastHashMap::default();
+
                 fields.insert("declaringClass".to_string(), cls_str_id);
                 fields.insert("methodName".to_string(), meth_str_id);
                 fields.insert("fileName".to_string(), file_str_id);
                 fields.insert("lineNumber".to_string(), line_val);
+
                 let elem_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: crate::vm::intern_class_name("Ljava/lang/StackTraceElement;"),
                     fields: fields.into(),
                 });
+
                 elem_ids.push(elem_id);
             }
+
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("Ljava/lang/StackTraceElement;"),
                 data: ArrayData::Object(elem_ids),
             });
+
             Some(ctx.ok_val(arr_id as u64))
         }
+
         (cls, "setStackTrace")
             if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
             let this_id = ctx.arg(0);
             let arr_id = ctx.arg(1);
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("stackTrace".to_string(), arr_id);
             }
+
             Some(ctx.ok_void())
         }
+
         (cls, "addSuppressed")
             if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
             let this_id = ctx.arg(0);
             let supp_id = ctx.arg(1);
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 let count = fields.get("suppressed_count").copied().unwrap_or(0);
                 fields.insert(format!("suppressed_{}", count), supp_id);
                 fields.insert("suppressed_count".to_string(), count + 1);
             }
+
             Some(ctx.ok_void())
         }
+
         (cls, "getSuppressed")
             if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
             let this_id = ctx.arg(0);
             let mut list = Vec::new();
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 let count = fields.get("suppressed_count").copied().unwrap_or(0);
                 for i in 0..count {
@@ -1190,12 +1409,15 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     }
                 }
             }
+
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("Ljava/lang/Throwable;"),
                 data: ArrayData::Object(list),
             });
+
             Some(ctx.ok_val(arr_id as u64))
         }
+
         (cls, "printStackTrace")
             if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
             let this_id = ctx.arg(0);
@@ -1204,6 +1426,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             } else {
                 ctx.vm.format_stack_trace()
             };
+
             if ctx.args.len() > 1 && ctx.args[1] != 0 {
                 let mut writer_id = ctx.args[1];
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(writer_id) {
@@ -1211,11 +1434,13 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         writer_id = out_id;
                     }
                 }
+
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(writer_id) {
                     if let Some(&buf_id) = fields.get("buf") {
                         let mut prev = ctx.vm.heap.get_string(buf_id).unwrap_or("").to_string();
                         prev.push_str(&trace);
                         let new_id = ctx.vm.heap.alloc_string(&prev);
+
                         if let Some(DalvikObject::Instance { fields: f2, .. }) =
                             ctx.vm.heap.get_mut(writer_id)
                         {
@@ -1226,6 +1451,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             } else if !trace.is_empty() {
                 eprintln!("{}", trace);
             }
+
             Some(ctx.ok_void())
         }
 
@@ -1233,12 +1459,15 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.arg(0);
             let name_id = ctx.arg(1);
             let ord = ctx.arg(2);
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("name".to_string(), name_id);
                 fields.insert("ordinal".to_string(), ord);
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/lang/Enum", "ordinal") => {
             let this_id = ctx.arg(0);
             let ord = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -1246,8 +1475,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             } else {
                 0
             };
+
             Some(ctx.ok_val(ord as u64))
         }
+
         ("java/lang/Enum", "name") | ("java/lang/Enum", "toString") => {
             let this_id = ctx.arg(0);
             let name_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -1255,6 +1486,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             } else {
                 0
             };
+
             if name_id != 0 {
                 Some(ctx.ok_val(name_id as u64))
             } else {
@@ -1262,6 +1494,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(ctx.ok_val(id as u64))
             }
         }
+
         ("java/lang/Enum", "compareTo") => {
             let a_id = ctx.arg(0);
             let b_id = ctx.arg(1);
@@ -1270,13 +1503,16 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             } else {
                 0
             };
+
             let b_ord = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(b_id) {
                 fields.get("ordinal").copied().unwrap_or(0) as i32
             } else {
                 0
             };
+
             Some(ctx.ok_val((a_ord - b_ord) as u32 as u64))
         }
+
         ("java/lang/Enum", "valueOf") => {
             let class_id = ctx.arg(0);
             let name_id = ctx.arg(1);
@@ -1288,6 +1524,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(DalvikObject::Instance { class_name, .. }) => class_name.to_string(),
                 _ => String::new(),
             };
+
             let name_str = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
             if !class_desc.is_empty() {
                 let _ = crate::interp::ensure_class_initialized(ctx.vm, &class_desc);
@@ -1296,6 +1533,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     return Some(ctx.ok_val(val));
                 }
             }
+
             let pretty = clean_class_name(&class_desc).replace('/', ".");
             Some(Err(format!("java.lang.IllegalArgumentException: No enum constant {}.{}", pretty, name_str)))
         }
@@ -1307,6 +1545,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 .as_millis() as u64;
             Some(ctx.ok_val(ms))
         }
+
         ("java/lang/System", "nanoTime") => {
             let ns = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -1314,10 +1553,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 .as_nanos() as u64;
             Some(ctx.ok_val(ns))
         }
+
         ("java/lang/System", "identityHashCode") => {
             let obj = ctx.arg(0);
             Some(ctx.ok_val(obj as u64))
         }
+
         ("java/lang/System", "getProperty") => {
             let key_id = ctx.arg(0);
             let key = ctx.vm.heap.get_string(key_id).unwrap_or("").to_string();
@@ -1330,34 +1571,42 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(ctx.ok_val(0))
             }
         }
+
         ("java/lang/System", "setProperty") => {
             let key_id = ctx.arg(0);
             let val_id = ctx.arg(1);
             let key = ctx.vm.heap.get_string(key_id).unwrap_or("").to_string();
             let val = ctx.vm.heap.get_string(val_id).unwrap_or("").to_string();
+
             ctx.vm.properties.insert(key, val);
             Some(ctx.ok_val(val_id as u64))
         }
+
         ("java/lang/System", "getProperties") => {
             let mut fields = crate::vm::InstanceFields::default();
             let mut size = 0u32;
+
             for (k, v) in ctx.vm.properties.iter() {
                 fields.set_key((size) as usize, ctx.vm.heap.alloc_string(k));
                 fields.set_val((size) as usize, ctx.vm.heap.alloc_string(v));
                 size += 1;
             }
+
             fields.set_coll_len((size) as usize);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/Properties;"),
                 fields: fields,
             });
+
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/System", "exit") => {
             use std::io::Write;
             let _ = std::io::stdout().flush();
             let _ = std::io::stderr().flush();
             let code = ctx.arg_i32(0);
+
             if code != 0 {
                 eprintln!("[dalvikvm] System.exit({}) called from:\n{}", code, ctx.vm.format_stack_trace());
                 if let Some(ex_id) = ctx.vm.caught_exception {
@@ -1365,10 +1614,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     eprint!("{}", ctx.vm.format_exception(ex_id));
                 }
             }
+
             ctx.vm.print_unimplemented_natives_summary();
             ctx.vm.print_profile();
             std::process::exit(code);
         }
+
         ("java/lang/System", "arraycopy") => {
             let src_id = ctx.arg(0);
             let src_pos = ctx.arg(1) as usize;
@@ -1381,6 +1632,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/lang/System", "getenv") => {
             if ctx.args.len() > 1 {
                 let name_id = ctx.arg(0);
@@ -1390,9 +1642,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     return Some(ctx.ok_val(id as u64));
                 }
             }
+
             Some(ctx.ok_val(0))
         }
+
         ("java/lang/System", "getSecurityManager") => Some(ctx.ok_val(0)),
+
         ("java/lang/System", "mapLibraryName") => {
             if ctx.arg(0) == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
@@ -1400,25 +1655,31 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let libname = ctx.string_arg(0);
             let mapped = format!("lib{}.so", libname);
             let id = ctx.vm.heap.alloc_string(&mapped);
+
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/System", "load") => {
             let path_id = ctx.arg(0);
             if path_id == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
             let path = ctx.vm.heap.get_string(path_id).unwrap_or("").to_string();
+
             if !std::path::Path::new(&path).exists() {
                 return Some(Err(format!("java.lang.UnsatisfiedLinkError: {}: cannot open shared object file: No such file or directory", path)));
             }
+
             Some(Err(format!("java.lang.UnsatisfiedLinkError: {}: native libraries cannot be loaded by this VM", path)))
         }
+
         ("java/lang/System", "loadLibrary") => {
             let name_id = ctx.arg(0);
             if name_id == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
             let name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
+
             Some(Err(format!("java.lang.UnsatisfiedLinkError: no {} in java.library.path", name)))
         }
 
@@ -1427,20 +1688,24 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 class_name: crate::vm::intern_class_name("Ljava/lang/Runtime;"),
                 fields: crate::fast_hash::FastHashMap::default().into(),
             });
+
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/Runtime", "availableProcessors") => {
             let cores = std::thread::available_parallelism()
                 .map(|n| n.get())
                 .unwrap_or(4) as u64;
             Some(ctx.ok_val(cores))
         }
+
         ("java/lang/Runtime", "maxMemory") | ("java/lang/Runtime", "totalMemory") => {
             Some(ctx.ok_val(ctx.vm.max_heap_bytes as u64))
         }
         ("java/lang/Runtime", "freeMemory") => {
             Some(ctx.ok_val((ctx.vm.max_heap_bytes / 2) as u64))
         }
+
         ("java/lang/Runtime", "gc") | ("java/lang/System", "gc") => {
             ctx.vm.collect_garbage();
             Some(ctx.ok_void())
@@ -1450,39 +1715,47 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let mut target_id = 0;
             let mut name_id = 0;
+
             for &arg in &ctx.args[1..] {
                 if arg != 0 {
                     match ctx.vm.heap.get(arg) {
                         Some(DalvikObject::String(_)) => {
                             name_id = arg;
                         }
+
                         Some(DalvikObject::Instance { class_name, .. }) => {
                             if &**class_name != "Ljava/lang/ThreadGroup;" {
                                 target_id = arg;
                             }
                         }
+
                         _ => {}
                     }
                 }
             }
+
             if name_id == 0 {
                 let count = ctx.vm.get_static_field("java/lang/Thread", "__threadCount") + 1;
                 ctx.vm.set_static_field("java/lang/Thread", "__threadCount", count);
                 name_id = ctx.vm.heap.alloc_string_owned(format!("Thread-{}", count));
             }
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("name".to_string(), name_id);
                 if target_id != 0 {
                     fields.insert("target".to_string(), target_id);
                 }
+
                 fields.insert("started".to_string(), 0);
                 fields.insert("alive".to_string(), 0);
                 fields.insert("interrupted".to_string(), 0);
                 fields.insert("priority".to_string(), 5);
                 fields.insert("daemon".to_string(), 0);
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/lang/Thread", "currentThread") => {
             let mut id = current_thread_id(ctx.vm);
             if id == 0 || ctx.vm.heap.get(id).is_none() {
@@ -1498,11 +1771,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     class_name: crate::vm::intern_class_name("Ljava/lang/Thread;"),
                     fields: fields.into(),
                 });
+
                 ctx.vm.set_static_field("java/lang/Thread", "__currentThread", id as u64);
                 crate::threading::set_current_thread(id);
             }
+
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/Thread", "getName") => {
             let this_id = ctx.this();
             let name_id = match ctx.vm.heap.get(this_id) {
@@ -1511,25 +1787,32 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
                 _ => 0,
             };
+
             let res_id = if name_id != 0 {
                 name_id
             } else {
                 ctx.vm.heap.alloc_string("main")
             };
+
             Some(ctx.ok_val(res_id as u64))
         }
+
         ("java/lang/Thread", "setName") => {
             let this_id = ctx.this();
             let name_id = ctx.arg(1);
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("name".to_string(), name_id);
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/lang/Thread", "getId") => {
             let this_id = ctx.this();
             Some(ctx.ok_val(this_id as u64))
         }
+
         ("java/lang/Thread", "getPriority") => {
             let this_id = ctx.this();
             let p = match ctx.vm.heap.get(this_id) {
@@ -1538,16 +1821,21 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
                 _ => 5,
             };
+
             Some(ctx.ok_val(p as u64))
         }
+
         ("java/lang/Thread", "setPriority") => {
             let this_id = ctx.this();
             let p = ctx.arg(1);
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("priority".to_string(), p.clamp(1, 10));
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/lang/Thread", "isDaemon") => {
             let this_id = ctx.this();
             let d = match ctx.vm.heap.get(this_id) {
@@ -1556,24 +1844,32 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
                 _ => 0,
             };
+
             Some(ctx.ok_bool(d != 0))
         }
+
         ("java/lang/Thread", "setDaemon") => {
             let this_id = ctx.this();
             let d = ctx.arg(1);
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("daemon".to_string(), d);
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/lang/Thread", "getContextClassLoader") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/ClassLoader;"),
                 fields: crate::fast_hash::FastHashMap::default().into(),
             });
+
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/lang/Thread", "setContextClassLoader") => Some(ctx.ok_void()),
+
         ("java/lang/Thread", "sleep") => {
             let (millis, nanos) = if ctx.args.len() <= 1 {
                 (ctx.arg_i32(0) as i64, 0u32)
@@ -1582,6 +1878,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             } else {
                 (ctx.arg_u64(0) as i64, ctx.arg(2))
             };
+
             if millis < 0 {
                 return Some(Err("java.lang.IllegalArgumentException: timeout value is negative".to_string()));
             }
@@ -1589,6 +1886,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 return Some(Err("java.lang.IllegalArgumentException: nanosecond timeout value out of range".to_string()));
             }
             let cur_thread = current_thread_id(ctx.vm);
+
             if cur_thread != 0 {
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(cur_thread) {
                     if fields.get("interrupted") == Some(&1) {
@@ -1597,6 +1895,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     }
                 }
             }
+
             if millis > 0 || nanos > 0 {
                 crate::threading::sleep_releasing(
                     std::time::Duration::from_millis(millis as u64)
@@ -1605,8 +1904,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             } else {
                 crate::threading::yield_releasing();
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/lang/Thread", "start") => {
             let this_id = ctx.this();
             if this_id == 0 {
@@ -1620,6 +1921,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 ),
                 _ => (false, 0, false),
             };
+
             if is_started {
                 return Some(Err("java.lang.IllegalThreadStateException: Thread already started".to_string()));
             }
@@ -1664,15 +1966,18 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     crate::threading::register(handle, daemon);
                     Some(ctx.ok_void())
                 }
+
                 Err(e) => {
                     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                         fields.insert("alive".to_string(), 0);
                         fields.insert("done".to_string(), 1);
                     }
+
                     Some(Err(format!("java.lang.OutOfMemoryError: unable to create new native thread: {}", e)))
                 }
             }
         }
+
         ("java/lang/Thread", "run") => {
             let this_id = ctx.this();
             let target_id = match ctx.vm.heap.get(this_id) {
@@ -1681,13 +1986,16 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
                 _ => 0,
             };
+
             if target_id != 0 {
                 if let Err(e) = invoke_instance_method(ctx.vm, target_id, "run", &[]) {
                     return Some(Err(e));
                 }
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/lang/Thread", "isAlive") => {
             let this_id = ctx.this();
             let alive = match ctx.vm.heap.get(this_id) {
@@ -1696,8 +2004,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
                 _ => 0,
             };
+
             Some(ctx.ok_bool(alive != 0))
         }
+
         ("java/lang/Thread", "join") => {
             let millis = if ctx.args.len() >= 3 {
                 ctx.arg_u64(1) as i64
@@ -1706,10 +2016,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             } else {
                 0
             };
+
             if millis < 0 {
                 return Some(Err("java.lang.IllegalArgumentException: timeout value is negative".to_string()));
             }
             let cur_thread = current_thread_id(ctx.vm);
+
             if cur_thread != 0 {
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(cur_thread) {
                     if fields.get("interrupted") == Some(&1) {
@@ -1718,6 +2030,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     }
                 }
             }
+
             let this_id = ctx.this();
             let nanos = if ctx.args.len() >= 4 { ctx.arg(3) as u64 } else { 0 };
             let deadline = if millis > 0 || nanos > 0 {
@@ -1725,6 +2038,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             } else {
                 None
             };
+
             loop {
                 let alive = match ctx.vm.heap.get(this_id) {
                     Some(DalvikObject::Instance { fields, .. }) => {
@@ -1732,6 +2046,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     }
                     _ => false,
                 };
+
                 if !alive {
                     break;
                 }
@@ -1740,17 +2055,22 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         break;
                     }
                 }
+
                 crate::threading::sleep_releasing(std::time::Duration::from_millis(1));
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/lang/Thread", "interrupt") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("interrupted".to_string(), 1);
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/lang/Thread", "isInterrupted") => {
             let this_id = ctx.this();
             let interrupted = match ctx.vm.heap.get(this_id) {
@@ -1759,11 +2079,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
                 _ => 0,
             };
+
             Some(ctx.ok_bool(interrupted != 0))
         }
+
         ("java/lang/Thread", "interrupted") => {
             let cur_thread = current_thread_id(ctx.vm);
             let mut was_interrupted = false;
+
             if cur_thread != 0 {
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(cur_thread) {
                     if fields.get("interrupted") == Some(&1) {
@@ -1772,12 +2095,15 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     }
                 }
             }
+
             Some(ctx.ok_bool(was_interrupted))
         }
+
         ("java/lang/Thread", "yield") => {
             crate::threading::yield_releasing();
             Some(ctx.ok_void())
         }
+
         ("java/lang/Thread", "holdsLock") => Some(ctx.ok_bool(true)),
 
         ("java/lang/Math", "min") | ("java/lang/StrictMath", "min") => {
@@ -1799,6 +2125,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(ctx.ok_val((a as i64).min(b as i64) as u64))
             }
         }
+
         ("java/lang/Math", "max") | ("java/lang/StrictMath", "max") => {
             if ctx.shorty.starts_with("III") {
                 let a = ctx.arg_i32(0);
@@ -1818,6 +2145,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(ctx.ok_val((a as i64).max(b as i64) as u64))
             }
         }
+
         ("java/lang/Math", "abs") | ("java/lang/StrictMath", "abs") => {
             if ctx.shorty.starts_with("II") {
                 let a = ctx.arg_i32(0);
@@ -1833,26 +2161,35 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(ctx.ok_val((a as i64).wrapping_abs() as u64))
             }
         }
+
         ("java/lang/Math", "sqrt") => {
             let bits = (ctx.arg(0) as u64) | ((ctx.arg(1) as u64) << 32);
             let val = f64::from_bits(bits).sqrt();
+
             Some(ctx.ok_val(val.to_bits()))
         }
+
         ("java/lang/Math", "ceil") => {
             let bits = (ctx.arg(0) as u64) | ((ctx.arg(1) as u64) << 32);
             let v = f64::from_bits(bits);
+
             Some(ctx.ok_val(v.ceil().to_bits()))
         }
+
         ("java/lang/Math", "floor") | ("java/lang/StrictMath", "floor") => {
             let bits = (ctx.arg(0) as u64) | ((ctx.arg(1) as u64) << 32);
             let v = f64::from_bits(bits);
+
             Some(ctx.ok_val(v.floor().to_bits()))
         }
+
         ("java/lang/Math", "pow") | ("java/lang/StrictMath", "pow") => {
             let a = f64::from_bits(ctx.arg_u64(0));
             let b = f64::from_bits(ctx.arg_u64(2));
+
             Some(ctx.ok_val(a.powf(b).to_bits()))
         }
+
         ("java/lang/Math", "round") | ("java/lang/StrictMath", "round") => {
             if ctx.shorty.starts_with("IF") || ctx.args.len() == 1 {
                 let a = f32::from_bits(ctx.arg(0));
@@ -1872,47 +2209,59 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(ctx.ok_val(res as u64))
             }
         }
+
         ("java/lang/Math", "sin") | ("java/lang/StrictMath", "sin") => {
             let a = f64::from_bits(ctx.arg_u64(0));
             Some(ctx.ok_val(a.sin().to_bits()))
         }
+
         ("java/lang/Math", "cos") | ("java/lang/StrictMath", "cos") => {
             let a = f64::from_bits(ctx.arg_u64(0));
             Some(ctx.ok_val(a.cos().to_bits()))
         }
+
         ("java/lang/Math", "tan") | ("java/lang/StrictMath", "tan") => {
             let a = f64::from_bits(ctx.arg_u64(0));
             Some(ctx.ok_val(a.tan().to_bits()))
         }
+
         ("java/lang/Math", "asin") | ("java/lang/StrictMath", "asin") => {
             let a = f64::from_bits(ctx.arg_u64(0));
             Some(ctx.ok_val(a.asin().to_bits()))
         }
+
         ("java/lang/Math", "acos") | ("java/lang/StrictMath", "acos") => {
             let a = f64::from_bits(ctx.arg_u64(0));
             Some(ctx.ok_val(a.acos().to_bits()))
         }
+
         ("java/lang/Math", "atan") | ("java/lang/StrictMath", "atan") => {
             let a = f64::from_bits(ctx.arg_u64(0));
             Some(ctx.ok_val(a.atan().to_bits()))
         }
+
         ("java/lang/Math", "atan2") | ("java/lang/StrictMath", "atan2") => {
             let y = f64::from_bits(ctx.arg_u64(0));
             let x = f64::from_bits(ctx.arg_u64(2));
+
             Some(ctx.ok_val(y.atan2(x).to_bits()))
         }
+
         ("java/lang/Math", "log") | ("java/lang/StrictMath", "log") => {
             let a = f64::from_bits(ctx.arg_u64(0));
             Some(ctx.ok_val(a.ln().to_bits()))
         }
+
         ("java/lang/Math", "log10") | ("java/lang/StrictMath", "log10") => {
             let a = f64::from_bits(ctx.arg_u64(0));
             Some(ctx.ok_val(a.log10().to_bits()))
         }
+
         ("java/lang/Math", "exp") | ("java/lang/StrictMath", "exp") => {
             let a = f64::from_bits(ctx.arg_u64(0));
             Some(ctx.ok_val(a.exp().to_bits()))
         }
+
         ("java/lang/Math", "rint") | ("java/lang/StrictMath", "rint") => {
             if ctx.shorty.starts_with("FF") {
                 let a = f32::from_bits(ctx.arg(0));
@@ -1922,6 +2271,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(ctx.ok_val(a.round_ties_even().to_bits()))
             }
         }
+
         ("java/lang/Math", "signum") | ("java/lang/StrictMath", "signum") => {
             if ctx.shorty.starts_with("FF") {
                 let a = f32::from_bits(ctx.arg(0));
@@ -1933,6 +2283,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(ctx.ok_val(r.to_bits()))
             }
         }
+
         ("java/lang/Math", "ulp") | ("java/lang/StrictMath", "ulp") => {
             if ctx.shorty.starts_with("FF") {
                 let a = f32::from_bits(ctx.arg(0));
@@ -1942,6 +2293,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(ctx.ok_val(java_ulp_f64(a).to_bits()))
             }
         }
+
         ("java/lang/Math", "nextUp") | ("java/lang/StrictMath", "nextUp") => {
             if ctx.shorty.starts_with("FF") {
                 let a = f32::from_bits(ctx.arg(0));
@@ -1951,6 +2303,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(ctx.ok_val(java_next_up_f64(a).to_bits()))
             }
         }
+
         ("java/lang/Math", "nextDown") | ("java/lang/StrictMath", "nextDown") => {
             if ctx.shorty.starts_with("FF") {
                 let a = f32::from_bits(ctx.arg(0));
@@ -1960,6 +2313,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(ctx.ok_val(java_next_down_f64(a).to_bits()))
             }
         }
+
         ("java/lang/Math", "nextAfter") | ("java/lang/StrictMath", "nextAfter") => {
             if ctx.shorty.starts_with("FFD") {
                 let a = f32::from_bits(ctx.arg(0));
@@ -1973,6 +2327,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 } else {
                     java_next_down_f32(a)
                 };
+
                 Some(ctx.ok_val(r.to_bits() as u64))
             } else if ctx.shorty.starts_with("FFF") {
                 let a = f32::from_bits(ctx.arg(0));
@@ -1984,6 +2339,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(ctx.ok_val(java_next_after_f64(a, dir).to_bits()))
             }
         }
+
         ("java/lang/Math", "copySign") | ("java/lang/StrictMath", "copySign") => {
             if ctx.shorty.starts_with("FFF") {
                 let m = f32::from_bits(ctx.arg(0));
@@ -1995,16 +2351,21 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(ctx.ok_val(m.copysign(s).to_bits()))
             }
         }
+
         ("java/lang/Math", "hypot") | ("java/lang/StrictMath", "hypot") => {
             let x = f64::from_bits(ctx.arg_u64(0));
             let y = f64::from_bits(ctx.arg_u64(2));
+
             Some(ctx.ok_val(x.hypot(y).to_bits()))
         }
+
         ("java/lang/Math", "IEEEremainder") | ("java/lang/StrictMath", "IEEEremainder") => {
             let x = f64::from_bits(ctx.arg_u64(0));
             let y = f64::from_bits(ctx.arg_u64(2));
+
             Some(ctx.ok_val(java_ieee_remainder(x, y).to_bits()))
         }
+
         ("java/lang/Math", "scalb") | ("java/lang/StrictMath", "scalb") => {
             if ctx.shorty.starts_with("FFI") {
                 let a = f32::from_bits(ctx.arg(0));
@@ -2016,51 +2377,63 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Some(ctx.ok_val((a * 2f64.powi(n)).to_bits()))
             }
         }
+
         ("java/lang/Math", "getExponent") | ("java/lang/StrictMath", "getExponent") => {
             if ctx.shorty.starts_with("IF") {
                 let a = f32::from_bits(ctx.arg(0));
                 let exp = ((a.to_bits() >> 23) & 0xff) as i32;
                 let r = if exp == 0xff { 128 } else if exp == 0 { -127 } else { exp - 127 };
+
                 Some(ctx.ok_val(r as u32 as u64))
             } else {
                 let a = f64::from_bits(ctx.arg_u64(0));
                 let exp = ((a.to_bits() >> 52) & 0x7ff) as i32;
                 let r = if exp == 0x7ff { 1024 } else if exp == 0 { -1023 } else { exp - 1023 };
+
                 Some(ctx.ok_val(r as u32 as u64))
             }
         }
+
         ("java/lang/Math", "expm1") | ("java/lang/StrictMath", "expm1") => {
             let a = f64::from_bits(ctx.arg_u64(0));
             Some(ctx.ok_val(a.exp_m1().to_bits()))
         }
+
         ("java/lang/Math", "log1p") | ("java/lang/StrictMath", "log1p") => {
             let a = f64::from_bits(ctx.arg_u64(0));
             Some(ctx.ok_val(a.ln_1p().to_bits()))
         }
+
         ("java/lang/Math", "cbrt") | ("java/lang/StrictMath", "cbrt") => {
             let a = f64::from_bits(ctx.arg_u64(0));
             Some(ctx.ok_val(a.cbrt().to_bits()))
         }
+
         ("java/lang/Math", "sinh") | ("java/lang/StrictMath", "sinh") => {
             let a = f64::from_bits(ctx.arg_u64(0));
             Some(ctx.ok_val(a.sinh().to_bits()))
         }
+
         ("java/lang/Math", "cosh") | ("java/lang/StrictMath", "cosh") => {
             let a = f64::from_bits(ctx.arg_u64(0));
             Some(ctx.ok_val(a.cosh().to_bits()))
         }
+
         ("java/lang/Math", "tanh") | ("java/lang/StrictMath", "tanh") => {
             let a = f64::from_bits(ctx.arg_u64(0));
             Some(ctx.ok_val(a.tanh().to_bits()))
         }
+
         ("java/lang/Math", "toDegrees") | ("java/lang/StrictMath", "toDegrees") => {
             let a = f64::from_bits(ctx.arg_u64(0));
             Some(ctx.ok_val((a * 180.0 / std::f64::consts::PI).to_bits()))
         }
+
         ("java/lang/Math", "toRadians") | ("java/lang/StrictMath", "toRadians") => {
             let a = f64::from_bits(ctx.arg_u64(0));
             Some(ctx.ok_val((a / 180.0 * std::f64::consts::PI).to_bits()))
         }
+
         ("java/lang/Math", "random") | ("java/lang/StrictMath", "random") => {
             let mut seed = ctx.vm.get_static_field("java/lang/Math", "__randomSeed");
             if seed == 0 {
@@ -2069,10 +2442,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     .map(|d| d.as_nanos() as u64)
                     .unwrap_or(0x123456789ABCDEF0);
             }
+
             seed ^= seed << 13;
             seed ^= seed >> 7;
             seed ^= seed << 17;
             ctx.vm.set_static_field("java/lang/Math", "__randomSeed", seed);
+
             let val = ((seed >> 11) as f64) / ((1u64 << 53) as f64);
             Some(ctx.ok_val(val.to_bits()))
         }
@@ -2092,8 +2467,10 @@ fn java_max_f64(a: f64, b: f64) -> f64 {
         if a == 0.0 {
             return if a.is_sign_negative() { b } else { a };
         }
+
         return a;
     }
+
     if a > b { a } else { b }
 }
 
@@ -2108,8 +2485,10 @@ fn java_min_f64(a: f64, b: f64) -> f64 {
         if a == 0.0 {
             return if a.is_sign_negative() { a } else { b };
         }
+
         return a;
     }
+
     if a < b { a } else { b }
 }
 
@@ -2124,8 +2503,10 @@ fn java_max_f32(a: f32, b: f32) -> f32 {
         if a == 0.0 {
             return if a.is_sign_negative() { b } else { a };
         }
+
         return a;
     }
+
     if a > b { a } else { b }
 }
 
@@ -2140,8 +2521,10 @@ fn java_min_f32(a: f32, b: f32) -> f32 {
         if a == 0.0 {
             return if a.is_sign_negative() { a } else { b };
         }
+
         return a;
     }
+
     if a < b { a } else { b }
 }
 
@@ -2156,12 +2539,14 @@ fn java_ulp_f64(v: f64) -> f64 {
         return f64::from_bits(1);
     }
     let exp = ((v.to_bits() >> 52) & 0x7ff) as i64;
+
     if exp == 0 {
         return f64::from_bits(1);
     }
     if exp >= 53 {
         return f64::from_bits(((exp - 52) as u64) << 52);
     }
+
     f64::from_bits(1u64 << (exp - 1))
 }
 
@@ -2176,12 +2561,14 @@ fn java_ulp_f32(v: f32) -> f32 {
         return f32::from_bits(1);
     }
     let exp = ((v.to_bits() >> 23) & 0xff) as i32;
+
     if exp == 0 {
         return f32::from_bits(1);
     }
     if exp >= 24 {
         return f32::from_bits(((exp - 23) as u32) << 23);
     }
+
     f32::from_bits(1u32 << (exp - 1))
 }
 
@@ -2193,6 +2580,7 @@ fn java_next_up_f64(v: f64) -> f64 {
         return f64::from_bits(1);
     }
     let b = v.to_bits();
+
     f64::from_bits(if v > 0.0 { b + 1 } else { b - 1 })
 }
 
@@ -2204,6 +2592,7 @@ fn java_next_down_f64(v: f64) -> f64 {
         return -f64::from_bits(1);
     }
     let b = v.to_bits();
+
     f64::from_bits(if v > 0.0 { b - 1 } else { b + 1 })
 }
 
@@ -2218,6 +2607,7 @@ fn java_next_after_f64(start: f64, dir: f64) -> f64 {
         return f64::from_bits(1).copysign(dir);
     }
     let b = start.to_bits();
+
     if dir > start {
         f64::from_bits(if start > 0.0 { b + 1 } else { b - 1 })
     } else {
@@ -2233,6 +2623,7 @@ fn java_next_up_f32(v: f32) -> f32 {
         return f32::from_bits(1);
     }
     let b = v.to_bits();
+
     f32::from_bits(if v > 0.0 { b + 1 } else { b - 1 })
 }
 
@@ -2244,6 +2635,7 @@ fn java_next_down_f32(v: f32) -> f32 {
         return -f32::from_bits(1);
     }
     let b = v.to_bits();
+
     f32::from_bits(if v > 0.0 { b - 1 } else { b + 1 })
 }
 
@@ -2258,6 +2650,7 @@ fn java_next_after_f32(start: f32, dir: f32) -> f32 {
         return f32::from_bits(1).copysign(dir);
     }
     let b = start.to_bits();
+
     if dir > start {
         f32::from_bits(if start > 0.0 { b + 1 } else { b - 1 })
     } else {
@@ -2274,9 +2667,11 @@ fn java_ieee_remainder(x: f64, y: f64) -> f64 {
     }
     let q = (x / y).round_ties_even();
     let r = x - y * q;
+
     if r == 0.0 {
         return 0.0f64.copysign(x);
     }
+
     r
 }
 
@@ -2321,14 +2716,17 @@ fn simple_name_for_desc(desc: &str) -> String {
     }
     let dotted = clean_class_name(desc).replace('/', ".");
     let segment = dotted.rsplit('.').next().unwrap_or(&dotted);
+
     if let Some(idx) = segment.rfind('$') {
         let tail = &segment[idx + 1..];
         let stripped = tail.trim_start_matches(|c: char| c.is_ascii_digit());
         if stripped.is_empty() {
             return String::new();
         }
+
         return stripped.to_string();
     }
+
     segment.to_string()
 }
 
@@ -2347,12 +2745,16 @@ fn class_assignable(vm: &Vm, from: &str, to: &str) -> bool {
             if is_primitive_desc(from_comp) || is_primitive_desc(to_comp) {
                 return from_comp == to_comp;
             }
+
             return class_assignable(vm, from_comp, to_comp);
         }
+
         return false;
     }
+
     if to.starts_with('[') {
         return false;
     }
+
     crate::interp::is_type_compatible(vm, from, to)
 }
