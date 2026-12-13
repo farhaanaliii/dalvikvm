@@ -678,11 +678,11 @@ fn interpsec_checkcast_known_native_throws_unknown_native_lenient() {
     assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "castSerializable", &[pattern_id]).unwrap(), 1);
 }
 
-// switch v3, +7; return 3; return 9; <payload at pc 7>, registers=4, ins=1
+// switch v3, +7; return 3; return 6; <payload at pc 7>, registers=4, ins=1
 fn interpsec_switch_code(op: u16, offset: i32, payload: &[u16]) -> CodeSpec {
     let mut insns = Vec::new();
     insns.extend_from_slice(&payload_insn(op, 3, offset));
-    insns.extend_from_slice(&[const4(0, 3), ret(0), const4(0, 9), ret(0)]);
+    insns.extend_from_slice(&[const4(0, 3), ret(0), const4(0, 6), ret(0)]);
     insns.extend_from_slice(payload);
     CodeSpec::new(4, 1, insns)
 }
@@ -699,10 +699,10 @@ fn interpsec_switch_valid_packed_and_sparse_still_branch() {
 
     let mut vm = Vm::new();
     let dex = interpsec_setup(&mut vm, &mut builder);
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "packed", &[1]).unwrap(), 9);
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "packed", &[1]).unwrap(), 6);
     assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "packed", &[0]).unwrap(), 3);
     assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "packed", &[5]).unwrap(), 3);
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "sparse", &[10]).unwrap(), 9);
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "sparse", &[10]).unwrap(), 6);
     assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "sparse", &[20]).unwrap(), 3);
     assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "sparse", &[11]).unwrap(), 3);
 }
