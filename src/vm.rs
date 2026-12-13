@@ -2949,6 +2949,7 @@ pub struct Vm {
     pub zip_cache: FastHashMap<String, SharedBytes>,
     pub zip_dirs: FastHashMap<String, Option<Arc<ZipDir>>>,
     pub profiling: bool,
+    pub report_unimplemented: bool,
     pub profiler: VmProfiler,
     pub monitors: FastHashMap<ObjectId, (u64, u32)>,
     pub weak_refs: Vec<ObjectId>,
@@ -3161,10 +3162,10 @@ impl Vm {
         let mut props = HashMap::new();
         props.insert("java.vm.name".to_string(), "Dalvik".to_string());
         props.insert("java.vm.version".to_string(), "2.1.0".to_string());
-        props.insert("java.vm.vendor".to_string(), "The Android Open Source Project".to_string());
+        props.insert("java.vm.vendor".to_string(), "Farhan Ali".to_string());
         props.insert("java.specification.name".to_string(), "Dalvik Virtual Machine Specification".to_string());
         props.insert("java.specification.version".to_string(), "0.9".to_string());
-        props.insert("java.specification.vendor".to_string(), "The Android Open Source Project".to_string());
+        props.insert("java.specification.vendor".to_string(), "Farhan Ali".to_string());
         props.insert("os.name".to_string(), std::env::consts::OS.to_string());
         props.insert("os.arch".to_string(), std::env::consts::ARCH.to_string());
         props.insert("file.separator".to_string(), std::path::MAIN_SEPARATOR.to_string());
@@ -3174,7 +3175,7 @@ impl Vm {
         props.insert("file.encoding".to_string(), "UTF-8".to_string());
         props.insert("java.version".to_string(), "1.8.0".to_string());
         props.insert("java.specification.version".to_string(), "1.8".to_string());
-        props.insert("java.vendor".to_string(), "The Android Open Source Project".to_string());
+        props.insert("java.vendor".to_string(), "Farhan Ali".to_string());
         props.insert("java.home".to_string(), ".".to_string());
         props.insert("java.io.tmpdir".to_string(), std::env::temp_dir().to_string_lossy().to_string());
         props.insert("user.home".to_string(), std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_else(|_| ".".to_string()));
@@ -3463,6 +3464,7 @@ impl Vm {
             zip_cache: FastHashMap::default(),
             zip_dirs: FastHashMap::default(),
             profiling: std::env::var("DALVIKVM_PROFILE").is_ok(),
+            report_unimplemented: std::env::var("DALVIKVM_REPORT_UNIMPLEMENTED").is_ok(),
             profiler: VmProfiler::default(),
             monitors: FastHashMap::default(),
             weak_refs: Vec::new(),
@@ -4804,7 +4806,7 @@ impl Vm {
         });
         entry.count += 1;
 
-        if entry.count == 1 && std::env::var("DALVIKVM_REPORT_UNIMPLEMENTED").is_ok() {
+        if entry.count == 1 && self.report_unimplemented {
             eprintln!("[unimplemented-native] {}.{}{}", clean_cls, method_name, sig_str);
             let trace = self.format_stack_trace();
             if !trace.is_empty() {
@@ -4814,7 +4816,7 @@ impl Vm {
     }
 
     pub fn print_unimplemented_natives_summary(&self) {
-        if std::env::var("DALVIKVM_REPORT_UNIMPLEMENTED").is_ok() && !self.unimplemented_natives.is_empty() {
+        if self.report_unimplemented && !self.unimplemented_natives.is_empty() {
             eprintln!("--- dalvikvm unimplemented native methods summary ---");
             let mut list: Vec<_> = self.unimplemented_natives.values().collect();
             list.sort_by_key(|e| std::cmp::Reverse(e.count));

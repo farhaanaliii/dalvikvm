@@ -9,95 +9,111 @@ use dalvikvm::dex::DexFile;
 use dalvikvm::interp::execute_method;
 use dalvikvm::vm::{intern_class_name, split_paths, ArrayData, DalvikObject, Vm};
 
-const HELP_TEXT: &str = r#"dalvikvm: [options] class [argument ...]
+const USAGE: &str = "Usage: dalvikvm [options] class [argument ...]";
 
-The following standard options are supported:
-  -classpath classpath (-cp classpath)
-  -Dproperty=value
-  -verbose:tag ('gc', 'jit', 'jni', or 'class')
-  -showversion
-  -help
-  -agentlib:jdwp=options
-  -agentpath:library_path=options (Experimental feature, requires -Xexperimental:agent, some features might not be supported)
+fn version_banner() -> String {
+    format!(
+        "dalvikvm {} (independent Dalvik VM in Rust)\nTarget: {}\nBuilt: {}, {}, {}\nAuthor: Farhan Ali\nLicense: GPL-3.0-only\nSource: https://github.com/farhaanaliii/dalvikvm\nNot affiliated with Google or Android. ART-compatible command line.",
+        env!("CARGO_PKG_VERSION"),
+        env!("DALVIKVM_TARGET"),
+        env!("DALVIKVM_BUILD_DATE"),
+        env!("DALVIKVM_RUSTC"),
+        env!("DALVIKVM_PROFILE_NAME")
+    )
+}
 
-The following extended options are supported:
-  -Xrunjdwp:<options>
-  -Xbootclasspath:bootclasspath
-  -Xcheck:tag  (e.g. 'jni')
-  -XmsN (min heap, must be multiple of 1K, >= 1MB)
-  -XmxN (max heap, must be multiple of 1K, >= 2MB)
-  -XssN (stack size)
-  -Xint
+const HELP_TEXT: &str = r#"dalvikvm - run Dalvik dex anywhere, no Android or JDK needed
 
-The following Dalvik options are supported:
-  -Xzygote
-  -Xjnitrace:substring (eg NativeClass or nativeMethod)
-  -Xstacktracefile:<filename>
-  -Xgc:[no]preverify
-  -Xgc:[no]postverify
-  -XX:HeapGrowthLimit=N
-  -XX:HeapMinFree=N
-  -XX:HeapMaxFree=N
-  -XX:NonMovingSpaceCapacity=N
-  -XX:HeapTargetUtilization=doublevalue
-  -XX:ForegroundHeapGrowthMultiplier=doublevalue
-  -XX:LowMemoryMode
-  -Xprofile:{threadcpuclock,wallclock,dualclock}
-  -Xjitthreshold:integervalue
+Usage: dalvikvm [options] class [argument ...]
 
-The following unique to ART options are supported:
-  -Xgc:[no]preverify_rosalloc
-  -Xgc:[no]postsweepingverify_rosalloc
-  -Xgc:[no]postverify_rosalloc
-  -Xgc:[no]presweepingverify
-  -Ximage:filename
-  -Xbootclasspath-locations:bootclasspath
-     (override the dex locations of the -Xbootclasspath files)
-  -XX:+DisableExplicitGC
-  -XX:ParallelGCThreads=integervalue
-  -XX:ConcGCThreads=integervalue
-  -XX:MaxSpinsBeforeThinLockInflation=integervalue
-  -XX:LongPauseLogThreshold=integervalue
-  -XX:LongGCLogThreshold=integervalue
-  -XX:ThreadSuspendTimeout=integervalue
-  -XX:DumpGCPerformanceOnShutdown
-  -XX:DumpJITInfoOnShutdown
-  -XX:IgnoreMaxFootprint
-  -XX:UseTLAB
-  -XX:BackgroundGC=none
-  -XX:LargeObjectSpace={disabled,map,freelist}
-  -XX:LargeObjectThreshold=N
-  -XX:DumpNativeStackOnSigQuit=booleanvalue
-  -XX:MadviseRandomAccess:booleanvalue
-  -XX:SlowDebug={false,true}
-  -Xmethod-trace
-  -Xmethod-trace-file:filename  -Xmethod-trace-file-size:integervalue
-  -Xps-min-save-period-ms:integervalue
-  -Xps-save-resolved-classes-delay-ms:integervalue
-  -Xps-hot-startup-method-samples:integervalue
-  -Xps-min-methods-to-save:integervalue
-  -Xps-min-classes-to-save:integervalue
-  -Xps-min-notification-before-wake:integervalue
-  -Xps-max-notification-before-wake:integervalue
-  -Xps-profile-path:file-path
-  -Xcompiler:filename
-  -Xcompiler-option dex2oat-option
-  -Ximage-compiler-option dex2oat-option
-  -Xpatchoat:filename
-  -Xusejit:booleanvalue
-  -Xjitinitialsize:N
-  -Xjitmaxsize:N
-  -Xjitwarmupthreshold:integervalue
-  -Xjitosrthreshold:integervalue
-  -Xjitprithreadweight:integervalue
-  -X[no]relocate
-  -X[no]dex2oat (Whether to invoke dex2oat on the application)
-  -X[no]image-dex2oat (Whether to create and use a boot image)
-  -Xno-dex-file-fallback (Don't fall back to dex files without oat files)
-  -Xplugin:<library.so> (Load a runtime plugin, requires -Xexperimental:runtime-plugins)
-  -Xexperimental:runtime-plugins(Enable new and experimental agent support)
-  -Xexperimental:agents(Enable new and experimental agent support)
-"#;
+The class is a dotted name (com.example.Main) or descriptor
+(Lcom/example/Main;). Everything after it is passed to main(String[])
+unchanged. There is no -jar option; put the jar or apk on -cp instead.
+
+Options that do something here:
+  -cp <path>              classpath: .dex file, .jar/.apk archive, or
+  -classpath <path>       directory of .dex files. Entries are separated
+                          by ':' (';' on Windows). Default: classes.dex
+  -Xbootclasspath:<path>  extra dex loaded before the classpath
+  -D<name>=<value>        set a system property (-D<name> means "true")
+  -Xms<size>              initial heap size (parsed, currently advisory)
+  -Xmx<size>              heap limit, e.g. -Xmx512m
+  -Xss<size>              stack size, mapped to a call-depth limit
+  -verbose:<tags>         comma-separated: class, gc, jit, jni are wired
+                          up; the other tags the original accepts
+                          (collector, compiler, deopt, dex, heap,
+                          interpreter, jdwp, monitor, oat, profiler,
+                          signals, startup, threads, verifier) are
+                          accepted and do nothing. Unknown tags error.
+  -verbose                same as -verbose:class,gc,jit,jni
+  -showversion            print version, then run the class
+  -version, --version     print version and exit
+  -help, --help, -h       print this help and exit
+  --                      stop option parsing; next argument is the class
+
+Sizes are a number with an optional k, m, or g suffix. -Xms and -Xmx
+values must be a multiple of 1024; anything else is an error, not
+silently ignored. A missing -cp value and an unknown option are errors
+too.
+
+dalvikvm's own options (long form, so they never collide with the
+original single-dash options):
+  --about                 print version, author, license, and source
+  --profile               print runtime profile counters on exit
+                          (same as DALVIKVM_PROFILE=1)
+  --report-unimplemented  report unimplemented native methods as they
+                          are hit, plus a summary on exit
+                          (same as DALVIKVM_REPORT_UNIMPLEMENTED=1)
+
+Accepted and ignored, so Android launch scripts keep working. This VM
+is an interpreter with no JIT, no oat files, and no agents, so these
+change nothing here:
+  -Xint, -Xzygote, -ea, -da, -esa, -dsa, -Xrs, -Xnoquithandler,
+  -Xcheckdexsum, -Xno-dex-file-fallback, -Xrelocate, -Xnorelocate,
+  -Xdex2oat, -Xnodex2oat, -Ximage-dex2oat, -Xnoimage-dex2oat,
+  -Xmethod-trace, and anything starting with -XX:, -Xgc:, -Xcheck:,
+  -Xverify:, -Xdexopt:, -Xjniopts:, -Xusejit:, -Xjit, -Xcompiler:,
+  -Xcompiler-option, -Ximage:, -Ximage-compiler-option, -Xpatchoat:,
+  -Xplugin:, -Xexperimental:, -Xprofile:, -Xmethod-trace-file:,
+  -Xmethod-trace-file-size:, -Xps-, -Xstacktracefile:, -Xjnitrace:,
+  -Xbootclasspath-locations:, -Xrunjdwp:, -agentlib:, -agentpath:
+
+Examples:
+  dalvikvm -cp classes.dex com.example.Main arg1 arg2
+  dalvikvm -Xmx512m -Dcustom.property=value -cp app.jar com.example.Main
+  dalvikvm --profile -cp classes.dex com.example.Main
+
+Not affiliated with Google or Android. See --about for author,
+license, and source."#;
+
+fn cli_error(message: &str) -> ! {
+    eprintln!("{}", message);
+    eprintln!("{}", USAGE);
+    process::exit(1);
+}
+
+const IGNORED_EXACT: &[&str] = &[
+    "-Xint", "-Xzygote", "-ea", "-da", "-esa", "-dsa", "-Xrs", "-Xnoquithandler",
+    "-Xcheckdexsum", "-Xno-dex-file-fallback", "-Xrelocate", "-Xnorelocate",
+    "-Xdex2oat", "-Xnodex2oat", "-Xno-dex2oat", "-Ximage-dex2oat",
+    "-Xnoimage-dex2oat", "-Xno-image-dex2oat", "-Xmethod-trace",
+];
+
+const IGNORED_PREFIXES: &[&str] = &[
+    "-XX:", "-Xgc:", "-Xcheck:", "-Xverify:", "-Xdexopt:", "-Xjniopts:",
+    "-Xusejit:", "-Xjit", "-Xcompiler:", "-Ximage:", "-Xpatchoat:",
+    "-Xplugin:", "-Xexperimental:", "-Xprofile:", "-Xmethod-trace-file:",
+    "-Xmethod-trace-file-size:", "-Xps-", "-Xstacktracefile:", "-Xjnitrace:",
+    "-Xbootclasspath-locations:", "-Xrunjdwp:", "-agentlib:", "-agentpath:",
+    "-agent",
+];
+
+const VERBOSE_TAGS: &[&str] = &[
+    "class", "gc", "jit", "jni", "collector", "compiler", "deopt", "dex",
+    "heap", "interpreter", "jdwp", "monitor", "oat", "profiler", "signals",
+    "startup", "threads", "verifier",
+];
+
 
 fn parse_size(s: &str) -> Option<usize> {
     let s = s.trim();
@@ -116,9 +132,9 @@ fn parse_size(s: &str) -> Option<usize> {
 
     let base: usize = num_part.parse().ok()?;
     match unit {
-        'k' => Some(base * 1024),
-        'm' => Some(base * 1024 * 1024),
-        'g' => Some(base * 1024 * 1024 * 1024),
+        'k' => base.checked_mul(1024),
+        'm' => base.checked_mul(1024 * 1024),
+        'g' => base.checked_mul(1024 * 1024 * 1024),
         'b' => Some(base),
         _ => None,
     }
@@ -187,8 +203,7 @@ fn load_dex_from_path(path_str: &str, verbose: bool) -> Result<Vec<Arc<DexFile>>
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() <= 1 {
-        eprintln!("{}", HELP_TEXT);
-        process::exit(1);
+        cli_error("Class name required");
     }
 
     let mut classpath = String::new();
@@ -214,16 +229,21 @@ fn main() {
         } else if arg == "-help" || arg == "--help" || arg == "-h" {
             println!("{}", HELP_TEXT);
             return;
-        } else if arg == "-version" || arg == "--version" {
-            println!("ART version 2.1.0 {}", env::consts::ARCH);
+        } else if arg == "-version" || arg == "--version" || arg == "--about" {
+            println!("{}", version_banner());
             return;
+        } else if arg == "--profile" {
+            vm.profiling = true;
+        } else if arg == "--report-unimplemented" {
+            vm.report_unimplemented = true;
         } else if arg == "-showversion" {
             show_version = true;
         } else if arg == "-cp" || arg == "-classpath" {
             i += 1;
-            if i < args.len() {
-                classpath = args[i].clone();
+            if i >= args.len() {
+                cli_error(&format!("{} must be followed by an additional argument", arg));
             }
+            classpath = args[i].clone();
         } else if let Some(bcp) = arg.strip_prefix("-Xbootclasspath:") {
             bootclasspath = bcp.to_string();
         } else if let Some(prop) = arg.strip_prefix("-D") {
@@ -239,7 +259,8 @@ fn main() {
                     "jni" => vm.verbose.jni = true,
                     "gc" => vm.verbose.gc = true,
                     "jit" => vm.verbose.jit = true,
-                    _ => {}
+                    _ if VERBOSE_TAGS.contains(&tag) => {}
+                    _ => cli_error(&format!("Unknown -verbose option {}", tag)),
                 }
             }
         } else if arg == "-verbose" {
@@ -248,26 +269,29 @@ fn main() {
             vm.verbose.gc = true;
             vm.verbose.jit = true;
         } else if let Some(mx) = arg.strip_prefix("-Xmx") {
-            if let Some(bytes) = parse_size(mx) {
-                vm.max_heap_bytes = bytes;
+            match parse_size(mx) {
+                Some(bytes) if bytes > 0 && bytes % 1024 == 0 => vm.max_heap_bytes = bytes,
+                _ => cli_error(&format!("{}: not a valid memory value, or not divisible by 1024", arg)),
             }
         } else if let Some(ms) = arg.strip_prefix("-Xms") {
-            let _ = parse_size(ms);
-        } else if let Some(ss) = arg.strip_prefix("-Xss") {
-            if let Some(bytes) = parse_size(ss) {
-                vm.max_stack_depth = (bytes / 1024).max(100);
+            match parse_size(ms) {
+                Some(bytes) if bytes > 0 && bytes % 1024 == 0 => {}
+                _ => cli_error(&format!("{}: not a valid memory value, or not divisible by 1024", arg)),
             }
-        } else if arg == "-Xint"
-            || arg.starts_with("-Xcheck:")
-            || arg.starts_with("-XX:")
-            || arg.starts_with("-Xgc:")
-            || arg.starts_with("-agent")
-            || arg == "-ea"
-            || arg == "-da"
-            || arg == "-esa"
-            || arg == "-dsa"
+        } else if let Some(ss) = arg.strip_prefix("-Xss") {
+            match parse_size(ss) {
+                Some(bytes) if bytes > 0 => vm.max_stack_depth = (bytes / 1024).max(100),
+                _ => cli_error(&format!("{}: not a valid memory value, or not divisible by 1024", arg)),
+            }
+        } else if arg == "-Xcompiler-option" || arg == "-Ximage-compiler-option" {
+            i += 1;
+            if i >= args.len() {
+                cli_error(&format!("{} must be followed by an additional argument", arg));
+            }
+        } else if IGNORED_EXACT.contains(&arg.as_str())
+            || IGNORED_PREFIXES.iter().any(|prefix| arg.starts_with(prefix))
         {
-            // Accepted standard options
+            // Accepted for launch-script compatibility, no effect here.
         } else if !arg.starts_with('-') {
             main_class = Some(arg.clone());
             for rem in &args[i + 1..] {
@@ -275,24 +299,21 @@ fn main() {
             }
             break;
         } else {
-            eprintln!("dalvikvm: unrecognized option '{}'", arg);
-            eprintln!("{}", HELP_TEXT);
-            process::exit(1);
+            cli_error(&format!("Unknown argument: {}", arg));
         }
 
         i += 1;
     }
 
     if show_version {
-        println!("ART version 2.1.0 {}", env::consts::ARCH);
+        println!("{}", version_banner());
     }
 
     let class_name = match main_class {
         Some(name) => name,
         None => {
             if !show_version {
-                eprintln!("{}", HELP_TEXT);
-                process::exit(1);
+                cli_error("Class name required");
             }
             return;
         }
