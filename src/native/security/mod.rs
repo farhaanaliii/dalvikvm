@@ -11,6 +11,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     let clean = crate::native::common::clean_class_name(ctx.class);
     match (clean, ctx.method) {
         ("java/security/KeyFactory", "getInstance") => {
+            let algo = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("").to_string();
+            if !algo.eq_ignore_ascii_case("RSA") {
+                return Some(Err(no_such_algorithm(&algo)));
+            }
+
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/security/KeyFactory;"),
                 fields: crate::fast_hash::FastHashMap::default().into(),
@@ -102,7 +107,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/security/Signature", "getInstance") => {
-            let alg_id = ctx.arg(1);
+            let alg_id = ctx.arg(0);
+            let algo = ctx.vm.heap.get_string(alg_id).unwrap_or("").to_string();
+            if !is_supported_signature_algo(&algo) {
+                return Some(Err(no_such_algorithm(&algo)));
+            }
+
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("algorithm".to_string(), alg_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -110,6 +120,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields: fields.into(),
             });
             Some(Ok(Some(id as u64)))
+        }
+
+        ("java/security/Signature", "getAlgorithm") => {
+            let this_id = ctx.this();
+            let alg_id = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("algorithm").copied().unwrap_or(0),
+                _ => 0,
+            };
+
+            Some(Ok(Some(alg_id as u64)))
         }
 
         ("java/security/Signature", "initSign") => {
@@ -234,7 +254,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => (0, 0, 0),
             };
 
-            let alg = ctx.vm.heap.get_string(alg_id).unwrap_or("SHA256withRSA");
+            let alg = match ctx.vm.heap.get_string(alg_id) {
+                Some(a) if is_supported_signature_algo(a) => a.to_string(),
+                other => return Some(Err(no_such_algorithm(other.unwrap_or("")))),
+            };
             let key_der: Vec<u8> = match ctx.vm.heap.get(key_bytes_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     let kb_id = fields.get("keyBytes").copied().unwrap_or(0);
@@ -257,7 +280,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => Vec::new(),
             };
 
-            let sig_bytes = match crate::crypto::sign_rsa_pkcs1v15(&key_der, &data, alg) {
+            let sig_bytes = match crate::crypto::sign_rsa_pkcs1v15(&key_der, &data, &alg) {
                 Ok(b) => b,
                 Err(e) => return Some(Err(e)),
             };
@@ -303,7 +326,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => (0, 0, 0),
             };
 
-            let alg = ctx.vm.heap.get_string(alg_id).unwrap_or("SHA256withRSA");
+            let alg = match ctx.vm.heap.get_string(alg_id) {
+                Some(a) if is_supported_signature_algo(a) => a.to_string(),
+                other => return Some(Err(no_such_algorithm(other.unwrap_or("")))),
+            };
             let pubkey_der: Vec<u8> = match ctx.vm.heap.get(pubkey_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     let enc_id = fields
@@ -354,11 +380,19 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 &sig_bytes[..]
             };
 
-            let verified = crate::crypto::verify_rsa_pkcs1v15(&pubkey_der, &data, sig_slice, alg).unwrap_or(false);
+            let verified = match crate::crypto::verify_rsa_pkcs1v15(&pubkey_der, &data, sig_slice, &alg) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
             Some(Ok(Some(if verified { 1 } else { 0 })))
         }
 
         ("java/security/cert/CertificateFactory", "getInstance") => {
+            let algo = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("").to_string();
+            if !algo.eq_ignore_ascii_case("X.509") {
+                return Some(Err(format!("java.security.cert.CertificateException: {algo} not found")));
+            }
+
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/security/cert/CertificateFactory;"),
                 fields: crate::fast_hash::FastHashMap::default().into(),
@@ -403,13 +437,25 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/security/cert/CertificateFactory", "generateCertificate") => {
             let in_id = ctx.arg(1);
-            let cert_id = crate::crypto::alloc_x509_from_stream(ctx.vm, in_id);
+            let raw = crate::crypto::read_all_stream_bytes(ctx.vm, in_id);
+            let info = match crate::crypto::parse_x509_cert(&raw) {
+                Some(info) => info,
+                None => return Some(Err("java.security.cert.CertificateException: could not parse certificate".to_string())),
+            };
+
+            let cert_id = crate::crypto::alloc_x509_certificate(ctx.vm, Some(&info));
             Some(Ok(Some(cert_id as u64)))
         }
 
         ("java/security/cert/CertificateFactory", "generateCertificates") => {
             let in_id = ctx.arg(1);
-            let cert_id = crate::crypto::alloc_x509_from_stream(ctx.vm, in_id);
+            let raw = crate::crypto::read_all_stream_bytes(ctx.vm, in_id);
+            let info = match crate::crypto::parse_x509_cert(&raw) {
+                Some(info) => info,
+                None => return Some(Err("java.security.cert.CertificateException: could not parse certificate".to_string())),
+            };
+
+            let cert_id = crate::crypto::alloc_x509_certificate(ctx.vm, Some(&info));
             let list_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
                 fields: crate::fast_hash::FastHashMap::default().into(),
@@ -489,12 +535,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => 0,
             };
 
-            let id = if alg_id != 0 {
-                alg_id
-            } else {
-                ctx.vm.heap.alloc_string("SHA256withRSA")
-            };
-            Some(Ok(Some(id as u64)))
+            if alg_id != 0 {
+                return Some(Ok(Some(alg_id as u64)));
+            }
+
+            match cert_info_from_object(ctx.vm, this_id) {
+                Some(info) => {
+                    let id = ctx.vm.heap.alloc_string(&info.sig_alg_name);
+                    Some(Ok(Some(id as u64)))
+                }
+                None => Some(Err("java.security.cert.CertificateException: could not parse certificate".to_string())),
+            }
         }
 
         ("java/security/cert/X509Certificate", "getSerialNumber") => {
@@ -507,6 +558,94 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             Some(Ok(Some(sn as u64)))
+        }
+
+        ("java/security/cert/Certificate", "verify")
+        | ("java/security/cert/X509Certificate", "verify") => {
+            let this_id = ctx.this();
+            let key_id = ctx.arg(1);
+            let info = match cert_info_from_object(ctx.vm, this_id) {
+                Some(info) => info,
+                None => return Some(Err("java.security.cert.CertificateException: could not parse certificate".to_string())),
+            };
+
+            if !is_supported_signature_algo(&info.sig_alg_name) {
+                return Some(Err(no_such_algorithm(&info.sig_alg_name)));
+            }
+
+            let pubkey_der = extract_key_bytes(&ctx.vm.heap, key_id);
+            if pubkey_der.is_empty() {
+                return Some(Err("java.security.InvalidKeyException: no public key encoding".to_string()));
+            }
+
+            match crate::crypto::verify_rsa_pkcs1v15(&pubkey_der, &info.tbs_der, &info.signature, &info.sig_alg_name) {
+                Ok(true) => Some(Ok(None)),
+                Ok(false) => Some(Err("java.security.SignatureException: signature does not verify".to_string())),
+                Err(e) => Some(Err(e)),
+            }
+        }
+
+        ("java/security/cert/X509Certificate", "checkValidity") => {
+            let this_id = ctx.this();
+            let info = match cert_info_from_object(ctx.vm, this_id) {
+                Some(info) => info,
+                None => return Some(Err("java.security.cert.CertificateException: could not parse certificate".to_string())),
+            };
+
+            let (not_before, not_after) = match (info.not_before, info.not_after) {
+                (Some(nb), Some(na)) => (nb, na),
+                _ => return Some(Err("java.security.cert.CertificateException: no validity period".to_string())),
+            };
+
+            let when_ms: i64 = if ctx.args.len() >= 2 && ctx.arg(1) != 0 {
+                match ctx.vm.heap.get(ctx.arg(1)) {
+                    Some(DalvikObject::Instance { fields, .. }) => {
+                        let low = fields.get("time_low").copied().unwrap_or(0) as u64;
+                        let high = fields.get("time_high").copied().unwrap_or(0) as u64;
+                        (low | (high << 32)) as i64
+                    }
+                    _ => return Some(Err("java.lang.IllegalArgumentException: not a Date".to_string())),
+                }
+            } else {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0)
+            };
+
+            if when_ms < not_before * 1000 {
+                return Some(Err("java.security.cert.CertificateNotYetValidException: certificate not yet valid".to_string()));
+            }
+
+            if when_ms > not_after * 1000 {
+                return Some(Err("java.security.cert.CertificateExpiredException: certificate expired".to_string()));
+            }
+
+            Some(Ok(None))
+        }
+
+        ("java/security/cert/X509Certificate", "getNotBefore")
+        | ("java/security/cert/X509Certificate", "getNotAfter") => {
+            let this_id = ctx.this();
+            let info = match cert_info_from_object(ctx.vm, this_id) {
+                Some(info) => info,
+                None => return Some(Err("java.security.cert.CertificateException: could not parse certificate".to_string())),
+            };
+
+            let secs = if ctx.method == "getNotBefore" { info.not_before } else { info.not_after };
+            let ms = match secs {
+                Some(secs) => (secs * 1000) as u64,
+                None => return Some(Err("java.security.cert.CertificateException: no validity period".to_string())),
+            };
+
+            let mut fields = crate::fast_hash::FastHashMap::default();
+            fields.insert("time_low".to_string(), ms as u32);
+            fields.insert("time_high".to_string(), (ms >> 32) as u32);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/Date;"),
+                fields: fields.into(),
+            });
+            Some(Ok(Some(id as u64)))
         }
 
         ("javax/security/auth/x500/X500Principal", "<init>") => {
@@ -730,8 +869,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/security/MessageDigest", "getInstance") => {
-            let algo_id = ctx.this();
-            let algo = ctx.vm.heap.get_string(algo_id).unwrap_or("SHA-256").to_string();
+            let algo_id = ctx.arg(0);
+            let algo = ctx.vm.heap.get_string(algo_id).unwrap_or("").to_string();
+            if !is_supported_digest_algo(&algo) {
+                return Some(Err(no_such_algorithm(&algo)));
+            }
+
             let id = ctx
                 .vm
                 .heap
@@ -834,11 +977,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let result_bytes = match ctx.vm.heap.get_mut(this_id) {
                 Some(DalvikObject::Native(NativeResource::Hasher(algo, buffer))) => {
-                    let digest = hash_data(algo, buffer);
+                    let digest = match hash_data(algo, buffer) {
+                        Ok(d) => d,
+                        Err(e) => return Some(Err(e)),
+                    };
+
                     buffer.clear();
                     digest
                 }
-                _ => Vec::new(),
+                _ => return Some(Err("java.lang.IllegalStateException: not a MessageDigest".to_string())),
             };
 
             if ctx.args.len() >= 4 {
@@ -932,8 +1079,23 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/security/SecureRandom", "getInstance") => {
-            let algo = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("SHA1PRNG").to_string();
+            let algo = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("").to_string();
+            if !is_supported_securerandom_algo(&algo) {
+                return Some(Err(no_such_algorithm(&algo)));
+            }
+
             let algo_id = ctx.vm.heap.alloc_string(&algo);
+            let mut fields = crate::fast_hash::FastHashMap::default();
+            fields.insert("algorithm".to_string(), algo_id);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/security/SecureRandom;"),
+                fields: fields.into(),
+            });
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/security/SecureRandom", "getInstanceStrong") => {
+            let algo_id = ctx.vm.heap.alloc_string("NativePRNG");
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("algorithm".to_string(), algo_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -980,7 +1142,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 sr_store(ctx.vm, this_id, &st);
             } else {
                 let seed = ctx.arg_u64(1);
-                if seed != 0 {
+                {
                     let mut bytes = [0u8; 8];
                     let mut l = seed;
 
@@ -1005,9 +1167,21 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => 0,
             };
 
-            let mut st = sr_load(ctx.vm, this_id);
-            let bytes = sr_engine_next_bytes(&mut st, len);
-            sr_store(ctx.vm, this_id, &st);
+            let bytes = if sr_uses_os_rng(ctx.vm, this_id) {
+                match crate::crypto::os_random_bytes(len) {
+                    Ok(b) => b,
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
+                let mut st = sr_load(ctx.vm, this_id);
+                let bytes = match sr_engine_next_bytes(&mut st, len) {
+                    Ok(b) => b,
+                    Err(e) => return Some(Err(e)),
+                };
+
+                sr_store(ctx.vm, this_id, &st);
+                bytes
+            };
             if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(arr_id) {
                 for (i, &v) in bytes.iter().enumerate() {
                     b[i] = v as i8;
@@ -1025,7 +1199,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     return Some(Err("java.lang.IllegalArgumentException: bound must be positive".to_string()));
                 }
 
-                let mut r = sr_next_bits(ctx.vm, this_id, 31) as i32;
+                let mut r = match sr_next_bits(ctx.vm, this_id, 31) {
+                    Ok(v) => v as i32,
+                    Err(e) => return Some(Err(e)),
+                };
                 if (bound & (bound - 1)) == 0 {
                     r = ((bound as i64 * r as i64) >> 31) as i32;
                 } else {
@@ -1036,42 +1213,66 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         if u.wrapping_sub(r).wrapping_add(bound - 1) >= 0 {
                             break;
                         }
-                        u = sr_next_bits(ctx.vm, this_id, 31) as i32;
+                        u = match sr_next_bits(ctx.vm, this_id, 31) {
+                            Ok(v) => v as i32,
+                            Err(e) => return Some(Err(e)),
+                        };
                     }
                 }
 
                 r as u32
             } else {
-                sr_next_bits(ctx.vm, this_id, 32)
+                match sr_next_bits(ctx.vm, this_id, 32) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                }
             };
             Some(Ok(Some(val as u64)))
         }
 
         ("java/security/SecureRandom", "nextLong") => {
             let this_id = ctx.this();
-            let high = sr_next_bits(ctx.vm, this_id, 32) as i32 as i64;
-            let low = sr_next_bits(ctx.vm, this_id, 32) as i32 as i64;
+            let high = match sr_next_bits(ctx.vm, this_id, 32) {
+                Ok(v) => v as i32 as i64,
+                Err(e) => return Some(Err(e)),
+            };
+            let low = match sr_next_bits(ctx.vm, this_id, 32) {
+                Ok(v) => v as i32 as i64,
+                Err(e) => return Some(Err(e)),
+            };
             Some(Ok(Some(((high << 32) + low) as u64)))
         }
 
         ("java/security/SecureRandom", "nextDouble") => {
             let this_id = ctx.this();
-            let high = sr_next_bits(ctx.vm, this_id, 26) as u64;
-            let low = sr_next_bits(ctx.vm, this_id, 27) as u64;
+            let high = match sr_next_bits(ctx.vm, this_id, 26) {
+                Ok(v) => v as u64,
+                Err(e) => return Some(Err(e)),
+            };
+            let low = match sr_next_bits(ctx.vm, this_id, 27) {
+                Ok(v) => v as u64,
+                Err(e) => return Some(Err(e)),
+            };
             let d = ((high << 27) + low) as f64 / ((1u64 << 53) as f64);
             Some(Ok(Some(d.to_bits())))
         }
 
         ("java/security/SecureRandom", "nextFloat") => {
             let this_id = ctx.this();
-            let n = sr_next_bits(ctx.vm, this_id, 24);
+            let n = match sr_next_bits(ctx.vm, this_id, 24) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
             let f = n as f32 / ((1u32 << 24) as f32);
             Some(Ok(Some(f.to_bits() as u64)))
         }
 
         ("java/security/SecureRandom", "nextBoolean") => {
             let this_id = ctx.this();
-            let b = sr_next_bits(ctx.vm, this_id, 1) != 0;
+            let b = match sr_next_bits(ctx.vm, this_id, 1) {
+                Ok(v) => v != 0,
+                Err(e) => return Some(Err(e)),
+            };
             Some(ctx.ok_bool(b))
         }
 
@@ -1092,16 +1293,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/security/SecureRandom", "generateSeed") => {
             let n = ctx.arg_i32(1).max(0) as usize;
-            let mut out: Vec<u8> = Vec::new();
-            let mut counter = 0u32;
-            while out.len() < n {
-                let mut material = sr_entropy();
-                material.extend_from_slice(&counter.to_le_bytes());
-                out.extend_from_slice(&hash_data("SHA-256", &material));
-                counter += 1;
-            }
-
-            out.truncate(n);
+            let out = match crate::crypto::os_random_bytes(n) {
+                Ok(b) => b,
+                Err(e) => return Some(Err(e)),
+            };
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(to_i8_vec(&out)),
@@ -1111,6 +1306,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("javax/crypto/Cipher", "getInstance") => {
             let trans_id = ctx.arg(0);
+            let trans_str = ctx.vm.heap.get_string(trans_id).unwrap_or("").to_string();
+            if let Err(e) = validate_cipher_transformation(&trans_str) {
+                return Some(Err(e));
+            }
+
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("transformation".to_string(), trans_id);
             let buf_id = ctx.vm.heap.alloc(DalvikObject::Array {
@@ -1131,12 +1331,26 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let key_id = ctx.arg(2);
             let param_id = if ctx.args.len() > 3 { ctx.arg(3) } else { 0 };
 
+            if opmode != 1 && opmode != 2 {
+                return Some(Err(format!("java.security.InvalidParameterException: unsupported opmode {opmode}")));
+            }
+
             let trans_str = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("transformation").and_then(|&id| ctx.vm.heap.get_string(id)).unwrap_or("AES").to_string()
+                    fields.get("transformation").and_then(|&id| ctx.vm.heap.get_string(id)).unwrap_or("").to_string()
                 }
-                _ => "AES".to_string(),
+                _ => String::new(),
             };
+
+            let trans = match validate_cipher_transformation(&trans_str) {
+                Ok(t) => t,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let key_bytes = extract_key_bytes(&ctx.vm.heap, key_id);
+            if !matches!(key_bytes.len(), 16 | 24 | 32) {
+                return Some(Err("java.security.InvalidKeyException: Invalid AES key length".to_string()));
+            }
 
             let iv_bytes = if param_id != 0 {
                 extract_iv_bytes(&ctx.vm.heap, param_id)
@@ -1144,17 +1358,23 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Vec::new()
             };
 
-            let final_iv = if iv_bytes.is_empty() && trans_str.to_ascii_uppercase().contains("CBC") {
-                let mut now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-                let mut r = Vec::with_capacity(16);
-                for _ in 0..16 {
-                    now = now.wrapping_mul(6364136223846793005).wrapping_add(1);
-                    r.push((now >> 33) as u8);
-                }
+            let final_iv = if trans.mode == "CBC" {
+                if iv_bytes.is_empty() {
+                    if opmode == 2 {
+                        return Some(Err("java.security.InvalidAlgorithmParameterException: IV required for CBC decrypt".to_string()));
+                    }
 
-                r
+                    match crate::crypto::os_random_bytes(16) {
+                        Ok(iv) => iv,
+                        Err(e) => return Some(Err(e)),
+                    }
+                } else if iv_bytes.len() != 16 {
+                    return Some(Err("java.security.InvalidAlgorithmParameterException: IV must be 16 bytes".to_string()));
+                } else {
+                    iv_bytes
+                }
             } else {
-                iv_bytes
+                Vec::new()
             };
 
             let iv_arr_id = if !final_iv.is_empty() {
@@ -1169,9 +1389,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("opmode".to_string(), opmode);
                 fields.insert("key".to_string(), key_id);
-                if iv_arr_id != 0 {
-                    fields.insert("iv".to_string(), iv_arr_id);
-                }
+                fields.insert("iv".to_string(), iv_arr_id);
 
                 let buf_id = fields.get("buffer").copied().unwrap_or(0);
                 if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(buf_id) {
@@ -1209,15 +1427,24 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let (trans_str, opmode, key_id, iv_id, buf_id) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    let t = fields.get("transformation").and_then(|&id| ctx.vm.heap.get_string(id)).unwrap_or("AES").to_string();
-                    let m = fields.get("opmode").copied().unwrap_or(1);
+                    let t = fields.get("transformation").and_then(|&id| ctx.vm.heap.get_string(id)).unwrap_or("").to_string();
+                    let m = fields.get("opmode").copied().unwrap_or(0);
                     let k = fields.get("key").copied().unwrap_or(0);
                     let iv = fields.get("iv").copied().unwrap_or(0);
                     let b = fields.get("buffer").copied().unwrap_or(0);
                     (t, m, k, iv, b)
                 }
-                _ => ("AES".to_string(), 1, 0, 0, 0),
+                _ => (String::new(), 0, 0, 0, 0),
             };
+
+            let trans = match validate_cipher_transformation(&trans_str) {
+                Ok(t) => t,
+                Err(e) => return Some(Err(e)),
+            };
+
+            if opmode != 1 && opmode != 2 {
+                return Some(Err("java.lang.IllegalStateException: Cipher not initialized".to_string()));
+            }
 
             let mut full_input = match ctx.vm.heap.get_mut(buf_id) {
                 Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
@@ -1231,59 +1458,40 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             full_input.extend_from_slice(&do_final_args.input_bytes);
 
             let key_bytes = extract_key_bytes(&ctx.vm.heap, key_id);
-            let iv_bytes = extract_iv_bytes(&ctx.vm.heap, iv_id);
+            if !matches!(key_bytes.len(), 16 | 24 | 32) {
+                return Some(Err("java.security.InvalidKeyException: Invalid AES key length".to_string()));
+            }
 
-            let trans = parse_transformation(&trans_str);
             let is_padded = !trans.padding.eq_ignore_ascii_case("NoPadding");
-
-            let result = if trans.algorithm.to_ascii_uppercase().contains("AES") {
-                if key_bytes.len() != 16 && key_bytes.len() != 24 && key_bytes.len() != 32 {
-                    return Some(Err("java.security.InvalidKeyException: Invalid AES key length".to_string()));
+            let result = if trans.mode == "CBC" {
+                let iv_bytes = extract_iv_bytes(&ctx.vm.heap, iv_id);
+                if iv_bytes.len() != 16 {
+                    return Some(Err("java.security.InvalidAlgorithmParameterException: IV must be 16 bytes".to_string()));
                 }
 
-                if opmode == 1 {
-                    if trans.mode.eq_ignore_ascii_case("CBC") {
-                        let iv = if iv_bytes.len() >= 16 {
-                            let mut a = [0u8; 16];
-                            a.copy_from_slice(&iv_bytes[..16]);
-                            a
-                        } else {
-                            [0u8; 16]
-                        };
-
-                        match aes_encrypt_cbc(&key_bytes, &iv, &full_input, is_padded) {
-                            Ok(r) => r,
-                            Err(e) => return Some(Err(e)),
-                        }
-                    } else {
-                        match aes_encrypt_ecb(&key_bytes, &full_input, is_padded) {
-                            Ok(r) => r,
-                            Err(e) => return Some(Err(e)),
-                        }
-                    }
+                let mut iv = [0u8; 16];
+                iv.copy_from_slice(&iv_bytes);
+                let outcome = if opmode == 1 {
+                    aes_encrypt_cbc(&key_bytes, &iv, &full_input, is_padded)
                 } else {
-                    if trans.mode.eq_ignore_ascii_case("CBC") {
-                        let iv = if iv_bytes.len() >= 16 {
-                            let mut a = [0u8; 16];
-                            a.copy_from_slice(&iv_bytes[..16]);
-                            a
-                        } else {
-                            [0u8; 16]
-                        };
+                    aes_decrypt_cbc(&key_bytes, &iv, &full_input, is_padded)
+                };
 
-                        match aes_decrypt_cbc(&key_bytes, &iv, &full_input, is_padded) {
-                            Ok(r) => r,
-                            Err(e) => return Some(Err(e)),
-                        }
-                    } else {
-                        match aes_decrypt_ecb(&key_bytes, &full_input, is_padded) {
-                            Ok(r) => r,
-                            Err(e) => return Some(Err(e)),
-                        }
-                    }
+                match outcome {
+                    Ok(r) => r,
+                    Err(e) => return Some(Err(e)),
                 }
             } else {
-                full_input
+                let outcome = if opmode == 1 {
+                    aes_encrypt_ecb(&key_bytes, &full_input, is_padded)
+                } else {
+                    aes_decrypt_ecb(&key_bytes, &full_input, is_padded)
+                };
+
+                match outcome {
+                    Ok(r) => r,
+                    Err(e) => return Some(Err(e)),
+                }
             };
 
             if let Some(out_id) = do_final_args.output_array_id {
@@ -1361,6 +1569,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("javax/crypto/Mac", "getInstance") => {
             let algo_id = ctx.arg(0);
+            let algo = ctx.vm.heap.get_string(algo_id).unwrap_or("").to_string();
+            if !is_supported_mac_algo(&algo) {
+                return Some(Err(no_such_algorithm(&algo)));
+            }
+
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("algorithm".to_string(), algo_id);
             let buf_id = ctx.vm.heap.alloc(DalvikObject::Array {
@@ -1378,6 +1591,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("javax/crypto/Mac", "init") => {
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
+            if extract_key_bytes(&ctx.vm.heap, key_id).is_empty() {
+                return Some(Err("java.security.InvalidKeyException: Empty key".to_string()));
+            }
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("key".to_string(), key_id);
                 let buf_id = fields.get("buffer").copied().unwrap_or(0);
@@ -1422,12 +1639,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let (algo, key_id, buf_id) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    let a = fields.get("algorithm").and_then(|&id| ctx.vm.heap.get_string(id)).unwrap_or("HmacSHA256").to_string();
+                    let a = fields.get("algorithm").and_then(|&id| ctx.vm.heap.get_string(id)).unwrap_or("").to_string();
                     let k = fields.get("key").copied().unwrap_or(0);
                     let b = fields.get("buffer").copied().unwrap_or(0);
                     (a, k, b)
                 }
-                _ => ("HmacSHA256".to_string(), 0, 0),
+                _ => (String::new(), 0, 0),
             };
 
             let mut full_input = match ctx.vm.heap.get_mut(buf_id) {
@@ -1452,7 +1669,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             full_input.extend_from_slice(&extra_bytes);
             let key_bytes = extract_key_bytes(&ctx.vm.heap, key_id);
-            let mac_result = compute_hmac(&algo, &key_bytes, &full_input);
+            if key_bytes.is_empty() {
+                return Some(Err("java.security.InvalidKeyException: Empty key".to_string()));
+            }
+
+            let mac_result = match compute_hmac(&algo, &key_bytes, &full_input) {
+                Ok(r) => r,
+                Err(e) => return Some(Err(e)),
+            };
 
             if let Some((out_id, out_off)) = out_spec {
                 if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(out_id) {
@@ -1477,19 +1701,19 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let algo = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("algorithm").and_then(|&id| ctx.vm.heap.get_string(id)).unwrap_or("HmacSHA256").to_string()
+                    fields.get("algorithm").and_then(|&id| ctx.vm.heap.get_string(id)).unwrap_or("").to_string()
                 }
-                _ => "HmacSHA256".to_string(),
+                _ => String::new(),
             };
 
-            let len = match algo.to_ascii_uppercase().as_str() {
-                s if s.contains("SHA512") || s.contains("SHA-512") => 64,
-                s if s.contains("SHA384") || s.contains("SHA-384") => 48,
-                s if s.contains("SHA224") || s.contains("SHA-224") => 28,
-                s if s.contains("SHA256") || s.contains("SHA-256") => 32,
-                s if s.contains("SHA1") || s.contains("SHA-1") || s.contains("SHA") => 20,
-                s if s.contains("MD5") => 16,
-                _ => 32,
+            let len = match algo.to_ascii_uppercase().replace('-', "").as_str() {
+                "HMACSHA512" => 64,
+                "HMACSHA384" => 48,
+                "HMACSHA224" => 28,
+                "HMACSHA256" => 32,
+                "HMACSHA1" => 20,
+                "HMACMD5" => 16,
+                _ => return Some(Err(no_such_algorithm(&algo))),
             };
 
             Some(Ok(Some(len)))
@@ -1654,9 +1878,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("javax/crypto/KeyGenerator", "getInstance") => {
             let algo_id = ctx.arg(0);
+            let algo = ctx.vm.heap.get_string(algo_id).unwrap_or("").to_string();
+            if !is_supported_keygenerator_algo(&algo) {
+                return Some(Err(no_such_algorithm(&algo)));
+            }
+
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("algorithm".to_string(), algo_id);
-            fields.insert("keysize".to_string(), 128);
+            fields.insert("keysize".to_string(), 0);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljavax/crypto/KeyGenerator;"),
                 fields: fields.into(),
@@ -1666,7 +1895,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("javax/crypto/KeyGenerator", "init") => {
             let this_id = ctx.this();
-            if ctx.args.len() >= 2 {
+            let takes_keysize = match ctx.sig {
+                Some(sig) => sig.starts_with("(I"),
+                None => ctx.args.len() >= 2,
+            };
+
+            if takes_keysize && ctx.args.len() >= 2 {
                 let keysize = ctx.arg(1);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                     fields.insert("keysize".to_string(), keysize);
@@ -1681,19 +1915,22 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let (algo_id, keysize) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     let a = fields.get("algorithm").copied().unwrap_or(0);
-                    let ks = fields.get("keysize").copied().unwrap_or(128);
+                    let ks = fields.get("keysize").copied().unwrap_or(0);
                     (a, ks)
                 }
-                _ => (0, 128),
+                _ => (0, 0),
             };
 
-            let byte_count = ((keysize as usize) / 8).max(16);
-            let mut now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let mut key_bytes = Vec::with_capacity(byte_count);
-            for _ in 0..byte_count {
-                now = now.wrapping_mul(6364136223846793005).wrapping_add(1);
-                key_bytes.push((now >> 33) as u8);
-            }
+            let algo = ctx.vm.heap.get_string(algo_id).unwrap_or("").to_string();
+            let byte_count = match keygenerator_byte_count(&algo, keysize) {
+                Ok(n) => n,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let key_bytes = match crate::crypto::os_random_bytes(byte_count) {
+                Ok(b) => b,
+                Err(e) => return Some(Err(e)),
+            };
 
             let key_arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("B"),
@@ -1711,6 +1948,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("javax/crypto/SecretKeyFactory", "getInstance") => {
             let algo_id = ctx.arg(0);
+            let algo = ctx.vm.heap.get_string(algo_id).unwrap_or("").to_string();
+            if pbkdf2_hmac_algo(&algo).is_none() {
+                return Some(Err(no_such_algorithm(&algo)));
+            }
+
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("algorithm".to_string(), algo_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -1721,8 +1963,61 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("javax/crypto/SecretKeyFactory", "generateSecret") => {
+            let this_id = ctx.this();
             let spec_id = ctx.arg(1);
-            Some(Ok(Some(spec_id as u64)))
+            let algo_id = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("algorithm").copied().unwrap_or(0),
+                _ => 0,
+            };
+
+            let algo = ctx.vm.heap.get_string(algo_id).unwrap_or("").to_string();
+            let hmac_algo = match pbkdf2_hmac_algo(&algo) {
+                Some(a) => a,
+                None => return Some(Err(no_such_algorithm(&algo))),
+            };
+
+            let (password_id, salt_id, iterations, key_length) = match ctx.vm.heap.get(spec_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("password").copied().unwrap_or(0),
+                    fields.get("salt").copied().unwrap_or(0),
+                    fields.get("iterationCount").copied().unwrap_or(0),
+                    fields.get("keyLength").copied().unwrap_or(0),
+                ),
+                _ => (0, 0, 0, 0),
+            };
+
+            let password: Vec<u8> = match ctx.vm.heap.get(password_id) {
+                Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => c.iter().map(|&ch| ch as u8).collect(),
+                _ => return Some(Err("java.security.spec.InvalidKeySpecException: not a PBEKeySpec".to_string())),
+            };
+
+            let salt = get_array_slice(ctx.vm, salt_id, 0, None);
+            if salt.is_empty() || iterations == 0 {
+                return Some(Err("java.security.spec.InvalidKeySpecException: salt and iteration count required".to_string()));
+            }
+
+            let key_bits = if key_length == 0 { 256 } else { key_length };
+            if key_bits % 8 != 0 || key_bits > 16384 {
+                return Some(Err("java.security.spec.InvalidKeySpecException: invalid key length".to_string()));
+            }
+
+            let derived = match pbkdf2(hmac_algo, &password, &salt, iterations, (key_bits / 8) as usize) {
+                Ok(d) => d,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let key_arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("B"),
+                data: ArrayData::Byte(to_i8_vec(&derived)),
+            });
+            let mut spec_fields = crate::fast_hash::FastHashMap::default();
+            spec_fields.insert("keyBytes".to_string(), key_arr_id);
+            spec_fields.insert("algorithm".to_string(), algo_id);
+            let key_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljavax/crypto/spec/SecretKeySpec;"),
+                fields: spec_fields.into(),
+            });
+            Some(Ok(Some(key_id as u64)))
         }
 
         ("javax/crypto/spec/PBEKeySpec", "<init>") => {
@@ -2064,17 +2359,17 @@ fn sr_store(vm: &mut crate::vm::Vm, id: u32, st: &SrState) {
     }
 }
 
-fn sr_entropy() -> Vec<u8> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let pid = std::process::id() as u128;
-    let mut material = Vec::new();
-    material.extend_from_slice(&now.to_le_bytes());
-    material.extend_from_slice(&pid.to_le_bytes());
-    material.extend_from_slice(&(now ^ (pid << 64)).to_le_bytes());
-    hash_data("SHA-256", &material)[..20].to_vec()
+fn sr_uses_os_rng(vm: &crate::vm::Vm, id: u32) -> bool {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => {
+            let algo = fields
+                .get("algorithm")
+                .and_then(|&aid| vm.heap.get_string(aid))
+                .unwrap_or("SHA1PRNG");
+            !algo.eq_ignore_ascii_case("SHA1PRNG")
+        }
+        _ => false,
+    }
 }
 
 fn sr_update_state(state: &mut [u8], output: &[u8]) {
@@ -2098,9 +2393,9 @@ fn sr_engine_set_seed(st: &mut SrState, seed: &[u8]) {
         Some(cur) => {
             let mut data = cur.clone();
             data.extend_from_slice(seed);
-            hash_data("SHA-1", &data)
+            sha1::Sha1::digest(&data).to_vec()
         }
-        None => hash_data("SHA-1", seed),
+        None => sha1::Sha1::digest(seed).to_vec(),
     };
 
     st.state = Some(new_state);
@@ -2108,10 +2403,10 @@ fn sr_engine_set_seed(st: &mut SrState, seed: &[u8]) {
     st.rem_count = 0;
 }
 
-fn sr_engine_next_bytes(st: &mut SrState, n: usize) -> Vec<u8> {
+fn sr_engine_next_bytes(st: &mut SrState, n: usize) -> Result<Vec<u8>, String> {
     if st.state.is_none() {
-        let entropy = sr_entropy();
-        st.state = Some(hash_data("SHA-1", &entropy));
+        let entropy = crate::crypto::os_random_bytes(20)?;
+        st.state = Some(sha1::Sha1::digest(&entropy).to_vec());
     }
     let mut result: Vec<u8> = Vec::with_capacity(n);
     let r = st.rem_count;
@@ -2123,7 +2418,7 @@ fn sr_engine_next_bytes(st: &mut SrState, n: usize) -> Vec<u8> {
     }
     while result.len() < n {
         let cur_state = st.state.clone().unwrap_or_default();
-        let output = hash_data("SHA-1", &cur_state);
+        let output = sha1::Sha1::digest(&cur_state).to_vec();
         let mut new_state = cur_state;
         sr_update_state(&mut new_state, &output);
         st.state = Some(new_state);
@@ -2133,14 +2428,19 @@ fn sr_engine_next_bytes(st: &mut SrState, n: usize) -> Vec<u8> {
         st.rem_count = todo % 20;
     }
 
-    result
+    Ok(result)
 }
 
-fn sr_next_bits(vm: &mut crate::vm::Vm, id: u32, bits: u32) -> u32 {
+fn sr_next_bits(vm: &mut crate::vm::Vm, id: u32, bits: u32) -> Result<u32, String> {
     let num_bytes = ((bits + 7) / 8) as usize;
-    let mut st = sr_load(vm, id);
-    let bytes = sr_engine_next_bytes(&mut st, num_bytes);
-    sr_store(vm, id, &st);
+    let bytes = if sr_uses_os_rng(vm, id) {
+        crate::crypto::os_random_bytes(num_bytes)?
+    } else {
+        let mut st = sr_load(vm, id);
+        let bytes = sr_engine_next_bytes(&mut st, num_bytes)?;
+        sr_store(vm, id, &st);
+        bytes
+    };
     let mut next: u64 = 0;
 
     for &b in &bytes {
@@ -2148,70 +2448,208 @@ fn sr_next_bits(vm: &mut crate::vm::Vm, id: u32, bits: u32) -> u32 {
     }
     let excess = num_bytes * 8 - bits as usize;
     if excess > 0 {
-        (next >> excess) as u32
+        Ok((next >> excess) as u32)
     } else {
-        next as u32
+        Ok(next as u32)
     }
 }
 
-fn hash_data(algo: &str, data: &[u8]) -> Vec<u8> {
+fn no_such_algorithm(algo: &str) -> String {
+    format!("java.security.NoSuchAlgorithmException: {algo} not available")
+}
+
+fn is_supported_digest_algo(algo: &str) -> bool {
+    matches!(
+        algo.to_ascii_uppercase().as_str(),
+        "MD5" | "SHA-1" | "SHA1" | "SHA" | "SHA-224" | "SHA224" | "SHA-256" | "SHA256" | "SHA-384" | "SHA384" | "SHA-512" | "SHA512"
+    )
+}
+
+fn is_supported_mac_algo(algo: &str) -> bool {
+    matches!(
+        algo.to_ascii_uppercase().replace('-', "").as_str(),
+        "HMACMD5" | "HMACSHA1" | "HMACSHA224" | "HMACSHA256" | "HMACSHA384" | "HMACSHA512"
+    )
+}
+
+fn is_supported_signature_algo(algo: &str) -> bool {
+    matches!(
+        algo.to_ascii_uppercase().replace('-', "").as_str(),
+        "SHA1WITHRSA" | "SHA256WITHRSA" | "SHA384WITHRSA" | "SHA512WITHRSA"
+    )
+}
+
+fn is_supported_securerandom_algo(algo: &str) -> bool {
+    matches!(
+        algo.to_ascii_uppercase().as_str(),
+        "SHA1PRNG" | "NATIVEPRNG" | "NATIVEPRNGBLOCKING" | "NATIVEPRNGNONBLOCKING" | "DRBG" | "WINDOWS-PRNG"
+    )
+}
+
+fn is_supported_keygenerator_algo(algo: &str) -> bool {
+    is_supported_mac_algo(algo)
+        || matches!(
+            algo.to_ascii_uppercase().as_str(),
+            "AES" | "DES" | "DESEDE" | "ARCFOUR" | "CHACHA20" | "BLOWFISH"
+        )
+}
+
+fn keygenerator_byte_count(algo: &str, keysize: u32) -> Result<usize, String> {
+    let upper = algo.to_ascii_uppercase();
+    let default_bits = match upper.as_str() {
+        "AES" => 128,
+        "DES" => 56,
+        "DESEDE" => 168,
+        "ARCFOUR" => 128,
+        "CHACHA20" => 256,
+        "BLOWFISH" => 128,
+        _ if is_supported_mac_algo(algo) => 256,
+        _ => return Err(no_such_algorithm(algo)),
+    };
+
+    let bits = if keysize == 0 { default_bits } else { keysize };
+    let valid = match upper.as_str() {
+        "AES" => matches!(bits, 128 | 192 | 256),
+        "DES" => bits == 56,
+        "DESEDE" => matches!(bits, 112 | 168),
+        "CHACHA20" => bits == 256,
+        _ => bits % 8 == 0 && (8..=16384).contains(&bits),
+    };
+
+    if !valid {
+        return Err(format!("java.security.InvalidParameterException: invalid key size {bits} for {algo}"));
+    }
+
+    let encoded_bytes = match upper.as_str() {
+        "DES" => 8,
+        "DESEDE" if bits == 112 => 16,
+        "DESEDE" => 24,
+        _ => (bits / 8) as usize,
+    };
+
+    Ok(encoded_bytes)
+}
+
+fn pbkdf2_hmac_algo(algo: &str) -> Option<&'static str> {
     match algo.to_ascii_uppercase().as_str() {
+        "PBKDF2WITHHMACSHA1" => Some("HmacSHA1"),
+        "PBKDF2WITHHMACSHA224" => Some("HmacSHA224"),
+        "PBKDF2WITHHMACSHA256" => Some("HmacSHA256"),
+        "PBKDF2WITHHMACSHA384" => Some("HmacSHA384"),
+        "PBKDF2WITHHMACSHA512" => Some("HmacSHA512"),
+        _ => None,
+    }
+}
+
+fn pbkdf2(hmac_algo: &str, password: &[u8], salt: &[u8], iterations: u32, dk_len: usize) -> Result<Vec<u8>, String> {
+    let mut derived = Vec::with_capacity(dk_len);
+    let mut block_index = 1u32;
+
+    while derived.len() < dk_len {
+        let mut first_input = salt.to_vec();
+        first_input.extend_from_slice(&block_index.to_be_bytes());
+        let mut u = compute_hmac(hmac_algo, password, &first_input)?;
+        let mut block = u.clone();
+
+        for _ in 1..iterations {
+            u = compute_hmac(hmac_algo, password, &u)?;
+
+            for (dst, src) in block.iter_mut().zip(u.iter()) {
+                *dst ^= src;
+            }
+        }
+
+        derived.extend_from_slice(&block);
+        block_index += 1;
+    }
+
+    derived.truncate(dk_len);
+    Ok(derived)
+}
+
+fn cert_info_from_object(vm: &crate::vm::Vm, cert_id: u32) -> Option<crate::crypto::X509CertInfo> {
+    let enc_id = match vm.heap.get(cert_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("encoded").copied().unwrap_or(0),
+        _ => 0,
+    };
+
+    let der = match vm.heap.get(enc_id) {
+        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => to_u8_vec(b),
+        _ => return None,
+    };
+
+    crate::crypto::parse_x509_cert(&der)
+}
+
+fn hash_data(algo: &str, data: &[u8]) -> Result<Vec<u8>, String> {
+    let digest = match algo.to_ascii_uppercase().as_str() {
         "SHA-256" | "SHA256" => sha2::Sha256::digest(data).to_vec(),
         "SHA-1" | "SHA1" | "SHA" => sha1::Sha1::digest(data).to_vec(),
         "MD5" => md5::Md5::digest(data).to_vec(),
         "SHA-512" | "SHA512" => sha2::Sha512::digest(data).to_vec(),
         "SHA-384" | "SHA384" => sha2::Sha384::digest(data).to_vec(),
         "SHA-224" | "SHA224" => sha2::Sha224::digest(data).to_vec(),
-        _ => sha2::Sha256::digest(data).to_vec(),
-    }
+        _ => return Err(no_such_algorithm(algo)),
+    };
+
+    Ok(digest)
 }
 
-fn compute_hmac(algo: &str, key: &[u8], data: &[u8]) -> Vec<u8> {
+fn compute_hmac(algo: &str, key: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
     use hmac::{Hmac, Mac};
-    let algo_upper = algo.to_ascii_uppercase();
-    if algo_upper.contains("SHA512") || algo_upper.contains("SHA-512") {
-        let mut mac = Hmac::<sha2::Sha512>::new_from_slice(key).unwrap_or_else(|_| Hmac::<sha2::Sha512>::new_from_slice(&[0]).unwrap());
-        mac.update(data);
-        mac.finalize().into_bytes().to_vec()
-    } else if algo_upper.contains("SHA384") || algo_upper.contains("SHA-384") {
-        let mut mac = Hmac::<sha2::Sha384>::new_from_slice(key).unwrap_or_else(|_| Hmac::<sha2::Sha384>::new_from_slice(&[0]).unwrap());
-        mac.update(data);
-        mac.finalize().into_bytes().to_vec()
-    } else if algo_upper.contains("SHA224") || algo_upper.contains("SHA-224") {
-        let mut mac = Hmac::<sha2::Sha224>::new_from_slice(key).unwrap_or_else(|_| Hmac::<sha2::Sha224>::new_from_slice(&[0]).unwrap());
-        mac.update(data);
-        mac.finalize().into_bytes().to_vec()
-    } else if algo_upper.contains("SHA1") || algo_upper.contains("SHA-1") || algo_upper == "HMACSHA" {
-        let mut mac = Hmac::<sha1::Sha1>::new_from_slice(key).unwrap_or_else(|_| Hmac::<sha1::Sha1>::new_from_slice(&[0]).unwrap());
-        mac.update(data);
-        mac.finalize().into_bytes().to_vec()
-    } else if algo_upper.contains("MD5") {
-        let mut mac = Hmac::<md5::Md5>::new_from_slice(key).unwrap_or_else(|_| Hmac::<md5::Md5>::new_from_slice(&[0]).unwrap());
-        mac.update(data);
-        mac.finalize().into_bytes().to_vec()
-    } else {
-        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key).unwrap_or_else(|_| Hmac::<sha2::Sha256>::new_from_slice(&[0]).unwrap());
-        mac.update(data);
-        mac.finalize().into_bytes().to_vec()
+
+    macro_rules! hmac_with {
+        ($digest:ty) => {{
+            let mut mac = Hmac::<$digest>::new_from_slice(key)
+                .map_err(|_| "java.security.InvalidKeyException: invalid HMAC key".to_string())?;
+            mac.update(data);
+            mac.finalize().into_bytes().to_vec()
+        }};
     }
+
+    let result = match algo.to_ascii_uppercase().replace('-', "").as_str() {
+        "HMACSHA512" => hmac_with!(sha2::Sha512),
+        "HMACSHA384" => hmac_with!(sha2::Sha384),
+        "HMACSHA224" => hmac_with!(sha2::Sha224),
+        "HMACSHA256" => hmac_with!(sha2::Sha256),
+        "HMACSHA1" => hmac_with!(sha1::Sha1),
+        "HMACMD5" => hmac_with!(md5::Md5),
+        _ => return Err(no_such_algorithm(algo)),
+    };
+
+    Ok(result)
 }
 
 struct Transformation {
-    algorithm: String,
     mode: String,
     padding: String,
 }
 
-fn parse_transformation(t: &str) -> Transformation {
+fn validate_cipher_transformation(t: &str) -> Result<Transformation, String> {
     let parts: Vec<&str> = t.split('/').collect();
-    let algorithm = parts.first().copied().unwrap_or("AES").to_string();
-    let mode = parts.get(1).copied().unwrap_or("ECB").to_string();
-    let padding = parts.get(2).copied().unwrap_or("PKCS5Padding").to_string();
-    Transformation {
-        algorithm,
-        mode,
-        padding,
+    if parts.len() > 3 || parts.iter().any(|part| part.is_empty()) {
+        return Err(no_such_algorithm(t));
     }
+
+    let algorithm = parts[0];
+    if !algorithm.eq_ignore_ascii_case("AES") {
+        return Err(no_such_algorithm(t));
+    }
+
+    let mode = parts.get(1).copied().unwrap_or("ECB").to_ascii_uppercase();
+    if mode != "ECB" && mode != "CBC" {
+        return Err(no_such_algorithm(t));
+    }
+
+    let padding = parts.get(2).copied().unwrap_or("PKCS5Padding").to_string();
+    if !padding.eq_ignore_ascii_case("PKCS5Padding")
+        && !padding.eq_ignore_ascii_case("PKCS7Padding")
+        && !padding.eq_ignore_ascii_case("NoPadding")
+    {
+        return Err(format!("javax.crypto.NoSuchPaddingException: {padding}"));
+    }
+
+    Ok(Transformation { mode, padding })
 }
 
 fn extract_key_bytes(heap: &crate::vm::Heap, key_id: u32) -> Vec<u8> {
