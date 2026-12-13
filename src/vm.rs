@@ -175,7 +175,6 @@ pub fn intern_class_id(name: &str) -> u32 {
 }
 
 #[inline(always)]
-#[inline(always)]
 pub fn iterator_class_id() -> u32 {
     static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *ID.get_or_init(|| intern_class_id("Ljava/util/Iterator;"))
