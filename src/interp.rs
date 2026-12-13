@@ -4569,6 +4569,27 @@ pub(crate) fn checkcast_ok(vm: &Vm, obj_id: u32, target_type: &str) -> bool {
 
     let class_name = match vm.heap.get(obj_id) {
         Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+        Some(DalvikObject::Native(_)) => {
+            // Native-resource objects (MessageDigest, Stream, buffers)
+            // carry no class_name; only natives create them, so a cast
+            // to a non-final, non-dex class cannot be disproven.
+            if target_type.starts_with('[') || target_type.len() == 1 {
+                return false;
+            }
+
+            let target_clean = clean_class_name(target_type);
+            if matches!(
+                target_clean,
+                "java/lang/String" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Double" | "java/lang/Float"
+                    | "java/lang/Short" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Boolean"
+                    | "java/lang/StringBuilder" | "java/lang/StringBuffer" | "java/lang/Class"
+                    | "java/util/regex/Pattern" | "java/util/UUID"
+            ) {
+                return false;
+            }
+
+            return !vm.dex_files.iter().any(|dex| dex.find_class(target_type).is_some());
+        }
         _ => return false,
     };
 
