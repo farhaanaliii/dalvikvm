@@ -204,6 +204,23 @@ fn load_dex_from_path(path_str: &str, verbose: bool) -> Result<Vec<Arc<DexFile>>
 }
 
 fn main() {
+    // Guest calls recurse through the host stack, and the VM call-depth
+    // limit is only meaningful if the host stack can hold that many
+    // interpreter frames. The OS main-thread stack is not guaranteed to
+    // (it varies by platform and launcher), so run on a thread with the
+    // same stack size guest threads get. A depth the VM allows must
+    // never segfault the host instead of raising StackOverflowError.
+    let worker = std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(run)
+        .expect("failed to spawn main thread");
+    match worker.join() {
+        Ok(code) => process::exit(code),
+        Err(_) => process::exit(1),
+    }
+}
+
+fn run() -> i32 {
     let args: Vec<String> = env::args().collect();
     if args.len() <= 1 {
         cli_error("Class name required");
@@ -231,10 +248,10 @@ fn main() {
             break;
         } else if arg == "-help" || arg == "--help" || arg == "-h" {
             println!("{}", HELP_TEXT);
-            return;
+            return 0;
         } else if arg == "-version" || arg == "--version" || arg == "--about" {
             println!("{}", version_banner());
-            return;
+            return 0;
         } else if arg == "--profile" {
             vm.profiling = true;
         } else if arg == "--report-unimplemented" {
@@ -318,7 +335,7 @@ fn main() {
             if !show_version {
                 cli_error("Class name required");
             }
-            return;
+            return 0;
         }
     };
 
@@ -423,4 +440,5 @@ fn main() {
     dalvikvm::threading::join_non_daemon();
     vm.print_unimplemented_natives_summary();
     vm.print_profile();
+    0
 }
