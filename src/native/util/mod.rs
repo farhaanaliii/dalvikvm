@@ -1210,8 +1210,14 @@ fn read_all_stream_bytes(vm: &Vm, in_id: u32) -> Vec<u8> {
 
     let path = get_file_path(vm, target_id).unwrap_or_default();
     if !path.is_empty() {
-        if let Ok(bytes) = std::fs::read(&path) {
-            return bytes;
+        if let Ok(file) = std::fs::File::open(&path) {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            if file.take(512 * 1024 * 1024 + 1).read_to_end(&mut bytes).is_ok()
+                && bytes.len() <= 512 * 1024 * 1024
+            {
+                return bytes;
+            }
         }
     }
 
@@ -4115,8 +4121,27 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/util/Arrays", "copyOfRange") => {
             let arr_id = ctx.this();
-            let from = ctx.arg(1) as usize;
-            let to = ctx.arg(2) as usize;
+            let from_i32 = ctx.arg(1) as i32;
+            let to_i32 = ctx.arg(2) as i32;
+            let src_len = match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data, .. }) => data.len(),
+                _ => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
+
+            if from_i32 < 0 || from_i32 as usize > src_len {
+                return Some(Err("java.lang.ArrayIndexOutOfBoundsException".to_string()));
+            }
+
+            if to_i32 < from_i32 {
+                return Some(Err("java.lang.IllegalArgumentException".to_string()));
+            }
+
+            if to_i32 as i64 - from_i32 as i64 > 128 * 1024 * 1024 {
+                return Some(Err("java.lang.OutOfMemoryError: copy too large".to_string()));
+            }
+
+            let from = from_i32 as usize;
+            let to = to_i32 as usize;
             if let Some(DalvikObject::Array { element_type, data }) = ctx.vm.heap.get(arr_id).cloned()
             {
                 let len = to.saturating_sub(from);
