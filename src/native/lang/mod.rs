@@ -195,6 +195,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             if this_id == 0 {
                 return Some(Err("NullPointerException in clone".to_string()));
             }
+            if ctx.vm.heap.has_object_flag(this_id, 8) {
+                return Some(Err("java.lang.CloneNotSupportedException".to_string()));
+            }
             let cloned = match ctx.vm.heap.get(this_id) {
                 Some(obj) => obj.clone(),
                 None => return Some(Err("NullPointerException in clone".to_string())),
@@ -240,6 +243,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             ctx.vm.heap.set_object_flag(this_id, 8);
+            if ctx.class == "java/lang/ref/SoftReference" {
+                ctx.vm.heap.set_object_flag(this_id, 16);
+            }
+            if ctx.class == "java/lang/ref/PhantomReference" {
+                ctx.vm.heap.set_object_flag(this_id, 32);
+            }
             if !ctx.vm.weak_refs.contains(&this_id) {
                 ctx.vm.weak_refs.push(this_id);
             }
@@ -299,7 +308,6 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("enqueued".to_string(), 1);
-                fields.insert("referent".to_string(), 0);
             }
 
             Some(ctx.ok_bool(true))
@@ -337,6 +345,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         fields.insert(format!("queue_{}", i - 1), next);
                     }
 
+                    fields.insert(format!("queue_{}", count - 1), 0);
                     fields.insert("queue_count".to_string(), count - 1);
                 }
             }

@@ -3900,74 +3900,78 @@ impl Vm {
         if stack.capacity() < self.heap.post_gc_live {
             stack.reserve(self.heap.post_gc_live - stack.capacity());
         }
-        let push = |id: u32, stack: &mut Vec<ObjectId>, marked: &mut Vec<bool>| {
-            if id != 0 && (id as usize) < n {
-                // SAFETY: id is bounds-checked against n, which is both marked.len() and heap.objects.len() for this collection.
-                unsafe {
-                    if !*marked.get_unchecked(id as usize) && self.heap.objects.get_unchecked(id as usize).is_some() {
-                        *marked.get_unchecked_mut(id as usize) = true;
-                        stack.push(id);
+        let soft_pressure = self.heap.allocated_bytes > self.effective_max_heap_bytes() * 3 / 4;
+        macro_rules! push {
+            ($id:expr, $stack:expr, $marked:expr) => {{
+                let id = $id;
+                if id != 0 && (id as usize) < n {
+                    // SAFETY: id is bounds-checked against n, which is both marked.len() and heap.objects.len() for this collection.
+                    unsafe {
+                        if !*$marked.get_unchecked(id as usize) && self.heap.objects.get_unchecked(id as usize).is_some() {
+                            *$marked.get_unchecked_mut(id as usize) = true;
+                            $stack.push(id);
+                        }
                     }
                 }
-            }
-        };
+            }};
+        }
 
         for fields in self.static_fields.values() {
             for &v in fields.values() {
-                push(v as u32, &mut stack, &mut marked);
+                push!(v as u32, &mut stack, &mut marked);
             }
         }
         for &v in &self.static_slots {
-            push(v as u32, &mut stack, &mut marked);
+            push!(v as u32, &mut stack, &mut marked);
         }
         for &id in self.interned_strings.values() {
-            push(id, &mut stack, &mut marked);
+            push!(id, &mut stack, &mut marked);
         }
         for &id in self.interned_overflow.values() {
-            push(id, &mut stack, &mut marked);
+            push!(id, &mut stack, &mut marked);
         }
 
         for &id in self.heap.class_objects.values() {
-            push(id, &mut stack, &mut marked);
+            push!(id, &mut stack, &mut marked);
         }
         for &id in self.heap.valueof_cache.values() {
-            push(id, &mut stack, &mut marked);
+            push!(id, &mut stack, &mut marked);
         }
         for &id in self.heap.integer_cache.iter() {
             if id != 0 {
-                push(id, &mut stack, &mut marked);
+                push!(id, &mut stack, &mut marked);
             }
         }
         if self.heap.empty_iterator_id != 0 {
-            push(self.heap.empty_iterator_id, &mut stack, &mut marked);
+            push!(self.heap.empty_iterator_id, &mut stack, &mut marked);
         }
 
         for ids in self.enum_values.values() {
             for &id in ids {
-                push(id, &mut stack, &mut marked);
+                push!(id, &mut stack, &mut marked);
             }
         }
 
         for &id in self.monitors.keys() {
-            push(id, &mut stack, &mut marked);
+            push!(id, &mut stack, &mut marked);
         }
-        push(crate::threading::current_thread(), &mut stack, &mut marked);
+        push!(crate::threading::current_thread(), &mut stack, &mut marked);
         for (id, obj) in self.heap.objects.iter().enumerate().skip(1) {
             if let Some(DalvikObject::Instance { fields, .. }) = obj {
                 if fields.get("alive").copied().unwrap_or(0) != 0 && fields.get("started").copied().unwrap_or(0) != 0 {
-                    push(id as ObjectId, &mut stack, &mut marked);
+                    push!(id as ObjectId, &mut stack, &mut marked);
                 }
             }
         }
         if let Some(id) = self.caught_exception {
-            push(id, &mut stack, &mut marked);
+            push!(id, &mut stack, &mut marked);
         }
-        push(self.return_val as u32, &mut stack, &mut marked);
+        push!(self.return_val as u32, &mut stack, &mut marked);
         for state in self.exec_states.values() {
             if let Some(id) = state.caught_exception {
-                push(id, &mut stack, &mut marked);
+                push!(id, &mut stack, &mut marked);
             }
-            push(state.return_val as u32, &mut stack, &mut marked);
+            push!(state.return_val as u32, &mut stack, &mut marked);
         }
 
         let recent_budget = (self.effective_max_heap_bytes() / 8).min(8 * 1024 * 1024).max(64 * 1024);
@@ -3984,7 +3988,7 @@ impl Vm {
             }
 
             recent_bytes += bytes;
-            push(id, &mut stack, &mut marked);
+            push!(id, &mut stack, &mut marked);
         }
         for frame in self.call_stack.iter().chain(self.exec_states.values().flat_map(|state| state.call_stack.iter())) {
             if frame.reg_len == 0 {
@@ -3994,10 +3998,11 @@ impl Vm {
             // SAFETY: Frame reg_ptr/reg_len describe a live frame register allocation (arena chunk, boxed and never moved or freed, or a suspended thread's stack). GC runs under the GIL, so no thread mutates those registers concurrently.
             let regs = unsafe { std::slice::from_raw_parts(frame.reg_ptr as *const u32, frame.reg_len as usize) };
             for &id in regs {
-                push(id, &mut stack, &mut marked);
+                push!(id, &mut stack, &mut marked);
             }
         }
 
+        loop {
         while let Some(id) = stack.pop() {
             if let Some(obj) = &self.heap.objects[id as usize] {
                 match obj {
@@ -4013,25 +4018,26 @@ impl Vm {
                                 continue;
                             }
 
-                            push(child, &mut stack, &mut marked);
+                            push!(child, &mut stack, &mut marked);
                         }
 
                         if weak_referent != 0 {
-                            for &child in &*fields.declared {
-                                if child != weak_referent {
-                                    push(child, &mut stack, &mut marked);
+                            let referent_slot = fields.layout.as_ref().and_then(|layout| layout.name_slots.get("referent").copied()).map(|slot| slot as usize);
+                            for (slot, &child) in fields.declared.iter().enumerate() {
+                                if Some(slot) != referent_slot {
+                                    push!(child, &mut stack, &mut marked);
                                 }
                             }
                         } else {
                             for &child in &*fields.declared {
-                                push(child, &mut stack, &mut marked);
+                                push!(child, &mut stack, &mut marked);
                             }
                         }
 
                         if let Some(coll) = &fields.coll {
-                            push(coll.comparator, &mut stack, &mut marked);
+                            push!(coll.comparator, &mut stack, &mut marked);
                             for &child in &coll.elems {
-                                push(child, &mut stack, &mut marked);
+                                push!(child, &mut stack, &mut marked);
                             }
                             if coll.weak_keys {
                                 if coll.kind == CollKind::Map {
@@ -4039,25 +4045,25 @@ impl Vm {
                                 }
                             } else {
                                 for &child in &coll.keys {
-                                    push(child, &mut stack, &mut marked);
+                                    push!(child, &mut stack, &mut marked);
                                 }
                             }
 
                             for &child in &coll.vals {
-                                push(child, &mut stack, &mut marked);
+                                push!(child, &mut stack, &mut marked);
                             }
                         }
                     }
 
                     DalvikObject::Array { data: ArrayData::Object(ids), .. } => {
                         for &child in ids {
-                            push(child, &mut stack, &mut marked);
+                            push!(child, &mut stack, &mut marked);
                         }
                     }
 
                     DalvikObject::Native(NativeResource::Stream(ids)) => {
                         for &child in ids {
-                            push(child, &mut stack, &mut marked);
+                            push!(child, &mut stack, &mut marked);
                         }
                     }
 
@@ -4066,6 +4072,7 @@ impl Vm {
             }
         }
 
+        let mut rescues: Vec<ObjectId> = Vec::new();
         let weak_refs = std::mem::take(&mut self.weak_refs);
         for ref_id in weak_refs {
             if !marked.get(ref_id as usize).copied().unwrap_or(false) {
@@ -4085,8 +4092,16 @@ impl Vm {
             if referent == 0 || marked.get(referent as usize).copied().unwrap_or(false) {
                 continue;
             }
+            let is_phantom = self.heap.has_object_flag(ref_id, 32);
+            let is_soft = self.heap.has_object_flag(ref_id, 16);
+            if is_soft && !soft_pressure {
+                rescues.push(referent);
+                continue;
+            }
             if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(ref_id) {
-                fields.insert("referent".to_string(), 0);
+                if !is_phantom {
+                    fields.insert("referent".to_string(), 0);
+                }
                 if queue != 0 && enqueued == 0 {
                     fields.insert("enqueued".to_string(), 1);
                 }
@@ -4099,6 +4114,19 @@ impl Vm {
                     fields.insert("queue_count".to_string(), count + 1);
                 }
             }
+            if is_phantom {
+                rescues.push(referent);
+            }
+        }
+        if rescues.is_empty() {
+            break;
+        }
+        for referent in rescues {
+            if referent != 0 && (referent as usize) < n && !marked[referent as usize] && self.heap.objects[referent as usize].is_some() {
+                marked[referent as usize] = true;
+                stack.push(referent);
+            }
+        }
         }
 
         for id in weak_map_ids {
