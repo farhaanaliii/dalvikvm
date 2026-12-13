@@ -72,6 +72,7 @@ fn euclid_gcd(a: &BigInt, b: &BigInt) -> BigInt {
         x = y;
         y = r;
     }
+
     x
 }
 
@@ -83,12 +84,14 @@ fn bigint_hash(bi: &BigInt) -> i32 {
     while i < bytes.len() {
         let take = if i == 0 { first } else { 4 };
         let mut word: u32 = 0;
+
         for k in 0..take {
             word = (word << 8) | bytes[i + k] as u32;
         }
         h = h.wrapping_mul(31).wrapping_add(word as i32);
         i += take;
     }
+
     let signum = match sign {
         Sign::Minus => -1,
         Sign::NoSign => 0,
@@ -103,6 +106,7 @@ fn low_bits_i64(bi: &BigInt) -> i64 {
     if r >= (BigInt::from(1) << 63) {
         r -= &modulus;
     }
+
     r.to_i64().unwrap_or(0)
 }
 
@@ -126,6 +130,7 @@ fn bigint_from_signum_mag(signum: i32, bytes: &[u8]) -> Result<BigInt, String> {
         if bytes.iter().any(|&b| b != 0) {
             return Err("java.lang.NumberFormatException".to_string());
         }
+
         return Ok(BigInt::from(0));
     }
     if bytes.is_empty() {
@@ -149,6 +154,7 @@ fn mod_inverse(a: &BigInt, m: &BigInt) -> Option<BigInt> {
         old_s = s;
         s = next_s;
     }
+
     if old_r != BigInt::from(1) {
         return None;
     }
@@ -156,6 +162,7 @@ fn mod_inverse(a: &BigInt, m: &BigInt) -> Option<BigInt> {
     if inv < BigInt::from(0) {
         inv += m;
     }
+
     Some(inv)
 }
 
@@ -177,6 +184,7 @@ fn rnd_next_bytes(vm: &mut Vm, rnd_id: u32, num_bytes: usize) -> Result<Vec<u8>,
             if i >= num_bytes {
                 break;
             }
+
             bytes[i] = (bits & 0xff) as u8;
             i += 1;
             bits >>= 8;
@@ -192,6 +200,7 @@ fn random_bits_bigint(vm: &mut Vm, rnd_id: u32, num_bits: i32) -> Result<BigInt,
         let excess = 8 * num_bytes as i32 - num_bits;
         bytes[0] &= ((1u32 << (8 - excess)) - 1) as u8;
     }
+
     Ok(BigInt::from_bytes_be(Sign::Plus, &bytes))
 }
 
@@ -210,6 +219,7 @@ fn prime_rounds(certainty: i32, size_bits: u64) -> i32 {
     } else {
         2
     };
+
     n.min(table)
 }
 
@@ -222,6 +232,7 @@ fn miller_rabin_pass(w: &BigInt, m: &BigInt, a: u32, base: &BigInt) -> bool {
         if (j == 0 && z == one) || z == w_minus_one {
             return true;
         }
+
         if j > 0 && z == one {
             return false;
         }
@@ -229,6 +240,7 @@ fn miller_rabin_pass(w: &BigInt, m: &BigInt, a: u32, base: &BigInt) -> bool {
         if j == a as i32 {
             return false;
         }
+
         z = (&z * &z) % w;
     }
 }
@@ -239,6 +251,7 @@ fn mr_decompose(w: &BigInt) -> (BigInt, u32) {
     while !w_minus_one.bit(a as u64) {
         a += 1;
     }
+
     (w_minus_one >> a, a)
 }
 
@@ -250,6 +263,7 @@ fn passes_miller_rabin_rnd(vm: &mut Vm, w: &BigInt, iterations: i32, rnd_id: u32
         while b <= one || b >= *w {
             b = random_bits_bigint(vm, rnd_id, w.bits() as i32)?;
         }
+
         if !miller_rabin_pass(w, &m, a, &b) {
             return Ok(false);
         }
@@ -265,6 +279,7 @@ fn passes_miller_rabin_det(w: &BigInt, iterations: i32) -> bool {
         if primes.iter().all(|&q| cand % q != 0) {
             primes.push(cand);
         }
+
         cand += 2;
     }
     for base in primes {
@@ -272,6 +287,7 @@ fn passes_miller_rabin_det(w: &BigInt, iterations: i32) -> bool {
         if b >= *w {
             continue;
         }
+
         if !miller_rabin_pass(w, &m, a, &b) {
             return false;
         }
@@ -286,6 +302,7 @@ fn jacobi_symbol(p_in: i32, n: &BigInt) -> i32 {
     }
     let mut j: i32 = 1;
     let mut u: i32 = n.to_u32_digits().1.first().copied().unwrap_or(0) as i32;
+
     if p < 0 {
         p = -p;
         let n8 = u & 7;
@@ -293,6 +310,7 @@ fn jacobi_symbol(p_in: i32, n: &BigInt) -> i32 {
             j = -j;
         }
     }
+
     while (p & 3) == 0 {
         p >>= 2;
     }
@@ -302,12 +320,14 @@ fn jacobi_symbol(p_in: i32, n: &BigInt) -> i32 {
             j = -j;
         }
     }
+
     if p == 1 {
         return j;
     }
     if (p & u & 2) != 0 {
         j = -j;
     }
+
     u = (n % BigInt::from(p)).to_i32().unwrap_or(0);
     while u != 0 {
         while (u & 3) == 0 {
@@ -315,6 +335,7 @@ fn jacobi_symbol(p_in: i32, n: &BigInt) -> i32 {
         }
         if (u & 1) == 0 {
             u >>= 1;
+
             if ((p ^ (p >> 1)) & 2) != 0 {
                 j = -j;
             }
@@ -322,12 +343,14 @@ fn jacobi_symbol(p_in: i32, n: &BigInt) -> i32 {
         if u == 1 {
             return j;
         }
+
         std::mem::swap(&mut u, &mut p);
         if (u & p & 2) != 0 {
             j = -j;
         }
         u %= p;
     }
+
     0
 }
 
@@ -339,12 +362,14 @@ fn lucas_lehmer_sequence(z: i32, k: &BigInt, n: &BigInt) -> BigInt {
     while i >= 0 {
         let mut u2 = bmod(&(&u * &v), n);
         let mut v2 = bmod(&(&v * &v + &d * (&u * &u)), n);
+
         if v2.bit(0) {
             v2 -= n;
         }
         v2 >>= 1;
         u = u2;
         v = v2;
+
         if k.bit(i as u64) {
             u2 = bmod(&(&u + &v), n);
             if u2.bit(0) {
@@ -352,6 +377,7 @@ fn lucas_lehmer_sequence(z: i32, k: &BigInt, n: &BigInt) -> BigInt {
             }
             u2 >>= 1;
             v2 = bmod(&(&v + &d * &u), n);
+
             if v2.bit(0) {
                 v2 -= n;
             }
@@ -359,6 +385,7 @@ fn lucas_lehmer_sequence(z: i32, k: &BigInt, n: &BigInt) -> BigInt {
             u = u2;
             v = v2;
         }
+
         i -= 1;
     }
     u
@@ -370,6 +397,7 @@ fn passes_lucas_lehmer(w: &BigInt) -> bool {
     while jacobi_symbol(d, w) != -1 {
         d = if d < 0 { d.abs() + 2 } else { -(d + 2) };
     }
+
     let u = lucas_lehmer_sequence(d, &w_plus_one, w);
     bmod(&u, w) == BigInt::from(0)
 }
@@ -390,6 +418,7 @@ fn prime_to_certainty_rnd(vm: &mut Vm, w: &BigInt, certainty: i32, rnd_id: u32) 
     if size < 100 {
         return Ok(true);
     }
+
     Ok(passes_lucas_lehmer(w))
 }
 
@@ -402,6 +431,7 @@ fn small_prime(vm: &mut Vm, bit_length: i32, certainty: i32, rnd_id: u32) -> Res
     let product = BigInt::from(152125131763605i64);
     loop {
         let mut temp: Vec<i32> = Vec::with_capacity(mag_len);
+
         for _ in 0..mag_len {
             temp.push(rnd_next_int(vm, rnd_id)?);
         }
@@ -410,6 +440,7 @@ fn small_prime(vm: &mut Vm, bit_length: i32, certainty: i32, rnd_id: u32) -> Res
             let last = mag_len - 1;
             temp[last] |= 1;
         }
+
         let mut bytes = Vec::with_capacity(mag_len * 4);
         for t in &temp {
             bytes.extend_from_slice(&t.to_be_bytes());
@@ -417,6 +448,7 @@ fn small_prime(vm: &mut Vm, bit_length: i32, certainty: i32, rnd_id: u32) -> Res
         let p = BigInt::from_bytes_be(Sign::Plus, &bytes);
         if bit_length > 6 {
             let r = (&p % &product).to_i64().unwrap_or(0);
+
             if SMALL_PRIMES.iter().any(|&q| r % q == 0) {
                 continue;
             }
@@ -424,6 +456,7 @@ fn small_prime(vm: &mut Vm, bit_length: i32, certainty: i32, rnd_id: u32) -> Res
         if bit_length < 4 {
             return Ok(p);
         }
+
         if prime_to_certainty_rnd(vm, &p, certainty, rnd_id)? {
             return Ok(p);
         }
@@ -439,6 +472,7 @@ fn sieve_search(bits: &[u64], limit: usize, start: usize) -> Option<usize> {
         if bits[index >> 6] & (1u64 << (index & 63)) == 0 {
             return Some(index);
         }
+
         index += 1;
         if index >= limit - 1 {
             return None;
@@ -452,12 +486,14 @@ fn small_sieve_bits() -> Vec<u64> {
     bits[0] |= 1;
     let mut next_index = 1usize;
     let mut next_prime = 3i32;
+
     loop {
         let mut s = next_index + next_prime as usize;
         while s < length {
             bits[s >> 6] |= 1u64 << (s & 63);
             s += next_prime as usize;
         }
+
         match sieve_search(&bits, length, next_index + 1) {
             Some(idx) => {
                 next_index = idx;
@@ -466,6 +502,7 @@ fn small_sieve_bits() -> Vec<u64> {
                     break;
                 }
             }
+
             None => break,
         }
     }
@@ -479,6 +516,7 @@ fn bit_sieve(base: &BigInt, search_len: i32, small_bits: &[u64]) -> Vec<u64> {
         let prime = 2 * idx as i64 + 1;
         let rem = (base % BigInt::from(prime)).to_i64().unwrap_or(0);
         let mut start = prime - rem;
+
         if start % 2 == 0 {
             start += prime;
         }
@@ -487,6 +525,7 @@ fn bit_sieve(base: &BigInt, search_len: i32, small_bits: &[u64]) -> Vec<u64> {
             bits[(bit_idx >> 6) as usize] |= 1u64 << (bit_idx & 63);
             bit_idx += prime;
         }
+
         step = sieve_search(small_bits, 150 * 64, idx + 1);
     }
     bits
@@ -499,6 +538,7 @@ fn bit_sieve_retrieve(vm: &mut Vm, bits: &[u64], init: &BigInt, certainty: i32, 
         for _ in 0..64 {
             if next_long & 1 == 1 {
                 let candidate = init + BigInt::from(offset);
+
                 if prime_to_certainty_rnd(vm, &candidate, certainty, rnd_id)? {
                     return Ok(Some(candidate));
                 }
@@ -507,6 +547,7 @@ fn bit_sieve_retrieve(vm: &mut Vm, bits: &[u64], init: &BigInt, certainty: i32, 
             offset += 2;
         }
     }
+
     Ok(None)
 }
 
@@ -518,6 +559,7 @@ fn large_prime(vm: &mut Vm, bit_length: i32, certainty: i32, rnd_id: u32) -> Res
     if p.bit(0) {
         p -= 1;
     }
+
     loop {
         let sieve = bit_sieve(&p, search_len, &small_bits);
         let candidate = bit_sieve_retrieve(vm, &sieve, &p, certainty, rnd_id)?;
@@ -526,6 +568,7 @@ fn large_prime(vm: &mut Vm, bit_length: i32, certainty: i32, rnd_id: u32) -> Res
                 return Ok(c.clone());
             }
         }
+
         p += BigInt::from(2 * search_len);
         if p.bits() != bit_length as u64 {
             p = random_bits_bigint(vm, rnd_id, bit_length)?;
@@ -608,12 +651,14 @@ fn round_div(num: &BigInt, den: &BigInt, mode: i32) -> Result<BigInt, String> {
     }
     let q = num / den;
     let r = num % den;
+
     if r == BigInt::from(0) {
         return Ok(q);
     }
     if mode == 7 {
         return Err("java.lang.ArithmeticException".to_string());
     }
+
     let positive = num.sign() == den.sign();
     let cmp = (BigInt::from(r.magnitude().clone()) * BigInt::from(2)).cmp(&BigInt::from(den.magnitude().clone()));
     let increment = match mode {
@@ -626,6 +671,7 @@ fn round_div(num: &BigInt, den: &BigInt, mode: i32) -> Result<BigInt, String> {
         6 => cmp == std::cmp::Ordering::Greater || (cmp == std::cmp::Ordering::Equal && q.bit(0)),
         _ => false,
     };
+
     if increment {
         if positive {
             Ok(q + 1)
@@ -645,6 +691,7 @@ fn rescale(unscaled: &BigInt, from_scale: i32, to_scale: i32, mode: i32) -> Resu
         if unscaled == &BigInt::from(0) {
             return Ok(BigInt::from(0));
         }
+
         return Ok(unscaled * pow10((to_scale - from_scale) as i64));
     }
     round_div(unscaled, &pow10((from_scale - to_scale) as i64), mode)
@@ -658,6 +705,7 @@ fn round_to_precision(unscaled: &BigInt, scale: i32, precision: i32, mode: i32) 
     if digits <= precision {
         return Ok((unscaled.clone(), scale));
     }
+
     let drop = (digits - precision) as i64;
     let mut rounded = round_div(unscaled, &pow10(drop), mode)?;
     let mut new_scale = scale - drop as i32;
@@ -665,6 +713,7 @@ fn round_to_precision(unscaled: &BigInt, scale: i32, precision: i32, mode: i32) 
         rounded /= 10;
         new_scale -= 1;
     }
+
     Ok((rounded, new_scale))
 }
 
@@ -675,6 +724,7 @@ fn exact_quotient(u1: &BigInt, s1: i32, u2: &BigInt, s2: i32) -> Option<(BigInt,
     let shift = (s2 - s1) as i64;
     let mut num = u1.clone();
     let mut den = u2.clone();
+
     if shift > 0 {
         num *= pow10(shift);
     } else if shift < 0 {
@@ -684,6 +734,7 @@ fn exact_quotient(u1: &BigInt, s1: i32, u2: &BigInt, s2: i32) -> Option<(BigInt,
         den = -den;
         num = -num;
     }
+
     let g = euclid_gcd(&num, &den);
     num /= &g;
     den /= &g;
@@ -692,6 +743,7 @@ fn exact_quotient(u1: &BigInt, s1: i32, u2: &BigInt, s2: i32) -> Option<(BigInt,
     let mut rest = den.clone();
     let two = BigInt::from(2);
     let five = BigInt::from(5);
+
     while &rest % &two == BigInt::from(0) {
         rest /= &two;
         a += 1;
@@ -700,6 +752,7 @@ fn exact_quotient(u1: &BigInt, s1: i32, u2: &BigInt, s2: i32) -> Option<(BigInt,
         rest /= &five;
         b += 1;
     }
+
     if rest != BigInt::from(1) {
         return None;
     }
@@ -717,6 +770,7 @@ fn divide_at_scale(u1: &BigInt, s1: i32, u2: &BigInt, s2: i32, target_scale: i32
     } else if shift < 0 {
         den *= pow10(-shift);
     }
+
     round_div(&num, &den, mode)
 }
 
@@ -740,12 +794,14 @@ fn bd_to_string(unscaled: &BigInt, scale: i32, engineering: bool, plain: bool) -
     if negative {
         out.push('-');
     }
+
     if !plain && (scale < 0 || adjusted < -6) {
         if engineering {
             let rem = ((adjusted % 3) + 3) % 3;
             let exp = adjusted - rem;
             let int_digits = (rem + 1) as usize;
             let mut coeff = digits.clone();
+
             while coeff.len() < int_digits {
                 coeff.push('0');
             }
@@ -754,6 +810,7 @@ fn bd_to_string(unscaled: &BigInt, scale: i32, engineering: bool, plain: bool) -
                 out.push('.');
                 out.push_str(&coeff[int_digits..]);
             }
+
             out.push('E');
             if exp >= 0 {
                 out.push('+');
@@ -761,6 +818,7 @@ fn bd_to_string(unscaled: &BigInt, scale: i32, engineering: bool, plain: bool) -
             out.push_str(&exp.to_string());
         } else {
             out.push_str(&digits[..1]);
+
             if digits.len() > 1 {
                 out.push('.');
                 out.push_str(&digits[1..]);
@@ -769,6 +827,7 @@ fn bd_to_string(unscaled: &BigInt, scale: i32, engineering: bool, plain: bool) -
             if adjusted >= 0 {
                 out.push('+');
             }
+
             out.push_str(&adjusted.to_string());
         }
         return out;
@@ -783,6 +842,7 @@ fn bd_to_string(unscaled: &BigInt, scale: i32, engineering: bool, plain: bool) -
             out.push_str(&digits[split..]);
         } else {
             out.push_str("0.");
+
             for _ in 0..(scale as usize - digits.len()) {
                 out.push('0');
             }
@@ -790,6 +850,7 @@ fn bd_to_string(unscaled: &BigInt, scale: i32, engineering: bool, plain: bool) -
         }
     } else {
         out.push_str(&digits);
+
         for _ in 0..(-scale) {
             out.push('0');
         }
@@ -803,6 +864,7 @@ fn parse_bigdecimal(s: &str) -> Result<(BigInt, i32), String> {
     if bytes.is_empty() {
         return Err(err());
     }
+
     let mut idx = 0usize;
     let mut negative = false;
     if bytes[idx] == b'-' {
@@ -811,18 +873,21 @@ fn parse_bigdecimal(s: &str) -> Result<(BigInt, i32), String> {
     } else if bytes[idx] == b'+' {
         idx += 1;
     }
+
     let mut digits = String::new();
     let mut frac_digits: i64 = 0;
     let mut seen_dot = false;
     let mut seen_digit = false;
     while idx < bytes.len() {
         let c = bytes[idx];
+
         if c.is_ascii_digit() {
             digits.push(c as char);
             seen_digit = true;
             if seen_dot {
                 frac_digits += 1;
             }
+
             idx += 1;
         } else if c == b'.' && !seen_dot {
             seen_dot = true;
@@ -831,6 +896,7 @@ fn parse_bigdecimal(s: &str) -> Result<(BigInt, i32), String> {
             break;
         }
     }
+
     if !seen_digit {
         return Err(err());
     }
@@ -838,6 +904,7 @@ fn parse_bigdecimal(s: &str) -> Result<(BigInt, i32), String> {
     if idx < bytes.len() && (bytes[idx] == b'e' || bytes[idx] == b'E') {
         idx += 1;
         let exp_start = idx;
+
         if idx < bytes.len() && (bytes[idx] == b'-' || bytes[idx] == b'+') {
             idx += 1;
         }
@@ -845,6 +912,7 @@ fn parse_bigdecimal(s: &str) -> Result<(BigInt, i32), String> {
         while idx < bytes.len() && bytes[idx].is_ascii_digit() {
             idx += 1;
         }
+
         if idx == digits_start {
             return Err(err());
         }
@@ -853,6 +921,7 @@ fn parse_bigdecimal(s: &str) -> Result<(BigInt, i32), String> {
     if idx != bytes.len() {
         return Err(err());
     }
+
     let scale = frac_digits - exponent;
     if scale > i32::MAX as i64 || scale < i32::MIN as i64 {
         return Err(err());
@@ -861,6 +930,7 @@ fn parse_bigdecimal(s: &str) -> Result<(BigInt, i32), String> {
     if negative {
         unscaled = -unscaled;
     }
+
     Ok((unscaled, scale as i32))
 }
 
@@ -871,6 +941,7 @@ fn bigdecimal_from_f64(d: f64) -> Result<(BigInt, i32), String> {
     if d == 0.0 {
         return Ok((BigInt::from(0), 0));
     }
+
     let bits = d.to_bits();
     let negative = (bits >> 63) != 0;
     let exp_field = ((bits >> 52) & 0x7ff) as i32;
@@ -880,18 +951,21 @@ fn bigdecimal_from_f64(d: f64) -> Result<(BigInt, i32), String> {
     } else {
         (frac | (1u64 << 52), exp_field - 1023)
     };
+
     let shift = e - 52;
     let (unscaled, scale) = if shift >= 0 {
         (BigInt::from(mantissa) << (shift as usize), 0)
     } else {
         let mut m = mantissa;
         let mut sh = shift;
+
         while m % 2 == 0 && sh < 0 {
             m /= 2;
             sh += 1;
         }
         (BigInt::from(m) * BigInt::from(5).pow((-sh) as u32), -sh)
     };
+
     Ok((if negative { -unscaled } else { unscaled }, scale))
 }
 
@@ -903,6 +977,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let sig = ctx.sig.unwrap_or("");
             let result = if sig == "([B)V" || sig == "([BII)V" {
                 let mut bytes = get_bytes(ctx.vm, ctx.arg(1));
+
                 if sig == "([BII)V" {
                     let off = ctx.arg_i32(2) as usize;
                     let len = ctx.arg_i32(3) as usize;
@@ -916,6 +991,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else if sig.starts_with("(I[B") {
                 let signum = ctx.arg_i32(1);
                 let mut bytes = get_bytes(ctx.vm, ctx.arg(2));
+
                 if sig == "(I[BII)V" {
                     let off = ctx.arg_i32(3) as usize;
                     let len = ctx.arg_i32(4) as usize;
@@ -926,6 +1002,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 parse_bigint(&ctx.string_arg(1), ctx.arg_i32(2))
             } else if sig == "(ILjava/util/Random;)V" {
                 let num_bits = ctx.arg_i32(1);
+
                 if num_bits < 0 {
                     Err("java.lang.ArithmeticException".to_string())
                 } else {
@@ -934,6 +1011,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else if sig == "(IILjava/util/Random;)V" {
                 let bit_length = ctx.arg_i32(1);
                 let certainty = ctx.arg_i32(2);
+
                 if bit_length < 2 {
                     Err("java.lang.ArithmeticException".to_string())
                 } else {
@@ -944,6 +1022,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 Ok(BigInt::from(0))
             };
+
             match result {
                 Ok(bi) => {
                     store_bigint(ctx.vm, this_id, &bi);
@@ -952,11 +1031,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/math/BigInteger", "valueOf") => {
             let val = ctx.arg_u64(0) as i64;
             let id = alloc_bigint(ctx.vm, &BigInt::from(val));
             Some(Ok(Some(id as u64)))
         }
+
         ("java/math/BigInteger", "probablePrime") => {
             let bit_length = ctx.arg_i32(0);
             if bit_length < 2 {
@@ -967,6 +1048,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/math/BigInteger", "isProbablePrime") => {
             let certainty = ctx.arg_i32(1);
             if certainty <= 0 {
@@ -981,42 +1063,52 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 prime_to_certainty_det(&w, certainty)
             };
+
             Some(Ok(Some(if result { 1 } else { 0 })))
         }
+
         ("java/math/BigInteger", "add") => {
             let r = load_bigint(ctx.vm, ctx.this()) + load_bigint(ctx.vm, ctx.arg(1));
             Some(Ok(Some(alloc_bigint(ctx.vm, &r) as u64)))
         }
+
         ("java/math/BigInteger", "subtract") => {
             let r = load_bigint(ctx.vm, ctx.this()) - load_bigint(ctx.vm, ctx.arg(1));
             Some(Ok(Some(alloc_bigint(ctx.vm, &r) as u64)))
         }
+
         ("java/math/BigInteger", "multiply") => {
             let r = load_bigint(ctx.vm, ctx.this()) * load_bigint(ctx.vm, ctx.arg(1));
             Some(Ok(Some(alloc_bigint(ctx.vm, &r) as u64)))
         }
+
         ("java/math/BigInteger", "divide") => {
             let a = load_bigint(ctx.vm, ctx.this());
             let b = load_bigint(ctx.vm, ctx.arg(1));
             if b == BigInt::from(0) {
                 return Some(Err("java.lang.ArithmeticException".to_string()));
             }
+
             Some(Ok(Some(alloc_bigint(ctx.vm, &(&a / &b)) as u64)))
         }
+
         ("java/math/BigInteger", "remainder") => {
             let a = load_bigint(ctx.vm, ctx.this());
             let b = load_bigint(ctx.vm, ctx.arg(1));
             if b == BigInt::from(0) {
                 return Some(Err("java.lang.ArithmeticException".to_string()));
             }
+
             Some(Ok(Some(alloc_bigint(ctx.vm, &(&a % &b)) as u64)))
         }
+
         ("java/math/BigInteger", "divideAndRemainder") => {
             let a = load_bigint(ctx.vm, ctx.this());
             let b = load_bigint(ctx.vm, ctx.arg(1));
             if b == BigInt::from(0) {
                 return Some(Err("java.lang.ArithmeticException".to_string()));
             }
+
             let q_id = alloc_bigint(ctx.vm, &(&a / &b));
             let r_id = alloc_bigint(ctx.vm, &(&a % &b));
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
@@ -1025,15 +1117,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             });
             Some(Ok(Some(arr_id as u64)))
         }
+
         ("java/math/BigInteger", "negate") => {
             let r = -load_bigint(ctx.vm, ctx.this());
             Some(Ok(Some(alloc_bigint(ctx.vm, &r) as u64)))
         }
+
         ("java/math/BigInteger", "abs") => {
             let a = load_bigint(ctx.vm, ctx.this());
             let r = if a < BigInt::from(0) { -a } else { a };
             Some(Ok(Some(alloc_bigint(ctx.vm, &r) as u64)))
         }
+
         ("java/math/BigInteger", "pow") => {
             let exp = ctx.arg_i32(1);
             if exp < 0 {
@@ -1042,20 +1137,24 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let r = load_bigint(ctx.vm, ctx.this()).pow(exp as u32);
             Some(Ok(Some(alloc_bigint(ctx.vm, &r) as u64)))
         }
+
         ("java/math/BigInteger", "gcd") => {
             let a = load_bigint(ctx.vm, ctx.this());
             let b = load_bigint(ctx.vm, ctx.arg(1));
             Some(Ok(Some(alloc_bigint(ctx.vm, &euclid_gcd(&a, &b)) as u64)))
         }
+
         ("java/math/BigInteger", "mod") => {
             let a = load_bigint(ctx.vm, ctx.this());
             let m = load_bigint(ctx.vm, ctx.arg(1));
             if m <= BigInt::from(0) {
                 return Some(Err("java.lang.ArithmeticException".to_string()));
             }
+
             let r = ((&a % &m) + &m) % &m;
             Some(Ok(Some(alloc_bigint(ctx.vm, &r) as u64)))
         }
+
         ("java/math/BigInteger", "modPow") => {
             let base = load_bigint(ctx.vm, ctx.this());
             let mut exp = load_bigint(ctx.vm, ctx.arg(1));
@@ -1063,6 +1162,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if m <= BigInt::from(0) {
                 return Some(Err("java.lang.ArithmeticException".to_string()));
             }
+
             let mut b = base;
             if exp < BigInt::from(0) {
                 match mod_inverse(&b, &m) {
@@ -1073,20 +1173,24 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     None => return Some(Err("java.lang.ArithmeticException".to_string())),
                 }
             }
+
             let r = b.modpow(&exp, &m);
             Some(Ok(Some(alloc_bigint(ctx.vm, &r) as u64)))
         }
+
         ("java/math/BigInteger", "modInverse") => {
             let a = load_bigint(ctx.vm, ctx.this());
             let m = load_bigint(ctx.vm, ctx.arg(1));
             if m <= BigInt::from(0) {
                 return Some(Err("java.lang.ArithmeticException".to_string()));
             }
+
             match mod_inverse(&((&a % &m + &m) % &m), &m) {
                 Some(inv) => Some(Ok(Some(alloc_bigint(ctx.vm, &inv) as u64))),
                 None => Some(Err("java.lang.ArithmeticException".to_string())),
             }
         }
+
         ("java/math/BigInteger", "signum") => {
             let a = load_bigint(ctx.vm, ctx.this());
             let s = if a > BigInt::from(0) {
@@ -1096,52 +1200,63 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 0i32
             };
+
             Some(Ok(Some(s as u32 as u64)))
         }
+
         ("java/math/BigInteger", "min") => {
             let a = load_bigint(ctx.vm, ctx.this());
             let b = load_bigint(ctx.vm, ctx.arg(1));
             Some(Ok(Some(alloc_bigint(ctx.vm, &a.min(b)) as u64)))
         }
+
         ("java/math/BigInteger", "max") => {
             let a = load_bigint(ctx.vm, ctx.this());
             let b = load_bigint(ctx.vm, ctx.arg(1));
             Some(Ok(Some(alloc_bigint(ctx.vm, &a.max(b)) as u64)))
         }
+
         ("java/math/BigInteger", "shiftLeft") => {
             let a = load_bigint(ctx.vm, ctx.this());
             let n = ctx.arg_i32(1);
             let r = if n >= 0 { a << (n as usize) } else { a >> ((-n) as usize) };
             Some(Ok(Some(alloc_bigint(ctx.vm, &r) as u64)))
         }
+
         ("java/math/BigInteger", "shiftRight") => {
             let a = load_bigint(ctx.vm, ctx.this());
             let n = ctx.arg_i32(1);
             let r = if n >= 0 { a >> (n as usize) } else { a << ((-n) as usize) };
             Some(Ok(Some(alloc_bigint(ctx.vm, &r) as u64)))
         }
+
         ("java/math/BigInteger", "and") => {
             let r = load_bigint(ctx.vm, ctx.this()) & load_bigint(ctx.vm, ctx.arg(1));
             Some(Ok(Some(alloc_bigint(ctx.vm, &r) as u64)))
         }
+
         ("java/math/BigInteger", "or") => {
             let r = load_bigint(ctx.vm, ctx.this()) | load_bigint(ctx.vm, ctx.arg(1));
             Some(Ok(Some(alloc_bigint(ctx.vm, &r) as u64)))
         }
+
         ("java/math/BigInteger", "xor") => {
             let r = load_bigint(ctx.vm, ctx.this()) ^ load_bigint(ctx.vm, ctx.arg(1));
             Some(Ok(Some(alloc_bigint(ctx.vm, &r) as u64)))
         }
+
         ("java/math/BigInteger", "not") => {
             let r = !load_bigint(ctx.vm, ctx.this());
             Some(Ok(Some(alloc_bigint(ctx.vm, &r) as u64)))
         }
+
         ("java/math/BigInteger", "andNot") => {
             let a = load_bigint(ctx.vm, ctx.this());
             let b = load_bigint(ctx.vm, ctx.arg(1));
             let r = a & !b;
             Some(Ok(Some(alloc_bigint(ctx.vm, &r) as u64)))
         }
+
         ("java/math/BigInteger", "testBit") => {
             let n = ctx.arg_i32(1);
             if n < 0 {
@@ -1150,6 +1265,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let a = load_bigint(ctx.vm, ctx.this());
             Some(Ok(Some(if a.bit(n as u64) { 1 } else { 0 })))
         }
+
         ("java/math/BigInteger", "setBit") => {
             let n = ctx.arg_i32(1);
             if n < 0 {
@@ -1159,6 +1275,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let r = a | (BigInt::from(1) << (n as usize));
             Some(Ok(Some(alloc_bigint(ctx.vm, &r) as u64)))
         }
+
         ("java/math/BigInteger", "clearBit") => {
             let n = ctx.arg_i32(1);
             if n < 0 {
@@ -1168,6 +1285,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let r = a & !(BigInt::from(1) << (n as usize));
             Some(Ok(Some(alloc_bigint(ctx.vm, &r) as u64)))
         }
+
         ("java/math/BigInteger", "flipBit") => {
             let n = ctx.arg_i32(1);
             if n < 0 {
@@ -1177,6 +1295,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let r = a ^ (BigInt::from(1) << (n as usize));
             Some(Ok(Some(alloc_bigint(ctx.vm, &r) as u64)))
         }
+
         ("java/math/BigInteger", "bitLength") => {
             let a = load_bigint(ctx.vm, ctx.this());
             let len = if a >= BigInt::from(0) {
@@ -1184,14 +1303,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 (-a - BigInt::from(1)).bits()
             };
+
             Some(Ok(Some(len)))
         }
+
         ("java/math/BigInteger", "bitCount") => {
             let a = load_bigint(ctx.vm, ctx.this());
             let target = if a >= BigInt::from(0) { a } else { -a - 1 };
             let count: u64 = target.magnitude().to_bytes_be().iter().map(|b| b.count_ones() as u64).sum();
             Some(Ok(Some(count)))
         }
+
         ("java/math/BigInteger", "getLowestSetBit") => {
             let a = load_bigint(ctx.vm, ctx.this());
             if a == BigInt::from(0) {
@@ -1200,27 +1322,33 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let lowest = &a & -&a;
             Some(Ok(Some(lowest.bits() - 1)))
         }
+
         ("java/math/BigInteger", "toByteArray") => {
             let bi = load_bigint(ctx.vm, ctx.this());
             let arr_id = alloc_byte_array(ctx.vm, &bi.to_signed_bytes_be());
             Some(Ok(Some(arr_id as u64)))
         }
+
         ("java/math/BigInteger", "intValue") => {
             let bi = load_bigint(ctx.vm, ctx.this());
             Some(Ok(Some(low_bits_i32(&bi) as u32 as u64)))
         }
+
         ("java/math/BigInteger", "longValue") => {
             let bi = load_bigint(ctx.vm, ctx.this());
             Some(Ok(Some(low_bits_i64(&bi) as u64)))
         }
+
         ("java/math/BigInteger", "byteValue") => {
             let bi = load_bigint(ctx.vm, ctx.this());
             Some(Ok(Some((low_bits_i32(&bi) as i8) as i32 as u32 as u64)))
         }
+
         ("java/math/BigInteger", "shortValue") => {
             let bi = load_bigint(ctx.vm, ctx.this());
             Some(Ok(Some((low_bits_i32(&bi) as i16) as i32 as u32 as u64)))
         }
+
         ("java/math/BigInteger", "intValueExact") => {
             let bi = load_bigint(ctx.vm, ctx.this());
             if bi < BigInt::from(i32::MIN) || bi > BigInt::from(i32::MAX) {
@@ -1228,6 +1356,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(Some(bi.to_i32().unwrap_or(0) as u32 as u64)))
         }
+
         ("java/math/BigInteger", "longValueExact") => {
             let bi = load_bigint(ctx.vm, ctx.this());
             if bi < BigInt::from(i64::MIN) || bi > BigInt::from(i64::MAX) {
@@ -1235,6 +1364,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(Some(bi.to_i64().unwrap_or(0) as u64)))
         }
+
         ("java/math/BigInteger", "shortValueExact") => {
             let bi = load_bigint(ctx.vm, ctx.this());
             if bi < BigInt::from(i16::MIN) || bi > BigInt::from(i16::MAX) {
@@ -1242,6 +1372,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(Some(bi.to_i32().unwrap_or(0) as u32 as u64)))
         }
+
         ("java/math/BigInteger", "byteValueExact") => {
             let bi = load_bigint(ctx.vm, ctx.this());
             if bi < BigInt::from(i8::MIN) || bi > BigInt::from(i8::MAX) {
@@ -1249,16 +1380,19 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             Some(Ok(Some(bi.to_i32().unwrap_or(0) as u32 as u64)))
         }
+
         ("java/math/BigInteger", "floatValue") => {
             let bi = load_bigint(ctx.vm, ctx.this());
             let v = bi.to_f64().unwrap_or(if bi < BigInt::from(0) { f64::NEG_INFINITY } else { f64::INFINITY }) as f32;
             Some(Ok(Some(v.to_bits() as u64)))
         }
+
         ("java/math/BigInteger", "doubleValue") => {
             let bi = load_bigint(ctx.vm, ctx.this());
             let v = bi.to_f64().unwrap_or(if bi < BigInt::from(0) { f64::NEG_INFINITY } else { f64::INFINITY });
             Some(Ok(Some(v.to_bits())))
         }
+
         ("java/math/BigInteger", "compareTo") => {
             let a = load_bigint(ctx.vm, ctx.this());
             let b = load_bigint(ctx.vm, ctx.arg(1));
@@ -1267,8 +1401,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 std::cmp::Ordering::Equal => 0i32,
                 std::cmp::Ordering::Greater => 1i32,
             };
+
             Some(Ok(Some(cmp as u32 as u64)))
         }
+
         ("java/math/BigInteger", "equals") => {
             let other_id = ctx.arg(1);
             if !is_instance_of(ctx.vm, other_id, "Ljava/math/BigInteger;") {
@@ -1278,10 +1414,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let b = load_bigint(ctx.vm, other_id);
             Some(Ok(Some(if a == b { 1 } else { 0 })))
         }
+
         ("java/math/BigInteger", "hashCode") => {
             let bi = load_bigint(ctx.vm, ctx.this());
             Some(Ok(Some(bigint_hash(&bi) as u32 as u64)))
         }
+
         ("java/math/BigInteger", "toString") => {
             let bi = load_bigint(ctx.vm, ctx.this());
             let radix = if ctx.args.len() > 1 { ctx.arg_i32(1) } else { 10 };
@@ -1290,9 +1428,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 bi.to_string()
             };
+
             let id = ctx.vm.heap.alloc_string(&s);
             Some(Ok(Some(id as u64)))
         }
+
         ("java/math/BigDecimal", "<init>") => {
             let this_id = ctx.this();
             let sig = ctx.sig.unwrap_or("");
@@ -1304,6 +1444,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     Some(DalvikObject::Array { data: ArrayData::Char(v), .. }) => v.clone(),
                     _ => Vec::new(),
                 };
+
                 let (off, len) = if sig == "([CII)V" {
                     (ctx.arg_i32(2) as usize, ctx.arg_i32(3) as usize)
                 } else {
@@ -1324,12 +1465,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 Err("java.lang.NumberFormatException".to_string())
             };
+
             let with_mc = if sig.contains("MathContext") {
                 let mc_id = ctx.arg(ctx.args.len() - 1);
                 Some(math_context_of(ctx.vm, mc_id))
             } else {
                 None
             };
+
             match base {
                 Ok((u, s)) => {
                     let (u, s) = match with_mc {
@@ -1339,12 +1482,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         },
                         None => (u, s),
                     };
+
                     store_bigdecimal(ctx.vm, this_id, &u, s);
                     Some(Ok(None))
                 }
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/math/BigDecimal", "valueOf") => {
             let sig = ctx.sig.unwrap_or("");
             if sig.starts_with("(D") {
@@ -1365,6 +1510,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(Ok(Some(alloc_bigdecimal(ctx.vm, &BigInt::from(v), 0) as u64)))
             }
         }
+
         ("java/math/BigDecimal", "add") => {
             let (u1, s1) = load_bigdecimal(ctx.vm, ctx.this());
             let (u2, s2) = load_bigdecimal(ctx.vm, ctx.arg(1));
@@ -1373,11 +1519,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Ok(v) => v,
                 Err(e) => return Some(Err(e)),
             };
+
             match finish_mc(ctx, &r, scale) {
                 Ok((u, s)) => Some(Ok(Some(alloc_bigdecimal(ctx.vm, &u, s) as u64))),
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/math/BigDecimal", "subtract") => {
             let (u1, s1) = load_bigdecimal(ctx.vm, ctx.this());
             let (u2, s2) = load_bigdecimal(ctx.vm, ctx.arg(1));
@@ -1386,11 +1534,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Ok(v) => v,
                 Err(e) => return Some(Err(e)),
             };
+
             match finish_mc(ctx, &r, scale) {
                 Ok((u, s)) => Some(Ok(Some(alloc_bigdecimal(ctx.vm, &u, s) as u64))),
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/math/BigDecimal", "multiply") => {
             let (u1, s1) = load_bigdecimal(ctx.vm, ctx.this());
             let (u2, s2) = load_bigdecimal(ctx.vm, ctx.arg(1));
@@ -1400,12 +1550,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/math/BigDecimal", "divide") => {
             let (u1, s1) = load_bigdecimal(ctx.vm, ctx.this());
             let (u2, s2) = load_bigdecimal(ctx.vm, ctx.arg(1));
             if u2 == BigInt::from(0) {
                 return Some(Err("java.lang.ArithmeticException".to_string()));
             }
+
             let sig = ctx.sig.unwrap_or("");
             let result: Result<(BigInt, i32), String> = if sig.contains("MathContext") {
                 let (p, m) = math_context_of(ctx.vm, ctx.arg(2));
@@ -1424,6 +1576,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 } else {
                     ctx.arg_i32(2)
                 };
+
                 match divide_exact_padded(&u1, s1, &u2, s2) {
                     Some(r) => Ok(r),
                     None => {
@@ -1437,17 +1590,20 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     None => Err("java.lang.ArithmeticException".to_string()),
                 }
             };
+
             match result {
                 Ok((u, s)) => Some(Ok(Some(alloc_bigdecimal(ctx.vm, &u, s) as u64))),
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/math/BigDecimal", "divideToIntegralValue") => {
             let (u1, s1) = load_bigdecimal(ctx.vm, ctx.this());
             let (u2, s2) = load_bigdecimal(ctx.vm, ctx.arg(1));
             if u2 == BigInt::from(0) {
                 return Some(Err("java.lang.ArithmeticException".to_string()));
             }
+
             match divide_at_scale(&u1, s1, &u2, s2, 0, 1) {
                 Ok(q) => {
                     if ctx.sig.unwrap_or("").contains("MathContext") {
@@ -1456,6 +1612,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             return Some(Err("java.lang.ArithmeticException".to_string()));
                         }
                     }
+
                     let scale = (s1 - s2).max(0);
                     let u = if scale > 0 { q * pow10(scale as i64) } else { q };
                     Some(Ok(Some(alloc_bigdecimal(ctx.vm, &u, scale) as u64)))
@@ -1463,12 +1620,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/math/BigDecimal", "remainder") | ("java/math/BigDecimal", "divideAndRemainder") => {
             let (u1, s1) = load_bigdecimal(ctx.vm, ctx.this());
             let (u2, s2) = load_bigdecimal(ctx.vm, ctx.arg(1));
             if u2 == BigInt::from(0) {
                 return Some(Err("java.lang.ArithmeticException".to_string()));
             }
+
             let q = match divide_at_scale(&u1, s1, &u2, s2, 0, 1) {
                 Ok(v) => v,
                 Err(e) => return Some(Err(e)),
@@ -1481,6 +1640,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 (Ok(a), Ok(b)) => a - b,
                 _ => return Some(Err("java.lang.ArithmeticException".to_string())),
             };
+
             if ctx.method == "remainder" {
                 return Some(Ok(Some(alloc_bigdecimal(ctx.vm, &rem, scale) as u64)));
             }
@@ -1492,6 +1652,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             });
             Some(Ok(Some(arr_id as u64)))
         }
+
         ("java/math/BigDecimal", "pow") => {
             let n = ctx.arg_i32(1);
             if n < -999_999_999 || n > 999_999_999 {
@@ -1503,12 +1664,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 None
             };
+
             if n == 0 {
                 return Some(Ok(Some(alloc_bigdecimal(ctx.vm, &BigInt::from(1), 0) as u64)));
             }
             if n < 0 && mc.is_none() {
                 return Some(Err("java.lang.ArithmeticException".to_string()));
             }
+
             let pos_n = n.unsigned_abs();
             let pow_scale = (s as i64) * (pos_n as i64);
             if pow_scale > i32::MAX as i64 || pow_scale < i32::MIN as i64 {
@@ -1524,11 +1687,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let (p, m) = mc.unwrap_or((0, 4));
                 divide_mc(&BigInt::from(1), 0, &pow_u, pow_scale as i32, p, m)
             };
+
             match result {
                 Ok((u, s)) => Some(Ok(Some(alloc_bigdecimal(ctx.vm, &u, s) as u64))),
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/math/BigDecimal", "round") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             let (p, m) = math_context_of(ctx.vm, ctx.arg(1));
@@ -1537,6 +1702,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/math/BigDecimal", "setScale") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             let target = ctx.arg_i32(1);
@@ -1545,23 +1711,28 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 7
             };
+
             match rescale(&u, s, target, mode) {
                 Ok(nu) => Some(Ok(Some(alloc_bigdecimal(ctx.vm, &nu, target) as u64))),
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/math/BigDecimal", "scale") => {
             let (_, s) = load_bigdecimal(ctx.vm, ctx.this());
             Some(Ok(Some(s as u32 as u64)))
         }
+
         ("java/math/BigDecimal", "precision") => {
             let (u, _) = load_bigdecimal(ctx.vm, ctx.this());
             Some(Ok(Some(digit_count(&u) as u64)))
         }
+
         ("java/math/BigDecimal", "unscaledValue") => {
             let (u, _) = load_bigdecimal(ctx.vm, ctx.this());
             Some(Ok(Some(alloc_bigint(ctx.vm, &u) as u64)))
         }
+
         ("java/math/BigDecimal", "signum") => {
             let (u, _) = load_bigdecimal(ctx.vm, ctx.this());
             let s = if u > BigInt::from(0) {
@@ -1571,8 +1742,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 0i32
             };
+
             Some(Ok(Some(s as u32 as u64)))
         }
+
         ("java/math/BigDecimal", "abs") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             let r = if u < BigInt::from(0) { -u } else { u };
@@ -1581,6 +1754,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/math/BigDecimal", "negate") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             match finish_mc(ctx, &-u, s) {
@@ -1588,6 +1762,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/math/BigDecimal", "plus") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             match finish_mc(ctx, &u, s) {
@@ -1595,18 +1770,21 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/math/BigDecimal", "min") => {
             let (u1, s1) = load_bigdecimal(ctx.vm, ctx.this());
             let (u2, s2) = load_bigdecimal(ctx.vm, ctx.arg(1));
             let (u, s) = if bd_compare(&u1, s1, &u2, s2) == std::cmp::Ordering::Greater { (u2, s2) } else { (u1, s1) };
             Some(Ok(Some(alloc_bigdecimal(ctx.vm, &u, s) as u64)))
         }
+
         ("java/math/BigDecimal", "max") => {
             let (u1, s1) = load_bigdecimal(ctx.vm, ctx.this());
             let (u2, s2) = load_bigdecimal(ctx.vm, ctx.arg(1));
             let (u, s) = if bd_compare(&u1, s1, &u2, s2) == std::cmp::Ordering::Less { (u2, s2) } else { (u1, s1) };
             Some(Ok(Some(alloc_bigdecimal(ctx.vm, &u, s) as u64)))
         }
+
         ("java/math/BigDecimal", "compareTo") => {
             let (u1, s1) = load_bigdecimal(ctx.vm, ctx.this());
             let (u2, s2) = load_bigdecimal(ctx.vm, ctx.arg(1));
@@ -1615,8 +1793,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 std::cmp::Ordering::Equal => 0i32,
                 std::cmp::Ordering::Greater => 1i32,
             };
+
             Some(Ok(Some(cmp as u32 as u64)))
         }
+
         ("java/math/BigDecimal", "equals") => {
             let other_id = ctx.arg(1);
             if !is_instance_of(ctx.vm, other_id, "Ljava/math/BigDecimal;") {
@@ -1626,50 +1806,61 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let (u2, s2) = load_bigdecimal(ctx.vm, other_id);
             Some(Ok(Some(if u1 == u2 && s1 == s2 { 1 } else { 0 })))
         }
+
         ("java/math/BigDecimal", "hashCode") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             let h = bigint_hash(&u).wrapping_mul(31).wrapping_add(s);
             Some(Ok(Some(h as u32 as u64)))
         }
+
         ("java/math/BigDecimal", "toString") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             let id = ctx.vm.heap.alloc_string(&bd_to_string(&u, s, false, false));
             Some(Ok(Some(id as u64)))
         }
+
         ("java/math/BigDecimal", "toPlainString") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             let id = ctx.vm.heap.alloc_string(&bd_to_string(&u, s, false, true));
             Some(Ok(Some(id as u64)))
         }
+
         ("java/math/BigDecimal", "toEngineeringString") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             let id = ctx.vm.heap.alloc_string(&bd_to_string(&u, s, true, false));
             Some(Ok(Some(id as u64)))
         }
+
         ("java/math/BigDecimal", "movePointLeft") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             let ns = (s as i64) + (ctx.arg_i32(1) as i64);
             if ns > i32::MAX as i64 || ns < i32::MIN as i64 {
                 return Some(Err("java.lang.ArithmeticException".to_string()));
             }
+
             Some(Ok(Some(alloc_bigdecimal(ctx.vm, &u, ns as i32) as u64)))
         }
+
         ("java/math/BigDecimal", "movePointRight") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             let ns = (s as i64) - (ctx.arg_i32(1) as i64);
             if ns > i32::MAX as i64 || ns < i32::MIN as i64 {
                 return Some(Err("java.lang.ArithmeticException".to_string()));
             }
+
             Some(Ok(Some(alloc_bigdecimal(ctx.vm, &u, ns as i32) as u64)))
         }
+
         ("java/math/BigDecimal", "scaleByPowerOfTen") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             let ns = (s as i64) - (ctx.arg_i32(1) as i64);
             if ns > i32::MAX as i64 || ns < i32::MIN as i64 {
                 return Some(Err("java.lang.ArithmeticException".to_string()));
             }
+
             Some(Ok(Some(alloc_bigdecimal(ctx.vm, &u, ns as i32) as u64)))
         }
+
         ("java/math/BigDecimal", "stripTrailingZeros") => {
             let (mut u, mut s) = load_bigdecimal(ctx.vm, ctx.this());
             if u == BigInt::from(0) {
@@ -1679,17 +1870,21 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 u /= 10;
                 s -= 1;
             }
+
             Some(Ok(Some(alloc_bigdecimal(ctx.vm, &u, s) as u64)))
         }
+
         ("java/math/BigDecimal", "ulp") => {
             let (_, s) = load_bigdecimal(ctx.vm, ctx.this());
             Some(Ok(Some(alloc_bigdecimal(ctx.vm, &BigInt::from(1), s) as u64)))
         }
+
         ("java/math/BigDecimal", "toBigInteger") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             let t = truncate_decimal(&u, s);
             Some(Ok(Some(alloc_bigint(ctx.vm, &t) as u64)))
         }
+
         ("java/math/BigDecimal", "toBigIntegerExact") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             if s > 0 && &u % pow10(s as i64) != BigInt::from(0) {
@@ -1698,14 +1893,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let t = truncate_decimal(&u, s);
             Some(Ok(Some(alloc_bigint(ctx.vm, &t) as u64)))
         }
+
         ("java/math/BigDecimal", "intValue") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             Some(Ok(Some(low_bits_i32(&truncate_decimal(&u, s)) as u32 as u64)))
         }
+
         ("java/math/BigDecimal", "longValue") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             Some(Ok(Some(low_bits_i64(&truncate_decimal(&u, s)) as u64)))
         }
+
         ("java/math/BigDecimal", "intValueExact") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             match exact_decimal_int(&u, s, BigInt::from(i32::MIN), BigInt::from(i32::MAX)) {
@@ -1713,6 +1911,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/math/BigDecimal", "longValueExact") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             match exact_decimal_int(&u, s, BigInt::from(i64::MIN), BigInt::from(i64::MAX)) {
@@ -1720,6 +1919,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/math/BigDecimal", "shortValueExact") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             match exact_decimal_int(&u, s, BigInt::from(i16::MIN), BigInt::from(i16::MAX)) {
@@ -1727,6 +1927,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/math/BigDecimal", "byteValueExact") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             match exact_decimal_int(&u, s, BigInt::from(i8::MIN), BigInt::from(i8::MAX)) {
@@ -1734,16 +1935,19 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/math/BigDecimal", "doubleValue") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             let v: f64 = bd_to_string(&u, s, false, true).parse().unwrap_or(f64::INFINITY);
             Some(Ok(Some(v.to_bits())))
         }
+
         ("java/math/BigDecimal", "floatValue") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             let v: f32 = bd_to_string(&u, s, false, true).parse().unwrap_or(f32::INFINITY);
             Some(Ok(Some(v.to_bits() as u64)))
         }
+
         ("java/math/RoundingMode", "toString") | ("java/math/RoundingMode", "name") => {
             let name_id = match ctx.vm.heap.get(ctx.this()) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("name").copied().unwrap_or(0),
@@ -1751,6 +1955,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             Some(Ok(Some(name_id as u64)))
         }
+
         ("java/math/RoundingMode", "ordinal") => {
             let ordinal = match ctx.vm.heap.get(ctx.this()) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(0),
@@ -1758,6 +1963,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             Some(Ok(Some(ordinal as u64)))
         }
+
         ("java/math/MathContext", "<init>") => {
             let this_id = ctx.this();
             let sig = ctx.sig.unwrap_or("");
@@ -1765,6 +1971,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let text = ctx.string_arg(1);
                 let mut precision: Option<i32> = None;
                 let mut mode_name: Option<String> = None;
+
                 for token in text.split(' ') {
                     if let Some((key, value)) = token.split_once('=') {
                         if key == "precision" {
@@ -1774,6 +1981,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         }
                     }
                 }
+
                 match (precision, mode_name) {
                     (Some(p), Some(name)) => (p, ctx.vm.get_static_field("Ljava/math/RoundingMode;", &name) as u32),
                     _ => return Some(Err("java.lang.IllegalArgumentException".to_string())),
@@ -1783,6 +1991,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 (ctx.arg_i32(1), ctx.vm.get_static_field("Ljava/math/RoundingMode;", "HALF_UP") as u32)
             };
+
             if precision < 0 || mode_id == 0 {
                 return Some(Err("java.lang.IllegalArgumentException".to_string()));
             }
@@ -1790,12 +1999,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields.insert("precision".to_string(), precision as u32);
                 fields.insert("roundingMode".to_string(), mode_id);
             }
+
             Some(Ok(None))
         }
+
         ("java/math/MathContext", "getPrecision") => {
             let (p, _) = math_context_of(ctx.vm, ctx.this());
             Some(Ok(Some(p as u32 as u64)))
         }
+
         ("java/math/MathContext", "getRoundingMode") => {
             let id = match ctx.vm.heap.get(ctx.this()) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("roundingMode").copied().unwrap_or(0),
@@ -1803,6 +2015,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             Some(Ok(Some(id as u64)))
         }
+
         ("java/math/MathContext", "toString") => {
             let (p, mode) = math_context_of(ctx.vm, ctx.this());
             let name = match mode {
@@ -1815,9 +2028,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 6 => "HALF_EVEN",
                 _ => "UNNECESSARY",
             };
+
             let id = ctx.vm.heap.alloc_string_owned(format!("precision={} roundingMode={}", p, name));
             Some(Ok(Some(id as u64)))
         }
+
         ("java/math/MathContext", "equals") => {
             let other_id = ctx.arg(1);
             if !is_instance_of(ctx.vm, other_id, "Ljava/math/MathContext;") {
@@ -1827,6 +2042,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let b = math_context_of(ctx.vm, other_id);
             Some(Ok(Some(if a == b { 1 } else { 0 })))
         }
+
         _ => None,
     }
 }
@@ -1837,6 +2053,7 @@ fn finish_mc(ctx: &NativeContext, unscaled: &BigInt, scale: i32) -> Result<(BigI
         let (p, m) = math_context_of(ctx.vm, mc_id);
         return round_to_precision(unscaled, scale, p, m);
     }
+
     Ok((unscaled.clone(), scale))
 }
 
@@ -1848,6 +2065,7 @@ fn divide_exact_padded(u1: &BigInt, s1: i32, u2: &BigInt, s2: i32) -> Option<(Bi
             s_nat -= 1;
         }
     }
+
     let preferred = s1 - s2;
     if s_nat >= preferred {
         return Some((u, s_nat));
@@ -1862,12 +2080,14 @@ fn divide_mc(u1: &BigInt, s1: i32, u2: &BigInt, s2: i32, precision: i32, mode: i
             None => Err("java.lang.ArithmeticException".to_string()),
         };
     }
+
     if let Some((u, s)) = divide_exact_padded(u1, s1, u2, s2) {
         if digit_count(&u) as i32 <= precision {
             return Ok((u, s));
         }
         return round_to_precision(&u, s, precision, mode);
     }
+
     let est = digit_count(u1) as i32 - digit_count(u2) as i32 - s1 + s2;
     let mut target = precision - 1 - est;
     loop {
@@ -1877,6 +2097,7 @@ fn divide_mc(u1: &BigInt, s1: i32, u2: &BigInt, s2: i32, precision: i32, mode: i
             if &u % BigInt::from(10) == BigInt::from(0) {
                 return round_to_precision(&u, target, precision, mode);
             }
+
             target -= 1;
         } else if d < precision {
             target += 1;
@@ -1902,5 +2123,6 @@ fn exact_decimal_int(unscaled: &BigInt, scale: i32, min: BigInt, max: BigInt) ->
     if v < min || v > max {
         return Err("java.lang.ArithmeticException".to_string());
     }
+
     Ok(v)
 }

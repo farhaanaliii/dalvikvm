@@ -59,12 +59,14 @@ fn tokenize_sdf(pattern: &str) -> Vec<Tok> {
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
+
         if c == '\'' {
             if i + 1 < chars.len() && chars[i + 1] == '\'' {
                 toks.push(Tok::Lit("'".to_string()));
                 i += 2;
                 continue;
             }
+
             let mut lit = String::new();
             i += 1;
             while i < chars.len() {
@@ -74,6 +76,7 @@ fn tokenize_sdf(pattern: &str) -> Vec<Tok> {
                         i += 2;
                     } else {
                         i += 1;
+
                         break;
                     }
                 } else {
@@ -81,6 +84,7 @@ fn tokenize_sdf(pattern: &str) -> Vec<Tok> {
                     i += 1;
                 }
             }
+
             toks.push(Tok::Lit(lit));
         } else if c.is_ascii_alphabetic() {
             let mut count = 0;
@@ -88,12 +92,14 @@ fn tokenize_sdf(pattern: &str) -> Vec<Tok> {
                 count += 1;
                 i += 1;
             }
+
             toks.push(Tok::Field(c, count));
         } else {
             toks.push(Tok::Lit(c.to_string()));
             i += 1;
         }
     }
+
     toks
 }
 
@@ -122,6 +128,7 @@ fn sdf_format(pattern: &str, ms: i64, offset: i64) -> String {
                         out.push_str(&pad_num(p.year as u32, count));
                     }
                 }
+
                 'M' => {
                     if count >= 4 {
                         out.push_str(MONTHS_FULL[p.month as usize]);
@@ -131,6 +138,7 @@ fn sdf_format(pattern: &str, ms: i64, offset: i64) -> String {
                         out.push_str(&pad_num(p.month + 1, count));
                     }
                 }
+
                 'd' => out.push_str(&pad_num(p.day, count)),
                 'D' => out.push_str(&pad_num(p.doy, count)),
                 'E' => {
@@ -140,6 +148,7 @@ fn sdf_format(pattern: &str, ms: i64, offset: i64) -> String {
                         out.push_str(DAYS_SHORT[p.dow]);
                     }
                 }
+
                 'a' => out.push_str(if p.hour < 12 { "AM" } else { "PM" }),
                 'H' => out.push_str(&pad_num(p.hour, count)),
                 'h' => out.push_str(&pad_num(if p.hour % 12 == 0 { 12 } else { p.hour % 12 }, count)),
@@ -149,6 +158,7 @@ fn sdf_format(pattern: &str, ms: i64, offset: i64) -> String {
                 's' => out.push_str(&pad_num(p.sec, count)),
                 'S' => {
                     let full = format!("{:03}", p.millis);
+
                     if count <= 3 {
                         out.push_str(&full[..count]);
                     } else {
@@ -156,6 +166,7 @@ fn sdf_format(pattern: &str, ms: i64, offset: i64) -> String {
                         out.push_str(&"0".repeat(count - 3));
                     }
                 }
+
                 'G' => out.push_str(if p.year > 0 { "AD" } else { "BC" }),
                 'w' => out.push_str(&pad_num(crate::native::util::cal_week_of_year(p.year, p.doy), count)),
                 'W' => out.push_str(&pad_num(crate::native::util::cal_week_of_month(p.year, p.month, p.day), count)),
@@ -170,6 +181,7 @@ fn sdf_format(pattern: &str, ms: i64, offset: i64) -> String {
                         out.push_str(&format!("GMT{}{:02}:{:02}", sign, a / 3600000, (a % 3600000) / 60000));
                     }
                 }
+
                 'Z' => {
                     let sign = if offset < 0 { "-" } else { "+" };
                     let a = offset.abs();
@@ -179,6 +191,7 @@ fn sdf_format(pattern: &str, ms: i64, offset: i64) -> String {
             },
         }
     }
+
     out
 }
 
@@ -197,6 +210,7 @@ fn sdf_parse(pattern: &str, text: &str, offset: i64) -> Result<i64, String> {
     let mut sec: u32 = 0;
     let mut millis: u32 = 0;
     let fail = |pos: usize| -> String { format!("java.text.ParseException: Unparseable date at index {}", pos) };
+
     for (ti, tok) in toks.iter().enumerate() {
         match tok {
             Tok::Lit(lit) => {
@@ -204,6 +218,7 @@ fn sdf_parse(pattern: &str, text: &str, offset: i64) -> Result<i64, String> {
                     if pos >= input.len() || input[pos] != lc {
                         return Err(fail(pos));
                     }
+
                     pos += 1;
                 }
             }
@@ -213,12 +228,14 @@ fn sdf_parse(pattern: &str, text: &str, offset: i64) -> Result<i64, String> {
                     'M' if *count >= 3 => {
                         let rest: String = input[pos..].iter().collect();
                         let mut matched: Option<(u32, usize)> = None;
+
                         for (idx, name) in MONTHS_FULL.iter().enumerate() {
                             if rest.len() >= name.len() && rest[..name.len()].eq_ignore_ascii_case(name) {
                                 matched = Some((idx as u32, name.len()));
                                 break;
                             }
                         }
+
                         if matched.is_none() {
                             for (idx, name) in MONTHS_SHORT.iter().enumerate() {
                                 if rest.len() >= name.len() && rest[..name.len()].eq_ignore_ascii_case(name) {
@@ -227,6 +244,7 @@ fn sdf_parse(pattern: &str, text: &str, offset: i64) -> Result<i64, String> {
                                 }
                             }
                         }
+
                         match matched {
                             Some((m, len)) => {
                                 month = m;
@@ -235,12 +253,14 @@ fn sdf_parse(pattern: &str, text: &str, offset: i64) -> Result<i64, String> {
                             None => return Err(fail(pos)),
                         }
                     }
+
                     'E' => {
                         let rest: String = input[pos..].iter().collect();
                         let mut consumed = None;
                         for name in DAYS_FULL.iter().chain(DAYS_SHORT.iter()) {
                             if rest.len() >= name.len() && rest[..name.len()].eq_ignore_ascii_case(name) {
                                 consumed = Some(name.len());
+
                                 break;
                             }
                         }
@@ -249,6 +269,7 @@ fn sdf_parse(pattern: &str, text: &str, offset: i64) -> Result<i64, String> {
                             None => return Err(fail(pos)),
                         }
                     }
+
                     'a' => {
                         let rest: String = input[pos..].iter().collect();
                         if rest.len() >= 2 && rest[..2].eq_ignore_ascii_case("PM") {
@@ -261,6 +282,7 @@ fn sdf_parse(pattern: &str, text: &str, offset: i64) -> Result<i64, String> {
                             return Err(fail(pos));
                         }
                     }
+
                     'G' => {
                         let rest: String = input[pos..].iter().collect();
                         if rest.starts_with("AD") || rest.starts_with("BC") {
@@ -273,6 +295,7 @@ fn sdf_parse(pattern: &str, text: &str, offset: i64) -> Result<i64, String> {
                         let max_digits = if next_is_field { *count } else { usize::MAX };
                         let mut val: i64 = 0;
                         let mut ndig = 0;
+
                         while pos < input.len() && input[pos].is_ascii_digit() && ndig < max_digits {
                             val = val * 10 + (input[pos] as i64 - '0' as i64);
                             pos += 1;
@@ -281,6 +304,7 @@ fn sdf_parse(pattern: &str, text: &str, offset: i64) -> Result<i64, String> {
                         if ndig == 0 {
                             return Err(fail(pos));
                         }
+
                         match c {
                             'y' => year = if *count == 2 { 2000 + val as i32 } else { val as i32 },
                             'M' => month = (val - 1).max(0) as u32,
@@ -297,6 +321,7 @@ fn sdf_parse(pattern: &str, text: &str, offset: i64) -> Result<i64, String> {
                             'S' => {
                                 let mut v = val;
                                 let mut n = ndig;
+
                                 while n < 3 {
                                     v *= 10;
                                     n += 1;
@@ -305,6 +330,7 @@ fn sdf_parse(pattern: &str, text: &str, offset: i64) -> Result<i64, String> {
                                     v /= 10;
                                     n -= 1;
                                 }
+
                                 millis = v as u32;
                             }
                             _ => {}
@@ -314,6 +340,7 @@ fn sdf_parse(pattern: &str, text: &str, offset: i64) -> Result<i64, String> {
             }
         }
     }
+
     if hour12 {
         hour = (hour % 12) + if pm { 12 } else { 0 };
     }
@@ -323,6 +350,7 @@ fn sdf_parse(pattern: &str, text: &str, offset: i64) -> Result<i64, String> {
         month = m2;
         day = d2;
     }
+
     Ok(ms_from_parts(year, month, day, hour, min, sec, millis, offset))
 }
 
@@ -345,12 +373,14 @@ fn unquote_pattern_text(s: &str) -> String {
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
+
         if c == '\'' {
             if i + 1 < chars.len() && chars[i + 1] == '\'' {
                 out.push('\'');
                 i += 2;
             } else {
                 i += 1;
+
                 while i < chars.len() && chars[i] != '\'' {
                     out.push(chars[i]);
                     i += 1;
@@ -365,6 +395,7 @@ fn unquote_pattern_text(s: &str) -> String {
             i += 1;
         }
     }
+
     out
 }
 
@@ -374,6 +405,7 @@ fn parse_df_subpattern(sub: &str) -> (String, String, usize, usize, usize, bool,
     let mut in_quote = false;
     while start < chars.len() {
         let c = chars[start];
+
         if c == '\'' {
             in_quote = !in_quote;
         } else if !in_quote && (c == '0' || c == '#' || c == '.' || c == ',') {
@@ -381,6 +413,7 @@ fn parse_df_subpattern(sub: &str) -> (String, String, usize, usize, usize, bool,
         }
         start += 1;
     }
+
     let mut in_quote2 = false;
     let mut last_num = start;
     let mut j = start;
@@ -391,12 +424,14 @@ fn parse_df_subpattern(sub: &str) -> (String, String, usize, usize, usize, bool,
         } else if !in_quote2 && (c == '0' || c == '#' || c == '.' || c == ',') {
             last_num = j;
         }
+
         j += 1;
     }
     let end = last_num + 1;
     if start >= end {
         return (unquote_pattern_text(sub), String::new(), 0, 0, 0, false, 3);
     }
+
     let prefix: String = chars[..start].iter().collect();
     let suffix: String = chars[end..].iter().collect();
     let num: String = chars[start..end].iter().collect();
@@ -404,6 +439,7 @@ fn parse_df_subpattern(sub: &str) -> (String, String, usize, usize, usize, bool,
         Some((a, b)) => (a.to_string(), b.to_string()),
         None => (num, String::new()),
     };
+
     let min_int = int_part.matches('0').count();
     let min_frac = frac_part.matches('0').count();
     let max_frac = frac_part.matches('0').count() + frac_part.matches('#').count();
@@ -414,6 +450,7 @@ fn parse_df_subpattern(sub: &str) -> (String, String, usize, usize, usize, bool,
     } else {
         3
     };
+
     (unquote_pattern_text(&prefix), unquote_pattern_text(&suffix), min_int, min_frac, max_frac, grouping, group_size)
 }
 
@@ -426,6 +463,7 @@ fn parse_df_pattern(pat: &str) -> DfPattern {
             in_quote = !in_quote;
         } else if *c == ';' && !in_quote {
             split_at = Some(i);
+
             break;
         }
     }
@@ -433,6 +471,7 @@ fn parse_df_pattern(pat: &str) -> DfPattern {
         Some(i) => (chars[..i].iter().collect::<String>(), Some(chars[i + 1..].iter().collect::<String>())),
         None => (pat.to_string(), None),
     };
+
     let (prefix, suffix, min_int, min_frac, max_frac, grouping, group_size) = parse_df_subpattern(&pos_sub);
     let (neg_prefix, neg_suffix) = match &neg_sub {
         Some(ns) => {
@@ -441,6 +480,7 @@ fn parse_df_pattern(pat: &str) -> DfPattern {
         }
         None => (None, None),
     };
+
     let multiplier = if prefix.contains('%') || suffix.contains('%') || neg_prefix.as_deref().map_or(false, |p| p.contains('%')) {
         100
     } else if prefix.contains('‰') || suffix.contains('‰') {
@@ -448,6 +488,7 @@ fn parse_df_pattern(pat: &str) -> DfPattern {
     } else {
         1
     };
+
     DfPattern { prefix, suffix, neg_prefix, neg_suffix, min_int, min_frac, max_frac, grouping, group_size, multiplier }
 }
 
@@ -457,6 +498,7 @@ fn group_digits(int_digits: &str, size: usize) -> String {
     }
     let mut chunks: Vec<&str> = Vec::new();
     let mut rest = int_digits;
+
     while rest.len() > size {
         let cut = rest.len() - size;
         chunks.push(&rest[cut..]);
@@ -475,6 +517,7 @@ fn df_render(pat: &DfPattern, neg: bool, int_digits: &str, frac_digits: &str) ->
     if pat.grouping {
         int_disp = group_digits(&int_disp, pat.group_size);
     }
+
     let mut out = String::new();
     if neg {
         match &pat.neg_prefix {
@@ -487,6 +530,7 @@ fn df_render(pat: &DfPattern, neg: bool, int_digits: &str, frac_digits: &str) ->
     } else {
         out.push_str(&pat.prefix);
     }
+
     out.push_str(&int_disp);
     if !frac_digits.is_empty() {
         out.push('.');
@@ -500,6 +544,7 @@ fn df_render(pat: &DfPattern, neg: bool, int_digits: &str, frac_digits: &str) ->
     } else {
         out.push_str(&pat.suffix);
     }
+
     out
 }
 
@@ -509,6 +554,7 @@ fn df_format_double(pat: &DfPattern, value: f64) -> String {
     }
     if value.is_infinite() {
         let sign = if value < 0.0 { "-" } else { "" };
+
         return format!("{}{}∞{}", sign, pat.prefix, pat.suffix);
     }
     let neg = value.is_sign_negative();
@@ -518,6 +564,7 @@ fn df_format_double(pat: &DfPattern, value: f64) -> String {
         Some((a, b)) => (a.to_string(), b.to_string()),
         None => (raw, String::new()),
     };
+
     let mut frac = frac_raw;
     while frac.len() > pat.min_frac && frac.ends_with('0') {
         frac.pop();
@@ -527,6 +574,7 @@ fn df_format_double(pat: &DfPattern, value: f64) -> String {
     } else {
         int_part
     };
+
     df_render(pat, neg, &int_disp, &frac)
 }
 
@@ -538,6 +586,7 @@ fn df_format_long(pat: &DfPattern, value: i64) -> String {
     for _ in 0..pat.min_frac {
         frac.push('0');
     }
+
     df_render(pat, neg, &int_part, &frac)
 }
 
@@ -553,6 +602,7 @@ fn df_parse(text: &str) -> Result<NumVal, String> {
     while i < chars.len() && chars[i] == ' ' {
         i += 1;
     }
+
     let mut neg = false;
     if i < chars.len() && (chars[i] == '-' || chars[i] == '+') {
         neg = chars[i] == '-';
@@ -561,6 +611,7 @@ fn df_parse(text: &str) -> Result<NumVal, String> {
     let mut num = String::new();
     let mut any_digit = false;
     let mut is_double = false;
+
     while i < chars.len() {
         let c = chars[i];
         if c.is_ascii_digit() {
@@ -573,6 +624,7 @@ fn df_parse(text: &str) -> Result<NumVal, String> {
             if is_double {
                 break;
             }
+
             is_double = true;
             num.push(c);
             i += 1;
@@ -580,6 +632,7 @@ fn df_parse(text: &str) -> Result<NumVal, String> {
             break;
         }
     }
+
     if i < chars.len() && (chars[i] == 'e' || chars[i] == 'E') {
         let mut j = i + 1;
         let mut exp = String::from("e");
@@ -587,12 +640,14 @@ fn df_parse(text: &str) -> Result<NumVal, String> {
             exp.push(chars[j]);
             j += 1;
         }
+
         let mut exp_digits = false;
         while j < chars.len() && chars[j].is_ascii_digit() {
             exp.push(chars[j]);
             exp_digits = true;
             j += 1;
         }
+
         if exp_digits {
             is_double = true;
             num.push_str(&exp);
@@ -601,6 +656,7 @@ fn df_parse(text: &str) -> Result<NumVal, String> {
     if !any_digit {
         return Err(format!("java.text.ParseException: Unparseable number: \"{}\"", text));
     }
+
     if neg {
         num = format!("-{}", num);
     }
@@ -640,6 +696,7 @@ fn pattern_of(vm: &Vm, id: u32, default: &str) -> String {
             return s.to_string();
         }
     }
+
     default.to_string()
 }
 
@@ -656,6 +713,7 @@ fn tz_offset_at(vm: &Vm, id: u32, ms: i64) -> i64 {
             }
         }
     }
+
     tz_offset_of(vm, id)
 }
 
@@ -723,6 +781,7 @@ fn append_to_buffer(ctx: &mut NativeContext, sb_id: u32, text: &str) {
         }
         _ => String::new(),
     };
+
     let new_id = ctx.vm.heap.alloc_string_owned(format!("{}{}", cur, text));
     set_field(ctx.vm, sb_id, "value", new_id);
 }
@@ -753,6 +812,7 @@ fn next_up_f64(d: f64) -> f64 {
     if d == 0.0 {
         return f64::from_bits(1);
     }
+
     let b = d.to_bits();
     f64::from_bits(if d > 0.0 { b + 1 } else { b - 1 })
 }
@@ -764,6 +824,7 @@ fn next_down_f64(d: f64) -> f64 {
     if d == 0.0 {
         return f64::from_bits(0x8000000000000001);
     }
+
     let b = d.to_bits();
     f64::from_bits(if d > 0.0 { b - 1 } else { b + 1 })
 }
@@ -796,6 +857,7 @@ fn mf_parse(pattern: &str) -> Result<Vec<MfSeg>, String> {
     let mut lit = String::new();
     let mut i = 0usize;
     let mut in_quote = false;
+
     while i < len {
         let c = chars[i];
         if c == '\'' {
@@ -806,6 +868,7 @@ fn mf_parse(pattern: &str) -> Result<Vec<MfSeg>, String> {
                 in_quote = !in_quote;
                 i += 1;
             }
+
             continue;
         }
         if c == '{' && !in_quote {
@@ -813,6 +876,7 @@ fn mf_parse(pattern: &str) -> Result<Vec<MfSeg>, String> {
             while j < len && chars[j] == ' ' {
                 j += 1;
             }
+
             let start = j;
             while j < len && chars[j].is_ascii_digit() {
                 j += 1;
@@ -820,6 +884,7 @@ fn mf_parse(pattern: &str) -> Result<Vec<MfSeg>, String> {
             if j == start {
                 return Err(iae("can't determine argument number"));
             }
+
             let index: usize = chars[start..j].iter().collect::<String>().parse().map_err(|_| iae("can't determine argument number"))?;
             if index >= 10000 {
                 return Err(iae("Argument index too large"));
@@ -827,6 +892,7 @@ fn mf_parse(pattern: &str) -> Result<Vec<MfSeg>, String> {
             while j < len && chars[j] == ' ' {
                 j += 1;
             }
+
             if j >= len {
                 return Err(iae("Unmatched braces in the pattern"));
             }
@@ -835,12 +901,14 @@ fn mf_parse(pattern: &str) -> Result<Vec<MfSeg>, String> {
             } else if chars[j] == ',' {
                 j += 1;
                 let tstart = j;
+
                 while j < len && chars[j] != ',' && chars[j] != '}' {
                     j += 1;
                 }
                 if j >= len {
                     return Err(iae("Unmatched braces in the pattern"));
                 }
+
                 let type_str: String = chars[tstart..j].iter().collect::<String>().trim().to_string();
                 let kind = match type_str.as_str() {
                     "number" => MfKind::Number,
@@ -849,6 +917,7 @@ fn mf_parse(pattern: &str) -> Result<Vec<MfSeg>, String> {
                     "choice" => MfKind::Choice,
                     _ => return Err(iae("unknown format type")),
                 };
+
                 if chars[j] == '}' {
                     if kind == MfKind::Choice {
                         return Err(iae("Choice Pattern is required"));
@@ -860,6 +929,7 @@ fn mf_parse(pattern: &str) -> Result<Vec<MfSeg>, String> {
                     let mut k = sstart;
                     let mut q = false;
                     let mut end = None;
+
                     while k < len {
                         let ch = chars[k];
                         if ch == '\'' {
@@ -867,6 +937,7 @@ fn mf_parse(pattern: &str) -> Result<Vec<MfSeg>, String> {
                                 k += 2;
                                 continue;
                             }
+
                             q = !q;
                             k += 1;
                             continue;
@@ -876,18 +947,21 @@ fn mf_parse(pattern: &str) -> Result<Vec<MfSeg>, String> {
                                 depth += 1;
                             } else if ch == '}' {
                                 depth -= 1;
+
                                 if depth == 0 {
                                     end = Some(k);
                                     break;
                                 }
                             }
                         }
+
                         k += 1;
                     }
                     let e = match end {
                         Some(e) => e,
                         None => return Err(iae("Unmatched braces in the pattern")),
                     };
+
                     let style: String = chars[sstart..e].iter().collect::<String>().trim().to_string();
                     if kind == MfKind::Choice {
                         cf_parse(&style)?;
@@ -897,6 +971,7 @@ fn mf_parse(pattern: &str) -> Result<Vec<MfSeg>, String> {
             } else {
                 return Err(iae("Unmatched braces in the pattern"));
             };
+
             if !lit.is_empty() {
                 segs.push(MfSeg::Lit(std::mem::take(&mut lit)));
             }
@@ -904,12 +979,14 @@ fn mf_parse(pattern: &str) -> Result<Vec<MfSeg>, String> {
             i = next;
             continue;
         }
+
         lit.push(c);
         i += 1;
     }
     if !lit.is_empty() {
         segs.push(MfSeg::Lit(lit));
     }
+
     Ok(segs)
 }
 
@@ -920,6 +997,7 @@ fn mf_literal_text(segs: &[MfSeg]) -> String {
             out.push_str(s);
         }
     }
+
     out
 }
 
@@ -943,6 +1021,7 @@ fn mf_to_pattern(segs: &[MfSeg]) -> String {
                     }
                 }
             }
+
             MfSeg::Arg(a) => {
                 out.push('{');
                 out.push_str(&a.index.to_string());
@@ -950,6 +1029,7 @@ fn mf_to_pattern(segs: &[MfSeg]) -> String {
                     MfKind::None => {}
                     MfKind::Number => {
                         out.push_str(",number");
+
                         if let Some(s) = &a.style {
                             out.push(',');
                             out.push_str(s);
@@ -957,6 +1037,7 @@ fn mf_to_pattern(segs: &[MfSeg]) -> String {
                     }
                     MfKind::Date => {
                         out.push_str(",date");
+
                         if let Some(s) = &a.style {
                             out.push(',');
                             out.push_str(s);
@@ -964,6 +1045,7 @@ fn mf_to_pattern(segs: &[MfSeg]) -> String {
                     }
                     MfKind::Time => {
                         out.push_str(",time");
+
                         if let Some(s) = &a.style {
                             out.push(',');
                             out.push_str(s);
@@ -971,6 +1053,7 @@ fn mf_to_pattern(segs: &[MfSeg]) -> String {
                     }
                     MfKind::Choice => {
                         out.push_str(",choice,");
+
                         if let Ok(cf_segs) = cf_parse(a.style.as_deref().unwrap_or("")) {
                             out.push_str(&cf_to_pattern(&cf_segs));
                         }
@@ -980,6 +1063,7 @@ fn mf_to_pattern(segs: &[MfSeg]) -> String {
             }
         }
     }
+
     out
 }
 
@@ -1020,6 +1104,7 @@ fn cf_parse(pattern: &str) -> Result<Vec<CfSeg>, String> {
     let mut cur = String::new();
     let mut q = false;
     let mut i = 0usize;
+
     while i < len {
         let c = chars[i];
         if c == '\'' {
@@ -1027,6 +1112,7 @@ fn cf_parse(pattern: &str) -> Result<Vec<CfSeg>, String> {
                 cur.push('\'');
                 cur.push('\'');
                 i += 2;
+
                 continue;
             }
             q = !q;
@@ -1034,6 +1120,7 @@ fn cf_parse(pattern: &str) -> Result<Vec<CfSeg>, String> {
             i += 1;
             continue;
         }
+
         if c == '|' && !q {
             parts.push(std::mem::take(&mut cur));
             i += 1;
@@ -1042,6 +1129,7 @@ fn cf_parse(pattern: &str) -> Result<Vec<CfSeg>, String> {
         cur.push(c);
         i += 1;
     }
+
     parts.push(cur);
     let mut segs = Vec::new();
     for part in &parts {
@@ -1050,6 +1138,7 @@ fn cf_parse(pattern: &str) -> Result<Vec<CfSeg>, String> {
         let mut sep: Option<(usize, bool)> = None;
         let mut pq = false;
         let mut k = 0usize;
+
         while k < plen {
             let c = pchars[k];
             if c == '\'' {
@@ -1057,12 +1146,14 @@ fn cf_parse(pattern: &str) -> Result<Vec<CfSeg>, String> {
                     k += 2;
                     continue;
                 }
+
                 pq = !pq;
                 k += 1;
                 continue;
             }
             if !pq && (c == '#' || c == '<') {
                 sep = Some((k, c == '<'));
+
                 break;
             }
             k += 1;
@@ -1071,6 +1162,7 @@ fn cf_parse(pattern: &str) -> Result<Vec<CfSeg>, String> {
             Some(v) => v,
             None => return Err(iae("Choice Pattern is invalid")),
         };
+
         let limit_str: String = pchars[..at].iter().collect::<String>().trim().to_string();
         let limit = if limit_str == "∞" {
             f64::INFINITY
@@ -1082,24 +1174,28 @@ fn cf_parse(pattern: &str) -> Result<Vec<CfSeg>, String> {
                 Err(_) => return Err(iae("Choice Pattern is invalid")),
             }
         };
+
         let raw_format: String = pchars[at + 1..].iter().collect();
         let mut format = String::new();
         let fchars: Vec<char> = raw_format.chars().collect();
         let flen = fchars.len();
         let mut fq = false;
         let mut m = 0usize;
+
         while m < flen {
             let c = fchars[m];
             if c == '\'' {
                 if m + 1 < flen && fchars[m + 1] == '\'' {
                     format.push('\'');
                     m += 2;
+
                     continue;
                 }
                 fq = !fq;
                 m += 1;
                 continue;
             }
+
             format.push(c);
             m += 1;
         }
@@ -1108,6 +1204,7 @@ fn cf_parse(pattern: &str) -> Result<Vec<CfSeg>, String> {
     if segs.is_empty() {
         return Err(iae("Choice Pattern is invalid"));
     }
+
     Ok(segs)
 }
 
@@ -1126,6 +1223,7 @@ fn cf_select(segs: &[CfSeg], x: f64) -> String {
             idx = i;
         }
     }
+
     segs.get(idx).map(|s| s.format.clone()).unwrap_or_default()
 }
 
@@ -1145,6 +1243,7 @@ fn cf_to_pattern(segs: &[CfSeg]) -> String {
         if i > 0 {
             out.push('|');
         }
+
         out.push_str(&format_java_double(seg.limit));
         out.push(if seg.less { '<' } else { '#' });
         out.push_str(&cf_quote_format(&seg.format));
@@ -1176,6 +1275,7 @@ fn cf_load(vm: &Vm, id: u32) -> Vec<CfSeg> {
         Some(DalvikObject::Array { data: ArrayData::Int(v), .. }) => v.clone(),
         _ => Vec::new(),
     };
+
     let fmts = match vm.heap.get(get_field(vm, id, "cf_formats")) {
         Some(DalvikObject::Array { data: ArrayData::Object(v), .. }) => v.clone(),
         _ => Vec::new(),
@@ -1186,6 +1286,7 @@ fn cf_load(vm: &Vm, id: u32) -> Vec<CfSeg> {
         let format = vm.heap.get_string(fmt_id).map(|s| s.to_string()).unwrap_or_default();
         segs.push(CfSeg { limit: *limit, less: rel.get(i).copied().unwrap_or(0) != 0, format });
     }
+
     segs
 }
 
@@ -1203,6 +1304,7 @@ fn arg_to_string(vm: &mut Vm, id: u32) -> String {
     if let Some(s) = vm.heap.get_string(id) {
         return s.to_string();
     }
+
     match invoke_instance_method(vm, id, "toString", &[]) {
         Ok(v) => vm.heap.get_string(v as u32).map(|s| s.to_string()).unwrap_or_else(|| "null".to_string()),
         Err(_) => "null".to_string(),
@@ -1224,6 +1326,7 @@ fn make_subformat(vm: &mut Vm, a: &MfArg) -> u32 {
             fields.insert("pattern".to_string(), pid);
             vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name("Ljava/text/DecimalFormat;"), fields: fields.into() })
         }
+
         MfKind::Date => {
             let pat = mf_date_pattern(&a.style, false);
             let pid = vm.heap.alloc_string(&pat);
@@ -1231,6 +1334,7 @@ fn make_subformat(vm: &mut Vm, a: &MfArg) -> u32 {
             fields.insert("pattern".to_string(), pid);
             vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name("Ljava/text/SimpleDateFormat;"), fields: fields.into() })
         }
+
         MfKind::Time => {
             let pat = mf_date_pattern(&a.style, true);
             let pid = vm.heap.alloc_string(&pat);
@@ -1238,6 +1342,7 @@ fn make_subformat(vm: &mut Vm, a: &MfArg) -> u32 {
             fields.insert("pattern".to_string(), pid);
             vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name("Ljava/text/SimpleDateFormat;"), fields: fields.into() })
         }
+
         MfKind::Choice => {
             let id = vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name("Ljava/text/ChoiceFormat;"), fields: crate::fast_hash::FastHashMap::default().into() });
             if let Ok(segs) = cf_parse(a.style.as_deref().unwrap_or("")) {
@@ -1258,6 +1363,7 @@ fn mf_format(vm: &mut Vm, pattern: &str, args: &[u32], mf_id: u32) -> Result<Str
             MfSeg::Arg(a) => {
                 let this_elem = elem_idx;
                 elem_idx += 1;
+
                 if a.index >= args.len() {
                     out.push_str(&format!("{{{}}}", a.index));
                     continue;
@@ -1265,12 +1371,14 @@ fn mf_format(vm: &mut Vm, pattern: &str, args: &[u32], mf_id: u32) -> Result<Str
                 let arg_id = args[a.index];
                 if arg_id == 0 {
                     out.push_str("null");
+
                     continue;
                 }
                 if mf_id != 0 {
                     let ovr = get_field(vm, mf_id, &format!("ovr_{}", this_elem));
                     if ovr != 0 {
                         out.push_str(&format_via_object(vm, ovr, arg_id)?);
+
                         continue;
                     }
                 }
@@ -1282,6 +1390,7 @@ fn mf_format(vm: &mut Vm, pattern: &str, args: &[u32], mf_id: u32) -> Result<Str
                                 NumVal::Long(v) => df_format_long(&pat, v),
                                 NumVal::Double(v) => df_format_double(&pat, v),
                             };
+
                             out.push_str(&s);
                         } else if let Some(ms) = date_millis(vm, arg_id) {
                             out.push_str(&sdf_format("M/d/yy, h:mm a", ms, 0));
@@ -1289,6 +1398,7 @@ fn mf_format(vm: &mut Vm, pattern: &str, args: &[u32], mf_id: u32) -> Result<Str
                             out.push_str(&arg_to_string(vm, arg_id));
                         }
                     }
+
                     MfKind::Number => {
                         let nv = match number_value(vm, arg_id) {
                             Some(nv) => nv,
@@ -1299,6 +1409,7 @@ fn mf_format(vm: &mut Vm, pattern: &str, args: &[u32], mf_id: u32) -> Result<Str
                             NumVal::Long(v) => df_format_long(&pat, v),
                             NumVal::Double(v) => df_format_double(&pat, v),
                         };
+
                         out.push_str(&s);
                     }
                     MfKind::Date | MfKind::Time => {
@@ -1309,6 +1420,7 @@ fn mf_format(vm: &mut Vm, pattern: &str, args: &[u32], mf_id: u32) -> Result<Str
                                 _ => return Err(iae("Cannot format given Object as a Date")),
                             },
                         };
+
                         let pat = mf_date_pattern(&a.style, a.kind == MfKind::Time);
                         out.push_str(&sdf_format(&pat, ms, 0));
                     }
@@ -1318,6 +1430,7 @@ fn mf_format(vm: &mut Vm, pattern: &str, args: &[u32], mf_id: u32) -> Result<Str
                             Some(NumVal::Double(v)) => v,
                             None => return Err(iae("Cannot format given Object as a Number")),
                         };
+
                         let cf_segs = cf_parse(a.style.as_deref().unwrap_or(""))?;
                         let text = cf_select(&cf_segs, dv);
                         if text.contains('{') {
@@ -1330,6 +1443,7 @@ fn mf_format(vm: &mut Vm, pattern: &str, args: &[u32], mf_id: u32) -> Result<Str
             }
         }
     }
+
     Ok(out)
 }
 
@@ -1342,6 +1456,7 @@ fn is_buffer_form(ctx: &NativeContext) -> bool {
             return class_name.contains("StringBuffer") || class_name.contains("StringBuilder");
         }
     }
+
     false
 }
 
@@ -1366,6 +1481,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/text/MessageFormat", "<init>") => {
             let this_id = ctx.this();
             let text = if ctx.args.len() > 1 { ctx.string_arg(1) } else { String::new() };
+
             if let Err(e) = mf_parse(&text) {
                 return Some(Err(e));
             }
@@ -1375,16 +1491,19 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             set_field(ctx.vm, this_id, "locale", locale);
             Some(ctx.ok_void())
         }
+
         ("java/text/MessageFormat", "applyPattern") => {
             let this_id = ctx.this();
             let text = ctx.string_arg(1);
             if let Err(e) = mf_parse(&text) {
                 return Some(Err(e));
             }
+
             let pid = ctx.vm.heap.alloc_string(&text);
             set_field(ctx.vm, this_id, "pattern", pid);
             Some(ctx.ok_void())
         }
+
         ("java/text/MessageFormat", "toPattern") => {
             let this_id = ctx.this();
             let pattern = pattern_of(ctx.vm, this_id, "");
@@ -1396,16 +1515,19 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/text/MessageFormat", "setLocale") => {
             let this_id = ctx.this();
             let loc = ctx.arg(1);
             set_field(ctx.vm, this_id, "locale", loc);
             Some(ctx.ok_void())
         }
+
         ("java/text/MessageFormat", "getLocale") => {
             let this_id = ctx.this();
             Some(ctx.ok_val(get_field(ctx.vm, this_id, "locale") as u64))
         }
+
         ("java/text/MessageFormat", "setFormat") => {
             let this_id = ctx.this();
             let pattern = pattern_of(ctx.vm, this_id, "");
@@ -1413,6 +1535,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Ok(s) => s,
                 Err(e) => return Some(Err(e)),
             };
+
             let count = mf_args_of(&segs).len();
             let idx = ctx.arg_i32(1);
             if idx < 0 || idx as usize >= count {
@@ -1422,6 +1545,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             set_field(ctx.vm, this_id, &format!("ovr_{}", idx), fmt);
             Some(ctx.ok_void())
         }
+
         ("java/text/MessageFormat", "setFormatByArgumentIndex") => {
             let this_id = ctx.this();
             let pattern = pattern_of(ctx.vm, this_id, "");
@@ -1429,6 +1553,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Ok(s) => s,
                 Err(e) => return Some(Err(e)),
             };
+
             let arg_idx = ctx.arg(1) as usize;
             let fmt = ctx.arg(2);
             for (i, a) in mf_args_of(&segs).iter().enumerate() {
@@ -1436,16 +1561,20 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     set_field(ctx.vm, this_id, &format!("ovr_{}", i), fmt);
                 }
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/text/MessageFormat", "setFormats") => {
             let this_id = ctx.this();
             let arr = object_array_elems(ctx.vm, ctx.arg(1));
             for (i, fmt) in arr.iter().enumerate() {
                 set_field(ctx.vm, this_id, &format!("ovr_{}", i), *fmt);
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/text/MessageFormat", "getFormats") => {
             let this_id = ctx.this();
             let pattern = pattern_of(ctx.vm, this_id, "");
@@ -1453,6 +1582,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Ok(s) => s,
                 Err(e) => return Some(Err(e)),
             };
+
             let mut ids = Vec::new();
             for (i, a) in mf_args_of(&segs).iter().enumerate() {
                 let ovr = get_field(ctx.vm, this_id, &format!("ovr_{}", i));
@@ -1462,9 +1592,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     ids.push(make_subformat(ctx.vm, a));
                 }
             }
+
             let arr = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("Ljava/text/Format;"), data: ArrayData::Object(ids) });
             Some(ctx.ok_val(arr as u64))
         }
+
         ("java/text/MessageFormat", "getFormatsByArgumentIndex") => {
             let this_id = ctx.this();
             let pattern = pattern_of(ctx.vm, this_id, "");
@@ -1472,6 +1604,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Ok(s) => s,
                 Err(e) => return Some(Err(e)),
             };
+
             let elems = mf_args_of(&segs);
             let len = elems.iter().map(|a| a.index + 1).max().unwrap_or(0);
             let mut ids = vec![0u32; len];
@@ -1480,15 +1613,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let f = if ovr != 0 { ovr } else { make_subformat(ctx.vm, a) };
                 ids[a.index] = f;
             }
+
             let arr = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("Ljava/text/Format;"), data: ArrayData::Object(ids) });
             Some(ctx.ok_val(arr as u64))
         }
+
         (c, "equals") if (c == "java/text/MessageFormat" || c == "java/text/Format") && receiver_class(ctx.vm, ctx.this()).contains("MessageFormat") => {
             let this_id = ctx.this();
             let other = ctx.arg(1);
             if other == this_id {
                 return Some(ctx.ok_bool(true));
             }
+
             let is_mf = matches!(ctx.vm.heap.get(other), Some(DalvikObject::Instance { class_name, .. }) if class_name.contains("MessageFormat"));
             if !is_mf {
                 return Some(ctx.ok_bool(false));
@@ -1497,6 +1633,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 && get_field(ctx.vm, this_id, "locale") == get_field(ctx.vm, other, "locale");
             Some(ctx.ok_bool(same))
         }
+
         (c, "hashCode") if (c == "java/text/MessageFormat" || c == "java/text/Format") && receiver_class(ctx.vm, ctx.this()).contains("MessageFormat") => {
             let this_id = ctx.this();
             let pattern = pattern_of(ctx.vm, this_id, "");
@@ -1505,15 +1642,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Err(e) => Some(Err(e)),
             }
         }
+
         (c, "clone") if (c == "java/text/MessageFormat" || c == "java/text/Format" || c == "java/text/ChoiceFormat") && (receiver_class(ctx.vm, ctx.this()).contains("MessageFormat") || receiver_class(ctx.vm, ctx.this()).contains("ChoiceFormat")) => {
             let this_id = ctx.this();
             let (class_name, fields) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { class_name, fields }) => (*class_name, fields.clone()),
                 _ => return Some(ctx.ok_val(this_id as u64)),
             };
+
             let id = ctx.vm.heap.alloc(DalvikObject::Instance { class_name, fields: fields.into() });
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/text/ChoiceFormat", "<init>") => {
             let this_id = ctx.this();
             if ctx.sig.map_or(false, |sg| sg.starts_with("([D")) {
@@ -1521,6 +1661,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     Some(DalvikObject::Array { data: ArrayData::Double(v), .. }) => v.clone(),
                     _ => Vec::new(),
                 };
+
                 let fmts = object_array_elems(ctx.vm, ctx.arg(2));
                 let segs: Vec<CfSeg> = limits.iter().enumerate().map(|(i, l)| {
                     let fid = fmts.get(i).copied().unwrap_or(0);
@@ -1530,6 +1671,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(ctx.ok_void())
             } else {
                 let text = ctx.string_arg(1);
+
                 match cf_parse(&text) {
                     Ok(segs) => {
                         cf_store(ctx.vm, this_id, &segs);
@@ -1539,6 +1681,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             }
         }
+
         ("java/text/ChoiceFormat", "applyPattern") => {
             let this_id = ctx.this();
             let text = ctx.string_arg(1);
@@ -1550,33 +1693,39 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Err(e) => Some(Err(e)),
             }
         }
+
         ("java/text/ChoiceFormat", "toPattern") => {
             let this_id = ctx.this();
             let segs = cf_load(ctx.vm, this_id);
             let id = ctx.vm.heap.alloc_string(&cf_to_pattern(&segs));
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/text/ChoiceFormat", "getLimits") => {
             let this_id = ctx.this();
             let limits = match ctx.vm.heap.get(get_field(ctx.vm, this_id, "cf_limits")) {
                 Some(DalvikObject::Array { data: ArrayData::Double(v), .. }) => v.clone(),
                 _ => Vec::new(),
             };
+
             let arr = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("D"), data: ArrayData::Double(limits) });
             Some(ctx.ok_val(arr as u64))
         }
+
         ("java/text/ChoiceFormat", "getFormats") => {
             let this_id = ctx.this();
             let fmts = object_array_elems(ctx.vm, get_field(ctx.vm, this_id, "cf_formats"));
             let arr = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("Ljava/lang/String;"), data: ArrayData::Object(fmts) });
             Some(ctx.ok_val(arr as u64))
         }
+
         ("java/text/ChoiceFormat", "setChoices") => {
             let this_id = ctx.this();
             let limits = match ctx.vm.heap.get(ctx.arg(1)) {
                 Some(DalvikObject::Array { data: ArrayData::Double(v), .. }) => v.clone(),
                 _ => Vec::new(),
             };
+
             let fmts = object_array_elems(ctx.vm, ctx.arg(2));
             let segs: Vec<CfSeg> = limits.iter().enumerate().map(|(i, l)| {
                 let fid = fmts.get(i).copied().unwrap_or(0);
@@ -1585,14 +1734,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             cf_store(ctx.vm, this_id, &segs);
             Some(ctx.ok_void())
         }
+
         ("java/text/ChoiceFormat", "nextDouble") => {
             let d = f64::from_bits(ctx.arg_u64(0));
             Some(ctx.ok_val(next_up_f64(d).to_bits()))
         }
+
         ("java/text/ChoiceFormat", "previousDouble") => {
             let d = f64::from_bits(ctx.arg_u64(0));
             Some(ctx.ok_val(next_down_f64(d).to_bits()))
         }
+
         ("java/text/FieldPosition", "<init>") => {
             let this_id = ctx.this();
             if ctx.sig.map_or(false, |sg| sg.contains("Field")) {
@@ -1601,48 +1753,58 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     Some(DalvikObject::Instance { fields, .. }) => fields.get("field").copied().unwrap_or(0),
                     _ => 0,
                 };
+
                 set_field(ctx.vm, this_id, "field", f);
                 set_field(ctx.vm, this_id, "field_attribute", attr);
             } else {
                 let f = ctx.arg(1);
                 set_field(ctx.vm, this_id, "field", f);
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/text/FieldPosition", "getField") => {
             let this_id = ctx.this();
             Some(ctx.ok_val(get_field(ctx.vm, this_id, "field") as u64))
         }
+
         ("java/text/FieldPosition", "getFieldAttribute") => {
             let this_id = ctx.this();
             Some(ctx.ok_val(get_field(ctx.vm, this_id, "field_attribute") as u64))
         }
+
         ("java/text/FieldPosition", "getBeginIndex") => {
             let this_id = ctx.this();
             Some(ctx.ok_val(get_field(ctx.vm, this_id, "begin_index") as u64))
         }
+
         ("java/text/FieldPosition", "getEndIndex") => {
             let this_id = ctx.this();
             Some(ctx.ok_val(get_field(ctx.vm, this_id, "end_index") as u64))
         }
+
         ("java/text/FieldPosition", "setBeginIndex") => {
             let this_id = ctx.this();
             let v = ctx.arg(1);
             set_field(ctx.vm, this_id, "begin_index", v);
             Some(ctx.ok_void())
         }
+
         ("java/text/FieldPosition", "setEndIndex") => {
             let this_id = ctx.this();
             let v = ctx.arg(1);
             set_field(ctx.vm, this_id, "end_index", v);
             Some(ctx.ok_void())
         }
+
         ("java/text/FieldPosition", "equals") => {
             let this_id = ctx.this();
             let other = ctx.arg(1);
             if other == this_id {
                 return Some(ctx.ok_bool(true));
             }
+
             let is_fp = matches!(ctx.vm.heap.get(other), Some(DalvikObject::Instance { class_name, .. }) if class_name.contains("FieldPosition"));
             if !is_fp {
                 return Some(ctx.ok_bool(false));
@@ -1652,6 +1814,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 && get_field(ctx.vm, this_id, "end_index") == get_field(ctx.vm, other, "end_index");
             Some(ctx.ok_bool(same))
         }
+
         ("java/text/ParsePosition", "<init>") => {
             let this_id = ctx.this();
             let idx = ctx.arg(1);
@@ -1659,26 +1822,31 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             set_field(ctx.vm, this_id, "error_index", u32::MAX);
             Some(ctx.ok_void())
         }
+
         ("java/text/ParsePosition", "getIndex") => {
             let this_id = ctx.this();
             Some(ctx.ok_val(get_field(ctx.vm, this_id, "index") as u64))
         }
+
         ("java/text/ParsePosition", "setIndex") => {
             let this_id = ctx.this();
             let v = ctx.arg(1);
             set_field(ctx.vm, this_id, "index", v);
             Some(ctx.ok_void())
         }
+
         ("java/text/ParsePosition", "getErrorIndex") => {
             let this_id = ctx.this();
             Some(ctx.ok_val(get_field(ctx.vm, this_id, "error_index") as u64))
         }
+
         ("java/text/ParsePosition", "setErrorIndex") => {
             let this_id = ctx.this();
             let v = ctx.arg(1);
             set_field(ctx.vm, this_id, "error_index", v);
             Some(ctx.ok_void())
         }
+
         ("java/text/SimpleDateFormat", "<init>") | ("java/text/DateFormat", "<init>") => {
             let this_id = ctx.this();
             if ctx.args.len() > 1 {
@@ -1687,25 +1855,31 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     set_field(ctx.vm, this_id, "pattern", p);
                 }
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/text/SimpleDateFormat", "applyPattern") | ("java/text/DecimalFormat", "applyPattern") => {
             let this_id = ctx.this();
             let p = ctx.arg(1);
             if ctx.vm.heap.get_string(p).is_some() {
                 set_field(ctx.vm, this_id, "pattern", p);
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/text/SimpleDateFormat", "toPattern") | ("java/text/DecimalFormat", "toPattern") => {
             let this_id = ctx.this();
             let pid = get_field(ctx.vm, this_id, "pattern");
             if pid != 0 {
                 return Some(ctx.ok_val(pid as u64));
             }
+
             let id = ctx.vm.heap.alloc_string("");
             Some(ctx.ok_val(id as u64))
         }
+
         (c, "setTimeZone") if c == "java/text/DateFormat" || c == "java/text/SimpleDateFormat" => {
             let this_id = ctx.this();
             let tz_arg = ctx.arg(1);
@@ -1713,10 +1887,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(DalvikObject::Instance { fields, .. }) => (fields.get("raw_offset").copied().unwrap_or(0), fields.get("tz_id").copied().unwrap_or(0)),
                 _ => (0, 0),
             };
+
             set_field(ctx.vm, this_id, "tz_offset", off);
             set_field(ctx.vm, this_id, "tz_id", zsid);
             Some(ctx.ok_void())
         }
+
         ("java/text/DecimalFormat", "<init>") => {
             let this_id = ctx.this();
             if ctx.args.len() > 1 {
@@ -1725,24 +1901,30 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     set_field(ctx.vm, this_id, "pattern", p);
                 }
             }
+
             Some(ctx.ok_void())
         }
+
         ("java/text/NumberFormat", "getInstance") | ("java/text/NumberFormat", "getNumberInstance") => {
             let id = alloc_with_pattern(ctx, "Ljava/text/DecimalFormat;", "#,##0.###");
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/text/NumberFormat", "getIntegerInstance") => {
             let id = alloc_with_pattern(ctx, "Ljava/text/DecimalFormat;", "#,##0");
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/text/NumberFormat", "getCurrencyInstance") => {
             let id = alloc_with_pattern(ctx, "Ljava/text/DecimalFormat;", "$#,##0.00");
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/text/NumberFormat", "getPercentInstance") => {
             let id = alloc_with_pattern(ctx, "Ljava/text/DecimalFormat;", "#,##0%");
             Some(ctx.ok_val(id as u64))
         }
+
         (c, "getInstance") if c == "java/text/DecimalFormatSymbols" || c == "java/text/DateFormatSymbols" => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name(&format!("L{};", c)),
@@ -1750,6 +1932,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             });
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/text/DecimalFormatSymbols", "<init>") | ("java/text/DateFormatSymbols", "<init>") => Some(ctx.ok_void()),
         ("java/text/DecimalFormatSymbols", "getDecimalSeparator") => Some(ctx.ok_val('.' as u64)),
         ("java/text/DecimalFormatSymbols", "getGroupingSeparator") => Some(ctx.ok_val(',' as u64)),
@@ -1762,10 +1945,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let id = ctx.vm.heap.alloc_string("$");
             Some(ctx.ok_val(id as u64))
         }
+
         ("java/text/DecimalFormatSymbols", "getInternationalCurrencySymbol") => {
             let id = ctx.vm.heap.alloc_string("USD");
             Some(ctx.ok_val(id as u64))
         }
+
         (_, "format") => {
             if ctx.is_static && class == "java/text/MessageFormat" {
                 let pattern = ctx.string_arg(0);
@@ -1778,6 +1963,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     Err(e) => Some(Err(e)),
                 };
             }
+
             let this_id = ctx.this();
             let rcv_class = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { class_name, .. }) => *class_name,
@@ -1785,6 +1971,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
             let is_mf = rcv_class.contains("MessageFormat");
             let is_cf = rcv_class.contains("ChoiceFormat");
+
             if ctx.sig == Some("(Ljava/lang/Object;)Ljava/lang/String;")
                 && (is_mf || is_cf || rcv_class.contains("SimpleDateFormat") || rcv_class.contains("DecimalFormat") || class == "java/text/Format" || class == "java/text/MessageFormat" || class == "java/text/ChoiceFormat") {
                 let obj = ctx.arg(1);
@@ -1797,6 +1984,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     Err(e) => Some(Err(e)),
                 };
             }
+
             if is_mf {
                 let pattern = pattern_of(ctx.vm, this_id, "");
                 let elems = object_array_elems(ctx.vm, ctx.arg(1));
@@ -1811,6 +1999,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             Some(ctx.ok_val(id as u64))
                         }
                     }
+
                     Err(e) => Some(Err(e)),
                 };
             }
@@ -1827,12 +2016,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         None => return Some(Err(iae("Cannot format given Object as a Number"))),
                     }
                 };
+
                 let s = cf_select(&segs, value);
                 if buffer != 0 {
                     append_to_buffer(ctx, buffer, &s);
                     return Some(ctx.ok_val(buffer as u64));
                 }
                 let id = ctx.vm.heap.alloc_string(&s);
+
                 return Some(ctx.ok_val(id as u64));
             }
             if rcv_class.contains("SimpleDateFormat") || class == "java/text/DateFormat" || class == "java/text/SimpleDateFormat" {
@@ -1846,6 +2037,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         None => return Some(Err("java.lang.IllegalArgumentException: Cannot format given Object as a Date".to_string())),
                     },
                 };
+
                 let offset = tz_offset_at(ctx.vm, this_id, ms);
                 let s = sdf_format(&pattern, ms, offset);
                 if is_buffer_form(ctx) {
@@ -1853,6 +2045,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     append_to_buffer(ctx, sb_id, &s);
                     return Some(ctx.ok_val(sb_id as u64));
                 }
+
                 let id = ctx.vm.heap.alloc_string(&s);
                 return Some(ctx.ok_val(id as u64));
             }
@@ -1872,16 +2065,19 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         None => return Some(Err("java.lang.IllegalArgumentException: Cannot format given Object as a Number".to_string())),
                     }
                 };
+
                 if is_buffer_form(ctx) {
                     let sb_id = ctx.arg(2);
                     append_to_buffer(ctx, sb_id, &s);
                     return Some(ctx.ok_val(sb_id as u64));
                 }
                 let id = ctx.vm.heap.alloc_string(&s);
+
                 return Some(ctx.ok_val(id as u64));
             }
             None
         }
+
         (_, "parseObject") => {
             let this_id = ctx.this();
             let rcv_class = receiver_class(ctx.vm, this_id);
@@ -1890,12 +2086,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if !is_sdf && !is_df {
                 return None;
             }
+
             if ctx.sig.map_or(false, |sg| sg.contains("ParsePosition")) || ctx.args.len() >= 3 {
                 let text = ctx.string_arg(1);
                 let pp = ctx.arg(2);
                 if is_sdf {
                     let pattern = pattern_of(ctx.vm, this_id, "yyyy-MM-dd");
                     let offset = tz_offset_of(ctx.vm, this_id);
+
                     return match sdf_parse(&pattern, &text, offset) {
                         Ok(ms0) => {
                             let total = tz_offset_at(ctx.vm, this_id, ms0);
@@ -1903,6 +2101,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             if pp != 0 {
                                 set_field(ctx.vm, pp, "index", text.chars().count() as u32);
                             }
+
                             let id = make_date(ctx.vm, ms);
                             Some(ctx.ok_val(id as u64))
                         }
@@ -1910,6 +2109,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             if pp != 0 {
                                 set_field(ctx.vm, pp, "error_index", 0);
                             }
+
                             Some(ctx.ok_val(0))
                         }
                     };
@@ -1919,6 +2119,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         if pp != 0 {
                             set_field(ctx.vm, pp, "index", text.chars().count() as u32);
                         }
+
                         let id = make_number(ctx.vm, nv);
                         Some(ctx.ok_val(id as u64))
                     }
@@ -1926,6 +2127,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         if pp != 0 {
                             set_field(ctx.vm, pp, "error_index", 0);
                         }
+
                         Some(ctx.ok_val(0))
                     }
                 };
@@ -1935,6 +2137,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             pp_fields.insert("index".to_string(), 0);
             pp_fields.insert("error_index".to_string(), u32::MAX);
             let pp_id = ctx.vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name("Ljava/text/ParsePosition;"), fields: pp_fields.into() });
+
             return match invoke_instance_method(ctx.vm, this_id, "parseObject", &[text_id, pp_id]) {
                 Ok(v) if v != 0 => Some(ctx.ok_val(v)),
                 Ok(_) => {
@@ -1944,12 +2147,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Err(e) => Some(Err(e)),
             };
         }
+
         (_, "parse") => {
             let this_id = ctx.this();
             let rcv_class = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { class_name, .. }) => *class_name,
                 _ => "",
             };
+
             let text = ctx.string_arg(1);
             if rcv_class.contains("SimpleDateFormat") || class == "java/text/DateFormat" || class == "java/text/SimpleDateFormat" {
                 let pattern = pattern_of(ctx.vm, this_id, "yyyy-MM-dd");
@@ -1961,6 +2166,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         let id = make_date(ctx.vm, ms);
                         Some(ctx.ok_val(id as u64))
                     }
+
                     Err(e) => Some(Err(e)),
                 };
             }
@@ -1973,8 +2179,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     Err(e) => Some(Err(e)),
                 };
             }
+
             None
         }
+
         _ => None,
     }
 }
