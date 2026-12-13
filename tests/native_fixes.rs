@@ -3037,6 +3037,22 @@ fn sec_cipher_unknown_algo_or_mode_throws() {
 
     for trans in ["AES", "AES/ECB/PKCS5Padding", "AES/ECB/NoPadding", "AES/CBC/PKCS5Padding", "AES/CBC/NoPadding"] {
         assert!(sec_get_instance(&mut vm, "javax/crypto/Cipher", trans).is_ok(), "{trans}");
+fn thrsec_instance(vm: &mut Vm, class_name: &str, fields: &[(&str, u32)]) -> u32 {
+    let mut map = dalvikvm::fast_hash::FastHashMap::default();
+    for (name, value) in fields {
+        map.insert(name.to_string(), *value);
+    }
+
+    vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name(class_name),
+        fields: map.into(),
+    })
+}
+
+fn thrsec_field_value(vm: &Vm, id: u32, name: &str) -> u32 {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get(name).copied().unwrap_or(0),
+        _ => 0,
     }
 }
 
@@ -3247,4 +3263,133 @@ fn sec_certificate_verify_and_validity_fail_closed() {
     let garbage = make_cert(&mut vm, &[1, 2, 3]);
     assert!(invoke_native(&mut vm, "java/security/cert/Certificate", "verify", "V", None, false, &[garbage, pubkey]).is_err());
     assert!(invoke_native(&mut vm, "java/security/cert/X509Certificate", "checkValidity", "V", None, false, &[garbage]).is_err());
+=======
+fn thrsec_guest_thread_panic_releases_gil() {
+    let handle = std::thread::spawn(|| {
+        dalvikvm::threading::run_guest_thread(|| panic!("thrsec deliberate panic"));
+    });
+
+    handle.join().unwrap();
+    dalvikvm::threading::acquire();
+    dalvikvm::threading::release();
+}
+
+#[test]
+fn thrsec_daemon_thread_joined_by_join_all() {
+    let mut vm = Vm::new();
+    let thread_id = thrsec_instance(&mut vm, "Ljava/lang/Thread;", &[("daemon", 1), ("started", 0), ("alive", 0), ("target", 0)]);
+    invoke_native(&mut vm, "java/lang/Thread", "start", "V", None, false, &[thread_id]).unwrap();
+    dalvikvm::threading::join_all_threads();
+    assert_eq!(thrsec_field_value(&vm, thread_id, "done"), 1);
+    assert_eq!(thrsec_field_value(&vm, thread_id, "alive"), 0);
+}
+
+#[test]
+fn thrsec_reflection_native_state_protected() {
+    let mut vm = Vm::new();
+    let secret_id = vm.heap.alloc_string("secret-key-material");
+    let cipher_id = thrsec_instance(&mut vm, "Ljavax/crypto/Cipher;", &[("key", secret_id)]);
+    let class_id = vm.get_or_create_class_object("Ljavax/crypto/Cipher;");
+    let name_id = vm.heap.alloc_string("key");
+
+    let declared = invoke_native(&mut vm, "java/lang/Class", "getDeclaredField", "LL", None, false, &[class_id, name_id]);
+    assert!(declared.unwrap_err().contains("NoSuchFieldException"), "native-state field must not be reflected");
+
+    let type_id = vm.get_or_create_class_object("Ljava/lang/Object;");
+    let field_id = thrsec_instance(&mut vm, "Ljava/lang/reflect/Field;", &[("name", name_id), ("declaringClass", class_id), ("type", type_id), ("modifiers", 1)]);
+    let got = invoke_native(&mut vm, "java/lang/reflect/Field", "get", "LL", None, false, &[field_id, cipher_id]);
+    assert!(got.unwrap_err().contains("IllegalAccessException"), "forged Field must not read native state");
+
+    let replacement_id = vm.heap.alloc_string("attacker");
+    let set = invoke_native(&mut vm, "java/lang/reflect/Field", "set", "VLL", None, false, &[field_id, cipher_id, replacement_id]);
+    assert!(set.unwrap_err().contains("IllegalAccessException"), "forged Field must not write native state");
+    assert_eq!(thrsec_field_value(&vm, cipher_id, "key"), secret_id);
+}
+
+#[test]
+fn thrsec_reflection_missing_member_throws() {
+    let mut vm = Vm::new();
+    let dex_bytes = std::fs::read("tests/fixtures/ReflectionBehavior.dex").unwrap();
+    let dex = dalvikvm::dex::DexFile::parse(&dex_bytes).unwrap();
+    vm.dex_files.push(std::sync::Arc::new(dex));
+    let class_id = vm.get_or_create_class_object("LReflectionBehavior$Target;");
+
+    let missing_field = vm.heap.alloc_string("noSuchFieldXyz");
+    let res = invoke_native(&mut vm, "java/lang/Class", "getDeclaredField", "LL", None, false, &[class_id, missing_field]);
+    assert!(res.unwrap_err().contains("NoSuchFieldException"));
+
+    let real_field = vm.heap.alloc_string("pubField");
+    let res = invoke_native(&mut vm, "java/lang/Class", "getDeclaredField", "LL", None, false, &[class_id, real_field]);
+    assert!(res.unwrap().unwrap() != 0, "declared field must still reflect");
+
+    let empty_params = vm.heap.alloc(DalvikObject::Array {
+        element_type: dalvikvm::vm::intern_class_name("Ljava/lang/Class;"),
+        data: ArrayData::Object(Vec::new()),
+    });
+
+    let missing_method = vm.heap.alloc_string("noSuchMethodXyz");
+    let res = invoke_native(&mut vm, "java/lang/Class", "getDeclaredMethod", "LLL", None, false, &[class_id, missing_method, empty_params]);
+    assert!(res.unwrap_err().contains("NoSuchMethodException"));
+
+    let real_method = vm.heap.alloc_string("getPriv");
+    let res = invoke_native(&mut vm, "java/lang/Class", "getDeclaredMethod", "LLL", None, false, &[class_id, real_method, empty_params]);
+    assert!(res.unwrap().unwrap() != 0, "declared method must still reflect");
+}
+
+#[test]
+fn thrsec_resource_path_cannot_escape_classpath() {
+    let base = std::env::temp_dir().join(format!("thrsec-resource-{}", std::process::id()));
+    let classpath = base.join("cp");
+    std::fs::create_dir_all(&classpath).unwrap();
+    std::fs::write(base.join("secret.txt"), "outside").unwrap();
+    std::fs::write(classpath.join("ok.txt"), "inside").unwrap();
+
+    let mut vm = Vm::new();
+    vm.properties.insert("java.class.path".to_string(), classpath.to_string_lossy().to_string());
+
+    let escape = vm.heap.alloc_string("../secret.txt");
+    let res = invoke_native(&mut vm, "java/lang/ClassLoader", "getSystemResourceAsStream", "LL", None, true, &[escape]).unwrap();
+    assert_eq!(res, Some(0), "resource path must not escape the classpath root");
+
+    let ok = vm.heap.alloc_string("ok.txt");
+    let res = invoke_native(&mut vm, "java/lang/ClassLoader", "getSystemResourceAsStream", "LL", None, true, &[ok]).unwrap();
+    assert!(res.unwrap() != 0, "resource inside the classpath must still load");
+
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn thrsec_socket_handles_random_and_scoped() {
+    let mut vm = Vm::new();
+    let server_id = thrsec_instance(&mut vm, "Ljava/net/ServerSocket;", &[]);
+    invoke_native(&mut vm, "java/net/ServerSocket", "<init>", "VI", None, false, &[server_id, 0]).unwrap();
+    let port = thrsec_field_value(&vm, server_id, "port");
+    assert!(port != 0);
+    let server_handle = thrsec_field_value(&vm, server_id, "handle");
+    assert!(server_handle > 1, "handle must not be a small sequential id");
+
+    let socket_id = thrsec_instance(&mut vm, "Ljava/net/Socket;", &[]);
+    let host_id = vm.heap.alloc_string("127.0.0.1");
+    invoke_native(&mut vm, "java/net/Socket", "<init>", "VLI", None, false, &[socket_id, host_id, port]).unwrap();
+    let socket_handle = thrsec_field_value(&vm, socket_id, "handle");
+    assert!(socket_handle != 0 && socket_handle != server_handle);
+    assert!(socket_handle.abs_diff(server_handle) > 1, "handles must not be sequential");
+
+    let mut other_vm = Vm::new();
+    let forged_stream = thrsec_instance(&mut other_vm, "Ljava/net/SocketInputStream;", &[("socket_handle", socket_handle)]);
+    let read = invoke_native(&mut other_vm, "java/net/SocketInputStream", "read", "I", None, false, &[forged_stream]);
+    assert!(read.is_err(), "a handle from another Vm must not resolve");
+
+    let forged_socket = thrsec_instance(&mut other_vm, "Ljava/net/Socket;", &[("handle", socket_handle)]);
+    invoke_native(&mut other_vm, "java/net/Socket", "close", "V", None, false, &[forged_socket]).unwrap();
+
+    let out_stream = invoke_native(&mut vm, "java/net/Socket", "getOutputStream", "L", None, false, &[socket_id]).unwrap().unwrap() as u32;
+    let payload = vm.heap.alloc(DalvikObject::Array {
+        element_type: dalvikvm::vm::intern_class_name("B"),
+        data: ArrayData::Byte(vec![42]),
+    });
+
+    invoke_native(&mut vm, "java/net/SocketOutputStream", "write", "VL", None, false, &[out_stream, payload]).unwrap();
+    invoke_native(&mut vm, "java/net/Socket", "close", "V", None, false, &[socket_id]).unwrap();
+    invoke_native(&mut vm, "java/net/ServerSocket", "close", "V", None, false, &[server_id]).unwrap();
 }
