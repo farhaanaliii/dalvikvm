@@ -528,6 +528,127 @@ Rules that apply to all tiers:
 - Benchmark artefacts, logs, screenshots, and reports never enter the
   repository. Numbers that belong in the README are measured, dated,
   and state the machine and method, like the existing table.
+- Report per-stage timings separately for a multi-stage workload, never
+  only a combined total: a stage that regresses hides inside a total
+  that another stage improved. State machine, load, and whether the
+  comparison runtime has a JIT; interpreter-versus-JIT numbers are a
+  gap to narrow, not a like-for-like verdict.
+- Run timing gates sequentially on one machine at a time. Parallel
+  builds, tests, or second timing jobs on the gate machine inflate load
+  and invalidate the comparison, even when each job is individually
+  correct. Check load before a gate and let it settle first.
+
+### Performance floors: do not regress these
+
+These are measured wins, not style preferences. A change that undoes
+one needs A/B proof it is still faster overall, on the large workload,
+before it lands:
+
+- A cached invoke hit does not allocate, does not hash or compare
+  name/signature strings, and does not re-resolve the target. Guard is
+  receiver class identity (interned id) plus cache generation.
+- Tiny-method and FastNative hits run frameless from the dispatch site:
+  no call frame, no intermediate target-call record, no argument-vector
+  copy beyond the register words themselves.
+- Allocating an instance or array does not clone class or field name
+  strings. Names are interned once and handed out as static references
+  or ids; per-object storage holds the id/reference, never an owned
+  copy. The same applies to extra/overflow field names.
+- Declared fields live in dense declared slots indexed by a precomputed
+  layout (value, wide-high, and name slots resolved once per class).
+  Hashing, equality, and copying iterate layout entries directly; they
+  do not rebuild name lists, sort keys, or look layouts up per field.
+- Empty and single-entry overflow field storage is inline; a hash map
+  is boxed only from the second entry. Small maps/sets (up to the
+  deferred-bucket threshold) allocate no bucket table; lookups scan
+  entry hashes until the table is built.
+- View wrappers (unmodifiable/synchronized) and iterators use declared
+  slots / cached class ids like other natives. They do not build a
+  hash map plus owned field-name strings per call; these wrappers are
+  among the most-allocated objects in real workloads.
+- Shared immutable singletons stay shared: the empty iterator for an
+  unmodifiable empty backing, and the boxed-integer cache (wider than
+  the Java-mandated range, GC-rooted). Do not share mutable-backed
+  views or iterators; identity and mutation semantics forbid it.
+- Call-stack frames stay small: shared per-method frame info built once
+  per activation, no per-push name truncation or string work.
+- String hashing uses the cached hash / ASCII fast path and class-id
+  checks before string work. Object hashing reads precomputed slots,
+  not layout hash-map lookups.
+- GC mark/sweep reuses buffers, clears per-object metadata in sweep
+  (not on the allocation hot path), and allocation does not write
+  metadata that sweep already cleared.
+
+### Patterns that have paid
+
+- Interning: class names, method/field names, and extra-field names as
+  ids or leaked static strings. Removing per-allocation `Arc`/owned
+  string clones was worth several percent each time it was done.
+- Flattened cache descriptors: callsite/static entries store kind plus
+  payload inline instead of an enum that must be loaded and matched
+  through a dispatch layer; every cached target kind (tiny, general
+  dex, FastNative, generic native) dispatches from the hit site.
+- Monomorphic shortcut cell in front of polymorphic invoke caches: one
+  pointer load plus class check for the common single-receiver site.
+- Allocation-count reduction over allocation recycling: not allocating
+  (deferred buckets, shared singletons, wider caches, declared-slot
+  wrappers) repeatedly beat pools that recycle freed state. Count
+  allocations by class first (temporary instrumentation, reverted)
+  before optimizing the allocator or GC.
+- Precomputation at class/layout build time: field slots, name hashes,
+  key kind plus hash/equals overrides, comparator and layout entry
+  order. Work done once per class beats work done per object or call.
+- Bucket-accelerated collection equality for every key kind, with an
+  exact full-scan fallback on bucket miss so custom `equals` semantics
+  are preserved. Wrapper-key map/set equality was quadratic before.
+- Splitting cold branches out of hot functions, and unchecked indexing
+  only where a preceding bounds check or layout invariant proves it,
+  with the `SAFETY` comment stating that proof.
+
+### Measured dead ends: do not retry without new evidence
+
+Each of these was A/B tested on the large workload and reverted flat
+or slower. Retrying needs a profile showing the bottleneck moved:
+
+- GC restructuring variants: mark bitsets, generation/epoch stamps,
+  present-id or alive-vector sweeps, leaf-skip tracing, precise
+  declared-field tracing, doubling the collection threshold. The
+  remaining GC lever is generational collection with write barriers,
+  which is a maintainer-discussion change, not a tweak.
+- Shrinking heap objects by boxing single extra fields or reducing
+  inline declared slots: extra indirection cost more than the smaller
+  slot saved, in every form tried.
+- Inlining the full descriptor into the monomorphic/static shortcut
+  cell, and flattening the callback descriptor: flat to slower; the
+  store side runs on polymorphic misses too.
+- Forcing `execute_target` inline, hot-arm dispatch through an extra
+  hit function, and zero-copy fast-native argument views: code-size /
+  register pressure ate the saved call.
+- Instruction-pair fusion beyond the existing fusions, widening tiny
+  plans to more shapes/lengths, and callsite inlining of tiny methods
+  (measured eligible fraction was only a few percent of tiny runs).
+- Open-addressing bucket tables for collections, collection-state
+  recycling pools, and wider callsite caches: flat or slower.
+- Build-flag fixes: fat LTO and raising the target CPU level measured
+  slower on the gate workload. Code first, flags last.
+- Unchecked register indexing by dropping the register mask, and
+  uninitialized register padding: slower, and the mask is load-bearing
+  for payload-word safety (see Predecoding).
+
+### Interpreter model notes
+
+- This is a hybrid interpreter: predecoding, inline caches, tiny plans,
+  and FastNative shortcuts, with no JIT. Starting JIT work needs
+  maintainer approval first (see Boundaries); do not add a JIT, a
+  transpiler, or native-code emission as a "performance fix".
+- Guest threads are serialized by the global interpreter lock (see
+  Threading). Performance work must not assume parallel guest execution
+  or add lock-free fast paths that break the GIL invariants several
+  `unsafe` blocks rely on. Removing or narrowing the GIL is a
+  maintainer-discussion change.
+- Speed claims compare against the previous version of this VM on the
+  same workload first. A JIT runtime is a reference point, not the
+  baseline a patch must beat to land.
 
 ## Boundaries: ask the maintainer first
 
