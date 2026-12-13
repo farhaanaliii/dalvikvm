@@ -62,6 +62,7 @@ pub fn native_handler(route: u8) -> Option<NativeHandlerFn> {
 }
 
 use context::NativeContext;
+
 use crate::vm::{ArrayData, DalvikObject, Vm};
 
 pub fn is_native_class(class_name: &str) -> bool {
@@ -80,6 +81,7 @@ pub fn is_native_override_class(class_name: &str) -> bool {
     if !clean.starts_with("java/text/") && clean != "java/lang/StringBuffer" {
         return false;
     }
+
     matches!(clean,
         "java/lang/StringBuffer"
             | "java/text/DateFormat"
@@ -116,6 +118,7 @@ pub fn native_route(clean_class: &str) -> u8 {
             _ => 0,
         }
     };
+
     let sub = match top {
         1 => {
             if clean_class.starts_with("java/lang/reflect") {
@@ -128,6 +131,7 @@ pub fn native_route(clean_class: &str) -> u8 {
                 0
             }
         }
+
         2 => {
             if clean_class.starts_with("java/util/Base64") || clean_class == "java/util/StringTokenizer" || clean_class == "java/util/logging/Logger" {
                 1
@@ -139,6 +143,7 @@ pub fn native_route(clean_class: &str) -> u8 {
                 0
             }
         }
+
         3 => {
             if matches!(clean_class, "java/io/File" | "java/io/FileInputStream" | "java/io/FileOutputStream" | "java/io/RandomAccessFile") {
                 1
@@ -146,8 +151,10 @@ pub fn native_route(clean_class: &str) -> u8 {
                 0
             }
         }
+
         _ => 0,
     };
+
     top | (sub << 4)
 }
 
@@ -193,6 +200,7 @@ pub fn invoke_native_handled(
         vm.profiler.native_invocations += 1;
         *vm.profiler.native_counts.entry((clean_class.to_string(), method_name.to_string())).or_default() += 1;
     }
+
     let mut ctx = NativeContext::new(vm, clean_class, method_name, shorty, sig, is_static, args);
 
     let result = match handler {
@@ -210,33 +218,42 @@ pub fn invoke_native_handled(
 
     match method_name {
         "<init>" => Ok(None),
+
         "hashCode" => {
             let this_id = args.first().copied().unwrap_or(0);
             Ok(Some(this_id as u64))
         }
+
         "equals" => {
             let a = args.first().copied().unwrap_or(0);
             let b = args.get(1).copied().unwrap_or(0);
+
             Ok(Some(if a == b { 1 } else { 0 }))
         }
+
         "wait" => {
             let this_id = args.first().copied().unwrap_or(0);
             if this_id == 0 {
                 return Err("java.lang.NullPointerException".to_string());
             }
+
             let timeout = if args.len() >= 3 {
                 let low = args.get(1).copied().unwrap_or(0) as u64;
                 let high = args.get(2).copied().unwrap_or(0) as u64;
+
                 (low | (high << 32)) as i64
             } else if args.len() == 2 {
                 args.get(1).copied().unwrap_or(0) as i32 as i64
             } else {
                 0
             };
+
             if timeout < 0 {
                 return Err("java.lang.IllegalArgumentException: timeout value is negative".to_string());
             }
+
             let cur_thread = { let id = crate::threading::current_thread(); if id != 0 { id } else { vm.get_static_field("java/lang/Thread", "__currentThread") as u32 } };
+
             if cur_thread != 0 {
                 if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(cur_thread) {
                     if fields.get("interrupted") == Some(&1) {
@@ -245,27 +262,35 @@ pub fn invoke_native_handled(
                     }
                 }
             }
+
             let held = vm.release_monitors();
+
             if timeout > 0 {
                 crate::threading::sleep_releasing(std::time::Duration::from_millis(timeout as u64));
             } else {
                 crate::threading::yield_releasing();
             }
+
             vm.reacquire_monitors(held);
+
             Ok(None)
         }
+
         "notify" | "notifyAll" => {
             let this_id = args.first().copied().unwrap_or(0);
             if this_id == 0 {
                 return Err("java.lang.NullPointerException".to_string());
             }
+
             Ok(None)
         }
+
         "toString" => {
             let this_id = args.first().copied().unwrap_or(0);
             if let Some(DalvikObject::String(_)) = vm.heap.get(this_id) {
                 return Ok(Some(this_id as u64));
             }
+
             if clean_class == "java/util/jar/Attributes$Name" {
                 if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
                     if let Some(&name_id) = fields.get("name") {
@@ -273,24 +298,31 @@ pub fn invoke_native_handled(
                     }
                 }
             }
+
             let s = format!("{}@{:x}", clean_class.replace('/', "."), this_id);
             let id = vm.heap.alloc_string(&s);
+
             Ok(Some(id as u64))
         }
+
         "getClass" => {
             let this_id = args.first().copied().unwrap_or(0);
             if let Some(id) = vm.heap.class_object_for(this_id) {
                 return Ok(Some(id as u64));
             }
+
             let class_str = match vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { class_name, .. }) => *class_name,
                 Some(DalvikObject::String(_)) => crate::vm::intern_class_name("Ljava/lang/String;"),
                 Some(DalvikObject::Array { element_type, .. }) => crate::vm::intern_class_name(&format!("[{}", element_type)),
                 _ => crate::vm::intern_class_name(&format!("L{};", clean_class)),
             };
+
             let id = vm.get_or_create_class_object(&class_str);
+
             Ok(Some(id as u64))
         }
+
         "ordinal" => {
             let this_id = args.first().copied().unwrap_or(0);
             if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
@@ -298,13 +330,16 @@ pub fn invoke_native_handled(
                     return Ok(Some(ord as u64));
                 }
             }
+
             let ret = shorty.chars().next().unwrap_or('V');
+
             if ret == 'V' {
                 Ok(None)
             } else {
                 Ok(Some(0))
             }
         }
+
         "values" => {
             let key = format!("L{};", clean_class);
             if let Some(ids) = vm.enum_values.get(&key).cloned() {
@@ -312,15 +347,19 @@ pub fn invoke_native_handled(
                     element_type: crate::vm::intern_class_name(&key),
                     data: ArrayData::Object(ids),
                 });
+
                 return Ok(Some(id as u64));
             }
+
             let ret = shorty.chars().next().unwrap_or('V');
+
             if ret == 'V' {
                 Ok(None)
             } else {
                 Ok(Some(0))
             }
         }
+
         _ => {
             vm.report_unimplemented_native(&clean_class, method_name, sig, shorty);
             let ret = shorty.chars().next().unwrap_or('V');

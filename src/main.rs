@@ -121,12 +121,12 @@ const VERBOSE_TAGS: &[&str] = &[
     "startup", "threads", "verifier",
 ];
 
-
 fn parse_size(s: &str) -> Option<usize> {
     let s = s.trim();
     if s.is_empty() {
         return None;
     }
+
     let (num_part, unit) = if let Some(last) = s.chars().last() {
         if last.is_alphabetic() {
             (&s[..s.len() - 1], last.to_ascii_lowercase())
@@ -161,6 +161,7 @@ fn load_dex_from_path(path_str: &str, verbose: bool) -> Result<Vec<Arc<DexFile>>
             let cursor = std::io::Cursor::new(&data);
             let mut archive = zip::ZipArchive::new(cursor).map_err(|e| format!("Invalid zip archive '{}': {}", path_str, e))?;
             let mut dex_names = Vec::new();
+
             for i in 0..archive.len() {
                 let zip_file = archive.by_index(i).map_err(|e| format!("Zip entry error: {}", e))?;
                 let name = zip_file.name().to_string();
@@ -168,18 +169,24 @@ fn load_dex_from_path(path_str: &str, verbose: bool) -> Result<Vec<Arc<DexFile>>
                     dex_names.push(name);
                 }
             }
+
             dex_names.sort();
+
             if dex_names.is_empty() {
                 return Err(format!("No .dex files found inside archive '{}'", path_str));
             }
+
             for name in dex_names {
                 let mut zip_file = archive.by_name(&name).map_err(|e| format!("Zip entry error: {}", e))?;
                 let mut buf = Vec::new();
                 zip_file.read_to_end(&mut buf).map_err(|e| format!("Failed to read '{}' in '{}': {}", name, path_str, e))?;
+
                 let dex = DexFile::parse(&buf)?;
+
                 if verbose {
                     eprintln!("[Loaded {}!/{}]", path.display(), name);
                 }
+
                 result.push(Arc::new(dex));
             }
         } else {
@@ -187,6 +194,7 @@ fn load_dex_from_path(path_str: &str, verbose: bool) -> Result<Vec<Arc<DexFile>>
             if verbose {
                 eprintln!("[Loaded {}]", path.display());
             }
+
             result.push(Arc::new(dex));
         }
     } else if path.is_dir() {
@@ -199,6 +207,7 @@ fn load_dex_from_path(path_str: &str, verbose: bool) -> Result<Vec<Arc<DexFile>>
                 if verbose {
                     eprintln!("[Loaded {}]", p.display());
                 }
+
                 result.push(Arc::new(dex));
             }
         }
@@ -218,6 +227,7 @@ fn main() {
         .stack_size(64 * 1024 * 1024)
         .spawn(run)
         .expect("failed to spawn main thread");
+
     match worker.join() {
         Ok(code) => process::exit(code),
         Err(_) => process::exit(1),
@@ -249,6 +259,7 @@ fn run() -> i32 {
                     program_args.push(rem.clone());
                 }
             }
+
             break;
         } else if arg == "-help" || arg == "--help" || arg == "-h" {
             println!("{}", HELP_TEXT);
@@ -267,6 +278,7 @@ fn run() -> i32 {
             if i >= args.len() {
                 cli_error(&format!("{} must be followed by an additional argument", arg));
             }
+
             classpath = args[i].clone();
         } else if let Some(bcp) = arg.strip_prefix("-Xbootclasspath:") {
             bootclasspath = bcp.to_string();
@@ -321,6 +333,7 @@ fn run() -> i32 {
             for rem in &args[i + 1..] {
                 program_args.push(rem.clone());
             }
+
             break;
         } else {
             cli_error(&format!("Unknown argument: {}", arg));
@@ -339,6 +352,7 @@ fn run() -> i32 {
             if !show_version {
                 cli_error("Class name required");
             }
+
             return 0;
         }
     };
@@ -346,6 +360,7 @@ fn run() -> i32 {
     if classpath.is_empty() {
         classpath = "classes.dex".to_string();
     }
+
     vm.properties.insert("java.class.path".to_string(), classpath.clone());
 
     if !bootclasspath.is_empty() {
@@ -383,6 +398,7 @@ fn run() -> i32 {
         let id = vm.heap.alloc_string(s);
         arg_ids.push(id);
     }
+
     let args_arr_id = vm.heap.alloc(DalvikObject::Array {
         element_type: intern_class_name("Ljava/lang/String;"),
         data: ArrayData::Object(arg_ids),
@@ -408,6 +424,7 @@ fn run() -> i32 {
                 }
             }
         }
+
         if found_main.is_some() {
             break;
         }
@@ -436,6 +453,7 @@ fn run() -> i32 {
         } else {
             eprintln!("Exception in thread \"main\" {}", err);
         }
+
         vm.print_unimplemented_natives_summary();
         vm.print_profile();
         process::exit(1);
@@ -444,5 +462,6 @@ fn run() -> i32 {
     dalvikvm::threading::join_non_daemon();
     vm.print_unimplemented_natives_summary();
     vm.print_profile();
+
     0
 }

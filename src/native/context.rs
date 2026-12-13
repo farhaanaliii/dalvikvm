@@ -1,4 +1,5 @@
 use crate::vm::Vm;
+
 use super::common;
 
 pub struct NativeContext<'a, 'b> {
@@ -45,6 +46,7 @@ impl<'a, 'b> NativeContext<'a, 'b> {
         if self.view_target != 0 {
             return self.view_target;
         }
+
         self.raw_this()
     }
 
@@ -62,6 +64,7 @@ impl<'a, 'b> NativeContext<'a, 'b> {
     pub fn arg_u64(&self, idx: usize) -> u64 {
         let low = self.arg(idx) as u64;
         let high = self.arg(idx + 1) as u64;
+
         low | (high << 32)
     }
 

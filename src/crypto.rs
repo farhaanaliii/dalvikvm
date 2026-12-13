@@ -12,7 +12,9 @@ pub fn sign_rsa_pkcs1v15(key_der: &[u8], data: &[u8], alg: &str) -> Result<Vec<u
     let key = RsaPrivateKey::from_pkcs8_der(key_der)
         .or_else(|_| RsaPrivateKey::from_pkcs1_der(key_der))
         .map_err(|e| format!("Failed to parse RSA private key: {e}"))?;
+
     let alg_lower = alg.to_ascii_lowercase();
+
     if alg_lower.contains("sha1") {
         let signing_key = SigningKey::<sha1::Sha1>::new(key);
         Ok(signing_key.sign(data).to_vec())
@@ -29,9 +31,12 @@ pub fn verify_rsa_pkcs1v15(pubkey_der: &[u8], data: &[u8], signature: &[u8], alg
     let key = RsaPublicKey::from_public_key_der(pubkey_der)
         .or_else(|_| RsaPublicKey::from_pkcs1_der(pubkey_der))
         .map_err(|e| format!("Failed to parse RSA public key: {e}"))?;
+
     let rsa_sig = rsa::pkcs1v15::Signature::try_from(signature)
         .map_err(|e| format!("Invalid signature format: {e}"))?;
+
     let alg_lower = alg.to_ascii_lowercase();
+
     if alg_lower.contains("sha1") {
         let verifying_key = VerifyingKey::<sha1::Sha1>::new(key);
         Ok(verifying_key.verify(data, &rsa_sig).is_ok())
@@ -70,12 +75,15 @@ pub fn read_all_stream_bytes(vm: &Vm, stream_id: u32) -> Vec<u8> {
                 }
             }
         }
+
         break;
     }
+
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(current_id) {
         let buf_id = fields.get("buf").copied().unwrap_or(0);
         let count = fields.get("count").copied().unwrap_or(0) as usize;
         let pos = fields.get("pos").copied().unwrap_or(0) as usize;
+
         if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get(buf_id) {
             let total = count.min(b.len());
             if pos < total {
@@ -83,6 +91,7 @@ pub fn read_all_stream_bytes(vm: &Vm, stream_id: u32) -> Vec<u8> {
             }
         }
     }
+
     Vec::new()
 }
 
@@ -94,6 +103,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
             element_type: crate::vm::intern_class_name("B"),
             data: ArrayData::Byte(der_i8),
         });
+
         fields.insert("encoded".to_string(), der_id);
 
         let sub_id = vm.heap.alloc_string(&ci.subject_dn);
@@ -102,6 +112,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
             element_type: crate::vm::intern_class_name("B"),
             data: ArrayData::Byte(sub_der_i8),
         });
+
         let sub_principal = vm.heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljavax/security/auth/x500/X500Principal;"),
             fields: {
@@ -111,6 +122,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
                 f.into()
             },
         });
+
         fields.insert("subjectDN".to_string(), sub_principal);
 
         let iss_id = vm.heap.alloc_string(&ci.issuer_dn);
@@ -119,6 +131,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
             element_type: crate::vm::intern_class_name("B"),
             data: ArrayData::Byte(iss_der_i8),
         });
+
         let iss_principal = vm.heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljavax/security/auth/x500/X500Principal;"),
             fields: {
@@ -128,6 +141,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
                 f.into()
             },
         });
+
         fields.insert("issuerDN".to_string(), iss_principal);
 
         let spki_i8: Vec<i8> = ci.subject_public_key_info.iter().map(|&b| b as i8).collect();
@@ -135,6 +149,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
             element_type: crate::vm::intern_class_name("B"),
             data: ArrayData::Byte(spki_i8),
         });
+
         let pubkey_id = vm.heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/security/interfaces/RSAPublicKey;"),
             fields: {
@@ -143,6 +158,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
                 f.into()
             },
         });
+
         fields.insert("publicKey".to_string(), pubkey_id);
 
         let sig_alg_id = vm.heap.alloc_string(&ci.sig_alg_name);
@@ -153,6 +169,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
             element_type: crate::vm::intern_class_name("B"),
             data: ArrayData::Byte(serial_i8),
         });
+
         let serial_obj = vm.heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/math/BigInteger;"),
             fields: {
@@ -161,8 +178,10 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
                 f.into()
             },
         });
+
         fields.insert("serialNumber".to_string(), serial_obj);
     }
+
     vm.heap.alloc(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name("Ljava/security/cert/X509Certificate;"),
         fields: fields.into(),
@@ -172,6 +191,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
 pub fn alloc_x509_from_stream(vm: &mut Vm, stream_id: u32) -> u32 {
     let raw = read_all_stream_bytes(vm, stream_id);
     let info = parse_x509_cert(&raw);
+
     alloc_x509_certificate(vm, info.as_ref())
 }
 
@@ -185,11 +205,13 @@ pub fn parse_x509_cert(input: &[u8]) -> Option<X509CertInfo> {
             .windows(25)
             .position(|w| w == b"-----END CERTIFICATE-----")
             .unwrap_or(after_start.len());
+
         let b64_clean: Vec<u8> = after_start[..end]
             .iter()
             .copied()
             .filter(|&b| !b.is_ascii_whitespace())
             .collect();
+
         BASE64_STANDARD.decode(&b64_clean).ok()?
     } else {
         input.to_vec()
@@ -204,10 +226,13 @@ pub fn parse_x509_cert(input: &[u8]) -> Option<X509CertInfo> {
     if off >= der_bytes.len() || der_bytes[off] != 0x30 {
         return None;
     }
+
     let _tbs_start = off;
     off += 1;
+
     let tbs_len = parse_der_len(&der_bytes, &mut off)?;
     let tbs_end = off + tbs_len;
+
     if tbs_end > der_bytes.len() {
         return None;
     }
@@ -225,6 +250,7 @@ pub fn parse_x509_cert(input: &[u8]) -> Option<X509CertInfo> {
         if off + slen <= der_bytes.len() {
             serial_number = der_bytes[off..off + slen].to_vec();
         }
+
         off += slen;
     }
 
@@ -242,8 +268,10 @@ pub fn parse_x509_cert(input: &[u8]) -> Option<X509CertInfo> {
         off += 1;
         let ilen = parse_der_len(&der_bytes, &mut off)?;
         off += ilen;
+
         let iss_slice = &der_bytes[iss_start..off];
         issuer_der = iss_slice.to_vec();
+
         if let Some(dn) = extract_dn(iss_slice) {
             issuer_dn = dn;
         }
@@ -262,8 +290,10 @@ pub fn parse_x509_cert(input: &[u8]) -> Option<X509CertInfo> {
         off += 1;
         let slen = parse_der_len(&der_bytes, &mut off)?;
         off += slen;
+
         let sub_slice = &der_bytes[sub_start..off];
         subject_der = sub_slice.to_vec();
+
         if let Some(dn) = extract_dn(sub_slice) {
             subject_dn = dn;
         }
@@ -294,8 +324,10 @@ fn parse_der_len(bytes: &[u8], offset: &mut usize) -> Option<usize> {
     if *offset >= bytes.len() {
         return None;
     }
+
     let b = bytes[*offset];
     *offset += 1;
+
     if b < 0x80 {
         Some(b as usize)
     } else {
@@ -303,11 +335,14 @@ fn parse_der_len(bytes: &[u8], offset: &mut usize) -> Option<usize> {
         if count == 0 || count > 4 || *offset + count > bytes.len() {
             return None;
         }
+
         let mut len = 0usize;
+
         for _ in 0..count {
             len = (len << 8) | (bytes[*offset] as usize);
             *offset += 1;
         }
+
         Some(len)
     }
 }
@@ -323,13 +358,17 @@ pub fn extract_dn(bytes: &[u8]) -> Option<String> {
                     if let Ok(s) = std::str::from_utf8(&bytes[off..off + len]) {
                         parts.push(s.to_string());
                     }
+
                     i = off + len;
+
                     continue;
                 }
             }
         }
+
         i += 1;
     }
+
     if parts.is_empty() {
         None
     } else {

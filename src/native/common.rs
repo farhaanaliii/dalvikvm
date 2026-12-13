@@ -1,6 +1,8 @@
 use std::cmp::Ordering;
+
 use num_bigint::BigUint;
 use num_traits::ToPrimitive;
+
 use crate::vm::{ArrayData, Bucket, CollKind, CollState, DalvikObject, Heap, NativeResource, Vm};
 
 #[inline]
@@ -9,9 +11,11 @@ pub fn java_string_hash(s: &str) -> i32 {
         let bytes = s.as_bytes();
         let mut acc = 0i32;
         let mut chunks = bytes.chunks_exact(4);
+
         for chunk in &mut chunks {
             acc = acc.wrapping_mul(923521).wrapping_add((chunk[0] as i32).wrapping_mul(29791)).wrapping_add((chunk[1] as i32).wrapping_mul(961)).wrapping_add((chunk[2] as i32).wrapping_mul(31)).wrapping_add(chunk[3] as i32);
         }
+
         chunks.remainder().iter().fold(acc, |acc, &b| acc.wrapping_mul(31).wrapping_add(b as i32))
     } else {
         s.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32))
@@ -30,6 +34,7 @@ pub fn get_file_path(vm: &Vm, this_id: u32) -> Option<String> {
             return vm.heap.get_string(path_id).map(|s| s.to_string());
         }
     }
+
     None
 }
 
@@ -39,6 +44,7 @@ pub fn get_file_path_id(vm: &Vm, this_id: u32) -> Option<u32> {
             return Some(path_id);
         }
     }
+
     None
 }
 
@@ -48,6 +54,7 @@ pub fn map_key_index(vm: &Vm, this_id: u32, key_id: u32) -> Option<u32> {
         Some(DalvikObject::Instance { class_name, .. }) => class_name.contains("IdentityHashMap"),
         _ => false,
     };
+
     for (idx, &k) in coll.keys.iter().enumerate() {
         if is_identity {
             if k == key_id {
@@ -57,6 +64,7 @@ pub fn map_key_index(vm: &Vm, this_id: u32, key_id: u32) -> Option<u32> {
             return Some(idx as u32);
         }
     }
+
     None
 }
 
@@ -69,9 +77,11 @@ fn insignificant_digits_for_pow2(p2: i32) -> i32 {
         15, 15, 15, 15, 16, 16, 16, 17, 17, 17,
         18, 18, 18, 19
     ];
+
     if p2 > 1 && (p2 as usize) < TABLE.len() {
         return TABLE[p2 as usize];
     }
+
     0
 }
 
@@ -79,9 +89,11 @@ fn n5bits(i: i32) -> i32 {
     if i >= 27 {
         return i * 3;
     }
+
     if i == 0 {
         return 0;
     }
+
     64 - (5u64.pow(i as u32)).leading_zeros() as i32
 }
 
@@ -91,20 +103,25 @@ fn estimate_dec_exp(fract_norm: u64, bin_exp: i32) -> i32 {
     let dbits = d.to_bits();
     let exponent = ((dbits >> 52) & 0x7ff) as i32 - 1023;
     let negative = (dbits >> 63) & 1 == 1;
+
     if (0..52).contains(&exponent) {
         let mask = ((1u64 << 52) - 1) >> (exponent as u32);
         let r = (((dbits & ((1u64 << 52) - 1)) | (1u64 << 52)) >> (52 - exponent)) as i32;
         if negative {
             return if mask & dbits == 0 { -r } else { -r - 1 };
         }
+
         return r;
     }
+
     if exponent < 0 {
         if dbits & !(1u64 << 63) == 0 {
             return 0;
         }
+
         return if negative { -1 } else { 0 };
     }
+
     d as i32
 }
 
@@ -114,6 +131,7 @@ fn floating_decimal_digits(sig: u64, k: i32, n_sig_bits: i32) -> (String, i32) {
     let n_fract_bits = bitlen - tz;
     let bin_exp = k + bitlen - 1;
     let n_tiny_bits = (n_fract_bits - bin_exp - 1).max(0);
+
     if (-21..=62).contains(&bin_exp) && n_tiny_bits == 0 {
         let insignificant = if bin_exp > n_sig_bits { insignificant_digits_for_pow2(bin_exp - n_sig_bits - 1) } else { 0 };
         let mut lvalue: u128 = if k >= 0 { (sig as u128) << (k as u32) } else { (sig as u128) >> ((-k) as u32) };
@@ -121,15 +139,19 @@ fn floating_decimal_digits(sig: u64, k: i32, n_sig_bits: i32) -> (String, i32) {
             let pow10: u128 = 10u128.pow(insignificant as u32);
             let residue = lvalue % pow10;
             lvalue /= pow10;
+
             if residue >= pow10 / 2 {
                 lvalue += 1;
             }
         }
+
         let text = lvalue.to_string();
         let stripped = text.len() - text.trim_end_matches('0').len();
         let exp = (text.len() - stripped - 1) as i32 + insignificant + stripped as i32;
+
         return (text[..text.len() - stripped].to_string(), exp);
     }
+
     let fract_norm = sig << (53 - bitlen) as u32;
     let mut dec_exp = estimate_dec_exp(fract_norm, bin_exp);
     let b5 = (-dec_exp).max(0);
@@ -140,18 +162,22 @@ fn floating_decimal_digits(sig: u64, k: i32, n_sig_bits: i32) -> (String, i32) {
     let mut m2 = b2 - n_sig_bits;
     let sig_reduced = sig >> (tz as u32);
     b2 -= n_fract_bits - 1;
+
     let common = b2.min(s2);
     b2 -= common;
     s2 -= common;
     m2 -= common;
+
     if n_fract_bits == 1 {
         m2 -= 1;
     }
+
     if m2 < 0 {
         b2 -= m2;
         s2 -= m2;
         m2 = 0;
     }
+
     let pow5 = |n: i32| BigUint::from(5u32).pow(n as u32);
     let sden = pow5(s5) << (s2 as usize);
     let mut b = (BigUint::from(sig_reduced) * pow5(b5)) << (b2 as usize);
@@ -162,17 +188,21 @@ fn floating_decimal_digits(sig: u64, k: i32, n_sig_bits: i32) -> (String, i32) {
     let mut digits: Vec<u8> = Vec::new();
     let q = (&b / &sden).to_u32().unwrap() as u8;
     b = (b - &sden * BigUint::from(q)) * 10u32;
+
     let mut low = b < m_loop;
     let mut high = if big { &b + &m_loop >= ten_s } else { &b + &m_loop > ten_s };
+
     if q == 0 && !high {
         dec_exp -= 1;
     } else {
         digits.push(q);
     }
+
     if dec_exp < -3 || dec_exp >= 8 {
         low = false;
         high = false;
     }
+
     while !low && !high {
         let q = (&b / &sden).to_u32().unwrap() as u8;
         b = (b - &sden * BigUint::from(q)) * 10u32;
@@ -181,6 +211,7 @@ fn floating_decimal_digits(sig: u64, k: i32, n_sig_bits: i32) -> (String, i32) {
         high = if big { &b + &m_loop >= ten_s } else { &b + &m_loop > ten_s };
         digits.push(q);
     }
+
     if high {
         let roundup = if low {
             match (&b * 2u32).cmp(&ten_s) {
@@ -191,6 +222,7 @@ fn floating_decimal_digits(sig: u64, k: i32, n_sig_bits: i32) -> (String, i32) {
         } else {
             true
         };
+
         if roundup {
             let mut idx = digits.len() - 1;
             loop {
@@ -199,8 +231,10 @@ fn floating_decimal_digits(sig: u64, k: i32, n_sig_bits: i32) -> (String, i32) {
                     if idx == 0 {
                         digits[0] = 1;
                         dec_exp += 1;
+
                         break;
                     }
+
                     idx -= 1;
                 } else {
                     digits[idx] += 1;
@@ -209,7 +243,9 @@ fn floating_decimal_digits(sig: u64, k: i32, n_sig_bits: i32) -> (String, i32) {
             }
         }
     }
+
     let text: String = digits.iter().map(|d| (b'0' + d) as char).collect();
+
     (text, dec_exp)
 }
 
@@ -218,6 +254,7 @@ fn render_java_float(negative: bool, digits: &str, exp: i32) -> String {
     if negative {
         out.push('-');
     }
+
     if (-3..7).contains(&exp) {
         if exp >= 0 {
             let int_len = (exp + 1) as usize;
@@ -230,6 +267,7 @@ fn render_java_float(negative: bool, digits: &str, exp: i32) -> String {
                 for _ in 0..(int_len - digits.len()) {
                     out.push('0');
                 }
+
                 out.push_str(".0");
             }
         } else {
@@ -237,19 +275,23 @@ fn render_java_float(negative: bool, digits: &str, exp: i32) -> String {
             for _ in 0..(-exp - 1) {
                 out.push('0');
             }
+
             out.push_str(digits);
         }
     } else {
         out.push_str(&digits[..1]);
         out.push('.');
+
         if digits.len() > 1 {
             out.push_str(&digits[1..]);
         } else {
             out.push('0');
         }
+
         out.push('E');
         out.push_str(&exp.to_string());
     }
+
     out
 }
 
@@ -257,12 +299,15 @@ pub fn format_java_double(v: f64) -> String {
     if v.is_nan() {
         return "NaN".to_string();
     }
+
     if v.is_infinite() {
         return if v > 0.0 { "Infinity".to_string() } else { "-Infinity".to_string() };
     }
+
     if v == 0.0 {
         return if v.is_sign_negative() { "-0.0".to_string() } else { "0.0".to_string() };
     }
+
     let bits = v.to_bits();
     let exp_field = ((bits >> 52) & 0x7ff) as i32;
     let mant = bits & ((1u64 << 52) - 1);
@@ -271,7 +316,9 @@ pub fn format_java_double(v: f64) -> String {
     } else {
         (mant + (1u64 << 52), exp_field - 1075, 53)
     };
+
     let (digits, exp) = floating_decimal_digits(sig, k, n_sig_bits);
+
     render_java_float(v.is_sign_negative(), &digits, exp)
 }
 
@@ -279,12 +326,15 @@ pub fn format_java_float(v: f32) -> String {
     if v.is_nan() {
         return "NaN".to_string();
     }
+
     if v.is_infinite() {
         return if v > 0.0 { "Infinity".to_string() } else { "-Infinity".to_string() };
     }
+
     if v == 0.0 {
         return if v.is_sign_negative() { "-0.0".to_string() } else { "0.0".to_string() };
     }
+
     let bits = v.to_bits();
     let exp_field = ((bits >> 23) & 0xff) as i32;
     let mant = (bits & ((1u32 << 23) - 1)) as u64;
@@ -293,7 +343,9 @@ pub fn format_java_float(v: f32) -> String {
     } else {
         (mant + (1u64 << 23), exp_field - 150, 24)
     };
+
     let (digits, exp) = floating_decimal_digits(sig, k, n_sig_bits);
+
     render_java_float(v.is_sign_negative(), &digits, exp)
 }
 
@@ -308,6 +360,7 @@ pub(crate) fn native_parents(clean: &str) -> &'static [&'static str] {
         "java/lang/Enum" => &["java/lang/Object", "java/lang/Comparable", "java/io/Serializable"],
         "java/lang/Throwable" => &["java/lang/Object", "java/io/Serializable"],
         "java/lang/Class" => &["java/lang/Object", "java/io/Serializable"],
+
         "java/util/ArrayList" => &["java/util/AbstractList", "java/util/List", "java/util/RandomAccess", "java/lang/Cloneable", "java/io/Serializable"],
         "java/util/LinkedList" => &["java/util/AbstractSequentialList", "java/util/Deque", "java/lang/Cloneable", "java/io/Serializable"],
         "java/util/Vector" => &["java/util/AbstractList", "java/util/List", "java/util/RandomAccess", "java/lang/Cloneable", "java/io/Serializable"],
@@ -334,6 +387,7 @@ pub(crate) fn native_parents(clean: &str) -> &'static [&'static str] {
         "java/util/Deque" => &["java/util/Queue"],
         "java/util/SortedMap" => &["java/util/Map"],
         "java/util/NavigableMap" => &["java/util/SortedMap"],
+
         _ => &[],
     }
 }
@@ -342,28 +396,37 @@ fn store_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
     if actual == target {
         return true;
     }
+
     let target_clean = clean_class_name(target).to_string();
+
     if target_clean == "java/lang/Object" {
         return true;
     }
+
     if crate::interp::is_type_compatible(vm, actual, target) {
         return true;
     }
+
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut frontier: Vec<String> = vec![clean_class_name(actual).to_string()];
     let mut reached_object = false;
+
     while let Some(cur) = frontier.pop() {
         if cur == target_clean {
             return true;
         }
+
         if !seen.insert(cur.clone()) {
             continue;
         }
+
         if cur == "java/lang/Object" {
             reached_object = true;
             continue;
         }
+
         let desc = format!("L{};", cur);
+
         for dex in &vm.dex_files {
             if let Some(def) = dex.find_class(&desc) {
                 if def.superclass_idx != u32::MAX {
@@ -371,18 +434,22 @@ fn store_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
                         frontier.push(clean_class_name(super_name).to_string());
                     }
                 }
+
                 for &iface_idx in &def.interfaces {
                     if let Some(iface_name) = dex.get_type_name(iface_idx as u32) {
                         frontier.push(clean_class_name(iface_name).to_string());
                     }
                 }
+
                 break;
             }
         }
+
         for parent in native_parents(&cur) {
             frontier.push(parent.to_string());
         }
     }
+
     !reached_object
 }
 
@@ -390,21 +457,27 @@ fn array_elem_assignable(vm: &Vm, actual: &str, target: &str) -> bool {
     if actual == target {
         return true;
     }
+
     if target.starts_with('[') {
         if !actual.starts_with('[') {
             return false;
         }
+
         let a_comp = &actual[1..];
         let t_comp = &target[1..];
+
         if a_comp.len() == 1 || t_comp.len() == 1 {
             return a_comp == t_comp;
         }
+
         return array_elem_assignable(vm, a_comp, t_comp);
     }
+
     if actual.starts_with('[') {
         let t = clean_class_name(target);
         return t == "java/lang/Object" || t == "java/lang/Cloneable" || t == "java/io/Serializable";
     }
+
     store_compatible(vm, actual, target)
 }
 
@@ -423,6 +496,7 @@ pub fn arraycopy_checked(vm: &mut Vm, src_id: u32, src_pos: usize, dst_id: u32, 
             }
             _ => None,
         };
+
         if let Some((src_range, dst_elem)) = store_check {
             let mut bad: Option<usize> = None;
             let mut verdicts: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
@@ -430,33 +504,40 @@ pub fn arraycopy_checked(vm: &mut Vm, src_id: u32, src_pos: usize, dst_id: u32, 
                 if el == 0 {
                     continue;
                 }
+
                 let actual = match vm.heap.get(el) {
                     Some(DalvikObject::Instance { class_name, .. }) => format!("L{};", clean_class_name(class_name)),
                     Some(DalvikObject::String(_)) => "Ljava/lang/String;".to_string(),
                     Some(DalvikObject::Array { element_type, .. }) => format!("[{}", element_type),
                     _ => continue,
                 };
+
                 let ok = match verdicts.get(&actual) {
                     Some(&v) => v,
                     None => {
                         let v = array_elem_assignable(vm, &actual, &dst_elem);
                         verdicts.insert(actual, v);
+
                         v
                     }
                 };
+
                 if !ok {
                     bad = Some(i);
                     break;
                 }
             }
+
             if let Some(k) = bad {
                 if k > 0 {
                     vm.heap.arraycopy(src_id, src_pos, dst_id, dst_pos, k)?;
                 }
+
                 return Err("java.lang.ArrayStoreException".to_string());
             }
         }
     }
+
     vm.heap.arraycopy(src_id, src_pos, dst_id, dst_pos, length)
 }
 
@@ -470,27 +551,35 @@ pub fn format_arg(vm: &Vm, shorty: &str, args: &[u32]) -> String {
                 "false".to_string()
             }
         }
+
         'B' | 'S' | 'I' => (args.first().copied().unwrap_or(0) as i32).to_string(),
+
         'J' => {
             let low = args.first().copied().unwrap_or(0) as u64;
             let high = args.get(1).copied().unwrap_or(0) as u64;
             let val = (low | (high << 32)) as i64;
+
             val.to_string()
         }
+
         'F' => {
             let bits = args.first().copied().unwrap_or(0);
             format_java_float(f32::from_bits(bits))
         }
+
         'D' => {
             let low = args.first().copied().unwrap_or(0) as u64;
             let high = args.get(1).copied().unwrap_or(0) as u64;
             let val = f64::from_bits(low | (high << 32));
+
             format_java_double(val)
         }
+
         'C' => {
             let code = args.first().copied().unwrap_or(0);
             char::from_u32(code).unwrap_or('?').to_string()
         }
+
         'L' => {
             let id = args.first().copied().unwrap_or(0);
             if id == 0 {
@@ -498,9 +587,11 @@ pub fn format_arg(vm: &Vm, shorty: &str, args: &[u32]) -> String {
             } else {
                 match vm.heap.get(id) {
                     Some(DalvikObject::String(s)) => s.clone(),
+
                     Some(DalvikObject::Instance { class_name, .. }) => {
                         format!("{}@{:x}", class_name, id)
                     }
+
                     Some(DalvikObject::Array { element_type, data }) if &**element_type == "C" || &**element_type == "[C" => {
                         match data {
                             ArrayData::Char(chars) => chars
@@ -514,41 +605,54 @@ pub fn format_arg(vm: &Vm, shorty: &str, args: &[u32]) -> String {
                             _ => "".to_string(),
                         }
                     }
+
                     Some(DalvikObject::Array { element_type, data }) => {
                         format!("[{}@{:x} (len={})", element_type, id, data.len())
                     }
+
                     Some(DalvikObject::Class(name)) => format!("class {}", name),
+
                     Some(DalvikObject::Native(NativeResource::Hasher(algo, _))) => {
                         format!("MessageDigest<{}>@{:x}", algo, id)
                     }
+
                     Some(DalvikObject::Native(NativeResource::Buffer(b))) => {
                         format!("NativeBuffer(len={})@{:x}", b.len(), id)
                     }
+
                     Some(DalvikObject::Native(NativeResource::Stream(s))) => {
                         format!("Stream(len={})@{:x}", s.len(), id)
                     }
+
                     Some(DalvikObject::Native(NativeResource::IntStream(s))) => {
                         format!("IntStream(len={})@{:x}", s.len(), id)
                     }
+
                     Some(DalvikObject::Native(NativeResource::LongStream(s))) => {
                         format!("LongStream(len={})@{:x}", s.len(), id)
                     }
+
                     Some(DalvikObject::Native(NativeResource::DoubleStream(s))) => {
                         format!("DoubleStream(len={})@{:x}", s.len(), id)
                     }
+
                     Some(DalvikObject::Native(NativeResource::Crc32(_))) => {
                         format!("CRC32@{:x}", id)
                     }
+
                     Some(DalvikObject::Native(NativeResource::Deflater(_))) => {
                         format!("Deflater@{:x}", id)
                     }
+
                     Some(DalvikObject::Native(NativeResource::Inflater(_))) => {
                         format!("Inflater@{:x}", id)
                     }
+
                     None => "null".to_string(),
                 }
             }
         }
+
         _ => "".to_string(),
     }
 }
@@ -569,9 +673,11 @@ pub fn arrays_equal(vm: &Vm, a_id: u32, b_id: u32) -> bool {
     if a_id == b_id {
         return true;
     }
+
     if a_id == 0 || b_id == 0 {
         return false;
     }
+
     match (vm.heap.get(a_id), vm.heap.get(b_id)) {
         (Some(DalvikObject::Array { data: d1, .. }), Some(DalvikObject::Array { data: d2, .. })) => match (d1, d2) {
             (ArrayData::Byte(b1), ArrayData::Byte(b2)) => b1 == b2,
@@ -612,6 +718,7 @@ fn coll_find_equal(heap: &Heap, coll2: &CollState, items: &[u32], probe: u32, us
             Some(hash) => hash as u32,
             None => object_hash_depth(heap, probe, depth + 1),
         };
+
         let equal_at = |j: usize| j < used.len() && !used[j] && objects_equal_depth(heap, probe, items[j], depth + 1);
         let found = if coll2.buckets.is_empty() {
             coll2.entry_hashes.iter().enumerate().filter(|&(_, &entry_hash)| entry_hash == hash).map(|(j, _)| j).find(|&j| equal_at(j))
@@ -622,10 +729,12 @@ fn coll_find_equal(heap: &Heap, coll2: &CollState, items: &[u32], probe: u32, us
                 _ => None,
             }
         };
+
         if found.is_some() {
             return found;
         }
     }
+
     items.iter().enumerate().find(|&(j, &y)| !used[j] && objects_equal_depth(heap, probe, y, depth + 1)).map(|(j, _)| j)
 }
 
@@ -635,11 +744,14 @@ fn coll_equals_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> Option<bool> 
         Some(coll) => coll,
         None => return Some(false),
     };
+
     if coll1.kind != coll2.kind || coll1.len() != coll2.len() {
         return Some(false);
     }
+
     let equal = match coll1.kind {
         CollKind::List => coll1.elems.iter().zip(coll2.elems.iter()).all(|(&x, &y)| objects_equal_depth(heap, x, y, depth + 1)),
+
         CollKind::Set => {
             let mut used = vec![false; coll2.elems.len()];
             coll1.elems.iter().all(|&x| {
@@ -652,6 +764,7 @@ fn coll_equals_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> Option<bool> 
                 }
             })
         }
+
         CollKind::Map => {
             let mut used = vec![false; coll2.keys.len()];
             coll1.keys.iter().zip(coll1.vals.iter()).all(|(&k, &v)| {
@@ -665,6 +778,7 @@ fn coll_equals_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> Option<bool> 
             })
         }
     };
+
     Some(equal)
 }
 
@@ -681,6 +795,7 @@ fn coll_hash_depth(heap: &Heap, id: u32, depth: usize) -> Option<u32> {
             h.wrapping_add((object_hash_depth(heap, k, depth + 1) ^ object_hash_depth(heap, v, depth + 1)) as i32)
         }),
     };
+
     Some(hash as u32)
 }
 
@@ -688,33 +803,42 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
     if a == b {
         return true;
     }
+
     if a == 0 || b == 0 || depth > 8 {
         return false;
     }
+
     if let (Some(s1), Some(s2)) = (heap.get_string(a), heap.get_string(b)) {
         return s1 == s2;
     }
+
     match (heap.get(a), heap.get(b)) {
         (Some(DalvikObject::Class(s1)), Some(DalvikObject::Class(s2))) => {
             clean_class_name(&s1).replace('.', "/") == clean_class_name(&s2).replace('.', "/")
         }
+
         (Some(DalvikObject::String(s1)), Some(DalvikObject::String(s2))) => s1 == s2,
+
         (Some(DalvikObject::String(s1)), Some(DalvikObject::Instance { fields: f2, .. })) => {
             if let Some(&n2) = f2.get("name") {
                 if let Some(s2) = heap.get_string(n2) {
                     return s1.eq_ignore_ascii_case(s2);
                 }
             }
+
             false
         }
+
         (Some(DalvikObject::Instance { fields: f1, .. }), Some(DalvikObject::String(s2))) => {
             if let Some(&n1) = f1.get("name") {
                 if let Some(s1) = heap.get_string(n1) {
                     return s1.eq_ignore_ascii_case(s2);
                 }
             }
+
             false
         }
+
         (
             Some(DalvikObject::Array { element_type: e1, data: d1 }),
             Some(DalvikObject::Array { element_type: e2, data: d2 }),
@@ -724,6 +848,7 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
             if t1 != t2 || d1.len() != d2.len() {
                 return false;
             }
+
             match (d1, d2) {
                 (ArrayData::Byte(b1), ArrayData::Byte(b2)) => b1 == b2,
                 (ArrayData::Char(c1), ArrayData::Char(c2)) => c1 == c2,
@@ -739,6 +864,7 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
                 _ => false,
             }
         }
+
         (
             Some(DalvikObject::Instance { class_name: c1, fields: f1 }),
             Some(DalvikObject::Instance { class_name: c2, fields: f2 }),
@@ -746,19 +872,23 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
             if let Some(equal) = coll_equals_depth(heap, a, b, depth) {
                 return equal;
             }
+
             if c1 != c2 {
                 let c1_clean = clean_class_name(&c1);
                 let c2_clean = clean_class_name(&c2);
                 let same_class = c1_clean.len() == c2_clean.len() && c1_clean.bytes().zip(c2_clean.bytes()).all(|(x, y)| x == y || (matches!(x, b'.' | b'/') && matches!(y, b'.' | b'/')));
+
                 if !same_class {
                     return false;
                 }
             }
+
             if let (Some(&v1), Some(&v2)) = (f1.get("value"), f2.get("value")) {
                 if v1 == v2 || objects_equal_depth(heap, v1, v2, depth + 1) {
                     return true;
                 }
             }
+
             if let (Some(&n1), Some(&n2)) = (f1.get("name"), f2.get("name")) {
                 if let (Some(s1), Some(s2)) = (heap.get_string(n1), heap.get_string(n2)) {
                     if s1.eq_ignore_ascii_case(s2) {
@@ -766,6 +896,7 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
                     }
                 }
             }
+
             if let (Some(l1), Some(l2)) = (f1.sorted_layout(), f2.sorted_layout()) {
                 if std::ptr::eq(l1, l2) {
                     return l1.sorted_slots.iter().all(|(name, slot, _)| {
@@ -777,18 +908,23 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
                     });
                 }
             }
+
             let (mut e1, e1_sorted) = f1.named_entry_refs_sorted();
             let (mut e2, e2_sorted) = f2.named_entry_refs_sorted();
+
             if !e1_sorted {
                 e1.sort_unstable_by(|a, b| a.0.cmp(&b.0));
                 e1.dedup_by(|a, b| a.0 == b.0);
             }
+
             if !e2_sorted {
                 e2.sort_unstable_by(|a, b| a.0.cmp(&b.0));
                 e2.dedup_by(|a, b| a.0 == b.0);
             }
+
             let mut i1 = 0;
             let mut i2 = 0;
+
             loop {
                 let (k, v1, v2) = match (e1.get(i1), e2.get(i2)) {
                     (Some((k1, v1)), Some((k2, v2))) => match k1.cmp(k2) {
@@ -800,6 +936,7 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
                     (None, Some((k2, v2))) => { i2 += 1; (k2.as_ref(), 0, *v2) }
                     (None, None) => break true,
                 };
+
                 let equal = if v1 == v2 {
                     true
                 } else if (k == "a" || k == "hash" || k == "hashCode" || k == "cachedHashCode") && (v1 == 0 || v2 == 0 || v1 == u32::MAX || v2 == u32::MAX) {
@@ -807,11 +944,13 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
                 } else {
                     objects_equal_depth(heap, v1, v2, depth + 1)
                 };
+
                 if !equal {
                     break false;
                 }
             }
         }
+
         _ => false,
     }
 }
@@ -819,6 +958,7 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
 pub fn string_arg(vm: &Vm, id: u32) -> String {
     match vm.heap.get(id) {
         Some(DalvikObject::String(s)) => s.clone(),
+
         Some(DalvikObject::Instance { fields, .. }) => {
             if let Some(&vid) = fields.get("value") {
                 vm.heap.get_string(vid).unwrap_or("").to_string()
@@ -828,6 +968,7 @@ pub fn string_arg(vm: &Vm, id: u32) -> String {
                 String::new()
             }
         }
+
         Some(DalvikObject::Array { data, .. }) => match data {
             ArrayData::Char(chars) => chars
                 .iter()
@@ -836,6 +977,7 @@ pub fn string_arg(vm: &Vm, id: u32) -> String {
             ArrayData::Byte(bytes) => String::from_utf8_lossy(&to_u8_vec(bytes)).into_owned(),
             _ => String::new(),
         },
+
         _ => String::new(),
     }
 }
@@ -863,6 +1005,7 @@ pub fn java_regex_translate(pattern: &str) -> String {
     let chars: Vec<char> = pattern.chars().collect();
     let mut out = String::new();
     let mut i = 0;
+
     while i < chars.len() {
         let c = chars[i];
         if c == '\\' && i + 1 < chars.len() {
@@ -870,17 +1013,22 @@ pub fn java_regex_translate(pattern: &str) -> String {
             if n == 'Q' {
                 let mut lit = String::new();
                 i += 2;
+
                 while i < chars.len() {
                     if chars[i] == '\\' && i + 1 < chars.len() && chars[i + 1] == 'E' {
                         i += 2;
                         break;
                     }
+
                     lit.push(chars[i]);
                     i += 1;
                 }
+
                 out.push_str(&regex::escape(&lit));
+
                 continue;
             }
+
             if (n == 'p' || n == 'P') && i + 2 < chars.len() && chars[i + 2] == '{' {
                 let mut j = i + 3;
                 let mut name = String::new();
@@ -888,29 +1036,37 @@ pub fn java_regex_translate(pattern: &str) -> String {
                     name.push(chars[j]);
                     j += 1;
                 }
+
                 if j < chars.len() {
                     if let Some(body) = java_posix_class(&name) {
                         out.push('[');
                         if n == 'P' {
                             out.push('^');
                         }
+
                         out.push_str(body);
                         out.push(']');
                     } else {
                         out.push_str(&chars[i..=j].iter().collect::<String>());
                     }
+
                     i = j + 1;
+
                     continue;
                 }
             }
+
             out.push(c);
             out.push(n);
             i += 2;
+
             continue;
         }
+
         out.push(c);
         i += 1;
     }
+
     out
 }
 
@@ -921,28 +1077,35 @@ pub fn expand_java_replacement(repl: &str, group_count: usize, group: impl Fn(us
     while i < chars.len() {
         let c = chars[i];
         i += 1;
+
         if c == '\\' {
             if i >= chars.len() {
                 return Err("java.lang.IllegalArgumentException: character to be escaped is missing".to_string());
             }
+
             out.push(chars[i]);
             i += 1;
         } else if c == '$' {
             if i >= chars.len() {
                 return Err("java.lang.IllegalArgumentException: Illegal group reference: group index is missing".to_string());
             }
+
             let n = chars[i];
+
             if n == '{' {
                 i += 1;
                 let start = i;
                 while i < chars.len() && chars[i] != '}' {
                     i += 1;
                 }
+
                 if i >= chars.len() {
                     return Err("java.lang.IllegalArgumentException: missing closing brace in group name".to_string());
                 }
+
                 let name: String = chars[start..i].iter().collect();
                 i += 1;
+
                 match named(&name) {
                     Some(idx) => {
                         if let Some(v) = group(idx) {
@@ -954,17 +1117,21 @@ pub fn expand_java_replacement(repl: &str, group_count: usize, group: impl Fn(us
             } else if n.is_ascii_digit() {
                 let mut ref_num = n as usize - '0' as usize;
                 i += 1;
+
                 while i < chars.len() && chars[i].is_ascii_digit() {
                     let new_ref = ref_num * 10 + (chars[i] as usize - '0' as usize);
                     if new_ref > group_count {
                         break;
                     }
+
                     ref_num = new_ref;
                     i += 1;
                 }
+
                 if ref_num > group_count {
                     return Err(format!("java.lang.IndexOutOfBoundsException: No group {}", ref_num));
                 }
+
                 if let Some(v) = group(ref_num) {
                     out.push_str(&v);
                 }
@@ -991,11 +1158,14 @@ pub fn regex_replace_java(re: &regex::Regex, text: &str, repl: &str, first_only:
         let expanded = expand_java_replacement(repl, caps.len() - 1, |idx| caps.get(idx).map(|g| g.as_str().to_string()), |name| capture_index_of(re, name))?;
         result.push_str(&expanded);
         last = m.end();
+
         if first_only {
             break;
         }
     }
+
     result.push_str(&text[last..]);
+
     Ok(result)
 }
 
@@ -1003,15 +1173,19 @@ pub fn java_pattern_quote(s: &str) -> String {
     if !s.contains("\\E") {
         return format!("\\Q{}\\E", s);
     }
+
     let mut out = String::from("\\Q");
     let mut rest = s;
+
     while let Some(idx) = rest.find("\\E") {
         out.push_str(&rest[..idx]);
         out.push_str("\\E\\\\E\\Q");
         rest = &rest[idx + 2..];
     }
+
     out.push_str(rest);
     out.push_str("\\E");
+
     out
 }
 
@@ -1021,8 +1195,10 @@ pub fn java_quote_replacement(s: &str) -> String {
         if c == '\\' || c == '$' {
             out.push('\\');
         }
+
         out.push(c);
     }
+
     out
 }
 
@@ -1061,17 +1237,21 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
     if id == 0 || depth > 8 {
         return 0;
     }
+
     if let Some(s) = heap.get_string(id) {
         return java_string_hash(s) as u32;
     }
+
     match heap.get(id) {
         Some(DalvikObject::Class(s)) => {
             let clean = clean_class_name(s).replace('.', "/");
             java_string_hash(&clean) as u32
         }
+
         Some(DalvikObject::String(s)) => {
             java_string_hash(s) as u32
         }
+
         Some(DalvikObject::Array { data, .. }) => match data {
             ArrayData::Byte(b) => b.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(x as i32)) as u32,
             ArrayData::Char(c) => c.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(x as i32)) as u32,
@@ -1084,6 +1264,7 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
                 acc.wrapping_mul(31).wrapping_add((bits ^ (bits >> 32)) as i32)
             }) as u32,
             ArrayData::Boolean(b) => b.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(if x != 0 { 1231 } else { 1237 })) as u32,
+
             ArrayData::Object(o) => {
                 if depth == 0 {
                     let mut h = 1i32;
@@ -1093,19 +1274,24 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
                         } else {
                             0
                         };
+
                         h = h.wrapping_mul(31).wrapping_add(eh);
                     }
+
                     h = h.wrapping_mul(31).wrapping_add(o.len() as i32);
+
                     h as u32
                 } else {
                     let type_fold = match heap.get(id) {
                         Some(DalvikObject::Array { element_type, .. }) => java_string_hash(element_type),
                         _ => 0,
                     };
+
                     type_fold.wrapping_mul(31).wrapping_add(o.len() as i32) as u32
                 }
             }
         },
+
         Some(DalvikObject::Instance { class_name, fields }) => {
             if let Some(coll) = fields.coll.as_deref() {
                 let hash = match coll.kind {
@@ -1113,12 +1299,15 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
                     CollKind::Set => coll.elems.iter().fold(0i32, |h, &e| h.wrapping_add(object_hash_depth(heap, e, depth + 1) as i32)),
                     CollKind::Map => coll.keys.iter().zip(coll.vals.iter()).fold(0i32, |h, (&k, &v)| h.wrapping_add((object_hash_depth(heap, k, depth + 1) ^ object_hash_depth(heap, v, depth + 1)) as i32)),
                 };
+
                 return hash as u32;
             }
+
             let layout = fields.layout;
             let value = fields.slot_value(layout.and_then(|l| l.value_slot), "value");
             let cid = heap.class_id(id);
             let ids = wrapper_class_ids();
+
             if cid == ids[0] {
                 if let Some(vid) = value {
                     return object_hash_depth(heap, vid, depth + 1);
@@ -1137,17 +1326,21 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
                     return if v != 0 { 1231 } else { 1237 };
                 }
             }
+
             if let Some(vid) = value {
                 if vid != 0 && vid != id {
                     return object_hash_depth(heap, vid, depth + 1);
                 }
             }
+
             if let Some(nid) = fields.slot_value(layout.and_then(|l| l.name_slot), "name") {
                 if let Some(s) = heap.get_string(nid) {
                     return s.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c.to_ascii_lowercase() as i32)) as u32;
                 }
             }
+
             let clean = clean_class_name(class_name);
+
             if let Some(layout) = fields.sorted_layout() {
                 let mut h = if depth == 0 { 1i32 } else { java_string_hash(clean) };
                 for (name, slot, name_hash) in &layout.sorted_slots {
@@ -1155,28 +1348,36 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
                     if v == 0 || matches!(name.as_ref(), "a" | "hash" | "hashCode" | "cachedHashCode") {
                         continue;
                     }
+
                     h = h.wrapping_mul(31).wrapping_add(*name_hash);
                     h = h.wrapping_mul(31).wrapping_add(field_value_hash(heap, v, depth) as i32);
                 }
+
                 return h as u32;
             }
+
             let (mut entries, entries_sorted) = fields.named_entry_refs_sorted();
             entries.retain(|(k, v)| !matches!(k.as_ref(), "a" | "hash" | "hashCode" | "cachedHashCode") && *v != 0);
+
             if !entries_sorted {
                 entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
             }
+
             let mut h = if depth == 0 {
                 1i32
             } else {
                 java_string_hash(clean)
             };
+
             for (k, v) in &entries {
                 let key_hash = java_string_hash(k);
                 h = h.wrapping_mul(31).wrapping_add(key_hash);
                 h = h.wrapping_mul(31).wrapping_add(field_value_hash(heap, *v, depth) as i32);
             }
+
             h as u32
         }
+
         _ => id,
     }
 }
@@ -1185,9 +1386,11 @@ fn field_value_hash(heap: &Heap, v: u32, depth: usize) -> u32 {
     if v == 0 {
         return 0;
     }
+
     if let Some(s) = heap.get_string(v) {
         return java_string_hash(s) as u32;
     }
+
     match heap.get(v) {
         Some(DalvikObject::Array { data, .. }) => {
             if depth == 0 {
@@ -1199,14 +1402,19 @@ fn field_value_hash(heap: &Heap, v: u32, depth: usize) -> u32 {
                         } else {
                             0
                         };
+
                         h = h.wrapping_mul(31).wrapping_add(eh);
                     }
+
                     h = h.wrapping_mul(31).wrapping_add(o.len() as i32);
+
                     return h as u32;
                 }
             }
+
             object_hash_depth(heap, v, depth + 1)
         }
+
         Some(DalvikObject::Instance { .. }) => {
             if depth == 0 {
                 object_hash_depth(heap, v, 1)
@@ -1214,11 +1422,12 @@ fn field_value_hash(heap: &Heap, v: u32, depth: usize) -> u32 {
                 0
             }
         }
+
         Some(DalvikObject::Class(s)) => {
             let clean = clean_class_name(s).replace('.', "/");
             java_string_hash(&clean) as u32
         }
+
         _ => v,
     }
 }
-

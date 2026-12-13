@@ -35,11 +35,13 @@ impl RegisterArena {
         if size == 0 {
             return RegSlice::default();
         }
+
         if self.chunks.is_empty() {
             self.chunks.push(vec![0; size.max(65536)].into_boxed_slice());
             self.used.push(0);
             self.cur = 0;
         }
+
         while self.chunks[self.cur].len() - self.used[self.cur] < size {
             self.cur += 1;
             if self.cur == self.chunks.len() {
@@ -47,14 +49,19 @@ impl RegisterArena {
                 self.used.push(0);
             }
         }
+
         // SAFETY: cur indexes chunks and used together; both grow together and cur only advances to a pushed chunk, so cur is in bounds. The chunk region [start, start+size) was just reserved by the fit check above.
         let start = unsafe { *self.used.get_unchecked(self.cur) };
+
         // SAFETY: cur indexes chunks and used together; both grow together and cur only advances to a pushed chunk, so cur is in bounds. The chunk region [start, start+size) was just reserved by the fit check above.
         unsafe { *self.used.get_unchecked_mut(self.cur) += size };
+
         // SAFETY: cur indexes chunks and used together; both grow together and cur only advances to a pushed chunk, so cur is in bounds. The chunk region [start, start+size) was just reserved by the fit check above.
         let ptr = unsafe { self.chunks.get_unchecked_mut(self.cur).as_mut_ptr().add(start) };
+
         // SAFETY: ptr is the reserved arena region above and zero_count is clamped to size.
         unsafe { std::ptr::write_bytes(ptr, 0, zero_count.min(size)) };
+
         RegSlice { ptr, len: size, chunk: self.cur as u32, start: start as u32 }
     }
 
@@ -63,8 +70,10 @@ impl RegisterArena {
         if regs.len == 0 {
             return;
         }
+
         let idx = regs.chunk as usize;
         let start = regs.start as usize;
+
         if idx < self.used.len() && start + regs.len == self.used[idx] {
             self.used[idx] = start;
             self.cur = idx;
@@ -132,6 +141,7 @@ impl RegSlice {
 
 impl std::ops::Deref for RegSlice {
     type Target = [u32];
+
     fn deref(&self) -> &[u32] {
         // SAFETY: ptr/len come from the arena reservation or from_raw's caller contract; the storage outlives this slice and no other reference aliases it while borrowed.
         unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
@@ -175,6 +185,7 @@ pub fn acquire() {
         }
         current
     });
+
     if depth > 0 {
         return;
     }
@@ -197,9 +208,11 @@ pub fn release() {
         }
         current
     });
+
     if depth == 0 {
         return;
     }
+
     if depth > 1 {
         return;
     }
@@ -221,6 +234,7 @@ pub fn release_all() -> usize {
     let mut state = lock.lock().unwrap();
     state.owner = None;
     ready.notify_all();
+
     depth
 }
 
@@ -237,6 +251,7 @@ pub fn reacquire(depth: usize) {
 
     acquire();
     GIL_DEPTH.with(|cell| cell.set(depth));
+
     if let Some(hook) = REACQUIRE_HOOK.get() {
         hook();
     }
@@ -301,6 +316,7 @@ pub fn join_non_daemon() {
                     break;
                 }
             }
+
             taken
         };
 
