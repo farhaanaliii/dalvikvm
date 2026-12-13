@@ -143,3 +143,69 @@ fn crosssec_native_dispatch_rejects_wrong_receiver_and_arity() {
     assert_eq!(ok.unwrap(), Some(4));
 }
 
+fn crosssec_inet(vm: &mut Vm, ip: &str) -> u32 {
+    let host_id = vm.heap.alloc_string(ip);
+    invoke_native(vm, "java/net/InetAddress", "getByName", "L", Some("(Ljava/lang/String;)Ljava/net/InetAddress;"), true, &[host_id])
+        .unwrap()
+        .unwrap() as u32
+}
+
+fn crosssec_inet_check(vm: &mut Vm, addr_id: u32, method: &str) -> bool {
+    invoke_native(vm, "java/net/InetAddress", method, "Z", Some("()Z"), false, &[addr_id])
+        .unwrap()
+        .unwrap()
+        != 0
+}
+
+#[test]
+fn crosssec_inet_address_classification() {
+    let mut vm = Vm::new();
+    let cases: &[(&str, &str, bool)] = &[
+        ("10.0.0.1", "isSiteLocalAddress", true),
+        ("172.16.0.1", "isSiteLocalAddress", true),
+        ("172.31.255.1", "isSiteLocalAddress", true),
+        ("172.32.0.1", "isSiteLocalAddress", false),
+        ("192.168.1.1", "isSiteLocalAddress", true),
+        ("8.8.8.8", "isSiteLocalAddress", false),
+        ("127.0.0.1", "isLoopbackAddress", true),
+        ("127.5.0.1", "isLoopbackAddress", true),
+        ("::1", "isLoopbackAddress", true),
+        ("169.254.1.1", "isLinkLocalAddress", true),
+        ("fe80::1", "isLinkLocalAddress", true),
+        ("8.8.8.8", "isLinkLocalAddress", false),
+        ("0.0.0.0", "isAnyLocalAddress", true),
+        ("::", "isAnyLocalAddress", true),
+        ("8.8.8.8", "isAnyLocalAddress", false),
+        ("224.0.0.1", "isMulticastAddress", true),
+        ("ff02::1", "isMulticastAddress", true),
+        ("8.8.8.8", "isMulticastAddress", false),
+        ("fec0::1", "isSiteLocalAddress", true),
+        ("::ffff:10.0.0.1", "isSiteLocalAddress", true),
+        ("::ffff:127.0.0.1", "isLoopbackAddress", true),
+        ("ff01::1", "isMCNodeLocal", true),
+        ("ff02::1", "isMCLinkLocal", true),
+        ("ff05::1", "isMCSiteLocal", true),
+        ("ff08::1", "isMCOrgLocal", true),
+        ("ff0e::1", "isMCGlobal", true),
+        ("224.0.0.1", "isMCLinkLocal", true),
+        ("239.255.0.1", "isMCSiteLocal", true),
+        ("239.192.0.1", "isMCOrgLocal", true),
+        ("233.0.0.1", "isMCGlobal", true),
+        ("8.8.8.8", "isMCGlobal", false),
+    ];
+
+    for (ip, method, want) in cases {
+        let addr_id = crosssec_inet(&mut vm, ip);
+        assert_eq!(crosssec_inet_check(&mut vm, addr_id, method), *want, "{}.{}()", ip, method);
+    }
+}
+
+#[test]
+fn crosssec_inet_address_unknown_receiver_fails_closed() {
+    let mut vm = Vm::new();
+    let forged_id = crosssec_instance(&mut vm, "Ljava/net/InetAddress;", &[]);
+    assert!(crosssec_inet_check(&mut vm, forged_id, "isSiteLocalAddress"));
+    assert!(crosssec_inet_check(&mut vm, forged_id, "isLoopbackAddress"));
+    assert!(crosssec_inet_check(&mut vm, forged_id, "isLinkLocalAddress"));
+    assert!(crosssec_inet_check(&mut vm, forged_id, "isAnyLocalAddress"));
+}
