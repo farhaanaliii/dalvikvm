@@ -1,7 +1,6 @@
 use dalvikvm::vm::{ArrayData, DalvikObject, Vm};
 use dalvikvm::native::invoke_native;
 
-
 #[test]
 fn test_native_class_resolution() {
     let mut vm = Vm::new();
@@ -15,7 +14,6 @@ fn test_native_class_resolution() {
     let res = invoke_native(&mut vm, "java/lang/Class", "getSimpleName", "L", None, false, &[class_obj as u32]).unwrap().unwrap();
     assert_eq!(vm.heap.get_string(res as u32), Some("HashMap"));
 }
-
 
 #[test]
 fn test_native_reflect_array() {
@@ -44,7 +42,6 @@ fn test_native_reflect_array() {
     let res = invoke_native(&mut vm, "java/lang/reflect/Array", "get", "L", None, true, &[arr_id, 2]).unwrap().unwrap() as u32;
     assert_eq!(vm.heap.get_string(res), Some("Test"));
 }
-
 
 #[test]
 fn test_native_throwable() {
@@ -314,9 +311,6 @@ fn test_native_character() {
     assert_eq!(invoke_native(&mut vm, "java/lang/Character", "digit", "I", None, true, &['9' as u32, 8]).unwrap().unwrap() as i32, -1);
 }
 
-
-
-
 #[test]
 fn test_native_uuid() {
     let mut vm = Vm::new();
@@ -353,7 +347,6 @@ fn test_native_uuid() {
     assert!(err.is_err());
     assert!(err.unwrap_err().contains("IllegalArgumentException"));
 }
-
 
 #[test]
 fn test_native_inet_address() {
@@ -766,10 +759,6 @@ fn test_native_android_log() {
     assert_eq!(vm.get_static_field("android/util/Log", "ERROR"), 6);
     assert_eq!(vm.get_static_field("android/util/Log", "ASSERT"), 7);
 }
-
-
-
-
 
 #[test]
 fn test_string_tokenizer_default_delimiters() {

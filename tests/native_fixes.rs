@@ -12,6 +12,7 @@ fn create_byte_buffer(vm: &mut Vm, bytes: &[u8], little_endian: bool) -> u32 {
         element_type: dalvikvm::vm::intern_class_name("B"),
         data: ArrayData::Byte(i8_bytes),
     });
+
     let mut fields = dalvikvm::fast_hash::FastHashMap::default();
     fields.insert("_array".to_string(), arr_id);
     fields.insert("_offset".to_string(), 0);
@@ -19,6 +20,7 @@ fn create_byte_buffer(vm: &mut Vm, bytes: &[u8], little_endian: bool) -> u32 {
     fields.insert("_limit".to_string(), bytes.len() as u32);
     fields.insert("_capacity".to_string(), bytes.len() as u32);
     fields.insert("_le".to_string(), if little_endian { 1 } else { 0 });
+
     vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/nio/ByteBuffer;"),
         fields: fields.into(),
@@ -1638,6 +1640,7 @@ fn test_files_list() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("entry.txt"), b"entry").unwrap();
+
     let str_id = vm.heap.alloc_string(&dir.to_string_lossy());
     let mut fields = dalvikvm::fast_hash::FastHashMap::default();
     fields.insert("path".to_string(), str_id);
@@ -1727,6 +1730,7 @@ fn test_files_create_directories_and_output_stream() {
     let _ = std::fs::remove_dir_all(&base_dir);
     let dir = base_dir.join("nested");
     let dir_str = dir.to_string_lossy().into_owned();
+
     let dir_str_id = vm.heap.alloc_string(&dir_str);
     let mut dir_fields = dalvikvm::fast_hash::FastHashMap::default();
     dir_fields.insert("path".to_string(), dir_str_id);
@@ -2428,7 +2432,6 @@ fn test_properties_get_set_load() {
     assert_eq!(vm.heap.get_string(get_colon), Some("separated"));
 }
 
-
 #[test]
 fn test_file_get_absolute_file() {
     let mut vm = Vm::new();
@@ -2533,7 +2536,6 @@ fn test_field_get_set_byte_short_char() {
         panic!("target_obj not found");
     }
 }
-
 
 #[test]
 fn test_system_map_library_name() {
@@ -2713,30 +2715,6 @@ fn test_system_load_and_object_clinit() {
     assert!(!vm.unimplemented_natives.contains_key("java.lang.Object.<clinit>()V"));
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 fn alloc_instance(vm: &mut Vm, class: &str) -> u32 {
     vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name(class),
@@ -2832,6 +2810,7 @@ fn test_coll_presence_equals_hash() {
         assert!(objects_equal(&vm, list, id));
         assert_eq!(object_hash(&vm, list), object_hash(&vm, id));
     }
+
     assert_ne!(object_hash(&vm, list), 0);
     assert_eq!(
         invoke_native(&mut vm, "java/util/Vector", "hashCode", "I", None, false, &[vector]),
@@ -2921,6 +2900,7 @@ fn test_coll_equals_integer_keys_reversed() {
         vm.map_put(map1, key, val);
         vm.set_add(set1, key);
     }
+
     for i in (0..n).rev() {
         let key = alloc_instance(&mut vm, "Ljava/lang/Integer;");
         if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(key) {
@@ -2929,6 +2909,7 @@ fn test_coll_equals_integer_keys_reversed() {
         vm.map_put(map2, key, val);
         vm.set_add(set2, key);
     }
+
     assert_eq!(invoke_native(&mut vm, "java/util/HashMap", "equals", "ZL", None, false, &[map1, map2]), Ok(Some(1)));
     assert_eq!(invoke_native(&mut vm, "java/util/HashSet", "equals", "ZL", None, false, &[set1, set2]), Ok(Some(1)));
 

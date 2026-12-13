@@ -181,7 +181,6 @@ fn reflect_overload_behavior() {
     check("ReflectOverloadBehavior");
 }
 
-
 #[test]
 fn collection_and_field_behavior() {
     check("CollectionAndFieldBehavior");

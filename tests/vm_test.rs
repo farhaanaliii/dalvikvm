@@ -91,7 +91,6 @@ fn test_message_format_resolves_to_native() {
     );
 }
 
-
 #[test]
 fn test_push_frame_truncates_names_on_char_boundary() {
     let mut vm = Vm::new();
