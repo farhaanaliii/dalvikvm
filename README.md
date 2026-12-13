@@ -7,7 +7,7 @@ Run Dalvik dex anywhere. No Android, no JDK, no emulator.
 A single Rust binary that executes `classes.dex`, `.jar`, and `.apk` bytecode on Windows and Linux, runs real tools like D8 and ECJ as plain dex programs, and embeds into Rust programs that need to execute dex.
 
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](https://www.rust-lang.org)
+[![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey.svg)](#)
 [![Spec](https://img.shields.io/badge/spec-DEX%20035%20%7C%20037%20%7C%20038%20%7C%20039-brightgreen.svg)](#)
 [![Tests](https://img.shields.io/badge/tests-138%20passed%20%7C%200%20failed-success.svg)](#)
@@ -96,7 +96,7 @@ Core `java.util` data structures (`HashMap`, `TreeMap`, `LinkedHashMap`, `HashSe
 
 ### Building
 
-Ensure a modern Rust toolchain (1.85+) is installed:
+Ensure a modern Rust toolchain (1.88+) is installed:
 
 ```bash
 cargo build --release

@@ -26,6 +26,11 @@ jobs:
             target: aarch64-unknown-linux-gnu
             binary: dalvikvm
             archive: tar.gz
+          - name: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            binary: dalvikvm
+            archive: tar.gz
           - name: windows-x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -33,6 +38,9 @@ jobs:
             archive: zip
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Pin build date to tagged commit
+        shell: bash
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
       - name: Verify tag matches Cargo.toml version
         shell: bash
         run: |
@@ -50,13 +58,22 @@ jobs:
         run: cargo test --release --locked --tests
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Smoke test version banner
+        shell: bash
+        run: |
+          banner="$("target/${{ matrix.target }}/release/${{ matrix.binary }}" --version)"
+          echo "$banner"
+          echo "$banner" | grep -Fx "dalvikvm $VERSION (independent Dalvik VM in Rust)"
+          echo "$banner" | grep -Fx "Target: ${{ matrix.target }}"
+          echo "$banner" | grep -Eq "^Built: [0-9]{4}-[0-9]{2}-[0-9]{2}, rustc .+, release$"
+          ! echo "$banner" | grep -q "unknown version"
       - name: Package
         shell: bash
         run: |
           stage="dalvikvm-v$VERSION-${{ matrix.name }}"
           mkdir -p "dist/$stage"
           cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "dist/$stage/"
-          cp README.md LICENSE CHANGELOG.md "dist/$stage/"
+          cp README.md LICENSE NOTICE CHANGELOG.md "dist/$stage/"
           cd dist
           if [ "${{ matrix.archive }}" = "zip" ]; then
             7z a "$stage.zip" "$stage" >/dev/null
