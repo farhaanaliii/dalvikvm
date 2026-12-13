@@ -10,7 +10,7 @@ A single Rust binary that executes `classes.dex`, `.jar`, and `.apk` bytecode on
 [![Rust](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](https://www.rust-lang.org)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey.svg)](#)
 [![Spec](https://img.shields.io/badge/spec-DEX%20035%20%7C%20037%20%7C%20038%20%7C%20039-brightgreen.svg)](#)
-[![Tests](https://img.shields.io/badge/tests-137%20passed%20%7C%200%20failed-success.svg)](#)
+[![Tests](https://img.shields.io/badge/tests-138%20passed%20%7C%200%20failed-success.svg)](#)
 [![Version](https://img.shields.io/badge/version-0.1.0-blue.svg)](#)
 
 </div>
@@ -136,22 +136,71 @@ dalvikvm -verbose:class,jni -cp classes.dex com.example.Main
 
 ### Command-Line Interface
 
-dalvikvm provides drop-in argument parity with Android's native `dalvikvm` command:
+The command line matches the original Android `dalvikvm` command where scripts depend on it, and says so plainly where it does not. Run `dalvikvm --help` for the same reference from the binary itself.
 
 ```text
-dalvikvm: [options] class [argument ...]
-
-The following standard options are supported:
-  -classpath classpath (-cp classpath)
-  -Dproperty=value
-  -verbose:tag ('gc', 'jit', 'jni', or 'class')
-  -showversion
-  -help
-  -Xbootclasspath:bootclasspath
-  -XmsN (min heap)
-  -XmxN (max heap)
-  -XssN (stack size)
+dalvikvm [options] class [argument ...]
 ```
+
+- `class` is a dotted name (`com.example.Main`) or a descriptor (`Lcom/example/Main;`). Its `public static void main(String[] args)` runs.
+- Everything after the class name is passed to `main` unchanged, even if it starts with a dash. `--` stops option parsing explicitly.
+- There is no `-jar` option, same as the original. Put the `.jar` or `.apk` on `-cp` and name the class.
+- With no class, it prints `Class name required` and exits 1. Unknown options, a missing `-cp` value, a bad heap size, and an unknown `-verbose:` tag are errors too, never silently ignored.
+
+#### Options that do something
+
+| Option | What it does |
+| :--- | :--- |
+| `-cp <path>`, `-classpath <path>` | Classpath: a `.dex` file, a `.jar`/`.apk` archive (its `.dex` entries load in name order), or a directory of `.dex` files. Entries are separated by `:` (`;` on Windows). Default is `classes.dex`. |
+| `-Xbootclasspath:<path>` | Extra dex loaded before the classpath, same entry rules. |
+| `-D<name>=<value>` | Set a system property the program can read. `-D<name>` alone sets it to `true`. |
+| `-Xmx<size>` | Heap limit, for example `-Xmx512m`. |
+| `-Xms<size>` | Initial heap size. Parsed and validated, currently advisory. |
+| `-Xss<size>` | Stack size, mapped to a call-depth limit. |
+| `-verbose:<tags>` | Comma-separated tags. `class`, `gc`, `jit`, and `jni` are wired up. The other tags the original accepts (`collector`, `compiler`, `deopt`, `dex`, `heap`, `interpreter`, `jdwp`, `monitor`, `oat`, `profiler`, `signals`, `startup`, `threads`, `verifier`) are accepted and do nothing. An unknown tag is an error. |
+| `-verbose` | Same as `-verbose:class,gc,jit,jni`. |
+| `-showversion` | Print the version banner, then run the class. |
+| `-version`, `--version` | Print the version banner and exit. |
+| `-help`, `--help`, `-h` | Print help and exit. |
+| `--` | Stop option parsing; the next argument is the class. |
+
+Sizes are a number with an optional `k`, `m`, or `g` suffix (`-Xmx512m`, `-Xmx1048576`). `-Xms` and `-Xmx` values must be a multiple of 1024, like the original.
+
+#### dalvikvm's own options
+
+These use the long `--` form so they can never collide with an original single-dash option:
+
+| Option | What it does |
+| :--- | :--- |
+| `--about` | Print version, target, build info, author, license, and source, then exit. |
+| `--profile` | Print runtime profile counters on exit: instructions, invocations, inline-cache hits, native calls, top opcodes. Same as `DALVIKVM_PROFILE=1`. |
+| `--report-unimplemented` | Report each unimplemented native method as it is first hit, plus a counted summary on exit. Same as `DALVIKVM_REPORT_UNIMPLEMENTED=1`. |
+
+#### Accepted and ignored
+
+Android launch scripts pass options for a JIT, oat files, and agents. This VM is an interpreter with none of those, so the following are accepted and change nothing, instead of breaking the script: `-Xint`, `-Xzygote`, `-ea`, `-da`, `-esa`, `-dsa`, `-Xrs`, `-Xnoquithandler`, `-Xcheckdexsum`, `-Xno-dex-file-fallback`, `-Xrelocate`, `-Xnorelocate`, `-Xdex2oat`, `-Xnodex2oat`, `-Ximage-dex2oat`, `-Xnoimage-dex2oat`, `-Xmethod-trace`, and anything starting with `-XX:`, `-Xgc:`, `-Xcheck:`, `-Xverify:`, `-Xdexopt:`, `-Xjniopts:`, `-Xusejit:`, `-Xjit`, `-Xcompiler:`, `-Xcompiler-option`, `-Ximage:`, `-Ximage-compiler-option`, `-Xpatchoat:`, `-Xplugin:`, `-Xexperimental:`, `-Xprofile:`, `-Xmethod-trace-file:`, `-Xmethod-trace-file-size:`, `-Xps-`, `-Xstacktracefile:`, `-Xjnitrace:`, `-Xbootclasspath-locations:`, `-Xrunjdwp:`, `-agentlib:`, or `-agentpath:`.
+
+Anything else starting with a dash is `Unknown argument: <option>` and exit 1. That is deliberate: a typo should fail loudly, not run with different settings than asked.
+
+#### Version output
+
+`-version`, `--version`, `--about`, and `-showversion` print this project's own identity, clang-style. The version comes from `Cargo.toml`, the single source the release scripts check:
+
+```text
+dalvikvm 0.1.0 (independent Dalvik VM in Rust)
+Target: x86_64-unknown-linux-gnu
+Built: 2026-12-13, rustc 1.98.1 (48a229cea 2026-09-01), release
+Author: Farhan Ali
+License: GPL-3.0-only
+Source: https://github.com/farhaanaliii/dalvikvm
+Not affiliated with Google or Android. ART-compatible command line.
+```
+
+Target, build date, rustc version, and profile describe the binary you actually have, so a bug report with `--version` output says exactly what was running.
+
+#### Identity seen by programs
+
+Programs sometimes check who they are running on. `java.vm.name` is `Dalvik` and `java.vm.version` is `2.1.0`, kept so programs that branch on them keep working. The vendor properties (`java.vm.vendor`, `java.vendor`, `java.specification.vendor`) say `Farhan Ali`, because that is who wrote this VM.
 
 ## Use as a Library
 
@@ -178,7 +227,7 @@ The `examples/` directory shows the API end to end:
 
 ## JDK Parity & Verification
 
-dalvikvm maintains rigorous behavioral fidelity against the OpenJDK. The test suite includes 137 automated tests consisting of unit assertions, integration flows, and 48 end-to-end behavioral test programs that diff dalvikvm standard output directly against reference executions from the OpenJDK:
+dalvikvm maintains rigorous behavioral fidelity against the OpenJDK. The test suite includes 138 automated tests consisting of unit assertions, integration flows, and 48 end-to-end behavioral test programs that diff dalvikvm standard output directly against reference executions from the OpenJDK:
 
 ```bash
 cargo test --release --tests

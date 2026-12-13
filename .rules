@@ -52,11 +52,18 @@ target/release/dalvikvm -verbose:class,jni -cp classes.dex com.example.Main
 ```
 
 CLI surface (`src/main.rs`): `-classpath` / `-cp`, `-Dproperty=value`,
-`-verbose:gc,jit,jni,class`, `-showversion`, `-help`,
-`-Xbootclasspath:<path>`, `-XmsN`, `-XmxN`, `-XssN`, plus a set of
-accepted-for-compatibility `-X` / `-XX` flags that are parsed and mostly
-ignored so Android-style launch scripts do not break. Do not remove an
-accepted flag just because it does nothing; scripts in the wild pass them.
+`-verbose:<tags>`, `-showversion`, `-version`, `-help`,
+`-Xbootclasspath:<path>`, `-XmsN`, `-XmxN`, `-XssN`, plus the
+accepted-and-ignored Android launch-script options (`-Xusejit:`,
+`-Xnoimage-dex2oat`, `-XX:*`, agents, and friends; full list in the
+README CLI section and in `--help`). Do not remove an accepted flag
+just because it does nothing; scripts in the wild pass them. Own
+options use long form only (`--about`, `--profile`,
+`--report-unimplemented`) so they never collide with the original
+single-dash space. Argument errors match the original: missing `-cp`
+value, bad heap size, unknown `-verbose:` tag, and unknown option all
+fail with a short message and usage, never silently. Help text is
+written for this VM; do not paste original ART help back in.
 
 Profiles in `Cargo.toml`: `release` is `opt-level = 3`, thin LTO,
 `codegen-units = 1` and is the only profile performance numbers may come
@@ -72,6 +79,7 @@ breaks an example updates the example in the same commit.
 
 ```text
 src/main.rs          CLI: argument parsing, classpath loading, entry point
+build.rs             build info for the version banner (target, rustc, date)
 src/lib.rs           library surface; also sets
                      #![warn(clippy::undocumented_unsafe_blocks)]
 src/dex.rs           DEX parser: header, string/type/proto/field/method
@@ -99,6 +107,7 @@ tests/fixtures/      <Name>Behavior.java + .dex + .expected triples
 tests/native_test.rs         direct-call native tests
 tests/native_fixes.rs        direct-call regression pins
 tests/vm_test.rs             VM-level pins
+tests/cli_test.rs            CLI help, version, and argument-error pins
 tests/unimplemented_native_test.rs  unimplemented-native bookkeeping
 scripts/regenerate_fixtures.py      fixture regeneration, authors only
 scripts/bump-version.py             version bump, syncs all repeats
@@ -657,8 +666,10 @@ or slower. Retrying needs a profile showing the bottleneck moved:
 - Single source of truth: `[package] version` in `Cargo.toml`. Places
   that repeat it: `Cargo.lock` dalvikvm entry, `README.md` badge,
   `CHANGELOG.md` release heading. Grep-audited 2026-12-13: no other
-  occurrence in source, examples, or tests; the binary `-version`
-  output is an ART compatibility string, not the project version.
+  occurrence in source, examples, or tests. The binary `-version`
+  banner reads the version from Cargo.toml at compile time
+  (`CARGO_PKG_VERSION`), so it needs no repeat and no bump-script
+  entry.
 - Never edit a repeated version by hand. Bump with
   `python3 scripts/bump-version.py X.Y.Z`, which syncs all repeats.
   Verify with `python3 scripts/check-version.py`; CI runs it on code
