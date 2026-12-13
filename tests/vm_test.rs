@@ -325,3 +325,50 @@ fn vmsec_live_thread_rooted_and_dropped_file_closed() {
     assert!(!vm.open_files.contains_key(&dropped), "dropped file owner must not root itself; fd closes at sweep");
     assert!(vm.open_files.contains_key(&thread_id));
 }
+
+#[test]
+fn vmsec_zip_cache_capped() {
+    let mut vm = Vm::new();
+    let dir = std::env::temp_dir().join(format!("vmsec-zip-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut paths = Vec::new();
+
+    for i in 0..40 {
+        let path = dir.join(format!("archive-{}.zip", i));
+        std::fs::write(&path, vec![7u8; 1024]).unwrap();
+        let path = path.to_string_lossy().to_string();
+        assert!(vm.get_zip_bytes(&path).is_some());
+        paths.push(path);
+    }
+
+    assert!(vm.zip_cache.len() <= dalvikvm::vm::MAX_ZIP_CACHE_ENTRIES, "zip_cache entries {}", vm.zip_cache.len());
+    for path in paths {
+        let _ = std::fs::remove_file(path);
+    }
+    let _ = std::fs::remove_dir(dir);
+}
+
+#[test]
+fn vmsec_string_value_cycle_terminates() {
+    let mut vm = Vm::new();
+    let make = |vm: &mut Vm| {
+        let mut fields = dalvikvm::fast_hash::FastHashMap::default();
+        fields.insert("value".to_string(), 0);
+        vm.heap.alloc(DalvikObject::Instance {
+            class_name: dalvikvm::vm::intern_class_name("Ljava/lang/String;"),
+            fields: fields.into(),
+        })
+    };
+    let a = make(&mut vm);
+    let b = make(&mut vm);
+    for (id, other) in [(a, b), (b, a)] {
+        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id) {
+            fields.insert("value".to_string(), other);
+        }
+    }
+
+    assert_eq!(vm.heap.get_string(a), None);
+    assert_eq!(vm.heap.string_len_ascii(a), None);
+    let dst = vm.heap.alloc_string("dst");
+    assert!(!vm.heap.append_to_string(dst, a));
+}

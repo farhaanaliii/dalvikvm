@@ -1437,6 +1437,8 @@ pub enum DalvikObject {
 }
 
 pub const DEFAULT_MAX_HEAP_BYTES: usize = 256 * 1024 * 1024;
+pub const MAX_ZIP_CACHE_ENTRIES: usize = 32;
+pub const MAX_ZIP_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 fn approx_object_bytes(obj: &DalvikObject) -> usize {
     match obj {
@@ -2181,7 +2183,7 @@ impl Heap {
         }
 
         let mut resolved_src = src_id;
-        loop {
+        for _ in 0..32 {
             match self.get(resolved_src) {
                 Some(DalvikObject::Instance { fields, .. }) if self.class_id(resolved_src) == string_class_id() => {
                     let vid = fields.get("value").copied().unwrap_or(0);
@@ -2327,10 +2329,9 @@ impl Heap {
             Some(DalvikObject::String(s)) => {
                 if s.is_ascii() { (s.len() as u32, true) } else { (s.encode_utf16().count() as u32, false) }
             }
-            Some(DalvikObject::Instance { fields, .. }) if self.class_id(id) == string_class_id() => {
-                let vid = fields.get("value").copied().unwrap_or(0);
-                if vid == 0 || vid == id { return None; }
-                return self.string_len_ascii(vid);
+            Some(DalvikObject::Instance { .. }) if self.class_id(id) == string_class_id() => {
+                let text = self.get_string(id)?;
+                if text.is_ascii() { (text.len() as u32, true) } else { (text.encode_utf16().count() as u32, false) }
             }
 
             _ => return None,
@@ -2372,17 +2373,33 @@ impl Heap {
     pub fn get_string(&self, id: ObjectId) -> Option<&str> {
         match self.get(id) {
             Some(DalvikObject::String(s)) => Some(s.as_str()),
-            Some(DalvikObject::Instance { fields, .. }) if self.class_id(id) == string_class_id() => {
-                self.get_string_value(fields)
+            Some(DalvikObject::Instance { .. }) if self.class_id(id) == string_class_id() => {
+                self.get_string_value(id)
             }
             _ => None,
         }
     }
 
     #[cold]
-    fn get_string_value(&self, fields: &InstanceFields) -> Option<&str> {
-        let vid = fields.get("value").copied().unwrap_or(0);
-        self.get_string(vid)
+    fn get_string_value(&self, id: ObjectId) -> Option<&str> {
+        let mut current = id;
+        for _ in 0..32 {
+            match self.get(current) {
+                Some(DalvikObject::String(s)) => return Some(s.as_str()),
+                Some(DalvikObject::Instance { fields, .. }) if self.class_id(current) == string_class_id() => {
+                    let vid = fields.get("value").copied().unwrap_or(0);
+                    if vid == 0 || vid == current {
+                        return None;
+                    }
+
+                    current = vid;
+                }
+
+                _ => return None,
+            }
+        }
+
+        None
     }
 }
 
@@ -4961,7 +4978,21 @@ impl Vm {
         }
         if let Ok(bytes) = std::fs::read(path) {
             let shared = SharedBytes(Arc::new(bytes));
-            self.zip_cache.insert(path.to_string(), shared.clone());
+            if shared.0.len() <= MAX_ZIP_CACHE_BYTES {
+                let mut total: usize = self.zip_cache.values().map(|cached| cached.0.len()).sum();
+                while self.zip_cache.len() >= MAX_ZIP_CACHE_ENTRIES || total + shared.0.len() > MAX_ZIP_CACHE_BYTES {
+                    let Some(evict_path) = self.zip_cache.keys().next().cloned() else {
+                        break;
+                    };
+
+                    if let Some(evicted) = self.zip_cache.remove(&evict_path) {
+                        total -= evicted.0.len();
+                    }
+                    self.zip_dirs.remove(&evict_path);
+                }
+
+                self.zip_cache.insert(path.to_string(), shared.clone());
+            }
             return Some(shared);
         }
 
@@ -4974,6 +5005,9 @@ impl Vm {
         }
 
         let parsed = self.get_zip_bytes(path).and_then(|bytes| parse_zip_dir(bytes.as_ref()).map(Arc::new));
+        if self.zip_dirs.len() >= MAX_ZIP_CACHE_ENTRIES * 2 {
+            self.zip_dirs.clear();
+        }
         self.zip_dirs.insert(path.to_string(), parsed.clone());
         parsed
     }
@@ -5017,10 +5051,10 @@ impl Vm {
         match method {
             0 => Some(comp.to_vec()),
             8 => {
-                let mut out = Vec::with_capacity(size as usize);
-                let mut dec = flate2::read::DeflateDecoder::new(comp);
+                let mut out = Vec::with_capacity((size as usize).min(MAX_ZIP_CACHE_BYTES));
+                let dec = flate2::read::DeflateDecoder::new(comp);
                 use std::io::Read;
-                dec.read_to_end(&mut out).ok()?;
+                dec.take(size.saturating_add(1)).read_to_end(&mut out).ok()?;
 
                 if out.len() as u64 == size { Some(out) } else { None }
             }
