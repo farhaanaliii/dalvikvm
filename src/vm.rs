@@ -3931,8 +3931,16 @@ impl Vm {
             }
         }
 
-        for &id in self.open_files.keys() {
+        for &id in self.monitors.keys() {
             push(id, &mut stack, &mut marked);
+        }
+        push(crate::threading::current_thread(), &mut stack, &mut marked);
+        for (id, obj) in self.heap.objects.iter().enumerate().skip(1) {
+            if let Some(DalvikObject::Instance { fields, .. }) = obj {
+                if fields.get("alive").copied().unwrap_or(0) != 0 && fields.get("started").copied().unwrap_or(0) != 0 {
+                    push(id as ObjectId, &mut stack, &mut marked);
+                }
+            }
         }
         if let Some(id) = self.caught_exception {
             push(id, &mut stack, &mut marked);

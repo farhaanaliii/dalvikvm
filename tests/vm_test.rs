@@ -297,3 +297,31 @@ fn vmsec_intern_pool_counted_against_heap() {
     let err = vm.check_heap_limit().unwrap_err();
     assert!(err.contains("java.lang.OutOfMemoryError"), "got: {}", err);
 }
+
+#[test]
+fn vmsec_live_thread_rooted_and_dropped_file_closed() {
+    let mut vm = Vm::new();
+    let target = vm.heap.alloc_string("vmsec-target");
+    let mut fields = dalvikvm::fast_hash::FastHashMap::default();
+    fields.insert("target".to_string(), target);
+    fields.insert("started".to_string(), 1);
+    fields.insert("alive".to_string(), 1);
+    let thread_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name("Lcom/example/Worker;"),
+        fields: fields.into(),
+    });
+    let dropped = vm.heap.alloc_string("vmsec-dropped");
+    vm.open_files.insert(dropped, std::fs::File::open("/dev/null").unwrap());
+    vm.open_files.insert(thread_id, std::fs::File::open("/dev/null").unwrap());
+
+    for _ in 0..9000 {
+        vm.heap.alloc_string("filler");
+    }
+    vm.collect_garbage();
+
+    assert!(vm.heap.get(thread_id).is_some(), "live Thread object must be a GC root");
+    assert!(vm.heap.get(target).is_some(), "live Thread target must stay reachable");
+    assert!(vm.heap.get(dropped).is_none(), "unrooted object must be swept");
+    assert!(!vm.open_files.contains_key(&dropped), "dropped file owner must not root itself; fd closes at sweep");
+    assert!(vm.open_files.contains_key(&thread_id));
+}
