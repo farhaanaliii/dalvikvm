@@ -220,3 +220,7 @@ Farhan Ali ([@farhaanaliii](https://github.com/farhaanaliii)) - i.farhanali.dev@
 ## License
 
 This project is licensed under the GNU General Public License v3.0 (GPL-3.0). See [LICENSE](LICENSE) for details.
+
+## Notice
+
+dalvikvm is an independent, clean-room reimplementation written from scratch in Rust. It is not affiliated with, endorsed by, or sponsored by Google LLC or the Android Open Source Project. Android, Dalvik, and ART are trademarks of Google LLC, used here only to describe compatibility. No Google or Android Open Source Project source code is included in this repository. See [NOTICE](NOTICE) for details.

@@ -1,0 +1,21 @@
+dalvikvm
+Copyright (C) 2026 Farhan Ali
+
+dalvikvm is an independent, clean-room reimplementation of a Dalvik
+bytecode runtime, written from scratch in Rust. It implements the DEX
+file format and Java class-library behavior so that existing dex
+programs can run outside Android.
+
+This project is not affiliated with, endorsed by, or sponsored by
+Google LLC or the Android Open Source Project. Android, Dalvik, and
+ART are trademarks of Google LLC. Their names are used here only to
+describe compatibility.
+
+No Google or Android Open Source Project source code is included in
+this repository. Test fixtures under tests/fixtures/ are project
+authored Java programs, with .dex files compiled from those sources
+and .expected files captured from a reference JDK, as documented in
+tests/fixtures/README.md and scripts/regenerate_fixtures.py.
+
+This project is licensed under the GNU General Public License v3.0.
+See LICENSE for details.
