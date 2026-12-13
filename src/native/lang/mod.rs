@@ -213,6 +213,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let new_id = ctx.vm.heap.alloc(cloned);
             ctx.vm.heap.clone_slots(this_id, new_id);
 
+            if ctx.vm.heap.has_object_flag(new_id, crate::vm::WEAK_REF_FLAG | crate::vm::SOFT_REF_FLAG) {
+                // clone_slots copies the reference flag and the
+                // referent field, so the clone is a live weak/soft
+                // reference. Register it, or GC never clears it and
+                // get() returns a dead, possibly reused, id.
+                ctx.vm.weak_refs.push(new_id);
+            }
+
             if builder_value != 0 {
                 let text = ctx.vm.heap.get_string(builder_value).unwrap_or("").to_string();
                 let copy_id = ctx.vm.heap.alloc_string(&text);
@@ -239,8 +247,16 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 fields.insert("enqueued".to_string(), 0);
             }
 
-            ctx.vm.heap.set_object_flag(this_id, 8);
-            if !ctx.vm.weak_refs.contains(&this_id) {
+            // The flag doubles as the registration marker: checking
+            // it is O(1), where scanning weak_refs per construction
+            // made creating n references O(n^2).
+            let flag = if ctx.class == "java/lang/ref/SoftReference" {
+                crate::vm::SOFT_REF_FLAG
+            } else {
+                crate::vm::WEAK_REF_FLAG
+            };
+            if !ctx.vm.heap.has_object_flag(this_id, flag) {
+                ctx.vm.heap.set_object_flag(this_id, flag);
                 ctx.vm.weak_refs.push(this_id);
             }
 
@@ -298,8 +314,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                // Manual enqueue does not clear the referent; only
+                // GC clearing does. The reference stays registered
+                // so a later collection still clears it.
                 fields.insert("enqueued".to_string(), 1);
-                fields.insert("referent".to_string(), 0);
             }
 
             Some(ctx.ok_bool(true))
@@ -337,6 +355,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         fields.insert(format!("queue_{}", i - 1), next);
                     }
 
+                    // Drop the duplicated tail slot, or it keeps
+                    // rooting the last polled reference forever.
+                    fields.remove(&format!("queue_{}", count - 1));
                     fields.insert("queue_count".to_string(), count - 1);
                 }
             }

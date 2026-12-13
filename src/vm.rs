@@ -1437,6 +1437,8 @@ pub enum DalvikObject {
 }
 
 pub const DEFAULT_MAX_HEAP_BYTES: usize = 256 * 1024 * 1024;
+pub const WEAK_REF_FLAG: u8 = 8;
+pub const SOFT_REF_FLAG: u8 = 16;
 pub const MAX_ZIP_CACHE_ENTRIES: usize = 32;
 pub const MAX_ZIP_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -3998,11 +4000,15 @@ impl Vm {
             }
         }
 
+        // Soft references keep their referent alive until the heap is
+        // under pressure, matching Java: they are cleared before an
+        // OutOfMemoryError, not on every collection like weak refs.
+        let soft_pressure = self.heap.allocated_bytes > self.effective_max_heap_bytes();
         while let Some(id) = stack.pop() {
             if let Some(obj) = &self.heap.objects[id as usize] {
                 match obj {
                     DalvikObject::Instance { fields, .. } => {
-                        let weak_referent = if self.heap.has_object_flag(id, 8) {
+                        let weak_referent = if self.heap.has_object_flag(id, WEAK_REF_FLAG) || (soft_pressure && self.heap.has_object_flag(id, SOFT_REF_FLAG)) {
                             fields.get("referent").copied().unwrap_or(0)
                         } else {
                             0
@@ -4016,14 +4022,17 @@ impl Vm {
                             push(child, &mut stack, &mut marked);
                         }
 
-                        if weak_referent != 0 {
-                            for &child in &*fields.declared {
-                                if child != weak_referent {
-                                    push(child, &mut stack, &mut marked);
-                                }
-                            }
+                        // Only the declared slot actually named
+                        // "referent" is weak. Any other declared field
+                        // is a strong reference even when it happens to
+                        // hold the same object as the referent.
+                        let referent_slot = if weak_referent != 0 {
+                            fields.layout.and_then(|layout| layout.name_slots.get("referent").copied()).map(|slot| slot as usize)
                         } else {
-                            for &child in &*fields.declared {
+                            None
+                        };
+                        for (slot, &child) in fields.declared.iter().enumerate() {
+                            if Some(slot) != referent_slot {
                                 push(child, &mut stack, &mut marked);
                             }
                         }
@@ -4072,7 +4081,6 @@ impl Vm {
                 continue;
             }
 
-            self.weak_refs.push(ref_id);
             let (referent, queue, enqueued) = match self.heap.get(ref_id) {
                 Some(DalvikObject::Instance { fields, .. }) => (
                     fields.get("referent").copied().unwrap_or(0),
@@ -4082,7 +4090,14 @@ impl Vm {
                 _ => (0, 0, 0),
             };
 
-            if referent == 0 || marked.get(referent as usize).copied().unwrap_or(false) {
+            if referent == 0 {
+                // Cleared already, by guest code or an earlier
+                // collection. Nothing left to watch; drop the
+                // registration instead of retaining it forever.
+                continue;
+            }
+            if marked.get(referent as usize).copied().unwrap_or(false) {
+                self.weak_refs.push(ref_id);
                 continue;
             }
             if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(ref_id) {
