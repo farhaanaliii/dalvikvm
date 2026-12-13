@@ -28,7 +28,7 @@ deep where those programs needed it and thin elsewhere:
 - `java.security` and `javax.crypto`: message digests, HMAC, AES,
   RSA verification, X.509 parsing, SecureRandom, Base64.
 - `java.util.concurrent`: atomics, CountDownLatch,
-  ConcurrentLinkedQueue.
+  ConcurrentLinkedQueue, ReentrantLock with Condition.
 - `android.util.Log`: the logging calls, routed to plain output.
 
 ## How it is tested

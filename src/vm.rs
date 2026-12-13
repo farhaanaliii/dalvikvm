@@ -4614,7 +4614,7 @@ impl Vm {
     // interrupt that arrives before the signal wins and throws
     // after reacquisition with the flag cleared; an interrupt after
     // the signal leaves the flag set and the await returns normally.
-    pub fn condition_await(&mut self, condition_id: ObjectId, timeout: Option<std::time::Duration>, interruptible: bool) -> Result<ConditionOutcome, String> {
+    pub(crate) fn condition_await(&mut self, condition_id: ObjectId, timeout: Option<std::time::Duration>, interruptible: bool) -> Result<ConditionOutcome, String> {
         let lock_id = match self.condition_lock_id(condition_id) {
             Some(lock_id) => lock_id,
             None => return Err("java.lang.IllegalMonitorStateException: current thread is not owner".to_string()),
