@@ -121,3 +121,121 @@ fn test_predecode_max_reg_clamped_to_registers_size() {
 
     assert!(pre.max_reg <= 4, "payload words must not size frames, got max_reg {}", pre.max_reg);
 }
+
+// Malformed dex regression corpus: mutated header/table/annotation bytes
+// must return Err, never panic or attempt a giant allocation.
+
+fn dexsec_put_u32(bytes: &mut [u8], offset: usize, value: u32) {
+    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn dexsec_fix_checksum(bytes: &mut [u8]) {
+    let checksum = dalvikvm::dex::adler32(&bytes[12..]);
+    dexsec_put_u32(bytes, 8, checksum);
+}
+
+fn dexsec_minimal_dex() -> Vec<u8> {
+    let mut bytes = vec![0u8; 1024];
+    bytes[0..8].copy_from_slice(b"dex\n035\0");
+    dexsec_put_u32(&mut bytes, 32, 1024);
+    dexsec_put_u32(&mut bytes, 36, 112);
+    dexsec_put_u32(&mut bytes, 40, 0x1234_5678);
+    dexsec_put_u32(&mut bytes, 56, 1);
+    dexsec_put_u32(&mut bytes, 60, 112);
+    dexsec_put_u32(&mut bytes, 64, 1);
+    dexsec_put_u32(&mut bytes, 68, 116);
+    dexsec_put_u32(&mut bytes, 96, 1);
+    dexsec_put_u32(&mut bytes, 100, 120);
+    dexsec_put_u32(&mut bytes, 112, 152);
+    dexsec_put_u32(&mut bytes, 116, 0);
+    dexsec_put_u32(&mut bytes, 120, 0);
+    dexsec_put_u32(&mut bytes, 124, 1);
+    dexsec_put_u32(&mut bytes, 128, 0xffff_ffff);
+    dexsec_put_u32(&mut bytes, 136, 0xffff_ffff);
+    bytes[152..157].copy_from_slice(&[3, b'L', b'A', b';', 0]);
+    dexsec_fix_checksum(&mut bytes);
+    bytes
+}
+
+fn dexsec_with_annotation_value(value: &[u8]) -> Vec<u8> {
+    let mut bytes = dexsec_minimal_dex();
+    dexsec_put_u32(&mut bytes, 140, 160);
+    dexsec_put_u32(&mut bytes, 160, 176);
+    dexsec_put_u32(&mut bytes, 176, 1);
+    dexsec_put_u32(&mut bytes, 180, 184);
+    bytes[184] = 0;
+    bytes[185] = 0;
+    bytes[186] = 1;
+    bytes[187] = 0;
+    bytes[188..188 + value.len()].copy_from_slice(value);
+    dexsec_fix_checksum(&mut bytes);
+    bytes
+}
+
+#[test]
+fn dexsec_minimal_dex_parses() {
+    assert!(dalvikvm::dex::DexFile::parse(&dexsec_minimal_dex()).is_ok());
+}
+
+#[test]
+fn dexsec_string_ids_huge_count_rejected() {
+    let mut bytes = dexsec_minimal_dex();
+    dexsec_put_u32(&mut bytes, 56, 0xffff_ffff);
+    dexsec_fix_checksum(&mut bytes);
+    assert!(dalvikvm::dex::DexFile::parse(&bytes).is_err());
+}
+
+#[test]
+fn dexsec_class_defs_huge_count_rejected() {
+    let mut bytes = dexsec_minimal_dex();
+    dexsec_put_u32(&mut bytes, 96, 0xffff_ffff);
+    dexsec_fix_checksum(&mut bytes);
+    assert!(dalvikvm::dex::DexFile::parse(&bytes).is_err());
+}
+
+#[test]
+fn dexsec_bad_class_idx_rejected() {
+    let mut bytes = dexsec_minimal_dex();
+    dexsec_put_u32(&mut bytes, 120, 999);
+    dexsec_fix_checksum(&mut bytes);
+    assert!(dalvikvm::dex::DexFile::parse(&bytes).is_err());
+}
+
+#[test]
+fn dexsec_duplicate_class_def_rejected() {
+    let mut bytes = dexsec_minimal_dex();
+    dexsec_put_u32(&mut bytes, 96, 2);
+    let first_def: Vec<u8> = bytes[120..152].to_vec();
+    bytes[152..184].copy_from_slice(&first_def);
+    bytes[184..189].copy_from_slice(&[3, b'L', b'A', b';', 0]);
+    dexsec_put_u32(&mut bytes, 112, 184);
+    dexsec_fix_checksum(&mut bytes);
+    assert!(dalvikvm::dex::DexFile::parse(&bytes).is_err());
+}
+
+#[test]
+fn dexsec_nested_annotation_depth_rejected() {
+    let mut value = Vec::new();
+    for _ in 0..300 {
+        value.push(0x1c);
+        value.push(1);
+    }
+
+    value.push(0x1e);
+    let bytes = dexsec_with_annotation_value(&value);
+    assert!(dalvikvm::dex::DexFile::parse(&bytes).is_err());
+}
+
+#[test]
+fn dexsec_encoded_annotation_width_rejected() {
+    let value = [0xe4, 1, 2, 3, 4, 5, 6, 7, 8];
+    let bytes = dexsec_with_annotation_value(&value);
+    assert!(dalvikvm::dex::DexFile::parse(&bytes).is_err());
+}
+
+#[test]
+fn dexsec_encoded_array_huge_count_rejected() {
+    let value = [0x1c, 0xff, 0xff, 0xff, 0xff, 0x0f];
+    let bytes = dexsec_with_annotation_value(&value);
+    assert!(dalvikvm::dex::DexFile::parse(&bytes).is_err());
+}
