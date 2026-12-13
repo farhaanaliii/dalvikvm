@@ -1,7 +1,8 @@
 use std::collections::HashMap;
+use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -9,9 +10,68 @@ use crate::native::common::{to_i8_vec, to_u8_vec};
 use crate::native::context::NativeContext;
 use crate::vm::{ArrayData, DalvikObject, Vm};
 
-static NEXT_HANDLE: AtomicU32 = AtomicU32::new(1);
-static SOCKETS: LazyLock<Mutex<HashMap<u32, Arc<Mutex<TcpStream>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-static LISTENERS: LazyLock<Mutex<HashMap<u32, Arc<Mutex<TcpListener>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+// Handles live in guest-visible fields, so they must be unguessable
+// tokens, not sequential ids a guest in another Vm can forge. Each
+// entry also records its owning Vm; lookups through a different Vm
+// miss. The owner key is the Vm address: if a Vm is dropped with
+// sockets still open and a new Vm lands on the same address, the
+// random token is still required to reach the entry.
+static HANDLE_COUNTER: AtomicU64 = AtomicU64::new(1);
+static SOCKETS: LazyLock<Mutex<HashMap<u32, (usize, Arc<Mutex<TcpStream>>)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static LISTENERS: LazyLock<Mutex<HashMap<u32, (usize, Arc<Mutex<TcpListener>>)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn next_handle() -> u32 {
+    loop {
+        let counter = HANDLE_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u64(counter);
+        hasher.write_u32(std::process::id());
+        let handle = (hasher.finish() >> 32) as u32 ^ hasher.finish() as u32;
+        if handle == 0 {
+            continue;
+        }
+
+        let in_sockets = SOCKETS.lock().map(|map| map.contains_key(&handle)).unwrap_or(false);
+        let in_listeners = LISTENERS.lock().map(|map| map.contains_key(&handle)).unwrap_or(false);
+        if !in_sockets && !in_listeners {
+            return handle;
+        }
+    }
+}
+
+fn vm_key(vm: &Vm) -> usize {
+    vm as *const Vm as usize
+}
+
+fn lookup_socket(vm: &Vm, handle: u32) -> Option<Arc<Mutex<TcpStream>>> {
+    let guard = SOCKETS.lock().ok()?;
+    match guard.get(&handle) {
+        Some((owner, stream)) if *owner == vm_key(vm) => Some(stream.clone()),
+        _ => None,
+    }
+}
+
+fn lookup_listener(vm: &Vm, handle: u32) -> Option<Arc<Mutex<TcpListener>>> {
+    let guard = LISTENERS.lock().ok()?;
+    match guard.get(&handle) {
+        Some((owner, listener)) if *owner == vm_key(vm) => Some(listener.clone()),
+        _ => None,
+    }
+}
+
+fn close_socket_handle_for(vm: &Vm, handle: u32) {
+    if let Ok(mut map) = SOCKETS.lock() {
+        if map.get(&handle).map_or(false, |(owner, _)| *owner == vm_key(vm)) {
+            map.remove(&handle);
+        }
+    }
+
+    if let Ok(mut map) = LISTENERS.lock() {
+        if map.get(&handle).map_or(false, |(owner, _)| *owner == vm_key(vm)) {
+            map.remove(&handle);
+        }
+    }
+}
 
 pub fn close_socket_handle(handle: u32) {
     if let Ok(mut map) = SOCKETS.lock() {
@@ -26,7 +86,7 @@ pub fn close_socket_handle(handle: u32) {
 pub fn flush_socket_stream(handle: u32) -> Result<(), String> {
     let s = {
         let guard = SOCKETS.lock().map_err(|e| e.to_string())?;
-        guard.get(&handle).cloned()
+        guard.get(&handle).map(|(_, stream)| stream.clone())
     };
 
     if let Some(stream_arc) = s {
@@ -42,12 +102,7 @@ pub fn read_socket_stream(
     handle: u32,
     args: &[u32],
 ) -> Result<Option<u64>, String> {
-    let s = {
-        let guard = SOCKETS.lock().map_err(|e| e.to_string())?;
-        guard.get(&handle).cloned()
-    };
-
-    let stream_arc = match s {
+    let stream_arc = match lookup_socket(vm, handle) {
         Some(st) => st,
         None => return Err("java.net.SocketException: Socket is closed".to_string()),
     };
@@ -99,12 +154,7 @@ pub fn write_socket_stream(
     handle: u32,
     args: &[u32],
 ) -> Result<Option<u64>, String> {
-    let s = {
-        let guard = SOCKETS.lock().map_err(|e| e.to_string())?;
-        guard.get(&handle).cloned()
-    };
-
-    let stream_arc = match s {
+    let stream_arc = match lookup_socket(vm, handle) {
         Some(st) => st,
         None => return Err("java.net.SocketException: Socket is closed".to_string()),
     };
@@ -1722,10 +1772,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 };
 
                 let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
-                let handle = NEXT_HANDLE.fetch_add(1, Ordering::SeqCst);
+                let handle = next_handle();
 
                 if let Ok(mut map) = LISTENERS.lock() {
-                    map.insert(handle, Arc::new(Mutex::new(listener)));
+                    map.insert(handle, (vm_key(ctx.vm), Arc::new(Mutex::new(listener))));
                 }
 
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -1762,10 +1812,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
-            let handle = NEXT_HANDLE.fetch_add(1, Ordering::SeqCst);
+            let handle = next_handle();
 
             if let Ok(mut map) = LISTENERS.lock() {
-                map.insert(handle, Arc::new(Mutex::new(listener)));
+                map.insert(handle, (vm_key(ctx.vm), Arc::new(Mutex::new(listener))));
             }
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -1784,14 +1834,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => 0,
             };
 
-            let listener_arc = {
-                let guard = match LISTENERS.lock() {
-                    Ok(g) => g,
-                    Err(e) => return Some(Err(e.to_string())),
-                };
-
-                guard.get(&handle).cloned()
-            };
+            let listener_arc = lookup_listener(ctx.vm, handle);
 
             let listener_arc = match listener_arc {
                 Some(l) => l,
@@ -1811,10 +1854,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             let local_port = stream.local_addr().map(|a| a.port()).unwrap_or(0);
-            let s_handle = NEXT_HANDLE.fetch_add(1, Ordering::SeqCst);
+            let s_handle = next_handle();
 
             if let Ok(mut map) = SOCKETS.lock() {
-                map.insert(s_handle, Arc::new(Mutex::new(stream)));
+                map.insert(s_handle, (vm_key(ctx.vm), Arc::new(Mutex::new(stream))));
             }
 
             let mut sf = crate::fast_hash::FastHashMap::default();
@@ -1840,7 +1883,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => 0,
             };
 
-            close_socket_handle(handle);
+            close_socket_handle_for(ctx.vm, handle);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("closed".to_string(), 1);
                 fields.insert("bound".to_string(), 0);
@@ -1909,10 +1952,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 };
 
                 let local_port = stream.local_addr().map(|a| a.port()).unwrap_or(0);
-                let handle = NEXT_HANDLE.fetch_add(1, Ordering::SeqCst);
+                let handle = next_handle();
 
                 if let Ok(mut map) = SOCKETS.lock() {
-                    map.insert(handle, Arc::new(Mutex::new(stream)));
+                    map.insert(handle, (vm_key(ctx.vm), Arc::new(Mutex::new(stream))));
                 }
 
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -1984,10 +2027,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             let local_port = stream.local_addr().map(|a| a.port()).unwrap_or(0);
-            let handle = NEXT_HANDLE.fetch_add(1, Ordering::SeqCst);
+            let handle = next_handle();
 
             if let Ok(mut map) = SOCKETS.lock() {
-                map.insert(handle, Arc::new(Mutex::new(stream)));
+                map.insert(handle, (vm_key(ctx.vm), Arc::new(Mutex::new(stream))));
             }
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -2047,7 +2090,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => 0,
             };
 
-            close_socket_handle(handle);
+            close_socket_handle_for(ctx.vm, handle);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("closed".to_string(), 1);
                 fields.insert("connected".to_string(), 0);
@@ -2116,14 +2159,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => 0,
             };
 
-            let stream_arc = {
-                let guard = match SOCKETS.lock() {
-                    Ok(g) => g,
-                    Err(e) => return Some(Err(e.to_string())),
-                };
-
-                guard.get(&handle).cloned()
-            };
+            let stream_arc = lookup_socket(ctx.vm, handle);
 
             if let Some(st) = stream_arc {
                 let stream = match st.lock() {
@@ -2146,14 +2182,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => 0,
             };
 
-            let stream_arc = {
-                let guard = match SOCKETS.lock() {
-                    Ok(g) => g,
-                    Err(e) => return Some(Err(e.to_string())),
-                };
-
-                guard.get(&handle).cloned()
-            };
+            let stream_arc = lookup_socket(ctx.vm, handle);
 
             if let Some(st) = stream_arc {
                 let stream = match st.lock() {
@@ -2185,7 +2214,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => 0,
             };
 
-            close_socket_handle(handle);
+            close_socket_handle_for(ctx.vm, handle);
             Some(ctx.ok_void())
         }
 
@@ -2207,7 +2236,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => 0,
             };
 
-            Some(flush_socket_stream(handle).map(|_| None))
+            Some(match lookup_socket(ctx.vm, handle) {
+                Some(stream_arc) => stream_arc.lock().map_err(|e| e.to_string()).and_then(|mut stream| stream.flush().map_err(|e| format!("java.io.IOException: {}", e))).map(|_| None),
+                None => Ok(None),
+            })
         }
 
         ("java/net/SocketOutputStream", "close") => {
@@ -2217,7 +2249,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => 0,
             };
 
-            close_socket_handle(handle);
+            close_socket_handle_for(ctx.vm, handle);
             Some(ctx.ok_void())
         }
 
