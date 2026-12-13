@@ -12,8 +12,9 @@
 //!   `threading::join_all_threads` before dropping the `Vm`; dropping
 //!   it while a guest thread runs is a use-after-free. After a guest
 //!   thread panics, do not reuse the `Vm`.
-//! - Do not share one parsed dex across multiple `Vm` instances;
-//!   per-dex caches are not keyed by `Vm`.
+//! - One parsed dex may be shared across `Vm` instances: per-dex
+//!   caches that hold Vm-local ids or slots are owner-keyed and
+//!   re-resolve when a different `Vm` reads them.
 
 #![warn(clippy::undocumented_unsafe_blocks)]
 

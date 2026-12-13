@@ -585,6 +585,70 @@ fn alloc_inet_address(vm: &mut Vm, host: &str, ip: IpAddr) -> u32 {
     })
 }
 
+
+// Address classification per java.net.InetAddress/Inet4Address/
+// Inet6Address. A receiver with no parseable address is forged
+// state, not a real InetAddress: the local/site/link checks fail
+// closed so SSRF guards built on them reject it.
+fn inet_receiver_ip(ctx: &NativeContext) -> Option<IpAddr> {
+    let this_id = ctx.this();
+    let ip_str = match ctx.vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => {
+            let ip_id = fields.get("ip").copied().unwrap_or(0);
+            ctx.vm.heap.get_string(ip_id).unwrap_or("").to_string()
+        }
+
+        _ => return None,
+    };
+
+    ip_str.parse::<IpAddr>().ok()
+}
+
+fn inet_classify(ip: Option<IpAddr>, method: &str) -> bool {
+    let Some(ip) = ip else {
+        return matches!(method, "isAnyLocalAddress" | "isLoopbackAddress" | "isLinkLocalAddress" | "isSiteLocalAddress");
+    };
+
+    let v4 = match ip {
+        IpAddr::V4(v4) => Some(v4),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped(),
+    };
+
+    if let Some(v4) = v4 {
+        let o = v4.octets();
+        return match method {
+            "isAnyLocalAddress" => v4.is_unspecified(),
+            "isLoopbackAddress" => o[0] == 127,
+            "isLinkLocalAddress" => o[0] == 169 && o[1] == 254,
+            "isSiteLocalAddress" => o[0] == 10 || (o[0] == 172 && (16..=31).contains(&o[1])) || (o[0] == 192 && o[1] == 168),
+            "isMulticastAddress" => (224..=239).contains(&o[0]),
+            "isMCNodeLocal" => false,
+            "isMCLinkLocal" => o[0] == 224 && o[1] == 0 && o[2] == 0,
+            "isMCSiteLocal" => o[0] == 239 && o[1] == 255,
+            "isMCOrgLocal" => o[0] == 239 && o[1] >= 192,
+            "isMCGlobal" => (224..=239).contains(&o[0]) && !(o[0] == 224 && o[1] == 0 && o[2] == 0) && !(o[0] == 239 && o[1] >= 192),
+            _ => false,
+        };
+    }
+
+    let IpAddr::V6(v6) = ip else { return false };
+    let seg = v6.segments();
+    let scope = (v6.octets()[1] & 0x0f) as u16;
+    match method {
+        "isAnyLocalAddress" => v6.is_unspecified(),
+        "isLoopbackAddress" => v6.is_loopback(),
+        "isLinkLocalAddress" => (seg[0] & 0xffc0) == 0xfe80,
+        "isSiteLocalAddress" => (seg[0] & 0xffc0) == 0xfec0,
+        "isMulticastAddress" => seg[0] >> 8 == 0xff,
+        "isMCNodeLocal" => seg[0] >> 8 == 0xff && scope == 1,
+        "isMCLinkLocal" => seg[0] >> 8 == 0xff && scope == 2,
+        "isMCSiteLocal" => seg[0] >> 8 == 0xff && scope == 5,
+        "isMCOrgLocal" => seg[0] >> 8 == 0xff && scope == 8,
+        "isMCGlobal" => seg[0] >> 8 == 0xff && scope == 0xe,
+        _ => false,
+    }
+}
+
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     let clean = crate::native::common::clean_class_name(ctx.class);
     match (clean, ctx.method) {
@@ -725,21 +789,37 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(addr_id as u64))
         }
 
-        ("java/net/InetAddress", "isLoopbackAddress")
+        ("java/net/InetAddress", "isAnyLocalAddress")
+        | ("java/net/Inet4Address", "isAnyLocalAddress")
+        | ("java/net/Inet6Address", "isAnyLocalAddress")
+        | ("java/net/InetAddress", "isLoopbackAddress")
         | ("java/net/Inet4Address", "isLoopbackAddress")
-        | ("java/net/Inet6Address", "isLoopbackAddress") => {
-            let this_id = ctx.this();
-            let is_lb = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let ip_id = fields.get("ip").copied().unwrap_or(0);
-                    let ip_str = ctx.vm.heap.get_string(ip_id).unwrap_or("");
-
-                    ip_str == "127.0.0.1" || ip_str == "::1" || ip_str.starts_with("127.")
-                }
-                _ => false,
-            };
-
-            Some(ctx.ok_bool(is_lb))
+        | ("java/net/Inet6Address", "isLoopbackAddress")
+        | ("java/net/InetAddress", "isLinkLocalAddress")
+        | ("java/net/Inet4Address", "isLinkLocalAddress")
+        | ("java/net/Inet6Address", "isLinkLocalAddress")
+        | ("java/net/InetAddress", "isSiteLocalAddress")
+        | ("java/net/Inet4Address", "isSiteLocalAddress")
+        | ("java/net/Inet6Address", "isSiteLocalAddress")
+        | ("java/net/InetAddress", "isMulticastAddress")
+        | ("java/net/Inet4Address", "isMulticastAddress")
+        | ("java/net/Inet6Address", "isMulticastAddress")
+        | ("java/net/InetAddress", "isMCGlobal")
+        | ("java/net/Inet4Address", "isMCGlobal")
+        | ("java/net/Inet6Address", "isMCGlobal")
+        | ("java/net/InetAddress", "isMCNodeLocal")
+        | ("java/net/Inet4Address", "isMCNodeLocal")
+        | ("java/net/Inet6Address", "isMCNodeLocal")
+        | ("java/net/InetAddress", "isMCLinkLocal")
+        | ("java/net/Inet4Address", "isMCLinkLocal")
+        | ("java/net/Inet6Address", "isMCLinkLocal")
+        | ("java/net/InetAddress", "isMCSiteLocal")
+        | ("java/net/Inet4Address", "isMCSiteLocal")
+        | ("java/net/Inet6Address", "isMCSiteLocal")
+        | ("java/net/InetAddress", "isMCOrgLocal")
+        | ("java/net/Inet4Address", "isMCOrgLocal")
+        | ("java/net/Inet6Address", "isMCOrgLocal") => {
+            Some(ctx.ok_bool(inet_classify(inet_receiver_ip(ctx), ctx.method)))
         }
 
         ("java/net/InetAddress", "toString")
