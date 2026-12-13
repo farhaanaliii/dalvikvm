@@ -22,6 +22,7 @@ fn test_unimplemented_native_tracking_and_deduplication() {
     assert_eq!(info.class_name, "java.lang.NonExistentClass");
     assert_eq!(info.method_name, "missingMethod");
     assert_eq!(info.signature, "()I");
+
     assert_eq!(info.count, 1);
 
     for _ in 0..4 {
@@ -59,5 +60,6 @@ fn test_unimplemented_native_void_return() {
     let key = "java.util.MissingCollection.doNothing()V";
     let info = vm.unimplemented_natives.get(key).expect("entry must exist");
     assert_eq!(info.count, 1);
+
     assert_eq!(info.signature, "()V");
 }

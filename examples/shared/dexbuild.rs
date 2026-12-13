@@ -166,6 +166,7 @@ fn insn35c(opcode: u8, regs: &[u8], method_idx: u16) -> [u16; 3] {
     }
 
     let fifth = if regs.len() == 5 { regs[4] as u16 } else { 0 };
+
     [opcode as u16 | fifth << 8 | (regs.len() as u16) << 12, method_idx, word2]
 }
 
@@ -326,6 +327,7 @@ fn assemble(tables: &mut Tables, class_idx: u16, superclass_idx: u16, codes: &[(
     let class_data_off = data_at(&data);
     let mut sorted_codes: Vec<&(u16, &CodeItem)> = codes.iter().collect();
     sorted_codes.sort_by_key(|(idx, _)| *idx);
+
     data.extend_from_slice(&uleb128(0));
     data.extend_from_slice(&uleb128(0));
     data.extend_from_slice(&uleb128(sorted_codes.len() as u32));
@@ -360,6 +362,7 @@ fn assemble(tables: &mut Tables, class_idx: u16, superclass_idx: u16, codes: &[(
         (0x2001, codes.len() as u32, first_code_off),
     ];
     map_entries.sort_by_key(|(_, _, off)| *off);
+
     push_u32(&mut data, map_entries.len() as u32);
 
     for (kind, size, off) in &map_entries {

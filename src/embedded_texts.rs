@@ -27,6 +27,7 @@ help                  Show this usage page and exit
 
 "####;
 
+
 pub const APKSIGNER_HELP_LINEAGE: &str = r####"USAGE: apksigner lineage [options]
 
 This modifies the capabilities of one or more signers in the provided SigningCertificateLineage.
@@ -217,6 +218,7 @@ $ apksigner lineage --in /path/to/existing/lineage --out /path/to/new/file \
 $ apksigner lineage --in /path/to/existing/lineage_or_apk --print-certs -v
 
 "####;
+
 
 pub const APKSIGNER_HELP_ROTATE: &str = r####"USAGE: apksigner rotate [options]
 
@@ -435,6 +437,7 @@ $ apksigner rotate --out /path/to/new/file --old-signer --ks release.jks \
     --set-installed-data true --set-shared-uid true --set-permission true --set-rollback false \
     --set-auth true --new-signer --ks release2.jks
 "####;
+
 
 pub const APKSIGNER_HELP_SIGN: &str = r####"USAGE: apksigner sign [options] apk
 
@@ -747,6 +750,7 @@ $ apksigner sign --ks release.jks --pass-encoding utf-8 app.apk
 $ apksigner sign --ks release.jks --next-signer --ks release2.jks \
     --lineage /path/to/signing/history/lineage app.apk
 "####;
+
 
 pub const APKSIGNER_HELP_VERIFY: &str = r####"USAGE: apksigner verify [options] apk
 
