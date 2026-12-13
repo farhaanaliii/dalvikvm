@@ -71,6 +71,11 @@ original single-dash options):
   --report-unimplemented  report unimplemented native methods as they
                           are hit, plus a summary on exit
                           (same as DALVIKVM_REPORT_UNIMPLEMENTED=1)
+  --max-steps=<n>         abort guest execution after roughly n
+                          interpreter steps (checked every 1024
+                          backward branches or invokes). Default is
+                          unlimited. For untrusted dex that might
+                          loop forever.
 
 Accepted and ignored, so Android launch scripts keep working. This VM
 is an interpreter with no JIT, no oat files, and no agents, so these
@@ -266,6 +271,16 @@ fn load_dex_from_path(path_str: &str, verbose: bool) -> Result<Vec<Arc<DexFile>>
 }
 
 fn main() {
+    // A budget abort is an expected outcome with its own message
+    // below, not a crash; keep the default panic report for
+    // everything else.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if info.payload().downcast_ref::<dalvikvm::vm::ExecutionBudgetExceeded>().is_none() {
+            default_hook(info);
+        }
+    }));
+
     // Guest calls recurse through the host stack, and the VM call-depth
     // limit is only meaningful if the host stack can hold that many
     // interpreter frames. The OS main-thread stack is not guaranteed to
@@ -320,6 +335,11 @@ fn run() -> i32 {
             vm.profiling = true;
         } else if arg == "--report-unimplemented" {
             vm.report_unimplemented = true;
+        } else if let Some(steps) = arg.strip_prefix("--max-steps=") {
+            match steps.parse::<u64>() {
+                Ok(n) if n > 0 => vm.set_execution_budget(Some(n)),
+                _ => cli_error(&format!("{}: not a valid step limit", arg)),
+            }
         } else if arg == "-showversion" {
             show_version = true;
         } else if arg == "-cp" || arg == "-classpath" {
@@ -487,16 +507,22 @@ fn run() -> i32 {
         }
     };
 
-    let _ = dalvikvm::interp::ensure_class_initialized(&mut vm, &target_desc);
-    if let Err(err) = execute_method(
-        &mut vm,
-        &dex,
-        &target_desc,
-        "main",
-        &proto,
-        &code,
-        &[args_arr_id],
-    ) {
+    let run_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = dalvikvm::interp::ensure_class_initialized(&mut vm, &target_desc);
+        execute_method(&mut vm, &dex, &target_desc, "main", &proto, &code, &[args_arr_id])
+    }));
+    let run_result = match run_result {
+        Ok(result) => result,
+        Err(payload) => match payload.downcast::<dalvikvm::vm::ExecutionBudgetExceeded>() {
+            Ok(exceeded) => {
+                eprintln!("dalvikvm: {}", exceeded);
+                process::exit(1);
+            }
+            Err(payload) => std::panic::resume_unwind(payload),
+        },
+    };
+
+    if let Err(err) = run_result {
         if err.starts_with("Exception in thread \"main\"") {
             eprintln!("{}", err);
         } else {

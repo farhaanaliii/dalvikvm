@@ -77,6 +77,29 @@ fn normalize_resource_path(path: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
+fn guest_exit(ctx: &mut NativeContext, code: i32) -> Option<Result<Option<u64>, String>> {
+    use std::io::Write;
+
+    if ctx.vm.exit_behavior == crate::vm::ExitBehavior::Throw {
+        ctx.vm.requested_exit_code = Some(code);
+        return Some(Err(format!("java.lang.SecurityException: exit({}) blocked by embedder exit behavior", code)));
+    }
+
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    if code != 0 {
+        eprintln!("[dalvikvm] System.exit({}) called from:\n{}", code, ctx.vm.format_stack_trace());
+        if let Some(ex_id) = ctx.vm.caught_exception {
+            eprintln!("[dalvikvm] Last caught exception:");
+            eprint!("{}", ctx.vm.format_exception(ex_id));
+        }
+    }
+
+    ctx.vm.print_unimplemented_natives_summary();
+    ctx.vm.print_profile();
+    std::process::exit(code);
+}
+
 pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
     let clean = clean_class_name(ctx.class);
 
@@ -203,6 +226,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let new_id = ctx.vm.heap.alloc(cloned);
             ctx.vm.heap.clone_slots(this_id, new_id);
 
+            if ctx.vm.heap.has_object_flag(new_id, crate::vm::WEAK_REF_FLAG | crate::vm::SOFT_REF_FLAG) {
+                // clone_slots copies the reference flag and the
+                // referent field, so the clone is a live weak/soft
+                // reference. Register it, or GC never clears it and
+                // get() returns a dead, possibly reused, id.
+                ctx.vm.weak_refs.push(new_id);
+            }
+
             if builder_value != 0 {
                 let text = ctx.vm.heap.get_string(builder_value).unwrap_or("").to_string();
                 let copy_id = ctx.vm.heap.alloc_string(&text);
@@ -229,8 +260,16 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 fields.insert("enqueued".to_string(), 0);
             }
 
-            ctx.vm.heap.set_object_flag(this_id, 8);
-            if !ctx.vm.weak_refs.contains(&this_id) {
+            // The flag doubles as the registration marker: checking
+            // it is O(1), where scanning weak_refs per construction
+            // made creating n references O(n^2).
+            let flag = if ctx.class == "java/lang/ref/SoftReference" {
+                crate::vm::SOFT_REF_FLAG
+            } else {
+                crate::vm::WEAK_REF_FLAG
+            };
+            if !ctx.vm.heap.has_object_flag(this_id, flag) {
+                ctx.vm.heap.set_object_flag(this_id, flag);
                 ctx.vm.weak_refs.push(this_id);
             }
 
@@ -288,8 +327,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                // Manual enqueue does not clear the referent; only
+                // GC clearing does. The reference stays registered
+                // so a later collection still clears it.
                 fields.insert("enqueued".to_string(), 1);
-                fields.insert("referent".to_string(), 0);
             }
 
             Some(ctx.ok_bool(true))
@@ -327,6 +368,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         fields.insert(format!("queue_{}", i - 1), next);
                     }
 
+                    // Drop the duplicated tail slot, or it keeps
+                    // rooting the last polled reference forever.
+                    fields.remove(&format!("queue_{}", count - 1));
                     fields.insert("queue_count".to_string(), count - 1);
                 }
             }
@@ -1668,24 +1712,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/System", "exit") => {
-            use std::io::Write;
-            let _ = std::io::stdout().flush();
-            let _ = std::io::stderr().flush();
-            let code = ctx.arg_i32(0);
+        ("java/lang/System", "exit") => guest_exit(ctx, ctx.arg_i32(0)),
 
-            if code != 0 {
-                eprintln!("[dalvikvm] System.exit({}) called from:\n{}", code, ctx.vm.format_stack_trace());
-                if let Some(ex_id) = ctx.vm.caught_exception {
-                    eprintln!("[dalvikvm] Last caught exception:");
-                    eprint!("{}", ctx.vm.format_exception(ex_id));
-                }
-            }
-
-            ctx.vm.print_unimplemented_natives_summary();
-            ctx.vm.print_profile();
-            std::process::exit(code);
-        }
+        ("java/lang/Runtime", "exit") | ("java/lang/Runtime", "halt") => guest_exit(ctx, ctx.arg_i32(1)),
 
         ("java/lang/System", "arraycopy") => {
             let src_id = ctx.arg(0);

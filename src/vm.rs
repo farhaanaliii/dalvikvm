@@ -1437,6 +1437,8 @@ pub enum DalvikObject {
 }
 
 pub const DEFAULT_MAX_HEAP_BYTES: usize = 256 * 1024 * 1024;
+pub const WEAK_REF_FLAG: u8 = 8;
+pub const SOFT_REF_FLAG: u8 = 16;
 pub const MAX_ZIP_CACHE_ENTRIES: usize = 32;
 pub const MAX_ZIP_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -3165,6 +3167,51 @@ pub(crate) fn exec_exit() {
     EXEC_DEPTH.with(|c| c.set(c.get().saturating_sub(1)));
 }
 
+// Reset this thread's execution bookkeeping after an unwind that
+// skipped exec_exit, such as an execution-budget abort caught by the
+// embedder. Only valid on the thread that was executing, once no
+// guest frame is live on it.
+pub fn exec_reset() {
+    EXEC_DEPTH.with(|c| c.set(0));
+    CURRENT_VM.with(|c| c.set(0));
+}
+
+// Panic payload raised when a guest execution exceeds the budget set
+// with Vm::set_execution_budget. Embedders catch it with
+// std::panic::catch_unwind around execute_method, downcast the
+// payload to this type, then call Vm::reset_after_budget_abort on
+// the same thread before reusing or dropping the Vm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExecutionBudgetExceeded {
+    pub limit: u64,
+    pub steps: u64,
+}
+
+impl std::fmt::Display for ExecutionBudgetExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "execution budget exceeded: {} steps over a limit of {}", self.steps, self.limit)
+    }
+}
+
+impl std::error::Error for ExecutionBudgetExceeded {}
+
+// Steps charged per budget checkpoint. The interpreter reaches a
+// checkpoint every 1024 backward branches or invokes, so a budget
+// aborts a tight guest loop within one checkpoint of the limit.
+pub const BUDGET_CHECKPOINT_STEPS: u64 = 1024;
+
+// What System.exit / Runtime.exit / Runtime.halt do. Process is the
+// Java behavior and the CLI default. Throw is for embedders: the
+// call raises SecurityException in guest code instead of killing
+// the host process, and the requested code is recorded in
+// Vm::requested_exit_code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExitBehavior {
+    #[default]
+    Process,
+    Throw,
+}
+
 fn exec_reacquire() {
     let ptr = CURRENT_VM.with(|c| c.get());
     if ptr != 0 {
@@ -3241,6 +3288,11 @@ pub struct Vm {
     pub(crate) wait_sets: FastHashMap<ObjectId, VecDeque<Arc<crate::threading::Blocker>>>,
     pub(crate) thread_blockers: FastHashMap<ObjectId, Arc<crate::threading::Blocker>>,
     pub(crate) weak_refs: Vec<ObjectId>,
+    pub execution_budget: Option<u64>,
+    pub(crate) budget_steps: u64,
+    pub(crate) budget_exceeded: bool,
+    pub exit_behavior: ExitBehavior,
+    pub requested_exit_code: Option<i32>,
     pub pending_oom: bool,
     pub(crate) gc_suppress: usize,
     pub(crate) gc_mark_buf: Vec<bool>,
@@ -3777,6 +3829,11 @@ impl Vm {
             wait_sets: FastHashMap::default(),
             thread_blockers: FastHashMap::default(),
             weak_refs: Vec::new(),
+            execution_budget: None,
+            budget_steps: 0,
+            budget_exceeded: false,
+            exit_behavior: ExitBehavior::Process,
+            requested_exit_code: None,
             pending_oom: false,
             gc_suppress: 0,
             gc_mark_buf: Vec::new(),
@@ -4109,8 +4166,68 @@ impl Vm {
         Ok(())
     }
 
+    // Opt-in execution budget for embedders running untrusted dex.
+    // None (the default) is unlimited and preserves existing
+    // behavior exactly. With a limit, every interpreter checkpoint
+    // (each 1024 backward branches or invokes) charges
+    // BUDGET_CHECKPOINT_STEPS steps; exceeding the limit aborts the
+    // running guest execution by panicking with
+    // ExecutionBudgetExceeded, which also stops a tight infinite
+    // loop that never allocates or calls out. The budget is shared
+    // across guest threads of this Vm: whichever thread crosses it
+    // is the one aborted. Blocking natives (socket/file I/O, monitor
+    // waits) are not interrupted; the abort lands at the next
+    // checkpoint after they return. Setting a budget resets the
+    // step counter.
+    pub fn set_execution_budget(&mut self, budget: Option<u64>) {
+        self.execution_budget = budget;
+        self.budget_steps = 0;
+        self.budget_exceeded = false;
+    }
+
+    pub fn budget_steps_used(&self) -> u64 {
+        self.budget_steps
+    }
+
+    // Call on the executing thread after catching an
+    // ExecutionBudgetExceeded panic, before reusing or dropping the
+    // Vm. The unwind skipped the interpreter's frame pop and GIL
+    // release; this clears the stale frames and execution state and
+    // releases the GIL so other threads and Vms are not wedged.
+    pub fn reset_after_budget_abort(&mut self) {
+        self.call_stack.clear();
+        self.caught_exception = None;
+        self.gc_suppress = 0;
+        self.budget_steps = 0;
+        self.budget_exceeded = false;
+        exec_reset();
+        crate::threading::release_all();
+    }
+
+    fn budget_checkpoint(&mut self) {
+        let Some(limit) = self.execution_budget else {
+            return;
+        };
+
+        self.budget_steps = self.budget_steps.saturating_add(BUDGET_CHECKPOINT_STEPS);
+        if self.budget_steps <= limit {
+            return;
+        }
+
+        // Clear state the unwind would otherwise leave dangling:
+        // call-stack frames point into register arenas of frames
+        // that are about to unwind, and monitors held by this
+        // thread would never be released.
+        self.budget_exceeded = true;
+        self.call_stack.clear();
+        self.release_monitors();
+        self.gc_suppress = 0;
+        std::panic::panic_any(ExecutionBudgetExceeded { limit, steps: self.budget_steps });
+    }
+
     #[inline(always)]
     pub fn maybe_collect(&mut self) {
+        self.budget_checkpoint();
         self.sync_heap_limit();
         if self.gc_suppress > 0 {
             return;
@@ -4257,11 +4374,15 @@ impl Vm {
             }
         }
 
+        // Soft references keep their referent alive until the heap is
+        // under pressure, matching Java: they are cleared before an
+        // OutOfMemoryError, not on every collection like weak refs.
+        let soft_pressure = self.heap.allocated_bytes > self.effective_max_heap_bytes();
         while let Some(id) = stack.pop() {
             if let Some(obj) = &self.heap.objects[id as usize] {
                 match obj {
                     DalvikObject::Instance { fields, .. } => {
-                        let weak_referent = if self.heap.has_object_flag(id, 8) {
+                        let weak_referent = if self.heap.has_object_flag(id, WEAK_REF_FLAG) || (soft_pressure && self.heap.has_object_flag(id, SOFT_REF_FLAG)) {
                             fields.get("referent").copied().unwrap_or(0)
                         } else {
                             0
@@ -4275,14 +4396,17 @@ impl Vm {
                             push(child, &mut stack, &mut marked);
                         }
 
-                        if weak_referent != 0 {
-                            for &child in &*fields.declared {
-                                if child != weak_referent {
-                                    push(child, &mut stack, &mut marked);
-                                }
-                            }
+                        // Only the declared slot actually named
+                        // "referent" is weak. Any other declared field
+                        // is a strong reference even when it happens to
+                        // hold the same object as the referent.
+                        let referent_slot = if weak_referent != 0 {
+                            fields.layout.and_then(|layout| layout.name_slots.get("referent").copied()).map(|slot| slot as usize)
                         } else {
-                            for &child in &*fields.declared {
+                            None
+                        };
+                        for (slot, &child) in fields.declared.iter().enumerate() {
+                            if Some(slot) != referent_slot {
                                 push(child, &mut stack, &mut marked);
                             }
                         }
@@ -4331,7 +4455,6 @@ impl Vm {
                 continue;
             }
 
-            self.weak_refs.push(ref_id);
             let (referent, queue, enqueued) = match self.heap.get(ref_id) {
                 Some(DalvikObject::Instance { fields, .. }) => (
                     fields.get("referent").copied().unwrap_or(0),
@@ -4341,7 +4464,14 @@ impl Vm {
                 _ => (0, 0, 0),
             };
 
-            if referent == 0 || marked.get(referent as usize).copied().unwrap_or(false) {
+            if referent == 0 {
+                // Cleared already, by guest code or an earlier
+                // collection. Nothing left to watch; drop the
+                // registration instead of retaining it forever.
+                continue;
+            }
+            if marked.get(referent as usize).copied().unwrap_or(false) {
+                self.weak_refs.push(ref_id);
                 continue;
             }
             if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(ref_id) {
