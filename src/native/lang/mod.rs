@@ -1,6 +1,7 @@
 pub mod annotation;
 pub mod primitives;
 pub mod reflect;
+pub mod registry;
 pub mod string;
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -22,6 +23,169 @@ pub(crate) fn is_protected_native_field(name: &str) -> bool {
 
 pub(crate) fn class_defined_in_dex(vm: &Vm, class_desc: &str) -> bool {
     vm.dex_files.iter().any(|dex| dex.find_class(class_desc).is_some())
+}
+
+// Resolve a guest-supplied binary class name to a descriptor, or None
+// when the class does not exist here. A class exists only when a dex
+// defines it or the native registry implements/models it; any other
+// name, java/* included, fails closed instead of minting a class
+// object for a class that is not there. Array names ("[I",
+// "[Ljava.lang.String;") are accepted only when allow_array is set
+// (Class.forName, not ClassLoader.loadClass) and the component exists.
+fn resolve_class_name(vm: &Vm, name: &str, allow_array: bool) -> Option<String> {
+    if name.starts_with('[') {
+        if !allow_array {
+            return None;
+        }
+
+        let dims = name.bytes().take_while(|&b| b == b'[').count();
+        let component = &name[dims..];
+        if component.len() == 1 && matches!(component.as_bytes()[0], b'Z' | b'B' | b'C' | b'S' | b'I' | b'J' | b'F' | b'D') {
+            return Some(name.to_string());
+        }
+
+        let inner = component.strip_prefix('L')?.strip_suffix(';')?;
+        let clean = inner.replace('.', "/");
+        if !class_exists(vm, &clean) {
+            return None;
+        }
+
+        return Some(format!("{}L{};", "[".repeat(dims), clean));
+    }
+
+    if name.is_empty() || name.contains([';', '[', ']']) {
+        return None;
+    }
+
+    let clean = name.replace('.', "/");
+    if clean.split('/').any(|part| part.is_empty()) || !class_exists(vm, &clean) {
+        return None;
+    }
+
+    Some(format!("L{};", clean))
+}
+
+fn class_exists(vm: &Vm, clean: &str) -> bool {
+    registry::is_known_native_class(clean) || class_defined_in_dex(vm, &format!("L{};", clean))
+}
+
+// Native classes that implement Cloneable but have no native_parents
+// entry to prove it. Collections mostly prove it through that table.
+fn native_cloneable(clean: &str) -> bool {
+    matches!(clean,
+        "java/util/Date" | "java/util/Calendar" | "java/util/GregorianCalendar"
+            | "java/util/Locale" | "java/util/BitSet" | "java/util/EnumSet"
+            | "java/util/EnumMap" | "java/util/IdentityHashMap" | "java/util/WeakHashMap"
+            | "java/util/Properties" | "java/util/PriorityQueue" | "java/util/TimeZone"
+            | "java/util/AbstractMap$SimpleEntry" | "java/util/jar/Attributes"
+            | "java/util/jar/Manifest" | "java/util/zip/ZipEntry"
+            | "java/security/Provider" | "java/security/MessageDigest"
+            | "java/security/Signature" | "javax/crypto/Mac"
+            | "java/text/Format" | "java/text/DateFormat" | "java/text/SimpleDateFormat"
+            | "java/text/NumberFormat" | "java/text/DecimalFormat"
+            | "java/text/MessageFormat" | "java/text/ChoiceFormat"
+            | "java/text/DateFormatSymbols" | "java/text/DecimalFormatSymbols"
+            | "android/os/Bundle" | "android/content/Intent")
+}
+
+// True when the class hierarchy proves Cloneable: a dex class or any
+// ancestor implements it, or a native ancestor is Cloneable. The walk
+// mixes dex definitions with the native parent table, so a dex class
+// extending ArrayList or WeakReference is judged by the real chain.
+fn hierarchy_is_cloneable(vm: &Vm, clean: &str) -> bool {
+    let mut frontier = vec![clean.to_string()];
+    let mut seen: Vec<String> = Vec::new();
+    while let Some(cur) = frontier.pop() {
+        if cur == "java/lang/Cloneable" || native_cloneable(&cur) {
+            return true;
+        }
+
+        if seen.contains(&cur) || seen.len() > 128 {
+            continue;
+        }
+        seen.push(cur.clone());
+
+        let desc = format!("L{};", cur);
+        for dex in &vm.dex_files {
+            if let Some(def) = dex.find_class(&desc) {
+                if def.superclass_idx != u32::MAX {
+                    if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                        frontier.push(clean_class_name(super_name).to_string());
+                    }
+                }
+
+                for &iface_idx in &def.interfaces {
+                    if let Some(iface_name) = dex.get_type_name(iface_idx as u32) {
+                        frontier.push(clean_class_name(iface_name).to_string());
+                    }
+                }
+
+                break;
+            }
+        }
+
+        for parent in crate::native::common::native_parents(&cur) {
+            frontier.push(parent.to_string());
+        }
+    }
+
+    false
+}
+
+fn hierarchy_is_known(vm: &Vm, clean: &str) -> bool {
+    class_defined_in_dex(vm, &format!("L{};", clean))
+        || !crate::native::common::native_parents(clean).is_empty()
+        || registry::is_known_native_class(clean)
+        || clean.starts_with("java/")
+        || clean.starts_with("javax/")
+        || clean.starts_with("android/")
+        || clean.starts_with("sun/")
+        || clean.starts_with("com/sun/")
+}
+
+// A protected field name is native state unless a dex class in the
+// chain declares a field with that name, in which case it is guest
+// state. "native" holds a zip native-resource id the same way.
+fn has_native_state_field(vm: &Vm, clean: &str, fields: &crate::vm::InstanceFields) -> bool {
+    let present: Vec<&str> = ["handle", "socket_handle", "key", "iv", "sr_state", "native"]
+        .into_iter()
+        .filter(|name| fields.get(name).is_some())
+        .collect();
+    if present.is_empty() {
+        return false;
+    }
+
+    let mut frontier = vec![clean.to_string()];
+    let mut seen: Vec<String> = Vec::new();
+    while let Some(cur) = frontier.pop() {
+        if seen.contains(&cur) || seen.len() > 128 {
+            continue;
+        }
+        seen.push(cur.clone());
+
+        let desc = format!("L{};", cur);
+        for dex in &vm.dex_files {
+            if let Some(def) = dex.find_class(&desc) {
+                for f in def.instance_fields.iter().chain(def.static_fields.iter()) {
+                    if let Some((_, _, fname)) = dex.get_field(f.field_idx) {
+                        if present.contains(&fname) {
+                            return false;
+                        }
+                    }
+                }
+
+                if def.superclass_idx != u32::MAX {
+                    if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                        frontier.push(clean_class_name(super_name).to_string());
+                    }
+                }
+
+                break;
+            }
+        }
+    }
+
+    true
 }
 
 fn dex_class_chain(vm: &Vm, class_desc: &str, declared_only: bool) -> Vec<String> {
@@ -215,6 +379,29 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             if exact_reference {
                 return Some(Err("java.lang.CloneNotSupportedException".to_string()));
             }
+
+            // Object.clone is not a native-state duplicator: strings,
+            // class objects, and native resources are not Cloneable,
+            // instances carrying native state (socket handle, cipher
+            // key/IV, SecureRandom state, zip resource id) must not
+            // fork that ownership, and a class whose hierarchy is
+            // known must actually implement Cloneable. Arrays are
+            // Cloneable. A synthetic class with no known hierarchy
+            // and no native state keeps the historical shallow copy.
+            let cloneable = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Array { .. }) => true,
+                Some(DalvikObject::Instance { class_name, fields }) => {
+                    let clean = clean_class_name(class_name).to_string();
+                    !has_native_state_field(ctx.vm, &clean, fields)
+                        && (hierarchy_is_cloneable(ctx.vm, &clean) || !hierarchy_is_known(ctx.vm, &clean))
+                }
+                Some(_) => false,
+                None => return Some(Err("NullPointerException in clone".to_string())),
+            };
+            if !cloneable {
+                return Some(Err("java.lang.CloneNotSupportedException".to_string()));
+            }
+
             let cloned = match ctx.vm.heap.get(this_id) {
                 Some(obj) => obj.clone(),
                 None => return Some(Err("NullPointerException in clone".to_string())),
@@ -722,13 +909,15 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/lang/Class", "forName") => {
             let name_id = ctx.arg(0);
-            let name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
-            let desc = format!("L{};", name.replace('.', "/"));
-            let exists = name.starts_with('[') || crate::native::is_native_class(&desc) || ctx.vm.dex_files.iter().any(|dex| dex.find_class(&desc).is_some());
+            let name = match ctx.vm.heap.get_string(name_id) {
+                Some(name) => name.to_string(),
+                None => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
 
-            if !exists {
-                return Some(Err(format!("java.lang.ClassNotFoundException: {}", name)));
-            }
+            let desc = match resolve_class_name(ctx.vm, &name, true) {
+                Some(desc) => desc,
+                None => return Some(Err(format!("java.lang.ClassNotFoundException: {}", name))),
+            };
             let id = ctx.vm.get_or_create_class_object(&desc);
 
             Some(ctx.ok_val(id as u64))
@@ -1282,8 +1471,15 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/lang/ClassLoader", "loadClass") => {
             let name_id = ctx.arg(1);
-            let name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
-            let desc = format!("L{};", name.replace('.', "/"));
+            let name = match ctx.vm.heap.get_string(name_id) {
+                Some(name) => name.to_string(),
+                None => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
+
+            let desc = match resolve_class_name(ctx.vm, &name, false) {
+                Some(desc) => desc,
+                None => return Some(Err(format!("java.lang.ClassNotFoundException: {}", name))),
+            };
             let id = ctx.vm.get_or_create_class_object(&desc);
 
             Some(ctx.ok_val(id as u64))
