@@ -677,3 +677,120 @@ fn interpsec_checkcast_known_native_throws_unknown_native_lenient() {
     let pattern_id = interpsec_instance(&mut vm, "Ljava/util/regex/Pattern;");
     assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "castSerializable", &[pattern_id]).unwrap(), 1);
 }
+
+// switch v3, +7; return 3; return 9; <payload at pc 7>, registers=4, ins=1
+fn interpsec_switch_code(op: u16, offset: i32, payload: &[u16]) -> CodeSpec {
+    let mut insns = Vec::new();
+    insns.extend_from_slice(&payload_insn(op, 3, offset));
+    insns.extend_from_slice(&[const4(0, 3), ret(0), const4(0, 9), ret(0)]);
+    insns.extend_from_slice(payload);
+    CodeSpec::new(4, 1, insns)
+}
+
+#[test]
+fn interpsec_switch_valid_packed_and_sparse_still_branch() {
+    let mut builder = DexBuilder::new();
+    let packed_idx = builder.method_idx("LMain;", "packed", "I", &["I"]);
+    let sparse_idx = builder.method_idx("LMain;", "sparse", "I", &["I"]);
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![
+        MethodSpec { method_idx: packed_idx, code: interpsec_switch_code(0x2b, 7, &[0x0100, 2, 0, 0, 3, 0, 5, 0]) },
+        MethodSpec { method_idx: sparse_idx, code: interpsec_switch_code(0x2c, 7, &[0x0200, 2, 10, 0, 20, 0, 5, 0, 3, 0]) },
+    ]);
+
+    let mut vm = Vm::new();
+    let dex = interpsec_setup(&mut vm, &mut builder);
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "packed", &[1]).unwrap(), 9);
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "packed", &[0]).unwrap(), 3);
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "packed", &[5]).unwrap(), 3);
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "sparse", &[10]).unwrap(), 9);
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "sparse", &[20]).unwrap(), 3);
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "sparse", &[11]).unwrap(), 3);
+}
+
+#[test]
+fn interpsec_switch_malformed_payload_no_panic() {
+    let mut builder = DexBuilder::new();
+    let packed_truncated = builder.method_idx("LMain;", "packedTruncated", "I", &["I"]);
+    let sparse_truncated = builder.method_idx("LMain;", "sparseTruncated", "I", &["I"]);
+    let packed_bad_offset = builder.method_idx("LMain;", "packedBadOffset", "I", &["I"]);
+    let sparse_bad_offset = builder.method_idx("LMain;", "sparseBadOffset", "I", &["I"]);
+    let packed_bad_target = builder.method_idx("LMain;", "packedBadTarget", "I", &["I"]);
+    let packed_wrong_ident = builder.method_idx("LMain;", "packedWrongIdent", "I", &["I"]);
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![
+        MethodSpec { method_idx: packed_truncated, code: interpsec_switch_code(0x2b, 7, &[0x0100, 100, 0, 0, 5, 0]) },
+        MethodSpec { method_idx: sparse_truncated, code: interpsec_switch_code(0x2c, 7, &[0x0200, 0xffff, 0, 0]) },
+        MethodSpec { method_idx: packed_bad_offset, code: interpsec_switch_code(0x2b, i32::MAX, &[]) },
+        MethodSpec { method_idx: sparse_bad_offset, code: interpsec_switch_code(0x2c, -100_000, &[]) },
+        MethodSpec { method_idx: packed_bad_target, code: interpsec_switch_code(0x2b, 7, &[0x0100, 1, 0, 0, 0x7fff, 0x7fff]) },
+        MethodSpec { method_idx: packed_wrong_ident, code: interpsec_switch_code(0x2b, 7, &[0x0300, 1, 0, 0, 5, 0]) },
+    ]);
+
+    let mut vm = Vm::new();
+    let dex = interpsec_setup(&mut vm, &mut builder);
+    for method in ["packedTruncated", "sparseTruncated", "packedBadOffset", "sparseBadOffset", "packedBadTarget", "packedWrongIdent"] {
+        assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", method, &[1]).unwrap(), 3, "{} must fall through, not panic", method);
+        assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", method, &[0]).unwrap(), 3, "{} must fall through, not panic", method);
+    }
+}
+
+// const4 v1, 0; fill-array-data v3, offset; aget v0, v3, v1; return v0;
+// <payload at pc 7>, registers=4, ins=1 (array arg v3)
+fn interpsec_fill_code(offset: i32, aget_op: u16, payload: &[u16]) -> CodeSpec {
+    let mut insns = vec![const4(1, 0)];
+    insns.extend_from_slice(&payload_insn(0x26, 3, offset));
+    insns.extend_from_slice(&aget(aget_op, 0, 3, 1));
+    insns.push(ret(0));
+    insns.extend_from_slice(payload);
+    CodeSpec::new(4, 1, insns)
+}
+
+#[test]
+fn interpsec_fill_array_valid_still_fills() {
+    let mut builder = DexBuilder::new();
+    let fill_idx = builder.method_idx("LMain;", "fill", "I", &["[I"]);
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![
+        MethodSpec { method_idx: fill_idx, code: interpsec_fill_code(6, 0x44, &[0x0300, 4, 2, 0, 42, 0, 43, 0]) },
+    ]);
+
+    let mut vm = Vm::new();
+    let dex = interpsec_setup(&mut vm, &mut builder);
+    let array_id = interpsec_array(&mut vm, "I", ArrayData::Int(vec![0, 0]));
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "fill", &[array_id]).unwrap(), 42);
+    match vm.heap.get(array_id) {
+        Some(DalvikObject::Array { data: ArrayData::Int(values), .. }) => assert_eq!(values, &vec![42, 43]),
+        _ => panic!("array must stay an int array"),
+    }
+}
+
+#[test]
+fn interpsec_fill_array_malformed_payload_no_panic() {
+    let mut builder = DexBuilder::new();
+    let truncated_idx = builder.method_idx("LMain;", "fillTruncated", "I", &["[I"]);
+    let bad_offset_idx = builder.method_idx("LMain;", "fillBadOffset", "I", &["[I"]);
+    let wrong_width_idx = builder.method_idx("LMain;", "fillWrongWidth", "I", &["[I"]);
+    let byte_huge_idx = builder.method_idx("LMain;", "fillByteHuge", "I", &["[B"]);
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![
+        MethodSpec { method_idx: truncated_idx, code: interpsec_fill_code(6, 0x44, &[0x0300, 4, 100, 0, 42, 0]) },
+        MethodSpec { method_idx: bad_offset_idx, code: interpsec_fill_code(-1000, 0x44, &[]) },
+        MethodSpec { method_idx: wrong_width_idx, code: interpsec_fill_code(6, 0x44, &[0x0300, 2, 2, 0, 42, 43]) },
+        MethodSpec { method_idx: byte_huge_idx, code: interpsec_fill_code(6, 0x48, &[0x0300, 1, 0x4240, 0x000f, 0x0201]) },
+    ]);
+
+    let mut vm = Vm::new();
+    let dex = interpsec_setup(&mut vm, &mut builder);
+    let truncated_id = interpsec_array(&mut vm, "I", ArrayData::Int(vec![5, 6, 7, 8]));
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "fillTruncated", &[truncated_id]).unwrap(), 5, "truncated fill payload must not fill or panic");
+
+    let bad_offset_id = interpsec_array(&mut vm, "I", ArrayData::Int(vec![5]));
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "fillBadOffset", &[bad_offset_id]).unwrap(), 5, "negative fill offset must not wrap or panic");
+
+    let wrong_width_id = interpsec_array(&mut vm, "I", ArrayData::Int(vec![5, 6]));
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "fillWrongWidth", &[wrong_width_id]).unwrap(), 5, "width-mismatched fill payload must not fill");
+
+    let byte_id = interpsec_array(&mut vm, "B", ArrayData::Byte(vec![0, 0]));
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "fillByteHuge", &[byte_id]).unwrap(), 1, "huge declared fill size is capped to the array");
+    match vm.heap.get(byte_id) {
+        Some(DalvikObject::Array { data: ArrayData::Byte(values), .. }) => assert_eq!(values, &vec![1, 2]),
+        _ => panic!("array must stay a byte array"),
+    }
+}

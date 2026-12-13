@@ -2280,18 +2280,75 @@ fn iput_wide_fallback_cold(vm: &mut Vm, dex: &DexFile, obj_id: u32, index: u32, 
     }
 }
 
+// Payload pseudo-instructions are guest-controlled: the offset, ident,
+// declared size, and every word read from the payload are bounds-checked
+// against the code item before use. Malformed payloads fall through /
+// no-op instead of panicking the host.
+fn payload_pc(frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn, ident: u16) -> Option<usize> {
+    let pc = pre.insn_pcs.get(insn_idx).copied()? as i64 + insn.literal;
+    let pc = usize::try_from(pc).ok()?;
+    if frame.code.insns.get(pc) == Some(&ident) {
+        Some(pc)
+    } else {
+        None
+    }
+}
+
+fn payload_i32(insns: &[u16], pc: usize) -> Option<i32> {
+    let low = *insns.get(pc)? as u32;
+    let high = *insns.get(pc + 1)? as u32;
+    Some((low | (high << 16)) as i32)
+}
+
+fn switch_target_idx(frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx: usize, target_offset: i32) -> Option<usize> {
+    if target_offset == 0 {
+        return None;
+    }
+
+    let target_pc = usize::try_from(pre.insn_pcs.get(insn_idx).copied()? as i64 + target_offset as i64).ok()?;
+    let idx = pre.pc_to_idx.get(target_pc).copied()? as usize;
+    if idx < pre.insns.len() && target_pc < frame.code.insns.len() {
+        Some(idx)
+    } else {
+        None
+    }
+}
+
 #[cold]
 #[inline(never)]
 fn fill_array_data_cold(vm: &mut Vm, frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) {
     let arr_id = frame.get_reg(insn.va);
-    let table_pc = (pre.insn_pcs[insn_idx] as i64 + insn.literal) as usize;
+    let Some(table_pc) = payload_pc(frame, pre, insn_idx, insn, 0x0300) else {
+        return;
+    };
     if table_pc + 4 <= frame.code.insns.len() {
-        let _elem_width = frame.code.insns[table_pc + 1] as usize;
+        let elem_width = frame.code.insns[table_pc + 1] as usize;
         let size = (frame.code.insns[table_pc + 2] as u32
             | ((frame.code.insns[table_pc + 3] as u32) << 16)) as usize;
 
         let data_start = table_pc + 4;
         if let Some(DalvikObject::Array { data, .. }) = vm.heap.get_mut(arr_id) {
+            let (expected_width, array_len) = match &*data {
+                ArrayData::Boolean(v) => (1, v.len()),
+                ArrayData::Byte(v) => (1, v.len()),
+                ArrayData::Char(v) => (2, v.len()),
+                ArrayData::Short(v) => (2, v.len()),
+                ArrayData::Int(v) => (4, v.len()),
+                ArrayData::Float(v) => (4, v.len()),
+                ArrayData::Long(v) => (8, v.len()),
+                ArrayData::Double(v) => (8, v.len()),
+                ArrayData::Object(_) => return,
+            };
+
+            if elem_width != expected_width {
+                return;
+            }
+
+            let effective = size.min(array_len);
+            let units_needed = if expected_width == 1 { effective.div_ceil(2) } else { effective * (expected_width / 2) };
+            if data_start + units_needed > frame.code.insns.len() {
+                return;
+            }
             match data {
                 ArrayData::Int(v) => {
                     for (i, item) in v.iter_mut().enumerate().take(size) {
@@ -2302,7 +2359,7 @@ fn fill_array_data_cold(vm: &mut Vm, frame: &CallFrame, pre: &crate::opcode::Pre
                 }
 
                 ArrayData::Byte(v) => {
-                    for i in 0..size {
+                    for i in 0..size.min(v.len()) {
                         let unit = frame.code.insns[data_start + i / 2];
                         let byte = if i % 2 == 0 { unit & 0xff } else { unit >> 8 };
                         if i < v.len() {
@@ -2312,7 +2369,7 @@ fn fill_array_data_cold(vm: &mut Vm, frame: &CallFrame, pre: &crate::opcode::Pre
                 }
 
                 ArrayData::Boolean(v) => {
-                    for i in 0..size {
+                    for i in 0..size.min(v.len()) {
                         let unit = frame.code.insns[data_start + i / 2];
                         let byte = if i % 2 == 0 { unit & 0xff } else { unit >> 8 };
                         if i < v.len() {
@@ -2402,56 +2459,49 @@ fn throw_cold(vm: &mut Vm, dex: &DexFile, frame: &CallFrame, pre: &crate::opcode
 #[cold]
 #[inline(never)]
 fn switch_cold(frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Option<usize> {
+    let test_val = frame.get_reg(insn.va) as i32;
+    let insns = &frame.code.insns;
+
     if insn.opcode == Opcode::PackedSwitch {
-    let test_val = frame.get_reg(insn.va) as i32;
-    let table_pc = (pre.insn_pcs[insn_idx] as i64 + insn.literal) as usize;
-    let size = frame.code.insns[table_pc + 1] as usize;
-    let low = (frame.code.insns[table_pc + 2] as u32
-        | ((frame.code.insns[table_pc + 3] as u32) << 16)) as i32;
+        let table_pc = payload_pc(frame, pre, insn_idx, insn, 0x0100)?;
+        let size = *insns.get(table_pc + 1)? as usize;
+        if table_pc.checked_add(4 + size * 2)? > insns.len() {
+            return None;
+        }
 
-    let target_offset = if test_val >= low && test_val < low + (size as i32) {
-        let idx = (test_val - low) as usize;
-        let t_low = frame.code.insns[table_pc + 4 + idx * 2] as u32;
-        let t_high = frame.code.insns[table_pc + 4 + idx * 2 + 1] as u32;
-        (t_low | (t_high << 16)) as i32
-    } else {
-        0
-    };
+        let low = payload_i32(insns, table_pc + 2)? as i64;
+        let value = test_val as i64;
+        if value < low || value >= low + size as i64 {
+            return None;
+        }
 
-    if target_offset != 0 {
-        let target_pc = (pre.insn_pcs[insn_idx] as i64 + target_offset as i64) as usize;
-        return Some(pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize);
+        let idx = (value - low) as usize;
+        let target_offset = payload_i32(insns, table_pc + 4 + idx * 2)?;
+        return switch_target_idx(frame, pre, insn_idx, target_offset);
     }
-    } else {
-    let test_val = frame.get_reg(insn.va) as i32;
-    let table_pc = (pre.insn_pcs[insn_idx] as i64 + insn.literal) as usize;
-    let size = frame.code.insns[table_pc + 1] as usize;
+
+    let table_pc = payload_pc(frame, pre, insn_idx, insn, 0x0200)?;
+    let size = *insns.get(table_pc + 1)? as usize;
+    if table_pc.checked_add(2 + size * 4)? > insns.len() {
+        return None;
+    }
+
     let keys_start = table_pc + 2;
     let targets_start = keys_start + size * 2;
-    let mut matched_target = None;
     let mut lo = 0usize;
     let mut hi = size;
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
-        let k_low = frame.code.insns[keys_start + mid * 2] as u32;
-        let k_high = frame.code.insns[keys_start + mid * 2 + 1] as u32;
-        let key = (k_low | (k_high << 16)) as i32;
+        let key = payload_i32(insns, keys_start + mid * 2)?;
 
         if key == test_val {
-            let t_low = frame.code.insns[targets_start + mid * 2] as u32;
-            let t_high = frame.code.insns[targets_start + mid * 2 + 1] as u32;
-            matched_target = Some((t_low | (t_high << 16)) as i32);
-            break;
+            let target_offset = payload_i32(insns, targets_start + mid * 2)?;
+            return switch_target_idx(frame, pre, insn_idx, target_offset);
         } else if key < test_val {
             lo = mid + 1;
         } else {
             hi = mid;
         }
-    }
-    if let Some(target_offset) = matched_target {
-        let target_pc = (pre.insn_pcs[insn_idx] as i64 + target_offset as i64) as usize;
-        return Some(pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize);
-    }
     }
 
     None
