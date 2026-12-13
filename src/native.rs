@@ -330,7 +330,7 @@ fn receiver_belongs_to(vm: &Vm, receiver_id: u32, clean_class: &str) -> bool {
         }
     }
 
-    !(known && reached_object)
+    !(known && reached_object) && (known || is_native_class(receiver_class))
 }
 
 pub(crate) fn receiver_matches_native_class(vm: &Vm, clean_class: &str, this_id: u32) -> bool {
@@ -423,6 +423,12 @@ pub fn invoke_native_handled(
     sub: u8,
 ) -> Result<Option<u64>, String> {
     let clean_class = common::clean_class_name(class_name);
+    if !is_static {
+        let receiver_id = args.first().copied().unwrap_or(0);
+        if receiver_id != 0 && !receiver_matches_native_class(vm, clean_class, receiver_id) {
+            return Err(format!("java.lang.IncompatibleClassChangeError: receiver is not a {}", clean_class.replace('/', ".")));
+        }
+    }
     validate_dispatch(vm, clean_class, method_name, sig, is_static, args)?;
     if vm.profiling {
         vm.profiler.native_invocations += 1;

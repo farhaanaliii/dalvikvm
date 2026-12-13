@@ -2712,9 +2712,9 @@ fn test_coll_state_equals_hash_clone() {
     let list1 = alloc_instance(&mut vm, "Ljava/util/ArrayList;");
     let list2 = alloc_instance(&mut vm, "Ljava/util/LinkedList;");
 
-    for list in [list1, list2] {
-        let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[list, a]);
-        let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[list, b]);
+    for (class, list) in [("java/util/ArrayList", list1), ("java/util/LinkedList", list2)] {
+        let _ = invoke_native(&mut vm, class, "add", "ZL", None, false, &[list, a]);
+        let _ = invoke_native(&mut vm, class, "add", "ZL", None, false, &[list, b]);
     }
 
     assert_eq!(invoke_native(&mut vm, "java/util/ArrayList", "equals", "ZL", None, false, &[list1, list2]), Ok(Some(1)));
