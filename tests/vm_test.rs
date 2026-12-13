@@ -314,8 +314,12 @@ fn vmsec_live_thread_rooted_and_dropped_file_closed() {
         fields: fields.into(),
     });
     let dropped = vm.heap.alloc_string("vmsec-dropped");
-    vm.open_files.insert(dropped, std::fs::File::open("/dev/null").unwrap());
-    vm.open_files.insert(thread_id, std::fs::File::open("/dev/null").unwrap());
+    let dropped_path = std::env::temp_dir().join(format!("vmsec-dropped-{}", std::process::id()));
+    let thread_path = std::env::temp_dir().join(format!("vmsec-thread-{}", std::process::id()));
+    std::fs::write(&dropped_path, []).unwrap();
+    std::fs::write(&thread_path, []).unwrap();
+    vm.open_files.insert(dropped, std::fs::File::open(&dropped_path).unwrap());
+    vm.open_files.insert(thread_id, std::fs::File::open(&thread_path).unwrap());
 
     for _ in 0..9000 {
         vm.heap.alloc_string("filler");
@@ -327,6 +331,10 @@ fn vmsec_live_thread_rooted_and_dropped_file_closed() {
     assert!(vm.heap.get(dropped).is_none(), "unrooted object must be swept");
     assert!(!vm.open_files.contains_key(&dropped), "dropped file owner must not root itself; fd closes at sweep");
     assert!(vm.open_files.contains_key(&thread_id));
+
+    drop(vm);
+    let _ = std::fs::remove_file(dropped_path);
+    let _ = std::fs::remove_file(thread_path);
 }
 
 #[test]
