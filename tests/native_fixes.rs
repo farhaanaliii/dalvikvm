@@ -31,6 +31,7 @@ fn create_path(vm: &mut Vm, path: &std::path::Path) -> u32 {
     let str_id = vm.heap.alloc_string(&path.to_string_lossy());
     let mut fields = dalvikvm::fast_hash::FastHashMap::default();
     fields.insert("path".to_string(), str_id);
+
     vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/nio/file/Path;"),
         fields: fields.into(),
@@ -40,7 +41,6 @@ fn create_path(vm: &mut Vm, path: &std::path::Path) -> u32 {
 #[test]
 fn test_string_get_chars_and_alternate_constructor() {
     use dalvikvm::native::invoke_native;
-
     let mut vm = Vm::new();
     let str_id = vm.heap.alloc_string("hello world");
 
@@ -95,7 +95,6 @@ fn test_string_get_chars_and_alternate_constructor() {
 fn test_byte_array_output_stream_polymorphic_write() {
     use dalvikvm::native::invoke_native;
     let mut vm = Vm::new();
-
     let baos_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/io/ByteArrayOutputStream;"),
         fields: dalvikvm::fast_hash::FastHashMap::default().into(),
@@ -129,6 +128,7 @@ fn test_byte_array_output_stream_polymorphic_write() {
     );
     assert!(to_bytes_res.is_ok());
     let out_arr_id = to_bytes_res.unwrap().unwrap() as u32;
+
     if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get(out_arr_id) {
         assert_eq!(b, &[66, 67]);
     } else {
@@ -153,6 +153,7 @@ fn test_byte_buffer_as_read_only_buffer() {
     );
     assert!(res.is_ok());
     let ro_id = res.unwrap().unwrap() as u32;
+
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(ro_id) {
         assert_eq!(fields.get("_limit"), Some(&4));
         assert_eq!(fields.get("_capacity"), Some(&4));
@@ -165,7 +166,6 @@ fn test_byte_buffer_as_read_only_buffer() {
 fn test_list_iterator_and_remove() {
     use dalvikvm::native::invoke_native;
     let mut vm = Vm::new();
-
     let list_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/ArrayList;"),
         fields: dalvikvm::fast_hash::FastHashMap::default().into(),
@@ -201,7 +201,6 @@ fn test_list_iterator_and_remove() {
 fn test_embedded_resource_help_txt() {
     use dalvikvm::native::invoke_native;
     let mut vm = Vm::new();
-
     let cls_id = vm.heap.alloc(DalvikObject::Class("Lcom/android/apksigner/ApkSignerTool;".to_string()));
     let name_id = vm.heap.alloc_string("help.txt");
 
@@ -236,7 +235,6 @@ fn test_embedded_resource_help_txt() {
 fn test_arrays_hash_code_primitive_and_object() {
     use dalvikvm::native::invoke_native;
     let mut vm = Vm::new();
-
     let char_arr = vm.heap.alloc(DalvikObject::Array {
         element_type: dalvikvm::vm::intern_class_name("[C"),
         data: ArrayData::Char(vec!['a' as u16, 'b' as u16, 'c' as u16]),
@@ -256,7 +254,6 @@ fn test_arrays_hash_code_primitive_and_object() {
 fn test_string_builder_char_array_ops_and_value_of() {
     use dalvikvm::native::invoke_native;
     let mut vm = Vm::new();
-
     let sb_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/lang/StringBuilder;"),
         fields: dalvikvm::fast_hash::FastHashMap::default().into(),
@@ -296,6 +293,7 @@ fn test_string_builder_char_array_ops_and_value_of() {
         &[sb_id, 0, 5, dst_arr, 0],
     );
     assert!(get_chars_res.is_ok());
+
     if let Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) = vm.heap.get(dst_arr) {
         let s: String = c.iter().map(|&x| char::from_u32(x as u32).unwrap()).collect();
         assert_eq!(s, "Hello");
@@ -319,7 +317,6 @@ fn test_string_builder_char_array_ops_and_value_of() {
 #[test]
 fn test_linked_list_queue_operations() {
     let mut vm = Vm::new();
-
     let list_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/LinkedList;"),
         fields: dalvikvm::fast_hash::FastHashMap::default().into(),
@@ -420,7 +417,6 @@ fn test_linked_list_queue_operations() {
 #[test]
 fn test_throwable_get_cause_and_set_stack_trace() {
     let mut vm = Vm::new();
-
     let cause_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/lang/IllegalArgumentException;"),
         fields: dalvikvm::fast_hash::FastHashMap::default().into(),
@@ -484,7 +480,6 @@ fn test_throwable_get_cause_and_set_stack_trace() {
 #[test]
 fn test_throwable_suppressed_exceptions() {
     let mut vm = Vm::new();
-
     let npe_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/lang/NullPointerException;"),
         fields: dalvikvm::fast_hash::FastHashMap::default().into(),
@@ -516,6 +511,7 @@ fn test_throwable_suppressed_exceptions() {
         &[npe_id],
     );
     let arr_id = get_res.unwrap().unwrap() as u32;
+
     if let Some(DalvikObject::Array { data, .. }) = vm.heap.get(arr_id) {
         if let ArrayData::Object(objs) = data {
             assert_eq!(objs.len(), 1);
@@ -531,7 +527,6 @@ fn test_throwable_suppressed_exceptions() {
 #[test]
 fn test_function_and_then_and_identity() {
     let mut vm = Vm::new();
-
     let fn1_res = invoke_native(
         &mut vm,
         "java/util/function/Function",
@@ -581,7 +576,6 @@ fn test_function_and_then_and_identity() {
 #[test]
 fn test_hashmap_get_or_default() {
     let mut vm = Vm::new();
-
     let map_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/HashMap;"),
         fields: dalvikvm::fast_hash::FastHashMap::default().into(),
@@ -628,7 +622,6 @@ fn test_hashmap_get_or_default() {
 #[test]
 fn test_linked_list_add_all() {
     let mut vm = Vm::new();
-
     let list_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/LinkedList;"),
         fields: dalvikvm::fast_hash::FastHashMap::default().into(),
@@ -687,7 +680,6 @@ fn test_linked_list_add_all() {
 #[test]
 fn test_list_iterator_bidirectional() {
     let mut vm = Vm::new();
-
     let list_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/LinkedList;"),
         fields: dalvikvm::fast_hash::FastHashMap::default().into(),
@@ -750,7 +742,6 @@ fn test_list_iterator_bidirectional() {
 #[test]
 fn test_bitset_operations() {
     let mut vm = Vm::new();
-
     let bs_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/BitSet;"),
         fields: dalvikvm::fast_hash::FastHashMap::default().into(),
@@ -795,7 +786,6 @@ fn test_bitset_operations() {
 #[test]
 fn test_linked_hash_set_operations() {
     let mut vm = Vm::new();
-
     let set_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/LinkedHashSet;"),
         fields: dalvikvm::fast_hash::FastHashMap::default().into(),
@@ -834,7 +824,6 @@ fn test_linked_hash_set_operations() {
 #[test]
 fn test_array_list_sort() {
     let mut vm = Vm::new();
-
     let list_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/ArrayList;"),
         fields: dalvikvm::fast_hash::FastHashMap::default().into(),
@@ -871,7 +860,6 @@ fn test_array_list_sort() {
 #[test]
 fn test_priority_queue() {
     let mut vm = Vm::new();
-
     let pq_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/PriorityQueue;"),
         fields: dalvikvm::fast_hash::FastHashMap::default().into(),
@@ -908,7 +896,6 @@ fn test_priority_queue() {
 #[test]
 fn test_tree_set() {
     let mut vm = Vm::new();
-
     let ts_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/TreeSet;"),
         fields: dalvikvm::fast_hash::FastHashMap::default().into(),
@@ -942,7 +929,6 @@ fn test_tree_set() {
 #[test]
 fn test_collection_remove_all() {
     let mut vm = Vm::new();
-
     let list_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/LinkedList;"),
         fields: dalvikvm::fast_hash::FastHashMap::default().into(),
@@ -986,7 +972,6 @@ fn test_collection_remove_all() {
 #[test]
 fn test_collection_remove_if() {
     let mut vm = Vm::new();
-
     let set_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/HashSet;"),
         fields: dalvikvm::fast_hash::FastHashMap::default().into(),
@@ -1026,7 +1011,6 @@ fn test_collection_remove_if() {
 #[test]
 fn test_structural_equality_array_instance() {
     let mut vm = Vm::new();
-
     let bytes1 = vm.heap.alloc(DalvikObject::Array {
         element_type: dalvikvm::vm::intern_class_name("B"),
         data: ArrayData::Byte(vec![106, 97, 118, 97]),
@@ -1060,7 +1044,6 @@ fn test_structural_equality_array_instance() {
 #[test]
 fn test_collection_contains_all() {
     let mut vm = Vm::new();
-
     let set_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/HashSet;"),
         fields: dalvikvm::fast_hash::FastHashMap::default().into(),
@@ -1094,7 +1077,6 @@ fn test_collection_contains_all() {
 #[test]
 fn test_comparator_comparing() {
     let mut vm = Vm::new();
-
     let comp_id = invoke_native(
         &mut vm,
         "java/util/Comparator",
@@ -1882,13 +1864,14 @@ fn test_custom_collection_and_abstract_collection_dispatch() {
 fn test_arrays_sort() {
     use dalvikvm::native::invoke_native;
     let mut vm = Vm::new();
-
     let arr_id = vm.heap.alloc(DalvikObject::Array {
         element_type: dalvikvm::vm::intern_class_name("[I"),
         data: ArrayData::Int(vec![5, 2, 8, 1, 9]),
     });
+
     let res = invoke_native(&mut vm, "java/util/Arrays", "sort", "V[I", None, true, &[arr_id]);
     assert!(res.is_ok());
+
     if let Some(DalvikObject::Array { data: ArrayData::Int(items), .. }) = vm.heap.get(arr_id) {
         assert_eq!(items, &[1, 2, 5, 8, 9]);
     } else {
@@ -1902,6 +1885,7 @@ fn test_arrays_sort() {
         element_type: dalvikvm::vm::intern_class_name("[Ljava/lang/String;"),
         data: ArrayData::Object(vec![s1, s2, s3]),
     });
+
     let res_obj = invoke_native(
         &mut vm,
         "java/util/Arrays",
@@ -1912,6 +1896,7 @@ fn test_arrays_sort() {
         &[obj_arr],
     );
     assert!(res_obj.is_ok());
+
     if let Some(DalvikObject::Array { data: ArrayData::Object(items), .. }) = vm.heap.get(obj_arr) {
         assert_eq!(items, &[s2, s1, s3]);
     } else {
@@ -1923,7 +1908,6 @@ fn test_arrays_sort() {
 fn test_arraylist_set() {
     use dalvikvm::native::invoke_native;
     let mut vm = Vm::new();
-
     let list_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/ArrayList;"),
         fields: dalvikvm::fast_hash::FastHashMap::default().into(),
@@ -1981,7 +1965,6 @@ fn test_arraylist_set() {
 fn test_arraylist_sublist() {
     use dalvikvm::native::invoke_native;
     let mut vm = Vm::new();
-
     let list_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/ArrayList;"),
         fields: dalvikvm::fast_hash::FastHashMap::default().into(),
@@ -2129,7 +2112,6 @@ fn test_atomic_operations() {
 fn test_thread_pool_executor_and_locks() {
     use dalvikvm::native::invoke_native;
     use dalvikvm::vm::{DalvikObject, Vm};
-
     let mut vm = Vm::new();
     let pool_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/concurrent/ThreadPoolExecutor;"),
@@ -2190,7 +2172,6 @@ fn test_field_generic_type_and_type_name() {
     use dalvikvm::native::invoke_native;
     use dalvikvm::native::lang::annotation::sig_to_type_name;
     use dalvikvm::vm::{DalvikObject, Vm};
-
     let sig = "Ljava/util/List<Lcom/android/apksig/internal/asn1/Asn1OpaqueObject;>;";
     let formatted = sig_to_type_name(sig);
     assert_eq!(formatted, "java.util.List<com.android.apksig.internal.asn1.Asn1OpaqueObject>");
@@ -2238,7 +2219,6 @@ fn test_field_generic_type_and_type_name() {
 fn test_x500_principal_encoded() {
     use dalvikvm::native::invoke_native;
     use dalvikvm::vm::{ArrayData, DalvikObject, Vm};
-
     let mut vm = Vm::new();
     let der_bytes = vec![0x30i8, 0x05, 0x13, 0x03, 0x61, 0x62, 0x63];
     let arr_id = vm.heap.alloc(DalvikObject::Array {
@@ -2530,6 +2510,7 @@ fn test_field_get_set_byte_short_char() {
         false,
         &[field_obj, target_obj, byte_obj],
     );
+
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(target_obj) {
         assert_eq!(fields.get("byteField"), Some(&99));
     } else {
@@ -2730,10 +2711,12 @@ fn test_coll_state_equals_hash_clone() {
 
     let list1 = alloc_instance(&mut vm, "Ljava/util/ArrayList;");
     let list2 = alloc_instance(&mut vm, "Ljava/util/LinkedList;");
+
     for list in [list1, list2] {
         let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[list, a]);
         let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[list, b]);
     }
+
     assert_eq!(invoke_native(&mut vm, "java/util/ArrayList", "equals", "ZL", None, false, &[list1, list2]), Ok(Some(1)));
     let list_hash1 = invoke_native(&mut vm, "java/util/ArrayList", "hashCode", "I", None, false, &[list1]);
     let list_hash2 = invoke_native(&mut vm, "java/util/LinkedList", "hashCode", "I", None, false, &[list2]);
@@ -2751,6 +2734,7 @@ fn test_coll_state_equals_hash_clone() {
     vm.map_put(map1, b, a);
     vm.map_put(map2, b, a);
     vm.map_put(map2, a, b);
+
     assert_eq!(invoke_native(&mut vm, "java/util/HashMap", "equals", "ZL", None, false, &[map1, map2]), Ok(Some(1)));
     assert_eq!(
         invoke_native(&mut vm, "java/util/HashMap", "hashCode", "I", None, false, &[map1]),
@@ -2763,6 +2747,7 @@ fn test_coll_state_equals_hash_clone() {
     vm.set_add(set1, b);
     vm.set_add(set2, b);
     vm.set_add(set2, a);
+
     assert_eq!(invoke_native(&mut vm, "java/util/HashSet", "equals", "ZL", None, false, &[set1, set2]), Ok(Some(1)));
     assert_eq!(
         invoke_native(&mut vm, "java/util/HashSet", "hashCode", "I", None, false, &[set1]),
@@ -2783,9 +2768,11 @@ fn test_gc_weak_hash_map_prunes_dead_keys() {
 
     vm.static_fields.entry("test".to_string()).or_default().insert("weak_map".to_string(), weak_map as u64);
     vm.static_fields.entry("test".to_string()).or_default().insert("live_key".to_string(), live_key as u64);
+
     for _ in 0..9000 {
         alloc_instance(&mut vm, "Ljava/lang/Object;");
     }
+
     vm.collect_garbage();
 
     assert_eq!(vm.map_size(weak_map), 1);
@@ -2795,7 +2782,6 @@ fn test_gc_weak_hash_map_prunes_dead_keys() {
 #[test]
 fn test_coll_presence_equals_hash() {
     use dalvikvm::native::common::{object_hash, objects_equal};
-
     let mut vm = Vm::new();
     let a = vm.heap.alloc_string("alpha");
     let b = vm.heap.alloc_string("beta");
@@ -2804,6 +2790,7 @@ fn test_coll_presence_equals_hash() {
     let vector = alloc_instance(&mut vm, "Ljava/util/Vector;");
     let stack = alloc_instance(&mut vm, "Ljava/util/Stack;");
     let bag = alloc_instance(&mut vm, "Ltest/Bag;");
+
     for id in [list, vector, stack, bag] {
         let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[id, a]);
         let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[id, b]);
@@ -2862,10 +2849,12 @@ fn test_coll_equals_distinct_equal_and_hash_collision() {
 
     let map1 = alloc_instance(&mut vm, "Ljava/util/HashMap;");
     let map2 = alloc_instance(&mut vm, "Ljava/util/HashMap;");
+
     for i in 0..4 {
         vm.map_put(map1, keys1[i], vals1[i]);
         vm.map_put(map2, keys2[i], vals2[i]);
     }
+
     assert_eq!(invoke_native(&mut vm, "java/util/HashMap", "equals", "ZL", None, false, &[map1, map2]), Ok(Some(1)));
 
     let wrong_val = vm.heap.alloc_string("9");
@@ -2874,10 +2863,12 @@ fn test_coll_equals_distinct_equal_and_hash_collision() {
 
     let set1 = alloc_instance(&mut vm, "Ljava/util/HashSet;");
     let set2 = alloc_instance(&mut vm, "Ljava/util/HashSet;");
+
     for i in 0..4 {
         vm.set_add(set1, keys1[i]);
         vm.set_add(set2, keys2[i]);
     }
+
     assert_eq!(invoke_native(&mut vm, "java/util/HashSet", "equals", "ZL", None, false, &[set1, set2]), Ok(Some(1)));
 
     let other = vm.heap.alloc_string("delta");
@@ -2895,6 +2886,7 @@ fn test_coll_equals_integer_keys_reversed() {
     let map2 = alloc_instance(&mut vm, "Ljava/util/HashMap;");
     let set1 = alloc_instance(&mut vm, "Ljava/util/HashSet;");
     let set2 = alloc_instance(&mut vm, "Ljava/util/HashSet;");
+
     for i in 0..n {
         let key = vm.heap.integer_value_of(i);
         vm.map_put(map1, key, val);
@@ -2927,12 +2919,15 @@ fn test_sorted_set_lookup_respects_comparator_field() {
     let apple = vm.heap.alloc_string("apple");
     let banana = vm.heap.alloc_string("banana");
     let orange = vm.heap.alloc_string("orange");
+
     for elem in [orange, apple, banana] {
         assert!(vm.set_add(set, elem));
     }
+
     assert!(vm.set_contains(set, apple));
 
     let reverse = invoke_native(&mut vm, "java/util/Comparator", "reverseOrder", "L", None, true, &[]).unwrap().unwrap() as u32;
+
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(set) {
         fields.insert("comparator".to_string(), reverse);
     }
@@ -2943,7 +2938,6 @@ fn test_sorted_set_lookup_respects_comparator_field() {
 #[test]
 fn test_declared_field_equality_hash_clone() {
     use dalvikvm::native::common::{object_hash, objects_equal};
-
     let mut vm = Vm::new();
     let make_point = |vm: &mut Vm, x: u32, y: u32| {
         let mut fields = dalvikvm::fast_hash::FastHashMap::default();
@@ -2964,9 +2958,11 @@ fn test_declared_field_equality_hash_clone() {
 
     let cloned = invoke_native(&mut vm, "java/lang/Object", "clone", "L", None, false, &[a]).unwrap().unwrap() as u32;
     assert!(objects_equal(&vm, a, cloned));
+
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(cloned) {
         fields.insert("x".to_string(), 9);
     }
+
     assert!(objects_equal(&vm, a, b), "mutating the clone must not change the original");
     assert!(!objects_equal(&vm, a, cloned));
 }

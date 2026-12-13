@@ -5,7 +5,7 @@ use dalvikvm::native::invoke_native;
 fn test_native_class_resolution() {
     let mut vm = Vm::new();
     let class_obj = vm.heap.alloc(DalvikObject::Class("Ljava/util/HashMap;".to_string()));
-    
+
     // getName
     let res = invoke_native(&mut vm, "java/lang/Class", "getName", "L", None, false, &[class_obj as u32]).unwrap().unwrap();
     assert_eq!(vm.heap.get_string(res as u32), Some("java.util.HashMap"));
@@ -19,25 +19,25 @@ fn test_native_class_resolution() {
 fn test_native_reflect_array() {
     let mut vm = Vm::new();
     let class_id = vm.heap.alloc(DalvikObject::Class("Ljava/lang/String;".to_string()));
-    
+
     // Array.newInstance(String.class, 5)
     let arr_id = invoke_native(&mut vm, "java/lang/reflect/Array", "newInstance", "L", None, true, &[class_id as u32, 5]).unwrap().unwrap() as u32;
-    
+
     if let Some(DalvikObject::Array { data: ArrayData::Object(objs), element_type }) = vm.heap.get(arr_id) {
         assert_eq!(&**element_type, "Ljava/lang/String;");
         assert_eq!(objs.len(), 5);
     } else {
         panic!("newInstance failed");
     }
-    
+
     // Array.getLength(arr)
     let len = invoke_native(&mut vm, "java/lang/reflect/Array", "getLength", "I", None, true, &[arr_id]).unwrap().unwrap();
     assert_eq!(len, 5);
-    
+
     // Array.set(arr, 2, "Test")
     let test_str_id = vm.heap.alloc_string("Test");
     invoke_native(&mut vm, "java/lang/reflect/Array", "set", "V", None, true, &[arr_id, 2, test_str_id as u32]).unwrap();
-    
+
     // Array.get(arr, 2)
     let res = invoke_native(&mut vm, "java/lang/reflect/Array", "get", "L", None, true, &[arr_id, 2]).unwrap().unwrap() as u32;
     assert_eq!(vm.heap.get_string(res), Some("Test"));
@@ -50,12 +50,12 @@ fn test_native_throwable() {
         class_name: dalvikvm::vm::intern_class_name("Ljava/lang/RuntimeException;"),
         fields: dalvikvm::fast_hash::FastHashMap::default().into(),
     });
-    
+
     let msg_id = vm.heap.alloc_string("Something went wrong");
-    
+
     // Throwable.<init>(msg)
     invoke_native(&mut vm, "java/lang/RuntimeException", "<init>", "V", None, false, &[ex_id as u32, msg_id as u32]).unwrap();
-    
+
     // Throwable.getMessage()
     let res = invoke_native(&mut vm, "java/lang/Throwable", "getMessage", "L", None, false, &[ex_id as u32]).unwrap().unwrap() as u32;
     assert_eq!(vm.heap.get_string(res), Some("Something went wrong"));
@@ -68,17 +68,17 @@ fn test_native_enum() {
         class_name: dalvikvm::vm::intern_class_name("Ljava/lang/Enum;"),
         fields: dalvikvm::fast_hash::FastHashMap::default().into(),
     });
-    
+
     let name_id = vm.heap.alloc_string("MY_ENUM_VALUE");
     let ordinal = 5;
-    
+
     // Enum.<init>(name, ordinal)
     invoke_native(&mut vm, "java/lang/Enum", "<init>", "V", None, false, &[enum_id as u32, name_id as u32, ordinal]).unwrap();
-    
+
     // Enum.name()
     let res = invoke_native(&mut vm, "java/lang/Enum", "name", "L", None, false, &[enum_id as u32]).unwrap().unwrap() as u32;
     assert_eq!(vm.heap.get_string(res), Some("MY_ENUM_VALUE"));
-    
+
     // Enum.ordinal()
     let res = invoke_native(&mut vm, "java/lang/Enum", "ordinal", "I", None, false, &[enum_id as u32]).unwrap().unwrap() as u32;
     assert_eq!(res, 5);
