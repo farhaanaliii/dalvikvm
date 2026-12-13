@@ -691,3 +691,183 @@ fn asec_monitor_exit_other_threads_monitor_throws_and_keeps_lock() {
     release.store(true, Ordering::SeqCst);
     owner.join().unwrap();
 }
+
+fn sget(reg: u16, field_idx: u32) -> [u16; 2] {
+    [0x60 | (reg << 8), field_idx as u16]
+}
+
+fn sput(reg: u16, field_idx: u32) -> [u16; 2] {
+    [0x67 | (reg << 8), field_idx as u16]
+}
+
+fn add_int_lit8(dst: u16, src: u16, lit: i32) -> [u16; 2] {
+    [0xd8 | (dst << 8), src | (((lit & 0xff) as u16) << 8)]
+}
+
+fn invoke_static0(method_idx: u32) -> [u16; 3] {
+    [0x71, method_idx as u16, 0]
+}
+
+fn return_void() -> u16 {
+    0x0e
+}
+
+// <clinit> { count = count + 1; } plus an empty static touch().
+fn asec_counting_class(builder: &mut DexBuilder, desc: &str, superclass: &str) {
+    let count_idx = builder.field_idx(desc, "I", "count");
+    let clinit_idx = builder.method_idx(desc, "<clinit>", "V", &[]);
+    let touch_idx = builder.method_idx(desc, "touch", "V", &[]);
+    let mut clinit = Vec::new();
+    clinit.extend_from_slice(&sget(0, count_idx));
+    clinit.extend_from_slice(&add_int_lit8(0, 0, 1));
+    clinit.extend_from_slice(&sput(0, count_idx));
+    clinit.push(return_void());
+    builder.add_class(desc, Some(superclass), &[], vec![count_idx], vec![
+        MethodSpec { method_idx: clinit_idx, code: CodeSpec::new(1, 0, clinit) },
+        MethodSpec { method_idx: touch_idx, code: CodeSpec::new(0, 0, vec![return_void()]) },
+    ]);
+}
+
+#[test]
+fn asec_clinit_runs_exactly_once_superclass_first() {
+    let _serial = serial();
+    let mut builder = DexBuilder::new();
+    asec_counting_class(&mut builder, "LBase;", "Ljava/lang/Object;");
+    asec_counting_class(&mut builder, "LSub;", "LBase;");
+    let touch_idx = builder.method_idx("LSub;", "touch", "V", &[]);
+    let base_count_idx = builder.field_idx("LBase;", "I", "count");
+    let sub_count_idx = builder.field_idx("LSub;", "I", "count");
+    let probe_idx = builder.method_idx("LMain;", "probe", "I", &[]);
+    let mut probe = Vec::new();
+    probe.extend_from_slice(&invoke_static0(touch_idx));
+    probe.extend_from_slice(&invoke_static0(touch_idx));
+    probe.extend_from_slice(&sget(0, base_count_idx));
+    probe.extend_from_slice(&sget(1, sub_count_idx));
+    probe.extend_from_slice(&[0x90 | (0 << 8), 0 | (1 << 8)]); // add-int v0, v0, v1
+    probe.push(ret(0));
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![MethodSpec { method_idx: probe_idx, code: CodeSpec::new(2, 0, probe) }]);
+
+    let mut vm = Vm::new();
+    let dex = asec_setup(&mut vm, &mut builder);
+
+    assert_eq!(asec_run(&mut vm, &dex, "LMain;", "probe", &[]).unwrap(), 2, "base and sub <clinit> must each run exactly once across repeated active use");
+    assert!(vm.is_class_initialized("LSub;"));
+}
+
+#[test]
+fn asec_clinit_failure_then_no_class_def_found() {
+    let _serial = serial();
+    let mut builder = DexBuilder::new();
+    let clinit_idx = builder.method_idx("LBad;", "<clinit>", "V", &[]);
+    let touch_idx = builder.method_idx("LBad;", "touch", "V", &[]);
+    // div-int v0, v0, v1 with v1 = 0: ArithmeticException in <clinit>.
+    let clinit = vec![const4(0, 1), const4(1, 0), 0x93, 0 | (1 << 8), return_void()];
+    builder.add_class("LBad;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![
+        MethodSpec { method_idx: clinit_idx, code: CodeSpec::new(2, 0, clinit) },
+        MethodSpec { method_idx: touch_idx, code: CodeSpec::new(0, 0, vec![return_void()]) },
+    ]);
+    let probe_idx = builder.method_idx("LMain;", "probe", "I", &[]);
+    let mut probe = Vec::new();
+    probe.extend_from_slice(&invoke_static0(touch_idx));
+    probe.push(const4(0, 1));
+    probe.push(ret(0));
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![MethodSpec { method_idx: probe_idx, code: CodeSpec::new(1, 0, probe) }]);
+
+    let mut vm = Vm::new();
+    let dex = asec_setup(&mut vm, &mut builder);
+
+    let first = asec_run(&mut vm, &dex, "LMain;", "probe", &[]).unwrap_err();
+    assert!(first.contains("ExceptionInInitializerError"), "first active use must surface ExceptionInInitializerError, got: {first}");
+    assert!(!vm.is_class_initialized("LBad;"), "failed class must not be published as initialized");
+
+    let second = asec_run(&mut vm, &dex, "LMain;", "probe", &[]).unwrap_err();
+    assert!(second.contains("NoClassDefFoundError"), "later active use of an erroneous class must throw NoClassDefFoundError, got: {second}");
+}
+
+#[test]
+fn asec_clinit_recursive_active_use_returns() {
+    let _serial = serial();
+    let mut builder = DexBuilder::new();
+    let count_idx = builder.field_idx("LSelf;", "I", "count");
+    let clinit_idx = builder.method_idx("LSelf;", "<clinit>", "V", &[]);
+    let touch_idx = builder.method_idx("LSelf;", "touch", "V", &[]);
+    let mut clinit = Vec::new();
+    clinit.extend_from_slice(&invoke_static0(touch_idx));
+    clinit.push(const4(0, 5));
+    clinit.extend_from_slice(&sput(0, count_idx));
+    clinit.push(return_void());
+    builder.add_class("LSelf;", Some("Ljava/lang/Object;"), &[], vec![count_idx], vec![
+        MethodSpec { method_idx: clinit_idx, code: CodeSpec::new(1, 0, clinit) },
+        MethodSpec { method_idx: touch_idx, code: CodeSpec::new(0, 0, vec![return_void()]) },
+    ]);
+    let probe_idx = builder.method_idx("LMain;", "probe", "I", &[]);
+    let mut probe = Vec::new();
+    probe.extend_from_slice(&invoke_static0(touch_idx));
+    probe.extend_from_slice(&sget(0, count_idx));
+    probe.push(ret(0));
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![MethodSpec { method_idx: probe_idx, code: CodeSpec::new(1, 0, probe) }]);
+
+    let mut vm = Vm::new();
+    let dex = asec_setup(&mut vm, &mut builder);
+
+    assert_eq!(asec_run(&mut vm, &dex, "LMain;", "probe", &[]).unwrap(), 5, "recursive active use from the initializing thread must return, not deadlock");
+}
+
+#[test]
+fn asec_clinit_concurrent_initializer_waits_and_runs_once() {
+    let _serial = serial();
+    let mut builder = DexBuilder::new();
+    let count_idx = builder.field_idx("LSlow;", "I", "count");
+    let slow_type_idx = builder.type_idx("LSlow;");
+    let clinit_idx = builder.method_idx("LSlow;", "<clinit>", "V", &[]);
+    let touch_idx = builder.method_idx("LSlow;", "touch", "V", &[]);
+    // <clinit> blocks on the LSlow class-object monitor (held by the
+    // test), then publishes count = count + 1.
+    let mut clinit = Vec::new();
+    clinit.extend_from_slice(&[0x1c, slow_type_idx as u16]); // const-class v0, LSlow;
+    clinit.push(monitor_enter(0));
+    clinit.extend_from_slice(&sget(1, count_idx));
+    clinit.extend_from_slice(&add_int_lit8(1, 1, 1));
+    clinit.extend_from_slice(&sput(1, count_idx));
+    clinit.push(monitor_exit(0));
+    clinit.push(return_void());
+    builder.add_class("LSlow;", Some("Ljava/lang/Object;"), &[], vec![count_idx], vec![
+        MethodSpec { method_idx: clinit_idx, code: CodeSpec::new(2, 0, clinit) },
+        MethodSpec { method_idx: touch_idx, code: CodeSpec::new(0, 0, vec![return_void()]) },
+    ]);
+    let probe_idx = builder.method_idx("LMain;", "probe", "I", &[]);
+    let mut probe = Vec::new();
+    probe.extend_from_slice(&invoke_static0(touch_idx));
+    probe.extend_from_slice(&sget(0, count_idx));
+    probe.push(ret(0));
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![MethodSpec { method_idx: probe_idx, code: CodeSpec::new(1, 0, probe) }]);
+
+    let mut vm = Box::new(Vm::new());
+    let dex = asec_setup(&mut vm, &mut builder);
+    let class_object = vm.get_or_create_class_object("LSlow;");
+    vm.monitor_enter(class_object);
+    let vm_ptr = &mut *vm as *mut Vm as usize;
+
+    let first_done = Arc::new(AtomicBool::new(false));
+    let second_done = Arc::new(AtomicBool::new(false));
+    let mut handles = Vec::new();
+    for done in [Arc::clone(&first_done), Arc::clone(&second_done)] {
+        let dex = Arc::clone(&dex);
+        handles.push(asec_spawn(vm_ptr, move |vm| {
+            let result = asec_run(vm, &dex, "LMain;", "probe", &[]).unwrap();
+            assert_eq!(result, 1, "both threads must observe the single completed initialization");
+            done.store(true, Ordering::SeqCst);
+        }));
+        std::thread::sleep(Duration::from_millis(150));
+    }
+
+    assert!(!first_done.load(Ordering::SeqCst), "initializer must block inside <clinit>");
+    assert!(!second_done.load(Ordering::SeqCst), "concurrent active use must wait for initialization, not run against half-initialized statics");
+    assert!(!vm.is_class_initialized("LSlow;"), "class must not be published before <clinit> completes");
+
+    vm.monitor_exit(class_object);
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    assert!(first_done.load(Ordering::SeqCst) && second_done.load(Ordering::SeqCst));
+}

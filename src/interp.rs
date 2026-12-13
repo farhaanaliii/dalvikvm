@@ -45,11 +45,15 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
         return Ok(());
     }
 
-    // Walk the superclass chain iteratively, marking each class before
-    // moving up: a hierarchy cycle terminates at the already-marked class
-    // and a deep chain cannot overflow the host stack. Initializers then
-    // run superclass-first, as the recursive version did.
+    // Collect the superclass chain without publishing anything: a
+    // class becomes visible as initialized only after its <clinit>
+    // has completed. Publishing first (the old behavior) let another
+    // thread use the class mid-initialization whenever the owner
+    // blocked, slept, or was preempted inside <clinit>, and a failed
+    // <clinit> left the class permanently "initialized". The visited
+    // set keeps a hierarchy cycle terminating.
     let mut chain: Vec<(String, Option<(Arc<DexFile>, ProtoId, Arc<CodeItem>)>)> = Vec::new();
+    let mut visited: Vec<String> = Vec::new();
     let mut current = class_name.to_string();
     loop {
         let desc: Cow<str> = if current.starts_with('L') && current.ends_with(';') {
@@ -58,21 +62,10 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
             Cow::Owned(format!("L{};", current.replace('.', "/")))
         };
 
-        if vm.initialized_classes.contains(desc.as_ref()) || vm.initialized_classes.contains(current.as_str()) {
-            if chain.is_empty() {
-                vm.initialized_classes.insert(class_name.to_string());
-                vm.initialized_cache[cache_idx] = Some(crate::vm::intern_class_name(class_name));
-            }
+        if visited.iter().any(|seen| seen == desc.as_ref()) {
             break;
         }
-
-        vm.initialized_classes.insert(desc.to_string());
-        if desc.as_ref() != current {
-            vm.initialized_classes.insert(current.clone());
-        }
-        if chain.is_empty() {
-            vm.initialized_cache[cache_idx] = Some(crate::vm::intern_class_name(class_name));
-        }
+        visited.push(desc.to_string());
 
         let mut super_to_init = None;
         let mut found_clinit = None;
@@ -106,31 +99,89 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
         }
     }
 
-    for (desc, found_clinit) in chain.into_iter().rev() {
-        if let Some((clinit_dex, proto, code)) = found_clinit {
-            if let Err(inner) = execute_method(vm, &clinit_dex, &desc, "<clinit>", &proto, &code, &[]) {
-                let cause_id = vm.caught_exception.unwrap_or(0);
-                let mut fields = crate::fast_hash::FastHashMap::default();
-                if cause_id != 0 {
-                    fields.insert("cause".to_string(), cause_id);
-                    fields.insert("exception".to_string(), cause_id);
+    // Initialize superclass-first. Each class is claimed by one
+    // thread; a concurrent initializer waits (releasing the GIL) and
+    // then observes the published outcome, and a recursive request
+    // from the owning thread returns immediately, per JVMS 5.5.
+    let me = crate::threading::thread_key();
+    let total = chain.len();
+    for (position, (desc, found_clinit)) in chain.into_iter().rev().enumerate() {
+        loop {
+            if vm.initialized_classes.contains(desc.as_str()) {
+                break;
+            }
+
+            if vm.class_init_failed.contains(desc.as_str()) {
+                return Err(class_init_failed_error(vm, &desc));
+            }
+
+            match vm.class_initializing.get(desc.as_str()).copied() {
+                Some(owner) if owner == me => break,
+                Some(_) => crate::threading::sleep_releasing(std::time::Duration::from_millis(1)),
+                None => {
+                    vm.class_initializing.insert(desc.clone(), me);
+                    let result = match &found_clinit {
+                        Some((clinit_dex, proto, code)) => execute_method(vm, clinit_dex, &desc, "<clinit>", proto, code, &[]),
+                        None => Ok(0),
+                    };
+                    vm.class_initializing.remove(desc.as_str());
+
+                    match result {
+                        Ok(_) => {
+                            vm.initialized_classes.insert(desc.clone());
+                            if position + 1 == total {
+                                vm.initialized_classes.insert(class_name.to_string());
+                                vm.initialized_cache[cache_idx] = Some(crate::vm::intern_class_name(class_name));
+                            }
+                        }
+                        Err(inner) => {
+                            vm.class_init_failed.insert(desc.clone());
+                            let cause_id = vm.caught_exception.unwrap_or(0);
+                            let mut fields = crate::fast_hash::FastHashMap::default();
+                            if cause_id != 0 {
+                                fields.insert("cause".to_string(), cause_id);
+                                fields.insert("exception".to_string(), cause_id);
+                            }
+
+                            let msg_id = vm.heap.alloc_string(&inner);
+                            fields.insert("detailMessage".to_string(), msg_id);
+                            let ex_id = vm.heap.alloc(DalvikObject::Instance {
+                                class_name: crate::vm::intern_class_name("Ljava/lang/ExceptionInInitializerError;"),
+                                fields: fields.into(),
+                            });
+
+                            vm.record_exception_trace(ex_id);
+                            vm.caught_exception = Some(ex_id);
+                            return Err(vm.format_exception(ex_id));
+                        }
+                    }
+
+                    break;
                 }
-
-                let msg_id = vm.heap.alloc_string(&inner);
-                fields.insert("detailMessage".to_string(), msg_id);
-                let ex_id = vm.heap.alloc(DalvikObject::Instance {
-                    class_name: crate::vm::intern_class_name("Ljava/lang/ExceptionInInitializerError;"),
-                    fields: fields.into(),
-                });
-
-                vm.record_exception_trace(ex_id);
-                vm.caught_exception = Some(ex_id);
-                return Err(vm.format_exception(ex_id));
             }
         }
     }
 
     Ok(())
+}
+
+// A class whose <clinit> already failed (or whose superclass failed)
+// is erroneous: later active use throws NoClassDefFoundError instead
+// of running against half-initialized statics.
+fn class_init_failed_error(vm: &mut Vm, desc: &str) -> String {
+    let clean = clean_class_name(desc).replace('/', ".");
+    let message = format!("Could not initialize class {}", clean);
+    let mut fields = crate::fast_hash::FastHashMap::default();
+    let msg_id = vm.heap.alloc_string(&message);
+    fields.insert("detailMessage".to_string(), msg_id);
+    let ex_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name("Ljava/lang/NoClassDefFoundError;"),
+        fields: fields.into(),
+    });
+
+    vm.record_exception_trace(ex_id);
+    vm.caught_exception = Some(ex_id);
+    vm.format_exception(ex_id)
 }
 
 fn callback_key(class_id: u32, method_name: &str, signature: Option<&str>) -> u64 {
@@ -2732,7 +2783,7 @@ fn sget_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCo
     }
 
     let (decl_cls, field_name, found) = resolve_static_field(vm, dex, field_idx)?;
-    let _ = ensure_class_initialized(vm, decl_cls);
+    ensure_class_initialized(vm, decl_cls)?;
     let val = if found { vm.get_static_field_resolved(decl_cls, field_name) } else { vm.get_static_field(decl_cls, field_name) };
     {
         let slot = vm.static_slot_id(decl_cls, field_name);
@@ -2783,7 +2834,7 @@ fn sput_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCo
     }
 
     let (decl_cls, field_name, found) = resolve_static_field(vm, dex, field_idx)?;
-    let _ = ensure_class_initialized(vm, decl_cls);
+    ensure_class_initialized(vm, decl_cls)?;
     if found {
         vm.set_static_field_resolved(decl_cls, field_name, val);
     } else {
@@ -2825,7 +2876,7 @@ fn bake_alloc<'a>(vm: &mut Vm, dex: &DexFile, pre: &'a crate::opcode::Predecoded
     let type_name = dex.get_type_name(insn.index)
         .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
     let entry = if insn.opcode == Opcode::NewInstance {
-        let _ = ensure_class_initialized(vm, type_name);
+        ensure_class_initialized(vm, type_name)?;
         let (layout, num_slots) = vm.alloc_layout(type_name);
         let class_id = layout.map(|l| l.class_id).unwrap_or_else(|| crate::vm::intern_class_id(type_name));
         crate::opcode::AllocEntry {
