@@ -26,6 +26,21 @@ pub(crate) fn resolve_wrapped_stream(vm: &Vm, this_id: u32) -> (u32, Option<u32>
     (stream_id, None)
 }
 
+fn stream_closed(vm: &Vm, id: u32) -> bool {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("closed").copied().unwrap_or(0) != 0,
+        _ => false,
+    }
+}
+
+fn check_stream_range(off: u32, len: u32, total: usize) -> Result<(usize, usize), String> {
+    if (off as i32) < 0 || (len as i32) < 0 || off as i64 + len as i64 > total as i64 {
+        return Err("java.lang.IndexOutOfBoundsException".to_string());
+    }
+
+    Ok((off as usize, len as usize))
+}
+
 pub(crate) fn read_stream_byte(vm: &mut Vm, id: u32) -> Option<i32> {
     let mut cur = id;
     loop {
@@ -827,6 +842,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         (c, "read") if c.ends_with("InputStream") => {
             let this_id = ctx.this();
             let (stream_id, socket_handle) = resolve_wrapped_stream(ctx.vm, this_id);
+            if stream_closed(ctx.vm, this_id) || stream_closed(ctx.vm, stream_id) {
+                return Some(Err("java.io.IOException: Stream closed".to_string()));
+            }
 
             if let Some(handle) = socket_handle {
                 let args = ctx.args.to_vec();
@@ -860,8 +878,16 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     return Some(Ok(Some(0xffffffff)));
                 } else {
                     let dst_id = ctx.arg(1);
+                    let dst_total = match ctx.vm.heap.get(dst_id) {
+                        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                        _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                    };
+
                     let (off, len) = if ctx.args.len() >= 4 {
-                        (ctx.args[2] as usize, ctx.args[3] as usize)
+                        match check_stream_range(ctx.args[2], ctx.args[3], dst_total) {
+                            Ok(v) => v,
+                            Err(e) => return Some(Err(e)),
+                        }
                     } else {
                         let dst_len = if let Some(DalvikObject::Array {
                             data: ArrayData::Byte(b),
@@ -977,9 +1003,29 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 || c.ends_with("Writer") =>
         {
             let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&handle) = fields.get("socket_handle") {
+            let mut cur = this_id;
+            for _ in 0..32 {
+                let (handle, next) = match ctx.vm.heap.get(cur) {
+                    Some(DalvikObject::Instance { fields, .. }) => (
+                        fields.get("socket_handle").copied(),
+                        fields.get("in").copied().filter(|&v| v != 0 && v != cur)
+                            .or_else(|| fields.get("out").copied().filter(|&v| v != 0 && v != cur)),
+                    ),
+                    _ => (None, None),
+                };
+
+                if let Some(handle) = handle {
                     crate::native::net::close_socket_handle(handle);
+                }
+
+                ctx.vm.open_files.remove(&cur);
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(cur) {
+                    fields.insert("closed".to_string(), 1);
+                }
+
+                match next {
+                    Some(next_id) => cur = next_id,
+                    None => break,
                 }
             }
 
@@ -1134,6 +1180,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         (c, "write") if c.ends_with("OutputStream") => {
             let this_id = ctx.this();
+            if c != "java/io/ByteArrayOutputStream" && stream_closed(ctx.vm, this_id) {
+                return Some(Err("java.io.IOException: Stream closed".to_string()));
+            }
+
             let is_baos = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { class_name, .. }) => {
                     &**class_name == "Ljava/io/ByteArrayOutputStream;"
@@ -1153,14 +1203,22 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         let src_id = ctx.args[1];
                         let off = ctx.args[2] as usize;
                         let len = ctx.args[3] as usize;
+                        let total = match ctx.vm.heap.get(src_id) {
+                            Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                            _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                        };
+
+                        let (off, len) = match check_stream_range(off as u32, len as u32, total) {
+                            Ok(v) => v,
+                            Err(e) => return Some(Err(e)),
+                        };
+
                         let src_bytes = if let Some(DalvikObject::Array {
                             data: ArrayData::Byte(b),
                             ..
                         }) = ctx.vm.heap.get(src_id)
                         {
-                            let end = (off + len).min(b.len());
-
-                            b[off..end].to_vec()
+                            b[off..off + len].to_vec()
                         } else {
                             Vec::new()
                         };
@@ -1240,6 +1298,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 break;
             }
 
+            if stream_closed(ctx.vm, target_id) {
+                return Some(Err("java.io.IOException: Stream closed".to_string()));
+            }
+
             let path_str = get_file_path(ctx.vm, target_id).unwrap_or_default();
             if !path_str.is_empty() {
                 use std::io::Write;
@@ -1253,16 +1315,27 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         let off = ctx.args[2] as usize;
                         let len = ctx.args[3] as usize;
 
+                        let total = match ctx.vm.heap.get(arr_id) {
+                            Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                            _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                        };
+
+                        let (off, len) = match check_stream_range(off as u32, len as u32, total) {
+                            Ok(v) => v,
+                            Err(e) => return Some(Err(e)),
+                        };
+
                         if let Some(DalvikObject::Array {
                             data: ArrayData::Byte(bytes),
                             ..
                         }) = ctx.vm.heap.get(arr_id)
                         {
-                            let end = (off + len).min(bytes.len());
                             let slice: Vec<u8> =
-                                bytes[off..end].iter().map(|&b| b as u8).collect();
+                                bytes[off..off + len].iter().map(|&b| b as u8).collect();
 
-                            let _ = file.write_all(&slice);
+                            if let Err(e) = file.write_all(&slice) {
+                                return Some(Err(format!("java.io.IOException: {}", e)));
+                            }
                         }
                     } else if ctx.args.len() == 2 {
                         let arg1 = ctx.args[1];
