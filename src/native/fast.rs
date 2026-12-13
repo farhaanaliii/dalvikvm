@@ -1,13 +1,21 @@
 use crate::vm::{ArrayData, CollState, DalvikObject, InstanceFields, Vm};
 
+
+fn check_fast_receiver(vm: &Vm, this_id: u32, classes: &[&str]) -> Result<(), String> {
+    if this_id == 0 || classes.iter().any(|class| super::receiver_matches_native_class(vm, class, this_id)) {
+        return Ok(());
+    }
+    Err("java.lang.IncompatibleClassChangeError".to_string())
+}
+
 pub type FastNativeFn = fn(&mut Vm, &[u32]) -> Result<Option<u64>, String>;
 
 pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>) -> Option<FastNativeFn> {
     match (clean_class, method_name) {
-        ("java/lang/Object", "<init>") => Some(fast_object_init),
-        ("java/lang/Object", "getClass") => Some(fast_object_get_class),
+        ("java/lang/Object", "<init>") if matches!(sig, None | Some("()V")) => Some(fast_object_init),
+        ("java/lang/Object", "getClass") if matches!(sig, None | Some("()Ljava/lang/Class;")) => Some(fast_object_get_class),
 
-        ("java/lang/System", "arraycopy") => Some(fast_system_arraycopy),
+        ("java/lang/System", "arraycopy") if matches!(sig, None | Some("(Ljava/lang/Object;ILjava/lang/Object;II)V")) => Some(fast_system_arraycopy),
 
         ("java/lang/Enum", "compareTo") if sig == Some("(Ljava/lang/Enum;)I") => Some(fast_enum_compare_to),
         ("java/lang/Enum", "ordinal") if sig == Some("()I") => Some(fast_enum_ordinal),
@@ -41,7 +49,7 @@ pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>)
         ("java/lang/System", "currentTimeMillis") if sig == Some("()J") => Some(fast_system_current_time_millis),
         ("java/lang/System", "nanoTime") if sig == Some("()J") => Some(fast_system_nano_time),
 
-        ("java/util/Arrays", "equals") => Some(fast_arrays_equals),
+        ("java/util/Arrays", "equals") if matches!(sig, None | Some("([Ljava/lang/Object;[Ljava/lang/Object;)Z") | Some("([Z[Z)Z") | Some("([B[B)Z") | Some("([C[C)Z") | Some("([S[S)Z") | Some("([I[I)Z") | Some("([J[J)Z") | Some("([F[F)Z") | Some("([D[D)Z")) => Some(fast_arrays_equals),
         ("java/util/Arrays", "hashCode") if matches!(sig, Some("([Ljava/lang/Object;)I") | Some("([Z)I") | Some("([B)I") | Some("([C)I") | Some("([S)I") | Some("([I)I") | Some("([J)I") | Some("([F)I") | Some("([D)I")) => Some(fast_arrays_hash_code),
 
         ("java/util/concurrent/atomic/AtomicReference", "get") if sig == Some("()Ljava/lang/Object;") => Some(fast_atomic_reference_get),
@@ -49,9 +57,9 @@ pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>)
         ("java/util/concurrent/atomic/AtomicReference", "getAndSet") if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some(fast_atomic_reference_get_and_set),
         ("java/util/concurrent/atomic/AtomicReference", "compareAndSet") | ("java/util/concurrent/atomic/AtomicReference", "weakCompareAndSet") if sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Z") => Some(fast_atomic_reference_compare_and_set),
 
-        ("java/lang/String", "length") => Some(fast_string_length),
-        ("java/lang/String", "charAt") => Some(fast_string_char_at),
-        ("java/lang/String", "codePointAt") => Some(fast_string_code_point_at),
+        ("java/lang/String", "length") if matches!(sig, None | Some("()I")) => Some(fast_string_length),
+        ("java/lang/String", "charAt") if matches!(sig, None | Some("(I)C")) => Some(fast_string_char_at),
+        ("java/lang/String", "codePointAt") if matches!(sig, None | Some("(I)I")) => Some(fast_string_code_point_at),
         ("java/lang/String", "startsWith") if sig == Some("(Ljava/lang/String;)Z") || sig == Some("(Ljava/lang/String;I)Z") => Some(fast_string_starts_with),
         ("java/lang/String", "endsWith") if sig == Some("(Ljava/lang/String;)Z") => Some(fast_string_ends_with),
         ("java/lang/String", "indexOf") if matches!(sig, Some("(Ljava/lang/String;)I") | Some("(Ljava/lang/String;I)I")) => Some(fast_string_index_of),
@@ -61,17 +69,17 @@ pub fn find_fast_native(clean_class: &str, method_name: &str, sig: Option<&str>)
         ("java/lang/String", "contains") if sig == Some("(Ljava/lang/CharSequence;)Z") => Some(fast_string_contains),
         ("java/lang/String", "compareTo") if sig == Some("(Ljava/lang/String;)I") => Some(fast_string_compare_to),
         ("java/lang/String", "equalsIgnoreCase") if sig == Some("(Ljava/lang/String;)Z") => Some(fast_string_equals_ignore_case),
-        ("java/lang/String", "equals") => Some(fast_string_equals),
-        ("java/lang/String", "isEmpty") => Some(fast_string_is_empty),
-        ("java/lang/String", "hashCode") => Some(fast_string_hash_code),
-        ("java/lang/String", "toString") => Some(fast_string_to_string),
+        ("java/lang/String", "equals") if matches!(sig, None | Some("(Ljava/lang/Object;)Z")) => Some(fast_string_equals),
+        ("java/lang/String", "isEmpty") if matches!(sig, None | Some("()Z")) => Some(fast_string_is_empty),
+        ("java/lang/String", "hashCode") if matches!(sig, None | Some("()I")) => Some(fast_string_hash_code),
+        ("java/lang/String", "toString") if matches!(sig, None | Some("()Ljava/lang/String;")) => Some(fast_string_to_string),
 
-        ("java/lang/Character", "charCount") => Some(fast_character_char_count),
-        ("java/lang/Character", "isDigit") => Some(fast_character_is_digit),
-        ("java/lang/Character", "isWhitespace") => Some(fast_character_is_whitespace),
+        ("java/lang/Character", "charCount") if matches!(sig, None | Some("(I)I")) => Some(fast_character_char_count),
+        ("java/lang/Character", "isDigit") if matches!(sig, None | Some("(C)Z") | Some("(I)Z")) => Some(fast_character_is_digit),
+        ("java/lang/Character", "isWhitespace") if matches!(sig, None | Some("(C)Z") | Some("(I)Z")) => Some(fast_character_is_whitespace),
 
-        ("java/lang/StringBuilder", "length") | ("java/lang/StringBuffer", "length") => Some(fast_string_builder_length),
-        ("java/lang/StringBuilder", "toString") | ("java/lang/StringBuffer", "toString") => Some(fast_string_builder_to_string),
+        ("java/lang/StringBuilder", "length") | ("java/lang/StringBuffer", "length") if matches!(sig, None | Some("()I")) => Some(fast_string_builder_length),
+        ("java/lang/StringBuilder", "toString") | ("java/lang/StringBuffer", "toString") if matches!(sig, None | Some("()Ljava/lang/String;")) => Some(fast_string_builder_to_string),
         ("java/lang/StringBuilder", "append") | ("java/lang/StringBuffer", "append")
             if sig == Some("(Ljava/lang/String;)Ljava/lang/StringBuilder;")
                 || sig == Some("(Ljava/lang/String;)Ljava/lang/StringBuffer;")
@@ -707,6 +715,7 @@ fn fast_map_get_or_default(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Str
 
 fn fast_map_put(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    check_fast_receiver(vm, this_id, &["java/util/HashMap", "java/util/LinkedHashMap", "java/util/WeakHashMap", "java/util/Hashtable", "java/util/TreeMap", "java/util/IdentityHashMap", "java/util/concurrent/ConcurrentHashMap"])?;
     if is_unmodifiable_fast(vm, this_id) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
@@ -719,6 +728,7 @@ fn fast_map_put(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
 
 fn fast_hash_set_add(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    check_fast_receiver(vm, this_id, &["java/util/HashSet", "java/util/LinkedHashSet", "java/util/TreeSet"])?;
     if is_unmodifiable_fast(vm, this_id) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
@@ -729,6 +739,7 @@ fn fast_hash_set_add(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
 
 fn fast_hash_set_remove(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    check_fast_receiver(vm, this_id, &["java/util/HashSet", "java/util/LinkedHashSet", "java/util/TreeSet"])?;
     if is_unmodifiable_fast(vm, this_id) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
@@ -746,6 +757,7 @@ fn list_append(vm: &mut Vm, this_id: u32, item_id: u32) {
 
 fn fast_array_list_add(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    check_fast_receiver(vm, this_id, &["java/util/ArrayList"])?;
     if is_unmodifiable_fast(vm, this_id) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
@@ -756,6 +768,7 @@ fn fast_array_list_add(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String>
 
 fn fast_list_add(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    check_fast_receiver(vm, this_id, &["java/util/LinkedList", "java/util/ArrayDeque"])?;
     list_append(vm, this_id, args.get(1).copied().unwrap_or(0));
 
     Ok(Some(1))
@@ -763,6 +776,7 @@ fn fast_list_add(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
 
 fn fast_list_add_last(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    check_fast_receiver(vm, this_id, &["java/util/LinkedList", "java/util/ArrayDeque"])?;
     list_append(vm, this_id, args.get(1).copied().unwrap_or(0));
 
     Ok(None)
@@ -770,6 +784,7 @@ fn fast_list_add_last(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> 
 
 fn fast_list_remove_last(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    check_fast_receiver(vm, this_id, &["java/util/LinkedList", "java/util/ArrayDeque"])?;
     if let Some(coll) = vm.heap.coll_mut(this_id) {
         return Ok(Some(coll.elems.pop().unwrap_or(0) as u64));
     }
@@ -779,6 +794,10 @@ fn fast_list_remove_last(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Strin
 
 fn fast_list_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    check_fast_receiver(vm, this_id, &["java/util/ArrayList", "java/util/LinkedList", "java/util/ArrayDeque", "java/util/Vector", "java/util/Stack"])?;
+    if is_unmodifiable_fast(vm, this_id) {
+        return Err("java.lang.UnsupportedOperationException".to_string());
+    }
     if let Some(coll) = vm.heap.ensure_coll(this_id, crate::vm::CollKind::List) {
         coll.elems.clear();
     }
@@ -788,6 +807,7 @@ fn fast_list_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
 
 fn fast_map_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    check_fast_receiver(vm, this_id, &["java/util/HashMap", "java/util/LinkedHashMap", "java/util/WeakHashMap", "java/util/Hashtable", "java/util/TreeMap", "java/util/IdentityHashMap", "java/util/concurrent/ConcurrentHashMap"])?;
     vm.ensure_map(this_id);
 
     Ok(None)
@@ -841,6 +861,7 @@ fn fast_entry_get_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String
 
 fn fast_map_remove(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    check_fast_receiver(vm, this_id, &["java/util/HashMap", "java/util/LinkedHashMap", "java/util/WeakHashMap", "java/util/Hashtable", "java/util/TreeMap", "java/util/IdentityHashMap", "java/util/concurrent/ConcurrentHashMap"])?;
     if is_unmodifiable_fast(vm, this_id) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
@@ -867,6 +888,7 @@ fn fast_empty_map(vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
 
 fn fast_bit_set_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    check_fast_receiver(vm, this_id, &["java/util/BitSet"])?;
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
         match fields.extra.get_mut("_words_len") { Some(v) => *v = 0, None => { fields.extra.insert("_words_len".to_string(), 0); } }
     }
@@ -876,6 +898,7 @@ fn fast_bit_set_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
 
 fn fast_list_clear(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    check_fast_receiver(vm, this_id, &["java/util/ArrayList", "java/util/LinkedList", "java/util/ArrayDeque", "java/util/Vector", "java/util/Stack"])?;
     if is_unmodifiable_fast(vm, this_id) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
@@ -889,6 +912,7 @@ fn fast_list_clear(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
 
 fn fast_list_remove_first(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    check_fast_receiver(vm, this_id, &["java/util/LinkedList", "java/util/ArrayDeque"])?;
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
         if let Some(coll) = fields.coll.as_mut() {
             if !coll.elems.is_empty() {
@@ -901,7 +925,15 @@ fn fast_list_remove_first(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Stri
 }
 
 fn fast_set_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    fast_list_init(vm, args)
+    let this_id = args.first().copied().unwrap_or(0);
+    check_fast_receiver(vm, this_id, &["java/util/HashSet", "java/util/LinkedHashSet", "java/util/TreeSet"])?;
+    if is_unmodifiable_fast(vm, this_id) {
+        return Err("java.lang.UnsupportedOperationException".to_string());
+    }
+    if let Some(coll) = vm.heap.ensure_coll(this_id, crate::vm::CollKind::List) {
+        coll.elems.clear();
+    }
+    Ok(None)
 }
 
 fn fast_string_length(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
@@ -1474,6 +1506,7 @@ fn fast_atomic_reference_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, S
 
 fn fast_atomic_reference_set(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    check_fast_receiver(vm, this_id, &["java/util/concurrent/atomic/AtomicReference"])?;
     let val = args.get(1).copied().unwrap_or(0);
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
         match fields.get_mut("value") { Some(v) => *v = val, None => { fields.insert("value".to_string(), val); } }
@@ -1484,6 +1517,7 @@ fn fast_atomic_reference_set(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, S
 
 fn fast_atomic_reference_get_and_set(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    check_fast_receiver(vm, this_id, &["java/util/concurrent/atomic/AtomicReference"])?;
     let val = args.get(1).copied().unwrap_or(0);
     let mut old = 0;
 
@@ -1497,6 +1531,7 @@ fn fast_atomic_reference_get_and_set(vm: &mut Vm, args: &[u32]) -> Result<Option
 
 fn fast_atomic_reference_compare_and_set(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    check_fast_receiver(vm, this_id, &["java/util/concurrent/atomic/AtomicReference"])?;
     let expect = args.get(1).copied().unwrap_or(0);
     let update = args.get(2).copied().unwrap_or(0);
     let mut swapped = false;
@@ -1622,6 +1657,7 @@ fn set_builder_value(vm: &mut Vm, this_id: u32, new_str_id: u32) {
 
 fn fast_string_builder_append_string(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    check_fast_receiver(vm, this_id, &["java/lang/StringBuilder", "java/lang/StringBuffer"])?;
     if this_id == 0 {
         return Ok(Some(0));
     }
@@ -1653,6 +1689,7 @@ fn fast_string_builder_append_string(vm: &mut Vm, args: &[u32]) -> Result<Option
 
 fn fast_string_builder_append_char(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    check_fast_receiver(vm, this_id, &["java/lang/StringBuilder", "java/lang/StringBuffer"])?;
     if this_id == 0 {
         return Ok(Some(0));
     }
@@ -1692,6 +1729,7 @@ fn append_builder_text(vm: &mut Vm, this_id: u32, text: &str) -> Result<Option<u
 
 fn fast_string_builder_append_int(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    check_fast_receiver(vm, this_id, &["java/lang/StringBuilder", "java/lang/StringBuffer"])?;
     let value = args.get(1).copied().unwrap_or(0) as i32;
     let mut buf = [0u8; 12];
     let text = format_int(value as i64, &mut buf);
@@ -1701,6 +1739,7 @@ fn fast_string_builder_append_int(vm: &mut Vm, args: &[u32]) -> Result<Option<u6
 
 fn fast_string_builder_append_long(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    check_fast_receiver(vm, this_id, &["java/lang/StringBuilder", "java/lang/StringBuffer"])?;
     let low = args.get(1).copied().unwrap_or(0) as u64;
     let high = args.get(2).copied().unwrap_or(0) as u64;
     let value = (low | (high << 32)) as i64;
@@ -1712,6 +1751,7 @@ fn fast_string_builder_append_long(vm: &mut Vm, args: &[u32]) -> Result<Option<u
 
 fn fast_string_builder_append_bool(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    check_fast_receiver(vm, this_id, &["java/lang/StringBuilder", "java/lang/StringBuffer"])?;
     let value = args.get(1).copied().unwrap_or(0) != 0;
 
     append_builder_text(vm, this_id, if value { "true" } else { "false" })

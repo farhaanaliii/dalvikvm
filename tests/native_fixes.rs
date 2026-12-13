@@ -2851,6 +2851,12 @@ fn test_native_dispatch_receiver_spoofing() {
 
     let inet4 = alloc_instance(&mut vm, "Ljava/net/Inet4Address;");
     assert!(invoke_native(&mut vm, "java/net/InetAddress", "isLoopbackAddress", "Z", None, false, &[inet4]).is_ok());
+
+    let fast_put = dalvikvm::native::fast::find_fast_native("java/util/HashMap", "put", Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;")).unwrap();
+    assert!(fast_put(&mut vm, &[fake, key, value]).is_err());
+    assert!(fast_put(&mut vm, &[linked, key, value]).is_ok());
+    assert!(dalvikvm::native::fast::find_fast_native("java/lang/String", "length", Some("(I)I")).is_none());
+    assert!(dalvikvm::native::fast::find_fast_native("java/lang/String", "length", Some("()I")).is_some());
 }
 
 #[test]
