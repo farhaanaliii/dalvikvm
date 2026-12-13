@@ -19,7 +19,7 @@ name = "dalvikvm"
 path = "src/main.rs"
 
 [dependencies]
-zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 sha2 = "0.10"
 sha1 = { version = "0.10", features = ["oid"] }
 md-5 = "0.10"
