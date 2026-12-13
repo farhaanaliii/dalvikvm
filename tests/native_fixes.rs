@@ -3532,3 +3532,68 @@ fn csec_http_forged_header_and_target_never_connect() {
     assert!(res.unwrap_err().contains("MalformedURLException"));
     assert!(listener.accept().is_err(), "injected request target must not reach the server");
 }
+
+#[test]
+fn csec_port_truncation_rejected() {
+    let mut vm = Vm::new();
+
+    for port in [65536u32, 70000, u32::MAX] {
+        let addr = csec_instance(&mut vm, "Ljava/net/InetSocketAddress;", &[]);
+        let res = invoke_native(&mut vm, "java/net/InetSocketAddress", "<init>", "VI", None, false, &[addr, port]);
+        assert!(res.unwrap_err().contains("IllegalArgumentException"), "InetSocketAddress port {} must be rejected", port as i32);
+
+        let server = csec_instance(&mut vm, "Ljava/net/ServerSocket;", &[]);
+        let res = invoke_native(&mut vm, "java/net/ServerSocket", "<init>", "VI", None, false, &[server, port]);
+        assert!(res.unwrap_err().contains("IllegalArgumentException"), "ServerSocket port {} must be rejected", port as i32);
+
+        let socket = csec_instance(&mut vm, "Ljava/net/Socket;", &[]);
+        let host = vm.heap.alloc_string("127.0.0.1");
+        let res = invoke_native(&mut vm, "java/net/Socket", "<init>", "VLI", None, false, &[socket, host, port]);
+        assert!(res.unwrap_err().contains("IllegalArgumentException"), "Socket port {} must be rejected", port as i32);
+    }
+
+    let addr = csec_instance(&mut vm, "Ljava/net/InetSocketAddress;", &[]);
+    invoke_native(&mut vm, "java/net/InetSocketAddress", "<init>", "VI", None, false, &[addr, 65535]).unwrap();
+    assert_eq!(csec_field(&vm, addr, "port"), 65535);
+
+    let server = csec_instance(&mut vm, "Ljava/net/ServerSocket;", &[]);
+    invoke_native(&mut vm, "java/net/ServerSocket", "<init>", "V", None, false, &[server]).unwrap();
+    let forged = csec_instance(&mut vm, "Ljava/net/InetSocketAddress;", &[("port", 65536)]);
+    let res = invoke_native(&mut vm, "java/net/ServerSocket", "bind", "VL", None, false, &[server, forged]);
+    assert!(res.unwrap_err().contains("IllegalArgumentException"), "forged bind port must not truncate to 0");
+
+    let socket = csec_instance(&mut vm, "Ljava/net/Socket;", &[]);
+    let res = invoke_native(&mut vm, "java/net/Socket", "connect", "VL", None, false, &[socket, forged]);
+    assert!(res.unwrap_err().contains("IllegalArgumentException"), "forged connect port must not truncate");
+}
+
+#[test]
+fn csec_url_port_validation() {
+    let mut vm = Vm::new();
+
+    for spec in ["http://127.0.0.1:65536/", "http://127.0.0.1:99999999999999999999/", "http://127.0.0.1:abc/", "http://127.0.0.1:-1/"] {
+        let url = csec_instance(&mut vm, "Ljava/net/URL;", &[]);
+        let spec_id = vm.heap.alloc_string(spec);
+        let res = invoke_native(&mut vm, "java/net/URL", "<init>", "VL", None, false, &[url, spec_id]);
+        assert!(res.unwrap_err().contains("MalformedURLException"), "{} must be rejected", spec);
+    }
+
+    let url = csec_instance(&mut vm, "Ljava/net/URL;", &[]);
+    let spec_id = vm.heap.alloc_string("http://user:pass@127.0.0.1:8080/x");
+    invoke_native(&mut vm, "java/net/URL", "<init>", "VL", None, false, &[url, spec_id]).unwrap();
+    assert_eq!(vm.heap.get_string(csec_field(&vm, url, "host")), Some("127.0.0.1"));
+    assert_eq!(csec_field(&vm, url, "port"), 8080);
+    assert_eq!(vm.heap.get_string(csec_field(&vm, url, "authority")), Some("user:pass@127.0.0.1:8080"));
+
+    let url = csec_instance(&mut vm, "Ljava/net/URL;", &[]);
+    let spec_id = vm.heap.alloc_string("http://[::1]:8080/x");
+    invoke_native(&mut vm, "java/net/URL", "<init>", "VL", None, false, &[url, spec_id]).unwrap();
+    assert_eq!(csec_field(&vm, url, "port"), 8080);
+
+    let url = csec_instance(&mut vm, "Ljava/net/URL;", &[]);
+    let proto = vm.heap.alloc_string("http");
+    let host = vm.heap.alloc_string("127.0.0.1");
+    let file = vm.heap.alloc_string("/");
+    let res = invoke_native(&mut vm, "java/net/URL", "<init>", "VLLIL", None, false, &[url, proto, host, 65536, file]);
+    assert!(res.unwrap_err().contains("MalformedURLException"));
+}

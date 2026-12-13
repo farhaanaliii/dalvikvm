@@ -189,11 +189,67 @@ pub fn write_socket_stream(
 
 struct ParsedUrl {
     protocol: String,
+    authority: String,
     host: String,
     port: i32,
     path: String,
     query: Option<String>,
     ref_part: Option<String>,
+}
+
+fn validate_port(port: i32) -> Result<u16, String> {
+    if (0..=65535).contains(&port) {
+        Ok(port as u16)
+    } else {
+        Err(format!("java.lang.IllegalArgumentException: port out of range: {}", port))
+    }
+}
+
+fn validate_url_port(port: i32) -> Result<i32, String> {
+    if port == -1 || (0..=65535).contains(&port) {
+        Ok(port)
+    } else {
+        Err(format!("java.net.MalformedURLException: Invalid port number: {}", port))
+    }
+}
+
+fn parse_authority(authority: &str) -> Result<(String, i32), String> {
+    let host_port = match authority.rfind('@') {
+        Some(idx) => &authority[idx + 1..],
+        None => authority,
+    };
+
+    let (host, port_str) = if let Some(rest) = host_port.strip_prefix('[') {
+        let close = rest.find(']').ok_or_else(|| "java.net.MalformedURLException: Invalid host".to_string())?;
+        let host = &host_port[..close + 2];
+        let tail = &host_port[close + 2..];
+        if tail.is_empty() {
+            (host, None)
+        } else if let Some(port) = tail.strip_prefix(':') {
+            (host, Some(port))
+        } else {
+            return Err("java.net.MalformedURLException: Invalid authority".to_string());
+        }
+    } else if let Some(colon) = host_port.rfind(':') {
+        (&host_port[..colon], Some(&host_port[colon + 1..]))
+    } else {
+        (host_port, None)
+    };
+
+    let port = match port_str {
+        None | Some("") => -1,
+        Some(s) if s.bytes().all(|b| b.is_ascii_digit()) => {
+            let value: i64 = s.parse().map_err(|_| format!("java.net.MalformedURLException: Invalid port number: {}", s))?;
+            if value > 65535 {
+                return Err(format!("java.net.MalformedURLException: Invalid port number: {}", s));
+            }
+
+            value as i32
+        }
+        Some(s) => return Err(format!("java.net.MalformedURLException: Invalid port number: {}", s)),
+    };
+
+    Ok((host.to_string(), port))
 }
 
 fn parse_url(spec: &str) -> Result<ParsedUrl, String> {
@@ -219,7 +275,7 @@ fn parse_url(spec: &str) -> Result<ParsedUrl, String> {
         (rest_no_ref, None)
     };
 
-    let (host, port, path) = if rest_no_query.starts_with("//") {
+    let (authority, host, port, path) = if rest_no_query.starts_with("//") {
         let after_slashes = &rest_no_query[2..];
         let (authority, p) = if let Some(slash_idx) = after_slashes.find('/') {
             (&after_slashes[..slash_idx], &after_slashes[slash_idx..])
@@ -227,16 +283,7 @@ fn parse_url(spec: &str) -> Result<ParsedUrl, String> {
             (after_slashes, "")
         };
 
-        let (h, pt) = if let Some(colon) = authority.rfind(':') {
-            let h = &authority[..colon];
-            let pt_str = &authority[colon + 1..];
-            let pt = pt_str.parse::<i32>().unwrap_or(-1);
-
-            (h.to_string(), pt)
-        } else {
-            (authority.to_string(), -1)
-        };
-
+        let (h, pt) = parse_authority(authority)?;
         let p_str = if p.is_empty() {
             if protocol == "http" || protocol == "https" {
                 "/".to_string()
@@ -247,13 +294,14 @@ fn parse_url(spec: &str) -> Result<ParsedUrl, String> {
             p.to_string()
         };
 
-        (h, pt, p_str)
+        (authority.to_string(), h, pt, p_str)
     } else {
-        (String::new(), -1, rest_no_query.to_string())
+        (String::new(), String::new(), -1, rest_no_query.to_string())
     };
 
     Ok(ParsedUrl {
         protocol: protocol.to_string(),
+        authority,
         host,
         port,
         path,
@@ -437,7 +485,14 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
     }
 
     if protocol == "http" {
-        let actual_port = if port <= 0 { 80 } else { port as u16 };
+        let actual_port = if port == -1 {
+            80
+        } else {
+            match validate_port(port) {
+                Ok(p) => p,
+                Err(_) => return Err(format!("java.net.MalformedURLException: Invalid port number: {}", port)),
+            }
+        };
         let addr_str = format!("{}:{}", host, actual_port);
         let (connect_timeout, read_timeout, method_str, do_output, out_stream_id) = {
             match vm.heap.get(conn_id) {
@@ -1029,6 +1084,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 (0, 0, 0)
             };
 
+            if let Err(e) = validate_port(port) {
+                return Some(Err(e));
+            }
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("host".to_string(), host_id);
                 fields.insert("port".to_string(), port as u32);
@@ -1265,6 +1324,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             let proto_id = ctx.vm.heap.alloc_string(&parsed.protocol);
+            let authority_id = ctx.vm.heap.alloc_string(&parsed.authority);
             let host_id = ctx.vm.heap.alloc_string(&parsed.host);
             let path_id = ctx.vm.heap.alloc_string(&parsed.path);
             let q_id = parsed.query.map(|q| ctx.vm.heap.alloc_string(&q)).unwrap_or(0);
@@ -1273,6 +1333,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             uf.insert("spec".to_string(), sid);
             uf.insert("protocol".to_string(), proto_id);
+            uf.insert("authority".to_string(), authority_id);
             uf.insert("host".to_string(), host_id);
             uf.insert("port".to_string(), parsed.port as u32);
             uf.insert("path".to_string(), path_id);
@@ -1302,6 +1363,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 };
 
                 let proto_id = ctx.vm.heap.alloc_string(&parsed.protocol);
+                let authority_id = ctx.vm.heap.alloc_string(&parsed.authority);
                 let host_id = ctx.vm.heap.alloc_string(&parsed.host);
                 let path_id = ctx.vm.heap.alloc_string(&parsed.path);
                 let q_id = parsed.query.map(|q| ctx.vm.heap.alloc_string(&q)).unwrap_or(0);
@@ -1310,6 +1372,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                     fields.insert("spec".to_string(), spec_id);
                     fields.insert("protocol".to_string(), proto_id);
+                    fields.insert("authority".to_string(), authority_id);
                     fields.insert("host".to_string(), host_id);
                     fields.insert("port".to_string(), parsed.port as u32);
                     fields.insert("path".to_string(), path_id);
@@ -1325,14 +1388,21 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     (-1, ctx.string_arg(3))
                 };
 
-                let spec = if port > 0 {
-                    format!("{}://{}:{}{}", proto, host, port, file)
-                } else {
-                    format!("{}://{}{}", proto, host, file)
+                let port = match validate_url_port(port) {
+                    Ok(p) => p,
+                    Err(e) => return Some(Err(e)),
                 };
 
+                let authority = if port >= 0 {
+                    format!("{}:{}", host, port)
+                } else {
+                    host.clone()
+                };
+
+                let spec = format!("{}://{}{}", proto, authority, file);
                 let spec_id = ctx.vm.heap.alloc_string(&spec);
                 let proto_id = ctx.vm.heap.alloc_string(&proto);
+                let authority_id = ctx.vm.heap.alloc_string(&authority);
                 let host_id = ctx.vm.heap.alloc_string(&host);
                 let (path_str, q_opt) = match file.split_once('?') {
                     Some((p, q)) => (p.to_string(), Some(q.to_string())),
@@ -1345,6 +1415,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                     fields.insert("spec".to_string(), spec_id);
                     fields.insert("protocol".to_string(), proto_id);
+                    fields.insert("authority".to_string(), authority_id);
                     fields.insert("host".to_string(), host_id);
                     fields.insert("port".to_string(), port as u32);
                     fields.insert("path".to_string(), path_id);
@@ -1463,17 +1534,24 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/net/URL", "getAuthority") => {
             let this_id = ctx.this();
-            let (host, port) = match ctx.vm.heap.get(this_id) {
+            let (authority, host, port) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
+                    let aid = fields.get("authority").copied().unwrap_or(0);
                     let hid = fields.get("host").copied().unwrap_or(0);
                     let pt = fields.get("port").copied().unwrap_or(u32::MAX) as i32;
 
-                    (ctx.vm.heap.get_string(hid).unwrap_or("").to_string(), pt)
+                    (ctx.vm.heap.get_string(aid).unwrap_or("").to_string(), ctx.vm.heap.get_string(hid).unwrap_or("").to_string(), pt)
                 }
-                _ => (String::new(), -1),
+                _ => (String::new(), String::new(), -1),
             };
 
-            let auth = if port > 0 { format!("{}:{}", host, port) } else { host };
+            let auth = if !authority.is_empty() {
+                authority
+            } else if port >= 0 {
+                format!("{}:{}", host, port)
+            } else {
+                host
+            };
             let aid = ctx.vm.heap.alloc_string(&auth);
             Some(ctx.ok_val(aid as u64))
         }
@@ -2004,8 +2082,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/net/ServerSocket", "<init>") => {
             let this_id = ctx.this();
             if ctx.args.len() > 1 {
-                let port = ctx.arg_i32(1);
-                let listener = match TcpListener::bind(("127.0.0.1", port as u16)) {
+                let port = match validate_port(ctx.arg_i32(1)) {
+                    Ok(p) => p,
+                    Err(e) => return Some(Err(e)),
+                };
+
+                let listener = match TcpListener::bind(("127.0.0.1", port)) {
                     Ok(l) => l,
                     Err(e) => return Some(Err(format!("java.net.BindException: {}", e))),
                 };
@@ -2038,11 +2120,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let endpoint_id = ctx.arg(1);
             let port = if endpoint_id != 0 {
                 match ctx.vm.heap.get(endpoint_id) {
-                    Some(DalvikObject::Instance { fields, .. }) => fields.get("port").copied().unwrap_or(0) as u16,
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get("port").copied().unwrap_or(0) as i32,
                     _ => 0,
                 }
             } else {
                 0
+            };
+
+            let port = match validate_port(port) {
+                Ok(p) => p,
+                Err(e) => return Some(Err(e)),
             };
 
             let listener = match TcpListener::bind(("127.0.0.1", port)) {
@@ -2165,7 +2252,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             if ctx.args.len() >= 3 {
                 let first_arg = ctx.arg(1);
-                let port = ctx.arg_i32(2);
+                let port = match validate_port(ctx.arg_i32(2)) {
+                    Ok(p) => p,
+                    Err(e) => return Some(Err(e)),
+                };
+
                 let host_str = match ctx.vm.heap.get(first_arg) {
                     Some(DalvikObject::Instance { fields, .. }) => {
                         let ip_id = fields.get("ip").copied().unwrap_or(0);
@@ -2244,6 +2335,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => ("127.0.0.1".to_string(), 0),
             };
 
+            let port = match validate_port(port as i32) {
+                Ok(p) => p,
+                Err(e) => return Some(Err(e)),
+            };
+
             let addr_str = format!("{}:{}", host_str, port);
             let addrs: Vec<SocketAddr> = match addr_str.to_socket_addrs() {
                 Ok(iter) => iter.collect(),
@@ -2277,7 +2373,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields.insert("connected".to_string(), 1);
                 fields.insert("bound".to_string(), 1);
                 fields.insert("closed".to_string(), 0);
-                fields.insert("port".to_string(), port);
+                fields.insert("port".to_string(), port as u32);
                 fields.insert("localPort".to_string(), local_port as u32);
             }
 
