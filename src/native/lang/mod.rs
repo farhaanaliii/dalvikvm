@@ -449,9 +449,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let queue = ctx.arg(2);
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("referent".to_string(), referent);
-                fields.insert("queue".to_string(), queue);
-                fields.insert("enqueued".to_string(), 0);
+                fields.insert("java/lang/ref/referent".to_string(), referent);
+                fields.insert("java/lang/ref/queue".to_string(), queue);
+                fields.insert("java/lang/ref/enqueued".to_string(), 0);
             }
 
             let flag = if ctx.class == "java/lang/ref/SoftReference" {
@@ -473,9 +473,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/lang/ref/WeakReference", "get")
         | ("java/lang/ref/SoftReference", "get") => {
             let this_id = ctx.this();
+            if ctx.vm.heap.has_object_flag(this_id, 32) {
+                return Some(ctx.ok_val(0));
+            }
             let referent = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("referent").copied().unwrap_or(0)
+                    fields.get("java/lang/ref/referent").copied().unwrap_or(0)
                 }
                 _ => 0,
             };
@@ -491,7 +494,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/lang/ref/PhantomReference", "clear") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("referent".to_string(), 0);
+                fields.insert("java/lang/ref/referent".to_string(), 0);
             }
 
             Some(ctx.ok_void())
@@ -504,8 +507,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let (queue, enqueued) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("queue").copied().unwrap_or(0),
-                    fields.get("enqueued").copied().unwrap_or(0),
+                    fields.get("java/lang/ref/queue").copied().unwrap_or(0),
+                    fields.get("java/lang/ref/enqueued").copied().unwrap_or(0),
                 ),
                 _ => (0, 0),
             };
@@ -514,16 +517,16 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 return Some(ctx.ok_bool(false));
             }
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(queue) {
-                let count = fields.get("queue_count").copied().unwrap_or(0);
-                fields.insert(format!("queue_{}", count), this_id);
-                fields.insert("queue_count".to_string(), count + 1);
+                let count = fields.get("java/lang/ref/queue_count").copied().unwrap_or(0);
+                fields.insert(format!("java/lang/ref/queue_{}", count), this_id);
+                fields.insert("java/lang/ref/queue_count".to_string(), count + 1);
             }
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 // Manual enqueue does not clear the referent; only
                 // GC clearing does. The reference stays registered
                 // so a later collection still clears it.
-                fields.insert("enqueued".to_string(), 1);
+                fields.insert("java/lang/ref/enqueued".to_string(), 1);
             }
 
             Some(ctx.ok_bool(true))
@@ -536,7 +539,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let enqueued = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("enqueued").copied().unwrap_or(0)
+                    fields.get("java/lang/ref/enqueued").copied().unwrap_or(0)
                 }
                 _ => 0,
             };
@@ -552,19 +555,25 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let mut result = 0;
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let count = fields.get("queue_count").copied().unwrap_or(0);
+                let count = fields.get("java/lang/ref/queue_count").copied().unwrap_or(0);
                 if count > 0 {
-                    result = fields.get("queue_0").copied().unwrap_or(0);
+                    result = fields.get("java/lang/ref/queue_0").copied().unwrap_or(0);
 
                     for i in 1..count {
-                        let next = fields.get(&format!("queue_{}", i)).copied().unwrap_or(0);
-                        fields.insert(format!("queue_{}", i - 1), next);
+                        let next = fields.get(&format!("java/lang/ref/queue_{}", i)).copied().unwrap_or(0);
+                        fields.insert(format!("java/lang/ref/queue_{}", i - 1), next);
                     }
 
                     // Drop the duplicated tail slot, or it keeps
                     // rooting the last polled reference forever.
-                    fields.remove(&format!("queue_{}", count - 1));
-                    fields.insert("queue_count".to_string(), count - 1);
+                    fields.remove(&format!("java/lang/ref/queue_{}", count - 1));
+                    fields.insert("java/lang/ref/queue_count".to_string(), count - 1);
+                }
+            }
+            if result != 0 {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(result) {
+                    fields.insert("java/lang/ref/enqueued".to_string(), 0);
+                    fields.insert("java/lang/ref/queue".to_string(), 0);
                 }
             }
 

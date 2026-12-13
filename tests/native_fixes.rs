@@ -2801,8 +2801,15 @@ fn test_weak_soft_phantom_reference_gc() {
     invoke_native(&mut vm, "java/lang/ref/WeakReference", "<init>", "VLL", None, false, &[manual, manual_referent, manual_queue]).unwrap();
     assert_eq!(invoke_native(&mut vm, "java/lang/ref/WeakReference", "enqueue", "Z", None, false, &[manual]), Ok(Some(1)));
     assert_eq!(invoke_native(&mut vm, "java/lang/ref/WeakReference", "get", "L", None, false, &[manual]), Ok(Some(manual_referent as u64)));
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(manual_queue) {
+        fields.insert("queue_count".to_string(), u32::MAX);
+        fields.insert("referent".to_string(), 12345);
+    }
     assert_eq!(invoke_native(&mut vm, "java/lang/ref/ReferenceQueue", "poll", "L", None, false, &[manual_queue]), Ok(Some(manual as u64)));
     assert_eq!(invoke_native(&mut vm, "java/lang/ref/ReferenceQueue", "poll", "L", None, false, &[manual_queue]), Ok(Some(0)));
+    assert_eq!(invoke_native(&mut vm, "java/lang/ref/WeakReference", "isEnqueued", "Z", None, false, &[manual]), Ok(Some(0)));
+    assert_eq!(invoke_native(&mut vm, "java/lang/ref/WeakReference", "enqueue", "Z", None, false, &[manual]), Ok(Some(0)));
+    assert_eq!(invoke_native(&mut vm, "java/lang/ref/Reference", "get", "L", None, false, &[phantom]), Ok(Some(0)));
 
     for (name, id) in [("queue", queue), ("weak", weak), ("soft", soft), ("phantom", phantom)] {
         vm.static_fields.entry("test".to_string()).or_default().insert(name.to_string(), id as u64);

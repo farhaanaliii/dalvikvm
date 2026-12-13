@@ -5070,13 +5070,13 @@ impl Vm {
                 match obj {
                     DalvikObject::Instance { fields, .. } => {
                         let weak_referent = if self.heap.has_object_flag(id, WEAK_REF_FLAG) || self.heap.has_object_flag(id, 32) || (soft_pressure && self.heap.has_object_flag(id, SOFT_REF_FLAG)) {
-                            fields.get("referent").copied().unwrap_or(0)
+                            fields.get("java/lang/ref/referent").copied().unwrap_or(0)
                         } else {
                             0
                         };
 
                         for (name, &child) in fields.iter() {
-                            if weak_referent != 0 && name == "referent" {
+                            if weak_referent != 0 && name == "java/lang/ref/referent" {
                                 continue;
                             }
 
@@ -5084,7 +5084,7 @@ impl Vm {
                         }
 
                         if weak_referent != 0 {
-                            let referent_slot = fields.layout.as_ref().and_then(|layout| layout.name_slots.get("referent").copied()).map(|slot| slot as usize);
+                            let referent_slot = fields.layout.as_ref().and_then(|layout| layout.name_slots.get("java/lang/ref/referent").copied()).map(|slot| slot as usize);
                             for (slot, &child) in fields.declared.iter().enumerate() {
                                 if Some(slot) != referent_slot {
                                     push!(child, &mut stack, &mut marked);
@@ -5143,9 +5143,9 @@ impl Vm {
 
             let (referent, queue, enqueued) = match self.heap.get(ref_id) {
                 Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("referent").copied().unwrap_or(0),
-                    fields.get("queue").copied().unwrap_or(0),
-                    fields.get("enqueued").copied().unwrap_or(0),
+                    fields.get("java/lang/ref/referent").copied().unwrap_or(0),
+                    fields.get("java/lang/ref/queue").copied().unwrap_or(0),
+                    fields.get("java/lang/ref/enqueued").copied().unwrap_or(0),
                 ),
                 _ => (0, 0, 0),
             };
@@ -5169,18 +5169,18 @@ impl Vm {
             }
             if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(ref_id) {
                 if !is_phantom {
-                    fields.insert("referent".to_string(), 0);
+                    fields.insert("java/lang/ref/referent".to_string(), 0);
                 }
                 if queue != 0 && enqueued == 0 {
-                    fields.insert("enqueued".to_string(), 1);
+                    fields.insert("java/lang/ref/enqueued".to_string(), 1);
                 }
             }
 
             if queue != 0 && enqueued == 0 && marked.get(queue as usize).copied().unwrap_or(false) {
                 if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(queue) {
-                    let count = fields.get("queue_count").copied().unwrap_or(0);
-                    fields.insert(format!("queue_{}", count), ref_id);
-                    fields.insert("queue_count".to_string(), count + 1);
+                    let count = fields.get("java/lang/ref/queue_count").copied().unwrap_or(0);
+                    fields.insert(format!("java/lang/ref/queue_{}", count), ref_id);
+                    fields.insert("java/lang/ref/queue_count".to_string(), count + 1);
                 }
             }
             if is_phantom {
@@ -5312,7 +5312,30 @@ impl Vm {
         let needs_hashes = self.heap.coll(id).map_or(true, |c| c.entry_hashes.len() != c.keys.len());
         let mut coll = self.take_coll(id, CollKind::Map);
         coll.is_identity = class_name.contains("IdentityHashMap");
-        coll.weak_keys = class_name.contains("WeakHashMap");
+        coll.weak_keys = {
+            let mut current = class_name.to_string();
+            let mut found = false;
+            loop {
+                if current == "Ljava/util/WeakHashMap;" {
+                    found = true;
+                    break;
+                }
+                let next = self.dex_files.iter().find_map(|dex| {
+                    dex.find_class(current.as_str()).and_then(|def| {
+                        if def.superclass_idx == 0 || def.superclass_idx == 0xffffffff {
+                            None
+                        } else {
+                            dex.get_type_name(def.superclass_idx).map(|name| name.to_string())
+                        }
+                    })
+                });
+                match next {
+                    Some(name) if name != current => current = name,
+                    _ => break,
+                }
+            }
+            found
+        };
 
         if class_name.contains("TreeMap") {
             coll.sorted = true;
