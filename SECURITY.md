@@ -1,32 +1,22 @@
-# Security Policy
+# Security
 
-## Reporting a vulnerability
+Found a security bug? Do not open a public issue. Email
+i.farhanali.dev@gmail.com with what you found, the version or commit
+you tested, the command you ran, and a small dex or Java program that
+shows it if you have one. Give it a reasonable chance to get fixed
+before posting it publicly.
 
-Please do not open a public issue for a security vulnerability.
+## What counts
 
-Report it privately by email to i.farhanali.dev@gmail.com with:
+dalvikvm runs untrusted bytecode, so these are in scope:
 
-- a description of the issue and its impact,
-- the dalvikvm version or commit you tested,
-- a minimal dex file or Java source that reproduces it, if you have one,
-- the command line you ran.
+- A malformed dex, jar, or apk that panics the VM, corrupts memory, or
+  reads out of bounds instead of failing with a clean error.
+- Guest code reaching host state it should not reach through the
+  class library.
+- Crypto that silently produces wrong signatures or digests.
 
-You will get an acknowledgement, and a fix or a clear explanation of the
-outcome. Please give the maintainer a reasonable chance to fix the issue
-before disclosing it publicly.
-
-## Scope
-
-dalvikvm executes untrusted bytecode, so the following are in scope:
-
-- a malformed dex, jar, or apk that crashes the VM with a Rust panic,
-  memory corruption, or an out-of-bounds access instead of a clean error,
-- guest code escaping the VM to read or write host state it should not
-  reach through the implemented class-library surface,
-- incorrect cryptography that silently produces wrong signatures or
-  digests.
-
-A guest program doing something the Java class library legitimately
-allows (for example reading a file it was given access to) is not a
-vulnerability by itself. Known unimplemented behavior is listed in
-`COMPATIBILITY.md` and is not a security issue.
+A guest program doing something the Java library plainly allows, like
+reading a file it was handed, is not a vulnerability by itself.
+Unimplemented behavior is listed in COMPATIBILITY.md and is not a
+security issue either.

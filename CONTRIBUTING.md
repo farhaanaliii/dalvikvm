@@ -1,14 +1,13 @@
-# Contributing to dalvikvm
+# Contributing
 
-dalvikvm is a standalone Dalvik Virtual Machine written in Rust. It executes
-Android `classes.dex` files directly, with the Java standard library surface
-implemented as native Rust code - there is no host JVM involved at runtime.
+dalvikvm is a Dalvik VM in Rust. It runs `classes.dex` directly, and
+the Java library it supports is native Rust code. No host JVM.
 
 ## Prerequisites
 
-- A Rust toolchain (stable). That is all you need to build and test.
-- Only for regenerating test fixtures: JDK 17 and Android build-tools 34.0.0
-  (for `d8`). Normal development never needs them; see
+- Stable Rust. That is all you need to build and test.
+- JDK 17 and Android build-tools 34.0.0, only if you regenerate test
+  fixtures. Normal work never needs them; see
   `tests/fixtures/README.md`.
 
 ## Build
@@ -29,15 +28,14 @@ dalvikvm -cp classes.dex com.example.Main
 cargo test --release --tests
 ```
 
-The suite has three tiers; `tests/README.md` describes them in full.
+Three tiers, described in `tests/README.md`:
 
-- `tests/behavior.rs` - end-to-end fixtures: real programs whose output is
-  diffed byte-for-byte against a real JDK. This is the gold standard and
-  where new behavioral coverage belongs.
-- `tests/native_test.rs` / `tests/native_fixes.rs` - direct-call unit tests
-  that pin one native method's contract.
-- `tests/vm_test.rs` / `tests/unimplemented_native_test.rs` - small pins for
-  VM-level decisions and bookkeeping.
+- `tests/behavior.rs` - real programs, output diffed byte-for-byte
+  against a JDK. New behavior coverage belongs here.
+- `tests/native_test.rs` / `tests/native_fixes.rs` - unit tests that
+  pin one native method at a time.
+- `tests/vm_test.rs` / `tests/unimplemented_native_test.rs` - small
+  pins for VM-level decisions.
 
 ### Adding behavior coverage
 
@@ -48,9 +46,8 @@ The suite has three tiers; `tests/README.md` describes them in full.
    `.expected` files.
 3. Add the test to `tests/behavior.rs`.
 
-Never hand-edit a `.dex` or `.expected` file - `.expected` is captured JDK
-output, and a divergence between the VM and the JDK is a bug to fix in the
-VM, not something to paper over in the fixture.
+Never hand-edit a `.dex` or `.expected` file. `.expected` is captured
+JDK output. If the VM disagrees with it, fix the VM.
 
 ## Examples
 
@@ -75,22 +72,16 @@ cargo run --release --example invoke_method
 
 ## Coding conventions
 
-- Code is self-documenting; comments are reserved for logic that cannot
-  explain itself.
-- `PascalCase` for types, `snake_case` for functions and variables.
-- Strict contracts: values guaranteed by a schema or signature are accessed
-  directly. No fallback defaults, no dual-key fallback chains, and no
-  swallowed errors - if required data is missing, fail fast and visibly.
-- Configuration comes from the environment as-is; code carries no default
-  values for ports, hosts, paths, or credentials.
-- Match the conventions of the file you are editing before introducing new
-  ones, and keep changes focused: one concern per commit.
+The full rules live in `.rules` (`AGENTS.md` and `GEMINI.md` link to
+it). The short version: match the file you are editing, keep changes
+to one concern per commit, and fail fast instead of papering over
+missing data with defaults.
 
-## A note on scope
+## Scope
 
-This repository is the VM only. It consumes dex files produced by external
-toolchains; it does not contain a Java compiler, a dexer, or any other
-project's code.
+This repo is the VM only. It runs dex files made by other tools; it
+is not a Java compiler or a dexer, and it contains no other project's
+code.
 
 ## Versioning and releases
 
