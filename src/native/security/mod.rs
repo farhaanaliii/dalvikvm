@@ -2188,27 +2188,29 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 }
 
 fn aes_encrypt_block(key: &[u8], block: &mut [u8; 16]) -> Result<(), String> {
-    use aes::cipher::{generic_array::GenericArray, BlockEncrypt, KeyInit};
-    let ga = GenericArray::from_mut_slice(block);
+    use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
+    let mut ga = Array::from(*block);
     match key.len() {
-        16 => aes::Aes128::new_from_slice(key).map_err(|e| e.to_string())?.encrypt_block(ga),
-        24 => aes::Aes192::new_from_slice(key).map_err(|e| e.to_string())?.encrypt_block(ga),
-        32 => aes::Aes256::new_from_slice(key).map_err(|e| e.to_string())?.encrypt_block(ga),
+        16 => aes::Aes128::new_from_slice(key).map_err(|e| e.to_string())?.encrypt_block(&mut ga),
+        24 => aes::Aes192::new_from_slice(key).map_err(|e| e.to_string())?.encrypt_block(&mut ga),
+        32 => aes::Aes256::new_from_slice(key).map_err(|e| e.to_string())?.encrypt_block(&mut ga),
         _ => return Err("java.security.InvalidKeyException: Invalid key length".to_string()),
     }
+    block.copy_from_slice(&ga);
 
     Ok(())
 }
 
 fn aes_decrypt_block(key: &[u8], block: &mut [u8; 16]) -> Result<(), String> {
-    use aes::cipher::{generic_array::GenericArray, BlockDecrypt, KeyInit};
-    let ga = GenericArray::from_mut_slice(block);
+    use aes::cipher::{Array, BlockCipherDecrypt, KeyInit};
+    let mut ga = Array::from(*block);
     match key.len() {
-        16 => aes::Aes128::new_from_slice(key).map_err(|e| e.to_string())?.decrypt_block(ga),
-        24 => aes::Aes192::new_from_slice(key).map_err(|e| e.to_string())?.decrypt_block(ga),
-        32 => aes::Aes256::new_from_slice(key).map_err(|e| e.to_string())?.decrypt_block(ga),
+        16 => aes::Aes128::new_from_slice(key).map_err(|e| e.to_string())?.decrypt_block(&mut ga),
+        24 => aes::Aes192::new_from_slice(key).map_err(|e| e.to_string())?.decrypt_block(&mut ga),
+        32 => aes::Aes256::new_from_slice(key).map_err(|e| e.to_string())?.decrypt_block(&mut ga),
         _ => return Err("java.security.InvalidKeyException: Invalid key length".to_string()),
     }
+    block.copy_from_slice(&ga);
 
     Ok(())
 }
