@@ -3334,6 +3334,8 @@ pub struct Vm {
     pub verbose: VerboseFlags,
     pub properties: HashMap<String, String>,
     pub(crate) initialized_classes: FastHashSet<String>,
+    pub(crate) class_initializing: FastHashMap<String, u64>,
+    pub(crate) class_init_failed: FastHashSet<String>,
     pub(crate) initialized_cache: Box<[Option<&'static str>; 512]>,
     pub enum_values: HashMap<String, Vec<ObjectId>>,
     pub call_stack: Vec<CallStackFrame>,
@@ -4003,6 +4005,8 @@ impl Vm {
             verbose: VerboseFlags::default(),
             properties: props,
             initialized_classes: FastHashSet::default(),
+            class_initializing: FastHashMap::default(),
+            class_init_failed: FastHashSet::default(),
             initialized_cache: Box::new(std::array::from_fn(|_| None)),
             enum_values,
             call_stack: Vec::with_capacity(1024),
@@ -4122,6 +4126,19 @@ impl Vm {
         }
     }
 
+    // Guest monitor-enter opcode path. The unchecked monitor_enter
+    // stays for internal callers whose target is known live and
+    // non-null (synchronized methods, wait reacquire); bytecode can
+    // present null or a forged id, and Java throws for both.
+    pub fn monitor_enter_checked(&mut self, id: ObjectId) -> Result<(), (&'static str, &'static str)> {
+        if id == 0 || self.heap.get(id).is_none() {
+            return Err(("Ljava/lang/NullPointerException;", "monitor-enter on null"));
+        }
+
+        self.monitor_enter(id);
+        Ok(())
+    }
+
     pub fn monitor_hold_count(&self, id: ObjectId) -> u32 {
         let key = crate::threading::thread_key();
         match self.monitors.get(&id) {
@@ -4144,6 +4161,25 @@ impl Vm {
                 }
             }
         }
+    }
+
+    // Guest monitor-exit opcode path: null throws
+    // NullPointerException and exiting a monitor the current thread
+    // does not own (never entered, already exited, or owned by
+    // another thread) throws IllegalMonitorStateException, matching
+    // the JVM. Without this, crafted dex could silently drop or
+    // probe another thread's lock state.
+    pub fn monitor_exit_checked(&mut self, id: ObjectId) -> Result<(), (&'static str, &'static str)> {
+        if id == 0 || self.heap.get(id).is_none() {
+            return Err(("Ljava/lang/NullPointerException;", "monitor-exit on null"));
+        }
+
+        if self.monitor_hold_count(id) == 0 {
+            return Err(("Ljava/lang/IllegalMonitorStateException;", "current thread is not owner"));
+        }
+
+        self.monitor_exit(id);
+        Ok(())
     }
 
     pub fn release_monitors(&mut self) -> Vec<(ObjectId, u32)> {
@@ -4457,6 +4493,9 @@ impl Vm {
     #[inline(always)]
     pub fn maybe_collect(&mut self) {
         self.budget_checkpoint();
+        if self.gc_suppress == 0 {
+            crate::threading::preempt_checkpoint();
+        }
         self.sync_heap_limit();
         if self.gc_suppress > 0 {
             return;

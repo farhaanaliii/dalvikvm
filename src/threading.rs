@@ -278,6 +278,57 @@ pub fn sleep_releasing(duration: Duration) {
     reacquire(depth);
 }
 
+static LIVE_GUEST_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+thread_local! {
+    static LAST_PREEMPT_CHECK: Cell<Option<Instant>> = const { Cell::new(None) };
+    static SLICE_START: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+// Cooperative preemption for the interpreter: called from the
+// backedge checkpoint (every 1024 backward branches) via
+// Vm::maybe_collect. A busy guest thread that never blocks, sleeps,
+// or yields would otherwise hold the GIL forever and starve every
+// other guest thread. When another thread is queued for the GIL and
+// this thread has held it for a full slice, release and reacquire:
+// the FIFO queue puts this thread behind the waiters, so slices
+// round-robin. Single-threaded programs pay one atomic load per
+// checkpoint and never yield.
+pub fn preempt_checkpoint() {
+    if LIVE_GUEST_THREADS.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        return;
+    }
+
+    let now = Instant::now();
+    let slice_expired = SLICE_START.with(|cell| cell.get().map_or(true, |start| now.duration_since(start) >= Duration::from_millis(2)));
+    if !slice_expired {
+        return;
+    }
+
+    let checked_recently = LAST_PREEMPT_CHECK.with(|cell| {
+        let recent = cell.get().map_or(false, |last| now.duration_since(last) < Duration::from_micros(250));
+        if !recent {
+            cell.set(Some(now));
+        }
+        recent
+    });
+    if checked_recently {
+        return;
+    }
+
+    let has_waiters = {
+        let (lock, _) = gil();
+        !lock.lock().unwrap().queue.is_empty()
+    };
+    if !has_waiters {
+        return;
+    }
+
+    let depth = release_all();
+    reacquire(depth);
+    SLICE_START.with(|cell| cell.set(Some(Instant::now())));
+}
+
 pub fn yield_releasing() {
     if !has_spawned_threads() {
         std::thread::yield_now();
@@ -452,9 +503,12 @@ pub fn join_threads_for_vm(vm_key: usize) {
 // itself may be left inconsistent and must not be reused after a guest
 // panic.
 pub fn run_guest_thread(body: impl FnOnce()) {
+    LIVE_GUEST_THREADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     acquire();
+    SLICE_START.with(|cell| cell.set(Some(Instant::now())));
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
     release_all();
+    LIVE_GUEST_THREADS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     set_current_thread(0);
 
     if result.is_err() {
