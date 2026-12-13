@@ -245,18 +245,7 @@ fn remsec_minimal_dex() -> dalvikvm::dex::DexFile {
 }
 
 fn remsec_code(insns: Vec<u16>) -> dalvikvm::dex::CodeItem {
-    dalvikvm::dex::CodeItem {
-        registers_size: 1,
-        ins_size: 0,
-        outs_size: 0,
-        tries_size: 0,
-        debug_info_off: 0,
-        insns_size: insns.len() as u32,
-        insns,
-        tries: Vec::new(),
-        handlers: Vec::new(),
-        predecoded: std::sync::OnceLock::new(),
-    }
+    dalvikvm::dex::CodeItem::new(1, 0, 0, insns)
 }
 
 fn remsec_proto() -> dalvikvm::dex::ProtoId {

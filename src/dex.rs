@@ -322,6 +322,23 @@ pub struct CodeItem {
     pub(crate) predecoded: OnceLock<crate::opcode::PredecodedCode>,
 }
 
+impl CodeItem {
+    pub fn new(registers_size: u16, ins_size: u16, outs_size: u16, insns: Vec<u16>) -> Self {
+        Self {
+            registers_size,
+            ins_size,
+            outs_size,
+            tries_size: 0,
+            debug_info_off: 0,
+            insns_size: insns.len() as u32,
+            insns,
+            tries: Vec::new(),
+            handlers: Vec::new(),
+            predecoded: OnceLock::new(),
+        }
+    }
+}
+
 impl Clone for CodeItem {
     fn clone(&self) -> Self {
         Self {
