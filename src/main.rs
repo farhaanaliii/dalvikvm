@@ -503,12 +503,24 @@ fn run() -> i32 {
             eprintln!("Exception in thread \"main\" {}", err);
         }
 
+        dalvikvm::threading::join_non_daemon();
+        if dalvikvm::threading::has_live_threads() {
+            process::exit(1);
+        }
+
         vm.print_unimplemented_natives_summary();
         vm.print_profile();
         process::exit(1);
     }
 
     dalvikvm::threading::join_non_daemon();
+    if dalvikvm::threading::has_live_threads() {
+        // Only daemon threads remain. They hold a raw pointer to vm,
+        // so returning here would drop vm under them. Exit the process
+        // instead, as Java daemon semantics require, without dropping.
+        process::exit(0);
+    }
+
     vm.print_unimplemented_natives_summary();
     vm.print_profile();
 

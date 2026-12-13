@@ -282,6 +282,7 @@ pub fn set_current_thread(id: u32) {
 
 struct SpawnedThread {
     daemon: bool,
+    vm_key: usize,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -291,27 +292,32 @@ fn spawned() -> &'static Mutex<Vec<SpawnedThread>> {
 }
 
 pub fn register(handle: JoinHandle<()>, daemon: bool) {
-    spawned().lock().unwrap().push(SpawnedThread {
-        daemon,
-        handle: Some(handle),
-    });
+    register_for(handle, daemon, 0);
+}
+
+pub fn register_for(handle: JoinHandle<()>, daemon: bool, vm_key: usize) {
+    let mut threads = spawned().lock().unwrap();
+    threads.retain(|thread| thread.handle.as_ref().map_or(false, |handle| !handle.is_finished()));
+    threads.push(SpawnedThread { daemon, vm_key, handle: Some(handle) });
 }
 
 pub fn has_spawned_threads() -> bool {
-    spawned()
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|thread| thread.handle.as_ref().map_or(false, |handle| !handle.is_finished()))
+    spawned().lock().unwrap().iter().any(|thread| thread.handle.as_ref().map_or(false, |handle| !handle.is_finished()))
 }
 
-pub fn join_non_daemon() {
+pub fn has_live_threads() -> bool {
+    has_spawned_threads()
+}
+
+fn join_matching(mut matches: impl FnMut(&SpawnedThread) -> bool) {
     loop {
         let handle = {
             let mut threads = spawned().lock().unwrap();
             let mut taken = None;
+            let current = std::thread::current().id();
             for thread in threads.iter_mut() {
-                if !thread.daemon && thread.handle.is_some() {
+                let is_self = thread.handle.as_ref().map_or(false, |handle| handle.thread().id() == current);
+                if matches(thread) && thread.handle.is_some() && !is_self {
                     taken = thread.handle.take();
                     break;
                 }
@@ -326,5 +332,40 @@ pub fn join_non_daemon() {
             }
             None => return,
         }
+    }
+}
+
+pub fn join_non_daemon() {
+    join_matching(|thread| !thread.daemon);
+}
+
+// Join every guest thread, daemon included. Embedders must call this
+// (or join_threads_for_vm) before dropping a Vm that guest threads may
+// still be running against; a daemon thread holds a raw pointer to its
+// Vm, so dropping the Vm first is a use-after-free. The CLI instead
+// exits the process once only daemon threads remain, which preserves
+// Java daemon semantics without dropping the Vm under them.
+pub fn join_all_threads() {
+    join_matching(|_| true);
+}
+
+pub fn join_threads_for_vm(vm_key: usize) {
+    join_matching(|thread| thread.vm_key == vm_key);
+}
+
+// Run a guest thread body under the GIL with a panic guard. A panic in
+// guest execution must not wedge the GIL for every other thread: the
+// unwind is caught here and the lock is fully released. The thread
+// then dies, so its thread-local execution state dies with it; the Vm
+// itself may be left inconsistent and must not be reused after a guest
+// panic.
+pub fn run_guest_thread(body: impl FnOnce()) {
+    acquire();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+    release_all();
+    set_current_thread(0);
+
+    if result.is_err() {
+        eprintln!("Exception in guest thread: host panic caught, thread terminated");
     }
 }
