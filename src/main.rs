@@ -13,12 +13,15 @@ const USAGE: &str = "Usage: dalvikvm [options] class [argument ...]";
 
 fn version_banner() -> String {
     format!(
-        "dalvikvm {} (independent Dalvik VM in Rust)\nTarget: {}\nBuilt: {}, {}, {}\nAuthor: Farhan Ali\nLicense: GPL-3.0-only\nSource: https://github.com/farhaanaliii/dalvikvm\nNot affiliated with Google or Android. ART-compatible command line.",
+        "dalvikvm {} (independent Dalvik VM in Rust)\nTarget: {}\nBuilt: {}, {}, {}\nAuthor: {}\nLicense: {}\nSource: {}\nNot affiliated with Google or Android. ART-compatible command line.",
         env!("CARGO_PKG_VERSION"),
         env!("DALVIKVM_TARGET"),
         env!("DALVIKVM_BUILD_DATE"),
         env!("DALVIKVM_RUSTC"),
-        env!("DALVIKVM_PROFILE_NAME")
+        env!("DALVIKVM_PROFILE_NAME"),
+        env!("CARGO_PKG_AUTHORS"),
+        env!("CARGO_PKG_LICENSE"),
+        env!("CARGO_PKG_REPOSITORY")
     )
 }
 

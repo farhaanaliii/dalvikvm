@@ -27,10 +27,15 @@ fn cli_help_version_and_errors() {
         assert!(out.status.success(), "{}", flag);
         let text = stdout(&out);
         assert!(text.contains(&format!("dalvikvm {}", env!("CARGO_PKG_VERSION"))), "{}", text);
-        assert!(text.contains("Target:"));
-        assert!(text.contains("Author: Farhan Ali"));
-        assert!(text.contains("License: GPL-3.0-only"));
-        assert!(text.contains("https://github.com/farhaanaliii/dalvikvm"));
+        assert!(text.contains(&format!("Target: {}", env!("DALVIKVM_TARGET"))), "{}", text);
+        assert!(!text.contains("unknown version"), "{}", text);
+        assert!(!text.contains("Target: unknown"), "{}", text);
+        let built = text.lines().find(|line| line.starts_with("Built: ")).expect("built line");
+        assert!(built.contains(", rustc "), "{}", built);
+        assert!(built.ends_with(env!("DALVIKVM_PROFILE_NAME")), "{}", built);
+        assert!(text.contains(&format!("Author: {}", env!("CARGO_PKG_AUTHORS"))));
+        assert!(text.contains(&format!("License: {}", env!("CARGO_PKG_LICENSE"))));
+        assert!(text.contains(env!("CARGO_PKG_REPOSITORY")));
         assert!(!text.contains("ART version"));
     }
 
