@@ -1,7 +1,72 @@
 use crate::interp::invoke_instance_method;
-use crate::vm::DalvikObject;
+use crate::vm::{ConditionOutcome, DalvikObject};
 
 use super::super::context::NativeContext;
+
+fn lock_receiver(ctx: &NativeContext) -> Result<u32, String> {
+    let this_id = ctx.this();
+    if this_id == 0 {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+
+    Ok(this_id)
+}
+
+fn receiver_class(ctx: &NativeContext, this_id: u32) -> String {
+    match ctx.vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => super::super::common::clean_class_name(class_name).replace('/', "."),
+        _ => ctx.class.replace('/', "."),
+    }
+}
+
+// TimeUnit.toNanos with the JDK saturation rule, capped at ten years
+// so deadline arithmetic on Instant cannot overflow. A null unit is
+// a NullPointerException before any interrupt or ownership check,
+// matching the JDK call order. A forged non-TimeUnit argument is a
+// ClassCastException instead of a read of whatever ordinal field the
+// object happens to carry.
+fn time_unit_duration(ctx: &NativeContext, timeout: i64, unit_id: u32) -> Result<std::time::Duration, String> {
+    if unit_id == 0 {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+
+    let ordinal = match ctx.vm.heap.get(unit_id) {
+        Some(DalvikObject::Instance { class_name, fields }) if super::super::common::clean_class_name(class_name) == "java/util/concurrent/TimeUnit" => fields.get("ordinal").copied().unwrap_or(2),
+        _ => return Err("java.lang.ClassCastException: argument is not a java.util.concurrent.TimeUnit".to_string()),
+    };
+
+    if timeout <= 0 {
+        return Ok(std::time::Duration::ZERO);
+    }
+
+    let nanos_per_unit: u64 = match ordinal {
+        0 => 1,
+        1 => 1_000,
+        2 => 1_000_000,
+        3 => 1_000_000_000,
+        4 => 60_000_000_000,
+        5 => 3_600_000_000_000,
+        _ => 86_400_000_000_000,
+    };
+
+    let nanos = (timeout as u64).saturating_mul(nanos_per_unit).min(315_576_000_000_000_000);
+    Ok(std::time::Duration::from_nanos(nanos))
+}
+
+fn thread_list(ctx: &mut NativeContext, thread_ids: &[u32]) -> u64 {
+    let mut fields = crate::vm::InstanceFields::default();
+    for (index, thread_id) in thread_ids.iter().enumerate() {
+        fields.set_elem(index, *thread_id);
+    }
+
+    fields.set_coll_len(thread_ids.len());
+    let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
+        fields,
+    });
+
+    id as u64
+}
 
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     match (ctx.class, ctx.method) {
@@ -588,18 +653,381 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/locks/ReadWriteLock", "writeLock")
         | ("java/util/concurrent/locks/ReentrantReadWriteLock", "readLock")
         | ("java/util/concurrent/locks/ReentrantReadWriteLock", "writeLock") => {
+            // The same view object every call, so lock/unlock pairs
+            // on the view exclude and release through the real Lock
+            // semantics below instead of a fresh object per call.
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let field = if ctx.method == "readLock" { "_read_lock" } else { "_write_lock" };
+            let cached = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(field).copied().unwrap_or(0),
+                _ => 0,
+            };
+
+            if cached != 0 && ctx.vm.heap.get(cached).is_some() {
+                return Some(Ok(Some(cached as u64)));
+            }
+
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/concurrent/locks/Lock;"),
                 fields: crate::fast_hash::FastHashMap::default().into(),
             });
 
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert(field.to_string(), id);
+            }
+
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/concurrent/locks/Lock", "lock")
-        | ("java/util/concurrent/locks/Lock", "unlock") => Some(Ok(None)),
+        ("java/util/concurrent/locks/ReentrantLock", "<init>") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
 
-        ("java/util/concurrent/locks/Lock", "tryLock") => Some(Ok(Some(1))),
+            let fair = ctx.args.len() > 1 && ctx.arg(1) != 0;
+            ctx.vm.init_reentrant_lock(this_id, fair);
+            Some(Ok(None))
+        }
+
+        ("java/util/concurrent/locks/ReentrantLock", "lock")
+        | ("java/util/concurrent/locks/Lock", "lock") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            match ctx.vm.acquire_reentrant_lock(this_id, false, None) {
+                Ok(_) => Some(Ok(None)),
+                Err(e) => Some(Err(e)),
+            }
+        }
+
+        ("java/util/concurrent/locks/ReentrantLock", "lockInterruptibly")
+        | ("java/util/concurrent/locks/Lock", "lockInterruptibly") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            match ctx.vm.acquire_reentrant_lock(this_id, true, None) {
+                Ok(_) => Some(Ok(None)),
+                Err(e) => Some(Err(e)),
+            }
+        }
+
+        ("java/util/concurrent/locks/ReentrantLock", "tryLock")
+        | ("java/util/concurrent/locks/Lock", "tryLock") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let timed = ctx.sig.map_or(ctx.args.len() > 1, |sig| sig.contains("TimeUnit"));
+            if !timed {
+                return Some(match ctx.vm.try_reentrant_lock(this_id) {
+                    Ok(acquired) => ctx.ok_bool(acquired),
+                    Err(e) => Err(e),
+                });
+            }
+
+            let timeout = match time_unit_duration(ctx, ctx.arg_u64(1) as i64, ctx.arg(3)) {
+                Ok(duration) => duration,
+                Err(e) => return Some(Err(e)),
+            };
+
+            Some(match ctx.vm.acquire_reentrant_lock(this_id, true, Some(timeout)) {
+                Ok(acquired) => ctx.ok_bool(acquired),
+                Err(e) => Err(e),
+            })
+        }
+
+        ("java/util/concurrent/locks/ReentrantLock", "unlock")
+        | ("java/util/concurrent/locks/Lock", "unlock") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            Some(match ctx.vm.unlock_reentrant_lock(this_id) {
+                Ok(()) => Ok(None),
+                Err(e) => Err(e),
+            })
+        }
+
+        ("java/util/concurrent/locks/ReentrantLock", "newCondition")
+        | ("java/util/concurrent/locks/Lock", "newCondition") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let condition_id = ctx.vm.new_lock_condition(this_id);
+            Some(Ok(Some(condition_id as u64)))
+        }
+
+        ("java/util/concurrent/locks/ReentrantLock", "isHeldByCurrentThread") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            Some(ctx.ok_bool(ctx.vm.lock_hold_count(this_id) > 0))
+        }
+
+        ("java/util/concurrent/locks/ReentrantLock", "getHoldCount") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            Some(ctx.ok_val(ctx.vm.lock_hold_count(this_id) as u64))
+        }
+
+        ("java/util/concurrent/locks/ReentrantLock", "isLocked") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            Some(ctx.ok_bool(ctx.vm.lock_is_locked(this_id)))
+        }
+
+        ("java/util/concurrent/locks/ReentrantLock", "isFair") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            Some(ctx.ok_bool(ctx.vm.lock_is_fair(this_id)))
+        }
+
+        ("java/util/concurrent/locks/ReentrantLock", "getOwner") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            Some(Ok(Some(ctx.vm.lock_owner_thread(this_id) as u64)))
+        }
+
+        ("java/util/concurrent/locks/ReentrantLock", "hasQueuedThreads") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            Some(ctx.ok_bool(ctx.vm.lock_queue_length(this_id) > 0))
+        }
+
+        ("java/util/concurrent/locks/ReentrantLock", "getQueueLength") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            Some(ctx.ok_val(ctx.vm.lock_queue_length(this_id) as u64))
+        }
+
+        ("java/util/concurrent/locks/ReentrantLock", "hasQueuedThread") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let thread_id = ctx.arg(1);
+            if thread_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            Some(ctx.ok_bool(ctx.vm.lock_has_queued_thread(this_id, thread_id)))
+        }
+
+        ("java/util/concurrent/locks/ReentrantLock", "getQueuedThreads") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let thread_ids = ctx.vm.lock_queued_threads(this_id);
+            Some(Ok(Some(thread_list(ctx, &thread_ids))))
+        }
+
+        ("java/util/concurrent/locks/ReentrantLock", "getWaitQueueLength")
+        | ("java/util/concurrent/locks/ReentrantLock", "hasWaiters")
+        | ("java/util/concurrent/locks/ReentrantLock", "getWaitingThreads") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let condition_id = ctx.arg(1);
+            if condition_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            match ctx.method {
+                "getWaitQueueLength" => Some(match ctx.vm.condition_wait_queue_length(this_id, condition_id) {
+                    Ok(length) => ctx.ok_val(length as u64),
+                    Err(e) => Err(e),
+                }),
+
+                "hasWaiters" => Some(match ctx.vm.condition_wait_queue_length(this_id, condition_id) {
+                    Ok(length) => ctx.ok_bool(length > 0),
+                    Err(e) => Err(e),
+                }),
+
+                _ => Some(match ctx.vm.condition_waiting_threads(this_id, condition_id) {
+                    Ok(thread_ids) => Ok(Some(thread_list(ctx, &thread_ids))),
+                    Err(e) => Err(e),
+                }),
+            }
+        }
+
+        ("java/util/concurrent/locks/ReentrantLock", "toString") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let owner_id = ctx.vm.lock_owner_thread(this_id);
+            let state = if owner_id == 0 {
+                "[Unlocked]".to_string()
+            } else {
+                let name_id = match ctx.vm.heap.get(owner_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get("name").copied().unwrap_or(0),
+                    _ => 0,
+                };
+
+                let name = ctx.vm.heap.get_string(name_id).unwrap_or("");
+                format!("[Locked by thread {}]", name)
+            };
+
+            let text = format!("{}@{:x}{}", receiver_class(ctx, this_id), this_id, state);
+            Some(ctx.ok_string(&text))
+        }
+
+        ("java/util/concurrent/locks/Condition", "await")
+        | ("java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject", "await") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let timed = ctx.sig.map_or(ctx.args.len() > 1, |sig| sig.contains("TimeUnit"));
+            if !timed {
+                return Some(match ctx.vm.condition_await(this_id, None, true) {
+                    Ok(ConditionOutcome::Interrupted) => Err("java.lang.InterruptedException".to_string()),
+                    Ok(_) => Ok(None),
+                    Err(e) => Err(e),
+                });
+            }
+
+            let timeout = match time_unit_duration(ctx, ctx.arg_u64(1) as i64, ctx.arg(3)) {
+                Ok(duration) => duration,
+                Err(e) => return Some(Err(e)),
+            };
+
+            Some(match ctx.vm.condition_await(this_id, Some(timeout), true) {
+                Ok(ConditionOutcome::Signalled) => ctx.ok_bool(true),
+                Ok(ConditionOutcome::Timeout) => ctx.ok_bool(false),
+                Ok(ConditionOutcome::Interrupted) => Err("java.lang.InterruptedException".to_string()),
+                Err(e) => Err(e),
+            })
+        }
+
+        ("java/util/concurrent/locks/Condition", "awaitUninterruptibly")
+        | ("java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject", "awaitUninterruptibly") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            Some(match ctx.vm.condition_await(this_id, None, false) {
+                Ok(_) => Ok(None),
+                Err(e) => Err(e),
+            })
+        }
+
+        ("java/util/concurrent/locks/Condition", "awaitNanos")
+        | ("java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject", "awaitNanos") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let nanos = ctx.arg_u64(1) as i64;
+            let started = std::time::Instant::now();
+            let timeout = if nanos <= 0 { std::time::Duration::ZERO } else { std::time::Duration::from_nanos((nanos as u64).min(315_576_000_000_000_000)) };
+            Some(match ctx.vm.condition_await(this_id, Some(timeout), true) {
+                Ok(ConditionOutcome::Interrupted) => Err("java.lang.InterruptedException".to_string()),
+                Ok(_) => ctx.ok_val((nanos as i128 - started.elapsed().as_nanos() as i128) as i64 as u64),
+                Err(e) => Err(e),
+            })
+        }
+
+        ("java/util/concurrent/locks/Condition", "awaitUntil")
+        | ("java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject", "awaitUntil") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let date_id = ctx.arg(1);
+            if date_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            let deadline_ms = match ctx.vm.heap.get(date_id) {
+                Some(DalvikObject::Instance { class_name, fields }) if super::super::common::clean_class_name(class_name) == "java/util/Date" => {
+                    let low = fields.get("time_low").copied().unwrap_or(0) as u64;
+                    let high = fields.get("time_high").copied().unwrap_or(0) as u64;
+                    (low | (high << 32)) as i64
+                }
+
+                _ => return Some(Err("java.lang.ClassCastException: argument is not a java.util.Date".to_string())),
+            };
+
+            let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|duration| duration.as_millis() as i64).unwrap_or(0);
+            let remaining_ms = deadline_ms.saturating_sub(now_ms);
+            let timeout = if remaining_ms <= 0 { std::time::Duration::ZERO } else { std::time::Duration::from_millis((remaining_ms as u64).min(315_576_000_000)) };
+            Some(match ctx.vm.condition_await(this_id, Some(timeout), true) {
+                Ok(ConditionOutcome::Signalled) => ctx.ok_bool(true),
+                Ok(ConditionOutcome::Timeout) => ctx.ok_bool(false),
+                Ok(ConditionOutcome::Interrupted) => Err("java.lang.InterruptedException".to_string()),
+                Err(e) => Err(e),
+            })
+        }
+
+        ("java/util/concurrent/locks/Condition", "signal")
+        | ("java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject", "signal") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            Some(match ctx.vm.condition_signal(this_id, false) {
+                Ok(()) => Ok(None),
+                Err(e) => Err(e),
+            })
+        }
+
+        ("java/util/concurrent/locks/Condition", "signalAll")
+        | ("java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject", "signalAll") => {
+            let this_id = match lock_receiver(ctx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+
+            Some(match ctx.vm.condition_signal(this_id, true) {
+                Ok(()) => Ok(None),
+                Err(e) => Err(e),
+            })
+        }
 
         ("java/util/concurrent/Future", "get")
         | ("java/util/concurrent/FutureTask", "get") => {

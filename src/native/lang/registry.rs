@@ -420,6 +420,8 @@ static KNOWN_NATIVE_CLASSES: &[&str] = &[
     "java/util/concurrent/atomic/AtomicLongArray",
     "java/util/concurrent/atomic/AtomicReference",
     "java/util/concurrent/atomic/AtomicReferenceArray",
+    "java/util/concurrent/locks/AbstractQueuedSynchronizer",
+    "java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject",
     "java/util/concurrent/locks/Condition",
     "java/util/concurrent/locks/Lock",
     "java/util/concurrent/locks/LockSupport",
