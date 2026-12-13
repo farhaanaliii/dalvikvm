@@ -45,7 +45,7 @@ Run the binary the way the Android `dalvikvm` command is invoked:
 
 ```sh
 target/release/dalvikvm -cp classes.dex com.example.Main arg1 arg2
-target/release/dalvikvm -cp app.jar com.example.Main
+target/release/dalvikvm -cp app.apk com.example.Main  # dex inside the apk runs; a normal .class jar does not
 target/release/dalvikvm -cp app.apk com.example.Main
 target/release/dalvikvm -Dcustom.property=value -cp classes.dex com.example.Main
 target/release/dalvikvm -verbose:class,jni -cp classes.dex com.example.Main

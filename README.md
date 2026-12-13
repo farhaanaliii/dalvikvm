@@ -4,7 +4,7 @@
 
 Run Dalvik dex anywhere. No Android, no JDK, no emulator.
 
-A single Rust binary that executes `classes.dex`, `.jar`, and `.apk` bytecode on Windows and Linux, runs real tools like D8 and ECJ as plain dex programs, and embeds into Rust programs that need to execute dex.
+A single Rust binary that executes dex bytecode on Windows and Linux, runs real tools like D8 and ECJ as plain dex programs, and embeds into Rust programs that need to execute dex.
 
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
@@ -31,7 +31,7 @@ That is the whole pitch: dex is a portable bytecode format, so run it like one. 
 dalvikvm is an independent Dalvik execution engine written from scratch in Rust. It parses DEX directly, executes 16-bit register bytecode in an interpreter (no JIT), and implements the Java class-library surface it supports as native Rust code.
 
 > [!NOTE]
-> dalvikvm is a headless bytecode execution engine built for developer tooling, command-line binaries, backend utilities, and test harnesses. It executes Dalvik classes directly out of `.dex`, `.jar`, and `.apk` archives via standard entry points-it is not an interactive Android OS GUI emulator or display server.
+> dalvikvm is a headless bytecode execution engine built for developer tooling, command-line binaries, backend utilities, and test harnesses. It executes Dalvik dex via standard entry points. A `.jar` or `.apk` on the classpath is only a container: the `classes.dex` inside it is what loads and runs. A normal Java `.jar` full of JVM `.class` files does not run here, that still needs a JVM. It is not an interactive Android OS GUI emulator or display server.
 
 | Characteristic | Traditional JVM / Android Runtime | dalvikvm (Rust) |
 | :--- | :--- | :--- |
@@ -58,8 +58,8 @@ Verify and sign Android application packages using pure Rust cryptography (RSA, 
 dalvikvm -cp apksigner.dex com.android.apksigner.ApkSignerTool sign --key debug.pk8 --cert debug.x509.pem app.apk
 ```
 
-### 3. Eclipse Java Compiler (`ecj.jar`)
-Compile Java source code directly into class files on headless environments:
+### 3. Eclipse Java Compiler (dex form)
+Compile Java source code directly into class files on headless environments. The `ecj.jar` below is not the normal ECJ jar: it is ECJ dexed and packaged as a jar containing `classes.dex`, the same trick Android toolchains use so tools can run under `dalvikvm` in Termux. D8 and apksigner are packaged the same way in some toolchains. The dex inside is what runs:
 
 ```bash
 dalvikvm -cp ecj.jar org.eclipse.jdt.internal.compiler.batch.Main -1.8 -cp android.jar -d build/ src/
@@ -71,7 +71,7 @@ The execution pipeline translates raw DEX binaries into predecoded, cache-accele
 
 ```mermaid
 flowchart LR
-    A["DEX / APK / JAR"] --> B["DEX Parser & MUTF-8 Decoder"]
+    A["DEX"] --> B["DEX Parser & MUTF-8 Decoder"]
     B --> C["Predecoder & Inline Cache"]
     C --> D["Register Interpreter (16-bit)"]
     D --> E["FastNative Dispatch"]
@@ -90,7 +90,7 @@ High-frequency runtime calls (`System.arraycopy`, `Math.*`, `Object.*`, `Enum.*`
 Core `java.util` data structures (`HashMap`, `TreeMap`, `LinkedHashMap`, `HashSet`, `TreeSet`, and `EnumSet`) are backed directly by native Rust collection state rather than simulated Dalvik heap objects. Bucket indices and incremental write-drift healing provide Java-compatible hashing with native hash table execution speeds.
 
 ### 4. Dense Instance Slot Indexing & In-Memory ZIP Cache
-32-bit instance fields utilize dense slot storage to eliminate hash map lookups on field access. ZIP, JAR, and APK central directories are parsed once and cached in memory, providing stateless, zero-allocation entry reading across all class loading and resource lookups.
+32-bit instance fields utilize dense slot storage to eliminate hash map lookups on field access. ZIP central directories of archives that contain dex (`.apk` files, dex-packaged tool jars) are parsed once and cached in memory, providing stateless, zero-allocation entry reading across all class loading and resource lookups.
 
 ## Quickstart
 
@@ -112,14 +112,14 @@ Execute the `main` entry point from a `.dex` file:
 dalvikvm -cp classes.dex com.example.Main
 ```
 
-Execute an entry point directly from an archived `.jar` or `.apk`:
+An archive works too, but only because of the dex inside it. An `.apk` contains `classes.dex`, and some Android tools (D8, ECJ, apksigner in Termux toolchains) ship as a `.jar` containing `classes.dex` instead of `.class` files, so the original Android `dalvikvm` can run them. dalvikvm loads that dex. A normal Java `.jar` of JVM `.class` files will not run:
 
 ```bash
-# Executing from a JAR
-dalvikvm -cp app.jar com.example.Main arg1 arg2
-
 # Executing classes.dex directly out of an APK
 dalvikvm -cp app.apk com.example.Main arg1 arg2
+
+# A dex-packaged tool jar (contains classes.dex, not .class files)
+dalvikvm -cp ecj.jar org.eclipse.jdt.internal.compiler.batch.Main -version
 ```
 
 Pass system properties directly to the runtime:
@@ -144,14 +144,14 @@ dalvikvm [options] class [argument ...]
 
 - `class` is a dotted name (`com.example.Main`) or a descriptor (`Lcom/example/Main;`). Its `public static void main(String[] args)` runs.
 - Everything after the class name is passed to `main` unchanged, even if it starts with a dash. `--` stops option parsing explicitly.
-- There is no `-jar` option, same as the original. Put the `.jar` or `.apk` on `-cp` and name the class.
+- There is no `-jar` option, same as the original. Put the dex file (or an `.apk` / dex-packaged `.jar` containing `classes.dex`) on `-cp` and name the class.
 - With no class, it prints `Class name required` and exits 1. Unknown options, a missing `-cp` value, a bad heap size, and an unknown `-verbose:` tag are errors too, never silently ignored.
 
 #### Options that do something
 
 | Option | What it does |
 | :--- | :--- |
-| `-cp <path>`, `-classpath <path>` | Classpath: a `.dex` file, a `.jar`/`.apk` archive (its `.dex` entries load in name order), or a directory of `.dex` files. Entries are separated by `:` (`;` on Windows). Default is `classes.dex`. |
+| `-cp <path>`, `-classpath <path>` | Classpath: a `.dex` file, an archive containing dex (`.apk`, or a `.jar` packaged with `classes.dex`; its `.dex` entries load in name order), or a directory of `.dex` files. A normal `.jar` of JVM `.class` files does not run. Entries are separated by `:` (`;` on Windows). Default is `classes.dex`. |
 | `-Xbootclasspath:<path>` | Extra dex loaded before the classpath, same entry rules. |
 | `-D<name>=<value>` | Set a system property the program can read. `-D<name>` alone sets it to `true`. |
 | `-Xmx<size>` | Heap limit, for example `-Xmx512m`. |
@@ -260,6 +260,8 @@ For reference, the original Android runtime (ART, with JIT and multiple cores) o
 The release binary is about 7.1 MB, and `dalvikvm -version` starts in ~6 ms (median of 5 runs).
 
 ## Limitations
+
+- Dex only. JVM `.class` bytecode does not run, so a normal Java `.jar` will not work. Convert it to dex first (for example with D8), or use a JVM.
 
 - Regular expression backreferences and lookarounds are not supported; the regex engine is a finite-automaton implementation.
 - `MathContext.hashCode()` is not implemented.

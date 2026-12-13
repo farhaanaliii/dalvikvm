@@ -31,11 +31,15 @@ Usage: dalvikvm [options] class [argument ...]
 
 The class is a dotted name (com.example.Main) or descriptor
 (Lcom/example/Main;). Everything after it is passed to main(String[])
-unchanged. There is no -jar option; put the jar or apk on -cp instead.
+unchanged. There is no -jar option; put the dex file on -cp instead.
+An .apk, or a .jar packaged with classes.dex inside (how D8/ECJ ship
+in some Android toolchains), also works on -cp: the dex inside runs.
+A normal Java .jar of JVM .class files does not run.
 
 Options that do something here:
-  -cp <path>              classpath: .dex file, .jar/.apk archive, or
-  -classpath <path>       directory of .dex files. Entries are separated
+  -cp <path>              classpath: .dex file, archive containing dex
+  -classpath <path>       (.apk, or .jar with classes.dex), or directory
+                          of .dex files. Entries are separated
                           by ':' (';' on Windows). Default: classes.dex
   -Xbootclasspath:<path>  extra dex loaded before the classpath
   -D<name>=<value>        set a system property (-D<name> means "true")
@@ -83,7 +87,7 @@ change nothing here:
 
 Examples:
   dalvikvm -cp classes.dex com.example.Main arg1 arg2
-  dalvikvm -Xmx512m -Dcustom.property=value -cp app.jar com.example.Main
+  dalvikvm -Xmx512m -Dcustom.property=value -cp app.apk com.example.Main
   dalvikvm --profile -cp classes.dex com.example.Main
 
 Not affiliated with Google or Android. See --about for author,
