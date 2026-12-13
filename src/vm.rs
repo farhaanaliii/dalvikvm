@@ -1359,6 +1359,8 @@ pub struct Heap {
     pub string_meta: Vec<Option<(u32, i32, bool, bool)>>,
     pub class_object_by_id: Vec<ObjectId>,
     pub valueof_cache: FastHashMap<(&'static str, u64), ObjectId>,
+    pub integer_cache: Vec<ObjectId>,
+    pub empty_iterator_id: ObjectId,
     free_list: Vec<ObjectId>,
     recent: Vec<ObjectId>,
     recent_idx: usize,
@@ -1396,6 +1398,8 @@ impl Heap {
             string_meta: vec![None],
             class_object_by_id: vec![0],
             valueof_cache: FastHashMap::default(),
+            integer_cache: vec![0; 8321],
+            empty_iterator_id: 0,
             free_list: Vec::new(),
             recent: vec![0; 8192],
             recent_idx: 0,
@@ -1454,6 +1458,39 @@ impl Heap {
 
     pub fn alloc(&mut self, obj: DalvikObject) -> ObjectId {
         self.alloc_with_class_id(obj, 0)
+    }
+
+    pub fn integer_value_of(&mut self, val: u32) -> ObjectId {
+        let v = val as i32;
+        if (-128..=8192).contains(&v) {
+            let idx = (v + 128) as usize;
+            let cached = self.integer_cache[idx];
+            if cached != 0 {
+                return cached;
+            }
+            let id = self.alloc(DalvikObject::Instance {
+                class_name: intern_class_name("Ljava/lang/Integer;"),
+                fields: InstanceFields::wrapper(val, None),
+            });
+            self.integer_cache[idx] = id;
+            return id;
+        }
+        self.alloc(DalvikObject::Instance {
+            class_name: intern_class_name("Ljava/lang/Integer;"),
+            fields: InstanceFields::wrapper(val, None),
+        })
+    }
+
+    pub fn empty_iterator(&mut self) -> ObjectId {
+        if self.empty_iterator_id != 0 {
+            return self.empty_iterator_id;
+        }
+        let id = self.alloc_with_class_id(DalvikObject::Instance {
+            class_name: intern_class_name("Ljava/util/Iterator;"),
+            fields: InstanceFields::iterator(0, 0, 0, true),
+        }, iterator_class_id());
+        self.empty_iterator_id = id;
+        id
     }
 
     #[cold]
@@ -3513,6 +3550,14 @@ impl Vm {
         }
         for &id in self.heap.valueof_cache.values() {
             push(id, &mut stack, &mut marked);
+        }
+        for &id in self.heap.integer_cache.iter() {
+            if id != 0 {
+                push(id, &mut stack, &mut marked);
+            }
+        }
+        if self.heap.empty_iterator_id != 0 {
+            push(self.heap.empty_iterator_id, &mut stack, &mut marked);
         }
         for ids in self.enum_values.values() {
             for &id in ids {

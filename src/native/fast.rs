@@ -221,8 +221,10 @@ fn fast_iterator_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> 
     let Some((delegate, target_id, cursor)) = iterator_state(vm, this_id) else {
         return Ok(Some(0));
     };
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-        fields.set_iterator_cursor(cursor + 1, cursor);
+    if target_id != 0 {
+        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+            fields.set_iterator_cursor(cursor + 1, cursor);
+        }
     }
     if let Some(delegate) = delegate {
         return Ok(Some(crate::interp::invoke_instance_method(vm, delegate, "next", &[])?));
@@ -314,6 +316,10 @@ fn fast_collection_iterator(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, St
         _ => false,
     };
 
+    if unmodifiable && start_cursor == 0 && vm.heap.coll_len(this_id) == Some(0) {
+        return Ok(Some(vm.heap.empty_iterator() as u64));
+    }
+
     let id = vm.heap.alloc_with_class_id(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name("Ljava/util/Iterator;"),
         fields: InstanceFields::iterator(this_id, start_cursor, 0, unmodifiable),
@@ -324,24 +330,7 @@ fn fast_collection_iterator(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, St
 
 fn fast_integer_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let val = args.first().copied().unwrap_or(0);
-    let cache_key = ("Ljava/lang/Integer;", val as u64);
-
-    if (-128..=127).contains(&(val as i32)) {
-        if let Some(&cached) = vm.heap.valueof_cache.get(&cache_key) {
-            return Ok(Some(cached as u64));
-        }
-    }
-
-    let id = vm.heap.alloc(DalvikObject::Instance {
-        class_name: crate::vm::intern_class_name("Ljava/lang/Integer;"),
-        fields: InstanceFields::wrapper(val, None),
-    });
-
-    if (-128..=127).contains(&(val as i32)) {
-        vm.heap.valueof_cache.insert(cache_key, id);
-    }
-
-    Ok(Some(id as u64))
+    Ok(Some(vm.heap.integer_value_of(val) as u64))
 }
 
 fn fast_integer_compare_to(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {

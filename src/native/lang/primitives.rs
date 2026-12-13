@@ -387,20 +387,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 ctx.arg(0)
             };
-            let cache_key = ("Ljava/lang/Integer;", val as u64);
-            if (-128..=127).contains(&(val as i32)) {
-                if let Some(&cached) = ctx.vm.heap.valueof_cache.get(&cache_key) {
-                    return Some(ctx.ok_val(cached as u64));
-                }
-            }
-            let fields = InstanceFields::wrapper(val, None);
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/lang/Integer;"),
-                fields,
-            });
-            if (-128..=127).contains(&(val as i32)) {
-                ctx.vm.heap.valueof_cache.insert(cache_key, id);
-            }
+            let id = ctx.vm.heap.integer_value_of(val);
             Some(ctx.ok_val(id as u64))
         }
         ("java/lang/Integer", "intValue") => {
