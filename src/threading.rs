@@ -1,15 +1,17 @@
 use std::cell::{Cell, UnsafeCell};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{JoinHandle, ThreadId};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 struct GilState {
     owner: Option<ThreadId>,
+    queue: VecDeque<ThreadId>,
 }
 
 fn gil() -> &'static (Mutex<GilState>, Condvar) {
     static GIL: OnceLock<(Mutex<GilState>, Condvar)> = OnceLock::new();
-    GIL.get_or_init(|| (Mutex::new(GilState { owner: None }), Condvar::new()))
+    GIL.get_or_init(|| (Mutex::new(GilState { owner: None, queue: VecDeque::new() }), Condvar::new()))
 }
 
 thread_local! {
@@ -190,13 +192,26 @@ pub fn acquire() {
         return;
     }
 
+    let me = std::thread::current().id();
     let (lock, ready) = gil();
     let mut state = lock.lock().unwrap();
-    while state.owner.is_some() {
+
+    if state.owner.is_none() && state.queue.is_empty() {
+        state.owner = Some(me);
+        GIL_DEPTH.with(|depth| depth.set(1));
+        return;
+    }
+
+    // FIFO queue: a thread that released the GIL to sleep, wait, or
+    // contend a monitor goes to the back of the line instead of
+    // barging ahead of threads that were already waiting for it.
+    state.queue.push_back(me);
+    while state.owner.is_some() || state.queue.front() != Some(&me) {
         state = ready.wait(state).unwrap();
     }
 
-    state.owner = Some(std::thread::current().id());
+    state.queue.pop_front();
+    state.owner = Some(me);
     GIL_DEPTH.with(|depth| depth.set(1));
 }
 
@@ -270,6 +285,83 @@ pub fn yield_releasing() {
     }
 
     sleep_releasing(Duration::from_millis(1));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockOutcome {
+    Notified,
+    Interrupted,
+    Timeout,
+}
+
+#[derive(Default)]
+struct BlockerState {
+    notified: bool,
+    interrupted: bool,
+}
+
+// One guest thread blocked in wait, sleep, or join. The blocker is
+// registered (in the Vm) while the GIL is still held, then the GIL is
+// released and the thread parks on the condvar. A notify or interrupt
+// from another guest thread needs the GIL first, so it either happens
+// before registration (and is seen through the interrupted flag or
+// the monitor state) or finds the registered blocker and wakes it.
+// There is no window for a lost wakeup.
+pub struct Blocker {
+    state: Mutex<BlockerState>,
+    ready: Condvar,
+}
+
+impl Blocker {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self { state: Mutex::new(BlockerState::default()), ready: Condvar::new() })
+    }
+
+    pub fn wake_notified(&self) {
+        self.state.lock().unwrap().notified = true;
+        self.ready.notify_all();
+    }
+
+    pub fn wake_interrupted(&self) {
+        self.state.lock().unwrap().interrupted = true;
+        self.ready.notify_all();
+    }
+
+    pub fn block(&self, timeout: Option<Duration>) -> BlockOutcome {
+        let deadline = timeout.map(|duration| Instant::now() + duration);
+        let mut state = self.state.lock().unwrap();
+        loop {
+            if state.interrupted {
+                return BlockOutcome::Interrupted;
+            }
+
+            if state.notified {
+                return BlockOutcome::Notified;
+            }
+
+            match deadline {
+                None => {
+                    state = self.ready.wait(state).unwrap();
+                }
+                Some(deadline) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return BlockOutcome::Timeout;
+                    }
+
+                    state = self.ready.wait_timeout(state, remaining).unwrap().0;
+                }
+            }
+        }
+    }
+
+    pub fn block_releasing_gil(&self, timeout: Option<Duration>) -> BlockOutcome {
+        let depth = release_all();
+        let outcome = self.block(timeout);
+        reacquire(depth);
+
+        outcome
+    }
 }
 
 pub fn current_thread() -> u32 {
