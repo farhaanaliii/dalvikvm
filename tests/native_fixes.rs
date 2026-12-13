@@ -2858,12 +2858,18 @@ fn test_coll_presence_equals_hash() {
     let stack = alloc_instance(&mut vm, "Ljava/util/Stack;");
     let bag = alloc_instance(&mut vm, "Ltest/Bag;");
 
-    for id in [list, vector, stack, bag] {
-        let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[id, a]);
-        let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[id, b]);
+    for (class, id) in [("java/util/ArrayList", list), ("java/util/Vector", vector), ("java/util/Stack", stack)] {
+        invoke_native(&mut vm, class, "add", "ZL", None, false, &[id, a]).unwrap();
+        invoke_native(&mut vm, class, "add", "ZL", None, false, &[id, b]).unwrap();
         assert!(objects_equal(&vm, list, id));
         assert_eq!(object_hash(&vm, list), object_hash(&vm, id));
     }
+    if let Some(dalvikvm::vm::DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(bag) {
+        fields.insert("elem_0".to_string(), a);
+        fields.insert("elem_1".to_string(), b);
+    }
+    assert!(objects_equal(&vm, list, bag));
+    assert_eq!(object_hash(&vm, list), object_hash(&vm, bag));
 
     assert_ne!(object_hash(&vm, list), 0);
     assert_eq!(
@@ -2872,8 +2878,10 @@ fn test_coll_presence_equals_hash() {
     );
 
     let reversed = alloc_instance(&mut vm, "Ltest/Bag;");
-    let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[reversed, b]);
-    let _ = invoke_native(&mut vm, "java/util/ArrayList", "add", "ZL", None, false, &[reversed, a]);
+    if let Some(dalvikvm::vm::DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(reversed) {
+        fields.insert("elem_0".to_string(), b);
+        fields.insert("elem_1".to_string(), a);
+    }
     assert!(!objects_equal(&vm, list, reversed));
     assert_ne!(object_hash(&vm, list), object_hash(&vm, reversed));
 
@@ -2883,7 +2891,7 @@ fn test_coll_presence_equals_hash() {
     vm.map_put(map, a, b);
     assert!(objects_equal(&vm, registry, map));
     assert_eq!(object_hash(&vm, registry), object_hash(&vm, map));
-    assert_eq!(invoke_native(&mut vm, "java/util/HashMap", "equals", "ZL", None, false, &[registry, map]), Ok(Some(1)));
+    assert_eq!(invoke_native(&mut vm, "java/util/HashMap", "equals", "ZL", None, false, &[map, registry]), Ok(Some(1)));
 
     let group = alloc_instance(&mut vm, "Ltest/Group;");
     let set = alloc_instance(&mut vm, "Ljava/util/HashSet;");
@@ -2897,7 +2905,7 @@ fn test_coll_presence_equals_hash() {
 
     let empty_vector = alloc_instance(&mut vm, "Ljava/util/Vector;");
     let empty_list = alloc_instance(&mut vm, "Ljava/util/ArrayList;");
-    let _ = invoke_native(&mut vm, "java/util/ArrayList", "<init>", "V", None, false, &[empty_vector]);
+    let _ = invoke_native(&mut vm, "java/util/Vector", "<init>", "V", None, false, &[empty_vector]);
     let _ = invoke_native(&mut vm, "java/util/ArrayList", "<init>", "V", None, false, &[empty_list]);
     assert!(objects_equal(&vm, empty_vector, empty_list));
     assert_eq!(object_hash(&vm, empty_vector), object_hash(&vm, empty_list));

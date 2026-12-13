@@ -5042,6 +5042,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/List", "add")
         | ("java/util/ArrayList", "add")
         | ("java/util/Vector", "add")
+        | ("java/util/Stack", "add")
         | ("java/util/Set", "add")
         | ("java/util/HashSet", "add")
         | ("java/util/EnumSet", "add")
