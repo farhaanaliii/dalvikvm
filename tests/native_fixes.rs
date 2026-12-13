@@ -2996,3 +2996,255 @@ fn test_builder_append_resolves_string_instance() {
     assert!(vm.heap.append_to_string(dst, string_instance));
     assert_eq!(vm.heap.get_string(dst), Some("hello world"));
 }
+
+// Security fail-closed regressions: unknown algorithms must throw instead
+// of silently downgrading, and key material must come from the OS RNG.
+
+fn sec_bytes(vm: &mut Vm, bytes: &[u8]) -> u32 {
+    vm.heap.alloc(DalvikObject::Array {
+        element_type: dalvikvm::vm::intern_class_name("B"),
+        data: ArrayData::Byte(bytes.iter().map(|&b| b as i8).collect()),
+    })
+}
+
+fn sec_read_bytes(vm: &Vm, id: u32) -> Vec<u8> {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.iter().map(|&x| x as u8).collect(),
+        _ => panic!("expected byte array"),
+    }
+}
+
+fn sec_get_instance(vm: &mut Vm, class: &str, algo: &str) -> Result<Option<u64>, String> {
+    let algo_id = vm.heap.alloc_string(algo);
+    invoke_native(vm, class, "getInstance", "L", Some("(Ljava/lang/String;)Ljava/lang/Object;"), true, &[algo_id])
+}
+
+fn sec_hex(s: &str) -> Vec<u8> {
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+}
+
+#[test]
+fn sec_cipher_unknown_algo_or_mode_throws() {
+    let mut vm = Vm::new();
+
+    for trans in ["DES", "DES/CBC/PKCS5Padding", "RSA", "ChaCha20", "AES/GCM/NoPadding", "AES/CTR/NoPadding", "AES/CFB/PKCS5Padding", "AES/OFB/NoPadding", "AESWrap", "PBEWithMD5AndDES", ""] {
+        let err = sec_get_instance(&mut vm, "javax/crypto/Cipher", trans).unwrap_err();
+        assert!(err.contains("NoSuchAlgorithmException"), "{trans}: {err}");
+    }
+
+    let err = sec_get_instance(&mut vm, "javax/crypto/Cipher", "AES/CBC/ISO10126Padding").unwrap_err();
+    assert!(err.contains("NoSuchPaddingException"), "{err}");
+
+    for trans in ["AES", "AES/ECB/PKCS5Padding", "AES/ECB/NoPadding", "AES/CBC/PKCS5Padding", "AES/CBC/NoPadding"] {
+        assert!(sec_get_instance(&mut vm, "javax/crypto/Cipher", trans).is_ok(), "{trans}");
+    }
+}
+
+#[test]
+fn sec_cipher_aes_roundtrip_and_cbc_decrypt_needs_iv() {
+    let mut vm = Vm::new();
+    let key_arr = sec_bytes(&mut vm, &[7u8; 16]);
+    let algo_id = vm.heap.alloc_string("AES");
+    let key_spec = alloc_instance(&mut vm, "Ljavax/crypto/spec/SecretKeySpec;");
+    invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "<init>", "V", None, false, &[key_spec, key_arr, algo_id]).unwrap();
+
+    let cipher = sec_get_instance(&mut vm, "javax/crypto/Cipher", "AES/ECB/PKCS5Padding").unwrap().unwrap() as u32;
+    invoke_native(&mut vm, "javax/crypto/Cipher", "init", "V", None, false, &[cipher, 1, key_spec]).unwrap();
+    let plain = sec_bytes(&mut vm, b"hello secret world");
+    let ct_id = invoke_native(&mut vm, "javax/crypto/Cipher", "doFinal", "L", None, false, &[cipher, plain]).unwrap().unwrap() as u32;
+    let ct = sec_read_bytes(&vm, ct_id);
+    assert_ne!(ct, b"hello secret world".to_vec());
+
+    invoke_native(&mut vm, "javax/crypto/Cipher", "init", "V", None, false, &[cipher, 2, key_spec]).unwrap();
+    let ct_arr = sec_bytes(&mut vm, &ct);
+    let pt_id = invoke_native(&mut vm, "javax/crypto/Cipher", "doFinal", "L", None, false, &[cipher, ct_arr]).unwrap().unwrap() as u32;
+    assert_eq!(sec_read_bytes(&vm, pt_id), b"hello secret world".to_vec());
+
+    let cbc = sec_get_instance(&mut vm, "javax/crypto/Cipher", "AES/CBC/PKCS5Padding").unwrap().unwrap() as u32;
+    let err = invoke_native(&mut vm, "javax/crypto/Cipher", "init", "V", None, false, &[cbc, 2, key_spec]).unwrap_err();
+    assert!(err.contains("InvalidAlgorithmParameterException"), "{err}");
+}
+
+#[test]
+fn sec_digest_and_mac_unknown_algo_throws() {
+    let mut vm = Vm::new();
+
+    for algo in ["SHA3-256", "BLAKE2b-256", "SHA-512/256", ""] {
+        let err = sec_get_instance(&mut vm, "java/security/MessageDigest", algo).unwrap_err();
+        assert!(err.contains("NoSuchAlgorithmException"), "{algo}: {err}");
+    }
+
+    for algo in ["MD5", "SHA-1", "SHA-224", "SHA-256", "SHA-384", "SHA-512"] {
+        assert!(sec_get_instance(&mut vm, "java/security/MessageDigest", algo).is_ok(), "{algo}");
+    }
+
+    for algo in ["HmacSHA3-256", "CMAC", "HmacRIPEMD160", ""] {
+        let err = sec_get_instance(&mut vm, "javax/crypto/Mac", algo).unwrap_err();
+        assert!(err.contains("NoSuchAlgorithmException"), "{algo}: {err}");
+    }
+
+    let mac = sec_get_instance(&mut vm, "javax/crypto/Mac", "HmacSHA256").unwrap().unwrap() as u32;
+    let empty_arr = sec_bytes(&mut vm, &[]);
+    let algo_id = vm.heap.alloc_string("HmacSHA256");
+    let empty_key = alloc_instance(&mut vm, "Ljavax/crypto/spec/SecretKeySpec;");
+    invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "<init>", "V", None, false, &[empty_key, empty_arr, algo_id]).unwrap();
+    let err = invoke_native(&mut vm, "javax/crypto/Mac", "init", "V", None, false, &[mac, empty_key]).unwrap_err();
+    assert!(err.contains("InvalidKeyException"), "{err}");
+}
+
+#[test]
+fn sec_signature_algo_arg_and_unknown_throws() {
+    let mut vm = Vm::new();
+
+    let sig = sec_get_instance(&mut vm, "java/security/Signature", "SHA512withRSA").unwrap().unwrap() as u32;
+    let algo_id = invoke_native(&mut vm, "java/security/Signature", "getAlgorithm", "L", None, false, &[sig]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(algo_id), Some("SHA512withRSA"));
+
+    for algo in ["SHA256withECDSA", "MD5withRSA", "Ed25519", ""] {
+        let err = sec_get_instance(&mut vm, "java/security/Signature", algo).unwrap_err();
+        assert!(err.contains("NoSuchAlgorithmException"), "{algo}: {err}");
+    }
+}
+
+#[test]
+fn sec_pbkdf2_actually_derives() {
+    let mut vm = Vm::new();
+
+    let err = sec_get_instance(&mut vm, "javax/crypto/SecretKeyFactory", "PBEWithMD5AndDES").unwrap_err();
+    assert!(err.contains("NoSuchAlgorithmException"), "{err}");
+
+    let factory = sec_get_instance(&mut vm, "javax/crypto/SecretKeyFactory", "PBKDF2WithHmacSHA1").unwrap().unwrap() as u32;
+    let pw_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: dalvikvm::vm::intern_class_name("C"),
+        data: ArrayData::Char("password".chars().map(|c| c as u16).collect()),
+    });
+    let salt_arr = sec_bytes(&mut vm, b"salt");
+    let spec = alloc_instance(&mut vm, "Ljavax/crypto/spec/PBEKeySpec;");
+    invoke_native(&mut vm, "javax/crypto/spec/PBEKeySpec", "<init>", "V", Some("([C[BII)V"), false, &[spec, pw_arr, salt_arr, 1, 160]).unwrap();
+
+    let key = invoke_native(&mut vm, "javax/crypto/SecretKeyFactory", "generateSecret", "L", None, false, &[factory, spec]).unwrap().unwrap() as u32;
+    assert_ne!(key, spec);
+    let enc_id = invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "getEncoded", "L", None, false, &[key]).unwrap().unwrap() as u32;
+    assert_eq!(sec_read_bytes(&vm, enc_id), sec_hex("0c60c80f961f0e71f3a9b524af6012062fe037a6"));
+}
+
+#[test]
+fn sec_securerandom_os_entropy_and_unknown_throws() {
+    let mut vm = Vm::new();
+
+    let err = sec_get_instance(&mut vm, "java/security/SecureRandom", "FooPRNG").unwrap_err();
+    assert!(err.contains("NoSuchAlgorithmException"), "{err}");
+
+    let mut outputs = Vec::new();
+    for _ in 0..2 {
+        let sr = sec_get_instance(&mut vm, "java/security/SecureRandom", "SHA1PRNG").unwrap().unwrap() as u32;
+        let arr = sec_bytes(&mut vm, &[0u8; 32]);
+        invoke_native(&mut vm, "java/security/SecureRandom", "nextBytes", "V", None, false, &[sr, arr]).unwrap();
+        outputs.push(sec_read_bytes(&vm, arr));
+
+        let seed_id = invoke_native(&mut vm, "java/security/SecureRandom", "generateSeed", "L", None, false, &[sr, 32]).unwrap().unwrap() as u32;
+        outputs.push(sec_read_bytes(&vm, seed_id));
+    }
+
+    assert!(outputs.iter().all(|o| o.len() == 32 && o.iter().any(|&b| b != 0)));
+    assert_ne!(outputs[0], outputs[2]);
+    assert_ne!(outputs[1], outputs[3]);
+
+    let mut seeded = Vec::new();
+    for _ in 0..2 {
+        let sr = sec_get_instance(&mut vm, "java/security/SecureRandom", "SHA1PRNG").unwrap().unwrap() as u32;
+        invoke_native(&mut vm, "java/security/SecureRandom", "setSeed", "V", Some("(J)V"), false, &[sr, 42, 0]).unwrap();
+        let arr = sec_bytes(&mut vm, &[0u8; 16]);
+        invoke_native(&mut vm, "java/security/SecureRandom", "nextBytes", "V", None, false, &[sr, arr]).unwrap();
+        seeded.push(sec_read_bytes(&vm, arr));
+    }
+
+    assert_eq!(seeded[0], seeded[1], "seeded SHA1PRNG stays deterministic");
+}
+
+#[test]
+fn sec_keygenerator_and_cbc_iv_from_os_rng() {
+    let mut vm = Vm::new();
+
+    let err = sec_get_instance(&mut vm, "javax/crypto/KeyGenerator", "FooCipher").unwrap_err();
+    assert!(err.contains("NoSuchAlgorithmException"), "{err}");
+
+    let mut keys = Vec::new();
+    for _ in 0..2 {
+        let kg = sec_get_instance(&mut vm, "javax/crypto/KeyGenerator", "AES").unwrap().unwrap() as u32;
+        invoke_native(&mut vm, "javax/crypto/KeyGenerator", "init", "V", Some("(I)V"), false, &[kg, 256]).unwrap();
+        let key = invoke_native(&mut vm, "javax/crypto/KeyGenerator", "generateKey", "L", None, false, &[kg]).unwrap().unwrap() as u32;
+        let enc_id = invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "getEncoded", "L", None, false, &[key]).unwrap().unwrap() as u32;
+        keys.push(sec_read_bytes(&vm, enc_id));
+    }
+
+    assert!(keys.iter().all(|k| k.len() == 32));
+    assert_ne!(keys[0], keys[1]);
+
+    let kg = sec_get_instance(&mut vm, "javax/crypto/KeyGenerator", "DES").unwrap().unwrap() as u32;
+    let key = invoke_native(&mut vm, "javax/crypto/KeyGenerator", "generateKey", "L", None, false, &[kg]).unwrap().unwrap() as u32;
+    let enc_id = invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "getEncoded", "L", None, false, &[key]).unwrap().unwrap() as u32;
+    assert_eq!(sec_read_bytes(&vm, enc_id).len(), 8);
+
+    let key_arr = sec_bytes(&mut vm, &[7u8; 16]);
+    let algo_id = vm.heap.alloc_string("AES");
+    let key_spec = alloc_instance(&mut vm, "Ljavax/crypto/spec/SecretKeySpec;");
+    invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "<init>", "V", None, false, &[key_spec, key_arr, algo_id]).unwrap();
+
+    let mut ivs = Vec::new();
+    for _ in 0..2 {
+        let cipher = sec_get_instance(&mut vm, "javax/crypto/Cipher", "AES/CBC/PKCS5Padding").unwrap().unwrap() as u32;
+        invoke_native(&mut vm, "javax/crypto/Cipher", "init", "V", None, false, &[cipher, 1, key_spec]).unwrap();
+        let iv_id = invoke_native(&mut vm, "javax/crypto/Cipher", "getIV", "L", None, false, &[cipher]).unwrap().unwrap() as u32;
+        ivs.push(sec_read_bytes(&vm, iv_id));
+    }
+
+    assert!(ivs.iter().all(|iv| iv.len() == 16));
+    assert_ne!(ivs[0], ivs[1]);
+}
+
+#[test]
+fn sec_certificate_verify_and_validity_fail_closed() {
+    let mut vm = Vm::new();
+    let cert_der = sec_hex("30820307308201efa0030201020214243969d532351c5c6eb52c592d0e69eab52e9df1300d06092a864886f70d01010b050030133111300f06035504030c087365632d74657374301e170d3236313231333134323834375a170d3336313231303134323834375a30133111300f06035504030c087365632d7465737430820122300d06092a864886f70d01010105000382010f003082010a0282010100b96c0a394f1406774e2ad5e3c444ddd10c5347cce6ff4810edf780e109e11aff30335cf640793dda536e517001f873724c6fac57d74f77c5eada750c9a2e1b2b1e53c53bcff132d6b11b9f767d5877370c91610b3a67fa25ab1e5d3558db4ae6e6c30dea9037e2a268f0fe8d32de6ac61d1087d2f2f03f42be6e7ba7aa9e8aabe91fce602fb69b6c6705add77e24c47902c6afc6accb0b4eda46ad3d530dad90ca386e89a95529df3ed8c3b0bc6e4acee3b4e3bbb40fbd5baffff9eb2e46383aaf0b49e3eed899ed6229c4d1e2b89f7d1477109b3af389521966372db45cc6a7ab71b886e6e73e4ece67c1c0d629bbfaa94107ed0e0d94b2b835a60430a9f0fb0203010001a3533051301d0603551d0e04160414fafff395ffd8efbeffe71c8d7625afff95a7a607301f0603551d23041830168014fafff395ffd8efbeffe71c8d7625afff95a7a607300f0603551d130101ff040530030101ff300d06092a864886f70d01010b05000382010100454758c1d3899a92ba0625b9a9e70b9a20d597ad0f885dec64c1ee7a57296335bc3e6787bdd3c86965b4251a6e120adf0e9ba3ae8a9f602a99333b54874d80a4507a3f5fce99f955fe12da35d9253a87a30f2ab36b1ec9f8c12dadfc2638d28c9e00ceeec732e76bdbc520f157077836dd1f9e3138f50efc5433d8a89d3f84a4cf2dcfcdcf8d78e11192600a0fb3e177fc8bf2c55f45d74448890dd9edaebca25442b2d7ab2a9fd45787308f58d9b6381bdcf9d8d05256d9c11038b0b9392047e2c2f7f85ea0889a9f0fc05c26a44ebba1ff164e74afeac811ffe5bbe8c584634eb45b2314bccd25989aa4011bb468b3c55b965d969e87321f7464e627654c57");
+    let pub_der = sec_hex("30820122300d06092a864886f70d01010105000382010f003082010a0282010100b96c0a394f1406774e2ad5e3c444ddd10c5347cce6ff4810edf780e109e11aff30335cf640793dda536e517001f873724c6fac57d74f77c5eada750c9a2e1b2b1e53c53bcff132d6b11b9f767d5877370c91610b3a67fa25ab1e5d3558db4ae6e6c30dea9037e2a268f0fe8d32de6ac61d1087d2f2f03f42be6e7ba7aa9e8aabe91fce602fb69b6c6705add77e24c47902c6afc6accb0b4eda46ad3d530dad90ca386e89a95529df3ed8c3b0bc6e4acee3b4e3bbb40fbd5baffff9eb2e46383aaf0b49e3eed899ed6229c4d1e2b89f7d1477109b3af389521966372db45cc6a7ab71b886e6e73e4ece67c1c0d629bbfaa94107ed0e0d94b2b835a60430a9f0fb0203010001");
+
+    let make_cert = |vm: &mut Vm, der: &[u8]| {
+        let enc_id = sec_bytes(vm, der);
+        let cert = alloc_instance(vm, "Ljava/security/cert/X509Certificate;");
+        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(cert) {
+            fields.insert("encoded".to_string(), enc_id);
+        }
+
+        cert
+    };
+
+    let pub_arr = sec_bytes(&mut vm, &pub_der);
+    let pubkey = alloc_instance(&mut vm, "Ljava/security/interfaces/RSAPublicKey;");
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(pubkey) {
+        fields.insert("encoded".to_string(), pub_arr);
+    }
+
+    let cert = make_cert(&mut vm, &cert_der);
+    invoke_native(&mut vm, "java/security/cert/Certificate", "verify", "V", None, false, &[cert, pubkey]).unwrap();
+    invoke_native(&mut vm, "java/security/cert/X509Certificate", "checkValidity", "V", None, false, &[cert]).unwrap();
+
+    let future_ms: u64 = 4102444800000;
+    let date = alloc_instance(&mut vm, "Ljava/util/Date;");
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(date) {
+        fields.insert("time_low".to_string(), future_ms as u32);
+        fields.insert("time_high".to_string(), (future_ms >> 32) as u32);
+    }
+
+    let err = invoke_native(&mut vm, "java/security/cert/X509Certificate", "checkValidity", "V", None, false, &[cert, date]).unwrap_err();
+    assert!(err.contains("CertificateExpiredException"), "{err}");
+
+    let mut tampered = cert_der.clone();
+    *tampered.last_mut().unwrap() ^= 0xff;
+    let bad_cert = make_cert(&mut vm, &tampered);
+    assert!(invoke_native(&mut vm, "java/security/cert/Certificate", "verify", "V", None, false, &[bad_cert, pubkey]).is_err());
+
+    let garbage = make_cert(&mut vm, &[1, 2, 3]);
+    assert!(invoke_native(&mut vm, "java/security/cert/Certificate", "verify", "V", None, false, &[garbage, pubkey]).is_err());
+    assert!(invoke_native(&mut vm, "java/security/cert/X509Certificate", "checkValidity", "V", None, false, &[garbage]).is_err());
+}
