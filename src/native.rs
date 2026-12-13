@@ -252,36 +252,24 @@ pub fn invoke_native_handled(
                 return Err("java.lang.IllegalArgumentException: timeout value is negative".to_string());
             }
 
-            let cur_thread = { let id = crate::threading::current_thread(); if id != 0 { id } else { vm.get_static_field("java/lang/Thread", "__currentThread") as u32 } };
-
-            if cur_thread != 0 {
-                if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(cur_thread) {
-                    if fields.get("interrupted") == Some(&1) {
-                        fields.insert("interrupted".to_string(), 0);
-                        return Err("java.lang.InterruptedException".to_string());
-                    }
-                }
+            let nanos = if args.len() >= 4 { args[3] } else { 0 };
+            if nanos > 999999 {
+                return Err("java.lang.IllegalArgumentException: nanosecond timeout value out of range".to_string());
             }
 
-            let held = vm.release_monitors();
-
-            if timeout > 0 {
-                crate::threading::sleep_releasing(std::time::Duration::from_millis(timeout as u64));
+            let wait_timeout = if timeout == 0 && nanos == 0 {
+                None
             } else {
-                crate::threading::yield_releasing();
-            }
+                Some(std::time::Duration::from_millis(timeout as u64) + std::time::Duration::from_nanos(nanos as u64))
+            };
 
-            vm.reacquire_monitors(held);
-
+            vm.object_wait(this_id, wait_timeout)?;
             Ok(None)
         }
 
         "notify" | "notifyAll" => {
             let this_id = args.first().copied().unwrap_or(0);
-            if this_id == 0 {
-                return Err("java.lang.NullPointerException".to_string());
-            }
-
+            vm.object_notify(this_id, method_name == "notifyAll")?;
             Ok(None)
         }
 

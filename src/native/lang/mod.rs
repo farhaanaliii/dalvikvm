@@ -11,16 +11,6 @@ use crate::native::context::NativeContext;
 use crate::vm::{ArrayData, DalvikObject, Vm};
 use crate::native::common::clean_class_name;
 
-fn current_thread_id(vm: &mut Vm) -> u32 {
-    let id = crate::threading::current_thread();
-    if id != 0 {
-        return id;
-    }
-
-    vm.get_static_field("java/lang/Thread", "__currentThread") as u32
-}
-
-
 // Native implementation state stored in the same field map as guest
 // fields. Reflection must never hand these to guest code on a native
 // class: they are cipher keys, IVs, SecureRandom state, and socket
@@ -365,38 +355,25 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             if nanos > 999999 {
                 return Some(Err("java.lang.IllegalArgumentException: nanosecond timeout value out of range".to_string()));
             }
-            let cur_thread = current_thread_id(ctx.vm);
 
-            if cur_thread != 0 {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(cur_thread) {
-                    if fields.get("interrupted") == Some(&1) {
-                        fields.insert("interrupted".to_string(), 0);
-                        return Some(Err("java.lang.InterruptedException".to_string()));
-                    }
-                }
-            }
-
-            let held = ctx.vm.release_monitors();
-            if timeout > 0 || nanos > 0 {
-                crate::threading::sleep_releasing(
-                    std::time::Duration::from_millis(timeout as u64)
-                        + std::time::Duration::from_nanos(nanos as u64),
-                );
+            let wait_timeout = if timeout == 0 && nanos == 0 {
+                None
             } else {
-                crate::threading::yield_releasing();
-            }
+                Some(std::time::Duration::from_millis(timeout as u64) + std::time::Duration::from_nanos(nanos as u64))
+            };
 
-            ctx.vm.reacquire_monitors(held);
-            Some(ctx.ok_void())
+            match ctx.vm.object_wait(this_id, wait_timeout) {
+                Ok(()) => Some(ctx.ok_void()),
+                Err(err) => Some(Err(err)),
+            }
         }
 
         ("java/lang/Object", "notify") | ("java/lang/Object", "notifyAll") => {
             let this_id = ctx.this();
-            if this_id == 0 {
-                return Some(Err("java.lang.NullPointerException".to_string()));
+            match ctx.vm.object_notify(this_id, ctx.method == "notifyAll") {
+                Ok(()) => Some(ctx.ok_void()),
+                Err(err) => Some(Err(err)),
             }
-
-            Some(ctx.ok_void())
         }
 
         ("java/lang/Class", "getName")
@@ -1847,25 +1824,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         }
 
         ("java/lang/Thread", "currentThread") => {
-            let mut id = current_thread_id(ctx.vm);
-            if id == 0 || ctx.vm.heap.get(id).is_none() {
-                let name_id = ctx.vm.heap.alloc_string("main");
-                let mut fields = crate::fast_hash::FastHashMap::default();
-                fields.insert("name".to_string(), name_id);
-                fields.insert("started".to_string(), 1);
-                fields.insert("alive".to_string(), 1);
-                fields.insert("interrupted".to_string(), 0);
-                fields.insert("priority".to_string(), 5);
-                fields.insert("daemon".to_string(), 0);
-                id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                    class_name: crate::vm::intern_class_name("Ljava/lang/Thread;"),
-                    fields: fields.into(),
-                });
-
-                ctx.vm.set_static_field("java/lang/Thread", "__currentThread", id as u64);
-                crate::threading::set_current_thread(id);
-            }
-
+            let id = ctx.vm.current_thread_object();
             Some(ctx.ok_val(id as u64))
         }
 
@@ -1975,27 +1934,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             if nanos > 999999 {
                 return Some(Err("java.lang.IllegalArgumentException: nanosecond timeout value out of range".to_string()));
             }
-            let cur_thread = current_thread_id(ctx.vm);
 
-            if cur_thread != 0 {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(cur_thread) {
-                    if fields.get("interrupted") == Some(&1) {
-                        fields.insert("interrupted".to_string(), 0);
-                        return Some(Err("java.lang.InterruptedException".to_string()));
-                    }
-                }
+            let duration = std::time::Duration::from_millis(millis as u64) + std::time::Duration::from_nanos(nanos as u64);
+            match ctx.vm.thread_sleep(duration) {
+                Ok(()) => Some(ctx.ok_void()),
+                Err(err) => Some(Err(err)),
             }
-
-            if millis > 0 || nanos > 0 {
-                crate::threading::sleep_releasing(
-                    std::time::Duration::from_millis(millis as u64)
-                        + std::time::Duration::from_nanos(nanos as u64),
-                );
-            } else {
-                crate::threading::yield_releasing();
-            }
-
-            Some(ctx.ok_void())
         }
 
         ("java/lang/Thread", "start") => {
@@ -2113,25 +2057,20 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             if millis < 0 {
                 return Some(Err("java.lang.IllegalArgumentException: timeout value is negative".to_string()));
             }
-            let cur_thread = current_thread_id(ctx.vm);
-
-            if cur_thread != 0 {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(cur_thread) {
-                    if fields.get("interrupted") == Some(&1) {
-                        fields.insert("interrupted".to_string(), 0);
-                        return Some(Err("java.lang.InterruptedException".to_string()));
-                    }
-                }
-            }
 
             let this_id = ctx.this();
-            let nanos = if ctx.args.len() >= 4 { ctx.arg(3) as u64 } else { 0 };
+            let nanos = if ctx.args.len() >= 4 { ctx.arg(3) } else { 0 };
+            if nanos > 999999 {
+                return Some(Err("java.lang.IllegalArgumentException: nanosecond timeout value out of range".to_string()));
+            }
+
             let deadline = if millis > 0 || nanos > 0 {
-                Some(std::time::Instant::now() + std::time::Duration::from_millis(millis as u64) + std::time::Duration::from_nanos(nanos))
+                Some(std::time::Instant::now() + std::time::Duration::from_millis(millis as u64) + std::time::Duration::from_nanos(nanos as u64))
             } else {
                 None
             };
 
+            let cur_thread = ctx.vm.current_thread_object();
             loop {
                 let alive = match ctx.vm.heap.get(this_id) {
                     Some(DalvikObject::Instance { fields, .. }) => {
@@ -2143,13 +2082,24 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 if !alive {
                     break;
                 }
-                if let Some(deadline) = deadline {
-                    if std::time::Instant::now() >= deadline {
-                        break;
-                    }
+
+                if ctx.vm.take_interrupted(cur_thread) {
+                    return Some(Err("java.lang.InterruptedException".to_string()));
                 }
 
-                crate::threading::sleep_releasing(std::time::Duration::from_millis(1));
+                let slice = match deadline {
+                    Some(deadline) => {
+                        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                        if remaining.is_zero() {
+                            break;
+                        }
+
+                        remaining.min(std::time::Duration::from_millis(1))
+                    }
+                    None => std::time::Duration::from_millis(1),
+                };
+
+                ctx.vm.block_current_thread(cur_thread, Some(slice));
             }
 
             Some(ctx.ok_void())
@@ -2157,39 +2107,22 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/lang/Thread", "interrupt") => {
             let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("interrupted".to_string(), 1);
+            if this_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
             }
 
+            ctx.vm.interrupt_thread(this_id);
             Some(ctx.ok_void())
         }
 
         ("java/lang/Thread", "isInterrupted") => {
             let this_id = ctx.this();
-            let interrupted = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("interrupted").copied().unwrap_or(0)
-                }
-                _ => 0,
-            };
-
-            Some(ctx.ok_bool(interrupted != 0))
+            Some(ctx.ok_bool(ctx.vm.thread_interrupted(this_id)))
         }
 
         ("java/lang/Thread", "interrupted") => {
-            let cur_thread = current_thread_id(ctx.vm);
-            let mut was_interrupted = false;
-
-            if cur_thread != 0 {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(cur_thread) {
-                    if fields.get("interrupted") == Some(&1) {
-                        was_interrupted = true;
-                        fields.insert("interrupted".to_string(), 0);
-                    }
-                }
-            }
-
-            Some(ctx.ok_bool(was_interrupted))
+            let cur_thread = ctx.vm.current_thread_object();
+            Some(ctx.ok_bool(ctx.vm.take_interrupted(cur_thread)))
         }
 
         ("java/lang/Thread", "yield") => {
@@ -2197,7 +2130,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_void())
         }
 
-        ("java/lang/Thread", "holdsLock") => Some(ctx.ok_bool(true)),
+        ("java/lang/Thread", "holdsLock") => {
+            let object_id = ctx.arg(0);
+            if object_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            Some(ctx.ok_bool(ctx.vm.holds_monitor(object_id)))
+        }
 
         ("java/lang/Math", "min") | ("java/lang/StrictMath", "min") => {
             if ctx.shorty.starts_with("III") {
