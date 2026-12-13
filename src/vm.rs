@@ -2973,6 +2973,22 @@ pub enum InlineTarget {
 
 const _: () = assert!(std::mem::size_of::<InlineTarget>() == 16);
 
+pub const TARGET_DEX: u8 = 0;
+pub const TARGET_FAST_NATIVE: u8 = 1;
+pub const TARGET_NATIVE: u8 = 2;
+
+impl InlineTarget {
+    #[inline(always)]
+    pub fn kind_payload(self) -> (u8, usize) {
+        match self {
+            InlineTarget::Dex(t) => (TARGET_DEX, t as *const DexTarget as usize),
+            InlineTarget::FastNative(f) => (TARGET_FAST_NATIVE, f as usize),
+            InlineTarget::Native(b) => (TARGET_NATIVE, b as *const NativeBaked as usize),
+        }
+    }
+
+}
+
 #[derive(Clone)]
 pub struct NativeBaked {
     pub class: &'static str,

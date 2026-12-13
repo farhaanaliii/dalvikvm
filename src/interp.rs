@@ -3401,37 +3401,55 @@ fn mega_store(vm: &mut Vm, pre: &crate::opcode::PredecodedCode, insn_idx: usize,
 }
 
 
-/// Frameless hit path for cached invokes: tiny dex plans and fast natives
-/// run directly from the dispatch site with no TargetCall construction and
-/// no execute_target call layer. Returns None when the target needs the
-/// full execute_target path (non-tiny dex, generic native, tiny fallback).
+/// Frameless hit path for cached invokes, stage 2: the flattened
+/// kind/payload descriptor dispatches every target kind directly from the
+/// dispatch site with no InlineTarget enum load, no TargetCall construction
+/// and no execute_target call layer. TargetCall is built only on cold
+/// error paths.
 #[inline(always)]
-fn execute_frameless_hit(vm: &mut Vm, dex: &DexFile, caller_pre: &crate::opcode::PredecodedCode, frame: &CallFrame, target: &InlineTarget, actual_class: &str, target_method: &str, args: CallArgs) -> Option<Result<Option<usize>, String>> {
-    match target {
-        InlineTarget::Dex(crate::vm::DexTarget { dex: target_dex, code: target_code, proto: target_proto, pre: baked_pre, tiny, .. }) if tiny.supported => {
+fn dispatch_hit(vm: &mut Vm, dex: &DexFile, caller_pre: &crate::opcode::PredecodedCode, frame: &CallFrame, kind: u8, payload: usize, actual_class: &str, target_method: &str, args: CallArgs) -> Result<Option<usize>, String> {
+    match kind {
+        crate::vm::TARGET_DEX => {
+            // SAFETY: payload came from kind_payload of a Dex target leaked for the process lifetime.
+            let target = unsafe { &*(payload as *const crate::vm::DexTarget) };
+            let crate::vm::DexTarget { dex: target_dex, code: target_code, proto: target_proto, pre: baked_pre, tiny, layout } = target;
             if vm.profiling {
                 vm.profiler.dex_invocations += 1;
+                if !tiny.supported {
+                    vm.profiler.tiny_reject[tiny.bucket as usize] += 1;
+                }
             }
             // SAFETY: BakedPre points into the PredecodedCode inside an Arc<CodeItem> held by the same target, so it outlives this use. Its contents are immutable except atomic cache cells.
             let target_pre = unsafe { &*baked_pre.0 };
-            match run_tiny_plan(vm, target_dex, target_code, target_pre, tiny, actual_class, target_method, target_proto, args) {
-                Some(Ok(val)) => {
+            if tiny.supported {
+                if let Some(res) = run_tiny_plan(vm, target_dex, target_code, target_pre, tiny, actual_class, target_method, target_proto, args) {
                     if vm.profiling {
                         vm.profiler.tiny_inline_hits += 1;
                     }
-                    vm.return_val = val;
-                    Some(Ok(None))
+                    return match res {
+                        Ok(val) => {
+                            vm.return_val = val;
+                            Ok(None)
+                        }
+                        Err(err) => {
+                            let target = InlineTarget::Dex(target);
+                            dex_error_redirect(vm, &TargetCall { dex, caller_pre, frame, target: &target, actual_class, target_method, args }, err)
+                        }
+                    };
                 }
-                Some(Err(err)) => {
-                    if vm.profiling {
-                        vm.profiler.tiny_inline_hits += 1;
-                    }
-                    Some(dex_error_redirect(vm, &TargetCall { dex, caller_pre, frame, target, actual_class, target_method, args }, err))
+            }
+            vm.update_top_pc(frame.pc);
+            match execute_method_nested(vm, target_dex, actual_class, target_method, target_proto, target_code, args, target_pre, *layout) {
+                Ok(_) => Ok(None),
+                Err(err) => {
+                    let target = InlineTarget::Dex(target);
+                    dex_error_redirect(vm, &TargetCall { dex, caller_pre, frame, target: &target, actual_class, target_method, args }, err)
                 }
-                None => None,
             }
         }
-        InlineTarget::FastNative(func) => {
+        crate::vm::TARGET_FAST_NATIVE => {
+            // SAFETY: payload came from kind_payload of a FastNativeFn function pointer.
+            let func: crate::native::FastNativeFn = unsafe { std::mem::transmute(payload) };
             if vm.profiling {
                 vm.profiler.native_invocations += 1;
                 vm.profiler.fast_native_invocations += 1;
@@ -3442,21 +3460,36 @@ fn execute_frameless_hit(vm: &mut Vm, dex: &DexFile, caller_pre: &crate::opcode:
                     if let Some(val) = res {
                         vm.return_val = val;
                     }
-                    Some(Ok(None))
+                    Ok(None)
                 }
-                Err(err) => Some(native_error_target(vm, &TargetCall { dex, caller_pre, frame, target, actual_class, target_method, args }, err, true)),
+                Err(err) => {
+                    let target = InlineTarget::FastNative(func);
+                    native_error_target(vm, &TargetCall { dex, caller_pre, frame, target: &target, actual_class, target_method, args }, err, true)
+                }
             }
         }
-        _ => None,
+        _ => {
+            // SAFETY: payload came from kind_payload of a Native target leaked for the process lifetime.
+            let baked = unsafe { &*(payload as *const crate::vm::NativeBaked) };
+            if vm.profiling {
+                vm.profiler.generic_native_invocations += 1;
+            }
+            vm.update_top_pc(frame.pc);
+            let mut args_buf = [0u32; 5];
+            match crate::native::invoke_native_handled(vm, &baked.class, &baked.method, &baked.shorty, baked.sig.as_deref(), baked.is_static, args.as_slice(&mut args_buf), baked.handler, baked.sub) {
+                Ok(res) => {
+                    if let Some(val) = res {
+                        vm.return_val = val;
+                    }
+                    Ok(None)
+                }
+                Err(err) => {
+                    let target = InlineTarget::Native(baked);
+                    native_error_target(vm, &TargetCall { dex, caller_pre, frame, target: &target, actual_class, target_method, args }, err, false)
+                }
+            }
+        }
     }
-}
-
-#[inline(always)]
-fn dispatch_hit(vm: &mut Vm, dex: &DexFile, caller_pre: &crate::opcode::PredecodedCode, frame: &CallFrame, target: &InlineTarget, actual_class: &str, target_method: &str, args: CallArgs) -> Result<Option<usize>, String> {
-    if let Some(res) = execute_frameless_hit(vm, dex, caller_pre, frame, target, actual_class, target_method, args) {
-        return res;
-    }
-    execute_target(vm, &TargetCall { dex, caller_pre, frame, target, actual_class, target_method, args })
 }
 
 #[inline(always)]
@@ -3483,7 +3516,7 @@ fn dispatch_invoke(
                 vm.profiler.inline_cache_hits += 1;
             }
 
-            return dispatch_hit(vm, dex, pre, frame, &entry.target, &entry.target_class, &entry.target_method, call_args);
+            return dispatch_hit(vm, dex, pre, frame, entry.kind, entry.payload, &entry.target_class, &entry.target_method, call_args);
         }
     } else if let Some(this_id) = call_args.get(0).filter(|id| *id != 0) {
         let receiver_word = vm.heap.receiver_word(this_id);
@@ -3499,7 +3532,7 @@ fn dispatch_invoke(
                     vm.profiler.inline_cache_hits += 1;
                 }
 
-                return dispatch_hit(vm, dex, pre, frame, &entry.target, &entry.actual_class, &entry.target_method, call_args);
+                return dispatch_hit(vm, dex, pre, frame, entry.kind, entry.payload, &entry.actual_class, &entry.target_method, call_args);
             }
             // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
             if let Some(entry) = unsafe { pre.callsite_caches.get_unchecked(insn_idx) }.lookup(class_id, vm.cache_tag) {
@@ -3510,7 +3543,7 @@ fn dispatch_invoke(
                     vm.profiler.inline_cache_hits += 1;
                 }
 
-                return dispatch_hit(vm, dex, pre, frame, &entry.target, &entry.actual_class, &entry.target_method, call_args);
+                return dispatch_hit(vm, dex, pre, frame, entry.kind, entry.payload, &entry.actual_class, &entry.target_method, call_args);
             }
             if !vm.mega_cache.is_empty() {
                 let site_key = mega_site_key(pre, insn_idx);
@@ -3522,7 +3555,7 @@ fn dispatch_invoke(
                             vm.profiler.method_invocations += 1;
                             vm.profiler.inline_cache_hits += 1;
                         }
-                        return dispatch_hit(vm, dex, pre, frame, &entry.target, &entry.actual_class, &entry.target_method, call_args);
+                        return dispatch_hit(vm, dex, pre, frame, entry.kind, entry.payload, &entry.actual_class, &entry.target_method, call_args);
                     }
                 }
             }
@@ -3681,11 +3714,13 @@ fn dispatch_invoke_miss(
             {
                 // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
                 let cell = unsafe { pre.static_targets.get_unchecked(insn_idx) };
+                let (kind, payload) = t.kind_payload();
                 let _ = cell.store(crate::opcode::StaticEntry {
+                    kind,
+                    payload,
                     generation: vm.cache_tag,
                     target_class: crate::vm::intern_class_name(target_class),
                     target_method: crate::vm::intern_string(target_method),
-                    target: t.clone(),
                 });
             }
             return execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: t, actual_class: target_class, target_method: target_method, args: call_args });
@@ -3707,7 +3742,7 @@ fn dispatch_invoke_miss(
                 if vm.profiling {
                     vm.profiler.inline_cache_hits += 1;
                 }
-                return execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: &entry.target, actual_class: actual_class, target_method: target_method, args: call_args });
+                return dispatch_hit(vm, dex, pre, frame, entry.kind, entry.payload, actual_class, target_method, call_args);
             }
         }
     }
@@ -3734,24 +3769,26 @@ fn dispatch_invoke_miss(
             let cache = unsafe { pre.callsite_caches.get_unchecked(insn_idx) };
             !cache.has_slot(actual_id, vm.cache_tag)
         };
+        let (kind, payload) = t.kind_payload();
         let entry = crate::opcode::CallsiteEntry {
+            kind,
+            payload,
             generation: vm.cache_tag,
             class_id: actual_id,
             actual_class: crate::vm::intern_class_name(actual_class),
             target_method: crate::vm::intern_string(target_method),
-            target: t,
         };
         if overflow {
             let stored = mega_store(vm, pre, insn_idx, entry);
-            return execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: &stored.target, actual_class: actual_class, target_method: target_method, args: call_args });
+            return dispatch_hit(vm, dex, pre, frame, stored.kind, stored.payload, actual_class, target_method, call_args);
         }
         // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
         let cache = unsafe { pre.callsite_caches.get_unchecked(insn_idx) };
         return match cache.store(entry) {
-            Ok(stored) => execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: &stored.target, actual_class: actual_class, target_method: target_method, args: call_args }),
+            Ok(stored) => dispatch_hit(vm, dex, pre, frame, stored.kind, stored.payload, actual_class, target_method, call_args),
             Err(entry) => {
                 let stored = mega_store(vm, pre, insn_idx, entry);
-                execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: &stored.target, actual_class: actual_class, target_method: target_method, args: call_args })
+                dispatch_hit(vm, dex, pre, frame, stored.kind, stored.payload, actual_class, target_method, call_args)
             }
         };
     }
