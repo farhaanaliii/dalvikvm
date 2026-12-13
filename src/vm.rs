@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use crate::fast_hash::{FastHashMap, FastHashSet};
 use crate::dex::{CodeItem, DexFile, ProtoId};
@@ -3200,6 +3200,9 @@ pub struct Vm {
     pub report_unimplemented: bool,
     pub profiler: VmProfiler,
     pub monitors: FastHashMap<ObjectId, (u64, u32)>,
+    pub monitor_waiters: FastHashMap<ObjectId, VecDeque<u64>>,
+    pub wait_sets: FastHashMap<ObjectId, VecDeque<Arc<crate::threading::Blocker>>>,
+    pub thread_blockers: FastHashMap<ObjectId, Arc<crate::threading::Blocker>>,
     pub weak_refs: Vec<ObjectId>,
     pub pending_oom: bool,
     pub gc_suppress: usize,
@@ -3730,6 +3733,9 @@ impl Vm {
             report_unimplemented: std::env::var("DALVIKVM_REPORT_UNIMPLEMENTED").is_ok(),
             profiler: VmProfiler::default(),
             monitors: FastHashMap::default(),
+            monitor_waiters: FastHashMap::default(),
+            wait_sets: FastHashMap::default(),
+            thread_blockers: FastHashMap::default(),
             weak_refs: Vec::new(),
             pending_oom: false,
             gc_suppress: 0,
@@ -3773,18 +3779,50 @@ impl Vm {
 
         let key = crate::threading::thread_key();
         loop {
-            match self.monitors.get_mut(&id) {
-                None => {
+            match self.monitors.get(&id).copied() {
+                Some((owner, _)) if owner == key => {
+                    if let Some((_, count)) = self.monitors.get_mut(&id) {
+                        *count += 1;
+                    }
+
+                    return;
+                }
+                None if self.monitor_waiters.get(&id).map_or(true, |queue| queue.front().map_or(true, |front| *front == key)) => {
+                    if let Some(queue) = self.monitor_waiters.get_mut(&id) {
+                        queue.pop_front();
+                        if queue.is_empty() {
+                            self.monitor_waiters.remove(&id);
+                        }
+                    }
+
                     self.monitors.insert(id, (key, 1));
                     return;
                 }
-                Some((owner, count)) if *owner == key => {
-                    *count += 1;
-                    return;
+                _ => {
+                    // Contended, or free but earlier contenders are
+                    // queued: take a ticket so a later thread cannot
+                    // barge in ahead of threads already waiting.
+                    let queue = self.monitor_waiters.entry(id).or_default();
+                    if !queue.contains(&key) {
+                        queue.push_back(key);
+                    }
+
+                    crate::threading::sleep_releasing(std::time::Duration::from_millis(1));
                 }
-                _ => crate::threading::sleep_releasing(std::time::Duration::from_millis(1)),
             }
         }
+    }
+
+    pub fn monitor_hold_count(&self, id: ObjectId) -> u32 {
+        let key = crate::threading::thread_key();
+        match self.monitors.get(&id) {
+            Some((owner, count)) if *owner == key => *count,
+            _ => 0,
+        }
+    }
+
+    pub fn holds_monitor(&self, id: ObjectId) -> bool {
+        self.monitor_hold_count(id) > 0
     }
 
     pub fn monitor_exit(&mut self, id: ObjectId) {
@@ -3814,6 +3852,169 @@ impl Vm {
                 self.monitor_enter(id);
             }
         }
+    }
+
+    pub fn current_thread_object(&mut self) -> ObjectId {
+        let id = crate::threading::current_thread();
+        if id != 0 && self.heap.get(id).is_some() {
+            return id;
+        }
+
+        let static_id = self.get_static_field("java/lang/Thread", "__currentThread") as u32;
+        if id == 0 && static_id != 0 && self.heap.get(static_id).is_some() {
+            crate::threading::set_current_thread(static_id);
+            return static_id;
+        }
+
+        let name_id = self.heap.alloc_string("main");
+        let mut fields = FastHashMap::default();
+        fields.insert("name".to_string(), name_id);
+        fields.insert("started".to_string(), 1);
+        fields.insert("alive".to_string(), 1);
+        fields.insert("interrupted".to_string(), 0);
+        fields.insert("priority".to_string(), 5);
+        fields.insert("daemon".to_string(), 0);
+        let id = self.heap.alloc(DalvikObject::Instance {
+            class_name: intern_class_name("Ljava/lang/Thread;"),
+            fields: fields.into(),
+        });
+
+        self.set_static_field("java/lang/Thread", "__currentThread", id as u64);
+        crate::threading::set_current_thread(id);
+
+        id
+    }
+
+    pub fn thread_interrupted(&self, thread_id: ObjectId) -> bool {
+        match self.heap.get(thread_id) {
+            Some(DalvikObject::Instance { fields, .. }) => fields.get("interrupted").copied().unwrap_or(0) != 0,
+            _ => false,
+        }
+    }
+
+    pub fn take_interrupted(&mut self, thread_id: ObjectId) -> bool {
+        if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(thread_id) {
+            if fields.get("interrupted").copied().unwrap_or(0) != 0 {
+                fields.insert("interrupted".to_string(), 0);
+                return true;
+            }
+        }
+
+        false
+    }
+
+    pub fn interrupt_thread(&mut self, thread_id: ObjectId) {
+        if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(thread_id) {
+            fields.insert("interrupted".to_string(), 1);
+        }
+
+        if let Some(blocker) = self.thread_blockers.get(&thread_id) {
+            blocker.wake_interrupted();
+        }
+    }
+
+    // Park the current guest thread for at most timeout (None waits
+    // until notified or interrupted), releasing the GIL. The blocker
+    // is registered under the GIL before parking, so an interrupt
+    // delivered by another thread cannot slip between the caller's
+    // interrupted-flag check and the park.
+    pub fn block_current_thread(&mut self, thread_id: ObjectId, timeout: Option<std::time::Duration>) -> crate::threading::BlockOutcome {
+        let blocker = crate::threading::Blocker::new();
+        self.thread_blockers.insert(thread_id, Arc::clone(&blocker));
+        let outcome = blocker.block_releasing_gil(timeout);
+        self.thread_blockers.remove(&thread_id);
+
+        outcome
+    }
+
+    pub fn thread_sleep(&mut self, duration: std::time::Duration) -> Result<(), String> {
+        let thread_id = self.current_thread_object();
+        if self.take_interrupted(thread_id) {
+            return Err("java.lang.InterruptedException".to_string());
+        }
+
+        if duration.is_zero() {
+            crate::threading::yield_releasing();
+            return Ok(());
+        }
+
+        self.block_current_thread(thread_id, Some(duration));
+        if self.take_interrupted(thread_id) {
+            return Err("java.lang.InterruptedException".to_string());
+        }
+
+        Ok(())
+    }
+
+    // Object.wait: release only this object's monitor (the full hold
+    // count), park until notify, timeout, or interrupt, then
+    // reacquire the monitor with the same hold count before
+    // returning or throwing. Other monitors stay held, as Java
+    // requires. A zero timeout in the Java API is passed as None.
+    pub fn object_wait(&mut self, id: ObjectId, timeout: Option<std::time::Duration>) -> Result<(), String> {
+        if id == 0 {
+            return Err("java.lang.NullPointerException".to_string());
+        }
+
+        let hold_count = self.monitor_hold_count(id);
+        if hold_count == 0 {
+            return Err("java.lang.IllegalMonitorStateException: current thread is not owner".to_string());
+        }
+
+        let thread_id = self.current_thread_object();
+        if self.take_interrupted(thread_id) {
+            return Err("java.lang.InterruptedException".to_string());
+        }
+
+        let blocker = crate::threading::Blocker::new();
+        self.wait_sets.entry(id).or_default().push_back(Arc::clone(&blocker));
+        self.thread_blockers.insert(thread_id, Arc::clone(&blocker));
+        self.monitors.remove(&id);
+        blocker.block_releasing_gil(timeout);
+        self.thread_blockers.remove(&thread_id);
+
+        if let Some(queue) = self.wait_sets.get_mut(&id) {
+            queue.retain(|queued| !Arc::ptr_eq(queued, &blocker));
+            if queue.is_empty() {
+                self.wait_sets.remove(&id);
+            }
+        }
+
+        for _ in 0..hold_count {
+            self.monitor_enter(id);
+        }
+
+        if self.take_interrupted(thread_id) {
+            return Err("java.lang.InterruptedException".to_string());
+        }
+
+        Ok(())
+    }
+
+    pub fn object_notify(&mut self, id: ObjectId, all: bool) -> Result<(), String> {
+        if id == 0 {
+            return Err("java.lang.NullPointerException".to_string());
+        }
+
+        if !self.holds_monitor(id) {
+            return Err("java.lang.IllegalMonitorStateException: current thread is not owner".to_string());
+        }
+
+        if let Some(queue) = self.wait_sets.get_mut(&id) {
+            if all {
+                for blocker in queue.drain(..) {
+                    blocker.wake_notified();
+                }
+            } else if let Some(blocker) = queue.pop_front() {
+                blocker.wake_notified();
+            }
+
+            if queue.is_empty() {
+                self.wait_sets.remove(&id);
+            }
+        }
+
+        Ok(())
     }
 
     pub fn effective_max_heap_bytes(&self) -> usize {
@@ -3949,6 +4150,15 @@ impl Vm {
         }
 
         for &id in self.monitors.keys() {
+            push(id, &mut stack, &mut marked);
+        }
+        for &id in self.monitor_waiters.keys() {
+            push(id, &mut stack, &mut marked);
+        }
+        for &id in self.wait_sets.keys() {
+            push(id, &mut stack, &mut marked);
+        }
+        for &id in self.thread_blockers.keys() {
             push(id, &mut stack, &mut marked);
         }
         push(crate::threading::current_thread(), &mut stack, &mut marked);
@@ -4153,6 +4363,9 @@ impl Vm {
             self.exception_traces.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
             self.open_files.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
             self.monitors.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
+            self.monitor_waiters.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
+            self.wait_sets.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
+            self.thread_blockers.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
         }
         self.gc_mark_buf = marked;
         self.gc_stack_buf = stack;
