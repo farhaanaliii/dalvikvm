@@ -4493,6 +4493,9 @@ impl Vm {
     #[inline(always)]
     pub fn maybe_collect(&mut self) {
         self.budget_checkpoint();
+        if self.gc_suppress == 0 {
+            crate::threading::preempt_checkpoint();
+        }
         self.sync_heap_limit();
         if self.gc_suppress > 0 {
             return;

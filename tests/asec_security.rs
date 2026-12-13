@@ -871,3 +871,113 @@ fn asec_clinit_concurrent_initializer_waits_and_runs_once() {
     }
     assert!(first_done.load(Ordering::SeqCst) && second_done.load(Ordering::SeqCst));
 }
+
+fn if_eqz(reg: u16, offset: i32) -> [u16; 2] {
+    [0x38 | (reg << 8), offset as u16]
+}
+
+// spin: while (stop == 0) { count++; } return count;
+fn asec_spin_vm() -> (Box<Vm>, Arc<DexFile>) {
+    let mut builder = DexBuilder::new();
+    let stop_idx = builder.field_idx("LMain;", "I", "stop");
+    let count_a_idx = builder.field_idx("LMain;", "I", "countA");
+    let count_b_idx = builder.field_idx("LMain;", "I", "countB");
+    let spin_a = builder.method_idx("LMain;", "countA", "I", &[]);
+    let spin_b = builder.method_idx("LMain;", "countB", "I", &[]);
+    let stop_method = builder.method_idx("LMain;", "requestStop", "V", &[]);
+    let mut stop_insns = vec![const4(0, 1)];
+    stop_insns.extend_from_slice(&sput(0, stop_idx));
+    stop_insns.push(return_void());
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], vec![stop_idx, count_a_idx, count_b_idx], vec![
+        MethodSpec { method_idx: spin_a, code: CodeSpec::new(1, 0, {
+            let mut insns = Vec::new();
+            insns.extend_from_slice(&sget(0, stop_idx));
+            insns.extend_from_slice(&if_eqz(0, 5));
+            insns.extend_from_slice(&sget(0, count_a_idx));
+            insns.push(ret(0));
+            insns.extend_from_slice(&sget(0, count_a_idx));
+            insns.extend_from_slice(&add_int_lit8(0, 0, 1));
+            insns.extend_from_slice(&sput(0, count_a_idx));
+            insns.push(0x28 | (((-13i32 & 0xff) as u16) << 8));
+            insns
+        }) },
+        MethodSpec { method_idx: spin_b, code: CodeSpec::new(1, 0, {
+            let mut insns = Vec::new();
+            insns.extend_from_slice(&sget(0, stop_idx));
+            insns.extend_from_slice(&if_eqz(0, 5));
+            insns.extend_from_slice(&sget(0, count_b_idx));
+            insns.push(ret(0));
+            insns.extend_from_slice(&sget(0, count_b_idx));
+            insns.extend_from_slice(&add_int_lit8(0, 0, 1));
+            insns.extend_from_slice(&sput(0, count_b_idx));
+            insns.push(0x28 | (((-13i32 & 0xff) as u16) << 8));
+            insns
+        }) },
+        MethodSpec { method_idx: stop_method, code: CodeSpec::new(1, 0, stop_insns) },
+    ]);
+
+    let mut vm = Box::new(Vm::new());
+    let dex = asec_setup(&mut vm, &mut builder);
+    (vm, dex)
+}
+
+#[test]
+fn asec_preempt_busy_guest_thread_does_not_starve_others() {
+    let _serial = serial();
+    let (mut vm, dex) = asec_spin_vm();
+    let vm_ptr = &mut *vm as *mut Vm as usize;
+
+    let spinner_done = Arc::new(AtomicBool::new(false));
+    let done = Arc::clone(&spinner_done);
+    let spinner_dex = Arc::clone(&dex);
+    let spinner = asec_spawn(vm_ptr, move |vm| {
+        let count = asec_run(vm, &spinner_dex, "LMain;", "countA", &[]).unwrap();
+        assert!(count > 0, "spinner must have made progress");
+        done.store(true, Ordering::SeqCst);
+    });
+
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!spinner_done.load(Ordering::SeqCst), "spinner runs until stop is set");
+
+    // This active use needs the GIL: without preemption the busy
+    // spinner holds it forever and this never runs.
+    let stopper_done = Arc::new(AtomicBool::new(false));
+    let done = Arc::clone(&stopper_done);
+    let stopper = asec_spawn(vm_ptr, move |vm| {
+        asec_run(vm, &dex, "LMain;", "requestStop", &[]).unwrap();
+        done.store(true, Ordering::SeqCst);
+    });
+
+    assert!(asec_wait_until(&stopper_done, Duration::from_secs(5)), "stopper must get a GIL slice while another guest thread busy-loops");
+    assert!(asec_wait_until(&spinner_done, Duration::from_secs(5)), "spinner must observe stop and finish");
+    spinner.join().unwrap();
+    stopper.join().unwrap();
+}
+
+#[test]
+fn asec_preempt_two_busy_threads_both_progress() {
+    let _serial = serial();
+    let (mut vm, dex) = asec_spin_vm();
+    let vm_ptr = &mut *vm as *mut Vm as usize;
+
+    let mut handles = Vec::new();
+    let counts = Arc::new(Mutex::new(Vec::new()));
+    for name in ["countA", "countB"] {
+        let dex = Arc::clone(&dex);
+        let counts = Arc::clone(&counts);
+        handles.push(asec_spawn(vm_ptr, move |vm| {
+            let count = asec_run(vm, &dex, "LMain;", name, &[]).unwrap();
+            counts.lock().unwrap().push(count);
+        }));
+    }
+
+    std::thread::sleep(Duration::from_millis(400));
+    asec_run(&mut vm, &dex, "LMain;", "requestStop", &[]).unwrap();
+    for handle in handles {
+        handle.join().unwrap();
+    }
+
+    let counts = counts.lock().unwrap();
+    assert_eq!(counts.len(), 2);
+    assert!(counts.iter().all(|&count| count > 100), "both busy threads must receive slices, got counts {counts:?}");
+}
