@@ -89,14 +89,14 @@ pub enum NativeResource {
 
 #[derive(Debug, Clone, Default)]
 pub struct FieldLayout {
-    pub name_slots: FastHashMap<Box<str>, u32>,
-    pub sorted_slots: Vec<(Box<str>, u32, i32)>,
-    pub has_coll_names: bool,
-    pub class_id: u32,
-    pub num_slots: usize,
-    pub value_slot: Option<u32>,
-    pub value_high_slot: Option<u32>,
-    pub name_slot: Option<u32>,
+    pub(crate) name_slots: FastHashMap<Box<str>, u32>,
+    pub(crate) sorted_slots: Vec<(Box<str>, u32, i32)>,
+    pub(crate) has_coll_names: bool,
+    pub(crate) class_id: u32,
+    pub(crate) num_slots: usize,
+    pub(crate) value_slot: Option<u32>,
+    pub(crate) value_high_slot: Option<u32>,
+    pub(crate) name_slot: Option<u32>,
 }
 
 fn field_name_hash(name: &str) -> i32 {
@@ -816,7 +816,7 @@ impl ExtraFields {
 pub struct InstanceFields {
     pub declared: DeclaredSlots,
     pub extra: ExtraFields,
-    pub layout: Option<&'static FieldLayout>,
+    pub(crate) layout: Option<&'static FieldLayout>,
     pub coll: Option<Box<CollState>>,
 }
 
@@ -1476,12 +1476,12 @@ fn approx_object_bytes(obj: &DalvikObject) -> usize {
 pub struct Heap {
     objects: Vec<Option<DalvikObject>>,
     receiver_words: Vec<u64>,
-    pub class_objects: FastHashMap<String, ObjectId>,
-    pub string_meta: Vec<Option<(u32, i32, bool, bool)>>,
-    pub class_object_by_id: Vec<ObjectId>,
-    pub valueof_cache: FastHashMap<(&'static str, u64), ObjectId>,
-    pub integer_cache: Vec<ObjectId>,
-    pub empty_iterator_id: ObjectId,
+    pub(crate) class_objects: FastHashMap<String, ObjectId>,
+    pub(crate) string_meta: Vec<Option<(u32, i32, bool, bool)>>,
+    pub(crate) class_object_by_id: Vec<ObjectId>,
+    pub(crate) valueof_cache: FastHashMap<(&'static str, u64), ObjectId>,
+    pub(crate) integer_cache: Vec<ObjectId>,
+    pub(crate) empty_iterator_id: ObjectId,
     free_list: Vec<ObjectId>,
     recent: Vec<ObjectId>,
     recent_idx: usize,
@@ -2464,11 +2464,11 @@ pub struct VerboseFlags {
 
 #[derive(Clone, Copy)]
 pub struct FrameInfo {
-    pub class_ptr: *const u8,
-    pub method_ptr: *const u8,
-    pub debug_info_off: u32,
-    pub class_len: u16,
-    pub method_len: u16,
+    pub(crate) class_ptr: *const u8,
+    pub(crate) method_ptr: *const u8,
+    pub(crate) debug_info_off: u32,
+    pub(crate) class_len: u16,
+    pub(crate) method_len: u16,
 }
 
 impl FrameInfo {
@@ -2488,10 +2488,10 @@ impl FrameInfo {
 
 #[derive(Clone, Copy)]
 pub struct CallStackFrame {
-    pub info: *const FrameInfo,
-    pub reg_ptr: usize,
-    pub pc: u32,
-    pub reg_len: u32,
+    pub(crate) info: *const FrameInfo,
+    pub(crate) reg_ptr: usize,
+    pub(crate) pc: u32,
+    pub(crate) reg_len: u32,
 }
 
 const _: () = assert!(std::mem::size_of::<CallStackFrame>() == 24);
@@ -3150,7 +3150,7 @@ fn exec_reacquire() {
     }
 }
 
-pub fn next_field_epoch() -> u32 {
+pub(crate) fn next_field_epoch() -> u32 {
     static NEXT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let epoch = NEXT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if epoch > u32::MAX as u64 { 0 } else { epoch as u32 }
@@ -3167,14 +3167,14 @@ fn intern_hash(s: &str) -> u64 {
 }
 
 pub struct Vm {
-    pub cache_tag: u64,
-    pub field_epoch: u32,
+    pub(crate) cache_tag: u64,
+    pub(crate) field_epoch: u32,
     pub dex_files: Vec<Arc<DexFile>>,
     pub heap: Heap,
     pub static_fields: FastHashMap<String, FastHashMap<String, u64>>,
-    pub static_slots: Vec<u64>,
-    pub static_slot_ids: FastHashMap<String, u32>,
-    pub static_resolved_slots: FastHashMap<u64, u32>,
+    pub(crate) static_slots: Vec<u64>,
+    pub(crate) static_slot_ids: FastHashMap<String, u32>,
+    pub(crate) static_resolved_slots: FastHashMap<u64, u32>,
     pub return_val: u64,
     pub caught_exception: Option<ObjectId>,
     pub stdout_buffer: Option<String>,
@@ -3183,39 +3183,39 @@ pub struct Vm {
     pub verbose: VerboseFlags,
     pub properties: HashMap<String, String>,
     pub initialized_classes: FastHashSet<String>,
-    pub initialized_cache: Box<[Option<&'static str>; 512]>,
+    pub(crate) initialized_cache: Box<[Option<&'static str>; 512]>,
     pub enum_values: HashMap<String, Vec<ObjectId>>,
     pub call_stack: Vec<CallStackFrame>,
-    pub exec_owner: u64,
-    pub exec_states: FastHashMap<u64, ExecState>,
+    pub(crate) exec_owner: u64,
+    pub(crate) exec_states: FastHashMap<u64, ExecState>,
     pub exception_traces: FastHashMap<ObjectId, Vec<StackFrameInfo>>,
-    pub inline_cache: FastHashMap<(usize, usize), InlineCacheEntry>,
-    pub method_cache: FastHashMap<u64, Vec<(&'static str, &'static str, &'static str, Option<&'static str>, ResolvedMethodTarget)>>,
-    pub mega_cache: FastHashMap<u64, (u64, &'static crate::opcode::CallsiteEntry)>,
-    pub callback_cache: FastHashMap<u64, Vec<CallbackEntry>>,
-    pub callback_direct: Vec<Option<CallbackEntry>>,
-    pub type_compat_cache: std::cell::RefCell<FastHashMap<u64, Vec<(String, String, bool)>>>,
+    pub(crate) inline_cache: FastHashMap<(usize, usize), InlineCacheEntry>,
+    pub(crate) method_cache: FastHashMap<u64, Vec<(&'static str, &'static str, &'static str, Option<&'static str>, ResolvedMethodTarget)>>,
+    pub(crate) mega_cache: FastHashMap<u64, (u64, &'static crate::opcode::CallsiteEntry)>,
+    pub(crate) callback_cache: FastHashMap<u64, Vec<CallbackEntry>>,
+    pub(crate) callback_direct: Vec<Option<CallbackEntry>>,
+    pub(crate) type_compat_cache: std::cell::RefCell<FastHashMap<u64, Vec<(String, String, bool)>>>,
     pub open_files: FastHashMap<u32, std::fs::File>,
-    pub interned_strings: FastHashMap<u64, ObjectId>,
-    pub interned_overflow: FastHashMap<String, ObjectId>,
+    pub(crate) interned_strings: FastHashMap<u64, ObjectId>,
+    pub(crate) interned_overflow: FastHashMap<String, ObjectId>,
     pub unimplemented_natives: FastHashMap<String, UnimplementedNativeInfo>,
-    pub class_field_layouts: FastHashMap<String, FastHashMap<String, u32>>,
-    pub class_slot_names: FastHashMap<String, Vec<&'static str>>,
-    pub class_layouts: FastHashMap<String, &'static FieldLayout>,
-    pub class_instance_field_counts: FastHashMap<String, usize>,
-    pub key_override_cache: FastHashMap<String, (bool, bool)>,
-    pub key_override_by_id: Vec<Option<(bool, bool, u8)>>,
+    pub(crate) class_field_layouts: FastHashMap<String, FastHashMap<String, u32>>,
+    pub(crate) class_slot_names: FastHashMap<String, Vec<&'static str>>,
+    pub(crate) class_layouts: FastHashMap<String, &'static FieldLayout>,
+    pub(crate) class_instance_field_counts: FastHashMap<String, usize>,
+    pub(crate) key_override_cache: FastHashMap<String, (bool, bool)>,
+    pub(crate) key_override_by_id: Vec<Option<(bool, bool, u8)>>,
     pub zip_cache: FastHashMap<String, SharedBytes>,
-    pub zip_dirs: FastHashMap<String, Option<Arc<ZipDir>>>,
+    pub(crate) zip_dirs: FastHashMap<String, Option<Arc<ZipDir>>>,
     pub profiling: bool,
     pub report_unimplemented: bool,
     pub profiler: VmProfiler,
-    pub monitors: FastHashMap<ObjectId, (u64, u32)>,
-    pub weak_refs: Vec<ObjectId>,
+    pub(crate) monitors: FastHashMap<ObjectId, (u64, u32)>,
+    pub(crate) weak_refs: Vec<ObjectId>,
     pub pending_oom: bool,
-    pub gc_suppress: usize,
-    pub gc_mark_buf: Vec<bool>,
-    pub gc_stack_buf: Vec<ObjectId>,
+    pub(crate) gc_suppress: usize,
+    pub(crate) gc_mark_buf: Vec<bool>,
+    pub(crate) gc_stack_buf: Vec<ObjectId>,
 }
 
 #[derive(Debug, Clone)]
@@ -3303,7 +3303,7 @@ impl std::fmt::Debug for ResolvedMethodTarget {
 }
 
 #[derive(Clone, Copy)]
-pub struct BakedPre(pub *const crate::opcode::PredecodedCode);
+pub struct BakedPre(pub(crate) *const crate::opcode::PredecodedCode);
 
 // SAFETY: BakedPre points into PredecodedCode owned by an Arc<CodeItem> held
 // alongside it in every target that carries one. The pointee is immutable
@@ -3313,10 +3313,10 @@ unsafe impl Sync for BakedPre {}
 
 #[derive(Clone, Copy)]
 pub struct CalleeLayout {
-    pub reg_count: u32,
-    pub ins_count: u32,
-    pub start_reg: u32,
-    pub alloc_count: u32,
+    pub(crate) reg_count: u32,
+    pub(crate) ins_count: u32,
+    pub(crate) start_reg: u32,
+    pub(crate) alloc_count: u32,
 }
 
 impl CalleeLayout {
@@ -3333,12 +3333,12 @@ impl CalleeLayout {
 }
 
 pub struct DexTarget {
-    pub dex: Arc<DexFile>,
-    pub code: Arc<CodeItem>,
-    pub proto: Arc<ProtoId>,
-    pub pre: BakedPre,
-    pub tiny: crate::opcode::TinyPlan,
-    pub layout: CalleeLayout,
+    pub(crate) dex: Arc<DexFile>,
+    pub(crate) code: Arc<CodeItem>,
+    pub(crate) proto: Arc<ProtoId>,
+    pub(crate) pre: BakedPre,
+    pub(crate) tiny: crate::opcode::TinyPlan,
+    pub(crate) layout: CalleeLayout,
 }
 
 #[derive(Clone, Copy)]
@@ -3369,13 +3369,13 @@ impl InlineTarget {
 
 #[derive(Clone)]
 pub struct NativeBaked {
-    pub class: &'static str,
-    pub method: &'static str,
-    pub shorty: &'static str,
-    pub sig: Option<&'static str>,
-    pub handler: Option<crate::native::NativeHandlerFn>,
-    pub sub: u8,
-    pub is_static: bool,
+    pub(crate) class: &'static str,
+    pub(crate) method: &'static str,
+    pub(crate) shorty: &'static str,
+    pub(crate) sig: Option<&'static str>,
+    pub(crate) handler: Option<crate::native::NativeHandlerFn>,
+    pub(crate) sub: u8,
+    pub(crate) is_static: bool,
 }
 
 impl std::fmt::Debug for InlineTarget {
@@ -3390,8 +3390,8 @@ impl std::fmt::Debug for InlineTarget {
 
 #[derive(Clone)]
 pub struct InlineCacheEntry {
-    pub class_name: &'static str,
-    pub target: InlineTarget,
+    pub(crate) class_name: &'static str,
+    pub(crate) target: InlineTarget,
 }
 
 #[derive(Clone)]
@@ -3412,10 +3412,10 @@ pub enum CallbackTarget {
 
 #[derive(Clone)]
 pub struct CallbackEntry {
-    pub class_id: u32,
-    pub method: &'static str,
-    pub signature: Option<&'static str>,
-    pub target: &'static CallbackTarget,
+    pub(crate) class_id: u32,
+    pub(crate) method: &'static str,
+    pub(crate) signature: Option<&'static str>,
+    pub(crate) target: &'static CallbackTarget,
 }
 
 impl Vm {
@@ -5136,7 +5136,7 @@ impl Vm {
     }
 
     #[inline(always)]
-    pub fn push_frame_info(&mut self, info: &FrameInfo, reg_ptr: usize, reg_len: usize) {
+    pub(crate) fn push_frame_info(&mut self, info: &FrameInfo, reg_ptr: usize, reg_len: usize) {
         if self.call_stack.len() == self.call_stack.capacity() {
             self.call_stack.reserve(64);
         }
@@ -5156,7 +5156,7 @@ impl Vm {
     }
 
     pub fn push_frame(&mut self, class_name: &str, method_name: &str, debug_info_off: u32, reg_ptr: usize, reg_len: usize) {
-        let info: &'static FrameInfo = Box::leak(Box::new(FrameInfo::new(class_name, method_name, debug_info_off)));
+        let info: &'static FrameInfo = Box::leak(Box::new(FrameInfo::new(intern_string(class_name), intern_string(method_name), debug_info_off)));
         self.push_frame_info(info, reg_ptr, reg_len);
     }
 
