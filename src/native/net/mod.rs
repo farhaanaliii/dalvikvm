@@ -262,6 +262,42 @@ fn parse_url(spec: &str) -> Result<ParsedUrl, String> {
     })
 }
 
+const MAX_REQUEST_HEADERS: u32 = 1024;
+
+fn validate_header(name: &str, value: &str) -> Result<(), String> {
+    let name_ok = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
+    if !name_ok {
+        return Err(format!("java.lang.IllegalArgumentException: Illegal character(s) in message header name: {:?}", name));
+    }
+
+    if value.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
+        return Err("java.lang.IllegalArgumentException: Illegal character(s) in message header value".to_string());
+    }
+
+    Ok(())
+}
+
+fn validate_http_request(method: &str, host: &str, target: &str, headers: &[(String, String)]) -> Result<(), String> {
+    match method {
+        "GET" | "POST" | "HEAD" | "OPTIONS" | "PUT" | "DELETE" | "TRACE" | "PATCH" => {}
+        _ => return Err(format!("java.net.ProtocolException: Invalid HTTP method: {:?}", method)),
+    }
+
+    if host.is_empty() || host.bytes().any(|b| b <= 0x20 || b == 0x7f || b == b'/' || b == b'\\') {
+        return Err(format!("java.net.MalformedURLException: Invalid host: {:?}", host));
+    }
+
+    if target.is_empty() || target.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err("java.net.MalformedURLException: Illegal character(s) in request target".to_string());
+    }
+
+    for (name, value) in headers {
+        validate_header(name, value)?;
+    }
+
+    Ok(())
+}
+
 fn decode_chunked(body: &[u8]) -> Vec<u8> {
     let mut result = Vec::new();
     let mut cursor = 0;
@@ -419,6 +455,29 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
             }
         };
 
+        let mut request_headers: Vec<(String, String)> = Vec::new();
+        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(conn_id) {
+            let hdr_count = fields.get("req_hdr_count").copied().unwrap_or(0);
+            if hdr_count > MAX_REQUEST_HEADERS {
+                return Err("java.lang.IllegalArgumentException: too many request headers".to_string());
+            }
+
+            for i in 0..hdr_count {
+                let k_id = fields.get(&format!("req_hdr_k_{}", i)).copied().unwrap_or(0);
+                let v_id = fields.get(&format!("req_hdr_v_{}", i)).copied().unwrap_or(0);
+                let k = vm.heap.get_string(k_id).unwrap_or("").to_string();
+                let v = vm.heap.get_string(v_id).unwrap_or("").to_string();
+                request_headers.push((k, v));
+            }
+        }
+
+        let full_path = match query {
+            Some(q) => format!("{}?{}", path, q),
+            None => path,
+        };
+
+        validate_http_request(&method_str, &host, &full_path, &request_headers)?;
+
         let addrs: Vec<SocketAddr> = addr_str.to_socket_addrs()
             .map_err(|e| format!("java.net.UnknownHostException: {}", e))?
             .collect();
@@ -456,11 +515,6 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
             Vec::new()
         };
 
-        let full_path = match query {
-            Some(q) => format!("{}?{}", path, q),
-            None => path,
-        };
-
         let mut req = format!(
             "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nUser-Agent: DalvikVM/1.0\r\n",
             method_str, full_path, host
@@ -470,18 +524,8 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
             req.push_str(&format!("Content-Length: {}\r\n", body_bytes.len()));
         }
 
-        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(conn_id) {
-            let hdr_count = fields.get("req_hdr_count").copied().unwrap_or(0);
-            for i in 0..hdr_count {
-                let k_id = fields.get(&format!("req_hdr_k_{}", i)).copied().unwrap_or(0);
-                let v_id = fields.get(&format!("req_hdr_v_{}", i)).copied().unwrap_or(0);
-                let k = vm.heap.get_string(k_id).unwrap_or("").to_string();
-                let v = vm.heap.get_string(v_id).unwrap_or("").to_string();
-
-                if !k.is_empty() {
-                    req.push_str(&format!("{}: {}\r\n", k, v));
-                }
-            }
+        for (k, v) in &request_headers {
+            req.push_str(&format!("{}: {}\r\n", k, v));
         }
 
         req.push_str("\r\n");
@@ -1706,18 +1750,53 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/net/URLConnection", "setRequestProperty")
         | ("java/net/HttpURLConnection", "setRequestProperty")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "setRequestProperty") => {
+        | ("sun/net/www/protocol/http/HttpURLConnection", "setRequestProperty")
+        | ("java/net/URLConnection", "addRequestProperty")
+        | ("java/net/HttpURLConnection", "addRequestProperty")
+        | ("sun/net/www/protocol/http/HttpURLConnection", "addRequestProperty") => {
             let this_id = ctx.this();
+            if ctx.arg(1) == 0 {
+                return Some(Err("java.lang.NullPointerException: key is null".to_string()));
+            }
+
             let key = ctx.string_arg(1);
             let val = ctx.string_arg(2);
+            if let Err(e) = validate_header(&key, &val) {
+                return Some(Err(e));
+            }
+
+            let replace = ctx.method == "setRequestProperty";
+            let existing = if replace {
+                match ctx.vm.heap.get(this_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => {
+                        let count = fields.get("req_hdr_count").copied().unwrap_or(0).min(MAX_REQUEST_HEADERS);
+                        (0..count).find(|&i| {
+                            let kid = fields.get(&format!("req_hdr_k_{}", i)).copied().unwrap_or(0);
+                            ctx.vm.heap.get_string(kid).map_or(false, |k| k.eq_ignore_ascii_case(&key))
+                        })
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+
             let kid = ctx.vm.heap.alloc_string(&key);
             let vid = ctx.vm.heap.alloc_string(&val);
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let count = fields.get("req_hdr_count").copied().unwrap_or(0);
-                fields.insert(format!("req_hdr_k_{}", count), kid);
-                fields.insert(format!("req_hdr_v_{}", count), vid);
-                fields.insert("req_hdr_count".to_string(), count + 1);
+                if let Some(i) = existing {
+                    fields.insert(format!("req_hdr_v_{}", i), vid);
+                } else {
+                    let count = fields.get("req_hdr_count").copied().unwrap_or(0);
+                    if count >= MAX_REQUEST_HEADERS {
+                        return Some(Err("java.lang.IllegalArgumentException: too many request headers".to_string()));
+                    }
+
+                    fields.insert(format!("req_hdr_k_{}", count), kid);
+                    fields.insert(format!("req_hdr_v_{}", count), vid);
+                    fields.insert("req_hdr_count".to_string(), count + 1);
+                }
             }
 
             Some(ctx.ok_void())
@@ -1730,7 +1809,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let key = ctx.string_arg(1);
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let count = fields.get("req_hdr_count").copied().unwrap_or(0);
+                let count = fields.get("req_hdr_count").copied().unwrap_or(0).min(MAX_REQUEST_HEADERS);
                 for i in 0..count {
                     let kid = fields.get(&format!("req_hdr_k_{}", i)).copied().unwrap_or(0);
                     let k = ctx.vm.heap.get_string(kid).unwrap_or("");

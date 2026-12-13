@@ -3441,3 +3441,94 @@ fn thrsec_socket_handles_random_and_scoped() {
     invoke_native(&mut vm, "java/net/Socket", "close", "V", None, false, &[socket_id]).unwrap();
     invoke_native(&mut vm, "java/net/ServerSocket", "close", "V", None, false, &[server_id]).unwrap();
 }
+
+fn csec_instance(vm: &mut Vm, class_name: &str, fields: &[(&str, u32)]) -> u32 {
+    let mut map = dalvikvm::fast_hash::FastHashMap::default();
+    for (name, value) in fields {
+        map.insert(name.to_string(), *value);
+    }
+
+    vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name(class_name),
+        fields: map.into(),
+    })
+}
+
+fn csec_field(vm: &Vm, id: u32, name: &str) -> u32 {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get(name).copied().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn csec_set_field(vm: &mut Vm, id: u32, name: &str, value: u32) {
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id) {
+        fields.insert(name.to_string(), value);
+    }
+}
+
+#[test]
+fn csec_http_header_crlf_rejected() {
+    let mut vm = Vm::new();
+    let conn = csec_instance(&mut vm, "Ljava/net/HttpURLConnection;", &[]);
+
+    for (method, key, value) in [
+        ("setRequestProperty", "X-Test", "ok\r\nInjected: 1"),
+        ("setRequestProperty", "X-Test\r\nInjected", "1"),
+        ("setRequestProperty", "Bad:Key", "1"),
+        ("addRequestProperty", "X-Test", "\nInjected: 1"),
+        ("addRequestProperty", "", "1"),
+    ] {
+        let key_id = vm.heap.alloc_string(key);
+        let value_id = vm.heap.alloc_string(value);
+        let res = invoke_native(&mut vm, "java/net/HttpURLConnection", method, "VLL", None, false, &[conn, key_id, value_id]);
+        assert!(res.unwrap_err().contains("IllegalArgumentException"), "{} {:?} must be rejected", method, key);
+    }
+
+    assert_eq!(csec_field(&vm, conn, "req_hdr_count"), 0);
+
+    let key_id = vm.heap.alloc_string("X-Test");
+    let value_id = vm.heap.alloc_string("one");
+    invoke_native(&mut vm, "java/net/HttpURLConnection", "setRequestProperty", "VLL", None, false, &[conn, key_id, value_id]).unwrap();
+
+    let value_id = vm.heap.alloc_string("two");
+    invoke_native(&mut vm, "java/net/HttpURLConnection", "setRequestProperty", "VLL", None, false, &[conn, key_id, value_id]).unwrap();
+    assert_eq!(csec_field(&vm, conn, "req_hdr_count"), 1, "setRequestProperty replaces");
+
+    let got = invoke_native(&mut vm, "java/net/HttpURLConnection", "getRequestProperty", "LL", None, false, &[conn, key_id]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(got), Some("two"));
+
+    invoke_native(&mut vm, "java/net/HttpURLConnection", "addRequestProperty", "VLL", None, false, &[conn, key_id, value_id]).unwrap();
+    assert_eq!(csec_field(&vm, conn, "req_hdr_count"), 2, "addRequestProperty appends");
+}
+
+#[test]
+fn csec_http_forged_header_and_target_never_connect() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let mut vm = Vm::new();
+    let url = csec_instance(&mut vm, "Ljava/net/URL;", &[]);
+    let spec = vm.heap.alloc_string(&format!("http://127.0.0.1:{}/", port));
+    invoke_native(&mut vm, "java/net/URL", "<init>", "VL", None, false, &[url, spec]).unwrap();
+    let conn = invoke_native(&mut vm, "java/net/URL", "openConnection", "L", None, false, &[url]).unwrap().unwrap() as u32;
+
+    let key_id = vm.heap.alloc_string("X-Test");
+    let value_id = vm.heap.alloc_string("ok\r\nInjected: 1");
+    csec_set_field(&mut vm, conn, "req_hdr_k_0", key_id);
+    csec_set_field(&mut vm, conn, "req_hdr_v_0", value_id);
+    csec_set_field(&mut vm, conn, "req_hdr_count", 1);
+
+    let res = invoke_native(&mut vm, "java/net/HttpURLConnection", "connect", "V", None, false, &[conn]);
+    assert!(res.unwrap_err().contains("IllegalArgumentException"));
+    assert!(listener.accept().is_err(), "injected request must not reach the server");
+
+    let url = csec_instance(&mut vm, "Ljava/net/URL;", &[]);
+    let spec = vm.heap.alloc_string(&format!("http://127.0.0.1:{}/x\r\nInjected: 1", port));
+    invoke_native(&mut vm, "java/net/URL", "<init>", "VL", None, false, &[url, spec]).unwrap();
+    let conn = invoke_native(&mut vm, "java/net/URL", "openConnection", "L", None, false, &[url]).unwrap().unwrap() as u32;
+    let res = invoke_native(&mut vm, "java/net/HttpURLConnection", "connect", "V", None, false, &[conn]);
+    assert!(res.unwrap_err().contains("MalformedURLException"));
+    assert!(listener.accept().is_err(), "injected request target must not reach the server");
+}
