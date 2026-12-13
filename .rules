@@ -664,7 +664,8 @@ or slower. Retrying needs a profile showing the bottleneck moved:
 ## Versioning and releases
 
 - Single source of truth: `[package] version` in `Cargo.toml`. Places
-  that repeat it: `Cargo.lock` dalvikvm entry, `README.md` badge,
+  that repeat it: `Cargo.lock` dalvikvm entry, `README.md` badge and version-output
+  example,
   `CHANGELOG.md` release heading. Grep-audited 2026-12-13: no other
   occurrence in source, examples, or tests. The binary `-version`
   banner reads the version from Cargo.toml at compile time

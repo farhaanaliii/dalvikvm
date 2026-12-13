@@ -5,7 +5,7 @@ Usage: python3 scripts/bump-version.py 0.2.0
 
 Syncs every other place that repeats the version:
 - Cargo.lock (the dalvikvm package entry, via cargo update -p dalvikvm)
-- README.md version badge
+- README.md version badge and version-output example
 - CHANGELOG.md (renames [Unreleased] to the new version with today's date)
 
 It does not commit, tag, or release. Review the diff, commit, then tag
@@ -36,6 +36,8 @@ def main() -> None:
     text = readme.read_text()
     text, count = re.subn(r"badge/version-[0-9.]+-", f"badge/version-{version}-", text, count=1)
     assert count == 1, "README.md version badge not found"
+    text, count = re.subn(r"(?m)^dalvikvm [0-9]+\.[0-9]+\.[0-9]+ \(independent Dalvik VM in Rust\)$", f"dalvikvm {version} (independent Dalvik VM in Rust)", text, count=1)
+    assert count == 1, "README.md version-output example not found"
     readme.write_text(text)
 
     changelog = ROOT / "CHANGELOG.md"
