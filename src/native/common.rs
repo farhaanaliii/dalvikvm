@@ -608,17 +608,22 @@ pub fn coll_equals(heap: &Heap, a: u32, b: u32) -> Option<bool> {
 
 fn coll_find_equal(heap: &Heap, coll2: &CollState, items: &[u32], probe: u32, used: &[bool], depth: usize) -> Option<usize> {
     if coll2.ensured && !coll2.sorted && !coll2.is_identity && coll2.entry_hashes.len() == items.len() {
-        if let Some(s) = heap.get_string(probe) {
-            let hash = java_string_hash(s) as u32;
-            let equal_at = |j: usize| j < used.len() && !used[j] && objects_equal_depth(heap, probe, items[j], depth + 1);
-            let found = match coll2.buckets.get(&hash) {
+        let hash = match heap.string_hash_cached(probe) {
+            Some(hash) => hash as u32,
+            None => object_hash_depth(heap, probe, depth + 1),
+        };
+        let equal_at = |j: usize| j < used.len() && !used[j] && objects_equal_depth(heap, probe, items[j], depth + 1);
+        let found = if coll2.buckets.is_empty() {
+            coll2.entry_hashes.iter().enumerate().filter(|&(_, &entry_hash)| entry_hash == hash).map(|(j, _)| j).find(|&j| equal_at(j))
+        } else {
+            match coll2.buckets.get(&hash) {
                 Some(Bucket::One(j)) => Some(*j).filter(|&j| equal_at(j)),
                 Some(Bucket::Many(idxs)) => idxs.iter().copied().filter(|&j| equal_at(j)).min(),
                 _ => None,
-            };
-            if found.is_some() {
-                return found;
             }
+        };
+        if found.is_some() {
+            return found;
         }
     }
     items.iter().enumerate().find(|&(j, &y)| !used[j] && objects_equal_depth(heap, probe, y, depth + 1)).map(|(j, _)| j)

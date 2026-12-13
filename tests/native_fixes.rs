@@ -2863,6 +2863,38 @@ fn test_coll_equals_distinct_equal_and_hash_collision() {
 }
 
 #[test]
+fn test_coll_equals_integer_keys_reversed() {
+    let mut vm = Vm::new();
+    let n = 64u32;
+    let val = vm.heap.alloc_string("v");
+    let map1 = alloc_instance(&mut vm, "Ljava/util/HashMap;");
+    let map2 = alloc_instance(&mut vm, "Ljava/util/HashMap;");
+    let set1 = alloc_instance(&mut vm, "Ljava/util/HashSet;");
+    let set2 = alloc_instance(&mut vm, "Ljava/util/HashSet;");
+    for i in 0..n {
+        let key = vm.heap.integer_value_of(i);
+        vm.map_put(map1, key, val);
+        vm.set_add(set1, key);
+    }
+    for i in (0..n).rev() {
+        let key = alloc_instance(&mut vm, "Ljava/lang/Integer;");
+        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(key) {
+            fields.insert("value".to_string(), i);
+        }
+        vm.map_put(map2, key, val);
+        vm.set_add(set2, key);
+    }
+    assert_eq!(invoke_native(&mut vm, "java/util/HashMap", "equals", "ZL", None, false, &[map1, map2]), Ok(Some(1)));
+    assert_eq!(invoke_native(&mut vm, "java/util/HashSet", "equals", "ZL", None, false, &[set1, set2]), Ok(Some(1)));
+
+    let missing = vm.heap.integer_value_of(n + 1000);
+    let zero = vm.heap.integer_value_of(0);
+    vm.set_remove(set2, zero);
+    vm.set_add(set2, missing);
+    assert_eq!(invoke_native(&mut vm, "java/util/HashSet", "equals", "ZL", None, false, &[set1, set2]), Ok(Some(0)));
+}
+
+#[test]
 fn test_sorted_set_lookup_respects_comparator_field() {
     let mut vm = Vm::new();
     let set = alloc_instance(&mut vm, "Ljava/util/TreeSet;");
