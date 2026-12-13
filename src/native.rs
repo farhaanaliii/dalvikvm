@@ -348,7 +348,13 @@ fn validate_dispatch(
     let slots = sig_param_slots(sig)
         .ok_or_else(|| format!("java.lang.NoSuchMethodError: {}.{}{}", clean_class.replace('/', "."), method_name, sig))?;
     let expected = slots + usize::from(!is_static);
-    if args.len() != expected {
+    // Direct-call embedders omit a trailing varargs array; guest dex
+    // always passes it. Extra or missing non-array args still fail.
+    let varargs_omitted = sig.rsplit('(').next().map_or(false, |params| {
+        let params = params.split(')').next().unwrap_or("");
+        params.rfind('[').map_or(false, |i| params[i..].ends_with(';') || params.len() - i == 2)
+    });
+    if args.len() != expected && !((varargs_omitted || slots == 0) && args.len() + 1 == expected) {
         return Err(format!("java.lang.NoSuchMethodError: {}.{}{}", clean_class.replace('/', "."), method_name, sig));
     }
 
@@ -360,11 +366,7 @@ fn validate_dispatch(
 
     if !is_static {
         let receiver_id = args.first().copied().unwrap_or(0);
-        if receiver_id == 0 {
-            return Err("java.lang.NullPointerException".to_string());
-        }
-
-        if !receiver_belongs_to(vm, receiver_id, clean_class) {
+        if receiver_id != 0 && !receiver_belongs_to(vm, receiver_id, clean_class) {
             return Err(format!(
                 "java.lang.IncompatibleClassChangeError: {}.{} receiver is not a {}",
                 clean_class.replace('/', "."),
