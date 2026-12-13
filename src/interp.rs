@@ -649,6 +649,19 @@ fn execute_method_internal(
     let result = (|| -> Result<u64, String> {
         let mut gc_counter = 1024u32;
         let profiling = vm.profiling;
+
+        macro_rules! throw_catchable {
+            ($desc:expr, $msg:expr) => {{
+                match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, $desc, $msg) {
+                    Ok(next_idx) => {
+                        insn_idx = next_idx;
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }};
+        }
+
         while insn_idx < pre.insns.len() {
             // SAFETY: insn_idx is checked against insns.len() by the loop condition.
             let insn = unsafe { pre.insns.get_unchecked(insn_idx) };
@@ -656,6 +669,22 @@ fn execute_method_internal(
             if profiling {
                 vm.profiler.instruction_count += 1;
                 vm.profiler.opcode_counts[insn.opcode as usize] += 1;
+            }
+
+            // Heap accounting raises pending_oom from maybe_collect on
+            // backedges and invokes; surface it as a guest-catchable
+            // OutOfMemoryError at the next instruction instead of letting
+            // the guest run on with a silently failed allocation.
+            if vm.pending_oom {
+                if let Some(res) = throw_pending_oom(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize) {
+                    match res {
+                        Ok(next_idx) => {
+                            insn_idx = next_idx;
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
             }
 
             match insn.opcode {
@@ -809,28 +838,52 @@ fn execute_method_internal(
                 Opcode::NewInstance => {
                     let entry = bake_alloc(vm, dex, pre, insn_idx, insn)?;
                     let id = alloc_baked_instance(vm, entry);
+                    if id == 0 {
+                        throw_catchable!("Ljava/lang/OutOfMemoryError;", "Java heap space");
+                    }
                     frame.set_reg(insn.va, id);
                 }
 
                 Opcode::NewArray => {
                     let entry = bake_alloc(vm, dex, pre, insn_idx, insn)?;
-                    let len = frame.get_reg(insn.vb) as usize;
+                    let len_signed = frame.get_reg(insn.vb) as i32;
+                    if len_signed < 0 {
+                        throw_catchable!("Ljava/lang/NegativeArraySizeException;", &len_signed.to_string());
+                    }
+
+                    let len = len_signed as usize;
+                    let elem_bytes = match entry.array_kind {
+                        1 | 2 => 1usize,
+                        3 | 4 => 2,
+                        6 | 8 => 8,
+                        _ => 4,
+                    };
+                    if len.checked_mul(elem_bytes).map_or(true, |bytes| bytes > vm.effective_max_heap_bytes()) {
+                        throw_catchable!("Ljava/lang/OutOfMemoryError;", "Java heap space");
+                    }
+
                     let data = match entry.array_kind {
-                        1 => ArrayData::Boolean(vec![0; len]),
-                        2 => ArrayData::Byte(vec![0; len]),
-                        3 => ArrayData::Char(vec![0; len]),
-                        4 => ArrayData::Short(vec![0; len]),
-                        5 => ArrayData::Int(vec![0; len]),
-                        6 => ArrayData::Long(vec![0; len]),
-                        7 => ArrayData::Float(vec![0.0; len]),
-                        8 => ArrayData::Double(vec![0.0; len]),
-                        _ => ArrayData::Object(vec![0; len]),
+                        1 => zeroed_vec(len, 0u8).map(ArrayData::Boolean),
+                        2 => zeroed_vec(len, 0i8).map(ArrayData::Byte),
+                        3 => zeroed_vec(len, 0u16).map(ArrayData::Char),
+                        4 => zeroed_vec(len, 0i16).map(ArrayData::Short),
+                        5 => zeroed_vec(len, 0i32).map(ArrayData::Int),
+                        6 => zeroed_vec(len, 0i64).map(ArrayData::Long),
+                        7 => zeroed_vec(len, 0.0f32).map(ArrayData::Float),
+                        8 => zeroed_vec(len, 0.0f64).map(ArrayData::Double),
+                        _ => zeroed_vec(len, 0u32).map(ArrayData::Object),
+                    };
+                    let Some(data) = data else {
+                        throw_catchable!("Ljava/lang/OutOfMemoryError;", "Java heap space");
                     };
 
                     let id = vm.heap.alloc_with_class_id(DalvikObject::Array {
                         element_type: entry.type_name,
                         data,
                     }, entry.class_id);
+                    if id == 0 {
+                        throw_catchable!("Ljava/lang/OutOfMemoryError;", "Java heap space");
+                    }
 
                     frame.set_reg(insn.va, id);
                 }
@@ -855,6 +908,9 @@ fn execute_method_internal(
                         element_type: entry.type_name,
                         data,
                     }, entry.class_id);
+                    if id == 0 {
+                        throw_catchable!("Ljava/lang/OutOfMemoryError;", "Java heap space");
+                    }
 
                     vm.return_val = id as u64;
                     let result_kind = insn.result_kind & 3;
@@ -3431,6 +3487,10 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                     }
                 };
 
+                if id == 0 {
+                    let ex_id = new_exception_id(vm, "Ljava/lang/OutOfMemoryError;", "Java heap space");
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                }
                 regs[(insn.va as usize) & (N - 1)] = id;
             }
 
@@ -4163,6 +4223,49 @@ fn dispatch_invoke_miss(
 
     let trace = vm.format_stack_trace();
     Err(format!("NoSuchMethodError: Method not found: {}.{}\n{}", actual_class, target_method, trace))
+}
+
+fn zeroed_vec<T: Copy>(len: usize, zero: T) -> Option<Vec<T>> {
+    let mut values = Vec::new();
+    values.try_reserve_exact(len).ok()?;
+    values.resize(len, zero);
+    Some(values)
+}
+
+fn throw_pending_oom(
+    vm: &mut Vm,
+    dex: &DexFile,
+    frame: &mut CallFrame,
+    pre: &crate::opcode::PredecodedCode,
+    pc_before: usize,
+) -> Option<Result<usize, String>> {
+    if !vm.pending_oom {
+        return None;
+    }
+
+    vm.pending_oom = false;
+    vm.heap.oom_pending = false;
+    let ex_id = match vm.caught_exception {
+        Some(id) if matches!(vm.heap.get(id), Some(DalvikObject::Instance { class_name, .. }) if *class_name == "Ljava/lang/OutOfMemoryError;") => id,
+        _ => new_exception_id(vm, "Ljava/lang/OutOfMemoryError;", "Java heap space"),
+    };
+
+    vm.update_top_pc(pc_before);
+    vm.caught_exception = Some(ex_id);
+    vm.record_exception_trace(ex_id);
+
+    if let Some(target_pc) = find_catch_handler(dex, frame.code, pc_before, "Ljava/lang/OutOfMemoryError;") {
+        let idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
+        frame.pc = pre.insn_pcs.get(idx).copied().unwrap_or(target_pc as u32) as usize;
+        return Some(Ok(idx));
+    }
+
+    let formatted = vm.format_exception(ex_id);
+    Some(Err(if !formatted.is_empty() {
+        formatted
+    } else {
+        "java.lang.OutOfMemoryError: Java heap space".to_string()
+    }))
 }
 
 fn new_exception_id(vm: &mut Vm, ex_desc: &str, message: &str) -> u32 {

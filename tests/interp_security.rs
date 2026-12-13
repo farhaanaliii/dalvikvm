@@ -794,3 +794,120 @@ fn interpsec_fill_array_malformed_payload_no_panic() {
         _ => panic!("array must stay a byte array"),
     }
 }
+
+// try { const v1, len; new-array v0, v1, type; return 1; }
+// catch (catch_type) { return 7; } with registers=3, ins=0
+fn interpsec_new_array_code(len: i32, type_idx: u32, catch_type: &str) -> CodeSpec {
+    let mut insns = Vec::new();
+    insns.extend_from_slice(&const32(1, len));
+    insns.extend_from_slice(&new_array(0, 1, type_idx));
+    insns.extend_from_slice(&[const4(0, 1), ret(0), move_ex(1), const4(0, 7), ret(0)]);
+    CodeSpec::new(3, 0, insns).catching(0, 7, catch_type, 7)
+}
+
+#[test]
+fn interpsec_new_array_negative_length_throws_catchable() {
+    let mut builder = DexBuilder::new();
+    let long_array_idx = builder.type_idx("[J");
+    let method_idx = builder.method_idx("LMain;", "negative", "I", &[]);
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![
+        MethodSpec { method_idx, code: interpsec_new_array_code(-1, long_array_idx, "Ljava/lang/NegativeArraySizeException;") },
+    ]);
+
+    let mut vm = Vm::new();
+    let dex = interpsec_setup(&mut vm, &mut builder);
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "negative", &[]).unwrap(), 7, "new long[-1] must throw NegativeArraySizeException, not allocate");
+}
+
+#[test]
+fn interpsec_new_array_huge_length_throws_oom_catchable() {
+    let mut builder = DexBuilder::new();
+    let byte_array_idx = builder.type_idx("[B");
+    let long_array_idx = builder.type_idx("[J");
+    let int_array_idx = builder.type_idx("[I");
+    let huge_byte = builder.method_idx("LMain;", "hugeByte", "I", &[]);
+    let huge_long = builder.method_idx("LMain;", "hugeLong", "I", &[]);
+    let small = builder.method_idx("LMain;", "small", "I", &[]);
+
+    let mut small_insns = vec![const4(1, 3)];
+    small_insns.extend_from_slice(&new_array(0, 1, int_array_idx));
+    small_insns.extend_from_slice(&[array_length(0, 0), ret(0)]);
+
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![
+        MethodSpec { method_idx: huge_byte, code: interpsec_new_array_code(10_000_000, byte_array_idx, "Ljava/lang/OutOfMemoryError;") },
+        MethodSpec { method_idx: huge_long, code: interpsec_new_array_code(1_000_000, long_array_idx, "Ljava/lang/OutOfMemoryError;") },
+        MethodSpec { method_idx: small, code: CodeSpec::new(3, 0, small_insns) },
+    ]);
+
+    let mut vm = Vm::new();
+    vm.max_heap_bytes = 1024 * 1024;
+    let dex = interpsec_setup(&mut vm, &mut builder);
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "hugeByte", &[]).unwrap(), 7, "array larger than the heap limit must throw OutOfMemoryError");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "hugeLong", &[]).unwrap(), 7, "wide-element array larger than the heap limit must throw OutOfMemoryError");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "small", &[]).unwrap(), 3, "small array must still allocate");
+}
+
+fn interpsec_retain_over_limit(vm: &mut Vm) {
+    vm.max_heap_bytes = 256 * 1024;
+    let mut retained = Vec::new();
+    for _ in 0..8 {
+        retained.push(interpsec_array(vm, "B", ArrayData::Byte(vec![0; 64 * 1024])));
+    }
+    vm.enum_values.insert("interpsec_retained".to_string(), retained);
+    vm.maybe_collect();
+}
+
+#[test]
+fn interpsec_pending_oom_guest_catchable() {
+    let mut builder = DexBuilder::new();
+    let method_idx = builder.method_idx("LMain;", "loop", "I", &[]);
+
+    // const16 v0, 2000; loop: add-int/lit8 v0, v0, -1; if-gtz v0, loop;
+    // return 1; catch (OutOfMemoryError) { return 7; }
+    let mut insns = Vec::new();
+    insns.extend_from_slice(&const16(0, 2000));
+    insns.extend_from_slice(&[0xd8, 0x00 | (0xff << 8)]);
+    insns.extend_from_slice(&[0x3c, (-2i16) as u16]);
+    insns.extend_from_slice(&[const4(1, 1), ret(1), move_ex(1), const4(1, 7), ret(1)]);
+    let code = CodeSpec::new(2, 0, insns).catching(0, 8, "Ljava/lang/OutOfMemoryError;", 8);
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![MethodSpec { method_idx, code }]);
+
+    let mut vm = Vm::new();
+    let dex = interpsec_setup(&mut vm, &mut builder);
+    interpsec_retain_over_limit(&mut vm);
+    assert!(vm.pending_oom, "heap accounting must raise pending OOM over the limit");
+
+    vm.pending_oom = false;
+    vm.heap.oom_pending = true;
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "loop", &[]).unwrap(), 7, "pending OOM must surface as a guest-catchable OutOfMemoryError");
+    assert!(!vm.pending_oom, "caught OOM must clear the pending flag");
+}
+
+#[test]
+fn interpsec_alloc_failure_throws_oom_not_null() {
+    let mut builder = DexBuilder::new();
+    let a_idx = builder.type_idx("LA;");
+    let byte_array_idx = builder.type_idx("[B");
+    let new_instance_idx = builder.method_idx("LMain;", "makeInstance", "I", &[]);
+    let new_array_idx = builder.method_idx("LMain;", "makeArray", "I", &[]);
+
+    let mut instance_insns = Vec::new();
+    instance_insns.extend_from_slice(&new_instance(0, a_idx));
+    instance_insns.extend_from_slice(&[const4(0, 1), ret(0), move_ex(1), const4(0, 7), ret(0)]);
+    let instance_code = CodeSpec::new(3, 0, instance_insns).catching(0, 5, "Ljava/lang/OutOfMemoryError;", 5);
+
+    builder.add_class("LA;", Some("Ljava/lang/Object;"), &[], Vec::new(), Vec::new());
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![
+        MethodSpec { method_idx: new_instance_idx, code: instance_code },
+        MethodSpec { method_idx: new_array_idx, code: interpsec_new_array_code(16, byte_array_idx, "Ljava/lang/OutOfMemoryError;") },
+    ]);
+
+    let mut vm = Vm::new();
+    let dex = interpsec_setup(&mut vm, &mut builder);
+    interpsec_retain_over_limit(&mut vm);
+    vm.pending_oom = false;
+    vm.heap.oom_pending = false;
+
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "makeInstance", &[]).unwrap(), 7, "failed instance allocation must throw OutOfMemoryError, not yield null");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "makeArray", &[]).unwrap(), 7, "failed array allocation must throw OutOfMemoryError, not yield null");
+}
