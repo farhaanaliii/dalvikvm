@@ -1436,6 +1436,41 @@ pub enum DalvikObject {
     Native(NativeResource),
 }
 
+pub const DEFAULT_MAX_HEAP_BYTES: usize = 256 * 1024 * 1024;
+
+fn approx_object_bytes(obj: &DalvikObject) -> usize {
+    match obj {
+        DalvikObject::Instance { fields, .. } => {
+            let mut bytes = 64 + fields.declared.len() * 4 + fields.extra.len() * 32;
+            if let Some(coll) = &fields.coll {
+                bytes += 64 + (coll.elems.len() + coll.keys.len() + coll.vals.len() + coll.entry_hashes.len()) * 4 + coll.buckets.len() * 32;
+            }
+
+            bytes
+        }
+
+        DalvikObject::Array { data, .. } => {
+            let elem_bytes = match data {
+                ArrayData::Boolean(_) | ArrayData::Byte(_) => 1,
+                ArrayData::Char(_) | ArrayData::Short(_) => 2,
+                ArrayData::Int(_) | ArrayData::Float(_) | ArrayData::Object(_) => 4,
+                ArrayData::Long(_) | ArrayData::Double(_) => 8,
+            };
+
+            32 + data.len() * elem_bytes
+        }
+
+        DalvikObject::String(s) | DalvikObject::Class(s) => 48 + s.len(),
+
+        DalvikObject::Native(resource) => 64 + match resource {
+            NativeResource::Hasher(_, buf) | NativeResource::Buffer(buf) => buf.len(),
+            NativeResource::Stream(ids) | NativeResource::IntStream(ids) => ids.len() * 4,
+            NativeResource::LongStream(ids) | NativeResource::DoubleStream(ids) => ids.len() * 8,
+            NativeResource::Crc32(_) | NativeResource::Deflater(_) | NativeResource::Inflater(_) => 256,
+        },
+    }
+}
+
 pub struct Heap {
     objects: Vec<Option<DalvikObject>>,
     receiver_words: Vec<u64>,
@@ -1451,6 +1486,10 @@ pub struct Heap {
     pub live_count: usize,
     pub post_gc_live: usize,
     pub allocs_since_gc: usize,
+    pub allocated_bytes: usize,
+    pub post_gc_bytes: usize,
+    pub max_bytes: usize,
+    pub oom_pending: bool,
 }
 
 fn intern_wrapped_id(prefix: u8, body: &str, suffix: Option<u8>, dots_to_slashes: bool) -> u32 {
@@ -1491,6 +1530,10 @@ impl Heap {
             live_count: 0,
             post_gc_live: 0,
             allocs_since_gc: 0,
+            allocated_bytes: 0,
+            post_gc_bytes: 0,
+            max_bytes: DEFAULT_MAX_HEAP_BYTES,
+            oom_pending: false,
         }
     }
 
@@ -1514,7 +1557,9 @@ impl Heap {
         };
 
         let id = self.alloc(DalvikObject::Class(formatted));
-        self.class_objects.insert(norm, id);
+        if id != 0 {
+            self.class_objects.insert(norm, id);
+        }
         id
     }
 
@@ -1624,6 +1669,13 @@ impl Heap {
 
     #[inline]
     pub fn alloc_with_class_id(&mut self, obj: DalvikObject, class_id: u32) -> ObjectId {
+        let bytes = approx_object_bytes(&obj);
+        let hard_cap = self.max_bytes.saturating_add(self.max_bytes / 2);
+        if self.allocated_bytes > hard_cap {
+            self.oom_pending = true;
+            return 0;
+        }
+
         let class_id = if class_id != 0 {
             class_id
         } else {
@@ -1649,6 +1701,7 @@ impl Heap {
 
         self.live_count += 1;
         self.allocs_since_gc += 1;
+        self.allocated_bytes = self.allocated_bytes.saturating_add(bytes);
         self.recent[self.recent_idx] = id;
         self.recent_idx = (self.recent_idx + 1) & 8191;
 
@@ -2056,7 +2109,9 @@ impl Heap {
     pub fn alloc_string(&mut self, s: &str) -> ObjectId {
         let meta = Self::string_meta_value(s);
         let id = self.alloc_with_class_id(DalvikObject::String(s.to_string()), string_class_id());
-        self.string_meta[id as usize] = Some(meta);
+        if id != 0 {
+            self.string_meta[id as usize] = Some(meta);
+        }
 
         id
     }
@@ -2064,7 +2119,9 @@ impl Heap {
     pub fn alloc_string_owned(&mut self, s: String) -> ObjectId {
         let meta = Self::string_meta_value(&s);
         let id = self.alloc_with_class_id(DalvikObject::String(s), string_class_id());
-        self.string_meta[id as usize] = Some(meta);
+        if id != 0 {
+            self.string_meta[id as usize] = Some(meta);
+        }
 
         id
     }
@@ -3127,6 +3184,7 @@ pub struct Vm {
     pub profiler: VmProfiler,
     pub monitors: FastHashMap<ObjectId, (u64, u32)>,
     pub weak_refs: Vec<ObjectId>,
+    pub pending_oom: bool,
     pub gc_suppress: usize,
     pub gc_mark_buf: Vec<bool>,
     pub gc_stack_buf: Vec<ObjectId>,
@@ -3623,7 +3681,7 @@ impl Vm {
             caught_exception: None,
             stdout_buffer: None,
             max_stack_depth: 1000,
-            max_heap_bytes: 256 * 1024 * 1024,
+            max_heap_bytes: DEFAULT_MAX_HEAP_BYTES,
             verbose: VerboseFlags::default(),
             properties: props,
             initialized_classes: FastHashSet::default(),
@@ -3656,6 +3714,7 @@ impl Vm {
             profiler: VmProfiler::default(),
             monitors: FastHashMap::default(),
             weak_refs: Vec::new(),
+            pending_oom: false,
             gc_suppress: 0,
             gc_mark_buf: Vec::new(),
             gc_stack_buf: Vec::new(),
@@ -3740,18 +3799,76 @@ impl Vm {
         }
     }
 
+    pub fn effective_max_heap_bytes(&self) -> usize {
+        if self.max_heap_bytes == 0 {
+            DEFAULT_MAX_HEAP_BYTES
+        } else {
+            self.max_heap_bytes
+        }
+    }
+
+    fn sync_heap_limit(&mut self) {
+        self.heap.max_bytes = self.effective_max_heap_bytes();
+    }
+
+    fn raise_pending_oom(&mut self) {
+        if self.pending_oom {
+            return;
+        }
+
+        self.pending_oom = true;
+        let saved_max = self.heap.max_bytes;
+        self.heap.max_bytes = usize::MAX / 2;
+        let msg_id = self.heap.alloc_string("Java heap space");
+        let mut fields = FastHashMap::default();
+        fields.insert("detailMessage".to_string(), msg_id);
+        let ex_id = self.heap.alloc(DalvikObject::Instance {
+            class_name: intern_class_name("Ljava/lang/OutOfMemoryError;"),
+            fields: fields.into(),
+        });
+        self.heap.max_bytes = saved_max;
+        self.caught_exception = Some(ex_id);
+        self.record_exception_trace(ex_id);
+    }
+
+    pub fn check_heap_limit(&mut self) -> Result<(), String> {
+        self.sync_heap_limit();
+        if self.gc_suppress == 0 {
+            self.collect_garbage();
+        }
+
+        let limit = self.effective_max_heap_bytes();
+        if self.heap.post_gc_bytes > limit {
+            self.raise_pending_oom();
+            return Err(format!("java.lang.OutOfMemoryError: Java heap space ({} bytes live, limit {} bytes)", self.heap.post_gc_bytes, limit));
+        }
+
+        self.pending_oom = false;
+        self.heap.oom_pending = false;
+        Ok(())
+    }
+
     #[inline(always)]
     pub fn maybe_collect(&mut self) {
+        self.sync_heap_limit();
         if self.gc_suppress > 0 {
             return;
         }
 
-        let threshold = self.heap.post_gc_live.max(100_000);
-        if self.heap.allocs_since_gc < threshold {
+        let count_threshold = self.heap.post_gc_live.max(100_000);
+        let byte_threshold = self.heap.post_gc_bytes.clamp(256 * 1024, 64 * 1024 * 1024).min(self.effective_max_heap_bytes() / 2).max(64 * 1024);
+        let bytes_since_gc = self.heap.allocated_bytes.saturating_sub(self.heap.post_gc_bytes);
+        if self.heap.allocs_since_gc < count_threshold && bytes_since_gc < byte_threshold && !self.heap.oom_pending {
             return;
         }
 
         self.collect_garbage();
+        if self.heap.post_gc_bytes > self.effective_max_heap_bytes() {
+            self.raise_pending_oom();
+        } else {
+            self.pending_oom = false;
+            self.heap.oom_pending = false;
+        }
     }
 
     pub fn collect_garbage(&mut self) {
@@ -3828,7 +3945,20 @@ impl Vm {
             push(state.return_val as u32, &mut stack, &mut marked);
         }
 
-        for &id in &self.heap.recent {
+        let recent_budget = (self.effective_max_heap_bytes() / 8).min(8 * 1024 * 1024).max(64 * 1024);
+        let mut recent_bytes = 0usize;
+        for back in 1..=self.heap.recent.len() {
+            let id = self.heap.recent[(self.heap.recent_idx + self.heap.recent.len() - back) % self.heap.recent.len()];
+            if id == 0 || marked.get(id as usize).copied().unwrap_or(false) {
+                continue;
+            }
+
+            let bytes = self.heap.get(id).map_or(0, approx_object_bytes);
+            if recent_bytes + bytes > recent_budget && recent_bytes > 0 {
+                continue;
+            }
+
+            recent_bytes += bytes;
             push(id, &mut stack, &mut marked);
         }
         for frame in self.call_stack.iter().chain(self.exec_states.values().flat_map(|state| state.call_stack.iter())) {
@@ -3974,10 +4104,12 @@ impl Vm {
 
         let mut live = 0usize;
         let mut dead = 0usize;
+        let mut live_bytes = 0usize;
         for id in 1..n {
             if self.heap.objects[id].is_some() {
                 if marked[id] {
                     live += 1;
+                    live_bytes += approx_object_bytes(self.heap.objects[id].as_ref().unwrap());
                 } else {
                     dead += 1;
                     self.heap.objects[id] = None;
@@ -3990,6 +4122,8 @@ impl Vm {
         self.heap.live_count = live;
         self.heap.post_gc_live = live;
         self.heap.allocs_since_gc = 0;
+        self.heap.allocated_bytes = live_bytes;
+        self.heap.post_gc_bytes = live_bytes;
         if dead > 0 {
             self.exception_traces.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
             self.open_files.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
@@ -4904,12 +5038,16 @@ impl Vm {
             }
 
             let id = self.heap.alloc_string(s);
-            self.interned_overflow.insert(s.to_string(), id);
+            if id != 0 {
+                self.interned_overflow.insert(s.to_string(), id);
+            }
             return id;
         }
 
         let id = self.heap.alloc_string(s);
-        self.interned_strings.insert(hash, id);
+        if id != 0 {
+            self.interned_strings.insert(hash, id);
+        }
         id
     }
 
@@ -5601,6 +5739,7 @@ impl Vm {
     }
 
     pub fn alloc_instance(&mut self, class_name: &str, fields: InstanceFields) -> ObjectId {
+        self.sync_heap_limit();
         let layout = self.layout_for(class_name);
         let mut fields = fields;
         let mut class_id = 0;

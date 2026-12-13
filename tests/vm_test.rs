@@ -238,4 +238,62 @@ fn dexsec_encoded_array_huge_count_rejected() {
     let value = [0x1c, 0xff, 0xff, 0xff, 0xff, 0x0f];
     let bytes = dexsec_with_annotation_value(&value);
     assert!(dalvikvm::dex::DexFile::parse(&bytes).is_err());
+#[test]
+fn vmsec_small_xmx_alloc_loop_throws_oom_not_abort() {
+    let mut vm = Vm::new();
+    vm.max_heap_bytes = 1024 * 1024;
+    let mut retained = Vec::new();
+
+    for _ in 0..64 {
+        let id = vm.heap.alloc(dalvikvm::vm::DalvikObject::Array {
+            element_type: dalvikvm::vm::intern_class_name("B"),
+            data: dalvikvm::vm::ArrayData::Byte(vec![0; 64 * 1024]),
+        });
+        if id != 0 {
+            retained.push(id);
+        }
+        vm.enum_values.insert("vmsec_retained".to_string(), retained.clone());
+        vm.maybe_collect();
+    }
+
+    let err = vm.check_heap_limit().unwrap_err();
+    assert!(err.contains("java.lang.OutOfMemoryError"), "got: {}", err);
+    assert!(vm.pending_oom);
+    let ex_id = vm.caught_exception.expect("pending OOM exception object");
+    match vm.heap.get(ex_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => assert_eq!(*class_name, "Ljava/lang/OutOfMemoryError;"),
+        other => panic!("expected OOM instance, got {:?}", other.map(|_| "non-instance")),
+    }
+    assert!(vm.heap.allocated_bytes < 4 * 1024 * 1024, "heap grew unbounded: {}", vm.heap.allocated_bytes);
+}
+
+#[test]
+fn vmsec_garbage_arrays_collected_by_bytes_under_xmx() {
+    let mut vm = Vm::new();
+    vm.max_heap_bytes = 1024 * 1024;
+
+    for _ in 0..200 {
+        vm.heap.alloc(dalvikvm::vm::DalvikObject::Array {
+            element_type: dalvikvm::vm::intern_class_name("B"),
+            data: dalvikvm::vm::ArrayData::Byte(vec![0; 64 * 1024]),
+        });
+        vm.maybe_collect();
+    }
+
+    vm.check_heap_limit().expect("garbage must be collected, not OOM");
+    assert!(vm.heap.post_gc_bytes <= 1024 * 1024, "live bytes {}", vm.heap.post_gc_bytes);
+}
+
+#[test]
+fn vmsec_intern_pool_counted_against_heap() {
+    let mut vm = Vm::new();
+    vm.max_heap_bytes = 256 * 1024;
+
+    for i in 0..512 {
+        vm.get_or_create_interned_string(&format!("vmsec-intern-{}-{}", i, "x".repeat(1024)));
+        vm.maybe_collect();
+    }
+
+    let err = vm.check_heap_limit().unwrap_err();
+    assert!(err.contains("java.lang.OutOfMemoryError"), "got: {}", err);
 }
