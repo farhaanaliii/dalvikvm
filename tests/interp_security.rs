@@ -1057,3 +1057,87 @@ fn interpsec_aget_aput_null_and_oob_throw() {
     assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "length", &[0]).unwrap(), 7, "array-length on null must throw NullPointerException");
     assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "length", &[int_array_id]).unwrap(), 2);
 }
+
+#[test]
+fn interpsec_hierarchy_cycle_no_stack_abort() {
+    let mut builder = DexBuilder::new();
+    let a_idx = builder.type_idx("LA;");
+    let c_idx = builder.type_idx("LC;");
+    let x_field = builder.field_idx("LA;", "I", "x");
+    let y_field = builder.field_idx("LB;", "I", "y");
+    let z_field = builder.field_idx("LC;", "I", "z");
+    let make_a = builder.method_idx("LMain;", "makeA", "I", &[]);
+    let make_c = builder.method_idx("LMain;", "makeC", "I", &[]);
+
+    let make_code = |type_idx: u32| {
+        let mut insns = Vec::new();
+        insns.extend_from_slice(&new_instance(0, type_idx));
+        insns.extend_from_slice(&[const4(0, 1), ret(0)]);
+        CodeSpec::new(2, 0, insns)
+    };
+
+    builder.add_class("LA;", Some("LB;"), &[], vec![x_field], Vec::new());
+    builder.add_class("LB;", Some("LA;"), &[], vec![y_field], Vec::new());
+    builder.add_class("LC;", Some("LC;"), &[], vec![z_field], Vec::new());
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![
+        MethodSpec { method_idx: make_a, code: make_code(a_idx) },
+        MethodSpec { method_idx: make_c, code: make_code(c_idx) },
+    ]);
+
+    let mut vm = Vm::new();
+    let dex = interpsec_setup(&mut vm, &mut builder);
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "makeA", &[]).unwrap(), 1, "A extends B extends A must not overflow the host stack");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "makeC", &[]).unwrap(), 1, "self-extending class must not overflow the host stack");
+    dalvikvm::interp::ensure_class_initialized(&mut vm, "LA;").unwrap();
+
+    let a_id = interpsec_instance(&mut vm, "LA;");
+    let missing = dalvikvm::interp::invoke_instance_method(&mut vm, a_id, "noSuchMethodXyz", &[]);
+    assert!(missing.is_err(), "missing method on cyclic hierarchy must error, not hang: {:?}", missing);
+    assert_eq!(vm.get_or_compute_field_slot("LA;", "noSuchFieldXyz"), None, "missing field on cyclic hierarchy must terminate");
+}
+
+#[test]
+fn interpsec_deep_hierarchy_chain_no_stack_abort() {
+    let mut builder = DexBuilder::new();
+    let depth = 3000;
+    let top_desc = format!("LD{};", depth - 1);
+    let top_idx = builder.type_idx(&top_desc);
+    let make_top = builder.method_idx("LMain;", "makeTop", "I", &[]);
+
+    for i in 0..depth {
+        let desc = format!("LD{};", i);
+        let superclass = if i == 0 { "Ljava/lang/Object;".to_string() } else { format!("LD{};", i - 1) };
+        builder.add_class(&desc, Some(&superclass), &[], Vec::new(), Vec::new());
+    }
+
+    let mut insns = Vec::new();
+    insns.extend_from_slice(&new_instance(0, top_idx));
+    insns.extend_from_slice(&[const4(0, 1), ret(0)]);
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![
+        MethodSpec { method_idx: make_top, code: CodeSpec::new(2, 0, insns) },
+    ]);
+
+    let mut vm = Vm::new();
+    let dex = interpsec_setup(&mut vm, &mut builder);
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "makeTop", &[]).unwrap(), 1, "deep hierarchy must initialize and lay out iteratively");
+}
+
+#[test]
+fn interpsec_andthen_self_cycle_no_stack_abort() {
+    let mut vm = Vm::new();
+    let mut fields = dalvikvm::fast_hash::FastHashMap::default();
+    let id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name("Ljava/util/function/Function$AndThen;"),
+        fields: fields.clone().into(),
+    });
+    fields.insert("first".to_string(), id);
+    fields.insert("after".to_string(), id);
+    if let Some(DalvikObject::Instance { fields: stored, .. }) = vm.heap.get_mut(id) {
+        *stored = fields.into();
+    }
+
+    let arg_id = vm.heap.alloc_string("x");
+    let result = dalvikvm::interp::invoke_instance_method(&mut vm, id, "apply", &[arg_id]);
+    let err = result.expect_err("self-referential andThen must error, not overflow the host stack");
+    assert!(err.contains("StackOverflowError"), "got: {}", err);
+}

@@ -45,75 +45,88 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
         return Ok(());
     }
 
-    let desc: Cow<str> = if class_name.starts_with('L') && class_name.ends_with(';') {
-        Cow::Borrowed(class_name)
-    } else {
-        Cow::Owned(format!("L{};", class_name.replace('.', "/")))
-    };
+    // Walk the superclass chain iteratively, marking each class before
+    // moving up: a hierarchy cycle terminates at the already-marked class
+    // and a deep chain cannot overflow the host stack. Initializers then
+    // run superclass-first, as the recursive version did.
+    let mut chain: Vec<(String, Option<(Arc<DexFile>, ProtoId, Arc<CodeItem>)>)> = Vec::new();
+    let mut current = class_name.to_string();
+    loop {
+        let desc: Cow<str> = if current.starts_with('L') && current.ends_with(';') {
+            Cow::Borrowed(current.as_str())
+        } else {
+            Cow::Owned(format!("L{};", current.replace('.', "/")))
+        };
 
-    if vm.initialized_classes.contains(desc.as_ref()) {
-        if desc.as_ref() != class_name {
-            vm.initialized_classes.insert(class_name.to_string());
-        }
-        vm.initialized_cache[cache_idx] = Some(crate::vm::intern_class_name(class_name));
-        return Ok(());
-    }
-
-    vm.initialized_classes.insert(desc.to_string());
-    if desc.as_ref() != class_name {
-        vm.initialized_classes.insert(class_name.to_string());
-    }
-    vm.initialized_cache[cache_idx] = Some(crate::vm::intern_class_name(class_name));
-
-    let mut super_to_init = None;
-    let mut found_clinit = None;
-
-    for dex in &vm.dex_files {
-        if let Some(def) = dex.find_class(desc.as_ref()) {
-            if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
-                if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
-                    super_to_init = Some(super_name.to_string());
-                }
+        if vm.initialized_classes.contains(desc.as_ref()) || vm.initialized_classes.contains(current.as_str()) {
+            if chain.is_empty() {
+                vm.initialized_classes.insert(class_name.to_string());
+                vm.initialized_cache[cache_idx] = Some(crate::vm::intern_class_name(class_name));
             }
+            break;
+        }
 
-            for m in &def.direct_methods {
-                if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
-                    if name == "<clinit>" {
-                        if let Some(code) = &m.code {
-                            found_clinit = Some((Arc::clone(dex), proto.clone(), code.clone()));
-                            break;
+        vm.initialized_classes.insert(desc.to_string());
+        if desc.as_ref() != current {
+            vm.initialized_classes.insert(current.clone());
+        }
+        if chain.is_empty() {
+            vm.initialized_cache[cache_idx] = Some(crate::vm::intern_class_name(class_name));
+        }
+
+        let mut super_to_init = None;
+        let mut found_clinit = None;
+        for dex in &vm.dex_files {
+            if let Some(def) = dex.find_class(desc.as_ref()) {
+                if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
+                    if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                        super_to_init = Some(super_name.to_string());
+                    }
+                }
+
+                for m in &def.direct_methods {
+                    if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
+                        if name == "<clinit>" {
+                            if let Some(code) = &m.code {
+                                found_clinit = Some((Arc::clone(dex), proto.clone(), code.clone()));
+                                break;
+                            }
                         }
                     }
                 }
-            }
 
-            break;
+                break;
+            }
+        }
+
+        chain.push((desc.into_owned(), found_clinit));
+        match super_to_init {
+            Some(super_name) => current = super_name,
+            None => break,
         }
     }
 
-    if let Some(super_name) = super_to_init {
-        ensure_class_initialized(vm, &super_name)?;
-    }
+    for (desc, found_clinit) in chain.into_iter().rev() {
+        if let Some((clinit_dex, proto, code)) = found_clinit {
+            if let Err(inner) = execute_method(vm, &clinit_dex, &desc, "<clinit>", &proto, &code, &[]) {
+                let cause_id = vm.caught_exception.unwrap_or(0);
+                let mut fields = crate::fast_hash::FastHashMap::default();
+                if cause_id != 0 {
+                    fields.insert("cause".to_string(), cause_id);
+                    fields.insert("exception".to_string(), cause_id);
+                }
 
-    if let Some((clinit_dex, proto, code)) = found_clinit {
-        if let Err(inner) = execute_method(vm, &clinit_dex, desc.as_ref(), "<clinit>", &proto, &code, &[]) {
-            let cause_id = vm.caught_exception.unwrap_or(0);
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            if cause_id != 0 {
-                fields.insert("cause".to_string(), cause_id);
-                fields.insert("exception".to_string(), cause_id);
+                let msg_id = vm.heap.alloc_string(&inner);
+                fields.insert("detailMessage".to_string(), msg_id);
+                let ex_id = vm.heap.alloc(DalvikObject::Instance {
+                    class_name: crate::vm::intern_class_name("Ljava/lang/ExceptionInInitializerError;"),
+                    fields: fields.into(),
+                });
+
+                vm.record_exception_trace(ex_id);
+                vm.caught_exception = Some(ex_id);
+                return Err(vm.format_exception(ex_id));
             }
-
-            let msg_id = vm.heap.alloc_string(&inner);
-            fields.insert("detailMessage".to_string(), msg_id);
-            let ex_id = vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/lang/ExceptionInInitializerError;"),
-                fields: fields.into(),
-            });
-
-            vm.record_exception_trace(ex_id);
-            vm.caught_exception = Some(ex_id);
-            return Err(vm.format_exception(ex_id));
         }
     }
 
@@ -327,14 +340,29 @@ pub fn invoke_instance_method_sig(
         return Ok(args.first().copied().unwrap_or(0) as u64);
     }
     if &*class_name == "Ljava/util/function/Function$AndThen;" && method_name == "apply" {
+        // A guest-built andThen cycle or very deep chain recurses on the
+        // host stack; cap it with a catchable StackOverflowError.
+        thread_local! {
+            static AND_THEN_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        let depth = AND_THEN_DEPTH.with(|cell| cell.get());
+        if depth >= 256 {
+            let ex_id = new_exception_id(vm, "Ljava/lang/StackOverflowError;", "Function.andThen chain too deep");
+            vm.caught_exception = Some(ex_id);
+            return Err("java.lang.StackOverflowError: Function.andThen chain too deep".to_string());
+        }
+
         let (first_id, after_id) = if let Some(crate::vm::DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
             (fields.get("first").copied().unwrap_or(0), fields.get("after").copied().unwrap_or(0))
         } else {
             (0, 0)
         };
         let arg0 = args.first().copied().unwrap_or(0);
-        let mid = invoke_instance_method(vm, first_id, "apply", &[arg0])?;
-        return invoke_instance_method(vm, after_id, "apply", &[mid as u32]);
+        AND_THEN_DEPTH.with(|cell| cell.set(depth + 1));
+        let result = invoke_instance_method(vm, first_id, "apply", &[arg0])
+            .and_then(|mid| invoke_instance_method(vm, after_id, "apply", &[mid as u32]));
+        AND_THEN_DEPTH.with(|cell| cell.set(depth));
+        return result;
     }
 
     let mut full_args_buf = [0u32; 16];
@@ -423,7 +451,12 @@ pub fn invoke_instance_method_sig(
     let mut found: Option<(usize, &'static str, crate::dex::ProtoId, Arc<crate::dex::CodeItem>)> = None;
     let mut name_matches = 0;
     let mut curr_class = Some(class_name);
+    let mut visited_classes: Vec<&str> = Vec::new();
     while let Some(cname) = curr_class {
+        if visited_classes.contains(&cname) {
+            break;
+        }
+        visited_classes.push(cname);
         let mut next_super = None;
         for (di, dex) in vm.dex_files.iter().enumerate() {
             if let Some(def) = dex.find_class(&cname) {
@@ -492,7 +525,12 @@ pub fn invoke_instance_method_sig(
         None => {
             let mut cur = Some(class_name);
             let mut first = true;
+            let mut visited_native: Vec<&str> = Vec::new();
             while let Some(cname) = cur {
+                if visited_native.contains(&cname) {
+                    break;
+                }
+                visited_native.push(cname);
                 if crate::native::is_native_class(&cname) {
                     let clean = crate::native::common::clean_class_name(&cname);
 
@@ -4453,8 +4491,11 @@ fn is_exception_subclass(ex: &str, target: &str) -> bool {
 }
 
 fn array_element_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
-    if actual.starts_with('[') && target.starts_with('[') {
-        return array_element_compatible(vm, &actual[1..], &target[1..]);
+    let mut actual = actual;
+    let mut target = target;
+    while actual.starts_with('[') && target.starts_with('[') {
+        actual = &actual[1..];
+        target = &target[1..];
     }
     if actual.starts_with('[') {
         return target == "Ljava/lang/Object;" || target == "Ljava/lang/Cloneable;" || target == "Ljava/io/Serializable;";

@@ -5827,8 +5827,13 @@ impl Vm {
         self.compute_class_field_layout(&desc);
 
         let mut current = desc.clone();
+        let mut visited = std::collections::HashSet::new();
 
         loop {
+            if !visited.insert(current.clone()) {
+                return None;
+            }
+
             let key = format!("{}#{}", current, field_name);
 
             if let Some(slot) = self.class_field_layouts.get(&desc).and_then(|m| m.get(&key).copied()) {
@@ -5880,72 +5885,100 @@ impl Vm {
             return;
         }
 
-        let mut superclass_name = None;
-        let mut declared_fields = Vec::new();
-
-        for dex in &self.dex_files {
-            if let Some(def) = dex.find_class(class_name) {
-                if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
-                    if let Some(sname) = dex.get_type_name(def.superclass_idx) {
-                        superclass_name = Some(sname.to_string());
-                    }
-                }
-                for f in &def.instance_fields {
-                    if let Some((_, ftype, name)) = dex.get_field(f.field_idx) {
-                        declared_fields.push((name.to_string(), matches!(ftype, "J" | "D")));
-                    }
-                }
-
+        // Collect the superclass chain iteratively: a hierarchy cycle
+        // (A extends B extends A) or a deep chain must not recurse on the
+        // host stack. Layouts are then built superclass-first; in a cycle
+        // the first class built simply has no inherited base yet.
+        let mut chain: Vec<(String, Option<String>, Vec<(String, bool)>)> = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+        let mut current = class_name.to_string();
+        loop {
+            if current == "Ljava/lang/Object;" || self.class_field_layouts.contains_key(&current) || !visited.insert(current.clone()) {
                 break;
             }
-        }
 
-        let mut slot_map = FastHashMap::default();
-        let mut slot_names: Vec<&'static str> = Vec::new();
-        let mut current_slot = 0u32;
+            let mut superclass_name = None;
+            let mut declared_fields = Vec::new();
+            for dex in &self.dex_files {
+                if let Some(def) = dex.find_class(&current) {
+                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
+                        if let Some(sname) = dex.get_type_name(def.superclass_idx) {
+                            superclass_name = Some(sname.to_string());
+                        }
+                    }
+                    for f in &def.instance_fields {
+                        if let Some((_, ftype, name)) = dex.get_field(f.field_idx) {
+                            declared_fields.push((name.to_string(), matches!(ftype, "J" | "D")));
+                        }
+                    }
 
-        if let Some(sname) = superclass_name {
-            if sname != "Ljava/lang/Object;" {
-                self.compute_class_field_layout(&sname);
-                if let Some(super_map) = self.class_field_layouts.get(&sname) {
-                    slot_map = super_map.clone();
+                    break;
                 }
-                if let Some(super_names) = self.class_slot_names.get(&sname) {
-                    slot_names = super_names.clone();
-                }
-                if let Some(&super_count) = self.class_instance_field_counts.get(&sname) {
-                    current_slot = super_count as u32;
-                }
+            }
+
+            let next = match &superclass_name {
+                Some(sname) if sname != "Ljava/lang/Object;" => Some(sname.clone()),
+                _ => None,
+            };
+            chain.push((current, superclass_name, declared_fields));
+
+            match next {
+                Some(sname) => current = sname,
+                None => break,
             }
         }
 
-        for (fname, is_wide) in declared_fields {
-            let key = format!("{}#{}", class_name, fname);
-            if !slot_map.contains_key(&key) {
-                slot_map.insert(key, current_slot);
-                let width = if is_wide { 2 } else { 1 };
-                if slot_names.len() <= (current_slot + width - 1) as usize {
-                    slot_names.resize((current_slot + width) as usize, "");
-                }
-                slot_names[current_slot as usize] = intern_string(fname.as_str());
-                if is_wide {
-                    slot_names[(current_slot + 1) as usize] = intern_string(&format!("{}_high", fname));
-                }
-                current_slot += width;
+        for (name, superclass_name, declared_fields) in chain.into_iter().rev() {
+            if self.class_field_layouts.contains_key(&name) {
+                continue;
             }
-        }
 
-        let total_slots = current_slot as usize;
-        let mut name_slots = FastHashMap::default();
-        for (slot, name) in slot_names.iter().enumerate() {
-            if !name.is_empty() {
-                name_slots.insert(Box::from(name.as_ref()), slot as u32);
+            let mut slot_map = FastHashMap::default();
+            let mut slot_names: Vec<&'static str> = Vec::new();
+            let mut current_slot = 0u32;
+
+            if let Some(sname) = &superclass_name {
+                if sname != "Ljava/lang/Object;" {
+                    if let Some(super_map) = self.class_field_layouts.get(sname) {
+                        slot_map = super_map.clone();
+                    }
+                    if let Some(super_names) = self.class_slot_names.get(sname) {
+                        slot_names = super_names.clone();
+                    }
+                    if let Some(&super_count) = self.class_instance_field_counts.get(sname) {
+                        current_slot = super_count as u32;
+                    }
+                }
             }
+
+            for (fname, is_wide) in declared_fields {
+                let key = format!("{}#{}", name, fname);
+                if !slot_map.contains_key(&key) {
+                    slot_map.insert(key, current_slot);
+                    let width = if is_wide { 2 } else { 1 };
+                    if slot_names.len() <= (current_slot + width - 1) as usize {
+                        slot_names.resize((current_slot + width) as usize, "");
+                    }
+                    slot_names[current_slot as usize] = intern_string(fname.as_str());
+                    if is_wide {
+                        slot_names[(current_slot + 1) as usize] = intern_string(&format!("{}_high", fname));
+                    }
+                    current_slot += width;
+                }
+            }
+
+            let total_slots = current_slot as usize;
+            let mut name_slots = FastHashMap::default();
+            for (slot, slot_name) in slot_names.iter().enumerate() {
+                if !slot_name.is_empty() {
+                    name_slots.insert(Box::from(slot_name.as_ref()), slot as u32);
+                }
+            }
+            self.class_layouts.insert(name.clone(), Box::leak(Box::new(FieldLayout::new(name_slots, intern_class_id(&name), total_slots))));
+            self.class_field_layouts.insert(name.clone(), slot_map);
+            self.class_slot_names.insert(name.clone(), slot_names);
+            self.class_instance_field_counts.insert(name, total_slots);
         }
-        self.class_layouts.insert(class_name.to_string(), Box::leak(Box::new(FieldLayout::new(name_slots, intern_class_id(class_name), total_slots))));
-        self.class_field_layouts.insert(class_name.to_string(), slot_map);
-        self.class_slot_names.insert(class_name.to_string(), slot_names);
-        self.class_instance_field_counts.insert(class_name.to_string(), total_slots);
     }
 
     pub fn find_static_field_declaring_class(&self, class_name: &str, field_name: &str) -> Option<String> {
