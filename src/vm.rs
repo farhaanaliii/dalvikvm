@@ -371,6 +371,8 @@ impl Bucket {
     }
 }
 
+pub const BUCKET_DEFER_MAX: usize = 16;
+
 #[derive(Debug, Clone, Default)]
 pub struct CollState {
     pub kind: CollKind,
@@ -408,9 +410,12 @@ impl CollState {
 
     pub fn rebuild_buckets(&mut self) {
         self.buckets.clear();
+        if self.entry_hashes.len() <= BUCKET_DEFER_MAX {
+            return;
+        }
         for idx in 0..self.entry_hashes.len() {
             let hash = self.entry_hashes[idx];
-            self.bucket_push(hash, idx);
+            self.bucket_insert(hash, idx);
         }
     }
 
@@ -422,12 +427,24 @@ impl CollState {
         }
     }
 
-    fn bucket_push(&mut self, hash: u32, idx: usize) {
+    fn bucket_insert(&mut self, hash: u32, idx: usize) {
         match self.buckets.get_mut(&hash) {
             Some(bucket) => bucket.push(idx),
             None => {
                 self.buckets.insert(hash, Bucket::One(idx));
             }
+        }
+    }
+
+    fn bucket_push(&mut self, hash: u32, idx: usize) {
+        if !self.buckets.is_empty() {
+            self.bucket_insert(hash, idx);
+        } else if idx >= BUCKET_DEFER_MAX {
+            for prev in 0..self.entry_hashes.len() {
+                let prev_hash = self.entry_hashes[prev];
+                self.bucket_insert(prev_hash, prev);
+            }
+            self.bucket_insert(hash, idx);
         }
     }
 }
@@ -2367,6 +2384,18 @@ impl CollState {
     }
 
     fn map_get_index_hashed(&self, vm: &mut Vm, key: u32, hash: u32) -> Option<usize> {
+        if self.buckets.is_empty() {
+            for (idx, &entry_hash) in self.entry_hashes.iter().enumerate() {
+                if entry_hash == hash {
+                    if let Some(&k) = self.keys.get(idx) {
+                        if self.map_keys_equal(vm, k, key) {
+                            return Some(idx);
+                        }
+                    }
+                }
+            }
+            return None;
+        }
         if let Some(bucket) = self.buckets.get(&hash) {
             let (first, rest) = match bucket {
                 Bucket::Empty => return None,
@@ -2572,6 +2601,18 @@ impl CollState {
     }
 
     fn set_get_index_hashed(&self, vm: &mut Vm, elem: u32, hash: u32) -> Option<usize> {
+        if self.buckets.is_empty() {
+            for (idx, &entry_hash) in self.entry_hashes.iter().enumerate() {
+                if entry_hash == hash {
+                    if let Some(&item) = self.elems.get(idx) {
+                        if self.set_elems_equal(vm, item, elem) {
+                            return Some(idx);
+                        }
+                    }
+                }
+            }
+            return None;
+        }
         if let Some(bucket) = self.buckets.get(&hash) {
             let (first, rest) = match bucket {
                 Bucket::Empty => return None,
@@ -4129,17 +4170,42 @@ impl Vm {
         if coll.entry_hashes.len() != entries.len() {
             return None;
         }
-        let bucket = match coll.buckets.get(&hash) {
-            Some(bucket) => bucket,
-            None => return Some(None),
-        };
-        let (first, rest) = match bucket {
-            Bucket::Empty => return Some(None),
-            Bucket::One(idx) => (*idx, &[][..]),
-            Bucket::Many(idxs) => (idxs[0], &idxs[1..]),
+        let mut deferred_idx = 0usize;
+        let (first, rest): (Option<usize>, &[usize]) = if coll.buckets.is_empty() {
+            (None, &[][..])
+        } else {
+            match coll.buckets.get(&hash) {
+                Some(Bucket::Empty) | None => return Some(None),
+                Some(Bucket::One(idx)) => (Some(*idx), &[][..]),
+                Some(Bucket::Many(idxs)) => (Some(idxs[0]), &idxs[1..]),
+            }
         };
         let mut key_str: Option<Option<&str>> = None;
-        for idx in std::iter::once(first).chain(rest.iter().copied()) {
+        loop {
+            let idx = if coll.buckets.is_empty() {
+                let mut found = None;
+                while deferred_idx < coll.entry_hashes.len() {
+                    let candidate_idx = deferred_idx;
+                    deferred_idx += 1;
+                    if coll.entry_hashes[candidate_idx] == hash {
+                        found = Some(candidate_idx);
+                        break;
+                    }
+                }
+                match found {
+                    Some(idx) => idx,
+                    None => break,
+                }
+            } else if deferred_idx == 0 {
+                deferred_idx = 1;
+                first.unwrap()
+            } else if deferred_idx - 1 < rest.len() {
+                let idx = rest[deferred_idx - 1];
+                deferred_idx += 1;
+                idx
+            } else {
+                break;
+            };
             let candidate = entries[idx];
             if candidate == key_id {
                 return Some(Some(idx));
