@@ -4122,6 +4122,19 @@ impl Vm {
         }
     }
 
+    // Guest monitor-enter opcode path. The unchecked monitor_enter
+    // stays for internal callers whose target is known live and
+    // non-null (synchronized methods, wait reacquire); bytecode can
+    // present null or a forged id, and Java throws for both.
+    pub fn monitor_enter_checked(&mut self, id: ObjectId) -> Result<(), (&'static str, &'static str)> {
+        if id == 0 || self.heap.get(id).is_none() {
+            return Err(("Ljava/lang/NullPointerException;", "monitor-enter on null"));
+        }
+
+        self.monitor_enter(id);
+        Ok(())
+    }
+
     pub fn monitor_hold_count(&self, id: ObjectId) -> u32 {
         let key = crate::threading::thread_key();
         match self.monitors.get(&id) {
@@ -4144,6 +4157,25 @@ impl Vm {
                 }
             }
         }
+    }
+
+    // Guest monitor-exit opcode path: null throws
+    // NullPointerException and exiting a monitor the current thread
+    // does not own (never entered, already exited, or owned by
+    // another thread) throws IllegalMonitorStateException, matching
+    // the JVM. Without this, crafted dex could silently drop or
+    // probe another thread's lock state.
+    pub fn monitor_exit_checked(&mut self, id: ObjectId) -> Result<(), (&'static str, &'static str)> {
+        if id == 0 || self.heap.get(id).is_none() {
+            return Err(("Ljava/lang/NullPointerException;", "monitor-exit on null"));
+        }
+
+        if self.monitor_hold_count(id) == 0 {
+            return Err(("Ljava/lang/IllegalMonitorStateException;", "current thread is not owner"));
+        }
+
+        self.monitor_exit(id);
+        Ok(())
     }
 
     pub fn release_monitors(&mut self) -> Vec<(ObjectId, u32)> {

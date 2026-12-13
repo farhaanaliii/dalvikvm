@@ -801,8 +801,16 @@ fn execute_method_internal(
                     frame.set_reg(insn.va, if obj_id != 0 { obj_id } else { const_class_cold(vm, dex, idx, insn.index)? });
                 }
 
-                Opcode::MonitorEnter => vm.monitor_enter(frame.get_reg(insn.va)),
-                Opcode::MonitorExit => vm.monitor_exit(frame.get_reg(insn.va)),
+                Opcode::MonitorEnter => {
+                    if let Err((desc, msg)) = vm.monitor_enter_checked(frame.get_reg(insn.va)) {
+                        throw_catchable!(desc, msg);
+                    }
+                }
+                Opcode::MonitorExit => {
+                    if let Err((desc, msg)) = vm.monitor_exit_checked(frame.get_reg(insn.va)) {
+                        throw_catchable!(desc, msg);
+                    }
+                }
 
                 Opcode::CheckCast => {
                     let obj_id = frame.get_reg(insn.va);
@@ -4449,6 +4457,7 @@ fn is_exception_subclass(ex: &str, target: &str) -> bool {
             | "java.lang.NegativeArraySizeException"
             | "java.lang.NumberFormatException"
             | "java.lang.UnsupportedOperationException"
+            | "java.lang.IllegalMonitorStateException"
             | "java.util.NoSuchElementException"
             | "java.util.ConcurrentModificationException"
             | "java.security.InvalidParameterException"
