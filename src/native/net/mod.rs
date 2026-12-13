@@ -551,9 +551,20 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
     Err(format!("java.io.IOException: Unsupported protocol: {}", protocol))
 }
 
+fn java_ip_string(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => v6.segments().iter().map(|seg| format!("{:x}", seg)).collect::<Vec<_>>().join(":"),
+    }
+}
+
 fn alloc_inet_address(vm: &mut Vm, host: &str, ip: IpAddr) -> u32 {
-    let host_str_id = vm.heap.alloc_string(host);
-    let ip_str = ip.to_string();
+    let ip = match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        IpAddr::V4(_) => ip,
+    };
+    let host_str_id = if host.is_empty() { 0 } else { vm.heap.alloc_string(host) };
+    let ip_str = java_ip_string(ip);
     let ip_str_id = vm.heap.alloc_string(&ip_str);
     let raw_bytes: Vec<i8> = match ip {
         IpAddr::V4(v4) => to_i8_vec(&v4.octets()),
@@ -585,76 +596,168 @@ fn alloc_inet_address(vm: &mut Vm, host: &str, ip: IpAddr) -> u32 {
     })
 }
 
+fn inet_ip(ctx: &NativeContext, this_id: u32) -> Option<IpAddr> {
+    let addr_id = match ctx.vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("address").copied().unwrap_or(0),
+        _ => return None,
+    };
+    let octets = match ctx.vm.heap.get(addr_id) {
+        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => to_u8_vec(b),
+        _ => return None,
+    };
+    match octets.len() {
+        4 => Some(IpAddr::V4(Ipv4Addr::new(octets[0], octets[1], octets[2], octets[3]))),
+        16 => {
+            let mut arr = [0u8; 16];
+            arr.copy_from_slice(&octets);
+            let v6 = Ipv6Addr::from(arr);
+            Some(v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4))
+        }
+        _ => None,
+    }
+}
+
+fn parse_ipv4_literal(host: &str) -> Option<Result<Ipv4Addr, ()>> {
+    if host.is_empty() || !host.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.len() > 4 || parts.iter().any(|part| part.is_empty() || part.len() > 10) {
+        return Some(Err(()));
+    }
+    let mut values = Vec::new();
+    for part in &parts {
+        match part.parse::<u64>() {
+            Ok(value) => values.push(value),
+            Err(_) => return Some(Err(())),
+        }
+    }
+    let last_limit = 1u64 << (8 * (5 - values.len()));
+    if values[..values.len() - 1].iter().any(|&value| value > 255) || values[values.len() - 1] >= last_limit {
+        return Some(Err(()));
+    }
+    let mut octets = [0u8; 4];
+    for (i, &value) in values[..values.len() - 1].iter().enumerate() {
+        octets[i] = value as u8;
+    }
+    let last = values[values.len() - 1];
+    let tail = 4 - (values.len() - 1);
+    for i in 0..tail {
+        octets[values.len() - 1 + i] = (last >> (8 * (tail - 1 - i))) as u8;
+    }
+    Some(Ok(Ipv4Addr::from(octets)))
+}
+
+fn resolve_host(host: &str) -> Result<Vec<IpAddr>, String> {
+    if host.is_empty() || host == "localhost" {
+        return Ok(vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))]);
+    }
+    if let Some(literal) = parse_ipv4_literal(host) {
+        return literal.map(|v4| vec![IpAddr::V4(v4)]).map_err(|_| format!("java.net.UnknownHostException: {}", host));
+    }
+    let bare = host.split('%').next().unwrap_or(host);
+    if let Ok(parsed) = bare.parse::<IpAddr>() {
+        if host.contains('%') && !matches!(parsed, IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) == 0xfe80 || v6.is_multicast()) {
+            return Err(format!("java.net.UnknownHostException: {}", host));
+        }
+        return Ok(vec![parsed]);
+    }
+    if host.contains(':') {
+        return Err(format!("java.net.UnknownHostException: {}", host));
+    }
+    match format!("{}:0", host).to_socket_addrs() {
+        Ok(iter) => {
+            let mut ips: Vec<IpAddr> = Vec::new();
+            for sa in iter {
+                if !ips.contains(&sa.ip()) {
+                    ips.push(sa.ip());
+                }
+            }
+            if ips.is_empty() {
+                Err(format!("java.net.UnknownHostException: {}", host))
+            } else {
+                Ok(ips)
+            }
+        }
+        Err(_) => Err(format!("java.net.UnknownHostException: {}", host)),
+    }
+}
+
+fn inet_check(ip: IpAddr, method: &str) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            match method {
+                "isAnyLocalAddress" => v4.is_unspecified(),
+                "isLoopbackAddress" => v4.is_loopback(),
+                "isLinkLocalAddress" => v4.is_link_local(),
+                "isSiteLocalAddress" => v4.is_private(),
+                "isMulticastAddress" => v4.is_multicast(),
+                "isMCNodeLocal" => false,
+                "isMCLinkLocal" => o[0] == 224 && o[1] == 0 && o[2] == 0,
+                "isMCSiteLocal" => o[0] == 239 && o[1] == 255,
+                "isMCOrgLocal" => o[0] == 239 && (192..=195).contains(&o[1]),
+                "isMCGlobal" => v4.is_multicast() && o[0] != 239 && !(o[0] == 224 && o[1] == 0 && o[2] == 0),
+                _ => false,
+            }
+        }
+        IpAddr::V6(v6) => {
+            let seg = v6.segments();
+            let scope = (seg[0] & 0x000f) as u8;
+            match method {
+                "isAnyLocalAddress" => v6.is_unspecified(),
+                "isLoopbackAddress" => v6.is_loopback(),
+                "isLinkLocalAddress" => (seg[0] & 0xffc0) == 0xfe80,
+                "isSiteLocalAddress" => (seg[0] & 0xffc0) == 0xfec0,
+                "isMulticastAddress" => v6.is_multicast(),
+                "isMCNodeLocal" => v6.is_multicast() && scope == 1,
+                "isMCLinkLocal" => v6.is_multicast() && scope == 2,
+                "isMCSiteLocal" => v6.is_multicast() && scope == 5,
+                "isMCOrgLocal" => v6.is_multicast() && scope == 8,
+                "isMCGlobal" => v6.is_multicast() && scope == 0x0e,
+                _ => false,
+            }
+        }
+    }
+}
+
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     let clean = crate::native::common::clean_class_name(ctx.class);
     match (clean, ctx.method) {
         ("java/net/InetAddress", "getByName")
         | ("java/net/Inet4Address", "getByName")
         | ("java/net/Inet6Address", "getByName") => {
-            let host_id = ctx.arg(0);
-            if host_id == 0 {
-                return Some(Err("java.lang.NullPointerException".to_string()));
-            }
-
-            let host = ctx.string_arg(0);
-            if host.contains("invalid") {
-                return Some(Err(format!("java.net.UnknownHostException: {}", host)));
-            }
-
-            let ip = if host.is_empty() || host == "localhost" {
-                IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))
-            } else if let Ok(parsed) = host.parse::<IpAddr>() {
-                parsed
-            } else {
-                let addr_str = format!("{}:0", host);
-                let addrs = addr_str.to_socket_addrs();
-
-                match addrs {
-                    Ok(mut iter) => match iter.next() {
-                        Some(sa) => sa.ip(),
-                        None => return Some(Err(format!("java.net.UnknownHostException: {}", host))),
-                    },
-
-                    Err(_) => return Some(Err(format!("java.net.UnknownHostException: {}", host))),
-                }
+            let host = if ctx.arg(0) == 0 { String::new() } else { ctx.string_arg(0) };
+            let ip = match resolve_host(&host) {
+                Ok(ips) => ips[0],
+                Err(e) => return Some(Err(e)),
             };
-
-            let id = alloc_inet_address(ctx.vm, &host, ip);
+            let name = if host.is_empty() { "localhost" } else { &host };
+            let id = alloc_inet_address(ctx.vm, name, ip);
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/net/InetAddress", "getAllByName") => {
-            let host = ctx.string_arg(0);
-            if host.contains("invalid") {
-                return Some(Err(format!("java.net.UnknownHostException: {}", host)));
-            }
-
-            let ip = if host.is_empty() || host == "localhost" {
-                IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))
-            } else if let Ok(parsed) = host.parse::<IpAddr>() {
-                parsed
-            } else {
-                let addr_str = format!("{}:0", host);
-                match addr_str.to_socket_addrs() {
-                    Ok(mut iter) => match iter.next() {
-                        Some(sa) => sa.ip(),
-                        None => return Some(Err(format!("java.net.UnknownHostException: {}", host))),
-                    },
-
-                    Err(_) => return Some(Err(format!("java.net.UnknownHostException: {}", host))),
-                }
+        ("java/net/InetAddress", "getAllByName")
+        | ("java/net/Inet4Address", "getAllByName")
+        | ("java/net/Inet6Address", "getAllByName") => {
+            let host = if ctx.arg(0) == 0 { String::new() } else { ctx.string_arg(0) };
+            let ips = match resolve_host(&host) {
+                Ok(ips) => ips,
+                Err(e) => return Some(Err(e)),
             };
-
-            let elem_id = alloc_inet_address(ctx.vm, &host, ip);
+            let name = if host.is_empty() { "localhost" } else { &host };
+            let ids: Vec<u32> = ips.iter().map(|&ip| alloc_inet_address(ctx.vm, name, ip)).collect();
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("Ljava/net/InetAddress;"),
-                data: ArrayData::Object(vec![elem_id]),
+                data: ArrayData::Object(ids),
             });
 
             Some(ctx.ok_val(arr_id as u64))
         }
 
-        ("java/net/InetAddress", "getByAddress") => {
+        ("java/net/InetAddress", "getByAddress")
+        | ("java/net/Inet4Address", "getByAddress")
+        | ("java/net/Inet6Address", "getByAddress") => {
             let (host, addr_id) = if ctx.args.len() > 1 {
                 (ctx.string_arg(0), ctx.arg(1))
             } else {
@@ -676,13 +779,26 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.net.UnknownHostException: addr is of illegal length".to_string()));
             };
 
-            let h = if host.is_empty() { ip.to_string() } else { host };
+            let h = host;
             let id = alloc_inet_address(ctx.vm, &h, ip);
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/net/InetAddress", "getLocalHost") | ("java/net/InetAddress", "getLoopbackAddress") => {
+        ("java/net/InetAddress", "getLoopbackAddress")
+        | ("java/net/Inet4Address", "getLoopbackAddress")
+        | ("java/net/Inet6Address", "getLoopbackAddress") => {
             let id = alloc_inet_address(ctx.vm, "localhost", IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)));
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("java/net/InetAddress", "getLocalHost")
+        | ("java/net/Inet4Address", "getLocalHost")
+        | ("java/net/Inet6Address", "getLocalHost") => {
+            let hostname = std::env::var("HOSTNAME").ok().filter(|h| !h.is_empty())
+                .or_else(|| std::fs::read_to_string("/etc/hostname").ok().map(|h| h.trim().to_string()).filter(|h| !h.is_empty()))
+                .unwrap_or_else(|| "localhost".to_string());
+            let ip = resolve_host(&hostname).map(|ips| ips[0]).unwrap_or(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)));
+            let id = alloc_inet_address(ctx.vm, &hostname, ip);
             Some(ctx.ok_val(id as u64))
         }
 
@@ -690,27 +806,36 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/net/Inet4Address", "getHostAddress")
         | ("java/net/Inet6Address", "getHostAddress") => {
             let this_id = ctx.this();
-            let ip_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("ip").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(ip_id as u64))
+            match inet_ip(ctx, this_id) {
+                Some(ip) => {
+                    let id = ctx.vm.heap.alloc_string(&java_ip_string(ip));
+                    Some(ctx.ok_val(id as u64))
+                }
+                None => Some(ctx.ok_val(0)),
+            }
         }
 
         ("java/net/InetAddress", "getHostName")
         | ("java/net/InetAddress", "getCanonicalHostName")
         | ("java/net/Inet4Address", "getHostName")
-        | ("java/net/Inet6Address", "getHostName") => {
+        | ("java/net/Inet6Address", "getHostName")
+        | ("java/net/Inet4Address", "getCanonicalHostName")
+        | ("java/net/Inet6Address", "getCanonicalHostName") => {
             let this_id = ctx.this();
             let host_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("hostName").copied().or_else(|| fields.get("ip").copied()).unwrap_or(0)
-                }
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("hostName").copied().unwrap_or(0),
                 _ => 0,
             };
-
-            Some(ctx.ok_val(host_id as u64))
+            if host_id != 0 {
+                return Some(ctx.ok_val(host_id as u64));
+            }
+            match inet_ip(ctx, this_id) {
+                Some(ip) => {
+                    let id = ctx.vm.heap.alloc_string(&java_ip_string(ip));
+                    Some(ctx.ok_val(id as u64))
+                }
+                None => Some(ctx.ok_val(0)),
+            }
         }
 
         ("java/net/InetAddress", "getAddress")
@@ -721,46 +846,67 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("address").copied().unwrap_or(0),
                 _ => 0,
             };
-
-            Some(ctx.ok_val(addr_id as u64))
-        }
-
-        ("java/net/InetAddress", "isLoopbackAddress")
-        | ("java/net/Inet4Address", "isLoopbackAddress")
-        | ("java/net/Inet6Address", "isLoopbackAddress") => {
-            let this_id = ctx.this();
-            let is_lb = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let ip_id = fields.get("ip").copied().unwrap_or(0);
-                    let ip_str = ctx.vm.heap.get_string(ip_id).unwrap_or("");
-
-                    ip_str == "127.0.0.1" || ip_str == "::1" || ip_str.starts_with("127.")
+            let copy_id = match ctx.vm.heap.get(addr_id) {
+                Some(DalvikObject::Array { element_type, data: ArrayData::Byte(b) }) => {
+                    let element_type = *element_type;
+                    let bytes = b.clone();
+                    ctx.vm.heap.alloc(DalvikObject::Array { element_type, data: ArrayData::Byte(bytes) })
                 }
-                _ => false,
+                _ => addr_id,
             };
 
-            Some(ctx.ok_bool(is_lb))
+            Some(ctx.ok_val(copy_id as u64))
+        }
+
+        ("java/net/InetAddress", "isAnyLocalAddress")
+        | ("java/net/Inet4Address", "isAnyLocalAddress")
+        | ("java/net/Inet6Address", "isAnyLocalAddress")
+        | ("java/net/InetAddress", "isLoopbackAddress")
+        | ("java/net/Inet4Address", "isLoopbackAddress")
+        | ("java/net/Inet6Address", "isLoopbackAddress")
+        | ("java/net/InetAddress", "isLinkLocalAddress")
+        | ("java/net/Inet4Address", "isLinkLocalAddress")
+        | ("java/net/Inet6Address", "isLinkLocalAddress")
+        | ("java/net/InetAddress", "isSiteLocalAddress")
+        | ("java/net/Inet4Address", "isSiteLocalAddress")
+        | ("java/net/Inet6Address", "isSiteLocalAddress")
+        | ("java/net/InetAddress", "isMulticastAddress")
+        | ("java/net/Inet4Address", "isMulticastAddress")
+        | ("java/net/Inet6Address", "isMulticastAddress")
+        | ("java/net/InetAddress", "isMCNodeLocal")
+        | ("java/net/Inet4Address", "isMCNodeLocal")
+        | ("java/net/Inet6Address", "isMCNodeLocal")
+        | ("java/net/InetAddress", "isMCLinkLocal")
+        | ("java/net/Inet4Address", "isMCLinkLocal")
+        | ("java/net/Inet6Address", "isMCLinkLocal")
+        | ("java/net/InetAddress", "isMCSiteLocal")
+        | ("java/net/Inet4Address", "isMCSiteLocal")
+        | ("java/net/Inet6Address", "isMCSiteLocal")
+        | ("java/net/InetAddress", "isMCOrgLocal")
+        | ("java/net/Inet4Address", "isMCOrgLocal")
+        | ("java/net/Inet6Address", "isMCOrgLocal")
+        | ("java/net/InetAddress", "isMCGlobal")
+        | ("java/net/Inet4Address", "isMCGlobal")
+        | ("java/net/Inet6Address", "isMCGlobal") => {
+            let this_id = ctx.this();
+            let result = inet_ip(ctx, this_id).map_or(false, |ip| inet_check(ip, ctx.method));
+            Some(ctx.ok_bool(result))
         }
 
         ("java/net/InetAddress", "toString")
         | ("java/net/Inet4Address", "toString")
         | ("java/net/Inet6Address", "toString") => {
             let this_id = ctx.this();
-            let (h, ip) = match ctx.vm.heap.get(this_id) {
+            let h = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     let h_id = fields.get("hostName").copied().unwrap_or(0);
-                    let ip_id = fields.get("ip").copied().unwrap_or(0);
-
-                    (
-                        ctx.vm.heap.get_string(h_id).unwrap_or("").to_string(),
-                        ctx.vm.heap.get_string(ip_id).unwrap_or("").to_string(),
-                    )
+                    ctx.vm.heap.get_string(h_id).unwrap_or("").to_string()
                 }
-                _ => (String::new(), String::new()),
+                _ => String::new(),
             };
-
-            let s = format!("{}/{}", h, ip);
-            let id = ctx.vm.heap.alloc_string(&s);
+            let ip = inet_ip(ctx, this_id).map_or(String::new(), java_ip_string);
+            let text = format!("{}/{}", h, ip);
+            let id = ctx.vm.heap.alloc_string(&text);
             Some(ctx.ok_val(id as u64))
         }
 
@@ -769,40 +915,51 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/net/Inet6Address", "equals") => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
-
             if this_id == other_id {
                 return Some(ctx.ok_bool(true));
             }
-
             if other_id == 0 {
                 return Some(ctx.ok_bool(false));
             }
-
-            let get_ip = |id: u32| match ctx.vm.heap.get(id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("ip").and_then(|&iid| ctx.vm.heap.get_string(iid)).unwrap_or("").to_string()
-                }
-                _ => String::new(),
+            let other_is_inet = match ctx.vm.heap.get(other_id) {
+                Some(DalvikObject::Instance { class_name, .. }) => matches!(&**class_name, "Ljava/net/InetAddress;" | "Ljava/net/Inet4Address;" | "Ljava/net/Inet6Address;"),
+                _ => false,
             };
-
-            let ip1 = get_ip(this_id);
-            let ip2 = get_ip(other_id);
-            Some(ctx.ok_bool(!ip1.is_empty() && ip1 == ip2))
+            if !other_is_inet {
+                return Some(ctx.ok_bool(false));
+            }
+            let ip1 = inet_ip(ctx, this_id);
+            let ip2 = inet_ip(ctx, other_id);
+            Some(ctx.ok_bool(ip1.is_some() && ip1 == ip2))
         }
 
         ("java/net/InetAddress", "hashCode")
         | ("java/net/Inet4Address", "hashCode")
         | ("java/net/Inet6Address", "hashCode") => {
             let this_id = ctx.this();
-            let ip_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("ip").copied().unwrap_or(0),
-                _ => 0,
+            let h = match inet_ip(ctx, this_id) {
+                Some(IpAddr::V4(v4)) => u32::from(v4),
+                Some(IpAddr::V6(v6)) => v6.octets().chunks(4).fold(0u32, |acc, chunk| {
+                    acc.wrapping_add(u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                }),
+                None => 0,
             };
-
-            let ip_str = ctx.vm.heap.get_string(ip_id).unwrap_or("");
-            let h = ip_str.bytes().fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
             Some(ctx.ok_val(h as u64))
         }
+
+        ("java/net/Inet6Address", "isIPv4CompatibleAddress") => {
+            let this_id = ctx.this();
+            let result = match inet_ip(ctx, this_id) {
+                Some(IpAddr::V6(v6)) => {
+                    let o = v6.octets();
+                    o[..12].iter().all(|&b| b == 0) && !v6.is_unspecified() && !v6.is_loopback()
+                }
+                _ => false,
+            };
+            Some(ctx.ok_bool(result))
+        }
+
+        ("java/net/Inet6Address", "getScopeId") => Some(ctx.ok_val(0)),
 
         ("java/net/InetSocketAddress", "<init>") => {
             let this_id = ctx.this();

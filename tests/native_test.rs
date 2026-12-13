@@ -371,10 +371,88 @@ fn test_native_inet_address() {
     assert_eq!(vm.heap.get_string(ip2_id), Some("192.168.1.100"));
 
     // UnknownHostException for invalid domain
-    let bad_host = vm.heap.alloc_string("nonexistent.invalid.domain.test123456");
+    let bad_host = vm.heap.alloc_string("256.0.0.1");
     let err = invoke_native(&mut vm, "java/net/InetAddress", "getByName", "L", None, true, &[bad_host as u32]);
     assert!(err.is_err());
     assert!(err.unwrap_err().contains("UnknownHostException"));
+}
+
+#[test]
+fn test_native_inet_address_checks() {
+    let mut vm = Vm::new();
+    let by_name = |vm: &mut Vm, host: &str| {
+        let host_id = vm.heap.alloc_string(host);
+        invoke_native(vm, "java/net/InetAddress", "getByName", "L", None, true, &[host_id as u32]).unwrap().unwrap() as u32
+    };
+    let check = |vm: &mut Vm, addr: u32, method: &str| {
+        invoke_native(vm, "java/net/InetAddress", method, "Z", None, false, &[addr]).unwrap().unwrap()
+    };
+
+    for (host, method, expected) in [
+        ("0.0.0.0", "isAnyLocalAddress", 1),
+        ("0.0.0.1", "isAnyLocalAddress", 0),
+        ("127.5.0.1", "isLoopbackAddress", 1),
+        ("169.254.1.1", "isLinkLocalAddress", 1),
+        ("10.0.0.1", "isSiteLocalAddress", 1),
+        ("172.16.0.1", "isSiteLocalAddress", 1),
+        ("172.32.0.1", "isSiteLocalAddress", 0),
+        ("192.168.1.1", "isSiteLocalAddress", 1),
+        ("100.64.0.1", "isSiteLocalAddress", 0),
+        ("224.0.0.1", "isMulticastAddress", 1),
+        ("224.0.0.1", "isMCLinkLocal", 1),
+        ("239.255.0.1", "isMCSiteLocal", 1),
+        ("239.193.0.1", "isMCOrgLocal", 1),
+        ("233.0.0.1", "isMCGlobal", 1),
+        ("0177.0.0.1", "isLoopbackAddress", 0),
+        ("010.0.0.1", "isSiteLocalAddress", 1),
+        ("::", "isAnyLocalAddress", 1),
+        ("::1", "isLoopbackAddress", 1),
+        ("fe80::1", "isLinkLocalAddress", 1),
+        ("fec0::1", "isSiteLocalAddress", 1),
+        ("fd00::1", "isSiteLocalAddress", 0),
+        ("ff02::1", "isMCLinkLocal", 1),
+        ("ff05::1", "isMCSiteLocal", 1),
+        ("ff08::1", "isMCOrgLocal", 1),
+        ("ff0e::1", "isMCGlobal", 1),
+        ("ff01::1", "isMCNodeLocal", 1),
+    ] {
+        let addr = by_name(&mut vm, host);
+        assert_eq!(check(&mut vm, addr, method), expected, "{} {}", host, method);
+    }
+
+    let mapped = by_name(&mut vm, "::ffff:127.0.0.1");
+    assert_eq!(check(&mut vm, mapped, "isLoopbackAddress"), 1);
+    let plain = by_name(&mut vm, "127.0.0.1");
+    let eq = invoke_native(&mut vm, "java/net/InetAddress", "equals", "Z", None, false, &[mapped, plain]).unwrap().unwrap();
+    assert_eq!(eq, 1);
+    let hash = invoke_native(&mut vm, "java/net/InetAddress", "hashCode", "I", None, false, &[plain]).unwrap().unwrap();
+    assert_eq!(hash, 2130706433);
+
+    let null_addr = invoke_native(&mut vm, "java/net/InetAddress", "getByName", "L", None, true, &[0]).unwrap().unwrap() as u32;
+    assert_eq!(check(&mut vm, null_addr, "isLoopbackAddress"), 1);
+
+    let bad = vm.heap.alloc_string("256.0.0.1");
+    assert!(invoke_native(&mut vm, "java/net/InetAddress", "getByName", "L", None, true, &[bad as u32]).is_err());
+
+    let addr_arr = invoke_native(&mut vm, "java/net/InetAddress", "getAddress", "L", None, false, &[plain]).unwrap().unwrap() as u32;
+    if let Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) = vm.heap.get_mut(addr_arr) {
+        bytes[0] = 10;
+    }
+    assert_eq!(check(&mut vm, plain, "isLoopbackAddress"), 1);
+
+    let fake_ip = vm.heap.alloc_string("127.0.0.1");
+    let mut fake_fields = dalvikvm::fast_hash::FastHashMap::default();
+    fake_fields.insert("ip".to_string(), fake_ip);
+    let fake = vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name("Lcom/example/Fake;"),
+        fields: fake_fields.into(),
+    });
+    let fake_eq = invoke_native(&mut vm, "java/net/InetAddress", "equals", "Z", None, false, &[plain, fake as u32]).unwrap().unwrap();
+    assert_eq!(fake_eq, 0);
+
+    let v6 = by_name(&mut vm, "::1");
+    let host_addr = invoke_native(&mut vm, "java/net/InetAddress", "getHostAddress", "L", None, false, &[v6]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(host_addr), Some("0:0:0:0:0:0:0:1"));
 }
 
 #[test]
