@@ -333,6 +333,10 @@ fn receiver_belongs_to(vm: &Vm, receiver_id: u32, clean_class: &str) -> bool {
     !(known && reached_object)
 }
 
+pub(crate) fn receiver_matches_native_class(vm: &Vm, clean_class: &str, this_id: u32) -> bool {
+    this_id == 0 || vm.heap.has_object_flag(this_id, 1) || receiver_belongs_to(vm, this_id, clean_class)
+}
+
 fn validate_dispatch(
     vm: &Vm,
     clean_class: &str,

@@ -2822,6 +2822,31 @@ fn test_weak_soft_phantom_reference_gc() {
 }
 
 #[test]
+fn test_native_dispatch_receiver_spoofing() {
+    let mut vm = Vm::new();
+    let fake = alloc_instance(&mut vm, "Lcom/example/Fake;");
+    let key = vm.heap.alloc_string("key");
+    let value = vm.heap.alloc_string("value");
+    for (class, method, args) in [
+        ("java/util/HashMap", "put", vec![fake, key, value]),
+        ("java/net/InetAddress", "isLoopbackAddress", vec![fake]),
+        ("java/lang/ref/WeakReference", "<init>", vec![fake, value, 0]),
+        ("java/lang/ref/WeakReference", "get", vec![fake]),
+        ("java/lang/String", "length", vec![fake]),
+    ] {
+        let err = invoke_native(&mut vm, class, method, "L", None, false, &args).unwrap_err();
+        assert!(err.contains("IncompatibleClassChangeError"), "{} {} {}", class, method, err);
+    }
+
+    let linked = alloc_instance(&mut vm, "Ljava/util/LinkedHashMap;");
+    invoke_native(&mut vm, "java/util/HashMap", "put", "L", None, false, &[linked, key, value]).unwrap();
+    assert_eq!(invoke_native(&mut vm, "java/util/HashMap", "get", "L", None, false, &[linked, key]), Ok(Some(value as u64)));
+
+    let inet4 = alloc_instance(&mut vm, "Ljava/net/Inet4Address;");
+    assert!(invoke_native(&mut vm, "java/net/InetAddress", "isLoopbackAddress", "Z", None, false, &[inet4]).is_ok());
+}
+
+#[test]
 fn test_coll_presence_equals_hash() {
     use dalvikvm::native::common::{object_hash, objects_equal};
     let mut vm = Vm::new();
