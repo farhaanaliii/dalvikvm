@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use crate::fast_hash::{FastHashMap, FastHashSet};
 use crate::dex::{CodeItem, DexFile, ProtoId};
@@ -89,14 +89,14 @@ pub enum NativeResource {
 
 #[derive(Debug, Clone, Default)]
 pub struct FieldLayout {
-    pub name_slots: FastHashMap<Box<str>, u32>,
-    pub sorted_slots: Vec<(Box<str>, u32, i32)>,
-    pub has_coll_names: bool,
-    pub class_id: u32,
-    pub num_slots: usize,
-    pub value_slot: Option<u32>,
-    pub value_high_slot: Option<u32>,
-    pub name_slot: Option<u32>,
+    pub(crate) name_slots: FastHashMap<Box<str>, u32>,
+    pub(crate) sorted_slots: Vec<(Box<str>, u32, i32)>,
+    pub(crate) has_coll_names: bool,
+    pub(crate) class_id: u32,
+    pub(crate) num_slots: usize,
+    pub(crate) value_slot: Option<u32>,
+    pub(crate) value_high_slot: Option<u32>,
+    pub(crate) name_slot: Option<u32>,
 }
 
 fn field_name_hash(name: &str) -> i32 {
@@ -816,7 +816,7 @@ impl ExtraFields {
 pub struct InstanceFields {
     pub declared: DeclaredSlots,
     pub extra: ExtraFields,
-    pub layout: Option<&'static FieldLayout>,
+    pub(crate) layout: Option<&'static FieldLayout>,
     pub coll: Option<Box<CollState>>,
 }
 
@@ -1437,6 +1437,8 @@ pub enum DalvikObject {
 }
 
 pub const DEFAULT_MAX_HEAP_BYTES: usize = 256 * 1024 * 1024;
+pub const WEAK_REF_FLAG: u8 = 8;
+pub const SOFT_REF_FLAG: u8 = 16;
 pub const MAX_ZIP_CACHE_ENTRIES: usize = 32;
 pub const MAX_ZIP_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -1476,12 +1478,12 @@ fn approx_object_bytes(obj: &DalvikObject) -> usize {
 pub struct Heap {
     objects: Vec<Option<DalvikObject>>,
     receiver_words: Vec<u64>,
-    pub class_objects: FastHashMap<String, ObjectId>,
-    pub string_meta: Vec<Option<(u32, i32, bool, bool)>>,
-    pub class_object_by_id: Vec<ObjectId>,
-    pub valueof_cache: FastHashMap<(&'static str, u64), ObjectId>,
-    pub integer_cache: Vec<ObjectId>,
-    pub empty_iterator_id: ObjectId,
+    pub(crate) class_objects: FastHashMap<String, ObjectId>,
+    pub(crate) string_meta: Vec<Option<(u32, i32, bool, bool)>>,
+    pub(crate) class_object_by_id: Vec<ObjectId>,
+    pub(crate) valueof_cache: FastHashMap<(&'static str, u64), ObjectId>,
+    pub(crate) integer_cache: Vec<ObjectId>,
+    pub(crate) empty_iterator_id: ObjectId,
     free_list: Vec<ObjectId>,
     recent: Vec<ObjectId>,
     recent_idx: usize,
@@ -2464,11 +2466,11 @@ pub struct VerboseFlags {
 
 #[derive(Clone, Copy)]
 pub struct FrameInfo {
-    pub class_ptr: *const u8,
-    pub method_ptr: *const u8,
-    pub debug_info_off: u32,
-    pub class_len: u16,
-    pub method_len: u16,
+    pub(crate) class_ptr: *const u8,
+    pub(crate) method_ptr: *const u8,
+    pub(crate) debug_info_off: u32,
+    pub(crate) class_len: u16,
+    pub(crate) method_len: u16,
 }
 
 impl FrameInfo {
@@ -2484,14 +2486,36 @@ impl FrameInfo {
         }
         Self { class_ptr: class_name.as_ptr(), method_ptr: method_name.as_ptr(), debug_info_off, class_len: class_len as u16, method_len: method_len as u16 }
     }
+
+    #[inline(always)]
+    pub fn class_name(&self) -> &str {
+        // SAFETY: ptr/len were taken from a live &str truncated on a char boundary in FrameInfo::new, and the caller keeps the backing name alive for the whole activation.
+        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(self.class_ptr, self.class_len as usize)) }
+    }
+
+    #[inline(always)]
+    pub fn method_name(&self) -> &str {
+        // SAFETY: ptr/len were taken from a live &str truncated on a char boundary in FrameInfo::new, and the caller keeps the backing name alive for the whole activation.
+        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(self.method_ptr, self.method_len as usize)) }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct SyncMethodEntry {
+    class_name: &'static str,
+    method_name: &'static str,
+    debug_info_off: u32,
+    kind: u8,
+    this_reg: u16,
+    class_object: ObjectId,
 }
 
 #[derive(Clone, Copy)]
 pub struct CallStackFrame {
-    pub info: *const FrameInfo,
-    pub reg_ptr: usize,
-    pub pc: u32,
-    pub reg_len: u32,
+    pub(crate) info: *const FrameInfo,
+    pub(crate) reg_ptr: usize,
+    pub(crate) pc: u32,
+    pub(crate) reg_len: u32,
 }
 
 const _: () = assert!(std::mem::size_of::<CallStackFrame>() == 24);
@@ -3109,26 +3133,83 @@ impl AsRef<[u8]> for SharedBytes {
 #[derive(Default)]
 pub struct ExecState {
     pub call_stack: Vec<CallStackFrame>,
+    pub sync_frame_monitors: Vec<ObjectId>,
     pub return_val: u64,
     pub caught_exception: Option<ObjectId>,
 }
 
 thread_local! {
     static CURRENT_VM: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CURRENT_VM_KEY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static EXEC_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-pub fn exec_enter(vm: &mut Vm) {
+// Stable per-Vm identity for owner-keyed dex caches. cache_tag packs a
+// globally unique Vm number in its high half; add_dex only advances
+// the low half, so the key never changes for a live Vm and is never
+// reused by a later Vm at the same address.
+#[inline(always)]
+pub(crate) fn current_vm_key() -> u32 {
+    CURRENT_VM_KEY.with(|c| c.get())
+}
+
+pub(crate) fn exec_enter(vm: &mut Vm) {
     crate::threading::set_reacquire_hook(exec_reacquire);
     CURRENT_VM.with(|c| c.set(vm as *mut Vm as usize));
+    CURRENT_VM_KEY.with(|c| c.set((vm.cache_tag >> 32) as u32));
     let depth = EXEC_DEPTH.with(|c| { let d = c.get() + 1; c.set(d); d });
     if depth == 1 {
         vm.swap_exec_to_current();
     }
 }
 
-pub fn exec_exit() {
+pub(crate) fn exec_exit() {
     EXEC_DEPTH.with(|c| c.set(c.get().saturating_sub(1)));
+}
+
+// Reset this thread's execution bookkeeping after an unwind that
+// skipped exec_exit, such as an execution-budget abort caught by the
+// embedder. Only valid on the thread that was executing, once no
+// guest frame is live on it.
+pub fn exec_reset() {
+    EXEC_DEPTH.with(|c| c.set(0));
+    CURRENT_VM.with(|c| c.set(0));
+}
+
+// Panic payload raised when a guest execution exceeds the budget set
+// with Vm::set_execution_budget. Embedders catch it with
+// std::panic::catch_unwind around execute_method, downcast the
+// payload to this type, then call Vm::reset_after_budget_abort on
+// the same thread before reusing or dropping the Vm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExecutionBudgetExceeded {
+    pub limit: u64,
+    pub steps: u64,
+}
+
+impl std::fmt::Display for ExecutionBudgetExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "execution budget exceeded: {} steps over a limit of {}", self.steps, self.limit)
+    }
+}
+
+impl std::error::Error for ExecutionBudgetExceeded {}
+
+// Steps charged per budget checkpoint. The interpreter reaches a
+// checkpoint every 1024 backward branches or invokes, so a budget
+// aborts a tight guest loop within one checkpoint of the limit.
+pub const BUDGET_CHECKPOINT_STEPS: u64 = 1024;
+
+// What System.exit / Runtime.exit / Runtime.halt do. Process is the
+// Java behavior and the CLI default. Throw is for embedders: the
+// call raises SecurityException in guest code instead of killing
+// the host process, and the requested code is recorded in
+// Vm::requested_exit_code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExitBehavior {
+    #[default]
+    Process,
+    Throw,
 }
 
 fn exec_reacquire() {
@@ -3139,7 +3220,7 @@ fn exec_reacquire() {
     }
 }
 
-pub fn next_field_epoch() -> u32 {
+pub(crate) fn next_field_epoch() -> u32 {
     static NEXT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let epoch = NEXT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if epoch > u32::MAX as u64 { 0 } else { epoch as u32 }
@@ -3156,14 +3237,14 @@ fn intern_hash(s: &str) -> u64 {
 }
 
 pub struct Vm {
-    pub cache_tag: u64,
-    pub field_epoch: u32,
+    pub(crate) cache_tag: u64,
+    pub(crate) field_epoch: u32,
     pub dex_files: Vec<Arc<DexFile>>,
     pub heap: Heap,
     pub static_fields: FastHashMap<String, FastHashMap<String, u64>>,
-    pub static_slots: Vec<u64>,
-    pub static_slot_ids: FastHashMap<String, u32>,
-    pub static_resolved_slots: FastHashMap<u64, u32>,
+    pub(crate) static_slots: Vec<u64>,
+    pub(crate) static_slot_ids: FastHashMap<String, u32>,
+    pub(crate) static_resolved_slots: FastHashMap<u64, u32>,
     pub return_val: u64,
     pub caught_exception: Option<ObjectId>,
     pub stdout_buffer: Option<String>,
@@ -3172,39 +3253,50 @@ pub struct Vm {
     pub verbose: VerboseFlags,
     pub properties: HashMap<String, String>,
     pub initialized_classes: FastHashSet<String>,
-    pub initialized_cache: Box<[Option<&'static str>; 512]>,
+    pub(crate) initialized_cache: Box<[Option<&'static str>; 512]>,
     pub enum_values: HashMap<String, Vec<ObjectId>>,
     pub call_stack: Vec<CallStackFrame>,
-    pub exec_owner: u64,
-    pub exec_states: FastHashMap<u64, ExecState>,
+    pub(crate) sync_frame_monitors: Vec<ObjectId>,
+    pub(crate) has_synchronized_methods: bool,
+    sync_method_cache: Vec<SyncMethodEntry>,
+    pub(crate) exec_owner: u64,
+    pub(crate) exec_states: FastHashMap<u64, ExecState>,
     pub exception_traces: FastHashMap<ObjectId, Vec<StackFrameInfo>>,
-    pub inline_cache: FastHashMap<(usize, usize), InlineCacheEntry>,
-    pub method_cache: FastHashMap<u64, Vec<(&'static str, &'static str, &'static str, Option<&'static str>, ResolvedMethodTarget)>>,
-    pub mega_cache: FastHashMap<u64, (u64, &'static crate::opcode::CallsiteEntry)>,
-    pub callback_cache: FastHashMap<u64, Vec<CallbackEntry>>,
-    pub callback_direct: Vec<Option<CallbackEntry>>,
-    pub type_compat_cache: std::cell::RefCell<FastHashMap<u64, Vec<(String, String, bool)>>>,
+    pub(crate) inline_cache: FastHashMap<(usize, usize), InlineCacheEntry>,
+    pub(crate) method_cache: FastHashMap<u64, Vec<(&'static str, &'static str, &'static str, Option<&'static str>, ResolvedMethodTarget)>>,
+    pub(crate) mega_cache: FastHashMap<u64, (u64, &'static crate::opcode::CallsiteEntry)>,
+    pub(crate) callback_cache: FastHashMap<u64, Vec<CallbackEntry>>,
+    pub(crate) callback_direct: Vec<Option<CallbackEntry>>,
+    pub(crate) type_compat_cache: std::cell::RefCell<FastHashMap<u64, Vec<(String, String, bool)>>>,
     pub open_files: FastHashMap<u32, std::fs::File>,
-    pub interned_strings: FastHashMap<u64, ObjectId>,
-    pub interned_overflow: FastHashMap<String, ObjectId>,
+    pub(crate) interned_strings: FastHashMap<u64, ObjectId>,
+    pub(crate) interned_overflow: FastHashMap<String, ObjectId>,
     pub unimplemented_natives: FastHashMap<String, UnimplementedNativeInfo>,
-    pub class_field_layouts: FastHashMap<String, FastHashMap<String, u32>>,
-    pub class_slot_names: FastHashMap<String, Vec<&'static str>>,
-    pub class_layouts: FastHashMap<String, &'static FieldLayout>,
-    pub class_instance_field_counts: FastHashMap<String, usize>,
-    pub key_override_cache: FastHashMap<String, (bool, bool)>,
-    pub key_override_by_id: Vec<Option<(bool, bool, u8)>>,
+    pub(crate) class_field_layouts: FastHashMap<String, FastHashMap<String, u32>>,
+    pub(crate) class_slot_names: FastHashMap<String, Vec<&'static str>>,
+    pub(crate) class_layouts: FastHashMap<String, &'static FieldLayout>,
+    pub(crate) class_instance_field_counts: FastHashMap<String, usize>,
+    pub(crate) key_override_cache: FastHashMap<String, (bool, bool)>,
+    pub(crate) key_override_by_id: Vec<Option<(bool, bool, u8)>>,
     pub zip_cache: FastHashMap<String, SharedBytes>,
-    pub zip_dirs: FastHashMap<String, Option<Arc<ZipDir>>>,
+    pub(crate) zip_dirs: FastHashMap<String, Option<Arc<ZipDir>>>,
     pub profiling: bool,
     pub report_unimplemented: bool,
     pub profiler: VmProfiler,
-    pub monitors: FastHashMap<ObjectId, (u64, u32)>,
-    pub weak_refs: Vec<ObjectId>,
+    pub(crate) monitors: FastHashMap<ObjectId, (u64, u32)>,
+    pub(crate) monitor_waiters: FastHashMap<ObjectId, VecDeque<u64>>,
+    pub(crate) wait_sets: FastHashMap<ObjectId, VecDeque<Arc<crate::threading::Blocker>>>,
+    pub(crate) thread_blockers: FastHashMap<ObjectId, Arc<crate::threading::Blocker>>,
+    pub(crate) weak_refs: Vec<ObjectId>,
+    pub execution_budget: Option<u64>,
+    pub(crate) budget_steps: u64,
+    pub(crate) budget_exceeded: bool,
+    pub exit_behavior: ExitBehavior,
+    pub requested_exit_code: Option<i32>,
     pub pending_oom: bool,
-    pub gc_suppress: usize,
-    pub gc_mark_buf: Vec<bool>,
-    pub gc_stack_buf: Vec<ObjectId>,
+    pub(crate) gc_suppress: usize,
+    pub(crate) gc_mark_buf: Vec<bool>,
+    pub(crate) gc_stack_buf: Vec<ObjectId>,
 }
 
 #[derive(Debug, Clone)]
@@ -3292,7 +3384,7 @@ impl std::fmt::Debug for ResolvedMethodTarget {
 }
 
 #[derive(Clone, Copy)]
-pub struct BakedPre(pub *const crate::opcode::PredecodedCode);
+pub struct BakedPre(pub(crate) *const crate::opcode::PredecodedCode);
 
 // SAFETY: BakedPre points into PredecodedCode owned by an Arc<CodeItem> held
 // alongside it in every target that carries one. The pointee is immutable
@@ -3302,10 +3394,10 @@ unsafe impl Sync for BakedPre {}
 
 #[derive(Clone, Copy)]
 pub struct CalleeLayout {
-    pub reg_count: u32,
-    pub ins_count: u32,
-    pub start_reg: u32,
-    pub alloc_count: u32,
+    pub(crate) reg_count: u32,
+    pub(crate) ins_count: u32,
+    pub(crate) start_reg: u32,
+    pub(crate) alloc_count: u32,
 }
 
 impl CalleeLayout {
@@ -3322,12 +3414,12 @@ impl CalleeLayout {
 }
 
 pub struct DexTarget {
-    pub dex: Arc<DexFile>,
-    pub code: Arc<CodeItem>,
-    pub proto: Arc<ProtoId>,
-    pub pre: BakedPre,
-    pub tiny: crate::opcode::TinyPlan,
-    pub layout: CalleeLayout,
+    pub(crate) dex: Arc<DexFile>,
+    pub(crate) code: Arc<CodeItem>,
+    pub(crate) proto: Arc<ProtoId>,
+    pub(crate) pre: BakedPre,
+    pub(crate) tiny: crate::opcode::TinyPlan,
+    pub(crate) layout: CalleeLayout,
 }
 
 #[derive(Clone, Copy)]
@@ -3358,13 +3450,13 @@ impl InlineTarget {
 
 #[derive(Clone)]
 pub struct NativeBaked {
-    pub class: &'static str,
-    pub method: &'static str,
-    pub shorty: &'static str,
-    pub sig: Option<&'static str>,
-    pub handler: Option<crate::native::NativeHandlerFn>,
-    pub sub: u8,
-    pub is_static: bool,
+    pub(crate) class: &'static str,
+    pub(crate) method: &'static str,
+    pub(crate) shorty: &'static str,
+    pub(crate) sig: Option<&'static str>,
+    pub(crate) handler: Option<crate::native::NativeHandlerFn>,
+    pub(crate) sub: u8,
+    pub(crate) is_static: bool,
 }
 
 impl std::fmt::Debug for InlineTarget {
@@ -3379,8 +3471,8 @@ impl std::fmt::Debug for InlineTarget {
 
 #[derive(Clone)]
 pub struct InlineCacheEntry {
-    pub class_name: &'static str,
-    pub target: InlineTarget,
+    pub(crate) class_name: &'static str,
+    pub(crate) target: InlineTarget,
 }
 
 #[derive(Clone)]
@@ -3401,10 +3493,10 @@ pub enum CallbackTarget {
 
 #[derive(Clone)]
 pub struct CallbackEntry {
-    pub class_id: u32,
-    pub method: &'static str,
-    pub signature: Option<&'static str>,
-    pub target: &'static CallbackTarget,
+    pub(crate) class_id: u32,
+    pub(crate) method: &'static str,
+    pub(crate) signature: Option<&'static str>,
+    pub(crate) target: &'static CallbackTarget,
 }
 
 impl Vm {
@@ -3705,6 +3797,9 @@ impl Vm {
             initialized_cache: Box::new(std::array::from_fn(|_| None)),
             enum_values,
             call_stack: Vec::with_capacity(1024),
+            sync_frame_monitors: Vec::with_capacity(1024),
+            has_synchronized_methods: false,
+            sync_method_cache: vec![SyncMethodEntry::default(); 1024],
             exec_owner: 0,
             exec_states: FastHashMap::default(),
             exception_traces: FastHashMap::default(),
@@ -3730,7 +3825,15 @@ impl Vm {
             report_unimplemented: std::env::var("DALVIKVM_REPORT_UNIMPLEMENTED").is_ok(),
             profiler: VmProfiler::default(),
             monitors: FastHashMap::default(),
+            monitor_waiters: FastHashMap::default(),
+            wait_sets: FastHashMap::default(),
+            thread_blockers: FastHashMap::default(),
             weak_refs: Vec::new(),
+            execution_budget: None,
+            budget_steps: 0,
+            budget_exceeded: false,
+            exit_behavior: ExitBehavior::Process,
+            requested_exit_code: None,
             pending_oom: false,
             gc_suppress: 0,
             gc_mark_buf: Vec::new(),
@@ -3746,6 +3849,7 @@ impl Vm {
         if self.exec_owner != 0 {
             let state = ExecState {
                 call_stack: std::mem::take(&mut self.call_stack),
+                sync_frame_monitors: std::mem::take(&mut self.sync_frame_monitors),
                 return_val: self.return_val,
                 caught_exception: self.caught_exception.take(),
             };
@@ -3755,10 +3859,12 @@ impl Vm {
 
         if let Some(state) = self.exec_states.remove(&me) {
             self.call_stack = state.call_stack;
+            self.sync_frame_monitors = state.sync_frame_monitors;
             self.return_val = state.return_val;
             self.caught_exception = state.caught_exception;
         } else {
             self.call_stack = Vec::with_capacity(1024);
+            self.sync_frame_monitors = Vec::with_capacity(1024);
             self.return_val = 0;
             self.caught_exception = None;
         }
@@ -3773,18 +3879,50 @@ impl Vm {
 
         let key = crate::threading::thread_key();
         loop {
-            match self.monitors.get_mut(&id) {
-                None => {
+            match self.monitors.get(&id).copied() {
+                Some((owner, _)) if owner == key => {
+                    if let Some((_, count)) = self.monitors.get_mut(&id) {
+                        *count += 1;
+                    }
+
+                    return;
+                }
+                None if self.monitor_waiters.get(&id).map_or(true, |queue| queue.front().map_or(true, |front| *front == key)) => {
+                    if let Some(queue) = self.monitor_waiters.get_mut(&id) {
+                        queue.pop_front();
+                        if queue.is_empty() {
+                            self.monitor_waiters.remove(&id);
+                        }
+                    }
+
                     self.monitors.insert(id, (key, 1));
                     return;
                 }
-                Some((owner, count)) if *owner == key => {
-                    *count += 1;
-                    return;
+                _ => {
+                    // Contended, or free but earlier contenders are
+                    // queued: take a ticket so a later thread cannot
+                    // barge in ahead of threads already waiting.
+                    let queue = self.monitor_waiters.entry(id).or_default();
+                    if !queue.contains(&key) {
+                        queue.push_back(key);
+                    }
+
+                    crate::threading::sleep_releasing(std::time::Duration::from_millis(1));
                 }
-                _ => crate::threading::sleep_releasing(std::time::Duration::from_millis(1)),
             }
         }
+    }
+
+    pub fn monitor_hold_count(&self, id: ObjectId) -> u32 {
+        let key = crate::threading::thread_key();
+        match self.monitors.get(&id) {
+            Some((owner, count)) if *owner == key => *count,
+            _ => 0,
+        }
+    }
+
+    pub fn holds_monitor(&self, id: ObjectId) -> bool {
+        self.monitor_hold_count(id) > 0
     }
 
     pub fn monitor_exit(&mut self, id: ObjectId) {
@@ -3814,6 +3952,169 @@ impl Vm {
                 self.monitor_enter(id);
             }
         }
+    }
+
+    pub fn current_thread_object(&mut self) -> ObjectId {
+        let id = crate::threading::current_thread();
+        if id != 0 && self.heap.get(id).is_some() {
+            return id;
+        }
+
+        let static_id = self.get_static_field("java/lang/Thread", "__currentThread") as u32;
+        if id == 0 && static_id != 0 && self.heap.get(static_id).is_some() {
+            crate::threading::set_current_thread(static_id);
+            return static_id;
+        }
+
+        let name_id = self.heap.alloc_string("main");
+        let mut fields = FastHashMap::default();
+        fields.insert("name".to_string(), name_id);
+        fields.insert("started".to_string(), 1);
+        fields.insert("alive".to_string(), 1);
+        fields.insert("interrupted".to_string(), 0);
+        fields.insert("priority".to_string(), 5);
+        fields.insert("daemon".to_string(), 0);
+        let id = self.heap.alloc(DalvikObject::Instance {
+            class_name: intern_class_name("Ljava/lang/Thread;"),
+            fields: fields.into(),
+        });
+
+        self.set_static_field("java/lang/Thread", "__currentThread", id as u64);
+        crate::threading::set_current_thread(id);
+
+        id
+    }
+
+    pub fn thread_interrupted(&self, thread_id: ObjectId) -> bool {
+        match self.heap.get(thread_id) {
+            Some(DalvikObject::Instance { fields, .. }) => fields.get("interrupted").copied().unwrap_or(0) != 0,
+            _ => false,
+        }
+    }
+
+    pub fn take_interrupted(&mut self, thread_id: ObjectId) -> bool {
+        if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(thread_id) {
+            if fields.get("interrupted").copied().unwrap_or(0) != 0 {
+                fields.insert("interrupted".to_string(), 0);
+                return true;
+            }
+        }
+
+        false
+    }
+
+    pub fn interrupt_thread(&mut self, thread_id: ObjectId) {
+        if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(thread_id) {
+            fields.insert("interrupted".to_string(), 1);
+        }
+
+        if let Some(blocker) = self.thread_blockers.get(&thread_id) {
+            blocker.wake_interrupted();
+        }
+    }
+
+    // Park the current guest thread for at most timeout (None waits
+    // until notified or interrupted), releasing the GIL. The blocker
+    // is registered under the GIL before parking, so an interrupt
+    // delivered by another thread cannot slip between the caller's
+    // interrupted-flag check and the park.
+    pub fn block_current_thread(&mut self, thread_id: ObjectId, timeout: Option<std::time::Duration>) -> crate::threading::BlockOutcome {
+        let blocker = crate::threading::Blocker::new();
+        self.thread_blockers.insert(thread_id, Arc::clone(&blocker));
+        let outcome = blocker.block_releasing_gil(timeout);
+        self.thread_blockers.remove(&thread_id);
+
+        outcome
+    }
+
+    pub fn thread_sleep(&mut self, duration: std::time::Duration) -> Result<(), String> {
+        let thread_id = self.current_thread_object();
+        if self.take_interrupted(thread_id) {
+            return Err("java.lang.InterruptedException".to_string());
+        }
+
+        if duration.is_zero() {
+            crate::threading::yield_releasing();
+            return Ok(());
+        }
+
+        self.block_current_thread(thread_id, Some(duration));
+        if self.take_interrupted(thread_id) {
+            return Err("java.lang.InterruptedException".to_string());
+        }
+
+        Ok(())
+    }
+
+    // Object.wait: release only this object's monitor (the full hold
+    // count), park until notify, timeout, or interrupt, then
+    // reacquire the monitor with the same hold count before
+    // returning or throwing. Other monitors stay held, as Java
+    // requires. A zero timeout in the Java API is passed as None.
+    pub fn object_wait(&mut self, id: ObjectId, timeout: Option<std::time::Duration>) -> Result<(), String> {
+        if id == 0 {
+            return Err("java.lang.NullPointerException".to_string());
+        }
+
+        let hold_count = self.monitor_hold_count(id);
+        if hold_count == 0 {
+            return Err("java.lang.IllegalMonitorStateException: current thread is not owner".to_string());
+        }
+
+        let thread_id = self.current_thread_object();
+        if self.take_interrupted(thread_id) {
+            return Err("java.lang.InterruptedException".to_string());
+        }
+
+        let blocker = crate::threading::Blocker::new();
+        self.wait_sets.entry(id).or_default().push_back(Arc::clone(&blocker));
+        self.thread_blockers.insert(thread_id, Arc::clone(&blocker));
+        self.monitors.remove(&id);
+        blocker.block_releasing_gil(timeout);
+        self.thread_blockers.remove(&thread_id);
+
+        if let Some(queue) = self.wait_sets.get_mut(&id) {
+            queue.retain(|queued| !Arc::ptr_eq(queued, &blocker));
+            if queue.is_empty() {
+                self.wait_sets.remove(&id);
+            }
+        }
+
+        for _ in 0..hold_count {
+            self.monitor_enter(id);
+        }
+
+        if self.take_interrupted(thread_id) {
+            return Err("java.lang.InterruptedException".to_string());
+        }
+
+        Ok(())
+    }
+
+    pub fn object_notify(&mut self, id: ObjectId, all: bool) -> Result<(), String> {
+        if id == 0 {
+            return Err("java.lang.NullPointerException".to_string());
+        }
+
+        if !self.holds_monitor(id) {
+            return Err("java.lang.IllegalMonitorStateException: current thread is not owner".to_string());
+        }
+
+        if let Some(queue) = self.wait_sets.get_mut(&id) {
+            if all {
+                for blocker in queue.drain(..) {
+                    blocker.wake_notified();
+                }
+            } else if let Some(blocker) = queue.pop_front() {
+                blocker.wake_notified();
+            }
+
+            if queue.is_empty() {
+                self.wait_sets.remove(&id);
+            }
+        }
+
+        Ok(())
     }
 
     pub fn effective_max_heap_bytes(&self) -> usize {
@@ -3865,8 +4166,76 @@ impl Vm {
         Ok(())
     }
 
+    // Opt-in execution budget for embedders running untrusted dex.
+    // None (the default) is unlimited and preserves existing
+    // behavior exactly. With a limit, every interpreter checkpoint
+    // (each 1024 backward branches or invokes) charges
+    // BUDGET_CHECKPOINT_STEPS steps; exceeding the limit aborts the
+    // running guest execution by panicking with
+    // ExecutionBudgetExceeded, which also stops a tight infinite
+    // loop that never allocates or calls out. The budget is shared
+    // across guest threads of this Vm: whichever thread crosses it
+    // is the one aborted. Blocking natives (socket/file I/O, monitor
+    // waits) are not interrupted; the abort lands at the next
+    // checkpoint after they return. Setting a budget resets the
+    // step counter.
+    pub fn set_execution_budget(&mut self, budget: Option<u64>) {
+        self.execution_budget = budget;
+        self.budget_steps = 0;
+        self.budget_exceeded = false;
+    }
+
+    pub fn budget_steps_used(&self) -> u64 {
+        self.budget_steps
+    }
+
+    pub fn budget_exceeded(&self) -> bool {
+        self.budget_exceeded
+    }
+
+    pub fn weak_ref_count(&self) -> usize {
+        self.weak_refs.len()
+    }
+
+    // Call on the executing thread after catching an
+    // ExecutionBudgetExceeded panic, before reusing or dropping the
+    // Vm. The unwind skipped the interpreter's frame pop and GIL
+    // release; this clears the stale frames and execution state and
+    // releases the GIL so other threads and Vms are not wedged.
+    pub fn reset_after_budget_abort(&mut self) {
+        self.call_stack.clear();
+        self.caught_exception = None;
+        self.gc_suppress = 0;
+        self.budget_steps = 0;
+        self.budget_exceeded = false;
+        exec_reset();
+        crate::threading::release_all();
+    }
+
+    fn budget_checkpoint(&mut self) {
+        let Some(limit) = self.execution_budget else {
+            return;
+        };
+
+        self.budget_steps = self.budget_steps.saturating_add(BUDGET_CHECKPOINT_STEPS);
+        if self.budget_steps <= limit {
+            return;
+        }
+
+        // Clear state the unwind would otherwise leave dangling:
+        // call-stack frames point into register arenas of frames
+        // that are about to unwind, and monitors held by this
+        // thread would never be released.
+        self.budget_exceeded = true;
+        self.call_stack.clear();
+        self.release_monitors();
+        self.gc_suppress = 0;
+        std::panic::panic_any(ExecutionBudgetExceeded { limit, steps: self.budget_steps });
+    }
+
     #[inline(always)]
     pub fn maybe_collect(&mut self) {
+        self.budget_checkpoint();
         self.sync_heap_limit();
         if self.gc_suppress > 0 {
             return;
@@ -3951,6 +4320,15 @@ impl Vm {
         for &id in self.monitors.keys() {
             push(id, &mut stack, &mut marked);
         }
+        for &id in self.monitor_waiters.keys() {
+            push(id, &mut stack, &mut marked);
+        }
+        for &id in self.wait_sets.keys() {
+            push(id, &mut stack, &mut marked);
+        }
+        for &id in self.thread_blockers.keys() {
+            push(id, &mut stack, &mut marked);
+        }
         push(crate::threading::current_thread(), &mut stack, &mut marked);
         for (id, obj) in self.heap.objects.iter().enumerate().skip(1) {
             if let Some(DalvikObject::Instance { fields, .. }) = obj {
@@ -3963,11 +4341,17 @@ impl Vm {
             push(id, &mut stack, &mut marked);
         }
         push(self.return_val as u32, &mut stack, &mut marked);
+        for &id in &self.sync_frame_monitors {
+            push(id, &mut stack, &mut marked);
+        }
         for state in self.exec_states.values() {
             if let Some(id) = state.caught_exception {
                 push(id, &mut stack, &mut marked);
             }
             push(state.return_val as u32, &mut stack, &mut marked);
+            for &id in &state.sync_frame_monitors {
+                push(id, &mut stack, &mut marked);
+            }
         }
 
         let recent_budget = (self.effective_max_heap_bytes() / 8).min(8 * 1024 * 1024).max(64 * 1024);
@@ -3998,11 +4382,15 @@ impl Vm {
             }
         }
 
+        // Soft references keep their referent alive until the heap is
+        // under pressure, matching Java: they are cleared before an
+        // OutOfMemoryError, not on every collection like weak refs.
+        let soft_pressure = self.heap.allocated_bytes > self.effective_max_heap_bytes();
         while let Some(id) = stack.pop() {
             if let Some(obj) = &self.heap.objects[id as usize] {
                 match obj {
                     DalvikObject::Instance { fields, .. } => {
-                        let weak_referent = if self.heap.has_object_flag(id, 8) {
+                        let weak_referent = if self.heap.has_object_flag(id, WEAK_REF_FLAG) || (soft_pressure && self.heap.has_object_flag(id, SOFT_REF_FLAG)) {
                             fields.get("referent").copied().unwrap_or(0)
                         } else {
                             0
@@ -4016,14 +4404,17 @@ impl Vm {
                             push(child, &mut stack, &mut marked);
                         }
 
-                        if weak_referent != 0 {
-                            for &child in &*fields.declared {
-                                if child != weak_referent {
-                                    push(child, &mut stack, &mut marked);
-                                }
-                            }
+                        // Only the declared slot actually named
+                        // "referent" is weak. Any other declared field
+                        // is a strong reference even when it happens to
+                        // hold the same object as the referent.
+                        let referent_slot = if weak_referent != 0 {
+                            fields.layout.and_then(|layout| layout.name_slots.get("referent").copied()).map(|slot| slot as usize)
                         } else {
-                            for &child in &*fields.declared {
+                            None
+                        };
+                        for (slot, &child) in fields.declared.iter().enumerate() {
+                            if Some(slot) != referent_slot {
                                 push(child, &mut stack, &mut marked);
                             }
                         }
@@ -4072,7 +4463,6 @@ impl Vm {
                 continue;
             }
 
-            self.weak_refs.push(ref_id);
             let (referent, queue, enqueued) = match self.heap.get(ref_id) {
                 Some(DalvikObject::Instance { fields, .. }) => (
                     fields.get("referent").copied().unwrap_or(0),
@@ -4082,7 +4472,14 @@ impl Vm {
                 _ => (0, 0, 0),
             };
 
-            if referent == 0 || marked.get(referent as usize).copied().unwrap_or(false) {
+            if referent == 0 {
+                // Cleared already, by guest code or an earlier
+                // collection. Nothing left to watch; drop the
+                // registration instead of retaining it forever.
+                continue;
+            }
+            if marked.get(referent as usize).copied().unwrap_or(false) {
+                self.weak_refs.push(ref_id);
                 continue;
             }
             if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(ref_id) {
@@ -4153,6 +4550,9 @@ impl Vm {
             self.exception_traces.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
             self.open_files.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
             self.monitors.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
+            self.monitor_waiters.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
+            self.wait_sets.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
+            self.thread_blockers.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
         }
         self.gc_mark_buf = marked;
         self.gc_stack_buf = stack;
@@ -5125,7 +5525,7 @@ impl Vm {
     }
 
     #[inline(always)]
-    pub fn push_frame_info(&mut self, info: &FrameInfo, reg_ptr: usize, reg_len: usize) {
+    pub(crate) fn push_frame_info(&mut self, info: &FrameInfo, reg_ptr: usize, reg_len: usize) {
         if self.call_stack.len() == self.call_stack.capacity() {
             self.call_stack.reserve(64);
         }
@@ -5142,10 +5542,152 @@ impl Vm {
 
             self.call_stack.set_len(len + 1);
         }
+
+        self.sync_frame_monitors.push(0);
+        if self.has_synchronized_methods {
+            let target = self.synchronized_method_target(info, reg_ptr, reg_len);
+            if target != 0 {
+                if let Some(slot) = self.sync_frame_monitors.last_mut() {
+                    *slot = target;
+                }
+
+                self.monitor_enter(target);
+            }
+        }
+    }
+
+    // A synchronized dex method locks its receiver, or the declaring
+    // class object for a static method, for the whole activation.
+    // Frame push/pop is the one entry/exit pair every non-tiny dex
+    // activation goes through, so the monitor is taken here and
+    // released in pop_frame, including on exception exits. Tiny
+    // plans bypass frames, so add_dex excludes synchronized methods
+    // from the tiny path. The frame is already pushed (and therefore
+    // a GC root) before monitor_enter can release the GIL.
+    fn synchronized_method_target(&mut self, info: &FrameInfo, reg_ptr: usize, reg_len: usize) -> ObjectId {
+        let class_name = info.class_name();
+        let method_name = info.method_name();
+        let idx = (((class_name.as_ptr() as usize) >> 4) ^ ((method_name.as_ptr() as usize) >> 4) ^ (info.debug_info_off as usize).wrapping_mul(0x9e3779b1)) & 1023;
+        let cached = self.sync_method_cache[idx];
+        let entry = if !cached.class_name.is_empty() && cached.class_name == class_name && cached.method_name == method_name && cached.debug_info_off == info.debug_info_off {
+            cached
+        } else {
+            let resolved = self.resolve_synchronized_method(class_name, method_name, info.debug_info_off);
+            self.sync_method_cache[idx] = resolved;
+            resolved
+        };
+
+        match entry.kind {
+            1 if (entry.this_reg as usize) < reg_len => {
+                // SAFETY: reg_ptr/reg_len describe the frame register allocation the caller just filled with arguments; this_reg is registers_size - ins_size from the method code, inside that allocation.
+                unsafe { *(reg_ptr as *const u32).add(entry.this_reg as usize) }
+            }
+            2 => entry.class_object,
+            _ => 0,
+        }
+    }
+
+    fn resolve_synchronized_method(&mut self, class_name: &str, method_name: &str, debug_info_off: u32) -> SyncMethodEntry {
+        let entry = SyncMethodEntry {
+            class_name: intern_class_name(class_name),
+            method_name: intern_string(method_name),
+            debug_info_off,
+            kind: 0,
+            this_reg: 0,
+            class_object: 0,
+        };
+
+        if method_name == "<init>" || method_name == "<clinit>" {
+            return entry;
+        }
+
+        let mut current = if class_name.starts_with('L') && class_name.ends_with(';') {
+            class_name.to_string()
+        } else {
+            format!("L{};", class_name.replace('.', "/"))
+        };
+
+        // Candidates from the nearest class declaring this name, used
+        // when debug info cannot tell overloads apart. If overloads
+        // disagree, the synchronized reading wins: locking a method
+        // that did not ask for it is visible contention, while not
+        // locking a synchronized method silently breaks exclusion.
+        let mut nearest: Vec<(u32, u16, u16, String)> = Vec::new();
+        for _ in 0..64 {
+            let found = self.dex_files.iter().find_map(|dex| {
+                let def = dex.find_class(&current)?;
+                let superclass = if def.superclass_idx == u32::MAX {
+                    None
+                } else {
+                    dex.get_type_name(def.superclass_idx).map(|name| name.to_string())
+                };
+
+                let mut candidates = Vec::new();
+                for method in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
+                    if let Some((_, name, _)) = dex.get_method(method.method_idx) {
+                        if name == method_name {
+                            if let Some(code) = &method.code {
+                                candidates.push((method.access_flags, code.registers_size, code.ins_size, code.debug_info_off));
+                            }
+                        }
+                    }
+                }
+
+                Some((superclass, candidates))
+            });
+
+            let Some((superclass, candidates)) = found else {
+                break;
+            };
+
+            if debug_info_off != 0 {
+                if let Some(&(flags, registers_size, ins_size, _)) = candidates.iter().find(|candidate| candidate.3 == debug_info_off) {
+                    return self.sync_entry(entry, flags, registers_size, ins_size, &current);
+                }
+            } else if !candidates.is_empty() {
+                nearest = candidates.into_iter().map(|(flags, registers_size, ins_size, _)| (flags, registers_size, ins_size, current.clone())).collect();
+                break;
+            }
+
+            if nearest.is_empty() && !candidates.is_empty() {
+                nearest = candidates.into_iter().map(|(flags, registers_size, ins_size, _)| (flags, registers_size, ins_size, current.clone())).collect();
+            }
+
+            match superclass {
+                Some(superclass) if superclass != current => current = superclass,
+                _ => break,
+            }
+        }
+
+        if let Some((flags, registers_size, ins_size, declaring)) = nearest.iter().find(|candidate| candidate.0 & 0x0020 != 0 && candidate.0 & 0x0008 == 0).cloned() {
+            return self.sync_entry(entry, flags, registers_size, ins_size, &declaring);
+        }
+
+        if let Some((flags, registers_size, ins_size, declaring)) = nearest.iter().find(|candidate| candidate.0 & 0x0020 != 0).cloned() {
+            return self.sync_entry(entry, flags, registers_size, ins_size, &declaring);
+        }
+
+        entry
+    }
+
+    fn sync_entry(&mut self, mut entry: SyncMethodEntry, flags: u32, registers_size: u16, ins_size: u16, declaring: &str) -> SyncMethodEntry {
+        if flags & 0x0020 == 0 {
+            return entry;
+        }
+
+        if flags & 0x0008 != 0 {
+            entry.kind = 2;
+            entry.class_object = self.get_or_create_class_object(declaring);
+        } else if ins_size > 0 && registers_size >= ins_size {
+            entry.kind = 1;
+            entry.this_reg = registers_size - ins_size;
+        }
+
+        entry
     }
 
     pub fn push_frame(&mut self, class_name: &str, method_name: &str, debug_info_off: u32, reg_ptr: usize, reg_len: usize) {
-        let info: &'static FrameInfo = Box::leak(Box::new(FrameInfo::new(class_name, method_name, debug_info_off)));
+        let info: &'static FrameInfo = Box::leak(Box::new(FrameInfo::new(intern_string(class_name), intern_string(method_name), debug_info_off)));
         self.push_frame_info(info, reg_ptr, reg_len);
     }
 
@@ -5159,6 +5701,12 @@ impl Vm {
 
     #[inline(always)]
     pub fn pop_frame(&mut self) {
+        if let Some(target) = self.sync_frame_monitors.pop() {
+            if target != 0 {
+                self.monitor_exit(target);
+            }
+        }
+
         let len = self.call_stack.len();
         if len != 0 {
             // SAFETY: CallStackFrame is Copy with no Drop, so truncating the length drops nothing.
@@ -5419,6 +5967,54 @@ impl Vm {
         for d in &self.dex_files {
             for cell in &d.static_field_slots {
                 cell.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
+            }
+
+            for cell in &d.interned_string_ids {
+                cell.store(0, std::sync::atomic::Ordering::Relaxed);
+            }
+
+            for cell in &d.class_object_ids {
+                cell.store(0, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+
+        for entry in self.sync_method_cache.iter_mut() {
+            *entry = SyncMethodEntry::default();
+        }
+
+        // Synchronized dex methods lock in push_frame_info, which the
+        // frameless tiny path bypasses. Exclude them from tiny plans
+        // for this cache generation so every activation takes the
+        // frame path. Recomputed on every add_dex because the cache
+        // tag moves; a dex shared across Vm instances is already
+        // outside the supported embedding contract.
+        self.has_synchronized_methods = false;
+        for d in &self.dex_files {
+            for def in &d.class_defs {
+                for method in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
+                    if method.access_flags & 0x0020 == 0 {
+                        continue;
+                    }
+
+                    if let Some((_, name, _)) = d.get_method(method.method_idx) {
+                        if name == "<init>" || name == "<clinit>" {
+                            continue;
+                        }
+                    }
+
+                    if let Some(code) = &method.code {
+                        self.has_synchronized_methods = true;
+                        let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns, code.registers_size));
+                        pre.tiny_plan.store(crate::opcode::TinyPlan {
+                            generation: self.cache_tag,
+                            supported: false,
+                            bucket: 0,
+                            start: 0,
+                            shape: 0,
+                            slots: [u32::MAX; 16],
+                        });
+                    }
+                }
             }
         }
     }
@@ -5827,8 +6423,13 @@ impl Vm {
         self.compute_class_field_layout(&desc);
 
         let mut current = desc.clone();
+        let mut visited = std::collections::HashSet::new();
 
         loop {
+            if !visited.insert(current.clone()) {
+                return None;
+            }
+
             let key = format!("{}#{}", current, field_name);
 
             if let Some(slot) = self.class_field_layouts.get(&desc).and_then(|m| m.get(&key).copied()) {
@@ -5880,72 +6481,100 @@ impl Vm {
             return;
         }
 
-        let mut superclass_name = None;
-        let mut declared_fields = Vec::new();
-
-        for dex in &self.dex_files {
-            if let Some(def) = dex.find_class(class_name) {
-                if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
-                    if let Some(sname) = dex.get_type_name(def.superclass_idx) {
-                        superclass_name = Some(sname.to_string());
-                    }
-                }
-                for f in &def.instance_fields {
-                    if let Some((_, ftype, name)) = dex.get_field(f.field_idx) {
-                        declared_fields.push((name.to_string(), matches!(ftype, "J" | "D")));
-                    }
-                }
-
+        // Collect the superclass chain iteratively: a hierarchy cycle
+        // (A extends B extends A) or a deep chain must not recurse on the
+        // host stack. Layouts are then built superclass-first; in a cycle
+        // the first class built simply has no inherited base yet.
+        let mut chain: Vec<(String, Option<String>, Vec<(String, bool)>)> = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+        let mut current = class_name.to_string();
+        loop {
+            if current == "Ljava/lang/Object;" || self.class_field_layouts.contains_key(&current) || !visited.insert(current.clone()) {
                 break;
             }
-        }
 
-        let mut slot_map = FastHashMap::default();
-        let mut slot_names: Vec<&'static str> = Vec::new();
-        let mut current_slot = 0u32;
+            let mut superclass_name = None;
+            let mut declared_fields = Vec::new();
+            for dex in &self.dex_files {
+                if let Some(def) = dex.find_class(&current) {
+                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
+                        if let Some(sname) = dex.get_type_name(def.superclass_idx) {
+                            superclass_name = Some(sname.to_string());
+                        }
+                    }
+                    for f in &def.instance_fields {
+                        if let Some((_, ftype, name)) = dex.get_field(f.field_idx) {
+                            declared_fields.push((name.to_string(), matches!(ftype, "J" | "D")));
+                        }
+                    }
 
-        if let Some(sname) = superclass_name {
-            if sname != "Ljava/lang/Object;" {
-                self.compute_class_field_layout(&sname);
-                if let Some(super_map) = self.class_field_layouts.get(&sname) {
-                    slot_map = super_map.clone();
+                    break;
                 }
-                if let Some(super_names) = self.class_slot_names.get(&sname) {
-                    slot_names = super_names.clone();
-                }
-                if let Some(&super_count) = self.class_instance_field_counts.get(&sname) {
-                    current_slot = super_count as u32;
-                }
+            }
+
+            let next = match &superclass_name {
+                Some(sname) if sname != "Ljava/lang/Object;" => Some(sname.clone()),
+                _ => None,
+            };
+            chain.push((current, superclass_name, declared_fields));
+
+            match next {
+                Some(sname) => current = sname,
+                None => break,
             }
         }
 
-        for (fname, is_wide) in declared_fields {
-            let key = format!("{}#{}", class_name, fname);
-            if !slot_map.contains_key(&key) {
-                slot_map.insert(key, current_slot);
-                let width = if is_wide { 2 } else { 1 };
-                if slot_names.len() <= (current_slot + width - 1) as usize {
-                    slot_names.resize((current_slot + width) as usize, "");
-                }
-                slot_names[current_slot as usize] = intern_string(fname.as_str());
-                if is_wide {
-                    slot_names[(current_slot + 1) as usize] = intern_string(&format!("{}_high", fname));
-                }
-                current_slot += width;
+        for (name, superclass_name, declared_fields) in chain.into_iter().rev() {
+            if self.class_field_layouts.contains_key(&name) {
+                continue;
             }
-        }
 
-        let total_slots = current_slot as usize;
-        let mut name_slots = FastHashMap::default();
-        for (slot, name) in slot_names.iter().enumerate() {
-            if !name.is_empty() {
-                name_slots.insert(Box::from(name.as_ref()), slot as u32);
+            let mut slot_map = FastHashMap::default();
+            let mut slot_names: Vec<&'static str> = Vec::new();
+            let mut current_slot = 0u32;
+
+            if let Some(sname) = &superclass_name {
+                if sname != "Ljava/lang/Object;" {
+                    if let Some(super_map) = self.class_field_layouts.get(sname) {
+                        slot_map = super_map.clone();
+                    }
+                    if let Some(super_names) = self.class_slot_names.get(sname) {
+                        slot_names = super_names.clone();
+                    }
+                    if let Some(&super_count) = self.class_instance_field_counts.get(sname) {
+                        current_slot = super_count as u32;
+                    }
+                }
             }
+
+            for (fname, is_wide) in declared_fields {
+                let key = format!("{}#{}", name, fname);
+                if !slot_map.contains_key(&key) {
+                    slot_map.insert(key, current_slot);
+                    let width = if is_wide { 2 } else { 1 };
+                    if slot_names.len() <= (current_slot + width - 1) as usize {
+                        slot_names.resize((current_slot + width) as usize, "");
+                    }
+                    slot_names[current_slot as usize] = intern_string(fname.as_str());
+                    if is_wide {
+                        slot_names[(current_slot + 1) as usize] = intern_string(&format!("{}_high", fname));
+                    }
+                    current_slot += width;
+                }
+            }
+
+            let total_slots = current_slot as usize;
+            let mut name_slots = FastHashMap::default();
+            for (slot, slot_name) in slot_names.iter().enumerate() {
+                if !slot_name.is_empty() {
+                    name_slots.insert(Box::from(slot_name.as_ref()), slot as u32);
+                }
+            }
+            self.class_layouts.insert(name.clone(), Box::leak(Box::new(FieldLayout::new(name_slots, intern_class_id(&name), total_slots))));
+            self.class_field_layouts.insert(name.clone(), slot_map);
+            self.class_slot_names.insert(name.clone(), slot_names);
+            self.class_instance_field_counts.insert(name, total_slots);
         }
-        self.class_layouts.insert(class_name.to_string(), Box::leak(Box::new(FieldLayout::new(name_slots, intern_class_id(class_name), total_slots))));
-        self.class_field_layouts.insert(class_name.to_string(), slot_map);
-        self.class_slot_names.insert(class_name.to_string(), slot_names);
-        self.class_instance_field_counts.insert(class_name.to_string(), total_slots);
     }
 
     pub fn find_static_field_declaring_class(&self, class_name: &str, field_name: &str) -> Option<String> {

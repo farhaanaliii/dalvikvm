@@ -158,6 +158,227 @@ pub fn native_route(clean_class: &str) -> u8 {
     top | (sub << 4)
 }
 
+
+// Guest-originated dispatch carries the method-reference signature.
+// Handlers match on (class, method) and read fixed arg slots, so a
+// forged reference with a different signature, static-ness or
+// receiver class would otherwise reach a native with attacker-chosen
+// arity and types (the System.getenv 2-arg spoof). Validate before
+// routing: arg slots must match the signature, security-sensitive
+// methods must match a real Java overload exactly, and an instance
+// receiver must belong to the declaring class. Internal
+// native-to-native calls pass no signature and keep their contract.
+fn sig_param_slots(sig: &str) -> Option<usize> {
+    let bytes = sig.as_bytes();
+    if bytes.first() != Some(&b'(') {
+        return None;
+    }
+
+    let mut slots = 0usize;
+    let mut i = 1usize;
+    while i < bytes.len() && bytes[i] != b')' {
+        match bytes[i] {
+            b'J' | b'D' => {
+                slots += 2;
+                i += 1;
+            }
+
+            b'L' => {
+                let end = sig[i..].find(';')? + i;
+                slots += 1;
+                i = end + 1;
+            }
+
+            b'[' => {
+                while i < bytes.len() && bytes[i] == b'[' {
+                    i += 1;
+                }
+
+                if i >= bytes.len() {
+                    return None;
+                }
+
+                if bytes[i] == b'L' {
+                    let end = sig[i..].find(';')? + i;
+                    i = end + 1;
+                } else {
+                    i += 1;
+                }
+
+                slots += 1;
+            }
+
+            b'Z' | b'B' | b'C' | b'S' | b'I' | b'F' => {
+                slots += 1;
+                i += 1;
+            }
+
+            _ => return None,
+        }
+    }
+
+    if i >= bytes.len() || i + 1 >= bytes.len() {
+        return None;
+    }
+
+    Some(slots)
+}
+
+fn sensitive_overload(clean_class: &str, method_name: &str) -> Option<(bool, &'static [&'static str])> {
+    let entry = match (clean_class, method_name) {
+        ("java/lang/System", "getenv") => (true, &["(Ljava/lang/String;)Ljava/lang/String;", "()Ljava/util/Map;"][..]),
+        ("java/lang/System", "getProperty") => (true, &["(Ljava/lang/String;)Ljava/lang/String;", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"][..]),
+        ("java/lang/System", "setProperty") => (true, &["(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"][..]),
+        ("java/lang/System", "clearProperty") => (true, &["(Ljava/lang/String;)Ljava/lang/String;"][..]),
+        ("java/lang/System", "exit") => (true, &["(I)V"][..]),
+        ("java/lang/System", "load") | ("java/lang/System", "loadLibrary") => (true, &["(Ljava/lang/String;)V"][..]),
+        ("java/lang/System", "setIn") => (true, &["(Ljava/io/InputStream;)V"][..]),
+        ("java/lang/System", "setOut") | ("java/lang/System", "setErr") => (true, &["(Ljava/io/PrintStream;)V"][..]),
+        ("java/lang/Runtime", "exit") | ("java/lang/Runtime", "halt") => (false, &["(I)V"][..]),
+        ("java/lang/Class", "forName") => (true, &["(Ljava/lang/String;)Ljava/lang/Class;", "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;"][..]),
+        ("java/lang/Thread", "sleep") => (true, &["(J)V", "(JI)V"][..]),
+        ("java/net/Socket", "close") | ("java/net/ServerSocket", "close") => (false, &["()V"][..]),
+        ("java/net/Socket", "connect") => (false, &["(Ljava/net/SocketAddress;)V", "(Ljava/net/SocketAddress;I)V"][..]),
+        ("java/net/Socket", "getInputStream") => (false, &["()Ljava/io/InputStream;"][..]),
+        ("java/net/Socket", "getOutputStream") => (false, &["()Ljava/io/OutputStream;"][..]),
+        ("java/net/ServerSocket", "accept") => (false, &["()Ljava/net/Socket;"][..]),
+        ("java/net/ServerSocket", "bind") => (false, &["(Ljava/net/SocketAddress;)V", "(Ljava/net/SocketAddress;I)V"][..]),
+        ("java/net/URL", "openConnection") => (false, &["()Ljava/net/URLConnection;", "(Ljava/net/Proxy;)Ljava/net/URLConnection;"][..]),
+        ("java/net/URL", "openStream") => (false, &["()Ljava/io/InputStream;"][..]),
+        _ => return None,
+    };
+
+    Some(entry)
+}
+
+fn receiver_belongs_to(vm: &Vm, receiver_id: u32, clean_class: &str) -> bool {
+    if clean_class == "java/lang/Object" {
+        return true;
+    }
+
+    let receiver_class: &str = match vm.heap.get(receiver_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => common::clean_class_name(class_name),
+        Some(DalvikObject::String(_)) => "java/lang/String",
+        Some(DalvikObject::Class(_)) => "java/lang/Class",
+        Some(DalvikObject::Array { .. }) => {
+            return clean_class.starts_with('[')
+                || matches!(clean_class, "java/lang/Object" | "java/lang/Cloneable" | "java/io/Serializable");
+        }
+
+        // Native-resource receivers carry no class name here; the
+        // handler that allocated the resource owns its checks.
+        Some(DalvikObject::Native(_)) => return true,
+        None => return false,
+    };
+
+    if receiver_class == clean_class {
+        return true;
+    }
+
+    // Walk the receiver hierarchy through dex definitions and the
+    // native parent table. Reject only when the hierarchy is known
+    // well enough to prove the declaring class is not in it: the
+    // receiver is dex-defined, a String/Class, or has a native
+    // parent entry, and the walk reached Object without a match.
+    // Synthetic native classes with no table entry stay allowed.
+    let receiver_desc = format!("L{};", receiver_class);
+    let known = receiver_class == "java/lang/String"
+        || receiver_class == "java/lang/Class"
+        || !common::native_parents(receiver_class).is_empty()
+        || vm.dex_files.iter().any(|dex| dex.find_class(&receiver_desc).is_some());
+    let mut frontier: Vec<String> = vec![receiver_class.to_string()];
+    let mut seen: Vec<String> = Vec::new();
+    let mut reached_object = false;
+    while let Some(cur) = frontier.pop() {
+        if cur == clean_class {
+            return true;
+        }
+
+        if seen.contains(&cur) {
+            continue;
+        }
+
+        seen.push(cur.clone());
+        if cur == "java/lang/Object" {
+            reached_object = true;
+            continue;
+        }
+
+        let desc = format!("L{};", cur);
+        for dex in &vm.dex_files {
+            if let Some(def) = dex.find_class(&desc) {
+                if def.superclass_idx != 0 && def.superclass_idx != u32::MAX {
+                    if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                        frontier.push(common::clean_class_name(super_name).to_string());
+                    }
+                } else {
+                    frontier.push("java/lang/Object".to_string());
+                }
+
+                for &iface_idx in &def.interfaces {
+                    if let Some(iface_name) = dex.get_type_name(iface_idx as u32) {
+                        frontier.push(common::clean_class_name(iface_name).to_string());
+                    }
+                }
+
+                break;
+            }
+        }
+
+        for parent in common::native_parents(&cur) {
+            frontier.push(parent.to_string());
+        }
+    }
+
+    !(known && reached_object)
+}
+
+fn validate_dispatch(
+    vm: &Vm,
+    clean_class: &str,
+    method_name: &str,
+    sig: Option<&str>,
+    is_static: bool,
+    args: &[u32],
+) -> Result<(), String> {
+    let Some(sig) = sig else {
+        return Ok(());
+    };
+
+    let slots = sig_param_slots(sig)
+        .ok_or_else(|| format!("java.lang.NoSuchMethodError: {}.{}{}", clean_class.replace('/', "."), method_name, sig))?;
+    let expected = slots + usize::from(!is_static);
+    // Direct-call embedders omit a trailing varargs array; guest dex
+    // always passes it. Extra or missing non-array args still fail.
+    let varargs_omitted = sig.rsplit('(').next().map_or(false, |params| {
+        let params = params.split(')').next().unwrap_or("");
+        params.rfind('[').map_or(false, |i| params[i..].ends_with(';') || params.len() - i == 2)
+    });
+    if args.len() != expected && !((varargs_omitted || slots == 0) && args.len() + 1 == expected) {
+        return Err(format!("java.lang.NoSuchMethodError: {}.{}{}", clean_class.replace('/', "."), method_name, sig));
+    }
+
+    if let Some((want_static, overloads)) = sensitive_overload(clean_class, method_name) {
+        if is_static != want_static || !overloads.contains(&sig) {
+            return Err(format!("java.lang.NoSuchMethodError: {}.{}{}", clean_class.replace('/', "."), method_name, sig));
+        }
+    }
+
+    if !is_static {
+        let receiver_id = args.first().copied().unwrap_or(0);
+        if receiver_id != 0 && !receiver_belongs_to(vm, receiver_id, clean_class) {
+            return Err(format!(
+                "java.lang.IncompatibleClassChangeError: {}.{} receiver is not a {}",
+                clean_class.replace('/', "."),
+                method_name,
+                clean_class.replace('/', ".")
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 pub fn invoke_native(
     vm: &mut Vm,
     class_name: &str,
@@ -196,6 +417,7 @@ pub fn invoke_native_handled(
     sub: u8,
 ) -> Result<Option<u64>, String> {
     let clean_class = common::clean_class_name(class_name);
+    validate_dispatch(vm, clean_class, method_name, sig, is_static, args)?;
     if vm.profiling {
         vm.profiler.native_invocations += 1;
         *vm.profiler.native_counts.entry((clean_class.to_string(), method_name.to_string())).or_default() += 1;
@@ -252,36 +474,24 @@ pub fn invoke_native_handled(
                 return Err("java.lang.IllegalArgumentException: timeout value is negative".to_string());
             }
 
-            let cur_thread = { let id = crate::threading::current_thread(); if id != 0 { id } else { vm.get_static_field("java/lang/Thread", "__currentThread") as u32 } };
-
-            if cur_thread != 0 {
-                if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(cur_thread) {
-                    if fields.get("interrupted") == Some(&1) {
-                        fields.insert("interrupted".to_string(), 0);
-                        return Err("java.lang.InterruptedException".to_string());
-                    }
-                }
+            let nanos = if args.len() >= 4 { args[3] } else { 0 };
+            if nanos > 999999 {
+                return Err("java.lang.IllegalArgumentException: nanosecond timeout value out of range".to_string());
             }
 
-            let held = vm.release_monitors();
-
-            if timeout > 0 {
-                crate::threading::sleep_releasing(std::time::Duration::from_millis(timeout as u64));
+            let wait_timeout = if timeout == 0 && nanos == 0 {
+                None
             } else {
-                crate::threading::yield_releasing();
-            }
+                Some(std::time::Duration::from_millis(timeout as u64) + std::time::Duration::from_nanos(nanos as u64))
+            };
 
-            vm.reacquire_monitors(held);
-
+            vm.object_wait(this_id, wait_timeout)?;
             Ok(None)
         }
 
         "notify" | "notifyAll" => {
             let this_id = args.first().copied().unwrap_or(0);
-            if this_id == 0 {
-                return Err("java.lang.NullPointerException".to_string());
-            }
-
+            vm.object_notify(this_id, method_name == "notifyAll")?;
             Ok(None)
         }
 

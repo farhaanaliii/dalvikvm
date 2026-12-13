@@ -45,75 +45,88 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
         return Ok(());
     }
 
-    let desc: Cow<str> = if class_name.starts_with('L') && class_name.ends_with(';') {
-        Cow::Borrowed(class_name)
-    } else {
-        Cow::Owned(format!("L{};", class_name.replace('.', "/")))
-    };
+    // Walk the superclass chain iteratively, marking each class before
+    // moving up: a hierarchy cycle terminates at the already-marked class
+    // and a deep chain cannot overflow the host stack. Initializers then
+    // run superclass-first, as the recursive version did.
+    let mut chain: Vec<(String, Option<(Arc<DexFile>, ProtoId, Arc<CodeItem>)>)> = Vec::new();
+    let mut current = class_name.to_string();
+    loop {
+        let desc: Cow<str> = if current.starts_with('L') && current.ends_with(';') {
+            Cow::Borrowed(current.as_str())
+        } else {
+            Cow::Owned(format!("L{};", current.replace('.', "/")))
+        };
 
-    if vm.initialized_classes.contains(desc.as_ref()) {
-        if desc.as_ref() != class_name {
-            vm.initialized_classes.insert(class_name.to_string());
-        }
-        vm.initialized_cache[cache_idx] = Some(crate::vm::intern_class_name(class_name));
-        return Ok(());
-    }
-
-    vm.initialized_classes.insert(desc.to_string());
-    if desc.as_ref() != class_name {
-        vm.initialized_classes.insert(class_name.to_string());
-    }
-    vm.initialized_cache[cache_idx] = Some(crate::vm::intern_class_name(class_name));
-
-    let mut super_to_init = None;
-    let mut found_clinit = None;
-
-    for dex in &vm.dex_files {
-        if let Some(def) = dex.find_class(desc.as_ref()) {
-            if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
-                if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
-                    super_to_init = Some(super_name.to_string());
-                }
+        if vm.initialized_classes.contains(desc.as_ref()) || vm.initialized_classes.contains(current.as_str()) {
+            if chain.is_empty() {
+                vm.initialized_classes.insert(class_name.to_string());
+                vm.initialized_cache[cache_idx] = Some(crate::vm::intern_class_name(class_name));
             }
+            break;
+        }
 
-            for m in &def.direct_methods {
-                if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
-                    if name == "<clinit>" {
-                        if let Some(code) = &m.code {
-                            found_clinit = Some((Arc::clone(dex), proto.clone(), code.clone()));
-                            break;
+        vm.initialized_classes.insert(desc.to_string());
+        if desc.as_ref() != current {
+            vm.initialized_classes.insert(current.clone());
+        }
+        if chain.is_empty() {
+            vm.initialized_cache[cache_idx] = Some(crate::vm::intern_class_name(class_name));
+        }
+
+        let mut super_to_init = None;
+        let mut found_clinit = None;
+        for dex in &vm.dex_files {
+            if let Some(def) = dex.find_class(desc.as_ref()) {
+                if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
+                    if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                        super_to_init = Some(super_name.to_string());
+                    }
+                }
+
+                for m in &def.direct_methods {
+                    if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
+                        if name == "<clinit>" {
+                            if let Some(code) = &m.code {
+                                found_clinit = Some((Arc::clone(dex), proto.clone(), code.clone()));
+                                break;
+                            }
                         }
                     }
                 }
-            }
 
-            break;
+                break;
+            }
+        }
+
+        chain.push((desc.into_owned(), found_clinit));
+        match super_to_init {
+            Some(super_name) => current = super_name,
+            None => break,
         }
     }
 
-    if let Some(super_name) = super_to_init {
-        ensure_class_initialized(vm, &super_name)?;
-    }
+    for (desc, found_clinit) in chain.into_iter().rev() {
+        if let Some((clinit_dex, proto, code)) = found_clinit {
+            if let Err(inner) = execute_method(vm, &clinit_dex, &desc, "<clinit>", &proto, &code, &[]) {
+                let cause_id = vm.caught_exception.unwrap_or(0);
+                let mut fields = crate::fast_hash::FastHashMap::default();
+                if cause_id != 0 {
+                    fields.insert("cause".to_string(), cause_id);
+                    fields.insert("exception".to_string(), cause_id);
+                }
 
-    if let Some((clinit_dex, proto, code)) = found_clinit {
-        if let Err(inner) = execute_method(vm, &clinit_dex, desc.as_ref(), "<clinit>", &proto, &code, &[]) {
-            let cause_id = vm.caught_exception.unwrap_or(0);
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            if cause_id != 0 {
-                fields.insert("cause".to_string(), cause_id);
-                fields.insert("exception".to_string(), cause_id);
+                let msg_id = vm.heap.alloc_string(&inner);
+                fields.insert("detailMessage".to_string(), msg_id);
+                let ex_id = vm.heap.alloc(DalvikObject::Instance {
+                    class_name: crate::vm::intern_class_name("Ljava/lang/ExceptionInInitializerError;"),
+                    fields: fields.into(),
+                });
+
+                vm.record_exception_trace(ex_id);
+                vm.caught_exception = Some(ex_id);
+                return Err(vm.format_exception(ex_id));
             }
-
-            let msg_id = vm.heap.alloc_string(&inner);
-            fields.insert("detailMessage".to_string(), msg_id);
-            let ex_id = vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/lang/ExceptionInInitializerError;"),
-                fields: fields.into(),
-            });
-
-            vm.record_exception_trace(ex_id);
-            vm.caught_exception = Some(ex_id);
-            return Err(vm.format_exception(ex_id));
         }
     }
 
@@ -327,14 +340,29 @@ pub fn invoke_instance_method_sig(
         return Ok(args.first().copied().unwrap_or(0) as u64);
     }
     if &*class_name == "Ljava/util/function/Function$AndThen;" && method_name == "apply" {
+        // A guest-built andThen cycle or very deep chain recurses on the
+        // host stack; cap it with a catchable StackOverflowError.
+        thread_local! {
+            static AND_THEN_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        let depth = AND_THEN_DEPTH.with(|cell| cell.get());
+        if depth >= 256 {
+            let ex_id = new_exception_id(vm, "Ljava/lang/StackOverflowError;", "Function.andThen chain too deep");
+            vm.caught_exception = Some(ex_id);
+            return Err("java.lang.StackOverflowError: Function.andThen chain too deep".to_string());
+        }
+
         let (first_id, after_id) = if let Some(crate::vm::DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
             (fields.get("first").copied().unwrap_or(0), fields.get("after").copied().unwrap_or(0))
         } else {
             (0, 0)
         };
         let arg0 = args.first().copied().unwrap_or(0);
-        let mid = invoke_instance_method(vm, first_id, "apply", &[arg0])?;
-        return invoke_instance_method(vm, after_id, "apply", &[mid as u32]);
+        AND_THEN_DEPTH.with(|cell| cell.set(depth + 1));
+        let result = invoke_instance_method(vm, first_id, "apply", &[arg0])
+            .and_then(|mid| invoke_instance_method(vm, after_id, "apply", &[mid as u32]));
+        AND_THEN_DEPTH.with(|cell| cell.set(depth));
+        return result;
     }
 
     let mut full_args_buf = [0u32; 16];
@@ -423,7 +451,12 @@ pub fn invoke_instance_method_sig(
     let mut found: Option<(usize, &'static str, crate::dex::ProtoId, Arc<crate::dex::CodeItem>)> = None;
     let mut name_matches = 0;
     let mut curr_class = Some(class_name);
+    let mut visited_classes: Vec<&str> = Vec::new();
     while let Some(cname) = curr_class {
+        if visited_classes.contains(&cname) {
+            break;
+        }
+        visited_classes.push(cname);
         let mut next_super = None;
         for (di, dex) in vm.dex_files.iter().enumerate() {
             if let Some(def) = dex.find_class(&cname) {
@@ -492,7 +525,12 @@ pub fn invoke_instance_method_sig(
         None => {
             let mut cur = Some(class_name);
             let mut first = true;
+            let mut visited_native: Vec<&str> = Vec::new();
             while let Some(cname) = cur {
+                if visited_native.contains(&cname) {
+                    break;
+                }
+                visited_native.push(cname);
                 if crate::native::is_native_class(&cname) {
                     let clean = crate::native::common::clean_class_name(&cname);
 
@@ -649,6 +687,19 @@ fn execute_method_internal(
     let result = (|| -> Result<u64, String> {
         let mut gc_counter = 1024u32;
         let profiling = vm.profiling;
+
+        macro_rules! throw_catchable {
+            ($desc:expr, $msg:expr) => {{
+                match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, $desc, $msg) {
+                    Ok(next_idx) => {
+                        insn_idx = next_idx;
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }};
+        }
+
         while insn_idx < pre.insns.len() {
             // SAFETY: insn_idx is checked against insns.len() by the loop condition.
             let insn = unsafe { pre.insns.get_unchecked(insn_idx) };
@@ -656,6 +707,22 @@ fn execute_method_internal(
             if profiling {
                 vm.profiler.instruction_count += 1;
                 vm.profiler.opcode_counts[insn.opcode as usize] += 1;
+            }
+
+            // Heap accounting raises pending_oom from maybe_collect on
+            // backedges and invokes; surface it as a guest-catchable
+            // OutOfMemoryError at the next instruction instead of letting
+            // the guest run on with a silently failed allocation.
+            if vm.pending_oom {
+                if let Some(res) = throw_pending_oom(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize) {
+                    match res {
+                        Ok(next_idx) => {
+                            insn_idx = next_idx;
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
             }
 
             match insn.opcode {
@@ -737,7 +804,39 @@ fn execute_method_internal(
                 Opcode::MonitorEnter => vm.monitor_enter(frame.get_reg(insn.va)),
                 Opcode::MonitorExit => vm.monitor_exit(frame.get_reg(insn.va)),
 
-                Opcode::CheckCast => {}
+                Opcode::CheckCast => {
+                    let obj_id = frame.get_reg(insn.va);
+                    if obj_id != 0 {
+                        let cid = vm.heap.class_id(obj_id);
+                        // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+                        let cached = if cid != 0 { unsafe { pre.type_caches.get_unchecked(insn_idx) }.lookup(cid as u64, vm.cache_tag) } else { None };
+                        let ok = match cached {
+                            Some(v) => v,
+                            None => {
+                                let target_type = dex.get_type_name(insn.index)
+                                    .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
+                                let result = checkcast_ok(vm, obj_id, target_type);
+                                if cid != 0 {
+                                    // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+                                    unsafe { pre.type_caches.get_unchecked(insn_idx) }.store(cid as u64, vm.cache_tag, result);
+                                }
+                                result
+                            }
+                        };
+
+                        if !ok {
+                            let target_type = dex.get_type_name(insn.index).unwrap_or("");
+                            let message = format!("cannot be cast to {}", clean_class_name(target_type).replace('/', "."));
+                            match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ClassCastException;", &message) {
+                                Ok(next_idx) => {
+                                    insn_idx = next_idx;
+                                    continue;
+                                }
+                                Err(e) => return Err(e),
+                            }
+                        }
+                    }
+                }
                 Opcode::InstanceOf => {
                     let obj_id = frame.get_reg(insn.vb);
                     let mut is_inst = None;
@@ -767,9 +866,13 @@ fn execute_method_internal(
 
                 Opcode::ArrayLength => {
                     let arr_id = frame.get_reg(insn.vb);
+                    if arr_id == 0 {
+                        throw_catchable!("Ljava/lang/NullPointerException;", "array length on null array");
+                    }
+
                     let len = match vm.heap.get(arr_id) {
                         Some(DalvikObject::Array { data, .. }) => data.len(),
-                        _ => 0,
+                        _ => throw_catchable!("Ljava/lang/ClassCastException;", "array length on non-array"),
                     };
                     frame.set_reg(insn.va, len as u32);
                 }
@@ -777,28 +880,52 @@ fn execute_method_internal(
                 Opcode::NewInstance => {
                     let entry = bake_alloc(vm, dex, pre, insn_idx, insn)?;
                     let id = alloc_baked_instance(vm, entry);
+                    if id == 0 {
+                        throw_catchable!("Ljava/lang/OutOfMemoryError;", "Java heap space");
+                    }
                     frame.set_reg(insn.va, id);
                 }
 
                 Opcode::NewArray => {
                     let entry = bake_alloc(vm, dex, pre, insn_idx, insn)?;
-                    let len = frame.get_reg(insn.vb) as usize;
+                    let len_signed = frame.get_reg(insn.vb) as i32;
+                    if len_signed < 0 {
+                        throw_catchable!("Ljava/lang/NegativeArraySizeException;", &len_signed.to_string());
+                    }
+
+                    let len = len_signed as usize;
+                    let elem_bytes = match entry.array_kind {
+                        1 | 2 => 1usize,
+                        3 | 4 => 2,
+                        6 | 8 => 8,
+                        _ => 4,
+                    };
+                    if len.checked_mul(elem_bytes).map_or(true, |bytes| bytes > vm.effective_max_heap_bytes()) {
+                        throw_catchable!("Ljava/lang/OutOfMemoryError;", "Java heap space");
+                    }
+
                     let data = match entry.array_kind {
-                        1 => ArrayData::Boolean(vec![0; len]),
-                        2 => ArrayData::Byte(vec![0; len]),
-                        3 => ArrayData::Char(vec![0; len]),
-                        4 => ArrayData::Short(vec![0; len]),
-                        5 => ArrayData::Int(vec![0; len]),
-                        6 => ArrayData::Long(vec![0; len]),
-                        7 => ArrayData::Float(vec![0.0; len]),
-                        8 => ArrayData::Double(vec![0.0; len]),
-                        _ => ArrayData::Object(vec![0; len]),
+                        1 => zeroed_vec(len, 0u8).map(ArrayData::Boolean),
+                        2 => zeroed_vec(len, 0i8).map(ArrayData::Byte),
+                        3 => zeroed_vec(len, 0u16).map(ArrayData::Char),
+                        4 => zeroed_vec(len, 0i16).map(ArrayData::Short),
+                        5 => zeroed_vec(len, 0i32).map(ArrayData::Int),
+                        6 => zeroed_vec(len, 0i64).map(ArrayData::Long),
+                        7 => zeroed_vec(len, 0.0f32).map(ArrayData::Float),
+                        8 => zeroed_vec(len, 0.0f64).map(ArrayData::Double),
+                        _ => zeroed_vec(len, 0u32).map(ArrayData::Object),
+                    };
+                    let Some(data) = data else {
+                        throw_catchable!("Ljava/lang/OutOfMemoryError;", "Java heap space");
                     };
 
                     let id = vm.heap.alloc_with_class_id(DalvikObject::Array {
                         element_type: entry.type_name,
                         data,
                     }, entry.class_id);
+                    if id == 0 {
+                        throw_catchable!("Ljava/lang/OutOfMemoryError;", "Java heap space");
+                    }
 
                     frame.set_reg(insn.va, id);
                 }
@@ -823,6 +950,9 @@ fn execute_method_internal(
                         element_type: entry.type_name,
                         data,
                     }, entry.class_id);
+                    if id == 0 {
+                        throw_catchable!("Ljava/lang/OutOfMemoryError;", "Java heap space");
+                    }
 
                     vm.return_val = id as u64;
                     let result_kind = insn.result_kind & 3;
@@ -1126,10 +1256,14 @@ fn execute_method_internal(
                 | Opcode::AgetShort => {
                     let arr_id = frame.get_reg(insn.vb);
                     let idx_signed = frame.get_reg(insn.vc) as i32;
-                    let fetched = match vm.heap.get_array_data(arr_id) {
+                    if arr_id == 0 {
+                        throw_catchable!("Ljava/lang/NullPointerException;", "array access on null array");
+                    }
+
+                    let fetched: Result<u32, (&'static str, String)> = match vm.heap.get_array_data(arr_id) {
                         Some(data) => {
-                            if idx_signed < 0 {
-                                Err(data.len())
+                            if idx_signed < 0 || idx_signed as usize >= data.len() {
+                                Err(("Ljava/lang/ArrayIndexOutOfBoundsException;", format!("Index {} out of bounds for length {}", idx_signed, data.len())))
                             } else {
                                 let idx = idx_signed as usize;
                                 let typed = match (insn.opcode, data) {
@@ -1140,55 +1274,47 @@ fn execute_method_internal(
                                     (Opcode::AgetByte, ArrayData::Byte(v)) => v.get(idx).map(|&x| x as i32 as u32),
                                     (Opcode::AgetChar, ArrayData::Char(v)) => v.get(idx).map(|&x| x as u32),
                                     (Opcode::AgetShort, ArrayData::Short(v)) => v.get(idx).map(|&x| x as i32 as u32),
-                                    _ => data.get_u32(idx),
+                                    _ => None,
                                 };
-                                typed.ok_or_else(|| data.len())
+                                typed.ok_or_else(|| ("Ljava/lang/ClassCastException;", "array element type mismatch".to_string()))
                             }
                         }
 
-                        None => Ok(0),
+                        None => Err(("Ljava/lang/ClassCastException;", "array access on non-array".to_string())),
                     };
                     match fetched {
                         Ok(val) => frame.set_reg(insn.va, val),
-                        Err(len) => match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArrayIndexOutOfBoundsException;", &format!("Index {} out of bounds for length {}", idx_signed, len)) {
-                            Ok(next_idx) => {
-                                insn_idx = next_idx;
-                                continue;
-                            }
-                            Err(e) => return Err(e),
-                        },
+                        Err((desc, message)) => throw_catchable!(desc, &message),
                     }
                 }
 
                 Opcode::AgetWide => {
                     let arr_id = frame.get_reg(insn.vb);
                     let idx_signed = frame.get_reg(insn.vc) as i32;
-                    let fetched = match vm.heap.get_array_data(arr_id) {
+                    if arr_id == 0 {
+                        throw_catchable!("Ljava/lang/NullPointerException;", "array access on null array");
+                    }
+
+                    let fetched: Result<u64, (&'static str, String)> = match vm.heap.get_array_data(arr_id) {
                         Some(data) => {
-                            if idx_signed < 0 {
-                                Err(data.len())
+                            if idx_signed < 0 || idx_signed as usize >= data.len() {
+                                Err(("Ljava/lang/ArrayIndexOutOfBoundsException;", format!("Index {} out of bounds for length {}", idx_signed, data.len())))
                             } else {
                                 let idx = idx_signed as usize;
                                 let typed = match data {
                                     ArrayData::Long(v) => v.get(idx).map(|&x| x as u64),
                                     ArrayData::Double(v) => v.get(idx).map(|&x| x.to_bits()),
-                                    _ => data.get_u64(idx),
+                                    _ => None,
                                 };
-                                typed.ok_or_else(|| data.len())
+                                typed.ok_or_else(|| ("Ljava/lang/ClassCastException;", "array element type mismatch".to_string()))
                             }
                         }
 
-                        None => Ok(0),
+                        None => Err(("Ljava/lang/ClassCastException;", "array access on non-array".to_string())),
                     };
                     match fetched {
                         Ok(val) => frame.set_wide(insn.va, val),
-                        Err(len) => match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArrayIndexOutOfBoundsException;", &format!("Index {} out of bounds for length {}", idx_signed, len)) {
-                            Ok(next_idx) => {
-                                insn_idx = next_idx;
-                                continue;
-                            }
-                            Err(e) => return Err(e),
-                        },
+                        Err((desc, message)) => throw_catchable!(desc, &message),
                     }
                 }
 
@@ -1200,40 +1326,82 @@ fn execute_method_internal(
                 | Opcode::AputShort => {
                     let val = frame.get_reg(insn.va);
                     let arr_id = frame.get_reg(insn.vb);
-                    let idx = frame.get_reg(insn.vc) as usize;
-                    if let Some(data) = vm.heap.get_array_data_mut(arr_id) {
-                        match (insn.opcode, data) {
-                            (Opcode::Aput, ArrayData::Int(v)) => if let Some(slot) = v.get_mut(idx) { *slot = val as i32; },
-                            (Opcode::Aput, ArrayData::Float(v)) => if let Some(slot) = v.get_mut(idx) { *slot = f32::from_bits(val); },
-                            (Opcode::AputObject, ArrayData::Object(v)) => if let Some(slot) = v.get_mut(idx) { *slot = val; },
-                            (Opcode::AputBoolean, ArrayData::Boolean(v)) => if let Some(slot) = v.get_mut(idx) { *slot = val as u8; },
-                            (Opcode::AputByte, ArrayData::Byte(v)) => if let Some(slot) = v.get_mut(idx) { *slot = val as i8; },
-                            (Opcode::AputChar, ArrayData::Char(v)) => if let Some(slot) = v.get_mut(idx) { *slot = val as u16; },
-                            (Opcode::AputShort, ArrayData::Short(v)) => if let Some(slot) = v.get_mut(idx) { *slot = val as i16; },
-                            (_, data) => match data {
-                                ArrayData::Int(v) => if idx < v.len() { v[idx] = val as i32; },
-                                ArrayData::Boolean(v) => if idx < v.len() { v[idx] = val as u8; },
-                                ArrayData::Byte(v) => if idx < v.len() { v[idx] = val as i8; },
-                                ArrayData::Char(v) => if idx < v.len() { v[idx] = val as u16; },
-                                ArrayData::Short(v) => if idx < v.len() { v[idx] = val as i16; },
-                                ArrayData::Float(v) => if idx < v.len() { v[idx] = f32::from_bits(val); },
-                                ArrayData::Object(v) => if idx < v.len() { v[idx] = val; },
-                                _ => {}
-                            },
+                    let idx_signed = frame.get_reg(insn.vc) as i32;
+                    if arr_id == 0 {
+                        throw_catchable!("Ljava/lang/NullPointerException;", "array access on null array");
+                    }
+
+                    if let Some(DalvikObject::Array { data, .. }) = vm.heap.get(arr_id) {
+                        if idx_signed < 0 || idx_signed as usize >= data.len() {
+                            throw_catchable!("Ljava/lang/ArrayIndexOutOfBoundsException;", &format!("Index {} out of bounds for length {}", idx_signed, data.len()));
                         }
+                    }
+
+                    if insn.opcode == Opcode::AputObject && val != 0 {
+                        let element_type = match vm.heap.get(arr_id) {
+                            Some(DalvikObject::Array { element_type, data: ArrayData::Object(_) }) => *element_type,
+                            Some(DalvikObject::Array { .. }) => throw_catchable!("Ljava/lang/ArrayStoreException;", "array element type mismatch"),
+                            _ => throw_catchable!("Ljava/lang/ClassCastException;", "array access on non-array"),
+                        };
+                        if !checkcast_ok(vm, val, element_type) {
+                            throw_catchable!("Ljava/lang/ArrayStoreException;", &format!("cannot store into array of {}", clean_class_name(element_type).replace('/', ".")));
+                        }
+                    }
+
+                    let outcome: Result<(), (&'static str, String)> = match vm.heap.get_array_data_mut(arr_id) {
+                        Some(data) => {
+                            if idx_signed < 0 || idx_signed as usize >= data.len() {
+                                Err(("Ljava/lang/ArrayIndexOutOfBoundsException;", format!("Index {} out of bounds for length {}", idx_signed, data.len())))
+                            } else {
+                                let idx = idx_signed as usize;
+                                let stored = match (insn.opcode, data) {
+                                    (Opcode::Aput, ArrayData::Int(v)) => v.get_mut(idx).map(|slot| *slot = val as i32),
+                                    (Opcode::Aput, ArrayData::Float(v)) => v.get_mut(idx).map(|slot| *slot = f32::from_bits(val)),
+                                    (Opcode::AputObject, ArrayData::Object(v)) => v.get_mut(idx).map(|slot| *slot = val),
+                                    (Opcode::AputBoolean, ArrayData::Boolean(v)) => v.get_mut(idx).map(|slot| *slot = val as u8),
+                                    (Opcode::AputByte, ArrayData::Byte(v)) => v.get_mut(idx).map(|slot| *slot = val as i8),
+                                    (Opcode::AputChar, ArrayData::Char(v)) => v.get_mut(idx).map(|slot| *slot = val as u16),
+                                    (Opcode::AputShort, ArrayData::Short(v)) => v.get_mut(idx).map(|slot| *slot = val as i16),
+                                    _ => None,
+                                };
+                                stored.ok_or_else(|| ("Ljava/lang/ArrayStoreException;", "array element type mismatch".to_string()))
+                            }
+                        }
+
+                        None => Err(("Ljava/lang/ClassCastException;", "array access on non-array".to_string())),
+                    };
+                    if let Err((desc, message)) = outcome {
+                        throw_catchable!(desc, &message);
                     }
                 }
 
                 Opcode::AputWide => {
                     let val = frame.get_wide(insn.va);
                     let arr_id = frame.get_reg(insn.vb);
-                    let idx = frame.get_reg(insn.vc) as usize;
-                    if let Some(data) = vm.heap.get_array_data_mut(arr_id) {
-                        match data {
-                            ArrayData::Long(v) => if let Some(slot) = v.get_mut(idx) { *slot = val as i64; },
-                            ArrayData::Double(v) => if let Some(slot) = v.get_mut(idx) { *slot = f64::from_bits(val); },
-                            _ => {}
+                    let idx_signed = frame.get_reg(insn.vc) as i32;
+                    if arr_id == 0 {
+                        throw_catchable!("Ljava/lang/NullPointerException;", "array access on null array");
+                    }
+
+                    let outcome: Result<(), (&'static str, String)> = match vm.heap.get_array_data_mut(arr_id) {
+                        Some(data) => {
+                            if idx_signed < 0 || idx_signed as usize >= data.len() {
+                                Err(("Ljava/lang/ArrayIndexOutOfBoundsException;", format!("Index {} out of bounds for length {}", idx_signed, data.len())))
+                            } else {
+                                let idx = idx_signed as usize;
+                                let stored = match data {
+                                    ArrayData::Long(v) => v.get_mut(idx).map(|slot| *slot = val as i64),
+                                    ArrayData::Double(v) => v.get_mut(idx).map(|slot| *slot = f64::from_bits(val)),
+                                    _ => None,
+                                };
+                                stored.ok_or_else(|| ("Ljava/lang/ArrayStoreException;", "array element type mismatch".to_string()))
+                            }
                         }
+
+                        None => Err(("Ljava/lang/ClassCastException;", "array access on non-array".to_string())),
+                    };
+                    if let Err((desc, message)) = outcome {
+                        throw_catchable!(desc, &message);
                     }
                 }
 
@@ -2248,18 +2416,75 @@ fn iput_wide_fallback_cold(vm: &mut Vm, dex: &DexFile, obj_id: u32, index: u32, 
     }
 }
 
+// Payload pseudo-instructions are guest-controlled: the offset, ident,
+// declared size, and every word read from the payload are bounds-checked
+// against the code item before use. Malformed payloads fall through /
+// no-op instead of panicking the host.
+fn payload_pc(frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn, ident: u16) -> Option<usize> {
+    let pc = pre.insn_pcs.get(insn_idx).copied()? as i64 + insn.literal;
+    let pc = usize::try_from(pc).ok()?;
+    if frame.code.insns.get(pc) == Some(&ident) {
+        Some(pc)
+    } else {
+        None
+    }
+}
+
+fn payload_i32(insns: &[u16], pc: usize) -> Option<i32> {
+    let low = *insns.get(pc)? as u32;
+    let high = *insns.get(pc + 1)? as u32;
+    Some((low | (high << 16)) as i32)
+}
+
+fn switch_target_idx(frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx: usize, target_offset: i32) -> Option<usize> {
+    if target_offset == 0 {
+        return None;
+    }
+
+    let target_pc = usize::try_from(pre.insn_pcs.get(insn_idx).copied()? as i64 + target_offset as i64).ok()?;
+    let idx = pre.pc_to_idx.get(target_pc).copied()? as usize;
+    if idx < pre.insns.len() && target_pc < frame.code.insns.len() {
+        Some(idx)
+    } else {
+        None
+    }
+}
+
 #[cold]
 #[inline(never)]
 fn fill_array_data_cold(vm: &mut Vm, frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) {
     let arr_id = frame.get_reg(insn.va);
-    let table_pc = (pre.insn_pcs[insn_idx] as i64 + insn.literal) as usize;
+    let Some(table_pc) = payload_pc(frame, pre, insn_idx, insn, 0x0300) else {
+        return;
+    };
     if table_pc + 4 <= frame.code.insns.len() {
-        let _elem_width = frame.code.insns[table_pc + 1] as usize;
+        let elem_width = frame.code.insns[table_pc + 1] as usize;
         let size = (frame.code.insns[table_pc + 2] as u32
             | ((frame.code.insns[table_pc + 3] as u32) << 16)) as usize;
 
         let data_start = table_pc + 4;
         if let Some(DalvikObject::Array { data, .. }) = vm.heap.get_mut(arr_id) {
+            let (expected_width, array_len) = match &*data {
+                ArrayData::Boolean(v) => (1, v.len()),
+                ArrayData::Byte(v) => (1, v.len()),
+                ArrayData::Char(v) => (2, v.len()),
+                ArrayData::Short(v) => (2, v.len()),
+                ArrayData::Int(v) => (4, v.len()),
+                ArrayData::Float(v) => (4, v.len()),
+                ArrayData::Long(v) => (8, v.len()),
+                ArrayData::Double(v) => (8, v.len()),
+                ArrayData::Object(_) => return,
+            };
+
+            if elem_width != expected_width {
+                return;
+            }
+
+            let effective = size.min(array_len);
+            let units_needed = if expected_width == 1 { effective.div_ceil(2) } else { effective * (expected_width / 2) };
+            if data_start + units_needed > frame.code.insns.len() {
+                return;
+            }
             match data {
                 ArrayData::Int(v) => {
                     for (i, item) in v.iter_mut().enumerate().take(size) {
@@ -2270,7 +2495,7 @@ fn fill_array_data_cold(vm: &mut Vm, frame: &CallFrame, pre: &crate::opcode::Pre
                 }
 
                 ArrayData::Byte(v) => {
-                    for i in 0..size {
+                    for i in 0..size.min(v.len()) {
                         let unit = frame.code.insns[data_start + i / 2];
                         let byte = if i % 2 == 0 { unit & 0xff } else { unit >> 8 };
                         if i < v.len() {
@@ -2280,7 +2505,7 @@ fn fill_array_data_cold(vm: &mut Vm, frame: &CallFrame, pre: &crate::opcode::Pre
                 }
 
                 ArrayData::Boolean(v) => {
-                    for i in 0..size {
+                    for i in 0..size.min(v.len()) {
                         let unit = frame.code.insns[data_start + i / 2];
                         let byte = if i % 2 == 0 { unit & 0xff } else { unit >> 8 };
                         if i < v.len() {
@@ -2370,56 +2595,49 @@ fn throw_cold(vm: &mut Vm, dex: &DexFile, frame: &CallFrame, pre: &crate::opcode
 #[cold]
 #[inline(never)]
 fn switch_cold(frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Option<usize> {
+    let test_val = frame.get_reg(insn.va) as i32;
+    let insns = &frame.code.insns;
+
     if insn.opcode == Opcode::PackedSwitch {
-    let test_val = frame.get_reg(insn.va) as i32;
-    let table_pc = (pre.insn_pcs[insn_idx] as i64 + insn.literal) as usize;
-    let size = frame.code.insns[table_pc + 1] as usize;
-    let low = (frame.code.insns[table_pc + 2] as u32
-        | ((frame.code.insns[table_pc + 3] as u32) << 16)) as i32;
+        let table_pc = payload_pc(frame, pre, insn_idx, insn, 0x0100)?;
+        let size = *insns.get(table_pc + 1)? as usize;
+        if table_pc.checked_add(4 + size * 2)? > insns.len() {
+            return None;
+        }
 
-    let target_offset = if test_val >= low && test_val < low + (size as i32) {
-        let idx = (test_val - low) as usize;
-        let t_low = frame.code.insns[table_pc + 4 + idx * 2] as u32;
-        let t_high = frame.code.insns[table_pc + 4 + idx * 2 + 1] as u32;
-        (t_low | (t_high << 16)) as i32
-    } else {
-        0
-    };
+        let low = payload_i32(insns, table_pc + 2)? as i64;
+        let value = test_val as i64;
+        if value < low || value >= low + size as i64 {
+            return None;
+        }
 
-    if target_offset != 0 {
-        let target_pc = (pre.insn_pcs[insn_idx] as i64 + target_offset as i64) as usize;
-        return Some(pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize);
+        let idx = (value - low) as usize;
+        let target_offset = payload_i32(insns, table_pc + 4 + idx * 2)?;
+        return switch_target_idx(frame, pre, insn_idx, target_offset);
     }
-    } else {
-    let test_val = frame.get_reg(insn.va) as i32;
-    let table_pc = (pre.insn_pcs[insn_idx] as i64 + insn.literal) as usize;
-    let size = frame.code.insns[table_pc + 1] as usize;
+
+    let table_pc = payload_pc(frame, pre, insn_idx, insn, 0x0200)?;
+    let size = *insns.get(table_pc + 1)? as usize;
+    if table_pc.checked_add(2 + size * 4)? > insns.len() {
+        return None;
+    }
+
     let keys_start = table_pc + 2;
     let targets_start = keys_start + size * 2;
-    let mut matched_target = None;
     let mut lo = 0usize;
     let mut hi = size;
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
-        let k_low = frame.code.insns[keys_start + mid * 2] as u32;
-        let k_high = frame.code.insns[keys_start + mid * 2 + 1] as u32;
-        let key = (k_low | (k_high << 16)) as i32;
+        let key = payload_i32(insns, keys_start + mid * 2)?;
 
         if key == test_val {
-            let t_low = frame.code.insns[targets_start + mid * 2] as u32;
-            let t_high = frame.code.insns[targets_start + mid * 2 + 1] as u32;
-            matched_target = Some((t_low | (t_high << 16)) as i32);
-            break;
+            let target_offset = payload_i32(insns, targets_start + mid * 2)?;
+            return switch_target_idx(frame, pre, insn_idx, target_offset);
         } else if key < test_val {
             lo = mid + 1;
         } else {
             hi = mid;
         }
-    }
-    if let Some(target_offset) = matched_target {
-        let target_pc = (pre.insn_pcs[insn_idx] as i64 + target_offset as i64) as usize;
-        return Some(pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize);
-    }
     }
 
     None
@@ -3214,7 +3432,19 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
             }
 
             Opcode::ArrayLength => {
-                regs[(insn.va as usize) & (N - 1)] = match vm.heap.get(regs[(insn.vb as usize) & (N - 1)]) { Some(DalvikObject::Array { data, .. }) => data.len() as u32, _ => 0 };
+                let arr_id = regs[(insn.vb as usize) & (N - 1)];
+                regs[(insn.va as usize) & (N - 1)] = match vm.heap.get(arr_id) {
+                    Some(DalvikObject::Array { data, .. }) => data.len() as u32,
+                    _ => {
+                        let (desc, message) = if arr_id == 0 {
+                            ("Ljava/lang/NullPointerException;", "array length on null array")
+                        } else {
+                            ("Ljava/lang/ClassCastException;", "array length on non-array")
+                        };
+                        let ex_id = new_exception_id(vm, desc, message);
+                        return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                    }
+                };
             }
 
             Opcode::ConstString | Opcode::ConstStringJumbo => {
@@ -3228,7 +3458,21 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                 regs[(insn.va as usize) & (N - 1)] = if obj_id != 0 { obj_id } else { match const_class_cold(vm, dex, idx, insn.index) { Ok(id) => id, Err(e) => return Some(Err(e)) } };
             }
 
-            Opcode::CheckCast => {}
+            Opcode::CheckCast => {
+                let obj_id = regs[(insn.va as usize) & (N - 1)];
+                if obj_id != 0 {
+                    let target_type = match dex.get_type_name(insn.index) {
+                        Some(target_type) => target_type,
+                        None => return Some(Err(format!("Invalid type index {}", insn.index))),
+                    };
+
+                    if !checkcast_ok(vm, obj_id, target_type) {
+                        let message = format!("cannot be cast to {}", clean_class_name(target_type).replace('/', "."));
+                        let ex_id = new_exception_id(vm, "Ljava/lang/ClassCastException;", &message);
+                        return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                    }
+                }
+            }
 
             Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 => insn_idx = insn.index as usize,
 
@@ -3335,6 +3579,10 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                     }
                 };
 
+                if id == 0 {
+                    let ex_id = new_exception_id(vm, "Ljava/lang/OutOfMemoryError;", "Java heap space");
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                }
                 regs[(insn.va as usize) & (N - 1)] = id;
             }
 
@@ -4069,6 +4317,56 @@ fn dispatch_invoke_miss(
     Err(format!("NoSuchMethodError: Method not found: {}.{}\n{}", actual_class, target_method, trace))
 }
 
+fn zeroed_vec<T: Copy>(len: usize, zero: T) -> Option<Vec<T>> {
+    let mut values = Vec::new();
+    values.try_reserve_exact(len).ok()?;
+    values.resize(len, zero);
+    Some(values)
+}
+
+fn throw_pending_oom(
+    vm: &mut Vm,
+    dex: &DexFile,
+    frame: &mut CallFrame,
+    pre: &crate::opcode::PredecodedCode,
+    pc_before: usize,
+) -> Option<Result<usize, String>> {
+    if !vm.pending_oom {
+        return None;
+    }
+
+    vm.pending_oom = false;
+    vm.heap.oom_pending = false;
+    let ex_id = match vm.caught_exception {
+        Some(id) if matches!(vm.heap.get(id), Some(DalvikObject::Instance { class_name, .. }) if *class_name == "Ljava/lang/OutOfMemoryError;") => id,
+        _ => new_exception_id(vm, "Ljava/lang/OutOfMemoryError;", "Java heap space"),
+    };
+
+    vm.update_top_pc(pc_before);
+    vm.caught_exception = Some(ex_id);
+    vm.record_exception_trace(ex_id);
+
+    if let Some(target_pc) = find_catch_handler(dex, frame.code, pc_before, "Ljava/lang/OutOfMemoryError;") {
+        let idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
+        frame.pc = pre.insn_pcs.get(idx).copied().unwrap_or(target_pc as u32) as usize;
+        return Some(Ok(idx));
+    }
+
+    let formatted = vm.format_exception(ex_id);
+    Some(Err(if !formatted.is_empty() {
+        formatted
+    } else {
+        "java.lang.OutOfMemoryError: Java heap space".to_string()
+    }))
+}
+
+fn new_exception_id(vm: &mut Vm, ex_desc: &str, message: &str) -> u32 {
+    let msg_id = vm.heap.alloc_string(message);
+    let mut fields = crate::fast_hash::FastHashMap::default();
+    fields.insert("detailMessage".to_string(), msg_id);
+    vm.alloc_instance(ex_desc, fields.into())
+}
+
 fn throw_new_exception(
     vm: &mut Vm,
     dex: &DexFile,
@@ -4078,10 +4376,7 @@ fn throw_new_exception(
     ex_desc: &str,
     message: &str,
 ) -> Result<usize, String> {
-    let msg_id = vm.heap.alloc_string(message);
-    let mut fields = crate::fast_hash::FastHashMap::default();
-    fields.insert("detailMessage".to_string(), msg_id);
-    let ex_id = vm.alloc_instance(ex_desc, fields.into());
+    let ex_id = new_exception_id(vm, ex_desc, message);
     vm.update_top_pc(pc_before);
     vm.caught_exception = Some(ex_id);
     vm.record_exception_trace(ex_id);
@@ -4196,8 +4491,11 @@ fn is_exception_subclass(ex: &str, target: &str) -> bool {
 }
 
 fn array_element_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
-    if actual.starts_with('[') && target.starts_with('[') {
-        return array_element_compatible(vm, &actual[1..], &target[1..]);
+    let mut actual = actual;
+    let mut target = target;
+    while actual.starts_with('[') && target.starts_with('[') {
+        actual = &actual[1..];
+        target = &target[1..];
     }
     if actual.starts_with('[') {
         return target == "Ljava/lang/Object;" || target == "Ljava/lang/Cloneable;" || target == "Ljava/io/Serializable;";
@@ -4256,6 +4554,110 @@ pub(crate) fn is_instance_of(vm: &Vm, obj_id: u32, target_type: &str) -> bool {
 
         _ => target_type == "Ljava/lang/Object;",
     }
+}
+
+// Checkcast throws only on provable incompatibility. The native hierarchy
+// table is incomplete, so an instance of a native class with no modeled
+// parents cast to an unmodeled interface cannot be proven wrong and stays
+// lenient; forged ids, array/primitive mismatches, dex-defined targets,
+// final targets, and complete hierarchies that never reach the target all
+// throw ClassCastException.
+pub(crate) fn checkcast_ok(vm: &Vm, obj_id: u32, target_type: &str) -> bool {
+    if obj_id == 0 || is_instance_of(vm, obj_id, target_type) {
+        return true;
+    }
+
+    let class_name = match vm.heap.get(obj_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+        Some(DalvikObject::Native(_)) => {
+            // Native-resource objects (MessageDigest, Stream, buffers)
+            // carry no class_name; only natives create them, so a cast
+            // to a non-final, non-dex class cannot be disproven.
+            if target_type.starts_with('[') || target_type.len() == 1 {
+                return false;
+            }
+
+            let target_clean = clean_class_name(target_type);
+            if matches!(
+                target_clean,
+                "java/lang/String" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Double" | "java/lang/Float"
+                    | "java/lang/Short" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Boolean"
+                    | "java/lang/StringBuilder" | "java/lang/StringBuffer" | "java/lang/Class"
+                    | "java/util/regex/Pattern" | "java/util/UUID"
+            ) {
+                return false;
+            }
+
+            return !vm.dex_files.iter().any(|dex| dex.find_class(target_type).is_some());
+        }
+        _ => return false,
+    };
+
+    if target_type.starts_with('[') || target_type.len() == 1 {
+        return false;
+    }
+
+    let target_clean = clean_class_name(target_type);
+    if matches!(
+        target_clean,
+        "java/lang/String" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Double" | "java/lang/Float"
+            | "java/lang/Short" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Boolean"
+            | "java/lang/StringBuilder" | "java/lang/StringBuffer" | "java/lang/Class"
+            | "java/util/regex/Pattern" | "java/util/UUID"
+    ) {
+        return false;
+    }
+
+    if vm.dex_files.iter().any(|dex| dex.find_class(target_type).is_some()) {
+        return false;
+    }
+
+    !hierarchy_reaches_object(vm, class_name)
+}
+
+fn hierarchy_reaches_object(vm: &Vm, actual: &str) -> bool {
+    let start = if actual.starts_with('L') && actual.ends_with(';') {
+        actual.to_string()
+    } else {
+        format!("L{};", clean_class_name(actual).replace('.', "/"))
+    };
+
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(start);
+    let mut visited = std::collections::HashSet::new();
+
+    while let Some(curr) = queue.pop_front() {
+        if curr == "Ljava/lang/Object;" {
+            return true;
+        }
+        if !visited.insert(curr.clone()) {
+            continue;
+        }
+
+        for dex in &vm.dex_files {
+            if let Some(def) = dex.find_class(&curr) {
+                if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
+                    if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                        queue.push_back(super_name.to_string());
+                    }
+                }
+
+                for &iface_idx in &def.interfaces {
+                    if let Some(iface_name) = dex.get_type_name(iface_idx as u32) {
+                        queue.push_back(iface_name.to_string());
+                    }
+                }
+
+                break;
+            }
+        }
+
+        for parent in crate::native::common::native_parents(clean_class_name(&curr)) {
+            queue.push_back(format!("L{};", parent));
+        }
+    }
+
+    false
 }
 
 pub(crate) fn is_type_compatible(vm: &Vm, actual: &str, target: &str) -> bool {

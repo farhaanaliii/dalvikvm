@@ -319,7 +319,24 @@ pub struct CodeItem {
     pub tries: Vec<TryItem>,
     pub handlers: Vec<CatchHandler>,
 
-    pub predecoded: OnceLock<crate::opcode::PredecodedCode>,
+    pub(crate) predecoded: OnceLock<crate::opcode::PredecodedCode>,
+}
+
+impl CodeItem {
+    pub fn new(registers_size: u16, ins_size: u16, outs_size: u16, insns: Vec<u16>) -> Self {
+        Self {
+            registers_size,
+            ins_size,
+            outs_size,
+            tries_size: 0,
+            debug_info_off: 0,
+            insns_size: insns.len() as u32,
+            insns,
+            tries: Vec::new(),
+            handlers: Vec::new(),
+            predecoded: OnceLock::new(),
+        }
+    }
 }
 
 impl Clone for CodeItem {
@@ -387,6 +404,43 @@ pub struct ClassDef {
     pub method_annotations: HashMap<u32, Vec<EncodedAnnotation>>,
 }
 
+
+// Per-dex cache cell whose value is only valid in the Vm that stored
+// it: heap ids and static-slot indices are Vm-local, so a DexFile
+// shared between Vms must never hand one Vm another Vm's id or slot
+// (the slot path feeds unchecked indexing in the interpreter). The
+// owner key and value are packed into one atomic so a concurrent
+// store from another Vm cannot tear the pair. A load from a
+// different Vm, or outside any execution, returns the empty sentinel
+// and the caller re-resolves against its own Vm.
+pub struct VmKeyedCell {
+    packed: std::sync::atomic::AtomicU64,
+    empty: u32,
+}
+
+impl VmKeyedCell {
+    pub fn new(empty: u32) -> Self {
+        Self { packed: std::sync::atomic::AtomicU64::new(empty as u64), empty }
+    }
+
+    #[inline(always)]
+    pub fn load(&self, _ordering: std::sync::atomic::Ordering) -> u32 {
+        let packed = self.packed.load(std::sync::atomic::Ordering::Relaxed);
+        let owner = (packed >> 32) as u32;
+        if owner != 0 && owner == crate::vm::current_vm_key() {
+            packed as u32
+        } else {
+            self.empty
+        }
+    }
+
+    #[inline(always)]
+    pub fn store(&self, value: u32, _ordering: std::sync::atomic::Ordering) {
+        let owner = crate::vm::current_vm_key() as u64;
+        self.packed.store((owner << 32) | value as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 pub struct DexFile {
     pub header: DexHeader,
 
@@ -403,10 +457,10 @@ pub struct DexFile {
     pub resolved_methods: Vec<ResolvedMethod>,
 
     pub raw_bytes: Arc<Vec<u8>>,
-    pub interned_string_ids: Box<[std::sync::atomic::AtomicU32]>,
-    pub class_object_ids: Box<[std::sync::atomic::AtomicU32]>,
-    pub static_field_declaring_classes: Box<[crate::opcode::BakedCell<(u64, String, bool)>]>,
-    pub static_field_slots: Box<[std::sync::atomic::AtomicU32]>,
+    pub(crate) interned_string_ids: Box<[VmKeyedCell]>,
+    pub(crate) class_object_ids: Box<[VmKeyedCell]>,
+    pub(crate) static_field_declaring_classes: Box<[crate::opcode::BakedCell<(u64, String, bool)>]>,
+    pub(crate) static_field_slots: Box<[VmKeyedCell]>,
 }
 
 impl DexFile {
@@ -814,15 +868,15 @@ impl DexFile {
             resolved_methods.push(ResolvedMethod { class_name, name, proto_idx: m.proto_idx as usize });
         }
 
-        let interned_string_ids: Box<[std::sync::atomic::AtomicU32]> =
-            (0..strings.len()).map(|_| std::sync::atomic::AtomicU32::new(0)).collect();
-        let class_object_ids: Box<[std::sync::atomic::AtomicU32]> =
-            (0..types.len()).map(|_| std::sync::atomic::AtomicU32::new(0)).collect();
+        let interned_string_ids: Box<[VmKeyedCell]> =
+            (0..strings.len()).map(|_| VmKeyedCell::new(0)).collect();
+        let class_object_ids: Box<[VmKeyedCell]> =
+            (0..types.len()).map(|_| VmKeyedCell::new(0)).collect();
         let static_field_declaring_classes: Box<[crate::opcode::BakedCell<(u64, String, bool)>]> =
             (0..fields.len()).map(|_| crate::opcode::BakedCell::new()).collect();
 
-        let static_field_slots: Box<[std::sync::atomic::AtomicU32]> =
-            (0..fields.len()).map(|_| std::sync::atomic::AtomicU32::new(u32::MAX)).collect();
+        let static_field_slots: Box<[VmKeyedCell]> =
+            (0..fields.len()).map(|_| VmKeyedCell::new(u32::MAX)).collect();
 
         Ok(Self {
             header,
