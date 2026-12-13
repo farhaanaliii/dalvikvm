@@ -3037,22 +3037,6 @@ fn sec_cipher_unknown_algo_or_mode_throws() {
 
     for trans in ["AES", "AES/ECB/PKCS5Padding", "AES/ECB/NoPadding", "AES/CBC/PKCS5Padding", "AES/CBC/NoPadding"] {
         assert!(sec_get_instance(&mut vm, "javax/crypto/Cipher", trans).is_ok(), "{trans}");
-fn thrsec_instance(vm: &mut Vm, class_name: &str, fields: &[(&str, u32)]) -> u32 {
-    let mut map = dalvikvm::fast_hash::FastHashMap::default();
-    for (name, value) in fields {
-        map.insert(name.to_string(), *value);
-    }
-
-    vm.heap.alloc(DalvikObject::Instance {
-        class_name: dalvikvm::vm::intern_class_name(class_name),
-        fields: map.into(),
-    })
-}
-
-fn thrsec_field_value(vm: &Vm, id: u32, name: &str) -> u32 {
-    match vm.heap.get(id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get(name).copied().unwrap_or(0),
-        _ => 0,
     }
 }
 
@@ -3263,7 +3247,29 @@ fn sec_certificate_verify_and_validity_fail_closed() {
     let garbage = make_cert(&mut vm, &[1, 2, 3]);
     assert!(invoke_native(&mut vm, "java/security/cert/Certificate", "verify", "V", None, false, &[garbage, pubkey]).is_err());
     assert!(invoke_native(&mut vm, "java/security/cert/X509Certificate", "checkValidity", "V", None, false, &[garbage]).is_err());
-=======
+}
+
+
+fn thrsec_instance(vm: &mut Vm, class_name: &str, fields: &[(&str, u32)]) -> u32 {
+    let mut map = dalvikvm::fast_hash::FastHashMap::default();
+    for (name, value) in fields {
+        map.insert(name.to_string(), *value);
+    }
+
+    vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name(class_name),
+        fields: map.into(),
+    })
+}
+
+fn thrsec_field_value(vm: &Vm, id: u32, name: &str) -> u32 {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get(name).copied().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+#[test]
 fn thrsec_guest_thread_panic_releases_gil() {
     let handle = std::thread::spawn(|| {
         dalvikvm::threading::run_guest_thread(|| panic!("thrsec deliberate panic"));

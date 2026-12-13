@@ -238,6 +238,9 @@ fn dexsec_encoded_array_huge_count_rejected() {
     let value = [0x1c, 0xff, 0xff, 0xff, 0xff, 0x0f];
     let bytes = dexsec_with_annotation_value(&value);
     assert!(dalvikvm::dex::DexFile::parse(&bytes).is_err());
+}
+
+
 #[test]
 fn vmsec_small_xmx_alloc_loop_throws_oom_not_abort() {
     let mut vm = Vm::new();
