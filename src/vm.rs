@@ -175,6 +175,18 @@ pub fn intern_class_id(name: &str) -> u32 {
 }
 
 #[inline(always)]
+#[inline(always)]
+pub fn iterator_class_id() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| intern_class_id("Ljava/util/Iterator;"))
+}
+
+#[inline(always)]
+pub fn unmodifiable_list_class_id() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| intern_class_id("Ljava/util/Collections$UnmodifiableList;"))
+}
+
 pub fn string_class_id() -> u32 {
     static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *ID.get_or_init(|| intern_class_id("Ljava/lang/String;"))
@@ -895,6 +907,24 @@ impl InstanceFields {
             name_slots.insert(Box::from("map_id"), 2);
             FieldLayout::new(name_slots, 0, 3)
         })
+    }
+
+    fn view_layout() -> &'static FieldLayout {
+        static LAYOUT: std::sync::OnceLock<FieldLayout> = std::sync::OnceLock::new();
+        LAYOUT.get_or_init(|| {
+            let mut name_slots = FastHashMap::default();
+            name_slots.insert(Box::from("_view_of"), 0);
+            name_slots.insert(Box::from("_unmodifiable"), 1);
+            FieldLayout::new(name_slots, 0, 2)
+        })
+    }
+
+    pub fn view(target: u32, unmodifiable: bool) -> Self {
+        let mut fields = Self::default();
+        fields.layout = Some(Self::view_layout());
+        fields.set_declared(0, target);
+        fields.set_declared(1, unmodifiable as u32);
+        fields
     }
 
     pub fn entry(key: u32, value: u32, map_id: u32) -> Self {

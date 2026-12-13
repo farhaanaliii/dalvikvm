@@ -3737,12 +3737,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 _ => "Ljava/util/Collections$SynchronizedNavigableMap;",
             };
             let class_name = crate::vm::intern_class_name(class_name);
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            fields.insert("_view_of".to_string(), src);
-            if ctx.method.starts_with("unmodifiable") {
-                fields.insert("_unmodifiable".to_string(), 1);
-            }
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance { class_name, fields: fields.into() });
+            let fields = crate::vm::InstanceFields::view(src, ctx.method.starts_with("unmodifiable"));
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance { class_name, fields });
             ctx.vm.heap.set_object_flag(id, 4);
             Some(Ok(Some(id as u64)))
         }
@@ -5588,10 +5584,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
                     fields: snap_fields,
                 });
-                let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                let id = ctx.vm.heap.alloc_with_class_id(DalvikObject::Instance {
                     class_name: crate::vm::intern_class_name("Ljava/util/Iterator;"),
                     fields: crate::vm::InstanceFields::iterator(snap_id, start_cursor, 0, is_unmodifiable(ctx.vm, ctx.raw_this())),
-                });
+                }, crate::vm::iterator_class_id());
                 return Some(Ok(Some(id as u64)));
             }
             if !collection_is_backed(ctx.vm, this_id) {
@@ -5604,16 +5600,16 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         return Some(Err(e));
                     }
                 }
-                let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                let id = ctx.vm.heap.alloc_with_class_id(DalvikObject::Instance {
                     class_name: crate::vm::intern_class_name("Ljava/util/Iterator;"),
                     fields: crate::vm::InstanceFields::iterator(0, start_cursor, delegate, is_unmodifiable(ctx.vm, ctx.raw_this())),
-                });
+                }, crate::vm::iterator_class_id());
                 return Some(Ok(Some(id as u64)));
             }
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+            let id = ctx.vm.heap.alloc_with_class_id(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/Iterator;"),
                 fields: crate::vm::InstanceFields::iterator(this_id, start_cursor, 0, is_unmodifiable(ctx.vm, ctx.raw_this())),
-            });
+            }, crate::vm::iterator_class_id());
             Some(Ok(Some(id as u64)))
         }
         ("java/util/AbstractList", "listIterator") => {
@@ -5629,10 +5625,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     Err(e) => return Some(Err(e)),
                 }
             }
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+            let id = ctx.vm.heap.alloc_with_class_id(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/Iterator;"),
                 fields: crate::vm::InstanceFields::iterator(this_id, start_cursor, 0, is_unmodifiable(ctx.vm, ctx.raw_this())),
-            });
+            }, crate::vm::iterator_class_id());
             Some(Ok(Some(id as u64)))
         }
         ("java/util/List", "forEach")
@@ -6049,10 +6045,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
                 fields: coll_fields,
             });
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+            let id = ctx.vm.heap.alloc_with_class_id(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/Iterator;"),
                 fields: crate::vm::InstanceFields::iterator(coll_id, 0, 0, false),
-            });
+            }, crate::vm::iterator_class_id());
             Some(Ok(Some(id as u64)))
         }
         ("java/util/stream/Stream", "of") => {

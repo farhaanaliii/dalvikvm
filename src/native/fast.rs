@@ -314,10 +314,10 @@ fn fast_collection_iterator(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, St
         _ => false,
     };
 
-    let id = vm.heap.alloc(DalvikObject::Instance {
+    let id = vm.heap.alloc_with_class_id(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name("Ljava/util/Iterator;"),
         fields: InstanceFields::iterator(this_id, start_cursor, 0, unmodifiable),
-    });
+    }, crate::vm::iterator_class_id());
 
     Ok(Some(id as u64))
 }
@@ -511,12 +511,10 @@ fn fast_unmodifiable_list(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Stri
     if !matches!(vm.heap.get(src), Some(DalvikObject::Instance { .. })) {
         return Ok(Some(src as u64));
     }
-    let mut fields = crate::fast_hash::FastHashMap::default();
-    fields.insert("_view_of".to_string(), src);
-    let id = vm.heap.alloc(DalvikObject::Instance {
+    let id = vm.heap.alloc_with_class_id(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name("Ljava/util/Collections$UnmodifiableList;"),
-        fields: fields.into(),
-    });
+        fields: crate::vm::InstanceFields::view(src, true),
+    }, crate::vm::unmodifiable_list_class_id());
     vm.heap.set_object_flag(id, 4);
     Ok(Some(id as u64))
 }
