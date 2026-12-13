@@ -2122,7 +2122,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/lang/Thread", "interrupted") => {
             let cur_thread = ctx.vm.current_thread_object();
-            Some(ctx.ok_bool(ctx.vm.take_interrupted(cur_thread)))
+            let was_interrupted = ctx.vm.take_interrupted(cur_thread);
+            Some(ctx.ok_bool(was_interrupted))
         }
 
         ("java/lang/Thread", "yield") => {

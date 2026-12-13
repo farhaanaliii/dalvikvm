@@ -5439,7 +5439,7 @@ impl Vm {
     }
 
     fn resolve_synchronized_method(&mut self, class_name: &str, method_name: &str, debug_info_off: u32) -> SyncMethodEntry {
-        let mut entry = SyncMethodEntry {
+        let entry = SyncMethodEntry {
             class_name: intern_class_name(class_name),
             method_name: intern_string(method_name),
             debug_info_off,
