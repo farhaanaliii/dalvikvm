@@ -2174,30 +2174,56 @@ pub struct VerboseFlags {
 }
 
 #[derive(Clone, Copy)]
-pub struct CallStackFrame {
+pub struct FrameInfo {
     pub class_ptr: *const u8,
     pub method_ptr: *const u8,
-    pub reg_ptr: usize,
-    pub pc: u32,
     pub debug_info_off: u32,
-    pub reg_len: u32,
     pub class_len: u16,
     pub method_len: u16,
 }
 
-const _: () = assert!(std::mem::size_of::<CallStackFrame>() == 40);
+impl FrameInfo {
+    #[inline(always)]
+    pub fn new(class_name: &str, method_name: &str, debug_info_off: u32) -> Self {
+        let mut class_len = class_name.len().min(u16::MAX as usize);
+        while !class_name.is_char_boundary(class_len) {
+            class_len -= 1;
+        }
+        let mut method_len = method_name.len().min(u16::MAX as usize);
+        while !method_name.is_char_boundary(method_len) {
+            method_len -= 1;
+        }
+        Self { class_ptr: class_name.as_ptr(), method_ptr: method_name.as_ptr(), debug_info_off, class_len: class_len as u16, method_len: method_len as u16 }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct CallStackFrame {
+    pub info: *const FrameInfo,
+    pub reg_ptr: usize,
+    pub pc: u32,
+    pub reg_len: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<CallStackFrame>() == 24);
 
 impl CallStackFrame {
     #[inline(always)]
     pub fn class_name(&self) -> &str {
-        // SAFETY: ptr/len were taken from a live &str in push_frame, len is truncated only on a char boundary there, and the backing name (dex, interned, or heap class name rooted by the frame) outlives the frame.
-        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(self.class_ptr, self.class_len as usize)) }
+        // SAFETY: info points to a FrameInfo owned by the executing method activation, which outlives this frame; its ptr/len were taken from a live &str truncated on a char boundary, and the backing name outlives the frame.
+        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts((*self.info).class_ptr, (*self.info).class_len as usize)) }
     }
 
     #[inline(always)]
     pub fn method_name(&self) -> &str {
-        // SAFETY: ptr/len were taken from a live &str in push_frame, len is truncated only on a char boundary there, and the backing name (dex, interned, or heap class name rooted by the frame) outlives the frame.
-        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(self.method_ptr, self.method_len as usize)) }
+        // SAFETY: info points to a FrameInfo owned by the executing method activation, which outlives this frame; its ptr/len were taken from a live &str truncated on a char boundary, and the backing name outlives the frame.
+        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts((*self.info).method_ptr, (*self.info).method_len as usize)) }
+    }
+
+    #[inline(always)]
+    pub fn debug_info_off(&self) -> u32 {
+        // SAFETY: info points to a FrameInfo owned by the executing method activation, which outlives this frame.
+        unsafe { (*self.info).debug_info_off }
     }
 }
 
@@ -4435,33 +4461,26 @@ impl Vm {
     }
 
     #[inline(always)]
-    pub fn push_frame(&mut self, class_name: &str, method_name: &str, debug_info_off: u32, reg_ptr: usize, reg_len: usize) {
-        let mut class_len = class_name.len().min(u16::MAX as usize);
-        while !class_name.is_char_boundary(class_len) {
-            class_len -= 1;
-        }
-        let mut method_len = method_name.len().min(u16::MAX as usize);
-        while !method_name.is_char_boundary(method_len) {
-            method_len -= 1;
-        }
+    pub fn push_frame_info(&mut self, info: &FrameInfo, reg_ptr: usize, reg_len: usize) {
         if self.call_stack.len() == self.call_stack.capacity() {
             self.call_stack.reserve(64);
         }
         let len = self.call_stack.len();
-        // SAFETY: Capacity was just ensured above, so slot len is inside the allocation; set_len publishes the fully written frame.
+        // SAFETY: Capacity was just ensured above, so slot len is inside the allocation; set_len publishes the fully written frame. The caller owns info for the whole activation and pops this frame before info goes out of scope.
         unsafe {
             self.call_stack.as_mut_ptr().add(len).write(CallStackFrame {
-                class_ptr: class_name.as_ptr(),
-                method_ptr: method_name.as_ptr(),
+                info: info as *const FrameInfo,
                 reg_ptr,
                 pc: 0,
-                debug_info_off,
                 reg_len: reg_len as u32,
-                class_len: class_len as u16,
-                method_len: method_len as u16,
             });
             self.call_stack.set_len(len + 1);
         }
+    }
+
+    pub fn push_frame(&mut self, class_name: &str, method_name: &str, debug_info_off: u32, reg_ptr: usize, reg_len: usize) {
+        let info: &'static FrameInfo = Box::leak(Box::new(FrameInfo::new(class_name, method_name, debug_info_off)));
+        self.push_frame_info(info, reg_ptr, reg_len);
     }
 
     #[inline(always)]
@@ -4487,7 +4506,7 @@ impl Vm {
                 class_name: f.class_name().to_string(),
                 method_name: f.method_name().to_string(),
                 pc: f.pc as usize,
-                debug_info_off: f.debug_info_off,
+                debug_info_off: f.debug_info_off(),
             }).collect();
             while let Some(top) = frames.last() {
                 if top.method_name == "<init>" {
@@ -4501,7 +4520,7 @@ impl Vm {
                     class_name: f.class_name().to_string(),
                     method_name: f.method_name().to_string(),
                     pc: f.pc as usize,
-                    debug_info_off: f.debug_info_off,
+                    debug_info_off: f.debug_info_off(),
                 }).collect();
             }
             self.exception_traces.insert(ex_id, frames);
@@ -4545,7 +4564,7 @@ impl Vm {
     }
 
     pub fn format_call_frame(&self, frame: &CallStackFrame) -> String {
-        self.format_frame_info(frame.class_name(), frame.method_name(), frame.debug_info_off, frame.pc as usize)
+        self.format_frame_info(frame.class_name(), frame.method_name(), frame.debug_info_off(), frame.pc as usize)
     }
 
     pub fn format_stack_trace(&self) -> String {

@@ -598,7 +598,8 @@ fn execute_method_internal(
             }
         }
     }
-    vm.push_frame(class_name, method_name, code.debug_info_off, frame.registers.as_ptr() as usize, frame.registers.len());
+    let frame_info = crate::vm::FrameInfo::new(class_name, method_name, code.debug_info_off);
+    vm.push_frame_info(&frame_info, frame.registers.as_ptr() as usize, frame.registers.len());
     if vm.verbose.class {
         eprintln!("[Invoke {} {}.{}]", vm.call_stack.len(), class_name, method_name);
     }
@@ -2667,7 +2668,8 @@ fn bake_dex_target(vm: &mut Vm, dex: std::sync::Arc<DexFile>, code: std::sync::A
 #[inline(never)]
 fn throw_tiny(vm: &mut Vm, pre: &crate::opcode::PredecodedCode, insn_idx: usize, ex_id: u32, class_name: &str, method_name: &str, code: &CodeItem, reg_ptr: usize, reg_len: usize) -> String {
     let pc_before = pre.insn_pcs[insn_idx] as usize;
-    vm.push_frame(class_name, method_name, code.debug_info_off, reg_ptr, reg_len);
+    let frame_info = crate::vm::FrameInfo::new(class_name, method_name, code.debug_info_off);
+    vm.push_frame_info(&frame_info, reg_ptr, reg_len);
     vm.update_top_pc(pc_before);
     vm.caught_exception = Some(ex_id);
     vm.record_exception_trace(ex_id);
@@ -2763,6 +2765,7 @@ fn run_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcod
 #[inline(never)]
 fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode, plan: &crate::opcode::TinyPlan, class_name: &str, method_name: &str, proto: &ProtoId, call_args: CallArgs) -> Option<Result<u64, String>> {
     let mut regs = [0u32; N];
+    let frame_info = crate::vm::FrameInfo::new(class_name, method_name, code.debug_info_off);
     let start = plan.start as usize;
     let copy = call_args.len().min(N.saturating_sub(start));
     for i in 0..copy {
@@ -3045,7 +3048,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                 let mut frame = CallFrame::new(class_name, method_name, proto, code, regs_slice);
                 // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
                 frame.pc = if insn.vc != u16::MAX { insn.vc as usize } else { (unsafe { *pre.insn_pcs.get_unchecked(cur_idx) }) as usize };
-                vm.push_frame(class_name, method_name, code.debug_info_off, regs.as_ptr() as usize, N);
+                vm.push_frame_info(&frame_info, regs.as_ptr() as usize, N);
                 let res = dispatch_invoke(vm, dex, &mut frame, pre, cur_idx, insn);
                 vm.pop_frame();
                 match res {
@@ -3083,7 +3086,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                 let id = match cached {
                     Some(entry) => alloc_baked_instance(vm, entry),
                     None => {
-                        vm.push_frame(class_name, method_name, code.debug_info_off, regs.as_ptr() as usize, N);
+                        vm.push_frame_info(&frame_info, regs.as_ptr() as usize, N);
                         let baked = bake_alloc(vm, dex, pre, cur_idx, insn);
                         vm.pop_frame();
                         match baked {

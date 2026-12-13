@@ -1130,7 +1130,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     class_name: f.class_name().to_string(),
                     method_name: f.method_name().to_string(),
                     pc: f.pc as usize,
-                    debug_info_off: f.debug_info_off,
+                    debug_info_off: f.debug_info_off(),
                 }).collect()
             });
             let mut elem_ids = Vec::with_capacity(frames.len());
