@@ -9,7 +9,7 @@ and the boundaries that need maintainer approval first.
 ## What this project is
 
 dalvikvm is a standalone Dalvik bytecode runtime written in Rust
-(edition 2024, `rust-version = "1.88"` in `Cargo.toml`). It parses DEX
+(edition 2024, `rust-version = "1.89"` in `Cargo.toml`). It parses DEX
 files (versions 035, 037, 038, 039), executes 16-bit register bytecode in
 an interpreter, and implements the Java class-library surface it supports
 as native Rust code. There is no host JVM, no Android runtime, and no JNI
