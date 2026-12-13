@@ -179,12 +179,19 @@ fn test_native_object_wait_notify() {
         fields: dalvikvm::fast_hash::FastHashMap::default().into(),
     });
 
+    // notify/wait without owning the monitor throw IllegalMonitorStateException
+    let imse = invoke_native(&mut vm, "java/lang/Object", "notify", "V", None, false, &[obj_id as u32]);
+    assert!(imse.unwrap_err().contains("IllegalMonitorStateException"));
+
+    vm.monitor_enter(obj_id as u32);
+
     // notify and notifyAll
     invoke_native(&mut vm, "java/lang/Object", "notify", "V", None, false, &[obj_id as u32]).unwrap();
     invoke_native(&mut vm, "java/lang/Object", "notifyAll", "V", None, false, &[obj_id as u32]).unwrap();
 
-    // wait(1) with 1ms timeout
+    // wait(1) with 1ms timeout, monitor reacquired on return
     invoke_native(&mut vm, "java/lang/Object", "wait", "V", None, false, &[obj_id as u32, 1, 0]).unwrap();
+    vm.monitor_exit(obj_id as u32);
 
     // wait on null throws NPE
     let npe = invoke_native(&mut vm, "java/lang/Object", "wait", "V", None, false, &[0]);
