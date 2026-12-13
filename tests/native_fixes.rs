@@ -25,6 +25,16 @@ fn create_byte_buffer(vm: &mut Vm, bytes: &[u8], little_endian: bool) -> u32 {
     })
 }
 
+fn create_path(vm: &mut Vm, path: &std::path::Path) -> u32 {
+    let str_id = vm.heap.alloc_string(&path.to_string_lossy());
+    let mut fields = dalvikvm::fast_hash::FastHashMap::default();
+    fields.insert("path".to_string(), str_id);
+    vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name("Ljava/nio/file/Path;"),
+        fields: fields.into(),
+    })
+}
+
 #[test]
 fn test_string_get_chars_and_alternate_constructor() {
     use dalvikvm::native::invoke_native;
@@ -1624,7 +1634,11 @@ fn test_comparator_comparing_int() {
 #[test]
 fn test_files_list() {
     let mut vm = Vm::new();
-    let str_id = vm.heap.alloc_string("/tmp");
+    let dir = std::env::temp_dir().join(format!("dalvikvm_test_files_list_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("entry.txt"), b"entry").unwrap();
+    let str_id = vm.heap.alloc_string(&dir.to_string_lossy());
     let mut fields = dalvikvm::fast_hash::FastHashMap::default();
     fields.insert("path".to_string(), str_id);
     let path_id = vm.heap.alloc(DalvikObject::Instance {
@@ -1651,7 +1665,7 @@ fn test_files_list() {
         false,
         &[stream_id],
     ).unwrap().unwrap();
-    assert!(count > 0);
+    assert_eq!(count, 1);
 
     let _ = invoke_native(
         &mut vm,
@@ -1662,6 +1676,8 @@ fn test_files_list() {
         false,
         &[stream_id],
     ).unwrap();
+
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -1707,8 +1723,11 @@ fn test_stream_sorted() {
 #[test]
 fn test_files_create_directories_and_output_stream() {
     let mut vm = Vm::new();
-    let dir_str = "/tmp/dalvikvm_test_create_dirs/nested";
-    let dir_str_id = vm.heap.alloc_string(dir_str);
+    let base_dir = std::env::temp_dir().join(format!("dalvikvm_test_create_dirs_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base_dir);
+    let dir = base_dir.join("nested");
+    let dir_str = dir.to_string_lossy().into_owned();
+    let dir_str_id = vm.heap.alloc_string(&dir_str);
     let mut dir_fields = dalvikvm::fast_hash::FastHashMap::default();
     dir_fields.insert("path".to_string(), dir_str_id);
     let dir_path_id = vm.heap.alloc(DalvikObject::Instance {
@@ -1726,9 +1745,9 @@ fn test_files_create_directories_and_output_stream() {
         &[dir_path_id],
     ).unwrap();
 
-    assert!(std::path::Path::new(dir_str).is_dir());
+    assert!(dir.is_dir());
 
-    let file_str = format!("{}/test.txt", dir_str);
+    let file_str = dir.join("test.txt").to_string_lossy().into_owned();
     let file_str_id = vm.heap.alloc_string(&file_str);
     let mut file_fields = dalvikvm::fast_hash::FastHashMap::default();
     file_fields.insert("path".to_string(), file_str_id);
@@ -1765,6 +1784,32 @@ fn test_files_create_directories_and_output_stream() {
 
     let content = std::fs::read(&file_str).unwrap();
     assert_eq!(content, test_bytes);
+
+    std::fs::remove_dir_all(&base_dir).unwrap();
+}
+
+#[test]
+fn test_files_missing_path_errors() {
+    let mut vm = Vm::new();
+    let base_dir = std::env::temp_dir().join(format!("dalvikvm_test_files_missing_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base_dir);
+    std::fs::create_dir_all(&base_dir).unwrap();
+
+    let missing_id = create_path(&mut vm, &base_dir.join("missing"));
+    let list_err = invoke_native(&mut vm, "java/nio/file/Files", "list", "LL", Some("(Ljava/nio/file/Path;)Ljava/util/stream/Stream;"), true, &[missing_id]).unwrap_err();
+    assert!(list_err.starts_with("java.nio.file.NoSuchFileException"), "{}", list_err);
+
+    let file = base_dir.join("file.txt");
+    std::fs::write(&file, b"x").unwrap();
+    let under_file_id = create_path(&mut vm, &file.join("nested"));
+    let create_err = invoke_native(&mut vm, "java/nio/file/Files", "createDirectories", "LL", Some("(Ljava/nio/file/Path;[Ljava/nio/file/attribute/FileAttribute;)Ljava/nio/file/Path;"), true, &[under_file_id]).unwrap_err();
+    assert!(create_err.contains("Exception"), "{}", create_err);
+
+    let orphan_id = create_path(&mut vm, &base_dir.join("missing").join("out.txt"));
+    let stream_err = invoke_native(&mut vm, "java/nio/file/Files", "newOutputStream", "LL", Some("(Ljava/nio/file/Path;[Ljava/nio/file/OpenOption;)Ljava/io/OutputStream;"), true, &[orphan_id]).unwrap_err();
+    assert!(stream_err.starts_with("java.nio.file.NoSuchFileException"), "{}", stream_err);
+
+    std::fs::remove_dir_all(&base_dir).unwrap();
 }
 
 #[test]

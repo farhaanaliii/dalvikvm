@@ -1453,22 +1453,36 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/nio/file/Files", "list") => {
             let path_id = ctx.arg(0);
-            let p = get_file_path(ctx.vm, path_id).unwrap_or_default();
+            let p = match get_file_path(ctx.vm, path_id) {
+                Some(p) if p.is_empty() => ".".to_string(),
+                Some(p) => p,
+                None => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
+            let entries = match std::fs::read_dir(&p) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Err(format!("java.nio.file.NoSuchFileException: {}", p))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => return Some(Err(format!("java.nio.file.NotDirectoryException: {}", p))),
+                Err(e) => return Some(Err(format!("java.io.IOException: {}: {}", p, e))),
+            };
+            let mut entry_paths = Vec::new();
+            for entry in entries {
+                match entry {
+                    Ok(entry) => entry_paths.push(entry.path()),
+                    Err(e) => return Some(Err(format!("java.io.IOException: {}: {}", p, e))),
+                }
+            }
+            entry_paths.sort();
             let mut paths = Vec::new();
-            if let Ok(entries) = std::fs::read_dir(&p) {
-                let mut entry_paths: Vec<_> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
-                entry_paths.sort();
-                for ep in entry_paths {
-                    if let Some(s) = ep.to_str() {
-                        let str_id = ctx.vm.heap.alloc_string(s);
-                        let mut fields = crate::fast_hash::FastHashMap::default();
-                        fields.insert("path".to_string(), str_id);
-                        let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                            class_name: crate::vm::intern_class_name("Ljava/nio/file/Path;"),
-                            fields: fields.into(),
-                        });
-                        paths.push(id);
-                    }
+            for ep in entry_paths {
+                if let Some(s) = ep.to_str() {
+                    let str_id = ctx.vm.heap.alloc_string(s);
+                    let mut fields = crate::fast_hash::FastHashMap::default();
+                    fields.insert("path".to_string(), str_id);
+                    let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                        class_name: crate::vm::intern_class_name("Ljava/nio/file/Path;"),
+                        fields: fields.into(),
+                    });
+                    paths.push(id);
                 }
             }
             let stream_id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Stream(paths)));
@@ -1476,18 +1490,39 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/nio/file/Files", "createDirectories") | ("java/nio/file/Files", "createDirectory") => {
             let path_id = ctx.arg(0);
-            if let Some(p) = get_file_path(ctx.vm, path_id) {
-                let _ = std::fs::create_dir_all(&p);
+            let p = match get_file_path(ctx.vm, path_id) {
+                Some(p) => p,
+                None => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
+            let path = Path::new(&p);
+            if ctx.method == "createDirectories" && path.is_dir() {
+                return Some(Ok(Some(path_id as u64)));
             }
-            Some(Ok(Some(path_id as u64)))
+            if path.exists() {
+                return Some(Err(format!("java.nio.file.FileAlreadyExistsException: {}", p)));
+            }
+            let result = if ctx.method == "createDirectories" { std::fs::create_dir_all(path) } else { std::fs::create_dir(path) };
+            match result {
+                Ok(()) if path.is_dir() => Some(Ok(Some(path_id as u64))),
+                Ok(()) => Some(Err(format!("java.io.IOException: {}", p))),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() && ctx.method == "createDirectories" => Some(Ok(Some(path_id as u64))),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Some(Err(format!("java.nio.file.FileAlreadyExistsException: {}", p))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Err(format!("java.nio.file.NoSuchFileException: {}", p))),
+                Err(e) => Some(Err(format!("java.io.IOException: {}: {}", p, e))),
+            }
         }
         ("java/nio/file/Files", "newOutputStream") => {
             let path_id = ctx.arg(0);
-            let path_str = get_file_path(ctx.vm, path_id).unwrap_or_default();
-            if let Some(p) = Path::new(&path_str).parent() {
-                let _ = std::fs::create_dir_all(p);
+            let path_str = match get_file_path(ctx.vm, path_id) {
+                Some(p) => p,
+                None => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
+            match std::fs::File::create(&path_str) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Err(format!("java.nio.file.NoSuchFileException: {}", path_str))),
+                Err(e) if e.kind() == std::io::ErrorKind::IsADirectory => return Some(Err(format!("java.nio.file.FileSystemException: {}: Is a directory", path_str))),
+                Err(e) => return Some(Err(format!("java.io.IOException: {}: {}", path_str, e))),
             }
-            let _ = std::fs::File::create(&path_str);
             let str_id = ctx.vm.heap.alloc_string(&path_str);
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("path".to_string(), str_id);
