@@ -828,9 +828,13 @@ fn execute_method_internal(
 
                 Opcode::ArrayLength => {
                     let arr_id = frame.get_reg(insn.vb);
+                    if arr_id == 0 {
+                        throw_catchable!("Ljava/lang/NullPointerException;", "array length on null array");
+                    }
+
                     let len = match vm.heap.get(arr_id) {
                         Some(DalvikObject::Array { data, .. }) => data.len(),
-                        _ => 0,
+                        _ => throw_catchable!("Ljava/lang/ClassCastException;", "array length on non-array"),
                     };
                     frame.set_reg(insn.va, len as u32);
                 }
@@ -1214,10 +1218,14 @@ fn execute_method_internal(
                 | Opcode::AgetShort => {
                     let arr_id = frame.get_reg(insn.vb);
                     let idx_signed = frame.get_reg(insn.vc) as i32;
-                    let fetched = match vm.heap.get_array_data(arr_id) {
+                    if arr_id == 0 {
+                        throw_catchable!("Ljava/lang/NullPointerException;", "array access on null array");
+                    }
+
+                    let fetched: Result<u32, (&'static str, String)> = match vm.heap.get_array_data(arr_id) {
                         Some(data) => {
-                            if idx_signed < 0 {
-                                Err(data.len())
+                            if idx_signed < 0 || idx_signed as usize >= data.len() {
+                                Err(("Ljava/lang/ArrayIndexOutOfBoundsException;", format!("Index {} out of bounds for length {}", idx_signed, data.len())))
                             } else {
                                 let idx = idx_signed as usize;
                                 let typed = match (insn.opcode, data) {
@@ -1228,55 +1236,47 @@ fn execute_method_internal(
                                     (Opcode::AgetByte, ArrayData::Byte(v)) => v.get(idx).map(|&x| x as i32 as u32),
                                     (Opcode::AgetChar, ArrayData::Char(v)) => v.get(idx).map(|&x| x as u32),
                                     (Opcode::AgetShort, ArrayData::Short(v)) => v.get(idx).map(|&x| x as i32 as u32),
-                                    _ => data.get_u32(idx),
+                                    _ => None,
                                 };
-                                typed.ok_or_else(|| data.len())
+                                typed.ok_or_else(|| ("Ljava/lang/ClassCastException;", "array element type mismatch".to_string()))
                             }
                         }
 
-                        None => Ok(0),
+                        None => Err(("Ljava/lang/ClassCastException;", "array access on non-array".to_string())),
                     };
                     match fetched {
                         Ok(val) => frame.set_reg(insn.va, val),
-                        Err(len) => match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArrayIndexOutOfBoundsException;", &format!("Index {} out of bounds for length {}", idx_signed, len)) {
-                            Ok(next_idx) => {
-                                insn_idx = next_idx;
-                                continue;
-                            }
-                            Err(e) => return Err(e),
-                        },
+                        Err((desc, message)) => throw_catchable!(desc, &message),
                     }
                 }
 
                 Opcode::AgetWide => {
                     let arr_id = frame.get_reg(insn.vb);
                     let idx_signed = frame.get_reg(insn.vc) as i32;
-                    let fetched = match vm.heap.get_array_data(arr_id) {
+                    if arr_id == 0 {
+                        throw_catchable!("Ljava/lang/NullPointerException;", "array access on null array");
+                    }
+
+                    let fetched: Result<u64, (&'static str, String)> = match vm.heap.get_array_data(arr_id) {
                         Some(data) => {
-                            if idx_signed < 0 {
-                                Err(data.len())
+                            if idx_signed < 0 || idx_signed as usize >= data.len() {
+                                Err(("Ljava/lang/ArrayIndexOutOfBoundsException;", format!("Index {} out of bounds for length {}", idx_signed, data.len())))
                             } else {
                                 let idx = idx_signed as usize;
                                 let typed = match data {
                                     ArrayData::Long(v) => v.get(idx).map(|&x| x as u64),
                                     ArrayData::Double(v) => v.get(idx).map(|&x| x.to_bits()),
-                                    _ => data.get_u64(idx),
+                                    _ => None,
                                 };
-                                typed.ok_or_else(|| data.len())
+                                typed.ok_or_else(|| ("Ljava/lang/ClassCastException;", "array element type mismatch".to_string()))
                             }
                         }
 
-                        None => Ok(0),
+                        None => Err(("Ljava/lang/ClassCastException;", "array access on non-array".to_string())),
                     };
                     match fetched {
                         Ok(val) => frame.set_wide(insn.va, val),
-                        Err(len) => match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArrayIndexOutOfBoundsException;", &format!("Index {} out of bounds for length {}", idx_signed, len)) {
-                            Ok(next_idx) => {
-                                insn_idx = next_idx;
-                                continue;
-                            }
-                            Err(e) => return Err(e),
-                        },
+                        Err((desc, message)) => throw_catchable!(desc, &message),
                     }
                 }
 
@@ -1288,40 +1288,82 @@ fn execute_method_internal(
                 | Opcode::AputShort => {
                     let val = frame.get_reg(insn.va);
                     let arr_id = frame.get_reg(insn.vb);
-                    let idx = frame.get_reg(insn.vc) as usize;
-                    if let Some(data) = vm.heap.get_array_data_mut(arr_id) {
-                        match (insn.opcode, data) {
-                            (Opcode::Aput, ArrayData::Int(v)) => if let Some(slot) = v.get_mut(idx) { *slot = val as i32; },
-                            (Opcode::Aput, ArrayData::Float(v)) => if let Some(slot) = v.get_mut(idx) { *slot = f32::from_bits(val); },
-                            (Opcode::AputObject, ArrayData::Object(v)) => if let Some(slot) = v.get_mut(idx) { *slot = val; },
-                            (Opcode::AputBoolean, ArrayData::Boolean(v)) => if let Some(slot) = v.get_mut(idx) { *slot = val as u8; },
-                            (Opcode::AputByte, ArrayData::Byte(v)) => if let Some(slot) = v.get_mut(idx) { *slot = val as i8; },
-                            (Opcode::AputChar, ArrayData::Char(v)) => if let Some(slot) = v.get_mut(idx) { *slot = val as u16; },
-                            (Opcode::AputShort, ArrayData::Short(v)) => if let Some(slot) = v.get_mut(idx) { *slot = val as i16; },
-                            (_, data) => match data {
-                                ArrayData::Int(v) => if idx < v.len() { v[idx] = val as i32; },
-                                ArrayData::Boolean(v) => if idx < v.len() { v[idx] = val as u8; },
-                                ArrayData::Byte(v) => if idx < v.len() { v[idx] = val as i8; },
-                                ArrayData::Char(v) => if idx < v.len() { v[idx] = val as u16; },
-                                ArrayData::Short(v) => if idx < v.len() { v[idx] = val as i16; },
-                                ArrayData::Float(v) => if idx < v.len() { v[idx] = f32::from_bits(val); },
-                                ArrayData::Object(v) => if idx < v.len() { v[idx] = val; },
-                                _ => {}
-                            },
+                    let idx_signed = frame.get_reg(insn.vc) as i32;
+                    if arr_id == 0 {
+                        throw_catchable!("Ljava/lang/NullPointerException;", "array access on null array");
+                    }
+
+                    if let Some(DalvikObject::Array { data, .. }) = vm.heap.get(arr_id) {
+                        if idx_signed < 0 || idx_signed as usize >= data.len() {
+                            throw_catchable!("Ljava/lang/ArrayIndexOutOfBoundsException;", &format!("Index {} out of bounds for length {}", idx_signed, data.len()));
                         }
+                    }
+
+                    if insn.opcode == Opcode::AputObject && val != 0 {
+                        let element_type = match vm.heap.get(arr_id) {
+                            Some(DalvikObject::Array { element_type, data: ArrayData::Object(_) }) => *element_type,
+                            Some(DalvikObject::Array { .. }) => throw_catchable!("Ljava/lang/ArrayStoreException;", "array element type mismatch"),
+                            _ => throw_catchable!("Ljava/lang/ClassCastException;", "array access on non-array"),
+                        };
+                        if !checkcast_ok(vm, val, element_type) {
+                            throw_catchable!("Ljava/lang/ArrayStoreException;", &format!("cannot store into array of {}", clean_class_name(element_type).replace('/', ".")));
+                        }
+                    }
+
+                    let outcome: Result<(), (&'static str, String)> = match vm.heap.get_array_data_mut(arr_id) {
+                        Some(data) => {
+                            if idx_signed < 0 || idx_signed as usize >= data.len() {
+                                Err(("Ljava/lang/ArrayIndexOutOfBoundsException;", format!("Index {} out of bounds for length {}", idx_signed, data.len())))
+                            } else {
+                                let idx = idx_signed as usize;
+                                let stored = match (insn.opcode, data) {
+                                    (Opcode::Aput, ArrayData::Int(v)) => v.get_mut(idx).map(|slot| *slot = val as i32),
+                                    (Opcode::Aput, ArrayData::Float(v)) => v.get_mut(idx).map(|slot| *slot = f32::from_bits(val)),
+                                    (Opcode::AputObject, ArrayData::Object(v)) => v.get_mut(idx).map(|slot| *slot = val),
+                                    (Opcode::AputBoolean, ArrayData::Boolean(v)) => v.get_mut(idx).map(|slot| *slot = val as u8),
+                                    (Opcode::AputByte, ArrayData::Byte(v)) => v.get_mut(idx).map(|slot| *slot = val as i8),
+                                    (Opcode::AputChar, ArrayData::Char(v)) => v.get_mut(idx).map(|slot| *slot = val as u16),
+                                    (Opcode::AputShort, ArrayData::Short(v)) => v.get_mut(idx).map(|slot| *slot = val as i16),
+                                    _ => None,
+                                };
+                                stored.ok_or_else(|| ("Ljava/lang/ArrayStoreException;", "array element type mismatch".to_string()))
+                            }
+                        }
+
+                        None => Err(("Ljava/lang/ClassCastException;", "array access on non-array".to_string())),
+                    };
+                    if let Err((desc, message)) = outcome {
+                        throw_catchable!(desc, &message);
                     }
                 }
 
                 Opcode::AputWide => {
                     let val = frame.get_wide(insn.va);
                     let arr_id = frame.get_reg(insn.vb);
-                    let idx = frame.get_reg(insn.vc) as usize;
-                    if let Some(data) = vm.heap.get_array_data_mut(arr_id) {
-                        match data {
-                            ArrayData::Long(v) => if let Some(slot) = v.get_mut(idx) { *slot = val as i64; },
-                            ArrayData::Double(v) => if let Some(slot) = v.get_mut(idx) { *slot = f64::from_bits(val); },
-                            _ => {}
+                    let idx_signed = frame.get_reg(insn.vc) as i32;
+                    if arr_id == 0 {
+                        throw_catchable!("Ljava/lang/NullPointerException;", "array access on null array");
+                    }
+
+                    let outcome: Result<(), (&'static str, String)> = match vm.heap.get_array_data_mut(arr_id) {
+                        Some(data) => {
+                            if idx_signed < 0 || idx_signed as usize >= data.len() {
+                                Err(("Ljava/lang/ArrayIndexOutOfBoundsException;", format!("Index {} out of bounds for length {}", idx_signed, data.len())))
+                            } else {
+                                let idx = idx_signed as usize;
+                                let stored = match data {
+                                    ArrayData::Long(v) => v.get_mut(idx).map(|slot| *slot = val as i64),
+                                    ArrayData::Double(v) => v.get_mut(idx).map(|slot| *slot = f64::from_bits(val)),
+                                    _ => None,
+                                };
+                                stored.ok_or_else(|| ("Ljava/lang/ArrayStoreException;", "array element type mismatch".to_string()))
+                            }
                         }
+
+                        None => Err(("Ljava/lang/ClassCastException;", "array access on non-array".to_string())),
+                    };
+                    if let Err((desc, message)) = outcome {
+                        throw_catchable!(desc, &message);
                     }
                 }
 
@@ -3352,7 +3394,19 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
             }
 
             Opcode::ArrayLength => {
-                regs[(insn.va as usize) & (N - 1)] = match vm.heap.get(regs[(insn.vb as usize) & (N - 1)]) { Some(DalvikObject::Array { data, .. }) => data.len() as u32, _ => 0 };
+                let arr_id = regs[(insn.vb as usize) & (N - 1)];
+                regs[(insn.va as usize) & (N - 1)] = match vm.heap.get(arr_id) {
+                    Some(DalvikObject::Array { data, .. }) => data.len() as u32,
+                    _ => {
+                        let (desc, message) = if arr_id == 0 {
+                            ("Ljava/lang/NullPointerException;", "array length on null array")
+                        } else {
+                            ("Ljava/lang/ClassCastException;", "array length on non-array")
+                        };
+                        let ex_id = new_exception_id(vm, desc, message);
+                        return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                    }
+                };
             }
 
             Opcode::ConstString | Opcode::ConstStringJumbo => {

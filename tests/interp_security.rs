@@ -911,3 +911,149 @@ fn interpsec_alloc_failure_throws_oom_not_null() {
     assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "makeInstance", &[]).unwrap(), 7, "failed instance allocation must throw OutOfMemoryError, not yield null");
     assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "makeArray", &[]).unwrap(), 7, "failed array allocation must throw OutOfMemoryError, not yield null");
 }
+
+// try { const16 v1, idx; aget<op> v0, v3, v1; return v0; }
+// catch (catch_type) { return 7; } with registers=4, ins=1 (array arg v3)
+fn interpsec_aget_code(op: u16, idx: i32, catch_type: &str) -> CodeSpec {
+    let mut insns = Vec::new();
+    insns.extend_from_slice(&const16(1, idx));
+    insns.extend_from_slice(&aget(op, 0, 3, 1));
+    insns.extend_from_slice(&[ret(0), move_ex(1), const4(0, 7), ret(0)]);
+    CodeSpec::new(4, 1, insns).catching(0, 5, catch_type, 5)
+}
+
+// try { const16 v1, idx; aput<op> v5, v4, v1; return 1; }
+// catch (catch_type) { return 7; } with registers=6, ins=2 (array v4, value v5)
+fn interpsec_aput_code(op: u16, idx: i32, catch_type: &str) -> CodeSpec {
+    let mut insns = Vec::new();
+    insns.extend_from_slice(&const16(1, idx));
+    insns.extend_from_slice(&aput(op, 5, 4, 1));
+    insns.extend_from_slice(&[const4(0, 1), ret(0), move_ex(1), const4(0, 7), ret(0)]);
+    CodeSpec::new(6, 2, insns).catching(0, 6, catch_type, 6)
+}
+
+#[test]
+fn interpsec_aget_cross_type_rejected() {
+    let mut builder = DexBuilder::new();
+    let specs: Vec<(&str, CodeSpec)> = vec![
+        ("agetObject", interpsec_aget_code(0x46, 0, "Ljava/lang/ClassCastException;")),
+        ("agetInt", interpsec_aget_code(0x44, 0, "Ljava/lang/ClassCastException;")),
+        ("agetBoolean", interpsec_aget_code(0x47, 0, "Ljava/lang/ClassCastException;")),
+        ("agetByte", interpsec_aget_code(0x48, 0, "Ljava/lang/ClassCastException;")),
+        ("agetWide", interpsec_aget_code(0x45, 0, "Ljava/lang/ClassCastException;")),
+    ];
+    let mut methods = Vec::new();
+    for (name, code) in specs {
+        let method_idx = builder.method_idx("LMain;", name, "I", &["Ljava/lang/Object;"]);
+        methods.push(MethodSpec { method_idx, code });
+    }
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), methods);
+
+    let mut vm = Vm::new();
+    let dex = interpsec_setup(&mut vm, &mut builder);
+    let string_id = vm.heap.alloc_string("element");
+    let int_array_id = interpsec_array(&mut vm, "I", ArrayData::Int(vec![42]));
+    let object_array_id = interpsec_array(&mut vm, "Ljava/lang/Object;", ArrayData::Object(vec![string_id]));
+    let byte_array_id = interpsec_array(&mut vm, "B", ArrayData::Byte(vec![1]));
+    let boolean_array_id = interpsec_array(&mut vm, "Z", ArrayData::Boolean(vec![1]));
+
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "agetObject", &[int_array_id]).unwrap(), 7, "aget-object on int[] must not forge an object id");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "agetInt", &[object_array_id]).unwrap(), 7, "aget on Object[] must not leak an object id as int");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "agetBoolean", &[byte_array_id]).unwrap(), 7, "aget-boolean on byte[] must throw");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "agetByte", &[boolean_array_id]).unwrap(), 7, "aget-byte on boolean[] must throw");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "agetWide", &[int_array_id]).unwrap(), 7, "aget-wide on int[] must throw");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "agetObject", &[999_999]).unwrap(), 7, "aget-object on forged id must throw");
+
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "agetInt", &[int_array_id]).unwrap(), 42, "aget on int[] must still work");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "agetObject", &[object_array_id]).unwrap(), string_id as u64, "aget-object on Object[] must still work");
+}
+
+#[test]
+fn interpsec_aput_cross_type_rejected() {
+    let mut builder = DexBuilder::new();
+    let aput_object = builder.method_idx("LMain;", "aputObject", "I", &["Ljava/lang/Object;", "Ljava/lang/Object;"]);
+    let aput_int = builder.method_idx("LMain;", "aputInt", "I", &["Ljava/lang/Object;", "I"]);
+    let aput_boolean = builder.method_idx("LMain;", "aputBoolean", "I", &["Ljava/lang/Object;", "I"]);
+
+    // aput-wide v5, v4, v1 with registers=7, ins=3 (array v4, wide value v5)
+    let mut wide_insns = Vec::new();
+    wide_insns.extend_from_slice(&const16(1, 0));
+    wide_insns.extend_from_slice(&aput(0x4c, 5, 4, 1));
+    wide_insns.extend_from_slice(&[const4(0, 1), ret(0), move_ex(1), const4(0, 7), ret(0)]);
+    let aput_wide_code = CodeSpec::new(7, 3, wide_insns).catching(0, 6, "Ljava/lang/ArrayStoreException;", 6);
+    let aput_wide = builder.method_idx("LMain;", "aputWide", "I", &["Ljava/lang/Object;", "J"]);
+
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![
+        MethodSpec { method_idx: aput_object, code: interpsec_aput_code(0x4d, 0, "Ljava/lang/ArrayStoreException;") },
+        MethodSpec { method_idx: aput_int, code: interpsec_aput_code(0x4b, 0, "Ljava/lang/ArrayStoreException;") },
+        MethodSpec { method_idx: aput_boolean, code: interpsec_aput_code(0x4e, 0, "Ljava/lang/ArrayStoreException;") },
+        MethodSpec { method_idx: aput_wide, code: aput_wide_code },
+    ]);
+
+    let mut vm = Vm::new();
+    let dex = interpsec_setup(&mut vm, &mut builder);
+    let string_id = vm.heap.alloc_string("value");
+    let integer_id = interpsec_instance(&mut vm, "Ljava/lang/Integer;");
+    let int_array_id = interpsec_array(&mut vm, "I", ArrayData::Int(vec![42]));
+    let object_array_id = interpsec_array(&mut vm, "Ljava/lang/Object;", ArrayData::Object(vec![0]));
+    let byte_array_id = interpsec_array(&mut vm, "B", ArrayData::Byte(vec![1]));
+    let string_array_id = interpsec_array(&mut vm, "Ljava/lang/String;", ArrayData::Object(vec![0]));
+
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputObject", &[int_array_id, string_id]).unwrap(), 7, "aput-object into int[] must throw ArrayStoreException");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputInt", &[object_array_id, 999_999]).unwrap(), 7, "aput int into Object[] must not forge an object id");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputBoolean", &[byte_array_id, 1]).unwrap(), 7, "aput-boolean into byte[] must throw");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputWide", &[object_array_id, 1, 0]).unwrap(), 7, "aput-wide into Object[] must throw");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputObject", &[string_array_id, integer_id]).unwrap(), 7, "storing Integer into String[] must throw ArrayStoreException");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputObject", &[string_array_id, 999_999]).unwrap(), 7, "storing forged id into String[] must throw");
+
+    match vm.heap.get(int_array_id) {
+        Some(DalvikObject::Array { data: ArrayData::Int(values), .. }) => assert_eq!(values, &vec![42], "rejected aput must not write"),
+        _ => panic!("array must stay an int array"),
+    }
+    match vm.heap.get(object_array_id) {
+        Some(DalvikObject::Array { data: ArrayData::Object(values), .. }) => assert_eq!(values, &vec![0], "rejected aput must not write"),
+        _ => panic!("array must stay an object array"),
+    }
+
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputObject", &[string_array_id, string_id]).unwrap(), 1, "storing String into String[] must pass");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputObject", &[string_array_id, 0]).unwrap(), 1, "storing null into String[] must pass");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputInt", &[int_array_id, 43]).unwrap(), 1, "aput into int[] must still work");
+}
+
+#[test]
+fn interpsec_aget_aput_null_and_oob_throw() {
+    let mut builder = DexBuilder::new();
+    let aget_null = builder.method_idx("LMain;", "agetNull", "I", &["Ljava/lang/Object;"]);
+    let aget_oob = builder.method_idx("LMain;", "agetOob", "I", &["Ljava/lang/Object;"]);
+    let aget_negative = builder.method_idx("LMain;", "agetNegative", "I", &["Ljava/lang/Object;"]);
+    let aput_null = builder.method_idx("LMain;", "aputNull", "I", &["Ljava/lang/Object;", "I"]);
+    let aput_oob = builder.method_idx("LMain;", "aputOob", "I", &["Ljava/lang/Object;", "I"]);
+    let aput_negative = builder.method_idx("LMain;", "aputNegative", "I", &["Ljava/lang/Object;", "I"]);
+    let length_idx = builder.method_idx("LMain;", "length", "I", &["Ljava/lang/Object;"]);
+
+    let length_insns = vec![array_length(0, 3), ret(0), move_ex(1), const4(0, 7), ret(0)];
+    let length_code = CodeSpec::new(4, 1, length_insns).catching(0, 2, "Ljava/lang/NullPointerException;", 2);
+
+    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![
+        MethodSpec { method_idx: aget_null, code: interpsec_aget_code(0x44, 0, "Ljava/lang/NullPointerException;") },
+        MethodSpec { method_idx: aget_oob, code: interpsec_aget_code(0x44, 5, "Ljava/lang/ArrayIndexOutOfBoundsException;") },
+        MethodSpec { method_idx: aget_negative, code: interpsec_aget_code(0x44, -1, "Ljava/lang/ArrayIndexOutOfBoundsException;") },
+        MethodSpec { method_idx: aput_null, code: interpsec_aput_code(0x4b, 0, "Ljava/lang/NullPointerException;") },
+        MethodSpec { method_idx: aput_oob, code: interpsec_aput_code(0x4b, 5, "Ljava/lang/ArrayIndexOutOfBoundsException;") },
+        MethodSpec { method_idx: aput_negative, code: interpsec_aput_code(0x4b, -1, "Ljava/lang/ArrayIndexOutOfBoundsException;") },
+        MethodSpec { method_idx: length_idx, code: length_code },
+    ]);
+
+    let mut vm = Vm::new();
+    let dex = interpsec_setup(&mut vm, &mut builder);
+    let int_array_id = interpsec_array(&mut vm, "I", ArrayData::Int(vec![1, 2]));
+
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "agetNull", &[0]).unwrap(), 7, "aget on null must throw NullPointerException");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "agetOob", &[int_array_id]).unwrap(), 7);
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "agetNegative", &[int_array_id]).unwrap(), 7);
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputNull", &[0, 1]).unwrap(), 7, "aput on null must throw NullPointerException");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputOob", &[int_array_id, 1]).unwrap(), 7, "aput out of bounds must throw, not no-op");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputNegative", &[int_array_id, 1]).unwrap(), 7);
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "length", &[0]).unwrap(), 7, "array-length on null must throw NullPointerException");
+    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "length", &[int_array_id]).unwrap(), 2);
+}
