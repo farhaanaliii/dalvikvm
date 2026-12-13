@@ -101,6 +101,8 @@ tests/native_fixes.rs        direct-call regression pins
 tests/vm_test.rs             VM-level pins
 tests/unimplemented_native_test.rs  unimplemented-native bookkeeping
 scripts/regenerate_fixtures.py      fixture regeneration, authors only
+scripts/bump-version.py             version bump, syncs all repeats
+scripts/check-version.py            version consistency check, CI
 examples/            library-API examples; keep them compiling
 COMPATIBILITY.md     implemented class-library surface, by package
 ```
@@ -649,6 +651,24 @@ or slower. Retrying needs a profile showing the bottleneck moved:
 - Speed claims compare against the previous version of this VM on the
   same workload first. A JIT runtime is a reference point, not the
   baseline a patch must beat to land.
+
+## Versioning and releases
+
+- Single source of truth: `[package] version` in `Cargo.toml`. Places
+  that repeat it: `Cargo.lock` dalvikvm entry, `README.md` badge,
+  `CHANGELOG.md` release heading. Grep-audited 2026-12-13: no other
+  occurrence in source, examples, or tests; the binary `-version`
+  output is an ART compatibility string, not the project version.
+- Never edit a repeated version by hand. Bump with
+  `python3 scripts/bump-version.py X.Y.Z`, which syncs all repeats.
+  Verify with `python3 scripts/check-version.py`; CI runs it on code
+  commits only, docs-only commits skip CI.
+- Releases are tag-triggered only: push tag `vX.Y.Z` matching
+  `Cargo.toml`, the release workflow verifies the match, builds
+  archives plus checksums, and creates a draft release. No separate
+  release script; do not add one without maintainer approval.
+- Changing the version number itself needs maintainer approval first
+  (see Boundaries).
 
 ## Boundaries: ask the maintainer first
 

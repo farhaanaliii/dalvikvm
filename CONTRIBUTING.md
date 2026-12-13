@@ -91,3 +91,27 @@ cargo run --release --example invoke_method
 This repository is the VM only. It consumes dex files produced by external
 toolchains; it does not contain a Java compiler, a dexer, or any other
 project's code.
+
+## Versioning and releases
+
+The single source of truth for the version is `[package] version` in
+`Cargo.toml`. Every other place that repeats it is synced by script,
+never edited by hand:
+
+- `Cargo.lock` (the dalvikvm package entry)
+- `README.md` version badge
+- `CHANGELOG.md` release heading
+
+Scripts:
+
+- `python3 scripts/bump-version.py X.Y.Z` sets the version in
+  `Cargo.toml` and syncs `Cargo.lock`, the README badge, and the
+  changelog. It does not commit, tag, or release.
+- `python3 scripts/check-version.py` verifies all four places agree.
+  CI runs it on code commits, and the release workflow separately
+  verifies the pushed tag matches `Cargo.toml`.
+
+Release flow: bump, review the diff, commit, merge to `main`, then tag
+`vX.Y.Z` and push the tag. The release workflow builds the platform
+archives with checksums and creates a draft release for review. No
+separate release script is needed; the tag is the trigger.
