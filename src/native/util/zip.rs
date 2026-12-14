@@ -541,12 +541,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let mut a = fields.get("a").copied().unwrap_or(1);
-                let mut b = fields.get("b").copied().unwrap_or(0);
-                for byte in bytes_to_add {
-                    a = (a + byte as u32) % 65521;
-                    b = (b + a) % 65521;
-                }
+                let a = fields.get("a").copied().unwrap_or(1);
+                let b = fields.get("b").copied().unwrap_or(0);
+                let (a, b) = crate::dex::adler32_update(a, b, &bytes_to_add);
 
                 fields.insert("a".to_string(), a);
                 fields.insert("b".to_string(), b);

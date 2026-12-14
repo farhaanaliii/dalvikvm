@@ -1566,6 +1566,32 @@ fn test_adler32() {
         &[adler_id],
     ).unwrap().unwrap();
     assert_eq!(reset_val, 1);
+
+    // Past the 5552-byte deferred-modulo chunk, fed in splits that cross
+    // chunk boundaries: streaming and one-shot must agree with zlib.
+    let pattern: Vec<u8> = (0..20_000usize).map(|i| (i * 31 + 7) as u8).collect();
+    assert_eq!(dalvikvm::dex::adler32(&pattern), 0xa42ceb2b);
+    assert_eq!(dalvikvm::dex::adler32(&pattern[..5552]), 0x2cf4cdbf);
+    assert_eq!(dalvikvm::dex::adler32(&[]), 1);
+
+    let mut off = 0;
+    for chunk in [5551usize, 1, 2, 7000, 13] {
+        let end = (off + chunk).min(pattern.len());
+        let arr = vm.heap.alloc(DalvikObject::Array {
+            element_type: dalvikvm::vm::intern_class_name("B"),
+            data: ArrayData::Byte(pattern[off..end].iter().map(|&b| b as i8).collect()),
+        });
+        invoke_native(&mut vm, "java/util/zip/Adler32", "update", "VL", Some("([B)V"), false, &[adler_id, arr]).unwrap();
+        off = end;
+    }
+    let arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: dalvikvm::vm::intern_class_name("B"),
+        data: ArrayData::Byte(pattern[off..].iter().map(|&b| b as i8).collect()),
+    });
+    invoke_native(&mut vm, "java/util/zip/Adler32", "update", "VL", Some("([B)V"), false, &[adler_id, arr]).unwrap();
+
+    let streamed = invoke_native(&mut vm, "java/util/zip/Adler32", "getValue", "J", Some("()J"), false, &[adler_id]).unwrap().unwrap();
+    assert_eq!(streamed, 0xa42ceb2b);
 }
 
 #[test]

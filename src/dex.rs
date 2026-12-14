@@ -2,13 +2,29 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use crate::native::common::clean_class_name;
 
-pub fn adler32(data: &[u8]) -> u32 {
-    let mut a: u32 = 1;
-    let mut b: u32 = 0;
-    for &byte in data {
-        a = (a + byte as u32) % 65521;
-        b = (b + a) % 65521;
+pub fn adler32_update(a: u32, b: u32, data: &[u8]) -> (u32, u32) {
+    // Deferred modulo: 5552 is the largest chunk for which the b
+    // accumulator cannot overflow u32 starting from a, b < 65521 (the
+    // standard zlib NMAX). Reducing once per chunk instead of twice
+    // per byte matters here because the dex checksum runs over the
+    // whole file on every parse.
+    let (mut a, mut b) = (a % 65521, b % 65521);
+
+    for chunk in data.chunks(5552) {
+        for &byte in chunk {
+            a += byte as u32;
+            b += a;
+        }
+
+        a %= 65521;
+        b %= 65521;
     }
+
+    (a, b)
+}
+
+pub fn adler32(data: &[u8]) -> u32 {
+    let (a, b) = adler32_update(1, 0, data);
     (b << 16) | a
 }
 
