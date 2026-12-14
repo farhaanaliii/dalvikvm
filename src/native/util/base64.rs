@@ -40,7 +40,24 @@ fn encode_engine(url: bool, pad: bool) -> &'static base64::engine::general_purpo
 fn encode_with_flags(ctx: &NativeContext, data: &[u8]) -> String {
     let (url, pad, mime) = codec_flags(ctx);
     let encoded = encode_engine(url, pad).encode(data);
-    if !mime || encoded.len() <= 76 {
+    if !mime {
+        return encoded;
+    }
+
+    let (line_length, separator) = match ctx.vm.heap.get(ctx.this()) {
+        Some(DalvikObject::Instance { fields, .. }) => {
+            let length = fields.get("mime_line_length").copied().unwrap_or(76) as usize;
+            let separator = fields
+                .get("mime_separator")
+                .and_then(|&id| ctx.vm.heap.get_string(id))
+                .unwrap_or("\r\n")
+                .to_string();
+            (length, separator)
+        }
+        _ => (76, "\r\n".to_string()),
+    };
+
+    if line_length < 4 || encoded.len() <= line_length {
         return encoded;
     }
 
@@ -49,10 +66,10 @@ fn encode_with_flags(ctx: &NativeContext, data: &[u8]) -> String {
 
     while i < encoded.len() {
         if i > 0 {
-            out.push_str("\r\n");
+            out.push_str(&separator);
         }
 
-        let end = (i + 76).min(encoded.len());
+        let end = (i + line_length).min(encoded.len());
         out.push_str(&encoded[i..end]);
         i = end;
     }
@@ -95,6 +112,31 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/Base64", "getMimeEncoder") => {
+            if ctx.sig.unwrap_or("").contains("I[B") {
+                let line_length = ctx.arg_i32(0);
+                let separator_id = ctx.arg(1);
+                let separator = match ctx.vm.heap.get(separator_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) => to_u8_vec(bytes),
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                };
+
+                if separator.iter().any(|b| b.is_ascii_alphanumeric() || *b == b'+' || *b == b'/') {
+                    return Some(Err("java.lang.IllegalArgumentException: Illegal base64 line separator".to_string()));
+                }
+
+                let id = make_codec(ctx, "Ljava/util/Base64$Encoder;", 0, 1, 1);
+                let separator_string = String::from_utf8_lossy(&separator).to_string();
+                let separator_string_id = ctx.vm.heap.alloc_string(&separator_string);
+                // JDK rounds the line length down to a multiple of 4.
+                let effective = if line_length <= 0 { 0 } else { line_length - (line_length % 4) };
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(id) {
+                    fields.insert("mime_line_length".to_string(), effective as u32);
+                    fields.insert("mime_separator".to_string(), separator_string_id);
+                }
+
+                return Some(Ok(Some(id as u64)));
+            }
+
             let id = make_codec(ctx, "Ljava/util/Base64$Encoder;", 0, 1, 1);
             Some(Ok(Some(id as u64)))
         }
@@ -174,6 +216,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/Base64$Encoder", "encodeToString") => {
             let arr_id = ctx.arg(1);
+            if arr_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
             let b64_str = if let Some(DalvikObject::Array {
                 data: ArrayData::Byte(bytes),
                 ..
@@ -192,6 +237,38 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/Base64$Encoder", "encode") => {
             let arr_id = ctx.arg(1);
+            if arr_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            if ctx.sig.unwrap_or("").contains("[B[B") {
+                let dest_id = ctx.arg(2);
+                if dest_id == 0 {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
+
+                let encoded = match ctx.vm.heap.get(arr_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) => {
+                        encode_with_flags(ctx, &to_u8_vec(bytes)).into_bytes()
+                    }
+                    _ => Vec::new(),
+                };
+
+                match ctx.vm.heap.get_mut(dest_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(dest), .. }) => {
+                        if dest.len() < encoded.len() {
+                            return Some(Err("java.lang.IllegalArgumentException: Output byte array is too small for encoding all input bytes".to_string()));
+                        }
+
+                        for (slot, byte) in dest.iter_mut().zip(encoded.iter()) {
+                            *slot = *byte as i8;
+                        }
+                    }
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                }
+
+                return Some(Ok(Some(encoded.len() as u64)));
+            }
             let encoded_bytes = if let Some(DalvikObject::Array {
                 data: ArrayData::Byte(bytes),
                 ..

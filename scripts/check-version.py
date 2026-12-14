@@ -13,19 +13,29 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def find(pattern: str, text: str, place: str) -> str:
+    match = re.search(pattern, text)
+
+    if match is None:
+        print(f"{place}: version pattern not found, cannot verify", file=sys.stderr)
+        sys.exit(1)
+
+    return match.group(1)
+
+
 def main() -> None:
     cargo = (ROOT / "Cargo.toml").read_text()
-    version = re.search(r'(?m)^version = "([^"]+)"', cargo).group(1)
+    version = find(r'(?m)^version = "([^"]+)"', cargo, "Cargo.toml")
 
     lock = (ROOT / "Cargo.lock").read_text()
-    lock_version = re.search(r'(?ms)^name = "dalvikvm"\nversion = "([^"]+)"', lock).group(1)
+    lock_version = find(r'(?ms)^name = "dalvikvm"\nversion = "([^"]+)"', lock, "Cargo.lock")
 
     readme = (ROOT / "README.md").read_text()
-    badge_version = re.search(r"badge/version-([0-9.]+)-", readme).group(1)
-    example_version = re.search(r"(?m)^dalvikvm ([0-9]+\.[0-9]+\.[0-9]+) \(independent Dalvik VM in Rust\)$", readme).group(1)
+    badge_version = find(r"badge/version-([0-9.]+)-", readme, "README.md badge")
+    example_version = find(r"(?m)^dalvikvm ([0-9]+\.[0-9]+\.[0-9]+) \(independent Dalvik VM in Rust\)$", readme, "README.md version example")
 
     changelog = (ROOT / "CHANGELOG.md").read_text()
-    changelog_version = re.search(r"(?m)^## \[(\d+\.\d+\.\d+)\]", changelog).group(1)
+    changelog_version = find(r"(?m)^## \[(\d+\.\d+\.\d+)\]", changelog, "CHANGELOG.md")
 
     places = {
         "Cargo.lock": lock_version,

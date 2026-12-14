@@ -41,10 +41,98 @@ fn check_stream_range(off: u32, len: u32, total: usize) -> Result<(usize, usize)
     Ok((off as usize, len as usize))
 }
 
-pub(crate) fn read_stream_byte(vm: &mut Vm, id: u32) -> Option<i32> {
+fn check_append_range(start: u32, end: u32, total: usize) -> Result<(usize, usize), String> {
+    if (start as i32) < 0 || (end as i32) < 0 || start > end || end as usize > total {
+        return Err("java.lang.IndexOutOfBoundsException".to_string());
+    }
+
+    Ok((start as usize, end as usize))
+}
+
+fn clean_class_name(vm: &Vm, id: u32) -> String {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Instance { class_name, .. }) => class_name.trim_start_matches('L').trim_end_matches(';').to_string(),
+        _ => String::new(),
+    }
+}
+
+fn is_unsupported_stream_class(clean: &str) -> bool {
+    matches!(clean, "java/io/PipedInputStream" | "java/io/PipedOutputStream" | "java/io/PipedReader" | "java/io/PipedWriter" | "java/io/ObjectInputStream" | "java/io/ObjectOutputStream" | "java/util/zip/GZIPInputStream" | "java/util/zip/GZIPOutputStream" | "java/util/zip/ZipInputStream" | "java/util/zip/ZipOutputStream" | "java/util/zip/InflaterInputStream" | "java/util/zip/DeflaterOutputStream" | "java/util/zip/CheckedInputStream" | "java/util/zip/CheckedOutputStream" | "java/security/DigestInputStream" | "java/security/DigestOutputStream" | "javax/crypto/CipherInputStream" | "javax/crypto/CipherOutputStream")
+}
+
+fn unsupported_stream_error(clean: &str) -> String {
+    let name = if clean.is_empty() { "unknown" } else { clean };
+    format!("java.io.IOException: unsupported stream type {}", name)
+}
+
+fn pushback_capacity_ok(remaining: usize, adding: usize, capacity: usize) -> bool {
+    remaining.saturating_add(adding) <= capacity
+}
+
+fn pb_remaining(vm: &Vm, fields: &crate::vm::InstanceFields) -> usize {
+    let pb_id = fields.get("pb_buf").copied().unwrap_or(0);
+    let pb_pos = fields.get("pb_pos").copied().unwrap_or(0) as usize;
+
+    match vm.heap.get(pb_id) {
+        Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) => bytes.len().saturating_sub(pb_pos),
+        _ => 0,
+    }
+}
+
+fn check_node_open(vm: &Vm, id: u32) -> Result<String, String> {
+    let clean = clean_class_name(vm, id);
+    if stream_closed(vm, id) && clean != "java/io/ByteArrayInputStream" && clean != "java/io/ByteArrayOutputStream" && clean != "java/io/StringWriter" {
+        return Err("java.io.IOException: Stream closed".to_string());
+    }
+
+    Ok(clean)
+}
+
+pub(crate) fn read_stream_byte(vm: &mut Vm, id: u32) -> Result<Option<i32>, String> {
+    if id == 0 {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+
+    if clean_class_name(vm, id) == "java/io/SequenceInputStream" {
+        if stream_closed(vm, id) {
+            return Ok(Some(-1));
+        }
+
+        let (cur_in, second, switched) = match vm.heap.get(id) {
+            Some(DalvikObject::Instance { fields, .. }) => (fields.get("in").copied().unwrap_or(0), fields.get("in2").copied().unwrap_or(0), fields.get("switched").copied().unwrap_or(0)),
+            _ => (0, 0, 0),
+        };
+
+        if cur_in != 0 {
+            match read_stream_byte(vm, cur_in)? {
+                Some(b) if b >= 0 => return Ok(Some(b)),
+                _ => {}
+            }
+        }
+
+        if switched == 0 && second != 0 {
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id) {
+                fields.insert("in".to_string(), second);
+                fields.insert("switched".to_string(), 1);
+            }
+
+            return read_stream_byte(vm, second);
+        }
+
+        return Ok(Some(-1));
+    }
+
     let mut cur = id;
-    loop {
-        let (buf_id, pos, count, pb) = match vm.heap.get(cur) {
+    for _ in 0..64 {
+        let clean = check_node_open(vm, cur)?;
+        if is_unsupported_stream_class(&clean) {
+            return Err(unsupported_stream_error(&clean));
+        }
+
+        if !matches!(vm.heap.get(cur), Some(DalvikObject::Instance { .. })) {
+            return Err(unsupported_stream_error(&clean));
+        }
+        let (buf_id, pos, count, pb, socket_handle, has_buf) = match vm.heap.get(cur) {
             Some(DalvikObject::Instance { fields, .. }) => {
                 let pb = match fields.get("pb_buf") {
                     Some(&pb_id) => {
@@ -58,9 +146,9 @@ pub(crate) fn read_stream_byte(vm: &mut Vm, id: u32) -> Option<i32> {
                     None => None,
                 };
 
-                (fields.get("buf").copied().unwrap_or(0), fields.get("pos").copied().unwrap_or(0) as usize, fields.get("count").copied().unwrap_or(0) as usize, pb)
+                (fields.get("buf").copied().unwrap_or(0), fields.get("pos").copied().unwrap_or(0) as usize, fields.get("count").copied().unwrap_or(0) as usize, pb, fields.get("socket_handle").copied(), fields.contains_key("buf"))
             }
-            _ => return None,
+            _ => return Err(unsupported_stream_error(&clean)),
         };
 
         if let Some((pb_id, pb_pos, byte)) = pb {
@@ -69,10 +157,22 @@ pub(crate) fn read_stream_byte(vm: &mut Vm, id: u32) -> Option<i32> {
                 fields.insert("pb_pos".to_string(), (pb_pos + 1) as u32);
             }
 
-            return Some(byte as i32);
+            return Ok(Some(byte as i32));
         }
 
-        if buf_id != 0 {
+        if let Some(handle) = socket_handle {
+            let args = vec![cur];
+            return match crate::native::net::read_socket_stream(vm, handle, &args)? {
+                Some(v) if v == 0xffffffff => Ok(Some(-1)),
+                Some(v) => Ok(Some(v as i32)),
+                None => Err("java.io.IOException: Socket is closed".to_string()),
+            };
+        }
+
+        if has_buf {
+            if buf_id == 0 {
+                return Err(unsupported_stream_error(&clean));
+            }
             let byte = match vm.heap.get(buf_id) {
                 Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) => {
                     let total = count.min(bytes.len());
@@ -82,7 +182,7 @@ pub(crate) fn read_stream_byte(vm: &mut Vm, id: u32) -> Option<i32> {
                         None
                     }
                 }
-                _ => None,
+                _ => return Err(unsupported_stream_error(&clean)),
             };
 
             return match byte {
@@ -91,9 +191,9 @@ pub(crate) fn read_stream_byte(vm: &mut Vm, id: u32) -> Option<i32> {
                         fields.insert("pos".to_string(), (pos + 1) as u32);
                     }
 
-                    Some(b as i32)
+                    Ok(Some(b as i32))
                 }
-                None => Some(-1),
+                None => Ok(Some(-1)),
             };
         }
 
@@ -102,24 +202,187 @@ pub(crate) fn read_stream_byte(vm: &mut Vm, id: u32) -> Option<i32> {
             _ => 0,
         };
 
-        if next == 0 || next == cur {
-            return None;
+        if next == 0 {
+            if matches!(clean.as_str(), "java/io/FilterInputStream" | "java/io/BufferedInputStream" | "java/io/DataInputStream" | "java/io/PushbackInputStream") {
+                return Err("java.lang.NullPointerException".to_string());
+            }
+
+            return Err(unsupported_stream_error(&clean));
+        }
+
+        if next == cur {
+            return Err(unsupported_stream_error(&clean));
         }
 
         cur = next;
     }
+
+    Err("java.io.IOException: unsupported stream type (wrapper cycle)".to_string())
+}
+
+fn available_stream(vm: &Vm, id: u32) -> Result<u64, String> {
+    if id == 0 {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+
+    if clean_class_name(vm, id) == "java/io/SequenceInputStream" {
+        if stream_closed(vm, id) {
+            return Ok(0);
+        }
+
+        let cur_in = match vm.heap.get(id) {
+            Some(DalvikObject::Instance { fields, .. }) => fields.get("in").copied().unwrap_or(0),
+            _ => 0,
+        };
+
+        if cur_in == 0 {
+            return Ok(0);
+        }
+
+        return available_stream(vm, cur_in);
+    }
+
+    let mut total = 0u64;
+    let mut cur = id;
+    for _ in 0..64 {
+        check_node_open(vm, cur)?;
+        let (pb, buf_id, pos, count, next, socket) = match vm.heap.get(cur) {
+            Some(DalvikObject::Instance { fields, .. }) => (pb_remaining(vm, fields), fields.get("buf").copied().unwrap_or(0), fields.get("pos").copied().unwrap_or(0) as usize, fields.get("count").copied().unwrap_or(0) as usize, fields.get("in").copied().unwrap_or(0), fields.contains_key("socket_handle")),
+            _ => return Ok(total),
+        };
+
+        total += pb as u64;
+        if socket {
+            return Ok(total);
+        }
+
+        if buf_id != 0 {
+            if let Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) = vm.heap.get(buf_id) {
+                total += count.min(bytes.len()).saturating_sub(pos) as u64;
+            }
+
+            return Ok(total);
+        }
+
+        if next == 0 || next == cur {
+            return Ok(total);
+        }
+
+        cur = next;
+    }
+
+    Ok(total)
+}
+
+fn skip_stream(vm: &mut Vm, id: u32, n: i64) -> Result<u64, String> {
+    if id == 0 {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+
+    if clean_class_name(vm, id) == "java/io/SequenceInputStream" && stream_closed(vm, id) {
+        return Ok(0);
+    }
+
+    check_node_open(vm, id)?;
+    if n <= 0 {
+        return Ok(0);
+    }
+
+    if clean_class_name(vm, id) == "java/io/SequenceInputStream" {
+        let cur_in = match vm.heap.get(id) {
+            Some(DalvikObject::Instance { fields, .. }) => fields.get("in").copied().unwrap_or(0),
+            _ => 0,
+        };
+
+        if cur_in == 0 {
+            return Ok(0);
+        }
+
+        return skip_stream(vm, cur_in, n);
+    }
+
+    let mut remaining = n as u64;
+    let mut skipped = 0u64;
+    let mut cur = id;
+    for _ in 0..64 {
+        check_node_open(vm, cur)?;
+        let (pb_id, pb_pos, pb_len, buf_id, pos, count, next, socket) = match vm.heap.get(cur) {
+            Some(DalvikObject::Instance { fields, .. }) => {
+                let pb_id = fields.get("pb_buf").copied().unwrap_or(0);
+                let pb_len = match vm.heap.get(pb_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) => bytes.len(),
+                    _ => 0,
+                };
+
+                (pb_id, fields.get("pb_pos").copied().unwrap_or(0) as usize, pb_len, fields.get("buf").copied().unwrap_or(0), fields.get("pos").copied().unwrap_or(0) as usize, fields.get("count").copied().unwrap_or(0) as usize, fields.get("in").copied().unwrap_or(0), fields.contains_key("socket_handle"))
+            }
+            _ => return Ok(skipped),
+        };
+
+        if pb_id != 0 && remaining > 0 {
+            let avail = pb_len.saturating_sub(pb_pos) as u64;
+            let take = remaining.min(avail);
+            if take > 0 {
+                if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(cur) {
+                    fields.insert("pb_pos".to_string(), (pb_pos as u64 + take) as u32);
+                }
+
+                skipped += take;
+                remaining -= take;
+            }
+        }
+
+        if remaining == 0 || socket {
+            return Ok(skipped);
+        }
+
+        if buf_id != 0 {
+            if let Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) = vm.heap.get(buf_id) {
+                let avail = count.min(bytes.len()).saturating_sub(pos) as u64;
+                let take = remaining.min(avail);
+                if take > 0 {
+                    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(cur) {
+                        fields.insert("pos".to_string(), (pos as u64 + take) as u32);
+                    }
+
+                    skipped += take;
+                }
+            }
+
+            return Ok(skipped);
+        }
+
+        if next == 0 || next == cur {
+            return Ok(skipped);
+        }
+
+        cur = next;
+    }
+
+    Ok(skipped)
 }
 
 // Throwing write path shared by streams and writers. PrintStream and
 // PrintWriter callers catch the error and set their trouble flag
 // instead, matching the JDK split.
 pub(crate) fn write_stream_bytes(vm: &mut Vm, id: u32, bytes: &[u8]) -> Result<(), String> {
+    if id == 0 {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+
     let mut cur = id;
-    loop {
+    for _ in 0..64 {
+        let clean = check_node_open(vm, cur)?;
+        if is_unsupported_stream_class(&clean) {
+            return Err(unsupported_stream_error(&clean));
+        }
+
         let action = match vm.heap.get(cur) {
             Some(DalvikObject::Instance { fields, .. }) => {
                 if let Some(&handle) = fields.get("socket_handle") {
                     (0, handle)
+                } else if clean == "java/io/PrintStream" && !fields.contains_key("out") && !fields.contains_key("path") {
+                    (4, fields.get("is_err").copied().unwrap_or(0))
                 } else if let Some(&buf_id) = fields.get("buf") {
                     match vm.heap.get(buf_id) {
                         Some(DalvikObject::Array { data: ArrayData::Byte(_), .. }) => (1, buf_id),
@@ -135,7 +398,7 @@ pub(crate) fn write_stream_bytes(vm: &mut Vm, id: u32, bytes: &[u8]) -> Result<(
                     (3, fields.get("out").copied().unwrap_or(0))
                 }
             }
-            _ => return Ok(()),
+            _ => return Err(unsupported_stream_error(&clean)),
         };
 
         match action {
@@ -148,8 +411,14 @@ pub(crate) fn write_stream_bytes(vm: &mut Vm, id: u32, bytes: &[u8]) -> Result<(
             }
 
             (1, buf_id) => {
+                let count = match vm.heap.get(cur) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get("count").copied().unwrap_or(0) as usize,
+                    _ => 0,
+                };
+
                 let mut new_len = 0;
                 if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = vm.heap.get_mut(buf_id) {
+                    dst.truncate(count.min(dst.len()));
                     dst.extend(bytes.iter().map(|&b| b as i8));
                     new_len = dst.len() as u32;
                 }
@@ -165,23 +434,99 @@ pub(crate) fn write_stream_bytes(vm: &mut Vm, id: u32, bytes: &[u8]) -> Result<(
                 let path = get_file_path(vm, cur).unwrap_or_default();
                 use std::io::Write;
 
-                let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)
-                    .map_err(|e| format!("java.io.IOException: {}: {}", path, e))?;
+                let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| format!("java.io.IOException: {}: {}", path, e))?;
                 f.write_all(bytes).map_err(|e| format!("java.io.IOException: {}: {}", path, e))?;
 
                 return Ok(());
             }
 
+            (4, is_err) => {
+                use std::io::Write;
+
+                if let Some(buf) = &mut vm.stdout_buffer {
+                    buf.push_str(&String::from_utf8_lossy(bytes));
+                } else if is_err == 1 {
+                    std::io::stderr().write_all(bytes).and_then(|_| std::io::stderr().flush()).map_err(|e| format!("java.io.IOException: {}", e))?;
+                } else {
+                    std::io::stdout().write_all(bytes).and_then(|_| std::io::stdout().flush()).map_err(|e| format!("java.io.IOException: {}", e))?;
+                }
+
+                return Ok(());
+            }
+
             (3, next) => {
-                if next == 0 || next == cur {
-                    return Ok(());
+                if next == 0 {
+                    if bytes.is_empty() && !matches!(clean.as_str(), "java/io/FilterOutputStream" | "java/io/BufferedOutputStream" | "java/io/DataOutputStream") {
+                        return Ok(());
+                    }
+
+                    if matches!(clean.as_str(), "java/io/FilterOutputStream" | "java/io/BufferedOutputStream" | "java/io/DataOutputStream") {
+                        return Err("java.lang.NullPointerException".to_string());
+                    }
+
+                    return Err(unsupported_stream_error(&clean));
+                }
+
+                if next == cur {
+                    return Err(unsupported_stream_error(&clean));
                 }
 
                 cur = next;
             }
-            _ => return Ok(()),
+            _ => return Err(unsupported_stream_error(&clean)),
         }
     }
+
+    Err("java.io.IOException: unsupported stream type (wrapper cycle)".to_string())
+}
+
+fn flush_stream(vm: &mut Vm, id: u32) -> Result<(), String> {
+    if id == 0 {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+
+    let mut cur = id;
+    for _ in 0..64 {
+        let clean = check_node_open(vm, cur)?;
+        if is_unsupported_stream_class(&clean) {
+            return Err(unsupported_stream_error(&clean));
+        }
+
+        let (handle, next, has_buf, path, is_err) = match vm.heap.get(cur) {
+            Some(DalvikObject::Instance { fields, .. }) => (fields.get("socket_handle").copied(), fields.get("out").copied().unwrap_or(0), fields.contains_key("buf"), get_file_path(vm, cur).unwrap_or_default(), fields.get("is_err").copied().unwrap_or(0)),
+            _ => return Err(unsupported_stream_error(&clean)),
+        };
+
+        if let Some(handle) = handle {
+            return crate::native::net::flush_socket_stream(handle);
+        }
+
+        if clean == "java/io/ByteArrayOutputStream" || clean == "java/io/StringWriter" || has_buf || !path.is_empty() {
+            return Ok(());
+        }
+
+        if clean == "java/io/PrintStream" && next == 0 {
+            use std::io::Write;
+
+            if vm.stdout_buffer.is_some() {
+                return Ok(());
+            }
+
+            return if is_err == 1 { std::io::stderr().flush() } else { std::io::stdout().flush() }.map_err(|e| format!("java.io.IOException: {}", e));
+        }
+
+        if next == 0 || next == cur {
+            if matches!(clean.as_str(), "java/io/OutputStream" | "java/io/Writer") {
+                return Ok(());
+            }
+
+            return Err(unsupported_stream_error(&clean));
+        }
+
+        cur = next;
+    }
+
+    Err("java.io.IOException: unsupported stream type (wrapper cycle)".to_string())
 }
 
 fn encode_text(text: &str, charset: &str) -> Vec<u8> {
@@ -282,14 +627,24 @@ fn char_sequence_text(vm: &mut Vm, id: u32) -> String {
 }
 
 fn deliver_text(vm: &mut Vm, id: u32, text: &str) -> Result<(), String> {
+    if id == 0 {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+
     let mut cur = id;
-    loop {
+    for _ in 0..64 {
+        let node_clean = check_node_open(vm, cur)?;
+        if is_unsupported_stream_class(&node_clean) {
+            return Err(unsupported_stream_error(&node_clean));
+        }
         let step = match vm.heap.get(cur) {
             Some(DalvikObject::Instance { class_name, fields }) => {
                 let clean = class_name.trim_start_matches('L').trim_end_matches(';');
 
                 if clean == "java/io/StringWriter" {
                     (1, fields.get("buf").copied().unwrap_or(0), String::new())
+                } else if (clean == "java/io/PrintWriter" || clean == "java/io/PrintStream") && fields.contains_key("path") && !fields.contains_key("out") {
+                    (4, cur, "UTF8".to_string())
                 } else if clean == "java/io/OutputStreamWriter" || clean == "java/io/FileWriter" {
                     let charset = fields.get("charset").copied().unwrap_or(0);
                     let charset_name = if charset != 0 { vm.heap.get_string(charset).map(|s| s.to_string()).unwrap_or_default() } else { String::new() };
@@ -300,7 +655,11 @@ fn deliver_text(vm: &mut Vm, id: u32, text: &str) -> Result<(), String> {
                         (4, cur, charset_name)
                     }
                 } else if clean == "java/io/PrintStream" {
-                    (5, if fields.get("is_err").copied().unwrap_or(0) == 1 { 1 } else { 0 }, String::new())
+                    if let Some(&out_id) = fields.get("out") {
+                        (3, out_id, String::new())
+                    } else {
+                        (5, if fields.get("is_err").copied().unwrap_or(0) == 1 { 1 } else { 0 }, String::new())
+                    }
                 } else if let Some(&out_id) = fields.get("out") {
                     (3, out_id, String::new())
                 } else if fields.contains_key("buf") {
@@ -314,19 +673,57 @@ fn deliver_text(vm: &mut Vm, id: u32, text: &str) -> Result<(), String> {
 
         match step {
             (1, buf_id, _) => {
-                if buf_id != 0 {
-                    if vm.heap.get(buf_id).map(|o| matches!(o, DalvikObject::String(_))).unwrap_or(false) {
-                        let mut prev = vm.heap.get_string(buf_id).unwrap_or("").to_string();
-                        prev.push_str(text);
-                        let new_id = vm.heap.alloc_string(&prev);
-
-                        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(cur) {
-                            fields.insert("buf".to_string(), new_id);
-                        }
+                if buf_id == 0 && node_clean == "java/io/StringWriter" {
+                    let new_id = vm.heap.alloc_string(text);
+                    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(cur) {
+                        fields.insert("buf".to_string(), new_id);
                     }
+
+                    return Ok(());
                 }
 
-                return Ok(());
+                if vm.heap.get(buf_id).map(|o| matches!(o, DalvikObject::String(_))).unwrap_or(false) {
+                    let mut prev = vm.heap.get_string(buf_id).unwrap_or("").to_string();
+                    prev.push_str(text);
+                    let new_id = vm.heap.alloc_string(&prev);
+
+                    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(cur) {
+                        fields.insert("buf".to_string(), new_id);
+                    }
+
+                    return Ok(());
+                }
+
+                let count = match vm.heap.get(cur) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get("count").copied().unwrap_or(0) as usize,
+                    _ => 0,
+                };
+
+                match vm.heap.get_mut(buf_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) => {
+                        dst.truncate(count.min(dst.len()));
+                        dst.extend(text.as_bytes().iter().map(|&b| b as i8));
+                        let new_len = dst.len() as u32;
+
+                        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(cur) {
+                            fields.insert("count".to_string(), new_len);
+                        }
+
+                        return Ok(());
+                    }
+                    Some(DalvikObject::Array { data: ArrayData::Char(dst), .. }) => {
+                        dst.truncate(count.min(dst.len()));
+                        dst.extend(text.encode_utf16());
+                        let new_len = dst.len() as u32;
+
+                        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(cur) {
+                            fields.insert("count".to_string(), new_len);
+                        }
+
+                        return Ok(());
+                    }
+                    _ => return Err(unsupported_stream_error(&node_clean)),
+                }
             }
 
             (2, out_id, charset_name) => {
@@ -335,8 +732,12 @@ fn deliver_text(vm: &mut Vm, id: u32, text: &str) -> Result<(), String> {
             }
 
             (3, next, _) => {
-                if next == 0 || next == cur {
-                    break;
+                if next == 0 {
+                    return Err("java.lang.NullPointerException".to_string());
+                }
+
+                if next == cur {
+                    return Err(unsupported_stream_error(&node_clean));
                 }
 
                 cur = next;
@@ -344,53 +745,179 @@ fn deliver_text(vm: &mut Vm, id: u32, text: &str) -> Result<(), String> {
 
             (4, self_id, charset_name) => {
                 let bytes = encode_text(text, &charset_name);
-                return write_stream_bytes(vm, self_id, &bytes);
+                if get_file_path(vm, self_id).map(|p| !p.is_empty()).unwrap_or(false) {
+                    return write_stream_bytes(vm, self_id, &bytes);
+                }
+
+                return Err(unsupported_stream_error(&node_clean));
             }
 
             (5, is_err, _) => {
+                use std::io::Write;
+
                 if let Some(buf) = &mut vm.stdout_buffer {
                     buf.push_str(text);
                 } else if is_err == 1 {
-                    use std::io::Write;
-                    eprint!("{}", text);
-                    let _ = std::io::stderr().flush();
+                    std::io::stderr().write_all(text.as_bytes()).and_then(|_| std::io::stderr().flush()).map_err(|e| format!("java.io.IOException: {}", e))?;
                 } else {
-                    use std::io::Write;
-                    print!("{}", text);
-                    let _ = std::io::stdout().flush();
+                    std::io::stdout().write_all(text.as_bytes()).and_then(|_| std::io::stdout().flush()).map_err(|e| format!("java.io.IOException: {}", e))?;
                 }
 
                 return Ok(());
             }
-            _ => break,
+            _ => return Err(unsupported_stream_error(&node_clean)),
         }
     }
 
-    if let Some(buf) = &mut vm.stdout_buffer {
-        buf.push_str(text);
-    } else {
-        print!("{}", text);
-    }
-
-    Ok(())
+    Err("java.io.IOException: unsupported stream type (wrapper cycle)".to_string())
 }
 
-fn set_trouble(vm: &mut Vm, id: u32) {
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id) {
+pub(crate) fn parse_byte_arg(ctx: &NativeContext) -> Result<Vec<u8>, String> {
+    if ctx.args.len() >= 4 {
+        let arr_id = ctx.arg(1);
+        let total = match ctx.vm.heap.get(arr_id) {
+            Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+            _ => return Err("java.lang.NullPointerException".to_string()),
+        };
+
+        let (off, len) = check_stream_range(ctx.arg(2), ctx.arg(3), total)?;
+        return match ctx.vm.heap.get(arr_id) {
+            Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => Ok(b[off..off + len].iter().map(|&x| x as u8).collect()),
+            _ => Err("java.lang.NullPointerException".to_string()),
+        };
+    }
+
+    if ctx.args.len() == 2 {
+        let arr_id = ctx.arg(1);
+        let wants_array = ctx.sig.map(|s| s.contains("[B")).unwrap_or(false) || ctx.shorty.contains("[B") || ctx.shorty.contains('L');
+        let wants_int = ctx.sig == Some("(I)V") || ctx.shorty == "VI" || ctx.shorty == "II";
+        if wants_array || (!wants_int && matches!(ctx.vm.heap.get(arr_id), Some(DalvikObject::Array { data: ArrayData::Byte(_), .. }))) {
+            return match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => Ok(b.iter().map(|&x| x as u8).collect()),
+                _ => Err("java.lang.NullPointerException".to_string()),
+            };
+        }
+
+        return Ok(vec![arr_id as u8]);
+    }
+
+    Err("java.lang.UnsupportedOperationException".to_string())
+}
+
+fn writer_text(ctx: &NativeContext) -> Result<String, String> {
+    match ctx.sig {
+        Some("(I)V") => return Ok(char::from_u32(ctx.arg(1)).map(|c| c.to_string()).unwrap_or_default()),
+        Some("([C)V") => {
+            return match ctx.vm.heap.get(ctx.arg(1)) {
+                Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) => Ok(String::from_utf16_lossy(chars)),
+                _ => Err("java.lang.NullPointerException".to_string()),
+            };
+        }
+        Some("([CII)V") => {
+            let total = match ctx.vm.heap.get(ctx.arg(1)) {
+                Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) => chars.len(),
+                _ => return Err("java.lang.NullPointerException".to_string()),
+            };
+
+            let (off, len) = check_stream_range(ctx.arg(2), ctx.arg(3), total)?;
+            return match ctx.vm.heap.get(ctx.arg(1)) {
+                Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) => Ok(String::from_utf16_lossy(&chars[off..off + len])),
+                _ => Err("java.lang.NullPointerException".to_string()),
+            };
+        }
+        Some("(Ljava/lang/String;)V") => {
+            return ctx.vm.heap.get_string(ctx.arg(1)).map(|s| s.to_string()).ok_or_else(|| "java.lang.NullPointerException".to_string());
+        }
+        Some("(Ljava/lang/String;II)V") => {
+            let s = ctx.vm.heap.get_string(ctx.arg(1)).map(|s| s.to_string()).ok_or_else(|| "java.lang.NullPointerException".to_string())?;
+            let units: Vec<u16> = s.encode_utf16().collect();
+            let (off, len) = check_stream_range(ctx.arg(2), ctx.arg(3), units.len())?;
+
+            return Ok(String::from_utf16_lossy(&units[off..off + len]));
+        }
+        _ => {}
+    }
+
+    if ctx.args.len() >= 4 {
+        if let Some(s) = ctx.vm.heap.get_string(ctx.arg(1)) {
+            let units: Vec<u16> = s.encode_utf16().collect();
+            let (off, len) = check_stream_range(ctx.arg(2), ctx.arg(3), units.len())?;
+
+            return Ok(String::from_utf16_lossy(&units[off..off + len]));
+        }
+
+        let total = match ctx.vm.heap.get(ctx.arg(1)) {
+            Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) => chars.len(),
+            _ => return Err("java.lang.NullPointerException".to_string()),
+        };
+
+        let (off, len) = check_stream_range(ctx.arg(2), ctx.arg(3), total)?;
+        return match ctx.vm.heap.get(ctx.arg(1)) {
+            Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) => Ok(String::from_utf16_lossy(&chars[off..off + len])),
+            _ => Err("java.lang.NullPointerException".to_string()),
+        };
+    }
+
+    if let Some(s) = ctx.vm.heap.get_string(ctx.arg(1)) {
+        return Ok(s.to_string());
+    }
+
+    if let Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) = ctx.vm.heap.get(ctx.arg(1)) {
+        return Ok(String::from_utf16_lossy(chars));
+    }
+
+    if ctx.shorty == "VI" || ctx.sig == Some("(I)V") {
+        return Ok(char::from_u32(ctx.arg(1)).map(|c| c.to_string()).unwrap_or_default());
+    }
+
+    if ctx.arg(1) == 0 {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+
+    Ok(format_arg(ctx.vm, ctx.shorty, ctx.rest_args(1)))
+}
+
+fn append_text(ctx: &mut NativeContext) -> Result<String, String> {
+    match ctx.sig {
+        Some(s) if s.starts_with("(C)") => Ok(char::from_u32(ctx.arg(1)).map(|c| c.to_string()).unwrap_or_default()),
+        Some(s) if s.contains("CharSequence;II") => {
+            let full = char_sequence_text(ctx.vm, ctx.arg(1));
+            let units: Vec<u16> = full.encode_utf16().collect();
+            let (start, end) = check_append_range(ctx.arg(2), ctx.arg(3), units.len())?;
+
+            Ok(String::from_utf16_lossy(&units[start..end]))
+        }
+        _ => {
+            if ctx.args.len() >= 4 {
+                let full = char_sequence_text(ctx.vm, ctx.arg(1));
+                let units: Vec<u16> = full.encode_utf16().collect();
+                let (start, end) = check_append_range(ctx.arg(2), ctx.arg(3), units.len())?;
+
+                Ok(String::from_utf16_lossy(&units[start..end]))
+            } else if ctx.shorty.contains('C') && ctx.args.len() == 2 && ctx.vm.heap.get_string(ctx.arg(1)).is_none() && !matches!(ctx.vm.heap.get(ctx.arg(1)), Some(DalvikObject::Instance { .. })) {
+                Ok(char::from_u32(ctx.arg(1)).map(|c| c.to_string()).unwrap_or_default())
+            } else {
+                Ok(char_sequence_text(ctx.vm, ctx.arg(1)))
+            }
+        }
+    }
+}
+
+fn set_trouble(ctx: &mut NativeContext, this_id: u32) {
+    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
         fields.insert("trouble".to_string(), 1);
     }
 }
 
 fn dos_write(ctx: &mut NativeContext, bytes: &[u8]) -> Result<(), String> {
     let this_id = ctx.this();
+    check_node_open(ctx.vm, this_id)?;
     let out_id = match ctx.vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => fields.get("out").copied().unwrap_or(0),
         _ => 0,
     };
 
-    if out_id != 0 {
-        write_stream_bytes(ctx.vm, out_id, bytes)?;
-    }
+    write_stream_bytes(ctx.vm, out_id, bytes)?;
 
     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
         let size = fields.get("size").copied().unwrap_or(0);
@@ -400,7 +927,20 @@ fn dos_write(ctx: &mut NativeContext, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn isr_fill(ctx: &mut NativeContext, this_id: u32) -> (u32, usize, usize) {
+fn write_utf_bytes(text: &str) -> Result<Vec<u8>, String> {
+    let encoded = encode_mutf8(text);
+    if encoded.len() > 65535 {
+        return Err("java.io.UTFDataFormatException: encoded string too long".to_string());
+    }
+
+    let mut bytes = Vec::with_capacity(encoded.len() + 2);
+    bytes.extend_from_slice(&(encoded.len() as u16).to_be_bytes());
+    bytes.extend_from_slice(&encoded);
+
+    Ok(bytes)
+}
+
+fn isr_fill(ctx: &mut NativeContext, this_id: u32) -> Result<(u32, usize, usize), String> {
     let (units_id, dpos, eof, in_id, charset_name, own_buf) = match ctx.vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => {
             let cs = fields.get("charset").copied().unwrap_or(0);
@@ -434,7 +974,7 @@ fn isr_fill(ctx: &mut NativeContext, this_id: u32) -> (u32, usize, usize) {
             }
         } else if in_id != 0 {
             loop {
-                match read_stream_byte(ctx.vm, in_id) {
+                match read_stream_byte(ctx.vm, in_id)? {
                     Some(b) if b >= 0 => raw.push(b as u8),
                     _ => break,
                 }
@@ -456,22 +996,61 @@ fn isr_fill(ctx: &mut NativeContext, this_id: u32) -> (u32, usize, usize) {
         }
     }
 
-    (units_id, dpos, units_len)
+    Ok((units_id, dpos, units_len))
 }
 
 fn dis_read_bytes(ctx: &mut NativeContext, n: usize) -> Result<Vec<u8>, String> {
     let this_id = ctx.this();
-    let (stream_id, _) = resolve_wrapped_stream(ctx.vm, this_id);
     let mut out = Vec::with_capacity(n);
 
     for _ in 0..n {
-        match read_stream_byte(ctx.vm, stream_id) {
+        match read_stream_byte(ctx.vm, this_id)? {
             Some(b) if b >= 0 => out.push(b as u8),
             _ => return Err("java.io.EOFException".to_string()),
         }
     }
 
     Ok(out)
+}
+
+fn bulk_read_stream(ctx: &mut NativeContext, this_id: u32) -> Result<Option<u64>, String> {
+    if ctx.args.len() == 1 {
+        return match read_stream_byte(ctx.vm, this_id)? {
+            Some(b) if b >= 0 => Ok(Some(b as u64)),
+            _ => Ok(Some(0xffffffff)),
+        };
+    }
+
+    let dst_id = ctx.arg(1);
+    let total = match ctx.vm.heap.get(dst_id) {
+        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+        _ => return Err("java.lang.NullPointerException".to_string()),
+    };
+
+    let (off, len) = if ctx.args.len() >= 4 { check_stream_range(ctx.arg(2), ctx.arg(3), total)? } else { (0, total) };
+    if len == 0 {
+        return Ok(Some(0));
+    }
+
+    let mut n = 0usize;
+    while n < len {
+        match read_stream_byte(ctx.vm, this_id)? {
+            Some(b) if b >= 0 => {
+                if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = ctx.vm.heap.get_mut(dst_id) {
+                    dst[off + n] = b as i8;
+                }
+
+                n += 1;
+            }
+            _ => break,
+        }
+    }
+
+    if n == 0 {
+        return Ok(Some(0xffffffff));
+    }
+
+    Ok(Some(n as u64))
 }
 
 pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
@@ -509,12 +1088,18 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 format_arg(ctx.vm, ctx.shorty, ctx.rest_args(1))
             };
 
-            if ctx.class == "java/io/PrintWriter" {
-                let has_out = matches!(ctx.vm.heap.get(this_id), Some(DalvikObject::Instance { fields, .. }) if fields.contains_key("out"));
-                if has_out {
-                    if deliver_text(ctx.vm, this_id, &format!("{text}\n")).is_err() { set_trouble(ctx.vm, this_id); }
-                    return Some(Ok(None));
+            let has_target = matches!(ctx.vm.heap.get(this_id), Some(DalvikObject::Instance { fields, .. }) if fields.contains_key("out") || fields.contains_key("path"));
+            if has_target || ctx.class == "java/io/PrintWriter" {
+                if deliver_text(ctx.vm, this_id, &format!("{text}\n")).is_err() {
+                    set_trouble(ctx, this_id);
                 }
+
+                return Some(Ok(None));
+            }
+
+            if stream_closed(ctx.vm, this_id) {
+                set_trouble(ctx, this_id);
+                return Some(Ok(None));
             }
 
             if let Some(buf) = &mut ctx.vm.stdout_buffer {
@@ -556,12 +1141,18 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 format_arg(ctx.vm, ctx.shorty, ctx.rest_args(1))
             };
 
-            if ctx.class == "java/io/PrintWriter" {
-                let has_out = matches!(ctx.vm.heap.get(this_id), Some(DalvikObject::Instance { fields, .. }) if fields.contains_key("out"));
-                if has_out {
-                    if deliver_text(ctx.vm, this_id, &text).is_err() { set_trouble(ctx.vm, this_id); }
-                    return Some(Ok(None));
+            let has_target = matches!(ctx.vm.heap.get(this_id), Some(DalvikObject::Instance { fields, .. }) if fields.contains_key("out") || fields.contains_key("path"));
+            if has_target || ctx.class == "java/io/PrintWriter" {
+                if deliver_text(ctx.vm, this_id, &text).is_err() {
+                    set_trouble(ctx, this_id);
                 }
+
+                return Some(Ok(None));
+            }
+
+            if stream_closed(ctx.vm, this_id) {
+                set_trouble(ctx, this_id);
+                return Some(Ok(None));
             }
 
             if let Some(buf) = &mut ctx.vm.stdout_buffer {
@@ -583,10 +1174,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             if ctx.args.len() > 1 {
                 let buf_id = ctx.arg(1);
-                let total = if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get(buf_id) {
-                    data.len() as u32
+                let total = if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(buf_id) {
+                    b.len() as u32
                 } else {
-                    0
+                    return Some(Err("java.lang.NullPointerException".to_string()));
                 };
 
                 let (pos, count) = if ctx.args.len() >= 4 {
@@ -624,6 +1215,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         }
 
         (c, "markSupported") if c.ends_with("InputStream") => {
+            if c == "java/io/PushbackInputStream" || c == "java/io/SequenceInputStream" {
+                return Some(Ok(Some(0)));
+            }
+
             let this_id = ctx.this();
             let (stream_id, _) = resolve_wrapped_stream(ctx.vm, this_id);
             let supported = matches!(ctx.vm.heap.get(stream_id), Some(DalvikObject::Instance { fields, .. }) if fields.contains_key("buf"));
@@ -632,6 +1227,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         }
 
         (c, "reset") if c.ends_with("InputStream") => {
+            if c == "java/io/PushbackInputStream" || c == "java/io/SequenceInputStream" {
+                return Some(Err("java.io.IOException: mark/reset not supported".to_string()));
+            }
+
             let this_id = ctx.this();
             let (stream_id, _) = resolve_wrapped_stream(ctx.vm, this_id);
             let is_buf = matches!(ctx.vm.heap.get(stream_id), Some(DalvikObject::Instance { fields, .. }) if fields.contains_key("buf"));
@@ -651,12 +1250,18 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/io/PushbackInputStream", "<init>") => {
             let this_id = ctx.this();
             let in_id = ctx.arg(1);
+            let capacity = if ctx.args.len() > 2 { ctx.arg(2) as i32 } else { 1 };
+            if capacity <= 0 {
+                return Some(Err("java.lang.IllegalArgumentException: size <= 0".to_string()));
+            }
+
             let pb_id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("B"), data: ArrayData::Byte(Vec::new()) });
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("in".to_string(), in_id);
                 fields.insert("pb_buf".to_string(), pb_id);
                 fields.insert("pb_pos".to_string(), 0);
+                fields.insert("pb_capacity".to_string(), capacity as u32);
             }
 
             Some(Ok(None))
@@ -664,39 +1269,41 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/io/PushbackInputStream", "unread") => {
             let this_id = ctx.this();
-            let bytes: Vec<i8> = if ctx.args.len() >= 4 {
-                let arr_id = ctx.arg(1);
-                let off = ctx.arg(2) as usize;
-                let len = ctx.arg(3) as usize;
+            if let Err(e) = check_node_open(ctx.vm, this_id) {
+                return Some(Err(e));
+            }
 
-                let total = match ctx.vm.heap.get(arr_id) {
-                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
-                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
-                };
-
-                let (off, len) = match check_stream_range(off as u32, len as u32, total) {
-                    Ok(v) => v,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                match ctx.vm.heap.get(arr_id) {
-                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b[off..off + len].to_vec(),
-                    _ => Vec::new(),
-                }
-            } else if ctx.args.len() == 3 {
-                let arr_id = ctx.arg(1);
-                match ctx.vm.heap.get(arr_id) {
-                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.clone(),
-                    _ => Vec::new(),
-                }
-            } else {
-                vec![ctx.arg(1) as u8 as i8]
+            let bytes: Vec<i8> = match parse_byte_arg(ctx) {
+                Ok(b) => b.iter().map(|&x| x as i8).collect(),
+                Err(e) => return Some(Err(e)),
             };
 
-            let pb_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("pb_buf").copied().unwrap_or(0),
-                _ => 0,
+            let (mut pb_id, capacity, remaining) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let pb_id = fields.get("pb_buf").copied().unwrap_or(0);
+                    let pb_len = match ctx.vm.heap.get(pb_id) {
+                        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                        _ => 0,
+                    };
+
+                    let capacity = fields.get("pb_capacity").copied().map(|c| c as usize).unwrap_or_else(|| if pb_len > 0 { pb_len } else { 1 });
+                    (pb_id, capacity, pb_remaining(ctx.vm, fields))
+                }
+                _ => (0, 1, 0),
             };
+
+            if !pushback_capacity_ok(remaining, bytes.len(), capacity) {
+                return Some(Err("java.io.IOException: Pushback buffer is full".to_string()));
+            }
+
+            if pb_id == 0 {
+                pb_id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("B"), data: ArrayData::Byte(Vec::new()) });
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    fields.insert("pb_buf".to_string(), pb_id);
+                    fields.insert("pb_pos".to_string(), 0);
+                    fields.insert("pb_capacity".to_string(), capacity as u32);
+                }
+            }
 
             if pb_id != 0 {
                 let mut rest: Vec<i8> = Vec::new();
@@ -727,51 +1334,19 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/io/PushbackInputStream", "read") => {
             let this_id = ctx.this();
-            if ctx.args.len() == 1 {
-                return Some(Ok(Some(read_stream_byte(ctx.vm, this_id).map(|b| if b < 0 { 0xffffffff } else { b as u64 }).unwrap_or(0xffffffff))));
+            if let Err(e) = check_node_open(ctx.vm, this_id) {
+                return Some(Err(e));
             }
 
-            let dst_id = ctx.arg(1);
-            let (off, len) = if ctx.args.len() >= 4 {
-                (ctx.arg(2) as usize, ctx.arg(3) as usize)
-            } else {
-                let dst_len = match ctx.vm.heap.get(dst_id) {
-                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
-                    _ => 0,
-                };
-
-                (0, dst_len)
-            };
-
-            if len == 0 {
-                return Some(Ok(Some(0)));
-            }
-
-            let mut n = 0usize;
-            while n < len {
-                match read_stream_byte(ctx.vm, this_id) {
-                    Some(b) if b >= 0 => {
-                        if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = ctx.vm.heap.get_mut(dst_id) {
-                            if off + n < dst.len() {
-                                dst[off + n] = b as i8;
-                            }
-                        }
-
-                        n += 1;
-                    }
-                    _ => break,
-                }
-            }
-
-            if n == 0 {
-                return Some(Ok(Some(0xffffffff)));
-            }
-
-            Some(Ok(Some(n as u64)))
+            Some(bulk_read_stream(ctx, this_id))
         }
 
         ("java/io/SequenceInputStream", "<init>") => {
             let this_id = ctx.this();
+            if ctx.args.len() == 2 || ctx.sig.map(|s| s.contains("Enumeration")).unwrap_or(false) || clean_class_name(ctx.vm, ctx.arg(1)).ends_with("Enumeration") {
+                return Some(Err("java.lang.UnsupportedOperationException: SequenceInputStream(Enumeration) not supported".to_string()));
+            }
+
             let first = ctx.arg(1);
             let second = ctx.arg(2);
 
@@ -786,85 +1361,73 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/io/SequenceInputStream", "read") => {
             let this_id = ctx.this();
-            let (cur, second, switched) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (fields.get("in").copied().unwrap_or(0), fields.get("in2").copied().unwrap_or(0), fields.get("switched").copied().unwrap_or(0)),
-                _ => (0, 0, 0),
-            };
-
-            let mut byte = read_stream_byte(ctx.vm, cur);
-            if (byte.is_none() || byte == Some(-1)) && switched == 0 && second != 0 {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("in".to_string(), second);
-                    fields.insert("switched".to_string(), 1);
-                }
-
-                byte = read_stream_byte(ctx.vm, second);
-            }
-
-            if ctx.args.len() == 1 {
-                return Some(Ok(Some(byte.map(|b| if b < 0 { 0xffffffff } else { b as u64 }).unwrap_or(0xffffffff))));
-            }
-
-            let dst_id = ctx.arg(1);
-            let (off, len) = if ctx.args.len() >= 4 {
-                (ctx.arg(2) as usize, ctx.arg(3) as usize)
-            } else {
-                let dst_len = match ctx.vm.heap.get(dst_id) {
-                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
-                    _ => 0,
-                };
-
-                (0, dst_len)
-            };
-
-            if len == 0 {
-                return Some(Ok(Some(0)));
-            }
-
-            let mut n = 0usize;
-            let mut cur_byte = byte;
-
-            while n < len {
-                match cur_byte {
-                    Some(b) if b >= 0 => {
-                        if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = ctx.vm.heap.get_mut(dst_id) {
-                            if off + n < dst.len() {
-                                dst[off + n] = b as i8;
-                            }
-                        }
-
-                        n += 1;
-                        let (c2, s2, sw2) = match ctx.vm.heap.get(this_id) {
-                            Some(DalvikObject::Instance { fields, .. }) => (fields.get("in").copied().unwrap_or(0), fields.get("in2").copied().unwrap_or(0), fields.get("switched").copied().unwrap_or(0)),
-                            _ => (0, 0, 0),
-                        };
-
-                        cur_byte = read_stream_byte(ctx.vm, c2);
-                        if (cur_byte.is_none() || cur_byte == Some(-1)) && sw2 == 0 && s2 != 0 {
-                            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                                fields.insert("in".to_string(), s2);
-                                fields.insert("switched".to_string(), 1);
-                            }
-
-                            cur_byte = read_stream_byte(ctx.vm, s2);
-                        }
-                    }
-                    _ => break,
-                }
-            }
-
-            if n == 0 {
-                return Some(Ok(Some(0xffffffff)));
-            }
-
-            Some(Ok(Some(n as u64)))
+            Some(bulk_read_stream(ctx, this_id))
         }
 
         (c, "read") if c.ends_with("InputStream") => {
             let this_id = ctx.this();
+            if is_unsupported_stream_class(c) || is_unsupported_stream_class(&clean_class_name(ctx.vm, this_id)) {
+                return Some(Err(unsupported_stream_error(c)));
+            }
+
+            if let Err(e) = check_node_open(ctx.vm, this_id) {
+                return Some(Err(e));
+            }
+
+            if ctx.args.len() > 1 {
+                let dst_id = ctx.arg(1);
+                let dst_total = match ctx.vm.heap.get(dst_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                };
+
+                let len = if ctx.args.len() >= 4 {
+                    match check_stream_range(ctx.arg(2), ctx.arg(3), dst_total) {
+                        Ok((_, len)) => len,
+                        Err(e) => return Some(Err(e)),
+                    }
+                } else {
+                    dst_total
+                };
+
+                if len == 0 {
+                    return Some(Ok(Some(0)));
+                }
+            }
+
+            let mut slow = false;
+            let mut cur = this_id;
+            for _ in 0..64 {
+                let node_clean = clean_class_name(ctx.vm, cur);
+                if node_clean == "java/io/SequenceInputStream" || node_clean == "java/io/PushbackInputStream" {
+                    slow = true;
+                    break;
+                }
+
+                let (pb, has_buf, has_socket, next) = match ctx.vm.heap.get(cur) {
+                    Some(DalvikObject::Instance { fields, .. }) => (pb_remaining(ctx.vm, fields), fields.contains_key("buf"), fields.contains_key("socket_handle"), fields.get("in").copied().unwrap_or(0)),
+                    _ => (0, false, false, 0),
+                };
+
+                if pb > 0 {
+                    slow = true;
+                    break;
+                }
+
+                if has_buf || has_socket || next == 0 || next == cur {
+                    break;
+                }
+
+                cur = next;
+            }
+
+            if slow {
+                return Some(bulk_read_stream(ctx, this_id));
+            }
+
             let (stream_id, socket_handle) = resolve_wrapped_stream(ctx.vm, this_id);
-            if stream_closed(ctx.vm, this_id) || stream_closed(ctx.vm, stream_id) {
-                return Some(Err("java.io.IOException: Stream closed".to_string()));
+            if let Err(e) = check_node_open(ctx.vm, stream_id) {
+                return Some(Err(e));
             }
 
             if let Some(handle) = socket_handle {
@@ -878,143 +1441,73 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 let count = fields.get("count").copied().unwrap_or(0) as usize;
 
                 if ctx.args.len() == 1 {
-                    if let Some(DalvikObject::Array {
-                        data: ArrayData::Byte(bytes),
-                        ..
-                    }) = ctx.vm.heap.get(buf_id)
-                    {
+                    if let Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) = ctx.vm.heap.get(buf_id) {
                         let total = count.min(bytes.len());
                         if pos < total {
                             let b = (bytes[pos] as u8) as u64;
-                            if let Some(DalvikObject::Instance { fields: f2, .. }) =
-                                ctx.vm.heap.get_mut(stream_id)
-                            {
+                            if let Some(DalvikObject::Instance { fields: f2, .. }) = ctx.vm.heap.get_mut(stream_id) {
                                 f2.insert("pos".to_string(), (pos + 1) as u32);
                             }
 
                             return Some(Ok(Some(b)));
                         }
-                    }
 
-                    return Some(Ok(Some(0xffffffff)));
-                } else {
-                    let dst_id = ctx.arg(1);
-                    let dst_total = match ctx.vm.heap.get(dst_id) {
-                        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
-                        _ => return Some(Err("java.lang.NullPointerException".to_string())),
-                    };
-
-                    let (off, len) = if ctx.args.len() >= 4 {
-                        match check_stream_range(ctx.arg(2), ctx.arg(3), dst_total) {
-                            Ok(v) => v,
-                            Err(e) => return Some(Err(e)),
-                        }
-                    } else {
-                        let dst_len = if let Some(DalvikObject::Array {
-                            data: ArrayData::Byte(b),
-                            ..
-                        }) = ctx.vm.heap.get(dst_id)
-                        {
-                            b.len()
-                        } else {
-                            0
-                        };
-
-                        (0, dst_len)
-                    };
-
-                    if len == 0 {
-                        return Some(Ok(Some(0)));
-                    }
-
-                    let src_bytes = if let Some(DalvikObject::Array {
-                        data: ArrayData::Byte(bytes),
-                        ..
-                    }) = ctx.vm.heap.get(buf_id)
-                    {
-                        bytes.clone()
-                    } else {
-                        Vec::new()
-                    };
-
-                    let total = count.min(src_bytes.len());
-                    if pos >= total {
                         return Some(Ok(Some(0xffffffff)));
                     }
 
-                    let avail = total - pos;
-                    let to_read = len.min(avail);
-                    let mut actual = 0;
-
-                    if let Some(DalvikObject::Array {
-                        data: ArrayData::Byte(dst_bytes),
-                        ..
-                    }) = ctx.vm.heap.get_mut(dst_id)
-                    {
-                        let dst_end = (off + to_read).min(dst_bytes.len());
-                        actual = dst_end.saturating_sub(off);
-                        dst_bytes[off..off + actual].copy_from_slice(&src_bytes[pos..pos + actual]);
-                    }
-
-                    if actual > 0 {
-                        if let Some(DalvikObject::Instance { fields: f2, .. }) =
-                            ctx.vm.heap.get_mut(stream_id)
-                        {
-                            f2.insert("pos".to_string(), (pos + actual) as u32);
-                        }
-
-                        return Some(Ok(Some(actual as u64)));
-                    }
-
-                    return Some(Ok(Some(0)));
+                    return Some(bulk_read_stream(ctx, this_id));
                 }
-            }
 
-            Some(Ok(Some(0xffffffff)))
-        }
+                let dst_id = ctx.arg(1);
+                let dst_total = match ctx.vm.heap.get(dst_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                };
 
-        (c, "available") if c.ends_with("InputStream") => {
-            let this_id = ctx.this();
-            let (stream_id, _) = resolve_wrapped_stream(ctx.vm, this_id);
+                let (off, len) = if ctx.args.len() >= 4 {
+                    match check_stream_range(ctx.arg(2), ctx.arg(3), dst_total) {
+                        Ok(v) => v,
+                        Err(e) => return Some(Err(e)),
+                    }
+                } else {
+                    (0, dst_total)
+                };
 
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
-                let pos = fields.get("pos").copied().unwrap_or(0) as usize;
-                let count = fields.get("count").copied().unwrap_or(0) as usize;
-                let avail = count.saturating_sub(pos) as u64;
+                let src_bytes = if let Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) = ctx.vm.heap.get(buf_id) {
+                    bytes.clone()
+                } else {
+                    return Some(bulk_read_stream(ctx, this_id));
+                };
 
-                return Some(Ok(Some(avail)));
-            }
+                let total = count.min(src_bytes.len());
+                if pos >= total {
+                    return Some(Ok(Some(0xffffffff)));
+                }
 
-            Some(Ok(Some(0)))
-        }
+                let actual = len.min(total - pos);
+                if let Some(DalvikObject::Array { data: ArrayData::Byte(dst_bytes), .. }) = ctx.vm.heap.get_mut(dst_id) {
+                    dst_bytes[off..off + actual].copy_from_slice(&src_bytes[pos..pos + actual]);
+                }
 
-        (c, "skip") if c.ends_with("InputStream") => {
-            let this_id = ctx.this();
-            let n = if ctx.args.len() > 2 {
-                let low = ctx.arg(1) as u64;
-                let high = ctx.arg(2) as u64;
-
-                (low | (high << 32)) as usize
-            } else {
-                ctx.arg(1) as usize
-            };
-
-            let (stream_id, _) = resolve_wrapped_stream(ctx.vm, this_id);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
-                let pos = fields.get("pos").copied().unwrap_or(0) as usize;
-                let count = fields.get("count").copied().unwrap_or(0) as usize;
-                let avail = count.saturating_sub(pos);
-                let actual = n.min(avail);
-
-                if let Some(DalvikObject::Instance { fields: f2, .. }) = ctx.vm.heap.get_mut(stream_id)
-                {
+                if let Some(DalvikObject::Instance { fields: f2, .. }) = ctx.vm.heap.get_mut(stream_id) {
                     f2.insert("pos".to_string(), (pos + actual) as u32);
                 }
 
                 return Some(Ok(Some(actual as u64)));
             }
 
-            Some(Ok(Some(0)))
+            Some(bulk_read_stream(ctx, this_id))
+        }
+
+        (c, "available") if c.ends_with("InputStream") => {
+            let this_id = ctx.this();
+            Some(available_stream(ctx.vm, this_id).map(Some))
+        }
+
+        (c, "skip") if c.ends_with("InputStream") => {
+            let this_id = ctx.this();
+            let n = if ctx.args.len() > 2 { ctx.arg_u64(1) as i64 } else { ctx.arg(1) as i32 as i64 };
+            Some(skip_stream(ctx.vm, this_id, n).map(Some))
         }
 
         (c, "close")
@@ -1024,15 +1517,17 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 || c.ends_with("Writer") =>
         {
             let this_id = ctx.this();
-            let mut cur = this_id;
-            for _ in 0..32 {
-                let (handle, next) = match ctx.vm.heap.get(cur) {
-                    Some(DalvikObject::Instance { fields, .. }) => (
-                        fields.get("socket_handle").copied(),
-                        fields.get("in").copied().filter(|&v| v != 0 && v != cur)
-                            .or_else(|| fields.get("out").copied().filter(|&v| v != 0 && v != cur)),
-                    ),
-                    _ => (None, None),
+            let mut stack = vec![this_id];
+            let mut visited: Vec<u32> = Vec::new();
+            while let Some(cur) = stack.pop() {
+                if cur == 0 || visited.contains(&cur) || visited.len() >= 64 {
+                    continue;
+                }
+
+                visited.push(cur);
+                let (handle, nexts) = match ctx.vm.heap.get(cur) {
+                    Some(DalvikObject::Instance { fields, .. }) => (fields.get("socket_handle").copied(), [fields.get("in").copied(), fields.get("in2").copied(), fields.get("out").copied()]),
+                    _ => (None, [None, None, None]),
                 };
 
                 if let Some(handle) = handle {
@@ -1040,13 +1535,17 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
 
                 ctx.vm.open_files.remove(&cur);
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(cur) {
-                    fields.insert("closed".to_string(), 1);
+                let node_clean = clean_class_name(ctx.vm, cur);
+                if node_clean != "java/io/ByteArrayInputStream" && node_clean != "java/io/ByteArrayOutputStream" && node_clean != "java/io/StringWriter" {
+                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(cur) {
+                        fields.insert("closed".to_string(), 1);
+                    }
                 }
 
-                match next {
-                    Some(next_id) => cur = next_id,
-                    None => break,
+                for next in nexts.into_iter().flatten() {
+                    if next != 0 && next != cur {
+                        stack.push(next);
+                    }
                 }
             }
 
@@ -1059,6 +1558,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 || c.ends_with("DataInputStream") =>
         {
             let this_id = ctx.this();
+            if c.ends_with("BufferedInputStream") && ctx.args.len() > 2 && (ctx.arg(2) as i32) <= 0 {
+                return Some(Err("java.lang.IllegalArgumentException: size <= 0".to_string()));
+            }
+
             if ctx.args.len() > 1 {
                 let in_id = ctx.arg(1);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -1075,6 +1578,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 || c.ends_with("DataOutputStream") =>
         {
             let this_id = ctx.this();
+            if c.ends_with("BufferedOutputStream") && ctx.args.len() > 2 && (ctx.arg(2) as i32) <= 0 {
+                return Some(Err("java.lang.IllegalArgumentException: size <= 0".to_string()));
+            }
+
             if ctx.args.len() > 1 {
                 let out_id = ctx.arg(1);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -1086,115 +1593,59 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         }
 
         ("java/io/DataOutputStream", "write") => {
-            let this_id = ctx.this();
-            if ctx.args.len() >= 4 {
-                let arr_id = ctx.arg(1);
-                let off = ctx.arg(2) as usize;
-                let len = ctx.arg(3) as usize;
-                let total = match ctx.vm.heap.get(arr_id) {
-                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
-                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
-                };
+            let bytes = match parse_byte_arg(ctx) {
+                Ok(b) => b,
+                Err(e) => return Some(Err(e)),
+            };
 
-                let (off, len) = match check_stream_range(off as u32, len as u32, total) {
-                    Ok(v) => v,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                let bytes: Vec<u8> = match ctx.vm.heap.get(arr_id) {
-                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
-                        b[off..off + len].iter().map(|&x| x as u8).collect()
-                    }
-                    _ => Vec::new(),
-                };
-
-                if let Err(e) = dos_write(ctx, &bytes) { return Some(Err(e)); }
-            } else if ctx.args.len() == 3 {
-                let arr_id = ctx.arg(1);
-                let bytes: Vec<u8> = match ctx.vm.heap.get(arr_id) {
-                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.iter().map(|&x| x as u8).collect(),
-                    _ => Vec::new(),
-                };
-
-                if let Err(e) = dos_write(ctx, &bytes) { return Some(Err(e)); }
-            } else {
-                if let Err(e) = dos_write(ctx, &[ctx.arg(1) as u8]) { return Some(Err(e)); }
-            }
-
-            let _ = this_id;
-            Some(Ok(None))
+            Some(dos_write(ctx, &bytes).map(|_| None))
         }
 
-        ("java/io/DataOutputStream", "writeInt") => {
-            if let Err(e) = dos_write(ctx, &(ctx.arg(1) as i32).to_be_bytes()) { return Some(Err(e)); }
-            Some(Ok(None))
-        }
-
-        ("java/io/DataOutputStream", "writeLong") => {
-            if let Err(e) = dos_write(ctx, &(ctx.arg_u64(1) as i64).to_be_bytes()) { return Some(Err(e)); }
-            Some(Ok(None))
-        }
-
-        ("java/io/DataOutputStream", "writeDouble") => {
-            if let Err(e) = dos_write(ctx, &f64::from_bits(ctx.arg_u64(1)).to_be_bytes()) { return Some(Err(e)); }
-            Some(Ok(None))
-        }
-
-        ("java/io/DataOutputStream", "writeFloat") => {
-            if let Err(e) = dos_write(ctx, &f32::from_bits(ctx.arg(1)).to_be_bytes()) { return Some(Err(e)); }
-            Some(Ok(None))
-        }
-
-        ("java/io/DataOutputStream", "writeBoolean") => {
-            if let Err(e) = dos_write(ctx, &[if ctx.arg(1) != 0 { 1 } else { 0 }]) { return Some(Err(e)); }
-            Some(Ok(None))
-        }
-
-        ("java/io/DataOutputStream", "writeByte") => {
-            if let Err(e) = dos_write(ctx, &[ctx.arg(1) as u8]) { return Some(Err(e)); }
-            Some(Ok(None))
-        }
-
-        ("java/io/DataOutputStream", "writeShort") => {
-            if let Err(e) = dos_write(ctx, &(ctx.arg(1) as i16).to_be_bytes()) { return Some(Err(e)); }
-            Some(Ok(None))
-        }
-
-        ("java/io/DataOutputStream", "writeChar") => {
-            if let Err(e) = dos_write(ctx, &(ctx.arg(1) as u16).to_be_bytes()) { return Some(Err(e)); }
-            Some(Ok(None))
-        }
+        ("java/io/DataOutputStream", "writeInt") => Some(dos_write(ctx, &(ctx.arg(1) as i32).to_be_bytes()).map(|_| None)),
+        ("java/io/DataOutputStream", "writeLong") => Some(dos_write(ctx, &(ctx.arg_u64(1) as i64).to_be_bytes()).map(|_| None)),
+        ("java/io/DataOutputStream", "writeDouble") => Some(dos_write(ctx, &f64::from_bits(ctx.arg_u64(1)).to_be_bytes()).map(|_| None)),
+        ("java/io/DataOutputStream", "writeFloat") => Some(dos_write(ctx, &f32::from_bits(ctx.arg(1)).to_be_bytes()).map(|_| None)),
+        ("java/io/DataOutputStream", "writeBoolean") => Some(dos_write(ctx, &[if ctx.arg(1) != 0 { 1 } else { 0 }]).map(|_| None)),
+        ("java/io/DataOutputStream", "writeByte") => Some(dos_write(ctx, &[ctx.arg(1) as u8]).map(|_| None)),
+        ("java/io/DataOutputStream", "writeShort") => Some(dos_write(ctx, &(ctx.arg(1) as i16).to_be_bytes()).map(|_| None)),
+        ("java/io/DataOutputStream", "writeChar") => Some(dos_write(ctx, &(ctx.arg(1) as u16).to_be_bytes()).map(|_| None)),
 
         ("java/io/DataOutputStream", "writeBytes") => {
-            let text = ctx.vm.heap.get_string(ctx.arg(1)).map(|s| s.to_string()).unwrap_or_default();
-            let bytes: Vec<u8> = text.chars().map(|c| c as u8).collect();
-            if let Err(e) = dos_write(ctx, &bytes) { return Some(Err(e)); }
+            let text = match ctx.vm.heap.get_string(ctx.arg(1)) {
+                Some(s) => s.to_string(),
+                None => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
 
-            Some(Ok(None))
+            let bytes: Vec<u8> = text.encode_utf16().map(|unit| unit as u8).collect();
+            Some(dos_write(ctx, &bytes).map(|_| None))
         }
 
         ("java/io/DataOutputStream", "writeChars") => {
-            let text = ctx.vm.heap.get_string(ctx.arg(1)).map(|s| s.to_string()).unwrap_or_default();
-            let mut bytes = Vec::with_capacity(text.len() * 2);
+            let text = match ctx.vm.heap.get_string(ctx.arg(1)) {
+                Some(s) => s.to_string(),
+                None => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
 
+            let mut bytes = Vec::with_capacity(text.len() * 2);
             for unit in text.encode_utf16() {
                 bytes.extend_from_slice(&unit.to_be_bytes());
             }
 
-            if let Err(e) = dos_write(ctx, &bytes) { return Some(Err(e)); }
-            Some(Ok(None))
+            Some(dos_write(ctx, &bytes).map(|_| None))
         }
 
         ("java/io/DataOutputStream", "writeUTF") => {
-            let text = ctx.vm.heap.get_string(ctx.arg(1)).map(|s| s.to_string()).unwrap_or_default();
-            let encoded = encode_mutf8(&text);
-            let mut bytes = Vec::with_capacity(encoded.len() + 2);
+            let text = match ctx.vm.heap.get_string(ctx.arg(1)) {
+                Some(s) => s.to_string(),
+                None => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
 
-            bytes.extend_from_slice(&(encoded.len() as u16).to_be_bytes());
-            bytes.extend_from_slice(&encoded);
-            if let Err(e) = dos_write(ctx, &bytes) { return Some(Err(e)); }
+            let bytes = match write_utf_bytes(&text) {
+                Ok(b) => b,
+                Err(e) => return Some(Err(e)),
+            };
 
-            Some(Ok(None))
+            Some(dos_write(ctx, &bytes).map(|_| None))
         }
 
         ("java/io/DataOutputStream", "size") => {
@@ -1207,216 +1658,60 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(size as u64)))
         }
 
-        (c, "write") if c.ends_with("OutputStream") => {
+        ("java/io/PrintStream", "write") => {
             let this_id = ctx.this();
-            if c != "java/io/ByteArrayOutputStream" && stream_closed(ctx.vm, this_id) {
-                return Some(Err("java.io.IOException: Stream closed".to_string()));
-            }
-
-            let is_baos = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { class_name, .. }) => {
-                    &**class_name == "Ljava/io/ByteArrayOutputStream;"
-                }
-                _ => false,
+            let bytes = match parse_byte_arg(ctx) {
+                Ok(b) => b,
+                Err(e) => return Some(Err(e)),
             };
 
-            if is_baos || c == "java/io/ByteArrayOutputStream" {
-                let buf_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                    fields.get("buf").copied().unwrap_or(0)
-                } else {
-                    0
-                };
+            if write_stream_bytes(ctx.vm, this_id, &bytes).is_err() {
+                set_trouble(ctx, this_id);
+            }
 
-                if buf_id != 0 {
-                    if ctx.args.len() >= 4 {
-                        let src_id = ctx.arg(1);
-                        let off = ctx.arg(2) as usize;
-                        let len = ctx.arg(3) as usize;
-                        let total = match ctx.vm.heap.get(src_id) {
-                            Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
-                            _ => return Some(Err("java.lang.NullPointerException".to_string())),
-                        };
+            Some(Ok(None))
+        }
 
-                        let (off, len) = match check_stream_range(off as u32, len as u32, total) {
-                            Ok(v) => v,
-                            Err(e) => return Some(Err(e)),
-                        };
+        (c, "write") if c.ends_with("OutputStream") => {
+            let this_id = ctx.this();
+            let bytes = match parse_byte_arg(ctx) {
+                Ok(b) => b,
+                Err(e) => return Some(Err(e)),
+            };
 
-                        let src_bytes = if let Some(DalvikObject::Array {
-                            data: ArrayData::Byte(b),
-                            ..
-                        }) = ctx.vm.heap.get(src_id)
-                        {
-                            b[off..off + len].to_vec()
-                        } else {
-                            Vec::new()
-                        };
-
-                        let mut count = None;
-                        if let Some(DalvikObject::Array {
-                            data: ArrayData::Byte(dst),
-                            ..
-                        }) = ctx.vm.heap.get_mut(buf_id)
-                        {
-                            dst.extend_from_slice(&src_bytes);
-                            count = Some(dst.len() as u32);
-                        }
-
-                        if let Some(c) = count {
-                            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                                fields.insert("count".to_string(), c);
-                            }
-                        }
-                    } else if ctx.args.len() == 2 {
-                        let arg1 = ctx.arg(1);
-                        let mut count = None;
-
-                        if let Some(DalvikObject::Array {
-                            data: ArrayData::Byte(src),
-                            ..
-                        }) = ctx.vm.heap.get(arg1)
-                        {
-                            let src_bytes = src.clone();
-                            if let Some(DalvikObject::Array {
-                                data: ArrayData::Byte(dst),
-                                ..
-                            }) = ctx.vm.heap.get_mut(buf_id)
-                            {
-                                dst.extend_from_slice(&src_bytes);
-                                count = Some(dst.len() as u32);
-                            }
-                        } else {
-                            let b = arg1 as i8;
-                            if let Some(DalvikObject::Array {
-                                data: ArrayData::Byte(dst),
-                                ..
-                            }) = ctx.vm.heap.get_mut(buf_id)
-                            {
-                                dst.push(b);
-                                count = Some(dst.len() as u32);
-                            }
-                        }
-
-                        if let Some(c) = count {
-                            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                                fields.insert("count".to_string(), c);
-                            }
-                        }
+            if c == "java/io/ByteArrayOutputStream" {
+                let has_buf = matches!(ctx.vm.heap.get(this_id), Some(DalvikObject::Instance { fields, .. }) if fields.contains_key("buf"));
+                if !has_buf {
+                    let arr_id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("B"), data: ArrayData::Byte(Vec::new()) });
+                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                        fields.insert("buf".to_string(), arr_id);
+                        fields.insert("count".to_string(), 0);
                     }
+                }
+            }
+
+            Some(write_stream_bytes(ctx.vm, this_id, &bytes).map(|_| None))
+        }
+
+        (c, "flush") if c.ends_with("OutputStream") || c.ends_with("Writer") => {
+            let this_id = ctx.this();
+            if c == "java/io/PrintWriter" {
+                if flush_stream(ctx.vm, this_id).is_err() {
+                    set_trouble(ctx, this_id);
                 }
 
                 return Some(Ok(None));
             }
 
-            let mut target_id = this_id;
-            while let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(target_id) {
-                if let Some(&handle) = fields.get("socket_handle") {
-                    let args = ctx.args.to_vec();
-                    return Some(crate::native::net::write_socket_stream(ctx.vm, handle, &args));
-                }
-
-                if !fields.contains_key("path") {
-                    if let Some(&out_id) = fields.get("out") {
-                        if out_id != 0 && out_id != target_id {
-                            target_id = out_id;
-                            continue;
-                        }
-                    }
-                }
-
-                break;
-            }
-
-            if stream_closed(ctx.vm, target_id) {
-                return Some(Err("java.io.IOException: Stream closed".to_string()));
-            }
-
-            let path_str = get_file_path(ctx.vm, target_id).unwrap_or_default();
-            if !path_str.is_empty() {
-                use std::io::Write;
-                let opened = std::fs::OpenOptions::new().create(true).append(true).open(&path_str);
-                let mut file = match opened {
-                    Ok(f) => f,
-                    Err(e) => {
-                        if c == "java/io/PrintStream" {
-                            set_trouble(ctx.vm, this_id);
-                            return Some(Ok(None));
-                        }
-
-                        return Some(Err(format!("java.io.IOException: {}: {}", path_str, e)));
-                    }
-                };
-                {
-                    let write_result = (|| -> Result<(), String> {
-                    if ctx.args.len() >= 4 {
-                        let arr_id = ctx.arg(1);
-                        let off = ctx.arg(2) as usize;
-                        let len = ctx.arg(3) as usize;
-
-                        let total = match ctx.vm.heap.get(arr_id) {
-                            Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
-                            _ => return Err("java.lang.NullPointerException".to_string()),
-                        };
-
-                        let (off, len) = check_stream_range(off as u32, len as u32, total)?;
-
-                        if let Some(DalvikObject::Array {
-                            data: ArrayData::Byte(bytes),
-                            ..
-                        }) = ctx.vm.heap.get(arr_id)
-                        {
-                            let slice: Vec<u8> =
-                                bytes[off..off + len].iter().map(|&b| b as u8).collect();
-
-                            file.write_all(&slice).map_err(|e| format!("java.io.IOException: {}", e))?;
-                        }
-                    } else if ctx.args.len() == 2 {
-                        let arg1 = ctx.arg(1);
-                        if let Some(DalvikObject::Array {
-                            data: ArrayData::Byte(bytes),
-                            ..
-                        }) = ctx.vm.heap.get(arg1)
-                        {
-                            let slice: Vec<u8> = bytes.iter().map(|&b| b as u8).collect();
-                            file.write_all(&slice).map_err(|e| format!("java.io.IOException: {}", e))?;
-                        } else {
-                            let b = arg1 as u8;
-                            file.write_all(&[b]).map_err(|e| format!("java.io.IOException: {}", e))?;
-                        }
-                    }
-
-                    Ok(())
-                    })();
-                    if let Err(e) = write_result {
-                        if c == "java/io/PrintStream" {
-                            set_trouble(ctx.vm, this_id);
-                        } else {
-                            return Some(Err(e));
-                        }
-                    }
-                }
-            }
-
-            Some(Ok(None))
-        }
-
-        (c, "flush") if c.ends_with("OutputStream") || c.ends_with("Writer") => {
-            use std::io::Write;
-            let this_id = ctx.this();
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&handle) = fields.get("socket_handle") {
-                    let _ = crate::native::net::flush_socket_stream(handle);
-                }
-            }
-
-            let _ = std::io::stdout().flush();
-            let _ = std::io::stderr().flush();
-            Some(Ok(None))
+            Some(flush_stream(ctx.vm, this_id).map(|_| None))
         }
 
         ("java/io/ByteArrayOutputStream", "<init>") => {
             let this_id = ctx.this();
+            if ctx.args.len() > 1 && (ctx.arg(1) as i32) < 0 {
+                return Some(Err("java.lang.IllegalArgumentException: Negative initial size".to_string()));
+            }
+
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("B"),
                 data: ArrayData::Byte(Vec::new()),
@@ -1532,12 +1827,19 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 _ => Vec::new(),
             };
 
-            if let Err(e) = write_stream_bytes(ctx.vm, out_id, &raw) { return Some(Err(e)); }
-            Some(Ok(None))
+            if out_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            Some(write_stream_bytes(ctx.vm, out_id, &raw).map(|_| None))
         }
 
         ("java/io/BufferedReader", "<init>") => {
             let this_id = ctx.this();
+            if ctx.args.len() > 2 && (ctx.arg(2) as i32) <= 0 {
+                return Some(Err("java.lang.IllegalArgumentException: Buffer size <= 0".to_string()));
+            }
+
             let in_id = ctx.arg(1);
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -1630,226 +1932,59 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/io/DataInputStream", "readFully") => {
             let this_id = ctx.this();
             let dst_id = ctx.arg(1);
-            let (off, len) = if ctx.args.len() >= 4 {
-                (ctx.arg(2) as usize, ctx.arg(3) as usize)
-            } else {
-                let dst_len = if let Some(DalvikObject::Array {
-                    data: ArrayData::Byte(b),
-                    ..
-                }) = ctx.vm.heap.get(dst_id)
-                {
-                    b.len()
-                } else {
-                    0
-                };
-
-                (0, dst_len)
+            let total = match ctx.vm.heap.get(dst_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                _ => return Some(Err("java.lang.NullPointerException".to_string())),
             };
 
-            let (stream_id, _) = resolve_wrapped_stream(ctx.vm, this_id);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
-                let buf_id = fields.get("buf").copied().unwrap_or(0);
-                let pos = fields.get("pos").copied().unwrap_or(0) as usize;
-                let count = fields.get("count").copied().unwrap_or(0) as usize;
+            let (off, len) = if ctx.args.len() >= 4 {
+                match check_stream_range(ctx.arg(2), ctx.arg(3), total) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
+                (0, total)
+            };
 
-                if let Some(DalvikObject::Array {
-                    data: ArrayData::Byte(src),
-                    ..
-                }) = ctx.vm.heap.get(buf_id)
-                {
-                    let total = count.min(src.len());
-                    if pos + len <= total {
-                        let src_slice = src[pos..pos + len].to_vec();
-                        if let Some(DalvikObject::Array {
-                            data: ArrayData::Byte(dst),
-                            ..
-                        }) = ctx.vm.heap.get_mut(dst_id)
-                        {
-                            let end = (off + len).min(dst.len());
-                            let actual = end.saturating_sub(off);
-
-                            dst[off..off + actual].copy_from_slice(&src_slice[..actual]);
+            for i in 0..len {
+                match read_stream_byte(ctx.vm, this_id) {
+                    Ok(Some(b)) if b >= 0 => {
+                        if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = ctx.vm.heap.get_mut(dst_id) {
+                            dst[off + i] = b as i8;
                         }
-
-                        if let Some(DalvikObject::Instance { fields: f2, .. }) =
-                            ctx.vm.heap.get_mut(stream_id)
-                        {
-                            f2.insert("pos".to_string(), (pos + len) as u32);
-                        }
-
-                        return Some(Ok(None));
                     }
+                    Ok(_) => return Some(Err("java.io.EOFException".to_string())),
+                    Err(e) => return Some(Err(e)),
                 }
             }
 
-            Some(Err("java.io.EOFException".to_string()))
+            Some(Ok(None))
         }
 
-        ("java/io/DataInputStream", "readInt") => {
-            let this_id = ctx.this();
-            let (stream_id, _) = resolve_wrapped_stream(ctx.vm, this_id);
+        ("java/io/DataInputStream", "readInt") => match dis_read_bytes(ctx, 4) {
+            Ok(b) => Some(Ok(Some(i32::from_be_bytes(b.try_into().unwrap()) as u32 as u64))),
+            Err(e) => Some(Err(e)),
+        },
 
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
-                let buf_id = fields.get("buf").copied().unwrap_or(0);
-                let pos = fields.get("pos").copied().unwrap_or(0) as usize;
-                let count = fields.get("count").copied().unwrap_or(0) as usize;
+        ("java/io/DataInputStream", "readShort") => match dis_read_bytes(ctx, 2) {
+            Ok(b) => Some(Ok(Some(i16::from_be_bytes(b.try_into().unwrap()) as i32 as u32 as u64))),
+            Err(e) => Some(Err(e)),
+        },
 
-                if let Some(DalvikObject::Array {
-                    data: ArrayData::Byte(src),
-                    ..
-                }) = ctx.vm.heap.get(buf_id)
-                {
-                    let total = count.min(src.len());
-                    if pos + 4 <= total {
-                        let b0 = src[pos] as u8 as u32;
-                        let b1 = src[pos + 1] as u8 as u32;
-                        let b2 = src[pos + 2] as u8 as u32;
-                        let b3 = src[pos + 3] as u8 as u32;
-                        let val = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3;
+        ("java/io/DataInputStream", "readByte") => match dis_read_bytes(ctx, 1) {
+            Ok(b) => Some(Ok(Some(b[0] as i8 as i32 as u32 as u64))),
+            Err(e) => Some(Err(e)),
+        },
 
-                        if let Some(DalvikObject::Instance { fields: f2, .. }) =
-                            ctx.vm.heap.get_mut(stream_id)
-                        {
-                            f2.insert("pos".to_string(), (pos + 4) as u32);
-                        }
+        ("java/io/DataInputStream", "readUnsignedByte") => match dis_read_bytes(ctx, 1) {
+            Ok(b) => Some(Ok(Some(b[0] as u64))),
+            Err(e) => Some(Err(e)),
+        },
 
-                        return Some(Ok(Some(val as u64)));
-                    }
-                }
-            }
-
-            Some(Err("java.io.EOFException".to_string()))
-        }
-
-        ("java/io/DataInputStream", "readShort") => {
-            let this_id = ctx.this();
-            let (stream_id, _) = resolve_wrapped_stream(ctx.vm, this_id);
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
-                let buf_id = fields.get("buf").copied().unwrap_or(0);
-                let pos = fields.get("pos").copied().unwrap_or(0) as usize;
-                let count = fields.get("count").copied().unwrap_or(0) as usize;
-
-                if let Some(DalvikObject::Array {
-                    data: ArrayData::Byte(src),
-                    ..
-                }) = ctx.vm.heap.get(buf_id)
-                {
-                    let total = count.min(src.len());
-                    if pos + 2 <= total {
-                        let b0 = src[pos] as u8 as i16;
-                        let b1 = src[pos + 1] as u8 as i16;
-                        let val = ((b0 << 8) | b1) as i32 as u32;
-
-                        if let Some(DalvikObject::Instance { fields: f2, .. }) =
-                            ctx.vm.heap.get_mut(stream_id)
-                        {
-                            f2.insert("pos".to_string(), (pos + 2) as u32);
-                        }
-
-                        return Some(Ok(Some(val as u64)));
-                    }
-                }
-            }
-
-            Some(Err("java.io.EOFException".to_string()))
-        }
-
-        ("java/io/DataInputStream", "readByte") => {
-            let this_id = ctx.this();
-            let (stream_id, _) = resolve_wrapped_stream(ctx.vm, this_id);
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
-                let buf_id = fields.get("buf").copied().unwrap_or(0);
-                let pos = fields.get("pos").copied().unwrap_or(0) as usize;
-                let count = fields.get("count").copied().unwrap_or(0) as usize;
-
-                if let Some(DalvikObject::Array {
-                    data: ArrayData::Byte(src),
-                    ..
-                }) = ctx.vm.heap.get(buf_id)
-                {
-                    let total = count.min(src.len());
-                    if pos < total {
-                        let b = src[pos] as i32 as u32;
-                        if let Some(DalvikObject::Instance { fields: f2, .. }) =
-                            ctx.vm.heap.get_mut(stream_id)
-                        {
-                            f2.insert("pos".to_string(), (pos + 1) as u32);
-                        }
-
-                        return Some(Ok(Some(b as u64)));
-                    }
-                }
-            }
-
-            Some(Err("java.io.EOFException".to_string()))
-        }
-
-        ("java/io/DataInputStream", "readUnsignedByte") => {
-            let this_id = ctx.this();
-            let (stream_id, _) = resolve_wrapped_stream(ctx.vm, this_id);
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
-                let buf_id = fields.get("buf").copied().unwrap_or(0);
-                let pos = fields.get("pos").copied().unwrap_or(0) as usize;
-                let count = fields.get("count").copied().unwrap_or(0) as usize;
-
-                if let Some(DalvikObject::Array {
-                    data: ArrayData::Byte(src),
-                    ..
-                }) = ctx.vm.heap.get(buf_id)
-                {
-                    let total = count.min(src.len());
-                    if pos < total {
-                        let b = (src[pos] as u8) as u64;
-                        if let Some(DalvikObject::Instance { fields: f2, .. }) =
-                            ctx.vm.heap.get_mut(stream_id)
-                        {
-                            f2.insert("pos".to_string(), (pos + 1) as u32);
-                        }
-
-                        return Some(Ok(Some(b)));
-                    }
-                }
-            }
-
-            Some(Err("java.io.EOFException".to_string()))
-        }
-
-        ("java/io/DataInputStream", "readUnsignedShort") => {
-            let this_id = ctx.this();
-            let (stream_id, _) = resolve_wrapped_stream(ctx.vm, this_id);
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(stream_id) {
-                let buf_id = fields.get("buf").copied().unwrap_or(0);
-                let pos = fields.get("pos").copied().unwrap_or(0) as usize;
-                let count = fields.get("count").copied().unwrap_or(0) as usize;
-
-                if let Some(DalvikObject::Array {
-                    data: ArrayData::Byte(src),
-                    ..
-                }) = ctx.vm.heap.get(buf_id)
-                {
-                    let total = count.min(src.len());
-                    if pos + 2 <= total {
-                        let b0 = src[pos] as u8 as u32;
-                        let b1 = src[pos + 1] as u8 as u32;
-                        let val = (b0 << 8) | b1;
-
-                        if let Some(DalvikObject::Instance { fields: f2, .. }) =
-                            ctx.vm.heap.get_mut(stream_id)
-                        {
-                            f2.insert("pos".to_string(), (pos + 2) as u32);
-                        }
-
-                        return Some(Ok(Some(val as u64)));
-                    }
-                }
-            }
-
-            Some(Err("java.io.EOFException".to_string()))
-        }
+        ("java/io/DataInputStream", "readUnsignedShort") => match dis_read_bytes(ctx, 2) {
+            Ok(b) => Some(Ok(Some(u16::from_be_bytes(b.try_into().unwrap()) as u64))),
+            Err(e) => Some(Err(e)),
+        },
 
         ("java/io/DataInputStream", "readLong") => {
             match dis_read_bytes(ctx, 8) {
@@ -1934,6 +2069,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/io/FileReader", "<init>") => {
             let this_id = ctx.this();
+            if ctx.arg(1) == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
             let path_str = if ctx.args.len() > 1 {
                 let arg = ctx.arg(1);
 
@@ -1966,7 +2105,39 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/io/InputStreamReader", "read") => {
             let this_id = ctx.this();
-            let (units_id, dpos, units_len) = isr_fill(ctx, this_id);
+            if let Err(e) = check_node_open(ctx.vm, this_id) {
+                return Some(Err(e));
+            }
+
+            let (dst_id, off, len) = if ctx.args.len() == 1 {
+                (0, 0, 1)
+            } else {
+                let dst_id = ctx.arg(1);
+                let total = match ctx.vm.heap.get(dst_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => c.len(),
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                };
+
+                let (off, len) = if ctx.args.len() >= 4 {
+                    match check_stream_range(ctx.arg(2), ctx.arg(3), total) {
+                        Ok(v) => v,
+                        Err(e) => return Some(Err(e)),
+                    }
+                } else {
+                    (0, total)
+                };
+
+                if len == 0 {
+                    return Some(Ok(Some(0)));
+                }
+
+                (dst_id, off, len)
+            };
+
+            let (units_id, dpos, units_len) = match isr_fill(ctx, this_id) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
 
             if ctx.args.len() == 1 {
                 if dpos < units_len {
@@ -1985,25 +2156,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 return Some(Ok(Some(0xffffffff)));
             }
 
-            let dst_id = ctx.arg(1);
-            let (off, len) = if ctx.args.len() >= 4 {
-                (ctx.arg(2) as usize, ctx.arg(3) as usize)
-            } else {
-                let dst_len = match ctx.vm.heap.get(dst_id) {
-                    Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => c.len(),
-                    _ => 0,
-                };
-
-                (0, dst_len)
-            };
-
-            if len == 0 {
-                return Some(Ok(Some(0)));
-            }
-
             let avail = units_len.saturating_sub(dpos);
             let n = len.min(avail);
-
             if n == 0 {
                 return Some(Ok(Some(0xffffffff)));
             }
@@ -2014,18 +2168,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             };
 
             if let Some(DalvikObject::Array { data: ArrayData::Char(dst), .. }) = ctx.vm.heap.get_mut(dst_id) {
-                let end = (off + n).min(dst.len());
-                let actual = end.saturating_sub(off);
-                dst[off..off + actual].copy_from_slice(&slice[..actual]);
-
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("dpos".to_string(), (dpos + actual) as u32);
-                }
-
-                return Some(Ok(Some(actual as u64)));
+                dst[off..off + n].copy_from_slice(&slice[..n]);
             }
 
-            Some(Ok(Some(0)))
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("dpos".to_string(), (dpos + n) as u32);
+            }
+
+            Some(Ok(Some(n as u64)))
         }
 
         ("java/io/InputStreamReader", "getEncoding") => {
@@ -2068,38 +2218,22 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/io/FileWriter", "<init>") => {
             let this_id = ctx.this();
-            let path_str = if ctx.args.len() > 1 {
-                let arg = ctx.arg(1);
+            if ctx.arg(1) == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
 
-                ctx.vm.heap.get_string(arg).map(|s| s.to_string()).or_else(|| get_file_path(ctx.vm, arg)).unwrap_or_default()
-            } else {
-                String::new()
-            };
-
+            let path_str = ctx.vm.heap.get_string(ctx.arg(1)).map(|s| s.to_string()).or_else(|| get_file_path(ctx.vm, ctx.arg(1))).unwrap_or_default();
             let append = ctx.args.len() > 2 && ctx.arg(2) != 0;
             if path_str.is_empty() {
                 return Some(Err("java.io.FileNotFoundException: (No such file or directory)".to_string()));
             }
 
-            if let Some(parent) = std::path::Path::new(&path_str).parent() {
-                if !parent.as_os_str().is_empty() {
-                    if let Err(e) = std::fs::create_dir_all(parent) {
-                        return Some(Err(format!("java.io.IOException: {}: {}", path_str, e)));
-                    }
-                }
-            }
-
-            let opened = if append {
-                std::fs::OpenOptions::new().create(true).append(true).open(&path_str)
-            } else {
-                std::fs::File::create(&path_str)
-            };
+            let opened = std::fs::OpenOptions::new().write(true).create(true).append(append).truncate(!append).open(&path_str);
             if let Err(e) = opened {
                 return Some(Err(format!("java.io.FileNotFoundException: {} ({})", path_str, e)));
             }
 
             let path_id = ctx.vm.heap.alloc_string(&path_str);
-
             let charset_id = ctx.vm.heap.alloc_string("UTF8");
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("path".to_string(), path_id);
@@ -2111,47 +2245,25 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         (c, "write") if c == "java/io/OutputStreamWriter" || c == "java/io/FileWriter" => {
             let this_id = ctx.this();
+            if let Err(e) = check_node_open(ctx.vm, this_id) {
+                return Some(Err(e));
+            }
+
+            let text = match writer_text(ctx) {
+                Ok(t) => t,
+                Err(e) => return Some(Err(e)),
+            };
+
             let (out_id, charset_name) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     let cs = fields.get("charset").copied().unwrap_or(0);
-
                     (fields.get("out").copied().unwrap_or(this_id), if cs != 0 { ctx.vm.heap.get_string(cs).map(|s| s.to_string()).unwrap_or_default() } else { "UTF8".to_string() })
                 }
                 _ => (this_id, "UTF8".to_string()),
             };
 
-            let text = match ctx.sig {
-                Some("(I)V") => char::from_u32(ctx.arg(1)).map(|c| c.to_string()).unwrap_or_default(),
-                Some("([CII)V") => {
-                    let arr_id = ctx.arg(1);
-                    let off = ctx.arg(2) as usize;
-                    let len = ctx.arg(3) as usize;
-
-                    match ctx.vm.heap.get(arr_id) {
-                        Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) => {
-                            let end = (off + len).min(chars.len());
-                            String::from_utf16_lossy(&chars[off..end])
-                        }
-                        _ => String::new(),
-                    }
-                }
-
-                Some("(Ljava/lang/String;II)V") => {
-                    let s = ctx.vm.heap.get_string(ctx.arg(1)).map(|s| s.to_string()).unwrap_or_default();
-                    let units: Vec<u16> = s.encode_utf16().collect();
-                    let off = ctx.arg(2) as usize;
-                    let len = ctx.arg(3) as usize;
-                    let end = (off + len).min(units.len());
-
-                    if off < units.len() { String::from_utf16_lossy(&units[off..end]) } else { String::new() }
-                }
-                Some("(Ljava/lang/String;)V") => ctx.vm.heap.get_string(ctx.arg(1)).map(|s| s.to_string()).unwrap_or_default(),
-                _ => String::new(),
-            };
-
             let bytes = encode_text(&text, &charset_name);
-            if let Err(e) = write_stream_bytes(ctx.vm, out_id, &bytes) { return Some(Err(e)); }
-            Some(Ok(None))
+            Some(write_stream_bytes(ctx.vm, out_id, &bytes).map(|_| None))
         }
 
         ("java/io/OutputStreamWriter", "getEncoding") => {
@@ -2169,18 +2281,41 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/io/PrintWriter", "<init>") => {
+        ("java/io/PrintWriter", "<init>") | ("java/io/PrintStream", "<init>") => {
             let this_id = ctx.this();
-            let out_id = ctx.arg(1);
-            let is_err = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(out_id) {
+            let arg_id = ctx.arg(1);
+            let path_str = ctx.vm.heap.get_string(arg_id).map(|s| s.to_string()).or_else(|| {
+                if clean_class_name(ctx.vm, arg_id) == "java/io/File" {
+                    get_file_path(ctx.vm, arg_id)
+                } else {
+                    None
+                }
+            });
+
+            if let Some(path_str) = path_str {
+                if let Err(e) = std::fs::File::create(&path_str) {
+                    return Some(Err(format!("java.io.FileNotFoundException: {} ({})", path_str, e)));
+                }
+
+                let path_id = ctx.vm.heap.alloc_string(&path_str);
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    fields.insert("path".to_string(), path_id);
+                    fields.insert("trouble".to_string(), 0);
+                }
+
+                return Some(Ok(None));
+            }
+
+            let is_err = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(arg_id) {
                 fields.get("is_err").copied().unwrap_or(0)
             } else {
                 0
             };
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("out".to_string(), out_id);
+                fields.insert("out".to_string(), arg_id);
                 fields.insert("is_err".to_string(), is_err);
+                fields.insert("trouble".to_string(), 0);
             }
 
             Some(Ok(None))
@@ -2188,87 +2323,85 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/io/PrintWriter", "write") => {
             let this_id = ctx.this();
-            let is_err = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("is_err").copied().unwrap_or(0) == 1
-            } else {
-                false
-            };
-
-            let text = if ctx.args.len() > 1 {
-                let arg_id = ctx.arg(1);
-                if let Some(s) = ctx.vm.heap.get_string(arg_id) {
-                    s.to_string()
-                } else if let Some(DalvikObject::Array {
-                    data: ArrayData::Char(chars),
-                    ..
-                }) = ctx.vm.heap.get(arg_id)
-                {
-                    let off = ctx.args.get(2).copied().unwrap_or(0) as usize;
-                    let len = ctx.args.get(3).copied().unwrap_or(chars.len() as u32) as usize;
-                    let end = (off + len).min(chars.len());
-
-                    chars[off..end]
-                        .iter()
-                        .filter_map(|&c| char::from_u32(c as u32))
-                        .collect()
-                } else if ctx.shorty == "VI" {
-                    char::from_u32(arg_id).unwrap_or('?').to_string()
-                } else {
-                    format_arg(ctx.vm, ctx.shorty, ctx.rest_args(1))
-                }
-            } else {
-                "".to_string()
-            };
-
-            let has_out = matches!(ctx.vm.heap.get(this_id), Some(DalvikObject::Instance { fields, .. }) if fields.contains_key("out"));
-            if has_out {
-                if deliver_text(ctx.vm, this_id, &text).is_err() { set_trouble(ctx.vm, this_id); }
+            if stream_closed(ctx.vm, this_id) {
+                set_trouble(ctx, this_id);
                 return Some(Ok(None));
             }
 
-            if let Some(buf) = &mut ctx.vm.stdout_buffer {
-                buf.push_str(&text);
-            } else if is_err {
-                use std::io::Write;
-                eprint!("{}", text);
-                let _ = std::io::stderr().flush();
-            } else {
-                use std::io::Write;
-                print!("{}", text);
-                let _ = std::io::stdout().flush();
+            let text = match writer_text(ctx) {
+                Ok(t) => t,
+                Err(e) => return Some(Err(e)),
+            };
+
+            if deliver_text(ctx.vm, this_id, &text).is_err() {
+                set_trouble(ctx, this_id);
             }
 
             Some(Ok(None))
         }
 
-        ("java/io/PrintWriter", "format") | ("java/io/PrintWriter", "printf") => {
+        ("java/io/PrintWriter", "format") | ("java/io/PrintWriter", "printf") | ("java/io/PrintStream", "format") | ("java/io/PrintStream", "printf") => {
             let this_id = ctx.this();
-            if ctx.args.len() > 1 {
-                let fmt_id = ctx.arg(1);
-                if let Some(fmt) = ctx.vm.heap.get_string(fmt_id) {
-                    if let Some(buf) = &mut ctx.vm.stdout_buffer {
-                        buf.push_str(fmt);
-                    } else {
-                        print!("{}", fmt);
-                    }
+            let fmt = match ctx.vm.heap.get_string(ctx.arg(1)) {
+                Some(s) => s.to_string(),
+                None => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
+
+            let has_target = matches!(ctx.vm.heap.get(this_id), Some(DalvikObject::Instance { fields, .. }) if fields.contains_key("out") || fields.contains_key("path"));
+            if has_target || ctx.class == "java/io/PrintWriter" {
+                if deliver_text(ctx.vm, this_id, &fmt).is_err() {
+                    set_trouble(ctx, this_id);
                 }
+            } else if stream_closed(ctx.vm, this_id) {
+                set_trouble(ctx, this_id);
+            } else if let Some(buf) = &mut ctx.vm.stdout_buffer {
+                buf.push_str(&fmt);
+            } else {
+                print!("{}", fmt);
             }
 
             Some(Ok(Some(this_id as u64)))
         }
 
-        ("java/io/PrintWriter", "flush")
-        | ("java/io/PrintWriter", "close")
-        | ("java/io/PrintStream", "flush")
-        | ("java/io/PrintStream", "close") => {
-            use std::io::Write;
-            let _ = std::io::stdout().flush();
-            let _ = std::io::stderr().flush();
+        ("java/io/PrintStream", "flush") => {
+            let this_id = ctx.this();
+            if flush_stream(ctx.vm, this_id).is_err() {
+                set_trouble(ctx, this_id);
+            }
 
             Some(Ok(None))
         }
+
+        ("java/io/PrintStream", "close") => {
+            let this_id = ctx.this();
+            if flush_stream(ctx.vm, this_id).is_err() {
+                set_trouble(ctx, this_id);
+            }
+
+            let out_id = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("out").copied().unwrap_or(0),
+                _ => 0,
+            };
+
+            if out_id != 0 && clean_class_name(ctx.vm, out_id) != "java/io/ByteArrayOutputStream" {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(out_id) {
+                    fields.insert("closed".to_string(), 1);
+                }
+            }
+
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("closed".to_string(), 1);
+            }
+
+            Some(Ok(None))
+        }
+
         ("java/io/PrintWriter", "checkError") | ("java/io/PrintStream", "checkError") => {
             let this_id = ctx.this();
+            if !stream_closed(ctx.vm, this_id) && flush_stream(ctx.vm, this_id).is_err() {
+                set_trouble(ctx, this_id);
+            }
+
             let trouble = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("trouble").copied().unwrap_or(0),
                 _ => 0,
@@ -2276,10 +2409,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             Some(ctx.ok_bool(trouble != 0))
         }
+
         ("java/io/StringWriter", "<init>") => {
             let this_id = ctx.this();
-            let s_id = ctx.vm.heap.alloc_string("");
+            if ctx.args.len() > 1 && (ctx.arg(1) as i32) < 0 {
+                return Some(Err("java.lang.IllegalArgumentException: Negative initial size".to_string()));
+            }
 
+            let s_id = ctx.vm.heap.alloc_string("");
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("buf".to_string(), s_id);
             }
@@ -2289,123 +2426,48 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/io/StringWriter", "write") => {
             let this_id = ctx.this();
-            let text = match ctx.sig {
-                Some("(I)V") => char::from_u32(ctx.arg(1)).map(|c| c.to_string()).unwrap_or_default(),
-                Some("([CII)V") => {
-                    let arr_id = ctx.arg(1);
-                    let off = ctx.arg(2) as usize;
-                    let len = ctx.arg(3) as usize;
-
-                    match ctx.vm.heap.get(arr_id) {
-                        Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) => {
-                            let end = (off + len).min(chars.len());
-                            if off < chars.len() { String::from_utf16_lossy(&chars[off..end]) } else { String::new() }
-                        }
-                        _ => String::new(),
-                    }
-                }
-
-                Some("(Ljava/lang/String;II)V") => {
-                    let s = ctx.vm.heap.get_string(ctx.arg(1)).map(|s| s.to_string()).unwrap_or_default();
-                    let units: Vec<u16> = s.encode_utf16().collect();
-                    let off = ctx.arg(2) as usize;
-                    let len = ctx.arg(3) as usize;
-                    let end = (off + len).min(units.len());
-
-                    if off < units.len() { String::from_utf16_lossy(&units[off..end]) } else { String::new() }
-                }
-
-                _ => {
-                    if let Some(s) = ctx.vm.heap.get_string(ctx.arg(1)) {
-                        s.to_string()
-                    } else {
-                        format_arg(ctx.vm, ctx.shorty, ctx.rest_args(1))
-                    }
-                }
+            let text = match writer_text(ctx) {
+                Ok(t) => t,
+                Err(e) => return Some(Err(e)),
             };
 
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&buf_id) = fields.get("buf") {
-                    let mut prev = ctx.vm.heap.get_string(buf_id).unwrap_or("").to_string();
-                    prev.push_str(&text);
-                    let new_id = ctx.vm.heap.alloc_string(&prev);
-
-                    if let Some(DalvikObject::Instance { fields: f2, .. }) =
-                        ctx.vm.heap.get_mut(this_id)
-                    {
-                        f2.insert("buf".to_string(), new_id);
-                    }
-                }
-            }
-
-            Some(Ok(None))
+            Some(deliver_text(ctx.vm, this_id, &text).map(|_| None))
         }
 
         ("java/io/StringWriter", "append") => {
             let this_id = ctx.this();
-            let text = match ctx.sig {
-                Some("(C)Ljava/io/StringWriter;") => char::from_u32(ctx.arg(1)).map(|c| c.to_string()).unwrap_or_default(),
-                Some("(Ljava/lang/CharSequence;II)Ljava/io/StringWriter;") => {
-                    let full = char_sequence_text(ctx.vm, ctx.arg(1));
-                    let units: Vec<u16> = full.encode_utf16().collect();
-                    let start = ctx.arg(2) as usize;
-                    let end = (ctx.arg(3) as usize).min(units.len());
-
-                    if start < units.len() { String::from_utf16_lossy(&units[start..end]) } else { String::new() }
-                }
-                _ => char_sequence_text(ctx.vm, ctx.arg(1)),
+            let text = match append_text(ctx) {
+                Ok(t) => t,
+                Err(e) => return Some(Err(e)),
             };
 
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&buf_id) = fields.get("buf") {
-                    let mut prev = ctx.vm.heap.get_string(buf_id).unwrap_or("").to_string();
-                    prev.push_str(&text);
-                    let new_id = ctx.vm.heap.alloc_string(&prev);
-
-                    if let Some(DalvikObject::Instance { fields: f2, .. }) = ctx.vm.heap.get_mut(this_id) {
-                        f2.insert("buf".to_string(), new_id);
-                    }
-                }
+            match deliver_text(ctx.vm, this_id, &text) {
+                Ok(()) => Some(Ok(Some(this_id as u64))),
+                Err(e) => Some(Err(e)),
             }
-
-            Some(Ok(Some(this_id as u64)))
         }
 
         ("java/io/Writer", "write") => {
             let this_id = ctx.this();
-            match ctx.sig {
-                Some("(Ljava/lang/String;)V") => {
-                    let text = ctx.vm.heap.get_string(ctx.arg(1)).map(|s| s.to_string()).unwrap_or_default();
-                    if let Err(e) = deliver_text(ctx.vm, this_id, &text) { return Some(Err(e)); }
-                    Some(Ok(None))
-                }
+            let text = match writer_text(ctx) {
+                Ok(t) => t,
+                Err(e) => return Some(Err(e)),
+            };
 
-                Some("(I)V") => {
-                    let text = char::from_u32(ctx.arg(1)).map(|c| c.to_string()).unwrap_or_default();
-                    if let Err(e) = deliver_text(ctx.vm, this_id, &text) { return Some(Err(e)); }
-                    Some(Ok(None))
-                }
-                _ => None,
-            }
+            Some(deliver_text(ctx.vm, this_id, &text).map(|_| None))
         }
 
         ("java/io/Writer", "append") => {
             let this_id = ctx.this();
-            let text = match ctx.sig {
-                Some("(C)Ljava/io/Writer;") | Some("(C)Ljava/lang/Appendable;") => char::from_u32(ctx.arg(1)).map(|c| c.to_string()).unwrap_or_default(),
-                Some("(Ljava/lang/CharSequence;II)Ljava/io/Writer;") | Some("(Ljava/lang/CharSequence;II)Ljava/lang/Appendable;") => {
-                    let full = char_sequence_text(ctx.vm, ctx.arg(1));
-                    let units: Vec<u16> = full.encode_utf16().collect();
-                    let start = ctx.arg(2) as usize;
-                    let end = (ctx.arg(3) as usize).min(units.len());
-
-                    if start < units.len() { String::from_utf16_lossy(&units[start..end]) } else { String::new() }
-                }
-                _ => char_sequence_text(ctx.vm, ctx.arg(1)),
+            let text = match append_text(ctx) {
+                Ok(t) => t,
+                Err(e) => return Some(Err(e)),
             };
 
-            if let Err(e) = deliver_text(ctx.vm, this_id, &text) { return Some(Err(e)); }
-            Some(Ok(Some(this_id as u64)))
+            match deliver_text(ctx.vm, this_id, &text) {
+                Ok(()) => Some(Ok(Some(this_id as u64))),
+                Err(e) => Some(Err(e)),
+            }
         }
 
         ("java/io/StringWriter", "toString") => {
@@ -2432,8 +2494,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/io/StringWriter", "flush") | ("java/io/StringWriter", "close") => Some(Ok(None)),
         ("java/io/BufferedWriter", "<init>") => {
             let this_id = ctx.this();
-            let out_id = ctx.arg(1);
+            if ctx.args.len() > 2 && (ctx.arg(2) as i32) <= 0 {
+                return Some(Err("java.lang.IllegalArgumentException: Buffer size <= 0".to_string()));
+            }
 
+            let out_id = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("out".to_string(), out_id);
             }
@@ -2443,74 +2508,38 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/io/BufferedWriter", "write") => {
             let this_id = ctx.this();
-            let out_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("out").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            let text = match ctx.sig {
-                Some("(I)V") => char::from_u32(ctx.arg(1)).map(|c| c.to_string()).unwrap_or_default(),
-                Some("([CII)V") => {
-                    let arr_id = ctx.arg(1);
-                    let off = ctx.arg(2) as usize;
-                    let len = ctx.arg(3) as usize;
-
-                    match ctx.vm.heap.get(arr_id) {
-                        Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) => {
-                            let end = (off + len).min(chars.len());
-                            if off < chars.len() { String::from_utf16_lossy(&chars[off..end]) } else { String::new() }
-                        }
-                        _ => String::new(),
-                    }
-                }
-
-                Some("(Ljava/lang/String;II)V") => {
-                    let s = ctx.vm.heap.get_string(ctx.arg(1)).map(|s| s.to_string()).unwrap_or_default();
-                    let units: Vec<u16> = s.encode_utf16().collect();
-                    let off = ctx.arg(2) as usize;
-                    let len = ctx.arg(3) as usize;
-                    let end = (off + len).min(units.len());
-
-                    if off < units.len() { String::from_utf16_lossy(&units[off..end]) } else { String::new() }
-                }
-
-                _ => {
-                    if let Some(s) = ctx.vm.heap.get_string(ctx.arg(1)) {
-                        s.to_string()
-                    } else {
-                        format_arg(ctx.vm, ctx.shorty, ctx.rest_args(1))
-                    }
-                }
-            };
-
-            if out_id != 0 {
-                if let Err(e) = deliver_text(ctx.vm, out_id, &text) { return Some(Err(e)); }
+            if let Err(e) = check_node_open(ctx.vm, this_id) {
+                return Some(Err(e));
             }
 
-            Some(Ok(None))
+            let text = match writer_text(ctx) {
+                Ok(t) => t,
+                Err(e) => return Some(Err(e)),
+            };
+
+            Some(deliver_text(ctx.vm, this_id, &text).map(|_| None))
         }
 
         ("java/io/BufferedWriter", "newLine") => {
             let this_id = ctx.this();
-            let out_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("out").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            if out_id != 0 {
-                if let Err(e) = deliver_text(ctx.vm, out_id, "\n") { return Some(Err(e)); }
+            if let Err(e) = check_node_open(ctx.vm, this_id) {
+                return Some(Err(e));
             }
 
-            Some(Ok(None))
+            Some(deliver_text(ctx.vm, this_id, "\n").map(|_| None))
         }
-        ("java/io/BufferedWriter", "flush") | ("java/io/BufferedWriter", "close") => Some(Ok(None)),
+
         ("java/io/StringReader", "<init>") => {
             let this_id = ctx.this();
             let str_id = ctx.arg(1);
+            if ctx.vm.heap.get_string(str_id).is_none() {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("str".to_string(), str_id);
                 fields.insert("pos".to_string(), 0);
+                fields.insert("closed".to_string(), 0);
             }
 
             Some(Ok(None))
@@ -2518,174 +2547,263 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/io/StringReader", "read") => {
             let this_id = ctx.this();
+            if stream_closed(ctx.vm, this_id) {
+                return Some(Err("java.io.IOException: Stream closed".to_string()));
+            }
+
+            let (dst_id, off, len) = if ctx.args.len() == 1 {
+                (0, 0, 1)
+            } else {
+                let dst_id = ctx.arg(1);
+                let total = match ctx.vm.heap.get(dst_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => c.len(),
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                };
+
+                let (off, len) = if ctx.args.len() >= 4 {
+                    match check_stream_range(ctx.arg(2), ctx.arg(3), total) {
+                        Ok(v) => v,
+                        Err(e) => return Some(Err(e)),
+                    }
+                } else {
+                    (0, total)
+                };
+
+                if len == 0 {
+                    return Some(Ok(Some(0)));
+                }
+
+                (dst_id, off, len)
+            };
+
             let state = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 let str_id = fields.get("str").copied().unwrap_or(0);
                 let pos = fields.get("pos").copied().unwrap_or(0) as usize;
-
                 ctx.vm.heap.get_string(str_id).map(|s| (s.encode_utf16().collect::<Vec<u16>>(), pos))
             } else {
                 None
             };
 
-            if let Some((units, pos)) = state {
-                if ctx.args.len() == 1 {
-                    if pos < units.len() {
-                        let ch = units[pos] as u64;
-                        if let Some(DalvikObject::Instance { fields: f2, .. }) =
-                            ctx.vm.heap.get_mut(this_id)
-                        {
-                            f2.insert("pos".to_string(), (pos + 1) as u32);
-                        }
+            let (units, pos) = match state {
+                Some(v) => v,
+                None => return Some(Err("java.io.IOException: Stream closed".to_string())),
+            };
 
-                        return Some(Ok(Some(ch)));
-                    }
-                } else {
-                    let dst_id = ctx.arg(1);
-                    let off = ctx.args.get(2).copied().unwrap_or(0) as usize;
-                    let len = if ctx.args.len() >= 4 {
-                        ctx.arg(3) as usize
-                    } else {
-                        match ctx.vm.heap.get(dst_id) {
-                            Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => c.len(),
-                            _ => 0,
-                        }
-                    };
-
-                    if len == 0 {
-                        return Some(Ok(Some(0)));
-                    }
-
-                    if pos >= units.len() {
-                        return Some(Ok(Some(0xffffffff)));
-                    }
-
-                    let avail = units.len() - pos;
-                    let to_read = len.min(avail);
-                    let mut actual = 0;
-
-                    if let Some(DalvikObject::Array {
-                        data: ArrayData::Char(dst_chars),
-                        ..
-                    }) = ctx.vm.heap.get_mut(dst_id)
-                    {
-                        let end = (off + to_read).min(dst_chars.len());
-                        actual = end.saturating_sub(off);
-                        dst_chars[off..off + actual].copy_from_slice(&units[pos..pos + actual]);
-                    }
-
-                    if actual > 0 {
-                        if let Some(DalvikObject::Instance { fields: f2, .. }) =
-                            ctx.vm.heap.get_mut(this_id)
-                        {
-                            f2.insert("pos".to_string(), (pos + actual) as u32);
-                        }
-
-                        return Some(Ok(Some(actual as u64)));
-                    }
-                }
+            if pos >= units.len() {
+                return Some(Ok(Some(0xffffffff)));
             }
 
-            Some(Ok(Some(0xffffffff)))
+            if ctx.args.len() == 1 {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    fields.insert("pos".to_string(), (pos + 1) as u32);
+                }
+
+                return Some(Ok(Some(units[pos] as u64)));
+            }
+
+            let actual = len.min(units.len() - pos);
+            if let Some(DalvikObject::Array { data: ArrayData::Char(dst), .. }) = ctx.vm.heap.get_mut(dst_id) {
+                dst[off..off + actual].copy_from_slice(&units[pos..pos + actual]);
+            }
+
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("pos".to_string(), (pos + actual) as u32);
+            }
+
+            Some(Ok(Some(actual as u64)))
         }
 
         ("java/io/StringReader", "skip") => {
             let this_id = ctx.this();
+            if stream_closed(ctx.vm, this_id) {
+                return Some(Err("java.io.IOException: Stream closed".to_string()));
+            }
+
             let n = ctx.arg_u64(1) as i64;
+            if n < 0 {
+                return Some(Err("java.lang.IllegalArgumentException: skip value is negative".to_string()));
+            }
+
             let mut skipped = 0u64;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let str_id = fields.get("str").copied().unwrap_or(0);
+                let pos = fields.get("pos").copied().unwrap_or(0) as usize;
+                let total = ctx.vm.heap.get_string(str_id).map(|s| s.encode_utf16().count()).unwrap_or(0);
+                skipped = (n as u64).min(total.saturating_sub(pos) as u64);
 
-            if n > 0 {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                    let str_id = fields.get("str").copied().unwrap_or(0);
-                    let pos = fields.get("pos").copied().unwrap_or(0) as usize;
-                    let total = ctx.vm.heap.get_string(str_id).map(|s| s.encode_utf16().count()).unwrap_or(0);
-
-                    skipped = ((n as usize).min(total.saturating_sub(pos))) as u64;
-                    let new_pos = (pos as u64 + skipped) as u32;
-
-                    if let Some(DalvikObject::Instance { fields: f2, .. }) = ctx.vm.heap.get_mut(this_id) {
-                        f2.insert("pos".to_string(), new_pos);
-                    }
+                if let Some(DalvikObject::Instance { fields: f2, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    f2.insert("pos".to_string(), (pos as u64 + skipped) as u32);
                 }
             }
 
             Some(Ok(Some(skipped)))
         }
-        ("java/io/StringReader", "ready") => Some(Ok(Some(1))),
-        ("java/io/StringReader", "close") => Some(Ok(None)),
+
+        ("java/io/StringReader", "ready") => {
+            let this_id = ctx.this();
+            if stream_closed(ctx.vm, this_id) {
+                return Some(Err("java.io.IOException: Stream closed".to_string()));
+            }
+
+            Some(Ok(Some(1)))
+        }
+
         ("java/io/Reader", "read") => {
             let this_id = ctx.this();
-            let clean = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { class_name, .. }) => class_name.trim_start_matches('L').trim_end_matches(';').to_string(),
-                _ => String::new(),
-            };
+            let clean = clean_class_name(ctx.vm, this_id);
+            if clean != "java/io/StringReader" && clean != "java/io/InputStreamReader" && clean != "java/io/FileReader" {
+                return Some(Err(unsupported_stream_error(&clean)));
+            }
 
-            let dst_id = ctx.arg(1);
-            let dst_len = match ctx.vm.heap.get(dst_id) {
-                Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => c.len(),
-                _ => 0,
+            if stream_closed(ctx.vm, this_id) {
+                return Some(Err("java.io.IOException: Stream closed".to_string()));
+            }
+
+            let (dst_id, off, len) = if ctx.args.len() == 1 {
+                (0, 0, 1)
+            } else {
+                let dst_id = ctx.arg(1);
+                let total = match ctx.vm.heap.get(dst_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => c.len(),
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                };
+
+                let (off, len) = if ctx.args.len() >= 4 {
+                    match check_stream_range(ctx.arg(2), ctx.arg(3), total) {
+                        Ok(v) => v,
+                        Err(e) => return Some(Err(e)),
+                    }
+                } else {
+                    (0, total)
+                };
+
+                if len == 0 {
+                    return Some(Ok(Some(0)));
+                }
+
+                (dst_id, off, len)
             };
 
             if clean == "java/io/StringReader" {
                 let state = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                     let str_id = fields.get("str").copied().unwrap_or(0);
                     let pos = fields.get("pos").copied().unwrap_or(0) as usize;
-
                     ctx.vm.heap.get_string(str_id).map(|s| (s.encode_utf16().collect::<Vec<u16>>(), pos))
                 } else {
                     None
                 };
 
-                if let Some((units, pos)) = state {
-                    if pos >= units.len() {
-                        return Some(Ok(Some(0xffffffff)));
-                    }
+                let (units, pos) = match state {
+                    Some(v) => v,
+                    None => return Some(Err("java.io.IOException: Stream closed".to_string())),
+                };
 
-                    let to_read = dst_len.min(units.len() - pos);
-                    if let Some(DalvikObject::Array { data: ArrayData::Char(dst_chars), .. }) = ctx.vm.heap.get_mut(dst_id) {
-                        let actual = to_read.min(dst_chars.len());
-                        dst_chars[..actual].copy_from_slice(&units[pos..pos + actual]);
-
-                        if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                            fields.insert("pos".to_string(), (pos + actual) as u32);
-                        }
-
-                        return Some(Ok(Some(actual as u64)));
-                    }
-                }
-
-                return Some(Ok(Some(0xffffffff)));
-            }
-
-            if clean == "java/io/InputStreamReader" || clean == "java/io/FileReader" {
-                let (units_id, dpos, units_len) = isr_fill(ctx, this_id);
-                let avail = units_len.saturating_sub(dpos);
-                let n = dst_len.min(avail);
-
-                if n == 0 {
+                if pos >= units.len() {
                     return Some(Ok(Some(0xffffffff)));
                 }
 
-                let slice: Vec<u16> = match ctx.vm.heap.get(units_id) {
-                    Some(DalvikObject::Array { data: ArrayData::Char(u), .. }) => u[dpos..dpos + n].to_vec(),
-                    _ => Vec::new(),
-                };
-
-                if let Some(DalvikObject::Array { data: ArrayData::Char(dst), .. }) = ctx.vm.heap.get_mut(dst_id) {
-                    let actual = n.min(dst.len());
-                    dst[..actual].copy_from_slice(&slice[..actual]);
-
+                if ctx.args.len() == 1 {
                     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                        fields.insert("dpos".to_string(), (dpos + actual) as u32);
+                        fields.insert("pos".to_string(), (pos + 1) as u32);
                     }
 
-                    return Some(Ok(Some(actual as u64)));
+                    return Some(Ok(Some(units[pos] as u64)));
                 }
 
-                return Some(Ok(Some(0)));
+                let actual = len.min(units.len() - pos);
+                if let Some(DalvikObject::Array { data: ArrayData::Char(dst), .. }) = ctx.vm.heap.get_mut(dst_id) {
+                    dst[off..off + actual].copy_from_slice(&units[pos..pos + actual]);
+                }
+
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    fields.insert("pos".to_string(), (pos + actual) as u32);
+                }
+
+                return Some(Ok(Some(actual as u64)));
             }
 
-            None
+            let (units_id, dpos, units_len) = match isr_fill(ctx, this_id) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
+
+            if dpos >= units_len {
+                return Some(Ok(Some(0xffffffff)));
+            }
+
+            if ctx.args.len() == 1 {
+                let unit = match ctx.vm.heap.get(units_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Char(u), .. }) => u[dpos] as u64,
+                    _ => 0,
+                };
+
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    fields.insert("dpos".to_string(), (dpos + 1) as u32);
+                }
+
+                return Some(Ok(Some(unit)));
+            }
+
+            let actual = len.min(units_len - dpos);
+            let slice: Vec<u16> = match ctx.vm.heap.get(units_id) {
+                Some(DalvikObject::Array { data: ArrayData::Char(u), .. }) => u[dpos..dpos + actual].to_vec(),
+                _ => Vec::new(),
+            };
+
+            if let Some(DalvikObject::Array { data: ArrayData::Char(dst), .. }) = ctx.vm.heap.get_mut(dst_id) {
+                dst[off..off + actual].copy_from_slice(&slice[..actual]);
+            }
+
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("dpos".to_string(), (dpos + actual) as u32);
+            }
+
+            Some(Ok(Some(actual as u64)))
         }
+
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_range_bounds() {
+        assert_eq!(check_stream_range(1, 2, 3).unwrap(), (1, 2));
+        assert!(check_stream_range(u32::MAX, 0, 3).is_err());
+        assert!(check_stream_range(2, 2, 3).is_err());
+        assert_eq!(check_stream_range(3, 0, 3).unwrap(), (3, 0));
+    }
+
+    #[test]
+    fn append_range_bounds() {
+        assert_eq!(check_append_range(1, 3, 3).unwrap(), (1, 3));
+        assert!(check_append_range(2, 1, 3).is_err());
+        assert!(check_append_range(0, 4, 3).is_err());
+        assert!(check_append_range(u32::MAX, 1, 3).is_err());
+    }
+
+    #[test]
+    fn pushback_capacity() {
+        assert!(pushback_capacity_ok(1, 2, 3));
+        assert!(!pushback_capacity_ok(2, 2, 3));
+        assert!(pushback_capacity_ok(0, 0, 1));
+    }
+
+    #[test]
+    fn unsupported_stream_classes() {
+        assert!(is_unsupported_stream_class("java/io/PipedInputStream"));
+        assert!(is_unsupported_stream_class("java/io/ObjectOutputStream"));
+        assert!(!is_unsupported_stream_class("java/io/ByteArrayInputStream"));
+        assert!(!is_unsupported_stream_class("java/io/FileOutputStream"));
+    }
+
+    #[test]
+    fn write_utf_limit() {
+        assert_eq!(write_utf_bytes("ab").unwrap(), vec![0, 2, b'a', b'b']);
+        assert!(write_utf_bytes(&"a".repeat(65535)).is_ok());
+        assert!(write_utf_bytes(&"a".repeat(65536)).is_err());
     }
 }

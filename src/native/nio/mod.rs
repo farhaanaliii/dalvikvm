@@ -76,22 +76,6 @@ fn element_text(vm: &crate::vm::Vm, id: u32) -> String {
     format_arg(vm, "LL", &[id])
 }
 
-fn options_append(vm: &crate::vm::Vm, options_id: u32) -> bool {
-    if let Some(DalvikObject::Array { data: ArrayData::Object(ids), .. }) = vm.heap.get(options_id) {
-        for &oid in ids {
-            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(oid) {
-                if let Some(&name_id) = fields.get("name") {
-                    if vm.heap.get_string(name_id) == Some("APPEND") {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-
-    false
-}
-
 fn charset_name_of(vm: &crate::vm::Vm, id: u32) -> String {
     if let Some(s) = vm.heap.get_string(id) {
         return s.to_string();
@@ -108,10 +92,467 @@ fn charset_name_of(vm: &crate::vm::Vm, id: u32) -> String {
     String::new()
 }
 
-fn decode_text(bytes: &[u8], charset_name: &str) -> String {
-    match charset_name.to_ascii_uppercase().replace('-', "").as_str() {
-        "ISO88591" => bytes.iter().map(|&b| b as char).collect(),
-        _ => String::from_utf8_lossy(bytes).into_owned(),
+fn npe() -> String {
+    "java.lang.NullPointerException".to_string()
+}
+
+fn ioobe() -> String {
+    "java.lang.IndexOutOfBoundsException".to_string()
+}
+
+fn readonly_err() -> String {
+    "java.nio.ReadOnlyBufferException".to_string()
+}
+
+fn canonical_charset(name: &str) -> Option<&'static str> {
+    match name.to_ascii_uppercase().replace('_', "-").as_str() {
+        "UTF-8" | "UTF8" => Some("UTF-8"),
+        "ISO-8859-1" | "ISO8859-1" | "ISO88591" | "LATIN1" | "ISO-8859" => Some("ISO-8859-1"),
+        "US-ASCII" | "USASCII" | "ASCII" | "ISO646-US" | "ANSI-X3.4-1968" => Some("US-ASCII"),
+        "UTF-16BE" | "UTF16BE" => Some("UTF-16BE"),
+        "UTF-16LE" | "UTF16LE" => Some("UTF-16LE"),
+        "UTF-16" | "UTF16" => Some("UTF-16"),
+        "UTF-32BE" | "UTF32BE" => Some("UTF-32BE"),
+        "UTF-32LE" | "UTF32LE" => Some("UTF-32LE"),
+        "UTF-32" | "UTF32" => Some("UTF-32"),
+        _ => None,
+    }
+}
+
+fn decode_utf16_units(bytes: &[u8], little_endian: bool) -> String {
+    let mut units: Vec<u16> = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        units.push(if little_endian { u16::from_le_bytes([pair[0], pair[1]]) } else { u16::from_be_bytes([pair[0], pair[1]]) });
+    }
+
+    let mut text: String = char::decode_utf16(units).map(|r| r.unwrap_or('\u{fffd}')).collect();
+    if bytes.len() % 2 == 1 {
+        text.push('\u{fffd}');
+    }
+
+    text
+}
+
+fn decode_bytes(bytes: &[u8], charset_name: &str) -> Result<String, String> {
+    let charset = match canonical_charset(charset_name) {
+        Some(c) => c,
+        None => return Err(format!("java.nio.charset.UnsupportedCharsetException: {}", charset_name)),
+    };
+
+    let text = match charset {
+        "UTF-8" => String::from_utf8_lossy(bytes).into_owned(),
+        "ISO-8859-1" => bytes.iter().map(|&b| b as char).collect(),
+        "US-ASCII" => bytes.iter().map(|&b| if b < 0x80 { b as char } else { '\u{fffd}' }).collect(),
+        "UTF-16BE" => decode_utf16_units(bytes, false),
+        "UTF-16LE" => decode_utf16_units(bytes, true),
+        "UTF-16" => {
+            if bytes.starts_with(&[0xfe, 0xff]) {
+                decode_utf16_units(&bytes[2..], false)
+            } else if bytes.starts_with(&[0xff, 0xfe]) {
+                decode_utf16_units(&bytes[2..], true)
+            } else {
+                decode_utf16_units(bytes, false)
+            }
+        }
+        "UTF-32BE" | "UTF-32LE" | "UTF-32" => {
+            let (body, little_endian) = if charset == "UTF-32" && bytes.starts_with(&[0, 0, 0xfe, 0xff]) {
+                (&bytes[4..], false)
+            } else if charset == "UTF-32" && bytes.starts_with(&[0xff, 0xfe, 0, 0]) {
+                (&bytes[4..], true)
+            } else {
+                (bytes, charset == "UTF-32LE")
+            };
+
+            let mut text = String::new();
+            for quad in body.chunks_exact(4) {
+                let unit = if little_endian { u32::from_le_bytes([quad[0], quad[1], quad[2], quad[3]]) } else { u32::from_be_bytes([quad[0], quad[1], quad[2], quad[3]]) };
+                text.push(char::from_u32(unit).unwrap_or('\u{fffd}'));
+            }
+
+            if body.len() % 4 != 0 {
+                text.push('\u{fffd}');
+            }
+
+            text
+        }
+        _ => unreachable!(),
+    };
+
+    Ok(text)
+}
+
+fn encode_text(text: &str, charset_name: &str) -> Result<Vec<u8>, String> {
+    let charset = match canonical_charset(charset_name) {
+        Some(c) => c,
+        None => return Err(format!("java.nio.charset.UnsupportedCharsetException: {}", charset_name)),
+    };
+
+    let bytes = match charset {
+        "UTF-8" => text.as_bytes().to_vec(),
+        "ISO-8859-1" => text.chars().map(|c| if (c as u32) <= 0xff { c as u8 } else { b'?' }).collect(),
+        "US-ASCII" => text.chars().map(|c| if (c as u32) <= 0x7f { c as u8 } else { b'?' }).collect(),
+        "UTF-16BE" | "UTF-16LE" | "UTF-16" => {
+            let mut out = Vec::new();
+            if charset == "UTF-16" {
+                out.extend_from_slice(&[0xfe, 0xff]);
+            }
+
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&if charset == "UTF-16LE" { unit.to_le_bytes() } else { unit.to_be_bytes() });
+            }
+
+            out
+        }
+        "UTF-32BE" | "UTF-32LE" | "UTF-32" => {
+            let mut out = Vec::new();
+            if charset == "UTF-32" {
+                out.extend_from_slice(&[0, 0, 0xfe, 0xff]);
+            }
+
+            for c in text.chars() {
+                out.extend_from_slice(&if charset == "UTF-32LE" { (c as u32).to_le_bytes() } else { (c as u32).to_be_bytes() });
+            }
+
+            out
+        }
+        _ => unreachable!(),
+    };
+
+    Ok(bytes)
+}
+
+fn check_array_bounds(offset: i32, length: i32, capacity: usize) -> Result<(), String> {
+    if offset < 0 || length < 0 || offset as i64 + length as i64 > capacity as i64 {
+        return Err(ioobe());
+    }
+
+    Ok(())
+}
+
+fn check_relative(position: u32, limit: u32, width: u32, write: bool) -> Result<(), String> {
+    if limit.saturating_sub(position) < width {
+        if write {
+            return Err("java.nio.BufferOverflowException".to_string());
+        }
+
+        return Err("java.nio.BufferUnderflowException".to_string());
+    }
+
+    Ok(())
+}
+
+fn check_absolute(index: i32, limit: u32, width: u32) -> Result<u32, String> {
+    if index < 0 || index as i64 + width as i64 > limit as i64 {
+        return Err(ioobe());
+    }
+
+    Ok(index as u32)
+}
+
+#[derive(Clone, Copy)]
+struct BufState {
+    arr: u32,
+    offset: u32,
+    position: u32,
+    limit: u32,
+    capacity: u32,
+    le: u32,
+    direct: u32,
+    readonly: u32,
+    short_backed: u32,
+}
+
+impl BufState {
+    fn remaining(&self) -> u32 {
+        self.limit.saturating_sub(self.position)
+    }
+}
+
+fn buf_state(ctx: &NativeContext, id: u32) -> Option<BufState> {
+    match ctx.vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => Some(BufState {
+            arr: fields.get("_array").copied().unwrap_or(0),
+            offset: fields.get("_offset").copied().unwrap_or(0),
+            position: fields.get("_position").copied().unwrap_or(0),
+            limit: fields.get("_limit").copied().unwrap_or(0),
+            capacity: fields.get("_capacity").copied().unwrap_or(0),
+            le: fields.get("_le").copied().unwrap_or(0),
+            direct: fields.get("_direct").copied().unwrap_or(0),
+            readonly: fields.get("_readonly").copied().unwrap_or(0),
+            short_backed: fields.get("_short_backed").copied().unwrap_or(0),
+        }),
+        _ => None,
+    }
+}
+
+fn alloc_buffer(vm: &mut crate::vm::Vm, class_name: &str, state: BufState) -> u32 {
+    let mut fields = crate::fast_hash::FastHashMap::default();
+    fields.insert("_array".to_string(), state.arr);
+    fields.insert("_offset".to_string(), state.offset);
+    fields.insert("_position".to_string(), state.position);
+    fields.insert("_limit".to_string(), state.limit);
+    fields.insert("_capacity".to_string(), state.capacity);
+    fields.insert("_le".to_string(), state.le);
+    fields.insert("_direct".to_string(), state.direct);
+    fields.insert("_readonly".to_string(), state.readonly);
+    fields.insert("_short_backed".to_string(), state.short_backed);
+
+    vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name(class_name),
+        fields: fields.into(),
+    })
+}
+
+fn set_buf_position(ctx: &mut NativeContext, id: u32, position: u32) {
+    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(id) {
+        fields.insert("_position".to_string(), position);
+    }
+}
+
+fn read_shorts(ctx: &NativeContext, state: BufState, index: u32, count: usize) -> Vec<i16> {
+    let mut values = Vec::with_capacity(count);
+    if state.short_backed == 1 {
+        if let Some(DalvikObject::Array { data: ArrayData::Short(s), .. }) = ctx.vm.heap.get(state.arr) {
+            for i in 0..count {
+                values.push(s.get((state.offset + index) as usize + i).copied().unwrap_or(0));
+            }
+        }
+    } else if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(state.arr) {
+        for i in 0..count {
+            let start = (state.offset + (index as usize + i) as u32 * 2) as usize;
+            let bytes = [b.get(start).copied().unwrap_or(0) as u8, b.get(start + 1).copied().unwrap_or(0) as u8];
+            values.push(if state.le == 1 { i16::from_le_bytes(bytes) } else { i16::from_be_bytes(bytes) });
+        }
+    }
+
+    values.resize(count, 0);
+    values
+}
+
+fn write_shorts(ctx: &mut NativeContext, state: BufState, index: u32, values: &[i16]) {
+    if state.short_backed == 1 {
+        if let Some(DalvikObject::Array { data: ArrayData::Short(s), .. }) = ctx.vm.heap.get_mut(state.arr) {
+            let start = (state.offset + index) as usize;
+            for (i, &value) in values.iter().enumerate() {
+                if start + i < s.len() {
+                    s[start + i] = value;
+                }
+            }
+        }
+    } else if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(state.arr) {
+        for (i, &value) in values.iter().enumerate() {
+            let start = (state.offset + (index as usize + i) as u32 * 2) as usize;
+            let bytes = if state.le == 1 { value.to_le_bytes() } else { value.to_be_bytes() };
+            if start + 1 < b.len() {
+                b[start] = bytes[0] as i8;
+                b[start + 1] = bytes[1] as i8;
+            }
+        }
+    }
+}
+
+fn normalize_path_str(path_str: &str) -> String {
+    let rooted = path_str.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path_str.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.last().is_some_and(|&last| last != "..") {
+                    parts.pop();
+                } else if !rooted {
+                    parts.push("..");
+                }
+            }
+            _ => parts.push(part),
+        }
+    }
+
+    if rooted {
+        if parts.is_empty() { "/".to_string() } else { format!("/{}", parts.join("/")) }
+    } else {
+        parts.join("/")
+    }
+}
+
+fn parent_path_str(path_str: &str) -> Option<String> {
+    let trimmed = path_str.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    match trimmed.rfind('/') {
+        None => None,
+        Some(0) => Some("/".to_string()),
+        Some(idx) => {
+            let parent = trimmed[..idx].trim_end_matches('/');
+            if parent.is_empty() { Some("/".to_string()) } else { Some(parent.to_string()) }
+        }
+    }
+}
+
+fn file_name_str(path_str: &str) -> Option<String> {
+    if path_str.is_empty() {
+        return Some(String::new());
+    }
+
+    let trimmed = path_str.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    match trimmed.rfind('/') {
+        Some(idx) => Some(trimmed[idx + 1..].to_string()),
+        None => Some(trimmed.to_string()),
+    }
+}
+
+fn absolutize_path_str(path_str: &str) -> Result<String, String> {
+    if path_str.starts_with('/') {
+        return Ok(path_str.to_string());
+    }
+
+    let cwd = std::env::current_dir().map_err(|e| format!("java.io.IOError: {}", e))?;
+    let cwd = cwd.to_string_lossy().into_owned();
+    if path_str.is_empty() {
+        return Ok(cwd);
+    }
+
+    if cwd.ends_with('/') {
+        Ok(format!("{}{}", cwd, path_str))
+    } else {
+        Ok(format!("{}/{}", cwd, path_str))
+    }
+}
+
+fn percent_decode(text: &str) -> Result<String, String> {
+    let raw = text.as_bytes();
+    let mut bytes = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' {
+            if i + 2 >= raw.len() {
+                return Err("java.lang.IllegalArgumentException: malformed percent encoding".to_string());
+            }
+
+            let hex = std::str::from_utf8(&raw[i + 1..i + 3]).map_err(|_| "java.lang.IllegalArgumentException: malformed percent encoding".to_string())?;
+            bytes.push(u8::from_str_radix(hex, 16).map_err(|_| "java.lang.IllegalArgumentException: malformed percent encoding".to_string())?);
+            i += 3;
+        } else {
+            bytes.push(raw[i]);
+            i += 1;
+        }
+    }
+
+    String::from_utf8(bytes).map_err(|_| "java.lang.IllegalArgumentException: malformed percent encoding".to_string())
+}
+
+fn uri_to_path_str(uri: &str) -> Result<String, String> {
+    let rest = match uri.strip_prefix("file:") {
+        Some(rest) => rest,
+        None => {
+            match uri.split_once(':') {
+                Some((scheme, _)) if !scheme.contains('/') => {
+                    return Err(format!("java.nio.file.FileSystemNotFoundException: {}", scheme));
+                }
+                _ => return Err("java.lang.IllegalArgumentException: URI is not absolute".to_string()),
+            }
+        }
+    };
+
+    let path_part = if let Some(after_authority) = rest.strip_prefix("//") {
+        match after_authority.find('/') {
+            Some(idx) => {
+                let authority = &after_authority[..idx];
+                if !authority.is_empty() && !authority.eq_ignore_ascii_case("localhost") {
+                    return Err("java.lang.IllegalArgumentException: URI has an authority component".to_string());
+                }
+
+                &after_authority[idx..]
+            }
+            None => {
+                if after_authority.is_empty() || after_authority.eq_ignore_ascii_case("localhost") {
+                    "/"
+                } else {
+                    return Err("java.lang.IllegalArgumentException: URI has an authority component".to_string());
+                }
+            }
+        }
+    } else {
+        rest
+    };
+
+    if !path_part.starts_with('/') {
+        return Err("java.lang.IllegalArgumentException: URI is not hierarchical".to_string());
+    }
+
+    let path_part = path_part.split(['?', '#']).next().unwrap_or("");
+    percent_decode(path_part)
+}
+
+fn option_names(ctx: &NativeContext, arg_index: usize) -> Result<Vec<String>, String> {
+    if ctx.args.len() <= arg_index {
+        return Ok(Vec::new());
+    }
+
+    let options_id = ctx.arg(arg_index);
+    if options_id == 0 {
+        return Err(npe());
+    }
+
+    if let Some(DalvikObject::Array { data: ArrayData::Object(ids), .. }) = ctx.vm.heap.get(options_id) {
+        let mut names = Vec::with_capacity(ids.len());
+        for &oid in ids {
+            if oid == 0 {
+                return Err(npe());
+            }
+
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(oid) {
+                if let Some(&name_id) = fields.get("name") {
+                    if let Some(name) = ctx.vm.heap.get_string(name_id) {
+                        names.push(name.to_string());
+                        continue;
+                    }
+                }
+            }
+
+            return Err(npe());
+        }
+
+        return Ok(names);
+    }
+
+    if let Some(DalvikObject::Instance { class_name, fields }) = ctx.vm.heap.get(options_id) {
+        if class_name.contains("Option") {
+            if let Some(&name_id) = fields.get("name") {
+                if let Some(name) = ctx.vm.heap.get_string(name_id) {
+                    return Ok(vec![name.to_string()]);
+                }
+            }
+        }
+    }
+
+    Ok(Vec::new())
+}
+
+fn has_option(names: &[String], wanted: &str) -> bool {
+    let wanted = wanted.replace('_', "");
+    names.iter().any(|name| name.replace('_', "") == wanted)
+}
+
+fn effective_path(path_str: &str) -> &str {
+    if path_str.is_empty() { "." } else { path_str }
+}
+
+fn map_fs_error(path_str: &str, error: &std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => format!("java.nio.file.NoSuchFileException: {}", path_str),
+        std::io::ErrorKind::AlreadyExists => format!("java.nio.file.FileAlreadyExistsException: {}", path_str),
+        std::io::ErrorKind::PermissionDenied => format!("java.nio.file.AccessDeniedException: {}", path_str),
+        std::io::ErrorKind::IsADirectory => format!("java.nio.file.FileSystemException: {}: Is a directory", path_str),
+        std::io::ErrorKind::NotADirectory => format!("java.nio.file.NotDirectoryException: {}", path_str),
+        std::io::ErrorKind::DirectoryNotEmpty => format!("java.nio.file.DirectoryNotEmptyException: {}", path_str),
+        _ => format!("java.io.IOException: {}: {}", path_str, error),
     }
 }
 
@@ -152,7 +593,7 @@ fn option_named(ctx: &NativeContext, name: &str) -> bool {
             return ids.iter().any(|&oid| {
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(oid) {
                     if let Some(&name_id) = fields.get("name") {
-                        return ctx.vm.heap.get_string(name_id) == Some(name);
+                        return ctx.vm.heap.get_string(name_id).is_some_and(|found| found.replace('_', "") == name.replace('_', ""));
                     }
                 }
 
@@ -176,537 +617,370 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.lang.OutOfMemoryError: capacity too large".to_string()));
             }
 
-            let cap = cap_i32 as usize;
+            let cap = cap_i32 as u32;
             let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("B"),
-                data: ArrayData::Byte(vec![0i8; cap]),
+                data: ArrayData::Byte(vec![0i8; cap as usize]),
             });
 
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            fields.insert("_array".to_string(), arr_id);
-            fields.insert("_offset".to_string(), 0);
-            fields.insert("_position".to_string(), 0);
-            fields.insert("_limit".to_string(), cap as u32);
-            fields.insert("_capacity".to_string(), cap as u32);
-            fields.insert("_le".to_string(), 0);
-
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/nio/ByteBuffer;"),
-                fields: fields.into(),
-            });
+            let state = BufState { arr: arr_id, offset: 0, position: 0, limit: cap, capacity: cap, le: 0, direct: if ctx.method == "allocateDirect" { 1 } else { 0 }, readonly: 0, short_backed: 0 };
+            let id = alloc_buffer(ctx.vm, "Ljava/nio/ByteBuffer;", state);
 
             Some(Ok(Some(id as u64)))
         }
 
         ("java/nio/ByteBuffer", "wrap") => {
             let arr_id = ctx.arg(0);
-            let len = match ctx.vm.heap.get(arr_id) {
-                Some(DalvikObject::Array {
-                    data: ArrayData::Byte(b),
-                    ..
-                }) => b.len() as u32,
-                _ => 0,
-            };
-
             if arr_id == 0 {
-                return Some(Err("java.lang.NullPointerException".to_string()));
+                return Some(Err(npe()));
             }
 
+            let len = match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                _ => return Some(Err(npe())),
+            };
+
             let (offset, length) = if ctx.args.len() >= 3 {
-                let off = ctx.arg(1) as i32;
-                let length = ctx.arg(2) as i32;
-                if off < 0 || length < 0 || off as i64 + length as i64 > len as i64 {
-                    return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+                let off = ctx.arg_i32(1);
+                let length = ctx.arg_i32(2);
+                if let Err(e) = check_array_bounds(off, length, len) {
+                    return Some(Err(e));
                 }
 
                 (off as u32, length as u32)
             } else {
-                (0, len)
+                (0, len as u32)
             };
 
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            fields.insert("_array".to_string(), arr_id);
-            fields.insert("_offset".to_string(), 0);
-            fields.insert("_position".to_string(), offset);
-            fields.insert("_limit".to_string(), offset + length);
-            fields.insert("_capacity".to_string(), len);
-            fields.insert("_le".to_string(), 0);
-
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/nio/ByteBuffer;"),
-                fields: fields.into(),
-            });
+            let state = BufState { arr: arr_id, offset: 0, position: offset, limit: offset + length, capacity: len as u32, le: 0, direct: 0, readonly: 0, short_backed: 0 };
+            let id = alloc_buffer(ctx.vm, "Ljava/nio/ByteBuffer;", state);
 
             Some(Ok(Some(id as u64)))
         }
 
         ("java/nio/ByteBuffer", "get")
         | ("java/nio/ByteBuffer", "getShort")
-        | ("java/nio/ByteBuffer", "getInt") => {
+        | ("java/nio/ByteBuffer", "getInt")
+        | ("java/nio/ByteBuffer", "getLong") => {
             let this_id = ctx.this();
-            let width: u32 = match ctx.method {
-                "getShort" => 2,
-                "getInt" => 4,
-                _ => 1,
-            };
-
-            let abs_idx = match ctx.shorty {
-                "BI" | "SI" | "II" => ctx.args.get(1).copied(),
-                _ => None,
+            let state = match buf_state(ctx, this_id) {
+                Some(state) => state,
+                None => return Some(Ok(Some(0))),
             };
 
             if ctx.shorty.starts_with('L') {
                 let dst_id = ctx.arg(1);
-                let (arr_id, offset, position) = match ctx.vm.heap.get(this_id) {
-                    Some(DalvikObject::Instance { fields, .. }) => (
-                        fields.get("_array").copied().unwrap_or(0),
-                        fields.get("_offset").copied().unwrap_or(0),
-                        fields.get("_position").copied().unwrap_or(0),
-                    ),
-                    _ => return Some(Ok(Some(this_id as u64))),
+                if dst_id == 0 {
+                    return Some(Err(npe()));
+                }
+
+                let dst_len = match ctx.vm.heap.get(dst_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) => dst.len(),
+                    _ => return Some(Err(npe())),
                 };
 
-                let src_bytes: Vec<i8> = match ctx.vm.heap.get(arr_id) {
-                    Some(DalvikObject::Array {
-                        data: ArrayData::Byte(b),
-                        ..
-                    }) => b.clone(),
+                let (dst_off, length) = if ctx.args.len() >= 4 {
+                    (ctx.arg_i32(2), ctx.arg_i32(3))
+                } else {
+                    (0, dst_len as i32)
+                };
+
+                if let Err(e) = check_array_bounds(dst_off, length, dst_len) {
+                    return Some(Err(e));
+                }
+
+                if length as u32 > state.remaining() {
+                    return Some(Err("java.nio.BufferUnderflowException".to_string()));
+                }
+
+                let src: Vec<i8> = match ctx.vm.heap.get(state.arr) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+                        let start = (state.offset + state.position) as usize;
+                        b.get(start..start + length as usize).unwrap_or(&[]).to_vec()
+                    }
                     _ => Vec::new(),
                 };
 
-                let (dst_off, dst_len) = if ctx.args.len() >= 4 {
-                    (ctx.arg(2) as usize, ctx.arg(3) as usize)
-                } else if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = ctx.vm.heap.get(dst_id) {
-                    (0, dst.len())
-                } else {
-                    (0, 0)
-                };
-
-                if let Some(DalvikObject::Array {
-                    data: ArrayData::Byte(dst),
-                    ..
-                }) = ctx.vm.heap.get_mut(dst_id)
-                {
-                    let avail = src_bytes.len().saturating_sub((offset + position) as usize);
-                    let n = dst_len.min(avail);
-
-                    for i in 0..n {
-                        if dst_off + i < dst.len() {
-                            dst[dst_off + i] = src_bytes[(offset + position) as usize + i];
-                        }
-                    }
-
-                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id)
-                    {
-                        fields.insert("_position".to_string(), position + n as u32);
-                    }
+                if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = ctx.vm.heap.get_mut(dst_id) {
+                    dst[dst_off as usize..dst_off as usize + src.len()].copy_from_slice(&src);
                 }
 
+                set_buf_position(ctx, this_id, state.position + length as u32);
                 return Some(Ok(Some(this_id as u64)));
             }
 
-            let (arr_id, offset, position, le) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("_array").copied().unwrap_or(0),
-                    fields.get("_offset").copied().unwrap_or(0),
-                    fields.get("_position").copied().unwrap_or(0),
-                    fields.get("_le").copied().unwrap_or(0),
-                ),
-                _ => return Some(Ok(Some(0))),
+            let width: u32 = match ctx.method {
+                "getShort" => 2,
+                "getInt" => 4,
+                "getLong" => 8,
+                _ => 1,
             };
 
-            let idx = abs_idx.unwrap_or(position);
-            let bytes: Vec<i8> = match ctx.vm.heap.get(arr_id) {
-                Some(DalvikObject::Array {
-                    data: ArrayData::Byte(b),
-                    ..
-                }) => {
-                    let s = (offset + idx) as usize;
+            let absolute = ctx.shorty.len() == 2;
+            let index = if absolute {
+                match check_absolute(ctx.arg_i32(1), state.limit, width) {
+                    Ok(index) => index,
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
+                if let Err(e) = check_relative(state.position, state.limit, width, false) {
+                    return Some(Err(e));
+                }
 
-                    b.get(s..s + width as usize).unwrap_or(&[]).to_vec()
+                state.position
+            };
+
+            let bytes: Vec<u8> = match ctx.vm.heap.get(state.arr) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+                    let start = (state.offset + index) as usize;
+                    b.get(start..start + width as usize).unwrap_or(&[]).iter().map(|&x| x as u8).collect()
                 }
                 _ => Vec::new(),
             };
 
-            if abs_idx.is_none() {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("_position".to_string(), position + width);
-                }
+            if !absolute {
+                set_buf_position(ctx, this_id, state.position + width);
             }
 
-            let mut val: u32 = 0;
-            if le == 1 {
-                for (i, &b) in bytes.iter().enumerate() {
-                    val |= ((b as u32) & 0xff) << (8 * i);
-                }
-            } else {
-                for &b in bytes.iter() {
-                    val = (val << 8) | ((b as u32) & 0xff);
-                }
-            }
+            let mut padded = [0u8; 8];
+            padded[..bytes.len()].copy_from_slice(&bytes);
+            let raw = if state.le == 1 { u64::from_le_bytes(padded) } else { u64::from_be_bytes(padded) >> (64 - 8 * width) };
 
-            let ret = if ctx.method == "get" && width == 1 {
-                (val as i8) as i32 as u64
-            } else if ctx.method == "getShort" && width == 2 {
-                (val as i16) as i32 as u64
-            } else {
-                val as u64
+            let ret = match width {
+                1 => (raw as i8) as i32 as u64,
+                2 => (raw as i16) as i32 as u64,
+                4 => raw as u32 as u64,
+                _ => raw,
             };
 
             Some(Ok(Some(ret)))
         }
 
-        ("java/nio/ByteBuffer", "getLong") => {
-            let this_id = ctx.this();
-            let abs_idx = if ctx.shorty == "JI" { ctx.args.get(1).copied() } else { None };
-            let (arr_id, offset, position, le) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("_array").copied().unwrap_or(0),
-                    fields.get("_offset").copied().unwrap_or(0),
-                    fields.get("_position").copied().unwrap_or(0),
-                    fields.get("_le").copied().unwrap_or(0),
-                ),
-                _ => return Some(Ok(Some(0))),
-            };
-
-            let idx = abs_idx.unwrap_or(position);
-            let bytes: Vec<u8> = match ctx.vm.heap.get(arr_id) {
-                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
-                    let s = (offset + idx) as usize;
-
-                    b.get(s..s + 8).unwrap_or(&[]).iter().map(|&x| x as u8).collect()
-                }
-                _ => Vec::new(),
-            };
-
-            if abs_idx.is_none() {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("_position".to_string(), position + 8);
-                }
+        ("java/nio/ShortBuffer", "wrap") => {
+            let arr_id = ctx.arg(0);
+            if arr_id == 0 {
+                return Some(Err(npe()));
             }
 
-            let mut val_bytes = [0u8; 8];
-            for (i, &b) in bytes.iter().enumerate().take(8) {
-                val_bytes[i] = b;
-            }
+            let len = match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data: ArrayData::Short(sh), .. }) => sh.len(),
+                _ => return Some(Err(npe())),
+            };
 
-            let val = if le == 1 {
-                u64::from_le_bytes(val_bytes)
+            let (offset, length) = if ctx.args.len() >= 3 {
+                let off = ctx.arg_i32(1);
+                let length = ctx.arg_i32(2);
+                if let Err(e) = check_array_bounds(off, length, len) {
+                    return Some(Err(e));
+                }
+
+                (off as u32, length as u32)
             } else {
-                u64::from_be_bytes(val_bytes)
+                (0, len as u32)
             };
 
-            Some(Ok(Some(val)))
+            let state = BufState { arr: arr_id, offset: 0, position: offset, limit: offset + length, capacity: len as u32, le: 0, direct: 0, readonly: 0, short_backed: 1 };
+            let id = alloc_buffer(ctx.vm, "Ljava/nio/ShortBuffer;", state);
+
+            Some(Ok(Some(id as u64)))
         }
 
-        ("java/nio/ShortBuffer", "wrap") => {
-            let arr_id = ctx.this();
-            let len = match ctx.vm.heap.get(arr_id) {
-                Some(DalvikObject::Array {
-                    data: ArrayData::Short(s),
-                    ..
-                }) => s.len() as u32,
-                _ => 0,
-            };
+        ("java/nio/ShortBuffer", "allocate") => {
+            let cap_i32 = ctx.arg_i32(0);
+            if cap_i32 < 0 {
+                return Some(Err("java.lang.IllegalArgumentException: Negative capacity".to_string()));
+            }
 
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            fields.insert("_array".to_string(), arr_id);
-            fields.insert("_short_backed".to_string(), 1);
-            fields.insert("_offset".to_string(), 0);
-            fields.insert("_position".to_string(), 0);
-            fields.insert("_limit".to_string(), len);
-            fields.insert("_capacity".to_string(), len);
-            fields.insert("_le".to_string(), 0);
+            if cap_i32 > MAX_BUFFER_BYTES / 2 {
+                return Some(Err("java.lang.OutOfMemoryError: capacity too large".to_string()));
+            }
 
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/nio/ShortBuffer;"),
-                fields: fields.into(),
+            let cap = cap_i32 as u32;
+            let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("S"),
+                data: ArrayData::Short(vec![0i16; cap as usize]),
             });
+
+            let state = BufState { arr: arr_id, offset: 0, position: 0, limit: cap, capacity: cap, le: 0, direct: 0, readonly: 0, short_backed: 1 };
+            let id = alloc_buffer(ctx.vm, "Ljava/nio/ShortBuffer;", state);
 
             Some(Ok(Some(id as u64)))
         }
 
         ("java/nio/ByteBuffer", "asShortBuffer") => {
             let this_id = ctx.this();
-            let (arr_id, offset, position, limit, le) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("_array").copied().unwrap_or(0),
-                    fields.get("_offset").copied().unwrap_or(0),
-                    fields.get("_position").copied().unwrap_or(0),
-                    fields.get("_limit").copied().unwrap_or(0),
-                    fields.get("_le").copied().unwrap_or(0),
-                ),
-                _ => return Some(Ok(Some(0))),
+            let state = match buf_state(ctx, this_id) {
+                Some(state) => state,
+                None => return Some(Ok(Some(0))),
             };
 
-            let short_cap = limit.saturating_sub(position) / 2;
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            fields.insert("_array".to_string(), arr_id);
-            fields.insert("_short_backed".to_string(), 0);
-            fields.insert("_offset".to_string(), offset + position);
-            fields.insert("_position".to_string(), 0);
-            fields.insert("_limit".to_string(), short_cap);
-            fields.insert("_capacity".to_string(), short_cap);
-            fields.insert("_le".to_string(), le);
-
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/nio/ShortBuffer;"),
-                fields: fields.into(),
-            });
+            let short_cap = state.remaining() / 2;
+            let view = BufState { arr: state.arr, offset: state.offset + state.position, position: 0, limit: short_cap, capacity: short_cap, le: 0, direct: state.direct, readonly: state.readonly, short_backed: 0 };
+            let id = alloc_buffer(ctx.vm, "Ljava/nio/ShortBuffer;", view);
 
             Some(Ok(Some(id as u64)))
         }
 
         ("java/nio/ShortBuffer", "get") => {
             let this_id = ctx.this();
-            let abs_idx = match ctx.shorty {
-                "SI" => ctx.args.get(1).copied(),
-                _ => None,
+            let state = match buf_state(ctx, this_id) {
+                Some(state) => state,
+                None => return Some(Ok(Some(0))),
             };
 
-            let (arr_id, short_backed, offset, position, limit, le) = match ctx.vm.heap.get(this_id)
-            {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("_array").copied().unwrap_or(0),
-                    fields.get("_short_backed").copied().unwrap_or(0),
-                    fields.get("_offset").copied().unwrap_or(0),
-                    fields.get("_position").copied().unwrap_or(0),
-                    fields.get("_limit").copied().unwrap_or(0),
-                    fields.get("_le").copied().unwrap_or(0),
-                ),
-                _ => return Some(Ok(Some(0))),
-            };
+            if ctx.shorty.starts_with('L') {
+                let dst_id = ctx.arg(1);
+                if dst_id == 0 {
+                    return Some(Err(npe()));
+                }
 
-            let idx = abs_idx.unwrap_or(position);
-            if idx >= limit {
-                return Some(Err(
-                    "java.lang.IndexOutOfBoundsException: ShortBuffer.get".to_string()
-                ));
-            }
-
-            if short_backed == 1 {
-                let val = match ctx.vm.heap.get(arr_id) {
-                    Some(DalvikObject::Array {
-                        data: ArrayData::Short(s),
-                        ..
-                    }) => s.get((offset + idx) as usize).copied().unwrap_or(0),
-                    _ => 0,
+                let dst_len = match ctx.vm.heap.get(dst_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Short(dst), .. }) => dst.len(),
+                    _ => return Some(Err(npe())),
                 };
 
-                if abs_idx.is_none() {
-                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id)
-                    {
-                        fields.insert("_position".to_string(), position + 1);
-                    }
+                let (dst_off, length) = if ctx.args.len() >= 4 {
+                    (ctx.arg_i32(2), ctx.arg_i32(3))
+                } else {
+                    (0, dst_len as i32)
+                };
+
+                if let Err(e) = check_array_bounds(dst_off, length, dst_len) {
+                    return Some(Err(e));
                 }
 
-                return Some(Ok(Some(((val as i32) as u32) as u64)));
+                if length as u32 > state.remaining() {
+                    return Some(Err("java.nio.BufferUnderflowException".to_string()));
+                }
+
+                let values = read_shorts(ctx, state, state.position, length as usize);
+                if let Some(DalvikObject::Array { data: ArrayData::Short(dst), .. }) = ctx.vm.heap.get_mut(dst_id) {
+                    dst[dst_off as usize..dst_off as usize + values.len()].copy_from_slice(&values);
+                }
+
+                set_buf_position(ctx, this_id, state.position + length as u32);
+                return Some(Ok(Some(this_id as u64)));
             }
 
-            let bytes: [u8; 2] = match ctx.vm.heap.get(arr_id) {
-                Some(DalvikObject::Array {
-                    data: ArrayData::Byte(b),
-                    ..
-                }) => {
-                    let s = (offset + idx * 2) as usize;
-                    [
-                        (b.get(s).copied().unwrap_or(0) as u8),
-                        (b.get(s + 1).copied().unwrap_or(0) as u8),
-                    ]
+            let absolute = ctx.shorty == "SI";
+            let index = if absolute {
+                match check_absolute(ctx.arg_i32(1), state.limit, 1) {
+                    Ok(index) => index,
+                    Err(e) => return Some(Err(e)),
                 }
-                _ => [0, 0],
-            };
-
-            if abs_idx.is_none() {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("_position".to_string(), position + 1);
-                }
-            }
-
-            let raw = if le == 1 {
-                u16::from_le_bytes(bytes)
             } else {
-                u16::from_be_bytes(bytes)
+                if let Err(e) = check_relative(state.position, state.limit, 1, false) {
+                    return Some(Err(e));
+                }
+
+                state.position
             };
 
-            Some(Ok(Some(((raw as i16) as i32) as u32 as u64)))
+            let value = read_shorts(ctx, state, index, 1)[0];
+            if !absolute {
+                set_buf_position(ctx, this_id, state.position + 1);
+            }
+
+            Some(Ok(Some((value as i32) as u64)))
         }
 
         ("java/nio/ShortBuffer", "put") => {
             let this_id = ctx.this();
-            let (arr_id, short_backed, offset, position, _limit, le) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("_array").copied().unwrap_or(0),
-                    fields.get("_short_backed").copied().unwrap_or(0),
-                    fields.get("_offset").copied().unwrap_or(0),
-                    fields.get("_position").copied().unwrap_or(0),
-                    fields.get("_limit").copied().unwrap_or(0),
-                    fields.get("_le").copied().unwrap_or(0),
-                ),
-                _ => return Some(Ok(Some(this_id as u64))),
+            let state = match buf_state(ctx, this_id) {
+                Some(state) => state,
+                None => return Some(Ok(Some(this_id as u64))),
             };
 
-            if ctx.shorty == "LIS" || (ctx.args.len() == 3 && ctx.shorty.starts_with("LI")) {
-                let index = ctx.arg(1) as usize;
-                let val = ctx.arg(2) as i16;
+            if state.readonly == 1 {
+                return Some(Err(readonly_err()));
+            }
 
-                if short_backed == 1 {
-                    if let Some(DalvikObject::Array { data: ArrayData::Short(s), .. }) = ctx.vm.heap.get_mut(arr_id) {
-                        let idx = offset as usize + index;
-                        if idx < s.len() {
-                            s[idx] = val;
-                        }
-                    }
-                } else if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(arr_id) {
-                    let idx = offset as usize + index * 2;
-                    if idx + 1 < b.len() {
-                        let bytes = if le == 1 { val.to_le_bytes() } else { val.to_be_bytes() };
-
-                        b[idx] = bytes[0] as i8;
-                        b[idx + 1] = bytes[1] as i8;
-                    }
-                }
-            } else if ctx.shorty.starts_with("LS") || ctx.shorty == "S" {
-                let val = ctx.arg(1) as i16;
-                if short_backed == 1 {
-                    if let Some(DalvikObject::Array { data: ArrayData::Short(s), .. }) = ctx.vm.heap.get_mut(arr_id) {
-                        let idx = (offset + position) as usize;
-                        if idx < s.len() {
-                            s[idx] = val;
-                        }
-                    }
-                } else if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(arr_id) {
-                    let idx = (offset + position * 2) as usize;
-
-                    if idx + 1 < b.len() {
-                        let bytes = if le == 1 { val.to_le_bytes() } else { val.to_be_bytes() };
-                        b[idx] = bytes[0] as i8;
-                        b[idx + 1] = bytes[1] as i8;
-                    }
-                }
-
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("_position".to_string(), position + 1);
-                }
-            } else if let Some(DalvikObject::Array { .. }) = ctx.vm.heap.get(ctx.arg(1)) {
-                let src_id = ctx.arg(1);
-                let src_off = if ctx.args.len() > 2 { ctx.arg(2) as usize } else { 0 };
-                let src_len = if ctx.args.len() > 3 {
-                    ctx.arg(3) as usize
-                } else if let Some(DalvikObject::Array { data: ArrayData::Short(s), .. }) = ctx.vm.heap.get(src_id) {
-                    s.len()
-                } else {
-                    0
+            if ctx.shorty == "LIS" {
+                let index = match check_absolute(ctx.arg_i32(1), state.limit, 1) {
+                    Ok(index) => index,
+                    Err(e) => return Some(Err(e)),
                 };
 
-                let src_shorts: Vec<i16> = match ctx.vm.heap.get(src_id) {
-                    Some(DalvikObject::Array { data: ArrayData::Short(s), .. }) => {
-                        s.get(src_off..src_off + src_len).unwrap_or(&[]).to_vec()
-                    }
+                write_shorts(ctx, state, index, &[ctx.arg(2) as i16]);
+                return Some(Ok(Some(this_id as u64)));
+            }
+
+            if ctx.shorty == "LS" {
+                if let Err(e) = check_relative(state.position, state.limit, 1, true) {
+                    return Some(Err(e));
+                }
+
+                write_shorts(ctx, state, state.position, &[ctx.arg(1) as i16]);
+                set_buf_position(ctx, this_id, state.position + 1);
+                return Some(Ok(Some(this_id as u64)));
+            }
+
+            let src_id = ctx.arg(1);
+            if src_id == 0 {
+                return Some(Err(npe()));
+            }
+
+            if let Some(DalvikObject::Array { data: ArrayData::Short(src), .. }) = ctx.vm.heap.get(src_id) {
+                let src_len = src.len();
+                let (src_off, length) = if ctx.args.len() >= 4 {
+                    (ctx.arg_i32(2), ctx.arg_i32(3))
+                } else {
+                    (0, src_len as i32)
+                };
+
+                if let Err(e) = check_array_bounds(src_off, length, src_len) {
+                    return Some(Err(e));
+                }
+
+                if length as u32 > state.remaining() {
+                    return Some(Err("java.nio.BufferOverflowException".to_string()));
+                }
+
+                let values: Vec<i16> = match ctx.vm.heap.get(src_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Short(src), .. }) => src[src_off as usize..src_off as usize + length as usize].to_vec(),
                     _ => Vec::new(),
                 };
 
-                if short_backed == 1 {
-                    if let Some(DalvikObject::Array { data: ArrayData::Short(dst), .. }) = ctx.vm.heap.get_mut(arr_id) {
-                        let dst_start = (offset + position) as usize;
-                        for (i, &v) in src_shorts.iter().enumerate() {
-                            if dst_start + i < dst.len() {
-                                dst[dst_start + i] = v;
-                            }
-                        }
-                    }
-                } else if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = ctx.vm.heap.get_mut(arr_id) {
-                    let dst_start = (offset + position * 2) as usize;
-                    for (i, &v) in src_shorts.iter().enumerate() {
-                        let idx = dst_start + i * 2;
-
-                        if idx + 1 < dst.len() {
-                            let bytes = if le == 1 { v.to_le_bytes() } else { v.to_be_bytes() };
-                            dst[idx] = bytes[0] as i8;
-                            dst[idx + 1] = bytes[1] as i8;
-                        }
-                    }
-                }
-
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("_position".to_string(), position + src_shorts.len() as u32);
-                }
-            } else if let Some(DalvikObject::Instance { .. }) = ctx.vm.heap.get(ctx.arg(1)) {
-                let src_id = ctx.arg(1);
-                let (src_arr, src_short_backed, src_off, src_pos, src_lim, src_le) = match ctx.vm.heap.get(src_id) {
-                    Some(DalvikObject::Instance { fields, .. }) => (
-                        fields.get("_array").copied().unwrap_or(0),
-                        fields.get("_short_backed").copied().unwrap_or(0),
-                        fields.get("_offset").copied().unwrap_or(0),
-                        fields.get("_position").copied().unwrap_or(0),
-                        fields.get("_limit").copied().unwrap_or(0),
-                        fields.get("_le").copied().unwrap_or(0),
-                    ),
-                    _ => (0, 0, 0, 0, 0, 0),
-                };
-
-                let count = src_lim.saturating_sub(src_pos) as usize;
-                let mut vals = Vec::with_capacity(count);
-
-                if src_short_backed == 1 {
-                    if let Some(DalvikObject::Array { data: ArrayData::Short(s), .. }) = ctx.vm.heap.get(src_arr) {
-                        for i in 0..count {
-                            vals.push(s.get((src_off + src_pos) as usize + i).copied().unwrap_or(0));
-                        }
-                    }
-                } else if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(src_arr) {
-                    for i in 0..count {
-                        let idx = (src_off + (src_pos as usize + i) as u32 * 2) as usize;
-                        let bytes = [b.get(idx).copied().unwrap_or(0) as u8, b.get(idx + 1).copied().unwrap_or(0) as u8];
-                        let val = if src_le == 1 { i16::from_le_bytes(bytes) } else { i16::from_be_bytes(bytes) };
-
-                        vals.push(val);
-                    }
-                }
-
-                if short_backed == 1 {
-                    if let Some(DalvikObject::Array { data: ArrayData::Short(dst), .. }) = ctx.vm.heap.get_mut(arr_id) {
-                        let dst_start = (offset + position) as usize;
-                        for (i, &v) in vals.iter().enumerate() {
-                            if dst_start + i < dst.len() {
-                                dst[dst_start + i] = v;
-                            }
-                        }
-                    }
-                } else if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = ctx.vm.heap.get_mut(arr_id) {
-                    let dst_start = (offset + position * 2) as usize;
-                    for (i, &v) in vals.iter().enumerate() {
-                        let idx = dst_start + i * 2;
-
-                        if idx + 1 < dst.len() {
-                            let bytes = if le == 1 { v.to_le_bytes() } else { v.to_be_bytes() };
-                            dst[idx] = bytes[0] as i8;
-                            dst[idx + 1] = bytes[1] as i8;
-                        }
-                    }
-                }
-
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("_position".to_string(), position + count as u32);
-                }
-
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(src_id) {
-                    fields.insert("_position".to_string(), src_lim);
-                }
+                write_shorts(ctx, state, state.position, &values);
+                set_buf_position(ctx, this_id, state.position + length as u32);
+                return Some(Ok(Some(this_id as u64)));
             }
+
+            if src_id == this_id {
+                return Some(Err("java.lang.IllegalArgumentException: The source buffer is this buffer".to_string()));
+            }
+
+            let src_state = match buf_state(ctx, src_id) {
+                Some(src_state) => src_state,
+                None => return Some(Err(npe())),
+            };
+
+            let count = src_state.remaining();
+            if count > state.remaining() {
+                return Some(Err("java.nio.BufferOverflowException".to_string()));
+            }
+
+            let values = read_shorts(ctx, src_state, src_state.position, count as usize);
+            write_shorts(ctx, state, state.position, &values);
+            set_buf_position(ctx, this_id, state.position + count);
+            set_buf_position(ctx, src_id, src_state.limit);
 
             Some(Ok(Some(this_id as u64)))
         }
 
         ("java/nio/ByteBuffer" | "java/nio/ShortBuffer", "order") => {
             let this_id = ctx.this();
-            if (ctx.args.len() > 1 && !ctx.shorty.starts_with('L')) || ctx.shorty == "LL" {
+            if ctx.shorty == "LL" || (ctx.shorty.is_empty() && ctx.args.len() > 1) {
                 let order_id = ctx.arg(1);
+                if order_id == 0 {
+                    return Some(Err(npe()));
+                }
+
                 let is_le = match ctx.vm.heap.get(order_id) {
                     Some(DalvikObject::Instance { fields, .. }) => {
-                        fields.get("ordinal").copied().unwrap_or(0) == 1
+                        let by_name = fields.get("name").and_then(|&name_id| ctx.vm.heap.get_string(name_id)) == Some("LITTLE_ENDIAN");
+                        by_name || fields.get("ordinal").copied().unwrap_or(0) == 1
                     }
-
                     _ => false,
                 };
 
@@ -716,37 +990,62 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
                 Some(Ok(Some(this_id as u64)))
             } else {
-                let is_le = match ctx.vm.heap.get(this_id) {
-                    Some(DalvikObject::Instance { fields, .. }) => {
-                        fields.get("_le").copied().unwrap_or(0) == 1
-                    }
-                    _ => false,
-                };
-
+                let is_le = buf_state(ctx, this_id).is_some_and(|state| state.le == 1);
                 let ord_field = if is_le { "LITTLE_ENDIAN" } else { "BIG_ENDIAN" };
                 let val = ctx.vm.get_static_field("Ljava/nio/ByteOrder;", ord_field);
-                Some(Ok(Some(val)))
+                if val != 0 {
+                    return Some(Ok(Some(val)));
+                }
+
+                let name_id = ctx.vm.heap.alloc_string(ord_field);
+                let mut fields = crate::fast_hash::FastHashMap::default();
+                fields.insert("name".to_string(), name_id);
+                fields.insert("ordinal".to_string(), if is_le { 1 } else { 0 });
+                let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: crate::vm::intern_class_name("Ljava/nio/ByteOrder;"),
+                    fields: fields.into(),
+                });
+
+                Some(Ok(Some(id as u64)))
             }
         }
 
-        ("java/nio/ByteBuffer" | "java/nio/ShortBuffer", "array") => {
+        ("java/nio/ByteBuffer" | "java/nio/ShortBuffer", "array")
+        | ("java/nio/ByteBuffer" | "java/nio/ShortBuffer", "arrayOffset")
+        | ("java/nio/ByteBuffer" | "java/nio/ShortBuffer", "hasArray")
+        | ("java/nio/ByteBuffer" | "java/nio/ShortBuffer", "isDirect")
+        | ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer", "isReadOnly") => {
             let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                return Some(Ok(Some(fields.get("_array").copied().unwrap_or(0) as u64)));
-            }
+            let state = match buf_state(ctx, this_id) {
+                Some(state) => state,
+                None => return Some(Ok(Some(0))),
+            };
 
-            Some(Ok(Some(0)))
+            let accessible = state.direct == 0 && (ctx.class == "java/nio/ByteBuffer" || state.short_backed == 1);
+            let has_array = accessible && state.readonly == 0;
+
+            match ctx.method {
+                "hasArray" => Some(Ok(Some(if has_array { 1 } else { 0 }))),
+                "isDirect" => Some(Ok(Some(state.direct as u64))),
+                "isReadOnly" => Some(Ok(Some(state.readonly as u64))),
+                _ => {
+                    if state.readonly == 1 && accessible {
+                        return Some(Err(readonly_err()));
+                    }
+
+                    if !has_array {
+                        return Some(Err("java.lang.UnsupportedOperationException".to_string()));
+                    }
+
+                    if ctx.method == "array" {
+                        Some(Ok(Some(state.arr as u64)))
+                    } else {
+                        Some(Ok(Some(state.offset as u64)))
+                    }
+                }
+            }
         }
 
-        ("java/nio/ByteBuffer" | "java/nio/ShortBuffer", "arrayOffset") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                return Some(Ok(Some(fields.get("_offset").copied().unwrap_or(0) as u64)));
-            }
-
-            Some(Ok(Some(0)))
-        }
-        ("java/nio/ByteBuffer" | "java/nio/ShortBuffer", "hasArray") => Some(Ok(Some(1))),
         ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "position") => {
             let this_id = ctx.this();
             if ctx.shorty.starts_with("LI") || ctx.shorty == "VI" {
@@ -854,312 +1153,244 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(this_id as u64)))
         }
 
-        ("java/nio/ByteBuffer", "compact") => {
+        ("java/nio/ByteBuffer" | "java/nio/ShortBuffer", "compact") => {
             let this_id = ctx.this();
-            let (arr_id, offset, position, limit, capacity) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("_array").copied().unwrap_or(0),
-                    fields.get("_offset").copied().unwrap_or(0),
-                    fields.get("_position").copied().unwrap_or(0),
-                    fields.get("_limit").copied().unwrap_or(0),
-                    fields.get("_capacity").copied().unwrap_or(0),
-                ),
-                _ => return Some(Ok(Some(0))),
+            let state = match buf_state(ctx, this_id) {
+                Some(state) => state,
+                None => return Some(Ok(Some(0))),
             };
 
-            let backing = match ctx.vm.heap.get(arr_id) {
-                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
-                _ => 0,
-            };
+            if state.readonly == 1 {
+                return Some(Err(readonly_err()));
+            }
 
-            let src_start = (offset as usize).saturating_add(position as usize).min(backing);
-            let count = (limit.saturating_sub(position) as usize).min(backing.saturating_sub(src_start));
-            let dst_start = (offset as usize).min(backing);
-
-            if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(arr_id) {
+            let remaining = state.remaining();
+            if ctx.class == "java/nio/ShortBuffer" {
+                let values = read_shorts(ctx, state, state.position, remaining as usize);
+                write_shorts(ctx, state, 0, &values);
+            } else if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(state.arr) {
+                let src_start = ((state.offset + state.position) as usize).min(b.len());
+                let count = (remaining as usize).min(b.len().saturating_sub(src_start));
+                let dst_start = (state.offset as usize).min(b.len());
                 b.copy_within(src_start..src_start + count, dst_start);
             }
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("_position".to_string(), count as u32);
-                fields.insert("_limit".to_string(), capacity);
+                fields.insert("_position".to_string(), remaining);
+                fields.insert("_limit".to_string(), state.capacity);
             }
 
             Some(Ok(Some(this_id as u64)))
         }
 
-        ("java/nio/ByteBuffer", "slice") => {
+        ("java/nio/ByteBuffer" | "java/nio/ShortBuffer", "slice") => {
             let this_id = ctx.this();
-            let (arr_id, offset, position, limit, le) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("_array").copied().unwrap_or(0),
-                    fields.get("_offset").copied().unwrap_or(0),
-                    fields.get("_position").copied().unwrap_or(0),
-                    fields.get("_limit").copied().unwrap_or(0),
-                    fields.get("_le").copied().unwrap_or(0),
-                ),
-                _ => return Some(Ok(Some(0))),
+            let state = match buf_state(ctx, this_id) {
+                Some(state) => state,
+                None => return Some(Ok(Some(0))),
             };
 
-            let rem = limit.saturating_sub(position);
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            fields.insert("_array".to_string(), arr_id);
-            fields.insert("_offset".to_string(), offset + position);
-            fields.insert("_position".to_string(), 0);
-            fields.insert("_limit".to_string(), rem);
-            fields.insert("_capacity".to_string(), rem);
-            fields.insert("_le".to_string(), le);
+            let (index, length) = if ctx.args.len() >= 3 {
+                let index = ctx.arg_i32(1);
+                let length = ctx.arg_i32(2);
+                if let Err(e) = check_array_bounds(index, length, state.capacity as usize) {
+                    return Some(Err(e));
+                }
 
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/nio/ByteBuffer;"),
-                fields: fields.into(),
-            });
+                (index as u32, length as u32)
+            } else {
+                (state.position, state.remaining())
+            };
+
+            let unit = if ctx.class == "java/nio/ShortBuffer" && state.short_backed == 0 { 2 } else { 1 };
+            let view = BufState { offset: state.offset + index * unit, position: 0, limit: length, capacity: length, ..state };
+            let class_name = if ctx.class == "java/nio/ShortBuffer" { "Ljava/nio/ShortBuffer;" } else { "Ljava/nio/ByteBuffer;" };
+            let id = alloc_buffer(ctx.vm, class_name, view);
 
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/nio/ByteBuffer", "duplicate") | ("java/nio/ByteBuffer", "asReadOnlyBuffer") => {
+        ("java/nio/ByteBuffer" | "java/nio/ShortBuffer", "duplicate")
+        | ("java/nio/ByteBuffer" | "java/nio/ShortBuffer", "asReadOnlyBuffer") => {
             let this_id = ctx.this();
-            let (arr_id, offset, position, limit, capacity, le) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("_array").copied().unwrap_or(0),
-                    fields.get("_offset").copied().unwrap_or(0),
-                    fields.get("_position").copied().unwrap_or(0),
-                    fields.get("_limit").copied().unwrap_or(0),
-                    fields.get("_capacity").copied().unwrap_or(0),
-                    fields.get("_le").copied().unwrap_or(0),
-                ),
-                _ => return Some(Ok(Some(0))),
+            let state = match buf_state(ctx, this_id) {
+                Some(state) => state,
+                None => return Some(Ok(Some(0))),
             };
 
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            fields.insert("_array".to_string(), arr_id);
-            fields.insert("_offset".to_string(), offset);
-            fields.insert("_position".to_string(), position);
-            fields.insert("_limit".to_string(), limit);
-            fields.insert("_capacity".to_string(), capacity);
-            fields.insert("_le".to_string(), le);
-
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/nio/ByteBuffer;"),
-                fields: fields.into(),
-            });
+            let view = BufState { readonly: if ctx.method == "asReadOnlyBuffer" { 1 } else { state.readonly }, ..state };
+            let class_name = if ctx.class == "java/nio/ShortBuffer" { "Ljava/nio/ShortBuffer;" } else { "Ljava/nio/ByteBuffer;" };
+            let id = alloc_buffer(ctx.vm, class_name, view);
 
             Some(Ok(Some(id as u64)))
         }
 
         ("java/nio/ByteBuffer", "put") => {
             let this_id = ctx.this();
-            let (arr_id, offset, position) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("_array").copied().unwrap_or(0),
-                    fields.get("_offset").copied().unwrap_or(0),
-                    fields.get("_position").copied().unwrap_or(0),
-                ),
-                _ => return Some(Ok(Some(this_id as u64))),
+            let state = match buf_state(ctx, this_id) {
+                Some(state) => state,
+                None => return Some(Ok(Some(this_id as u64))),
             };
 
-            if ctx.shorty == "LIB" || (ctx.args.len() == 3 && ctx.shorty.starts_with("LI")) {
-                let index = ctx.arg(1) as usize;
-                let byte_val = ctx.arg(2) as i8;
+            if state.readonly == 1 {
+                return Some(Err(readonly_err()));
+            }
 
-                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(arr_id) {
-                    let idx = offset as usize + index;
-                    if idx < b.len() {
-                        b[idx] = byte_val;
+            if ctx.shorty == "LIB" {
+                let index = match check_absolute(ctx.arg_i32(1), state.limit, 1) {
+                    Ok(index) => index,
+                    Err(e) => return Some(Err(e)),
+                };
+
+                let byte_value = ctx.arg(2) as i8;
+                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(state.arr) {
+                    let start = (state.offset + index) as usize;
+                    if start < b.len() {
+                        b[start] = byte_value;
                     }
                 }
-            } else if ctx.shorty.starts_with("LB") || ctx.shorty == "B" {
-                let byte_val = ctx.arg(1) as i8;
-                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(arr_id) {
-                    let idx = (offset + position) as usize;
 
-                    if idx < b.len() {
-                        b[idx] = byte_val;
+                return Some(Ok(Some(this_id as u64)));
+            }
+
+            if ctx.shorty == "LB" {
+                if let Err(e) = check_relative(state.position, state.limit, 1, true) {
+                    return Some(Err(e));
+                }
+
+                let byte_value = ctx.arg(1) as i8;
+                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(state.arr) {
+                    let start = (state.offset + state.position) as usize;
+                    if start < b.len() {
+                        b[start] = byte_value;
                     }
                 }
 
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("_position".to_string(), position + 1);
-                }
-            } else if let Some(DalvikObject::Array { .. }) = ctx.vm.heap.get(ctx.arg(1)) {
-                let src_id = ctx.arg(1);
-                let src_off = if ctx.args.len() > 2 { ctx.arg(2) as usize } else { 0 };
-                let src_len = if ctx.args.len() > 3 {
-                    ctx.arg(3) as usize
-                } else if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(src_id) {
-                    b.len()
+                set_buf_position(ctx, this_id, state.position + 1);
+                return Some(Ok(Some(this_id as u64)));
+            }
+
+            let src_id = ctx.arg(1);
+            if src_id == 0 {
+                return Some(Err(npe()));
+            }
+
+            if let Some(DalvikObject::Array { data: ArrayData::Byte(src), .. }) = ctx.vm.heap.get(src_id) {
+                let src_len = src.len();
+                let (src_off, length) = if ctx.args.len() >= 4 {
+                    (ctx.arg_i32(2), ctx.arg_i32(3))
                 } else {
-                    0
+                    (0, src_len as i32)
                 };
 
-                let src_bytes: Vec<i8> = match ctx.vm.heap.get(src_id) {
-                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
-                        b.get(src_off..src_off + src_len).unwrap_or(&[]).to_vec()
-                    }
+                if let Err(e) = check_array_bounds(src_off, length, src_len) {
+                    return Some(Err(e));
+                }
+
+                if length as u32 > state.remaining() {
+                    return Some(Err("java.nio.BufferOverflowException".to_string()));
+                }
+
+                let values: Vec<i8> = match ctx.vm.heap.get(src_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(src), .. }) => src[src_off as usize..src_off as usize + length as usize].to_vec(),
                     _ => Vec::new(),
                 };
 
-                if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = ctx.vm.heap.get_mut(arr_id) {
-                    let dst_start = (offset + position) as usize;
-                    for (i, &v) in src_bytes.iter().enumerate() {
-                        if dst_start + i < dst.len() {
-                            dst[dst_start + i] = v;
-                        }
-                    }
+                if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = ctx.vm.heap.get_mut(state.arr) {
+                    let start = (state.offset + state.position) as usize;
+                    dst[start..start + values.len()].copy_from_slice(&values);
                 }
 
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("_position".to_string(), position + src_bytes.len() as u32);
-                }
-            } else if let Some(DalvikObject::Instance { .. }) = ctx.vm.heap.get(ctx.arg(1)) {
-                let src_id = ctx.arg(1);
-                let (src_arr, src_off, src_pos, src_lim) = match ctx.vm.heap.get(src_id) {
-                    Some(DalvikObject::Instance { fields, .. }) => (
-                        fields.get("_array").copied().unwrap_or(0),
-                        fields.get("_offset").copied().unwrap_or(0),
-                        fields.get("_position").copied().unwrap_or(0),
-                        fields.get("_limit").copied().unwrap_or(0),
-                    ),
-                    _ => (0, 0, 0, 0),
-                };
-
-                let rem = src_lim.saturating_sub(src_pos) as usize;
-                let src_bytes: Vec<i8> = match ctx.vm.heap.get(src_arr) {
-                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
-                        let s = (src_off + src_pos) as usize;
-
-                        b.get(s..s + rem).unwrap_or(&[]).to_vec()
-                    }
-                    _ => Vec::new(),
-                };
-
-                if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = ctx.vm.heap.get_mut(arr_id) {
-                    let dst_start = (offset + position) as usize;
-                    for (i, &v) in src_bytes.iter().enumerate() {
-                        if dst_start + i < dst.len() {
-                            dst[dst_start + i] = v;
-                        }
-                    }
-                }
-
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("_position".to_string(), position + rem as u32);
-                }
-
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(src_id) {
-                    fields.insert("_position".to_string(), src_pos + rem as u32);
-                }
+                set_buf_position(ctx, this_id, state.position + length as u32);
+                return Some(Ok(Some(this_id as u64)));
             }
+
+            if src_id == this_id {
+                return Some(Err("java.lang.IllegalArgumentException: The source buffer is this buffer".to_string()));
+            }
+
+            let src_state = match buf_state(ctx, src_id) {
+                Some(src_state) => src_state,
+                None => return Some(Err(npe())),
+            };
+
+            let count = src_state.remaining();
+            if count > state.remaining() {
+                return Some(Err("java.nio.BufferOverflowException".to_string()));
+            }
+
+            let values: Vec<i8> = match ctx.vm.heap.get(src_state.arr) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(src), .. }) => {
+                    let start = (src_state.offset + src_state.position) as usize;
+                    src.get(start..start + count as usize).unwrap_or(&[]).to_vec()
+                }
+                _ => Vec::new(),
+            };
+
+            if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = ctx.vm.heap.get_mut(state.arr) {
+                let start = (state.offset + state.position) as usize;
+                dst[start..start + values.len()].copy_from_slice(&values);
+            }
+
+            set_buf_position(ctx, this_id, state.position + count);
+            set_buf_position(ctx, src_id, src_state.limit);
 
             Some(Ok(Some(this_id as u64)))
         }
 
-        ("java/nio/ByteBuffer", "putShort") => {
+        ("java/nio/ByteBuffer", "putShort")
+        | ("java/nio/ByteBuffer", "putInt")
+        | ("java/nio/ByteBuffer", "putLong") => {
             let this_id = ctx.this();
-            let (arr_id, offset, position, le) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("_array").copied().unwrap_or(0),
-                    fields.get("_offset").copied().unwrap_or(0),
-                    fields.get("_position").copied().unwrap_or(0),
-                    fields.get("_le").copied().unwrap_or(0),
-                ),
-                _ => return Some(Ok(Some(this_id as u64))),
+            let state = match buf_state(ctx, this_id) {
+                Some(state) => state,
+                None => return Some(Ok(Some(this_id as u64))),
             };
 
-            let (idx, val) = if ctx.shorty.starts_with("LIS") {
-                (ctx.arg(1), ctx.arg(2) as u16)
-            } else {
-                (position, ctx.arg(1) as u16)
-            };
-
-            let b = if le == 1 { val.to_le_bytes() } else { val.to_be_bytes() };
-            if let Some(DalvikObject::Array { data: ArrayData::Byte(arr), .. }) = ctx.vm.heap.get_mut(arr_id) {
-                let start = (offset + idx) as usize;
-                if start + 1 < arr.len() {
-                    arr[start] = b[0] as i8;
-                    arr[start + 1] = b[1] as i8;
-                }
+            if state.readonly == 1 {
+                return Some(Err(readonly_err()));
             }
 
-            if !ctx.shorty.starts_with("LIS") {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("_position".to_string(), position + 2);
+            let width: u32 = match ctx.method {
+                "putShort" => 2,
+                "putInt" => 4,
+                _ => 8,
+            };
+
+            let absolute = matches!(ctx.shorty, "LIS" | "LII" | "LIJ");
+            let index = if absolute {
+                match check_absolute(ctx.arg_i32(1), state.limit, width) {
+                    Ok(index) => index,
+                    Err(e) => return Some(Err(e)),
                 }
-            }
-
-            Some(Ok(Some(this_id as u64)))
-        }
-
-        ("java/nio/ByteBuffer", "putInt") => {
-            let this_id = ctx.this();
-            let (arr_id, offset, position, le) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("_array").copied().unwrap_or(0),
-                    fields.get("_offset").copied().unwrap_or(0),
-                    fields.get("_position").copied().unwrap_or(0),
-                    fields.get("_le").copied().unwrap_or(0),
-                ),
-                _ => return Some(Ok(Some(this_id as u64))),
-            };
-
-            let (idx, val) = if ctx.shorty.starts_with("LII") {
-                (ctx.arg(1), ctx.arg(2))
             } else {
-                (position, ctx.arg(1))
+                if let Err(e) = check_relative(state.position, state.limit, width, true) {
+                    return Some(Err(e));
+                }
+
+                state.position
             };
 
-            let b = if le == 1 { val.to_le_bytes() } else { val.to_be_bytes() };
-            if let Some(DalvikObject::Array { data: ArrayData::Byte(arr), .. }) = ctx.vm.heap.get_mut(arr_id) {
-                let start = (offset + idx) as usize;
-                for i in 0..4 {
-                    if start + i < arr.len() {
-                        arr[start + i] = b[i] as i8;
+            let value: u64 = if width == 8 {
+                ctx.arg_u64(if absolute { 2 } else { 1 })
+            } else {
+                ctx.arg(if absolute { 2 } else { 1 }) as u64
+            };
+
+            let bytes = if state.le == 1 { value.to_le_bytes() } else { value.to_be_bytes() };
+            let slice = if state.le == 1 { &bytes[..width as usize] } else { &bytes[8 - width as usize..] };
+
+            if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(state.arr) {
+                let start = (state.offset + index) as usize;
+                if start + width as usize <= b.len() {
+                    for (i, &byte) in slice.iter().enumerate() {
+                        b[start + i] = byte as i8;
                     }
                 }
             }
 
-            if !ctx.shorty.starts_with("LII") {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("_position".to_string(), position + 4);
-                }
-            }
-
-            Some(Ok(Some(this_id as u64)))
-        }
-
-        ("java/nio/ByteBuffer", "putLong") => {
-            let this_id = ctx.this();
-            let (arr_id, offset, position, le) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("_array").copied().unwrap_or(0),
-                    fields.get("_offset").copied().unwrap_or(0),
-                    fields.get("_position").copied().unwrap_or(0),
-                    fields.get("_le").copied().unwrap_or(0),
-                ),
-                _ => return Some(Ok(Some(this_id as u64))),
-            };
-
-            let (idx, val) = if ctx.shorty.starts_with("LIJ") {
-                (ctx.arg(1), ctx.arg_u64(2))
-            } else {
-                (position, ctx.arg_u64(1))
-            };
-
-            let b = if le == 1 { val.to_le_bytes() } else { val.to_be_bytes() };
-            if let Some(DalvikObject::Array { data: ArrayData::Byte(arr), .. }) = ctx.vm.heap.get_mut(arr_id) {
-                let start = (offset + idx) as usize;
-                for i in 0..8 {
-                    if start + i < arr.len() {
-                        arr[start + i] = b[i] as i8;
-                    }
-                }
-            }
-
-            if !ctx.shorty.starts_with("LIJ") {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("_position".to_string(), position + 8);
-                }
+            if !absolute {
+                set_buf_position(ctx, this_id, state.position + width);
             }
 
             Some(Ok(Some(this_id as u64)))
@@ -1205,194 +1436,135 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/nio/channels/FileChannel", "size") => {
             let this_id = ctx.this();
-            let raf_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("raf").copied().unwrap_or(0),
-                _ => 0,
-            };
+            let raf_id = buffer_field(ctx, this_id, "raf");
 
             if buffer_field(ctx, this_id, "closed") != 0 || buffer_field(ctx, raf_id, "closed") != 0 {
                 return Some(Err("java.nio.channels.ClosedChannelException".to_string()));
             }
 
-            let len = match ctx.vm.heap.get(raf_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields
-                    .get("path")
-                    .and_then(|&pid| ctx.vm.heap.get_string(pid))
-                    .and_then(|p| std::fs::metadata(p).ok())
-                    .map(|m| m.len())
-                    .unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(Ok(Some(len)))
+            match ctx.vm.open_files.get(&raf_id) {
+                Some(file) => match file.metadata() {
+                    Ok(metadata) => Some(Ok(Some(metadata.len()))),
+                    Err(e) => Some(Err(format!("java.io.IOException: {}", e))),
+                },
+                None => Some(Err("java.nio.channels.ClosedChannelException".to_string())),
+            }
         }
 
-        ("java/nio/channels/FileChannel", "read") => {
+        ("java/nio/channels/FileChannel", "read") | ("java/nio/channels/FileChannel", "write") => {
+            if ctx.sig.is_some_and(|sig| sig.contains("[Ljava/nio/ByteBuffer;")) {
+                return None;
+            }
+
             let this_id = ctx.this();
             let buf_id = ctx.arg(1);
-            let raf_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("raf").copied().unwrap_or(0),
-                _ => 0,
-            };
+            if buf_id == 0 {
+                return Some(Err(npe()));
+            }
 
-            let (path_opt, pos) = match ctx.vm.heap.get(raf_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let p = fields.get("path").and_then(|&pid| ctx.vm.heap.get_string(pid)).map(|s| s.to_string());
-                    let low = fields.get("pos").copied().unwrap_or(0) as u64;
-                    let high = fields.get("pos_hi").copied().unwrap_or(0) as u64;
-
-                    (p, low | (high << 32))
+            let positional = ctx.shorty == "ILJ";
+            let file_position = if positional {
+                let requested = ctx.arg_u64(2) as i64;
+                if requested < 0 {
+                    return Some(Err("java.lang.IllegalArgumentException: Negative position".to_string()));
                 }
-                _ => (None, 0),
+
+                Some(requested as u64)
+            } else {
+                None
             };
 
-            let (arr_id, offset, position, limit) = match ctx.vm.heap.get(buf_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("_array").copied().unwrap_or(0),
-                    fields.get("_offset").copied().unwrap_or(0),
-                    fields.get("_position").copied().unwrap_or(0),
-                    fields.get("_limit").copied().unwrap_or(0),
-                ),
-                _ => (0, 0, 0, 0),
+            let state = match buf_state(ctx, buf_id) {
+                Some(state) => state,
+                None => return Some(Err(npe())),
             };
 
+            if ctx.method == "read" && state.readonly == 1 {
+                return Some(Err("java.lang.IllegalArgumentException: Read-only buffer".to_string()));
+            }
+
+            let raf_id = buffer_field(ctx, this_id, "raf");
             if buffer_field(ctx, this_id, "closed") != 0 || buffer_field(ctx, raf_id, "closed") != 0 {
                 return Some(Err("java.nio.channels.ClosedChannelException".to_string()));
             }
 
-            let backing = match ctx.vm.heap.get(arr_id) {
-                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
-                _ => return Some(Err("java.lang.NullPointerException".to_string())),
+            let channel_position = match ctx.vm.heap.get(raf_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let low = fields.get("pos").copied().unwrap_or(0) as u64;
+                    let high = fields.get("pos_hi").copied().unwrap_or(0) as u64;
+                    low | (high << 32)
+                }
+                _ => 0,
             };
 
-            let start = (offset as usize).saturating_add(position as usize);
-            let rem = (limit.saturating_sub(position) as usize).min(backing.saturating_sub(start));
-            if rem == 0 {
+            let position = file_position.unwrap_or(channel_position);
+            let backing = match ctx.vm.heap.get(state.arr) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                _ => return Some(Err(npe())),
+            };
+
+            let start = (state.offset as usize).saturating_add(state.position as usize);
+            let remaining = (state.remaining() as usize).min(backing.saturating_sub(start));
+            if remaining == 0 {
                 return Some(Ok(Some(0)));
             }
 
-            let _ = path_opt;
-            use std::io::{Seek, Read};
-            let mut read_buf = vec![0u8; rem];
-            let read_ok = match ctx.vm.open_files.get_mut(&raf_id) {
-                Some(file) => match file.seek(std::io::SeekFrom::Start(pos)).and_then(|_| file.read(&mut read_buf)) {
-                    Ok(n) => Some(n),
-                    Err(e) => return Some(Err(format!("java.io.IOException: {}", e))),
-                },
-                None => return Some(Err("java.nio.channels.ClosedChannelException".to_string())),
-            };
+            use std::io::{Read, Seek, Write};
+            if ctx.method == "read" {
+                let mut read_buf = vec![0u8; remaining];
+                let count = match ctx.vm.open_files.get_mut(&raf_id) {
+                    Some(file) => match file.seek(std::io::SeekFrom::Start(position)).and_then(|_| file.read(&mut read_buf)) {
+                        Ok(count) => count,
+                        Err(e) => return Some(Err(format!("java.io.IOException: {}", e))),
+                    },
+                    None => return Some(Err("java.nio.channels.ClosedChannelException".to_string())),
+                };
 
-            if let Some(n) = read_ok {
-                if n == 0 {
+                if count == 0 {
                     return Some(Ok(Some(0xffffffff)));
                 }
 
-                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(arr_id) {
-                    let start = (offset + position) as usize;
-                    for i in 0..n {
-                        if start + i < b.len() {
-                            b[start + i] = read_buf[i] as i8;
-                        }
+                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(state.arr) {
+                    for (i, &byte) in read_buf[..count].iter().enumerate() {
+                        b[start + i] = byte as i8;
                     }
                 }
 
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(buf_id) {
-                    fields.insert("_position".to_string(), position + n as u32);
+                set_buf_position(ctx, buf_id, state.position + count as u32);
+                if !positional {
+                    let new_position = channel_position + count as u64;
+                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(raf_id) {
+                        fields.insert("pos".to_string(), (new_position & 0xffffffff) as u32);
+                        fields.insert("pos_hi".to_string(), (new_position >> 32) as u32);
+                    }
                 }
 
-                let new_pos = pos + n as u64;
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(raf_id) {
-                    fields.insert("pos".to_string(), (new_pos & 0xffffffff) as u32);
-                    fields.insert("pos_hi".to_string(), (new_pos >> 32) as u32);
+                Some(Ok(Some(count as u64)))
+            } else {
+                let slice: Vec<u8> = match ctx.vm.heap.get(state.arr) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.get(start..start + remaining).unwrap_or(&[]).iter().map(|&x| x as u8).collect(),
+                    _ => Vec::new(),
+                };
+
+                match ctx.vm.open_files.get_mut(&raf_id) {
+                    Some(file) => match file.seek(std::io::SeekFrom::Start(position)).and_then(|_| file.write_all(&slice)) {
+                        Ok(()) => {}
+                        Err(e) => return Some(Err(format!("java.io.IOException: {}", e))),
+                    },
+                    None => return Some(Err("java.nio.channels.ClosedChannelException".to_string())),
                 }
 
-                return Some(Ok(Some(n as u64)));
+                set_buf_position(ctx, buf_id, state.position + remaining as u32);
+                if !positional {
+                    let new_position = channel_position + remaining as u64;
+                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(raf_id) {
+                        fields.insert("pos".to_string(), (new_position & 0xffffffff) as u32);
+                        fields.insert("pos_hi".to_string(), (new_position >> 32) as u32);
+                    }
+                }
+
+                Some(Ok(Some(remaining as u64)))
             }
-
-            Some(Ok(Some(0xffffffff)))
-        }
-
-        ("java/nio/channels/FileChannel", "write") => {
-            let this_id = ctx.this();
-            let buf_id = ctx.arg(1);
-            let raf_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("raf").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            let (path_opt, pos) = match ctx.vm.heap.get(raf_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let p = fields.get("path").and_then(|&pid| ctx.vm.heap.get_string(pid)).map(|s| s.to_string());
-                    let low = fields.get("pos").copied().unwrap_or(0) as u64;
-                    let high = fields.get("pos_hi").copied().unwrap_or(0) as u64;
-
-                    (p, low | (high << 32))
-                }
-                _ => (None, 0),
-            };
-
-            let (arr_id, offset, position, limit) = match ctx.vm.heap.get(buf_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("_array").copied().unwrap_or(0),
-                    fields.get("_offset").copied().unwrap_or(0),
-                    fields.get("_position").copied().unwrap_or(0),
-                    fields.get("_limit").copied().unwrap_or(0),
-                ),
-                _ => (0, 0, 0, 0),
-            };
-
-            if buffer_field(ctx, this_id, "closed") != 0 || buffer_field(ctx, raf_id, "closed") != 0 {
-                return Some(Err("java.nio.channels.ClosedChannelException".to_string()));
-            }
-
-            let backing = match ctx.vm.heap.get(arr_id) {
-                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
-                _ => return Some(Err("java.lang.NullPointerException".to_string())),
-            };
-
-            let start = (offset as usize).saturating_add(position as usize);
-            let rem = (limit.saturating_sub(position) as usize).min(backing.saturating_sub(start));
-            if rem == 0 {
-                return Some(Ok(Some(0)));
-            }
-
-            let _ = path_opt;
-            let slice: Vec<u8> = match ctx.vm.heap.get(arr_id) {
-                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
-                    let start = (offset + position) as usize;
-                    b.get(start..start + rem)
-                        .unwrap_or(&[])
-                        .iter()
-                        .map(|&x| x as u8)
-                        .collect()
-                }
-                _ => Vec::new(),
-            };
-
-            use std::io::{Seek, Write};
-            let written = match ctx.vm.open_files.get_mut(&raf_id) {
-                Some(file) => match file.seek(std::io::SeekFrom::Start(pos)).and_then(|_| file.write_all(&slice)) {
-                    Ok(()) => true,
-                    Err(e) => return Some(Err(format!("java.io.IOException: {}", e))),
-                },
-                None => return Some(Err("java.nio.channels.ClosedChannelException".to_string())),
-            };
-
-            if written {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(buf_id) {
-                    fields.insert("_position".to_string(), position + rem as u32);
-                }
-
-                let new_pos = pos + rem as u64;
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(raf_id) {
-                    fields.insert("pos".to_string(), (new_pos & 0xffffffff) as u32);
-                    fields.insert("pos_hi".to_string(), (new_pos >> 32) as u32);
-                }
-
-                return Some(Ok(Some(rem as u64)));
-            }
-
-            Some(Ok(Some(0)))
         }
 
         ("java/nio/channels/FileChannel", "close") => {
@@ -1415,57 +1587,69 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/nio/file/Paths", "get") => {
-            let first_id = ctx.this();
-            let mut path_str = ctx.vm.heap.get_string(first_id)
-                .map(|s| s.to_string())
-                .or_else(|| {
-                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(first_id) {
-                        fields.get("string")
-                            .and_then(|&id| ctx.vm.heap.get_string(id))
-                            .map(|u| {
-                                u.strip_prefix("file:///")
-                                    .or_else(|| u.strip_prefix("file://"))
-                                    .or_else(|| u.strip_prefix("file:"))
-                                    .unwrap_or(u)
-                                    .to_string()
-                            })
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or_default();
+            let first_id = ctx.arg(0);
+            if first_id == 0 {
+                return Some(Err(npe()));
+            }
+
+            let is_uri = ctx.sig.is_some_and(|sig| sig.contains("Ljava/net/URI;")) || (ctx.vm.heap.get_string(first_id).is_none() && matches!(ctx.vm.heap.get(first_id), Some(DalvikObject::Instance { fields, .. }) if fields.get("string").is_some()));
+            if is_uri {
+                let uri = match ctx.vm.heap.get(first_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get("string").and_then(|&id| ctx.vm.heap.get_string(id)).map(|s| s.to_string()),
+                    _ => None,
+                };
+
+                let uri = match uri {
+                    Some(uri) => uri,
+                    None => return Some(Err(npe())),
+                };
+
+                let path_str = match uri_to_path_str(&uri) {
+                    Ok(path_str) => path_str,
+                    Err(e) => return Some(Err(e)),
+                };
+
+                let id = alloc_path(ctx.vm, &path_str);
+                return Some(Ok(Some(id as u64)));
+            }
+
+            let mut path_str = match ctx.vm.heap.get_string(first_id) {
+                Some(first) => first.to_string(),
+                None => return Some(Err(npe())),
+            };
 
             if ctx.args.len() > 1 {
                 let more_id = ctx.arg(1);
-                if let Some(DalvikObject::Array {
-                    data: ArrayData::Object(parts),
-                    ..
-                }) = ctx.vm.heap.get(more_id)
-                {
-                    for &p_id in parts {
-                        if let Some(part) = ctx.vm.heap.get_string(p_id) {
-                            if !path_str.is_empty()
-                                && !path_str.ends_with('/')
-                                && !path_str.ends_with('\\')
-                            {
-                                path_str.push('/');
-                            }
+                if more_id == 0 {
+                    return Some(Err(npe()));
+                }
 
-                            path_str.push_str(part);
+                if let Some(DalvikObject::Array { data: ArrayData::Object(parts), .. }) = ctx.vm.heap.get(more_id) {
+                    let parts = parts.clone();
+                    for part_id in parts {
+                        if part_id == 0 {
+                            return Some(Err(npe()));
                         }
+
+                        let part = match ctx.vm.heap.get_string(part_id) {
+                            Some(part) => part.to_string(),
+                            None => return Some(Err(npe())),
+                        };
+
+                        if part.is_empty() {
+                            continue;
+                        }
+
+                        if !path_str.is_empty() && !path_str.ends_with('/') {
+                            path_str.push('/');
+                        }
+
+                        path_str.push_str(&part);
                     }
                 }
             }
 
-            let path_id = ctx.vm.heap.alloc_string(&path_str);
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            fields.insert("path".to_string(), path_id);
-
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/nio/file/Path;"),
-                fields: fields.into(),
-            });
-
+            let id = alloc_path(ctx.vm, &path_str);
             Some(Ok(Some(id as u64)))
         }
 
@@ -1494,51 +1678,100 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/nio/file/Path", "toAbsolutePath") => {
             let this_id = ctx.this();
-            Some(Ok(Some(this_id as u64)))
+            let p = get_file_path(ctx.vm, this_id).unwrap_or_default();
+            let absolute = match absolutize_path_str(&p) {
+                Ok(absolute) => absolute,
+                Err(e) => return Some(Err(e)),
+            };
+
+            if absolute == p {
+                return Some(Ok(Some(this_id as u64)));
+            }
+
+            let id = alloc_path(ctx.vm, &absolute);
+            Some(Ok(Some(id as u64)))
         }
 
-        ("java/nio/file/Path", "toRealPath") | ("java/nio/file/Path", "normalize") => {
+        ("java/nio/file/Path", "normalize") => {
             let this_id = ctx.this();
-            Some(Ok(Some(this_id as u64)))
+            let p = get_file_path(ctx.vm, this_id).unwrap_or_default();
+            let normalized = normalize_path_str(&p);
+            if normalized == p {
+                return Some(Ok(Some(this_id as u64)));
+            }
+
+            let id = alloc_path(ctx.vm, &normalized);
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/nio/file/Path", "toRealPath") => {
+            let this_id = ctx.this();
+            let p = get_file_path(ctx.vm, this_id).unwrap_or_default();
+            let options = match option_names(ctx, 1) {
+                Ok(options) => options,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let absolute = match absolutize_path_str(&p) {
+                Ok(absolute) => absolute,
+                Err(e) => return Some(Err(e)),
+            };
+
+            if has_option(&options, "NOFOLLOW_LINKS") {
+                if let Err(e) = std::fs::symlink_metadata(effective_path(&absolute)) {
+                    return Some(Err(map_fs_error(&p, &e)));
+                }
+
+                let real = match parent_path_str(&absolute) {
+                    Some(parent) => match std::fs::canonicalize(&parent) {
+                        Ok(parent) => {
+                            let parent = parent.to_string_lossy().into_owned();
+                            match file_name_str(&absolute) {
+                                Some(name) if !name.is_empty() => {
+                                    if parent.ends_with('/') { format!("{}{}", parent, name) } else { format!("{}/{}", parent, name) }
+                                }
+                                _ => parent,
+                            }
+                        }
+                        Err(e) => return Some(Err(map_fs_error(&p, &e))),
+                    },
+                    None => normalize_path_str(&absolute),
+                };
+
+                let id = alloc_path(ctx.vm, &real);
+                return Some(Ok(Some(id as u64)));
+            }
+
+            match std::fs::canonicalize(effective_path(&absolute)) {
+                Ok(real) => {
+                    let id = alloc_path(ctx.vm, &real.to_string_lossy());
+                    Some(Ok(Some(id as u64)))
+                }
+                Err(e) => Some(Err(map_fs_error(&p, &e))),
+            }
         }
 
         ("java/nio/file/Path", "getFileName") => {
             let this_id = ctx.this();
             let p = get_file_path(ctx.vm, this_id).unwrap_or_default();
-            let fname = Path::new(&p)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("");
-
-            let path_id = ctx.vm.heap.alloc_string(fname);
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            fields.insert("path".to_string(), path_id);
-
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/nio/file/Path;"),
-                fields: fields.into(),
-            });
-
-            Some(Ok(Some(id as u64)))
+            match file_name_str(&p) {
+                Some(name) => {
+                    let id = alloc_path(ctx.vm, &name);
+                    Some(Ok(Some(id as u64)))
+                }
+                None => Some(Ok(Some(0))),
+            }
         }
 
         ("java/nio/file/Path", "getParent") => {
             let this_id = ctx.this();
             let p = get_file_path(ctx.vm, this_id).unwrap_or_default();
-
-            if let Some(parent) = Path::new(&p).parent().and_then(|n| n.to_str()) {
-                let path_id = ctx.vm.heap.alloc_string(parent);
-                let mut fields = crate::fast_hash::FastHashMap::default();
-                fields.insert("path".to_string(), path_id);
-
-                let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                    class_name: crate::vm::intern_class_name("Ljava/nio/file/Path;"),
-                    fields: fields.into(),
-                });
-
-                Some(Ok(Some(id as u64)))
-            } else {
-                Some(Ok(Some(0)))
+            match parent_path_str(&p) {
+                Some(parent) => {
+                    let id = alloc_path(ctx.vm, &parent);
+                    Some(Ok(Some(id as u64)))
+                }
+                None => Some(Ok(Some(0))),
             }
         }
 
@@ -1565,26 +1798,20 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/nio/file/Path", "startsWith") | ("java/nio/file/Path", "endsWith") => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
-            let p = get_file_path(ctx.vm, this_id).unwrap_or_default();
-            let other = ctx
-                .vm
-                .heap
-                .get_string(other_id)
-                .map(|s| s.to_string())
-                .or_else(|| get_file_path(ctx.vm, other_id))
-                .unwrap_or_default();
-
-            if other.is_empty() {
-                return Some(Ok(Some(1)));
+            if other_id == 0 {
+                return Some(Err(npe()));
             }
 
+            let p = get_file_path(ctx.vm, this_id).unwrap_or_default();
+            let other = ctx.vm.heap.get_string(other_id).map(|s| s.to_string()).or_else(|| get_file_path(ctx.vm, other_id)).unwrap_or_default();
             let mine = path_elements(&p);
             let theirs = path_elements(&other);
+            let mine_rooted = p.starts_with('/');
             let other_rooted = other.starts_with('/');
             let result = if ctx.method == "startsWith" {
-                (!other_rooted || p.starts_with('/')) && theirs.len() <= mine.len() && mine[..theirs.len()] == theirs[..]
+                mine_rooted == other_rooted && theirs.len() <= mine.len() && mine[..theirs.len()] == theirs[..]
             } else if other_rooted {
-                p.starts_with('/') && mine == theirs
+                mine_rooted && mine == theirs
             } else {
                 theirs.len() <= mine.len() && mine[mine.len() - theirs.len()..] == theirs[..]
             };
@@ -1595,15 +1822,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/nio/file/Path", "resolve") => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
-            let base = get_file_path(ctx.vm, this_id).unwrap_or_default();
-            let other = ctx
-                .vm
-                .heap
-                .get_string(other_id)
-                .map(|s| s.to_string())
-                .or_else(|| get_file_path(ctx.vm, other_id))
-                .unwrap_or_default();
+            if other_id == 0 {
+                return Some(Err(npe()));
+            }
 
+            let base = get_file_path(ctx.vm, this_id).unwrap_or_default();
+            let other = ctx.vm.heap.get_string(other_id).map(|s| s.to_string()).or_else(|| get_file_path(ctx.vm, other_id)).unwrap_or_default();
             let resolved = if other.is_empty() {
                 base.clone()
             } else if other.starts_with('/') {
@@ -1620,46 +1844,52 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Ok(Some(this_id as u64)));
             }
 
-            let path_id = ctx.vm.heap.alloc_string(&resolved);
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            fields.insert("path".to_string(), path_id);
-
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/nio/file/Path;"),
-                fields: fields.into(),
-            });
-
+            let id = alloc_path(ctx.vm, &resolved);
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/nio/file/Files", "exists") => {
-            let path_id = ctx.this();
-            let p = get_file_path(ctx.vm, path_id).unwrap_or_default();
-            let exists = Path::new(&p).exists();
+        ("java/nio/file/Files", "exists")
+        | ("java/nio/file/Files", "notExists")
+        | ("java/nio/file/Files", "isRegularFile")
+        | ("java/nio/file/Files", "isDirectory")
+        | ("java/nio/file/Files", "isSymbolicLink") => {
+            let path_id = ctx.arg(0);
+            let p = match get_file_path(ctx.vm, path_id) {
+                Some(p) => p,
+                None => return Some(Err(npe())),
+            };
 
-            Some(Ok(Some(if exists { 1 } else { 0 })))
-        }
+            let options = match option_names(ctx, 1) {
+                Ok(options) => options,
+                Err(e) => return Some(Err(e)),
+            };
 
-        ("java/nio/file/Files", "isRegularFile") => {
-            let path_id = ctx.this();
-            let p = get_file_path(ctx.vm, path_id).unwrap_or_default();
-            let is_file = Path::new(&p).is_file();
+            let nofollow = has_option(&options, "NOFOLLOW_LINKS");
+            let metadata = if nofollow || ctx.method == "isSymbolicLink" {
+                std::fs::symlink_metadata(effective_path(&p))
+            } else {
+                std::fs::metadata(effective_path(&p))
+            };
 
-            Some(Ok(Some(if is_file { 1 } else { 0 })))
-        }
+            let result = match ctx.method {
+                "exists" => metadata.is_ok(),
+                "notExists" => metadata.is_err(),
+                "isRegularFile" => metadata.is_ok_and(|m| m.is_file()),
+                "isDirectory" => metadata.is_ok_and(|m| m.is_dir()),
+                _ => metadata.is_ok_and(|m| m.file_type().is_symlink()),
+            };
 
-        ("java/nio/file/Files", "isDirectory") => {
-            let path_id = ctx.this();
-            let p = get_file_path(ctx.vm, path_id).unwrap_or_default();
-            let is_dir = Path::new(&p).is_dir();
-
-            Some(Ok(Some(if is_dir { 1 } else { 0 })))
+            Some(Ok(Some(if result { 1 } else { 0 })))
         }
 
         ("java/nio/file/Files", "size") => {
-            let path_id = ctx.this();
-            let p = get_file_path(ctx.vm, path_id).unwrap_or_default();
-            match std::fs::metadata(&p) {
+            let path_id = ctx.arg(0);
+            let p = match get_file_path(ctx.vm, path_id) {
+                Some(p) => p,
+                None => return Some(Err(npe())),
+            };
+
+            match std::fs::metadata(effective_path(&p)) {
                 Ok(m) => Some(Ok(Some(m.len()))),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Err(format!("java.nio.file.NoSuchFileException: {}", p))),
                 Err(e) => Some(Err(format!("java.io.IOException: {}: {}", p, e))),
@@ -1667,9 +1897,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/nio/file/Files", "readAllBytes") => {
-            let path_id = ctx.this();
-            let p = get_file_path(ctx.vm, path_id).unwrap_or_default();
-            let bytes = match read_file_capped(&p) {
+            let path_id = ctx.arg(0);
+            let p = match get_file_path(ctx.vm, path_id) {
+                Some(p) => p,
+                None => return Some(Err(npe())),
+            };
+
+            let bytes = match read_file_capped(effective_path(&p)) {
                 Ok(b) => b,
                 Err(e) => return Some(Err(e)),
             };
@@ -1682,9 +1916,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/nio/file/Files", "newInputStream") => {
-            let path_id = ctx.this();
-            let p = get_file_path(ctx.vm, path_id).unwrap_or_default();
-            let bytes = match read_file_capped(&p) {
+            let path_id = ctx.arg(0);
+            let p = match get_file_path(ctx.vm, path_id) {
+                Some(p) => p,
+                None => return Some(Err(npe())),
+            };
+
+            let bytes = match read_file_capped(effective_path(&p)) {
                 Ok(b) => b,
                 Err(e) => return Some(Err(e)),
             };
@@ -1707,15 +1945,35 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/nio/file/Files", "readAllLines") => {
-            let path_id = ctx.this();
-            let p = get_file_path(ctx.vm, path_id).unwrap_or_default();
-            let bytes = match read_file_capped(&p) {
+            let path_id = ctx.arg(0);
+            let p = match get_file_path(ctx.vm, path_id) {
+                Some(p) => p,
+                None => return Some(Err(npe())),
+            };
+
+            if ctx.args.len() > 1 && ctx.arg(1) == 0 {
+                return Some(Err(npe()));
+            }
+
+            let bytes = match read_file_capped(effective_path(&p)) {
                 Ok(b) => b,
                 Err(e) => return Some(Err(e)),
             };
 
-            let charset_name = if ctx.args.len() > 1 { charset_name_of(ctx.vm, ctx.arg(1)) } else { String::new() };
-            let text = decode_text(&bytes, &charset_name);
+            let charset_name = if ctx.args.len() > 1 {
+                if ctx.arg(1) == 0 {
+                    return Some(Err(npe()));
+                }
+
+                charset_name_of(ctx.vm, ctx.arg(1))
+            } else {
+                "UTF-8".to_string()
+            };
+
+            let text = match decode_bytes(&bytes, &charset_name) {
+                Ok(text) => text,
+                Err(e) => return Some(Err(e)),
+            };
             let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
             let mut lines: Vec<&str> = normalized.split('\n').collect();
 
@@ -1739,70 +1997,87 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/nio/file/Files", "write") => {
-            let path_id = ctx.this();
-            let p = get_file_path(ctx.vm, path_id).unwrap_or_default();
+            let path_id = ctx.arg(0);
+            let p = match get_file_path(ctx.vm, path_id) {
+                Some(p) => p,
+                None => return Some(Err(npe())),
+            };
 
-            if p.is_empty() {
-                return Some(Err("java.nio.file.NoSuchFileException: ".to_string()));
+            let iterable = ctx.sig_has_param("Ljava/lang/Iterable;");
+            let options_index = if ctx.sig_has_param("Ljava/nio/charset/Charset;") { 3 } else { 2 };
+            let options = match option_names(ctx, options_index) {
+                Ok(options) => options,
+                Err(e) => return Some(Err(e)),
+            };
+
+            if has_option(&options, "READ") {
+                return Some(Err("java.lang.IllegalArgumentException: READ not allowed".to_string()));
             }
 
-            let append = ctx.args.iter().skip(2).any(|&a| options_append(ctx.vm, a));
-            if ctx.sig_has_param("Ljava/lang/Iterable;") {
-                let elems = iterable_elements(ctx.vm, ctx.arg(1));
-                let charset_name = if ctx.sig_has_param("Ljava/nio/Charset;") { charset_name_of(ctx.vm, ctx.arg(2)) } else { String::new() };
-                let mut text = String::new();
+            let data: Vec<u8> = if iterable {
+                let iterable_id = ctx.arg(1);
+                if iterable_id == 0 {
+                    return Some(Err(npe()));
+                }
 
+                let elems = iterable_elements(ctx.vm, iterable_id);
+                if elems.iter().any(|&eid| eid == 0) {
+                    return Some(Err(npe()));
+                }
+
+                let charset_name = if ctx.sig_has_param("Ljava/nio/charset/Charset;") {
+                    if ctx.arg(2) == 0 {
+                        return Some(Err(npe()));
+                    }
+
+                    charset_name_of(ctx.vm, ctx.arg(2))
+                } else {
+                    "UTF-8".to_string()
+                };
+
+                let mut text = String::new();
                 for &eid in &elems {
                     text.push_str(&element_text(ctx.vm, eid));
                     text.push('\n');
                 }
 
-                let data = if charset_name.to_ascii_uppercase().replace('-', "") == "ISO88591" {
-                    text.chars().map(|c| c as u32 as u8).collect::<Vec<u8>>()
-                } else {
-                    text.into_bytes()
-                };
-
-                let result = if append {
-                    use std::io::Write as _;
-                    std::fs::OpenOptions::new().create(true).append(true).open(&p).and_then(|mut f| f.write_all(&data))
-                } else {
-                    std::fs::write(&p, &data)
-                };
-
-                if let Err(e) = result {
-                    return Some(Err(format!("java.io.IOException: {}: {}", p, e)));
+                match encode_text(&text, &charset_name) {
+                    Ok(data) => data,
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
+                let bytes_id = ctx.arg(1);
+                if bytes_id == 0 {
+                    return Some(Err(npe()));
                 }
 
-                return Some(Ok(Some(path_id as u64)));
-            }
-
-            let bytes_id = ctx.arg(1);
-            let mut data: Vec<u8> = Vec::new();
-
-            if let Some(DalvikObject::Array {
-                data: ArrayData::Byte(bytes),
-                ..
-            }) = ctx.vm.heap.get(bytes_id)
-            {
-                data.extend(bytes.iter().map(|&b| b as u8));
-            } else if let Some(DalvikObject::Array {
-                data: ArrayData::Int(ints),
-                ..
-            }) = ctx.vm.heap.get(bytes_id)
-            {
-                data.extend(ints.iter().map(|&i| i as u8));
-            }
-
-            let result = if append {
-                use std::io::Write as _;
-                std::fs::OpenOptions::new().create(true).append(true).open(&p).and_then(|mut f| f.write_all(&data))
-            } else {
-                std::fs::write(&p, &data)
+                match ctx.vm.heap.get(bytes_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) => bytes.iter().map(|&b| b as u8).collect(),
+                    Some(DalvikObject::Array { data: ArrayData::Int(ints), .. }) => ints.iter().map(|&i| i as u8).collect(),
+                    _ => return Some(Err(npe())),
+                }
             };
 
-            if let Err(e) = result {
-                return Some(Err(format!("java.io.IOException: {}: {}", p, e)));
+            let append = has_option(&options, "APPEND");
+            let create_new = has_option(&options, "CREATE_NEW");
+            let create = options.is_empty() || has_option(&options, "CREATE");
+            let truncate = (options.is_empty() || has_option(&options, "TRUNCATE_EXISTING")) && !append && !create_new;
+            let opened = std::fs::OpenOptions::new()
+                .write(true)
+                .append(append)
+                .create(create && !create_new)
+                .create_new(create_new)
+                .truncate(truncate)
+                .open(effective_path(&p));
+
+            let mut file = match opened {
+                Ok(file) => file,
+                Err(e) => return Some(Err(map_fs_error(&p, &e))),
+            };
+
+            use std::io::Write as _;
+            if let Err(e) = file.write_all(&data) {
+                return Some(Err(map_fs_error(&p, &e)));
             }
 
             Some(Ok(Some(path_id as u64)))
@@ -1949,40 +2224,147 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/nio/file/Files", "copy") | ("java/nio/file/Files", "move") => {
+            if ctx.sig.is_some_and(|sig| sig.contains("Ljava/io/InputStream;") || sig.contains("Ljava/io/OutputStream;")) {
+                return None;
+            }
+
             let src_id = ctx.arg(0);
             let dst_id = ctx.arg(1);
             let src = match get_file_path(ctx.vm, src_id) {
                 Some(p) => p,
-                None => return Some(Err("java.lang.NullPointerException".to_string())),
+                None => return Some(Err(npe())),
             };
 
             let dst = match get_file_path(ctx.vm, dst_id) {
                 Some(p) => p,
-                None => return Some(Err("java.lang.NullPointerException".to_string())),
+                None => return Some(Err(npe())),
             };
 
-            if !Path::new(&src).exists() {
-                return Some(Err(format!("java.nio.file.NoSuchFileException: {}", src)));
+            let options = match option_names(ctx, 2) {
+                Ok(options) => options,
+                Err(e) => return Some(Err(e)),
+            };
+
+            if src == dst {
+                return Some(Ok(Some(dst_id as u64)));
             }
 
-            let replace = option_named(ctx, "REPLACE_EXISTING");
-            if Path::new(&dst).exists() && !replace {
-                return Some(Err(format!("java.nio.file.FileAlreadyExistsException: {}", dst)));
+            let replace = has_option(&options, "REPLACE_EXISTING");
+            let nofollow = ctx.method == "copy" && has_option(&options, "NOFOLLOW_LINKS");
+            let src_link = match std::fs::symlink_metadata(effective_path(&src)) {
+                Ok(metadata) => metadata,
+                Err(e) => return Some(Err(map_fs_error(&src, &e))),
+            };
+
+            let src_followed = std::fs::metadata(effective_path(&src));
+            if ctx.method == "copy" && !nofollow {
+                if let Err(e) = &src_followed {
+                    return Some(Err(map_fs_error(&src, e)));
+                }
             }
 
-            let result = if ctx.method == "copy" {
-                std::fs::copy(&src, &dst).map(|_| ())
-            } else {
-                if replace && Path::new(&dst).is_dir() && !Path::new(&dst).is_symlink() {
-                    std::fs::remove_dir(&dst).and_then(|_| std::fs::rename(&src, &dst))
-                } else {
-                    std::fs::rename(&src, &dst)
+            let same_file = {
+                let src_real = std::fs::canonicalize(effective_path(&src)).ok();
+                let dst_real = std::fs::canonicalize(effective_path(&dst)).ok();
+                match (src_real, dst_real) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => {
+                        use std::os::unix::fs::MetadataExt as _;
+                        match std::fs::symlink_metadata(effective_path(&dst)) {
+                            Ok(dst_link) => src_link.dev() == dst_link.dev() && src_link.ino() == dst_link.ino(),
+                            Err(_) => false,
+                        }
+                    }
                 }
             };
 
-            match result {
-                Ok(()) => Some(Ok(Some(dst_id as u64))),
-                Err(e) => Some(Err(format!("java.io.IOException: {}: {}", dst, e))),
+            if same_file {
+                return Some(Ok(Some(dst_id as u64)));
+            }
+
+            let dst_link = std::fs::symlink_metadata(effective_path(&dst)).ok();
+            if dst_link.is_some() && !replace {
+                return Some(Err(format!("java.nio.file.FileAlreadyExistsException: {}", dst)));
+            }
+
+            let remove_dst = |dst: &str| -> Result<(), String> {
+                let metadata = match std::fs::symlink_metadata(effective_path(dst)) {
+                    Ok(metadata) => metadata,
+                    Err(_) => return Ok(()),
+                };
+
+                let result = if metadata.is_dir() {
+                    std::fs::remove_dir(effective_path(dst))
+                } else {
+                    std::fs::remove_file(effective_path(dst))
+                };
+
+                result.map_err(|e| map_fs_error(dst, &e))
+            };
+
+            if ctx.method == "move" {
+                if dst_link.is_some() {
+                    if let Err(e) = remove_dst(&dst) {
+                        return Some(Err(e));
+                    }
+                }
+
+                return match std::fs::rename(effective_path(&src), effective_path(&dst)) {
+                    Ok(()) => Some(Ok(Some(dst_id as u64))),
+                    Err(e) => Some(Err(map_fs_error(&dst, &e))),
+                };
+            }
+
+            if nofollow && src_link.file_type().is_symlink() {
+                let target = match std::fs::read_link(effective_path(&src)) {
+                    Ok(target) => target,
+                    Err(e) => return Some(Err(map_fs_error(&src, &e))),
+                };
+
+                if dst_link.is_some() {
+                    if let Err(e) = remove_dst(&dst) {
+                        return Some(Err(e));
+                    }
+                }
+
+                return match std::os::unix::fs::symlink(&target, effective_path(&dst)) {
+                    Ok(()) => Some(Ok(Some(dst_id as u64))),
+                    Err(e) => Some(Err(map_fs_error(&dst, &e))),
+                };
+            }
+
+            let src_is_dir = src_followed.as_ref().is_ok_and(|m| m.is_dir());
+            if src_is_dir {
+                if let Some(metadata) = &dst_link {
+                    if metadata.is_dir() {
+                        let empty = std::fs::read_dir(effective_path(&dst)).is_ok_and(|mut entries| entries.next().is_none());
+                        if empty {
+                            return Some(Ok(Some(dst_id as u64)));
+                        }
+
+                        return Some(Err(format!("java.nio.file.DirectoryNotEmptyException: {}", dst)));
+                    }
+
+                    if let Err(e) = remove_dst(&dst) {
+                        return Some(Err(e));
+                    }
+                }
+
+                return match std::fs::create_dir(effective_path(&dst)) {
+                    Ok(()) => Some(Ok(Some(dst_id as u64))),
+                    Err(e) => Some(Err(map_fs_error(&dst, &e))),
+                };
+            }
+
+            if dst_link.is_some() {
+                if let Err(e) = remove_dst(&dst) {
+                    return Some(Err(e));
+                }
+            }
+
+            match std::fs::copy(effective_path(&src), effective_path(&dst)) {
+                Ok(_) => Some(Ok(Some(dst_id as u64))),
+                Err(e) => Some(Err(map_fs_error(&dst, &e))),
             }
         }
 
@@ -2042,23 +2424,31 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/nio/charset/Charset", "forName") => {
-            let name_id = ctx.this();
+            let name_id = ctx.arg(0);
             if name_id == 0 {
                 return Some(Err("java.lang.IllegalArgumentException".to_string()));
             }
 
-            let raw_name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
-            let name = raw_name.to_ascii_uppercase().replace('-', "");
-            if raw_name.is_empty() || !raw_name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'+')) {
-                return Some(Err(format!("java.nio.charset.IllegalCharsetNameException: {}", raw_name)));
+            let name = match ctx.vm.heap.get_string(name_id) {
+                Some(name) => name.to_string(),
+                None => return Some(Err(npe())),
+            };
+
+            let legal = !name.is_empty()
+                && name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+' | ':'));
+            if !legal {
+                return Some(Err(format!("java.nio.charset.IllegalCharsetNameException: {}", name)));
             }
 
-            if !matches!(name.as_str(), "UTF8" | "UTF16" | "UTF16BE" | "UTF16LE" | "UTF32" | "UTF32BE" | "UTF32LE" | "USASCII" | "ISO88591") {
-                return Some(Err(format!("java.nio.charset.UnsupportedCharsetException: {}", raw_name)));
-            }
+            let canonical = match canonical_charset(&name) {
+                Some(canonical) => canonical,
+                None => return Some(Err(format!("java.nio.charset.UnsupportedCharsetException: {}", name))),
+            };
 
+            let canonical_id = ctx.vm.heap.alloc_string(canonical);
             let mut f = crate::fast_hash::FastHashMap::default();
-            f.insert("name".to_string(), name_id);
+            f.insert("name".to_string(), canonical_id);
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/nio/charset/Charset;"),
@@ -2079,34 +2469,35 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/nio/charset/Charset", "decode") => {
+            let this_id = ctx.this();
             let buf_id = ctx.arg(1);
-            let (arr_id, pos, lim) = if let Some(DalvikObject::Instance { fields, .. }) =
-                ctx.vm.heap.get(buf_id)
-            {
-                let arr = fields.get("_array").copied().unwrap_or(0);
-                let p = fields.get("_position").copied().unwrap_or(0) as usize;
-                let l = fields.get("_limit").copied().unwrap_or(0) as usize;
+            if buf_id == 0 {
+                return Some(Err(npe()));
+            }
 
-                (arr, p, l)
-            } else {
-                (0, 0, 0)
+            let charset_name = charset_name_of(ctx.vm, this_id);
+            let state = match buf_state(ctx, buf_id) {
+                Some(state) => state,
+                None => return Some(Err(npe())),
             };
 
-            let bytes: Vec<u8> = match ctx.vm.heap.get(arr_id) {
-                Some(DalvikObject::Array {
-                    data: ArrayData::Byte(b),
-                    ..
-                }) => b
-                    .get(pos..lim.min(b.len()))
-                    .unwrap_or(&[])
-                    .iter()
-                    .map(|&x| x as u8)
-                    .collect(),
-                _ => vec![],
+            let bytes: Vec<u8> = match ctx.vm.heap.get(state.arr) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+                    let start = (state.offset + state.position) as usize;
+                    let end = (state.offset + state.limit) as usize;
+                    b.get(start..end.min(b.len())).unwrap_or(&[]).iter().map(|&x| x as u8).collect()
+                }
+                _ => Vec::new(),
             };
 
-            let s = String::from_utf8_lossy(&bytes);
-            let chars: Vec<u16> = s.encode_utf16().collect();
+            let text = match decode_bytes(&bytes, &charset_name) {
+                Ok(text) => text,
+                Err(e) => return Some(Err(e)),
+            };
+
+            set_buf_position(ctx, buf_id, state.limit);
+
+            let chars: Vec<u16> = text.encode_utf16().collect();
             let char_arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("C"),
                 data: ArrayData::Char(chars.clone()),
@@ -2149,5 +2540,77 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(0)))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buffer_checks_distinguish_underflow_overflow_and_index() {
+        assert!(check_relative(2, 4, 2, false).is_ok());
+        assert!(check_relative(3, 4, 2, false).unwrap_err().contains("BufferUnderflowException"));
+        assert!(check_relative(3, 4, 2, true).unwrap_err().contains("BufferOverflowException"));
+        assert_eq!(check_absolute(2, 4, 2).unwrap(), 2);
+        assert!(check_absolute(3, 4, 2).unwrap_err().contains("IndexOutOfBoundsException"));
+        assert!(check_absolute(-1, 4, 1).unwrap_err().contains("IndexOutOfBoundsException"));
+        assert!(check_array_bounds(1, 2, 3).is_ok());
+        assert!(check_array_bounds(2, 2, 3).is_err());
+        assert!(check_array_bounds(0, -1, 3).is_err());
+    }
+
+    #[test]
+    fn normalize_is_lexical() {
+        assert_eq!(normalize_path_str("a/./b/../c"), "a/c");
+        assert_eq!(normalize_path_str("../a/../../b"), "../../b");
+        assert_eq!(normalize_path_str("/../a//b/"), "/a/b");
+        assert_eq!(normalize_path_str("a/.."), "");
+        assert_eq!(normalize_path_str("."), "");
+        assert_eq!(normalize_path_str(""), "");
+        assert_eq!(normalize_path_str("/"), "/");
+    }
+
+    #[test]
+    fn parent_and_file_name_edges() {
+        assert_eq!(file_name_str("/"), None);
+        assert_eq!(parent_path_str("/"), None);
+        assert_eq!(file_name_str(""), Some(String::new()));
+        assert_eq!(parent_path_str(""), None);
+        assert_eq!(parent_path_str("a"), None);
+        assert_eq!(parent_path_str("/a"), Some("/".to_string()));
+        assert_eq!(parent_path_str("a/b/"), Some("a".to_string()));
+        assert_eq!(file_name_str("a/b/"), Some("b".to_string()));
+    }
+
+    #[test]
+    fn file_uri_keeps_root_and_decodes_percent() {
+        assert_eq!(uri_to_path_str("file:///a%20b/c").unwrap(), "/a b/c");
+        assert_eq!(uri_to_path_str("file:/a%20b").unwrap(), "/a b");
+        assert_eq!(uri_to_path_str("file://localhost/a").unwrap(), "/a");
+        assert!(uri_to_path_str("file://example.com/a").is_err());
+        assert!(uri_to_path_str("https://example.com/a").unwrap_err().contains("FileSystemNotFoundException"));
+        assert!(percent_decode("/a%zz").is_err());
+    }
+
+    #[test]
+    fn decode_supports_named_charsets_and_rejects_unknown() {
+        assert_eq!(decode_bytes(&[0x41, 0xe9], "ISO-8859-1").unwrap(), "A\u{e9}");
+        assert_eq!(decode_bytes(&[0x41, 0xe9], "US-ASCII").unwrap(), "A\u{fffd}");
+        assert_eq!(decode_bytes(&[0, 0x41, 0, 0xe9], "UTF-16BE").unwrap(), "A\u{e9}");
+        assert_eq!(decode_bytes(&[0x41, 0, 0xe9, 0], "UTF-16LE").unwrap(), "A\u{e9}");
+        assert_eq!(decode_bytes(&[0xff, 0xfe, 0x41, 0], "UTF-16").unwrap(), "A");
+        assert_eq!(decode_bytes(&[0x41], "UTF-16BE").unwrap(), "\u{fffd}");
+        assert!(decode_bytes(&[0x41], "x-no-such-charset").unwrap_err().contains("UnsupportedCharsetException"));
+        assert_eq!(canonical_charset("utf8"), Some("UTF-8"));
+        assert_eq!(encode_text("A\u{e9}", "US-ASCII").unwrap(), vec![0x41, b'?']);
+    }
+
+    #[test]
+    fn option_matching_ignores_underscores() {
+        let names = vec!["REPLACEEXISTING".to_string(), "NOFOLLOW_LINKS".to_string()];
+        assert!(has_option(&names, "REPLACE_EXISTING"));
+        assert!(has_option(&names, "NOFOLLOW_LINKS"));
+        assert!(!has_option(&names, "CREATE_NEW"));
     }
 }
