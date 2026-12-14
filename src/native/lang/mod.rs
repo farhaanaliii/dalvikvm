@@ -93,43 +93,8 @@ fn native_cloneable(clean: &str) -> bool {
 // mixes dex definitions with the native parent table, so a dex class
 // extending ArrayList or WeakReference is judged by the real chain.
 fn hierarchy_is_cloneable(vm: &Vm, clean: &str) -> bool {
-    let mut frontier = vec![clean.to_string()];
-    let mut seen: Vec<String> = Vec::new();
-    while let Some(cur) = frontier.pop() {
-        if cur == "java/lang/Cloneable" || native_cloneable(&cur) {
-            return true;
-        }
-
-        if seen.contains(&cur) || seen.len() > 128 {
-            continue;
-        }
-        seen.push(cur.clone());
-
-        let desc = format!("L{};", cur);
-        for dex in &vm.dex_files {
-            if let Some(def) = dex.find_class(&desc) {
-                if def.superclass_idx != u32::MAX {
-                    if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
-                        frontier.push(clean_class_name(super_name).to_string());
-                    }
-                }
-
-                for &iface_idx in &def.interfaces {
-                    if let Some(iface_name) = dex.get_type_name(iface_idx as u32) {
-                        frontier.push(clean_class_name(iface_name).to_string());
-                    }
-                }
-
-                break;
-            }
-        }
-
-        for parent in crate::native::common::native_parents(&cur) {
-            frontier.push(parent.to_string());
-        }
-    }
-
-    false
+    let walk = crate::native::common::HierarchyWalk { interfaces: true, native_parents: true, object_fallback: false, limit: Some(128), check_seen_first: false };
+    crate::native::common::walk_hierarchy(vm, clean, walk, |cur, _| cur == "java/lang/Cloneable" || native_cloneable(cur))
 }
 
 fn hierarchy_is_known(vm: &Vm, clean: &str) -> bool {
@@ -155,37 +120,18 @@ fn has_native_state_field(vm: &Vm, clean: &str, fields: &crate::vm::InstanceFiel
         return false;
     }
 
-    let mut frontier = vec![clean.to_string()];
-    let mut seen: Vec<String> = Vec::new();
-    while let Some(cur) = frontier.pop() {
-        if seen.contains(&cur) || seen.len() > 128 {
-            continue;
-        }
-        seen.push(cur.clone());
+    let walk = crate::native::common::HierarchyWalk { interfaces: false, native_parents: false, object_fallback: false, limit: Some(128), check_seen_first: true };
+    let guest_declared = crate::native::common::walk_hierarchy(vm, clean, walk, |_, dex_def| {
+        let Some((dex, def)) = dex_def else {
+            return false;
+        };
 
-        let desc = format!("L{};", cur);
-        for dex in &vm.dex_files {
-            if let Some(def) = dex.find_class(&desc) {
-                for f in def.instance_fields.iter().chain(def.static_fields.iter()) {
-                    if let Some((_, _, fname)) = dex.get_field(f.field_idx) {
-                        if present.contains(&fname) {
-                            return false;
-                        }
-                    }
-                }
+        def.instance_fields.iter().chain(def.static_fields.iter()).any(|f| {
+            matches!(dex.get_field(f.field_idx), Some((_, _, fname)) if present.contains(&fname))
+        })
+    });
 
-                if def.superclass_idx != u32::MAX {
-                    if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
-                        frontier.push(clean_class_name(super_name).to_string());
-                    }
-                }
-
-                break;
-            }
-        }
-    }
-
-    true
+    !guest_declared
 }
 
 fn dex_class_chain(vm: &Vm, class_desc: &str, declared_only: bool) -> Vec<String> {

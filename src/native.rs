@@ -286,48 +286,22 @@ fn receiver_belongs_to(vm: &Vm, receiver_id: u32, clean_class: &str) -> bool {
         || receiver_class == "java/lang/Class"
         || !common::native_parents(receiver_class).is_empty()
         || vm.dex_files.iter().any(|dex| dex.find_class(&receiver_desc).is_some());
-    let mut frontier: Vec<String> = vec![receiver_class.to_string()];
-    let mut seen: Vec<String> = Vec::new();
     let mut reached_object = false;
-    while let Some(cur) = frontier.pop() {
+    let walk = common::HierarchyWalk { interfaces: true, native_parents: true, object_fallback: true, limit: None, check_seen_first: false };
+    let found = common::walk_hierarchy(vm, receiver_class, walk, |cur, _| {
         if cur == clean_class {
             return true;
         }
 
-        if seen.contains(&cur) {
-            continue;
-        }
-
-        seen.push(cur.clone());
         if cur == "java/lang/Object" {
             reached_object = true;
-            continue;
         }
 
-        let desc = format!("L{};", cur);
-        for dex in &vm.dex_files {
-            if let Some(def) = dex.find_class(&desc) {
-                if def.superclass_idx != 0 && def.superclass_idx != u32::MAX {
-                    if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
-                        frontier.push(common::clean_class_name(super_name).to_string());
-                    }
-                } else {
-                    frontier.push("java/lang/Object".to_string());
-                }
+        false
+    });
 
-                for &iface_idx in &def.interfaces {
-                    if let Some(iface_name) = dex.get_type_name(iface_idx as u32) {
-                        frontier.push(common::clean_class_name(iface_name).to_string());
-                    }
-                }
-
-                break;
-            }
-        }
-
-        for parent in common::native_parents(&cur) {
-            frontier.push(parent.to_string());
-        }
+    if found {
+        return true;
     }
 
     !(known && reached_object) && (known || is_native_class(receiver_class))

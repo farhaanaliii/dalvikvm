@@ -458,6 +458,85 @@ pub(crate) fn native_parents(clean: &str) -> &'static [&'static str] {
     }
 }
 
+// One hierarchy walk for the callers that used to copy-paste the
+// frontier/seen/dex-superclass/interfaces/native-parents loop. The
+// options preserve each caller's exact semantics: whether interfaces
+// and the native parent table are followed, whether a dex class with
+// no superclass index falls back to Object, the seen-set cap, and
+// whether the visitor runs before or after the seen check (predicate
+// callers test every popped name, including repeats; the field caller
+// only tests first visits). The visitor returns true to stop the
+// walk; walk_hierarchy returns whether it stopped that way. Object is
+// visited but never expanded.
+pub(crate) struct HierarchyWalk {
+    pub interfaces: bool,
+    pub native_parents: bool,
+    pub object_fallback: bool,
+    pub limit: Option<usize>,
+    pub check_seen_first: bool,
+}
+
+pub(crate) fn walk_hierarchy(vm: &Vm, start: &str, walk: HierarchyWalk, mut visit: impl FnMut(&str, Option<(&crate::dex::DexFile, &crate::dex::ClassDef)>) -> bool) -> bool {
+    let mut frontier: Vec<String> = vec![start.to_string()];
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    while let Some(cur) = frontier.pop() {
+        let desc = format!("L{};", cur);
+        let dex_def = vm.dex_files.iter().find_map(|dex| dex.find_class(&desc).map(|def| (&**dex, def)));
+
+        if walk.check_seen_first {
+            if seen.contains(&cur) || walk.limit.map_or(false, |limit| seen.len() > limit) {
+                continue;
+            }
+
+            seen.insert(cur.clone());
+            if visit(&cur, dex_def) {
+                return true;
+            }
+        } else {
+            if visit(&cur, dex_def) {
+                return true;
+            }
+
+            if seen.contains(&cur) || walk.limit.map_or(false, |limit| seen.len() > limit) {
+                continue;
+            }
+
+            seen.insert(cur.clone());
+        }
+
+        if cur == "java/lang/Object" {
+            continue;
+        }
+
+        if let Some((dex, def)) = dex_def {
+            if walk.object_fallback && (def.superclass_idx == 0 || def.superclass_idx == u32::MAX) {
+                frontier.push("java/lang/Object".to_string());
+            } else if def.superclass_idx != u32::MAX {
+                if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                    frontier.push(clean_class_name(super_name).to_string());
+                }
+            }
+
+            if walk.interfaces {
+                for &iface_idx in &def.interfaces {
+                    if let Some(iface_name) = dex.get_type_name(iface_idx as u32) {
+                        frontier.push(clean_class_name(iface_name).to_string());
+                    }
+                }
+            }
+        }
+
+        if walk.native_parents {
+            for parent in native_parents(&cur) {
+                frontier.push(parent.to_string());
+            }
+        }
+    }
+
+    false
+}
+
 fn store_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
     if actual == target {
         return true;
@@ -473,50 +552,21 @@ fn store_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
         return true;
     }
 
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut frontier: Vec<String> = vec![clean_class_name(actual).to_string()];
     let mut reached_object = false;
-
-    while let Some(cur) = frontier.pop() {
+    let walk = HierarchyWalk { interfaces: true, native_parents: true, object_fallback: false, limit: None, check_seen_first: false };
+    let found = walk_hierarchy(vm, clean_class_name(actual), walk, |cur, _| {
         if cur == target_clean {
             return true;
         }
 
-        if !seen.insert(cur.clone()) {
-            continue;
-        }
-
         if cur == "java/lang/Object" {
             reached_object = true;
-            continue;
         }
 
-        let desc = format!("L{};", cur);
+        false
+    });
 
-        for dex in &vm.dex_files {
-            if let Some(def) = dex.find_class(&desc) {
-                if def.superclass_idx != u32::MAX {
-                    if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
-                        frontier.push(clean_class_name(super_name).to_string());
-                    }
-                }
-
-                for &iface_idx in &def.interfaces {
-                    if let Some(iface_name) = dex.get_type_name(iface_idx as u32) {
-                        frontier.push(clean_class_name(iface_name).to_string());
-                    }
-                }
-
-                break;
-            }
-        }
-
-        for parent in native_parents(&cur) {
-            frontier.push(parent.to_string());
-        }
-    }
-
-    !reached_object
+    found || !reached_object
 }
 
 fn array_elem_assignable(vm: &Vm, actual: &str, target: &str) -> bool {
