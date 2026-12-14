@@ -82,13 +82,14 @@ is an interpreter with no JIT, no oat files, and no agents, so these
 change nothing here:
   -Xint, -Xzygote, -ea, -da, -esa, -dsa, -Xrs, -Xnoquithandler,
   -Xcheckdexsum, -Xno-dex-file-fallback, -Xrelocate, -Xnorelocate,
-  -Xdex2oat, -Xnodex2oat, -Ximage-dex2oat, -Xnoimage-dex2oat,
-  -Xmethod-trace, and anything starting with -XX:, -Xgc:, -Xcheck:,
+  -Xdex2oat, -Xnodex2oat, -Xno-dex2oat, -Ximage-dex2oat,
+  -Xnoimage-dex2oat, -Xno-image-dex2oat, -Xmethod-trace, and
+  anything starting with -XX:, -Xgc:, -Xcheck:,
   -Xverify:, -Xdexopt:, -Xjniopts:, -Xusejit:, -Xjit, -Xcompiler:,
   -Xcompiler-option, -Ximage:, -Ximage-compiler-option, -Xpatchoat:,
   -Xplugin:, -Xexperimental:, -Xprofile:, -Xmethod-trace-file:,
   -Xmethod-trace-file-size:, -Xps-, -Xstacktracefile:, -Xjnitrace:,
-  -Xbootclasspath-locations:, -Xrunjdwp:, -agentlib:, -agentpath:
+  -Xbootclasspath-locations:, -Xrunjdwp:, -agent
 
 Examples:
   dalvikvm -cp classes.dex com.example.Main arg1 arg2
@@ -380,7 +381,7 @@ fn run() -> i32 {
         } else if let Some(ss) = arg.strip_prefix("-Xss") {
             match parse_size(ss) {
                 Some(bytes) if bytes > 0 => vm.max_stack_depth = (bytes / 1024).max(100),
-                _ => cli_error(&format!("{}: not a valid memory value, or not divisible by 1024", arg)),
+                _ => cli_error(&format!("{}: not a valid memory value", arg)),
             }
         } else if arg == "-Xcompiler-option" || arg == "-Ximage-compiler-option" {
             i += 1;

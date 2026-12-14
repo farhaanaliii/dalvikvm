@@ -10,7 +10,7 @@ A single Rust binary that executes dex bytecode on Windows and Linux, runs real 
 [![Rust](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](https://www.rust-lang.org)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey.svg)](#)
 [![Spec](https://img.shields.io/badge/spec-DEX%20035%20%7C%20037%20%7C%20038%20%7C%20039-brightgreen.svg)](#)
-[![Tests](https://img.shields.io/badge/tests-138%20passed%20%7C%200%20failed-success.svg)](#)
+[![Tests](https://img.shields.io/badge/tests-passing-success.svg)](#)
 [![Version](https://img.shields.io/badge/version-0.1.0-blue.svg)](#)
 
 </div>
@@ -175,10 +175,13 @@ These use the long `--` form so they can never collide with an original single-d
 | `--about` | Print version, target, build info, author, license, and source, then exit. |
 | `--profile` | Print runtime profile counters on exit: instructions, invocations, inline-cache hits, native calls, top opcodes. Same as `DALVIKVM_PROFILE=1`. |
 | `--report-unimplemented` | Report each unimplemented native method as it is first hit, plus a counted summary on exit. Same as `DALVIKVM_REPORT_UNIMPLEMENTED=1`. |
+| `--max-steps=<n>` | Abort guest execution after roughly `n` interpreter steps (checked every 1024 backward branches or invokes). Default is unlimited. For untrusted dex that might loop forever. |
+
+The `DALVIKVM_PROFILE` and `DALVIKVM_REPORT_UNIMPLEMENTED` environment toggles parse boolean values: unset, `0`, `false`, `no`, and `off` are off; `1`, `true`, or a bare empty value are on. Two debug toggles follow the same rule: `DALVIKVM_PRINT_EX` prints guest exceptions as they propagate, and `DALVIKVM_DEBUG_NPE` prints diagnostics for null-pointer failures.
 
 #### Accepted and ignored
 
-Android launch scripts pass options for a JIT, oat files, and agents. This VM is an interpreter with none of those, so the following are accepted and change nothing, instead of breaking the script: `-Xint`, `-Xzygote`, `-ea`, `-da`, `-esa`, `-dsa`, `-Xrs`, `-Xnoquithandler`, `-Xcheckdexsum`, `-Xno-dex-file-fallback`, `-Xrelocate`, `-Xnorelocate`, `-Xdex2oat`, `-Xnodex2oat`, `-Ximage-dex2oat`, `-Xnoimage-dex2oat`, `-Xmethod-trace`, and anything starting with `-XX:`, `-Xgc:`, `-Xcheck:`, `-Xverify:`, `-Xdexopt:`, `-Xjniopts:`, `-Xusejit:`, `-Xjit`, `-Xcompiler:`, `-Xcompiler-option`, `-Ximage:`, `-Ximage-compiler-option`, `-Xpatchoat:`, `-Xplugin:`, `-Xexperimental:`, `-Xprofile:`, `-Xmethod-trace-file:`, `-Xmethod-trace-file-size:`, `-Xps-`, `-Xstacktracefile:`, `-Xjnitrace:`, `-Xbootclasspath-locations:`, `-Xrunjdwp:`, `-agentlib:`, or `-agentpath:`.
+Android launch scripts pass options for a JIT, oat files, and agents. This VM is an interpreter with none of those, so the following are accepted and change nothing, instead of breaking the script: `-Xint`, `-Xzygote`, `-ea`, `-da`, `-esa`, `-dsa`, `-Xrs`, `-Xnoquithandler`, `-Xcheckdexsum`, `-Xno-dex-file-fallback`, `-Xrelocate`, `-Xnorelocate`, `-Xdex2oat`, `-Xnodex2oat`, `-Xno-dex2oat`, `-Ximage-dex2oat`, `-Xnoimage-dex2oat`, `-Xno-image-dex2oat`, `-Xmethod-trace`, and anything starting with `-XX:`, `-Xgc:`, `-Xcheck:`, `-Xverify:`, `-Xdexopt:`, `-Xjniopts:`, `-Xusejit:`, `-Xjit`, `-Xcompiler:`, `-Xcompiler-option`, `-Ximage:`, `-Ximage-compiler-option`, `-Xpatchoat:`, `-Xplugin:`, `-Xexperimental:`, `-Xprofile:`, `-Xmethod-trace-file:`, `-Xmethod-trace-file-size:`, `-Xps-`, `-Xstacktracefile:`, `-Xjnitrace:`, `-Xbootclasspath-locations:`, `-Xrunjdwp:`, or `-agent` (covering `-agentlib:` and `-agentpath:`).
 
 Anything else starting with a dash is `Unknown argument: <option>` and exit 1. That is deliberate: a typo should fail loudly, not run with different settings than asked.
 
@@ -227,7 +230,7 @@ The `examples/` directory shows the API end to end:
 
 ## JDK Parity & Verification
 
-dalvikvm maintains rigorous behavioral fidelity against the OpenJDK. The test suite includes 138 automated tests consisting of unit assertions, integration flows, and 48 end-to-end behavioral test programs that diff dalvikvm standard output directly against reference executions from the OpenJDK:
+dalvikvm maintains rigorous behavioral fidelity against the OpenJDK. The test suite includes more than 300 automated tests consisting of unit assertions, integration flows, security regression suites, and 48 end-to-end behavioral test programs that diff dalvikvm standard output directly against reference executions from the OpenJDK:
 
 ```bash
 cargo test --release --tests

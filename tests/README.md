@@ -44,7 +44,15 @@ interpreter path. That trade is acceptable for regression pins on specific
 natives - it is not where new behavioral coverage belongs, and a test that
 duplicates a behavior fixture should be deleted, not kept alongside it.
 
-### 3. `tests/vm_test.rs` and `tests/unimplemented_native_test.rs` - VM pins
+### 3. Security regression suites
+
+`tests/*_security.rs`, `tests/*sec_*.rs`, and `tests/esec_locks.rs`
+pin hostile-input behavior: forged method references, receiver and
+overload spoofing, malformed dex and archives, and resource limits.
+They are direct-call and VM-level tests like tiers 2 and 4, grouped
+by the attack surface they cover.
+
+### 4. `tests/vm_test.rs` and `tests/unimplemented_native_test.rs` - VM pins
 
 Small tests that pin VM-level decisions and bookkeeping: static-field name
 canonicalization, classpath splitting, exception formatting, the rule that

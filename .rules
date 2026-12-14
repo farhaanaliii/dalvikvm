@@ -60,7 +60,7 @@ accepted-and-ignored Android launch-script options (`-Xusejit:`,
 README CLI section and in `--help`). Do not remove an accepted flag
 just because it does nothing; scripts in the wild pass them. Own
 options use long form only (`--about`, `--profile`,
-`--report-unimplemented`) so they never collide with the original
+`--report-unimplemented`, `--max-steps=<n>`) so they never collide with the original
 single-dash space. Argument errors match the original: missing `-cp`
 value, bad heap size, unknown `-verbose:` tag, and unknown option all
 fail with a short message and usage, never silently. Help text is
@@ -96,9 +96,15 @@ src/native/          class-library natives, split by Java package:
   common.rs          shared helpers, object equality/hashing
   context.rs         NativeContext: argument access, return helpers
   fast.rs            FastNative: hot natives dispatched without a frame
-  lang/              java.lang: string, primitives, reflect, annotation
-  util/              java.util: collections, concurrent, zip, base64
-  io/  nio/  net/  math/  text/  security/
+  lang/              java.lang: string, primitives, reflect, annotation;
+                     registry.rs is the known-native-class table that
+                     gates Class.forName
+  util/              java.util: collections, concurrent.rs (executors,
+                     locks), zip.rs, base64.rs (Base64, logging)
+  io/                java.io; file.rs holds File and stream natives
+  nio/  net/  math/  text/
+  security/          java.security/javax.crypto; digest_state.rs holds
+                     streaming digest state
 src/threading.rs     guest threads: the GIL, register arenas, spawn/join
 src/crypto.rs        hash/cipher primitives behind java.security/javax.crypto
 src/embedded_texts.rs  embedded resource texts (timezone/locale data)
@@ -110,6 +116,9 @@ tests/native_fixes.rs        direct-call regression pins
 tests/vm_test.rs             VM-level pins
 tests/cli_test.rs            CLI help, version, and argument-error pins
 tests/unimplemented_native_test.rs  unimplemented-native bookkeeping
+tests/*_security.rs, tests/*sec_*.rs, tests/esec_locks.rs
+                     hostile-input regression suites (forged references,
+                     spoofed receivers/overloads, malformed inputs)
 scripts/regenerate_fixtures.py      fixture regeneration, authors only
 scripts/bump-version.py             version bump, syncs all repeats
 scripts/check-version.py            version consistency check, CI
