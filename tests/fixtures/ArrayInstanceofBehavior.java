@@ -16,5 +16,12 @@ public class ArrayInstanceofBehavior {
         System.out.println("byte class " + new byte[2].getClass().getName());
         System.out.println("string class " + new String[2].getClass().getName());
         System.out.println("class equal " + (new String[2].getClass() == String[].class));
+        char[][][][] deep = new char[2][3][4][];
+        deep[1][2][3] = new char[5];
+        Object deepObject = deep;
+        System.out.println("deep dims " + deep.length + " " + deep[0].length + " " + deep[0][0].length + " " + deep[1][2][3].length);
+        System.out.println("deep cast " + ((char[][][][]) deepObject).length + " " + (deepObject instanceof char[][][][]));
+        Object reflected = java.lang.reflect.Array.newInstance(char[].class, new int[] {2, 3});
+        System.out.println("reflect dims " + ((char[][][]) reflected).length + " " + ((char[][][]) reflected)[0].length + " " + (reflected instanceof char[][][]));
     }
 }

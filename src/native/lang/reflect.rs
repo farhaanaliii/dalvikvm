@@ -3,6 +3,35 @@ use crate::native::context::NativeContext;
 use crate::vm::{ArrayData, DalvikObject, Vm};
 use crate::native::common::clean_class_name;
 
+fn alloc_reflect_array(vm: &mut Vm, elem_type: &str, dims: &[i32]) -> u32 {
+    let length = dims[0] as usize;
+
+    if dims.len() == 1 {
+        let data = match elem_type {
+            "Z" => ArrayData::Boolean(vec![0; length]),
+            "B" => ArrayData::Byte(vec![0; length]),
+            "C" => ArrayData::Char(vec![0; length]),
+            "S" => ArrayData::Short(vec![0; length]),
+            "I" => ArrayData::Int(vec![0; length]),
+            "J" => ArrayData::Long(vec![0; length]),
+            "F" => ArrayData::Float(vec![0.0; length]),
+            "D" => ArrayData::Double(vec![0.0; length]),
+            _ => ArrayData::Object(vec![0; length]),
+        };
+
+        return vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name(elem_type), data });
+    }
+
+    let sub_elem_type = format!("{}{}", "[".repeat(dims.len() - 1), elem_type);
+    let mut slots = Vec::with_capacity(length);
+
+    for _ in 0..length {
+        slots.push(alloc_reflect_array(vm, elem_type, &dims[1..]));
+    }
+
+    vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name(&sub_elem_type), data: ArrayData::Object(slots) })
+}
+
 fn field_info(vm: &Vm, field_id: u32) -> (String, String, String, u32) {
     match vm.heap.get(field_id) {
         Some(DalvikObject::Instance { fields, .. }) => {
@@ -472,34 +501,50 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     match (clean, ctx.method) {
         ("java/lang/reflect/Array", "newInstance") => {
             let comp_type_id = ctx.arg(0);
-            let length = ctx.arg(1) as usize;
             let comp_type_name = match ctx.vm.heap.get(comp_type_id) {
                 Some(DalvikObject::Class(name)) => name.clone(),
-                _ => "Ljava/lang/Object;".to_string(),
+                _ => return Some(Err("java.lang.NullPointerException".to_string())),
             };
 
-            let elem_type = if comp_type_name.starts_with('[') || comp_type_name.starts_with('L') {
-                comp_type_name
+            let elem_type = match comp_type_name.as_str() {
+                "boolean" => "Z".to_string(),
+                "byte" => "B".to_string(),
+                "char" => "C".to_string(),
+                "short" => "S".to_string(),
+                "int" => "I".to_string(),
+                "long" => "J".to_string(),
+                "float" => "F".to_string(),
+                "double" => "D".to_string(),
+                _ if comp_type_name.starts_with('[') || comp_type_name.starts_with('L') || comp_type_name.len() == 1 => comp_type_name,
+                _ => format!("L{};", comp_type_name),
+            };
+
+            let multi_dim = ctx.sig.map(|sig| sig.contains("[I")).unwrap_or(false);
+            let dims: Vec<i32> = if multi_dim {
+                match ctx.vm.heap.get(ctx.arg(1)) {
+                    Some(DalvikObject::Array { data: ArrayData::Int(dims), .. }) => dims.clone(),
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                }
             } else {
-                format!("L{};", comp_type_name)
+                vec![ctx.arg(1) as i32]
             };
 
-            let data = match elem_type.as_str() {
-                "Z" | "boolean" => ArrayData::Boolean(vec![0; length]),
-                "B" | "byte" => ArrayData::Byte(vec![0; length]),
-                "C" | "char" => ArrayData::Char(vec![0; length]),
-                "S" | "short" => ArrayData::Short(vec![0; length]),
-                "I" | "int" => ArrayData::Int(vec![0; length]),
-                "J" | "long" => ArrayData::Long(vec![0; length]),
-                "F" | "float" => ArrayData::Float(vec![0.0; length]),
-                "D" | "double" => ArrayData::Double(vec![0.0; length]),
-                _ => ArrayData::Object(vec![0; length]),
-            };
+            if dims.is_empty() {
+                return Some(Err("java.lang.IllegalArgumentException".to_string()));
+            }
 
-            let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: crate::vm::intern_class_name(&elem_type),
-                data,
-            });
+            if let Some(negative) = dims.iter().find(|dim| **dim < 0) {
+                return Some(Err(format!("java.lang.NegativeArraySizeException: {}", negative)));
+            }
+
+            let total: Option<usize> = dims.iter().try_fold(1usize, |acc, dim| acc.checked_mul(*dim as usize));
+            if total.map_or(true, |total| total > ctx.vm.effective_max_heap_bytes() / 4) {
+                return Some(Err("java.lang.OutOfMemoryError: Java heap space".to_string()));
+            }
+
+            ctx.vm.gc_suppress += 1;
+            let arr_id = alloc_reflect_array(ctx.vm, &elem_type, &dims);
+            ctx.vm.gc_suppress -= 1;
 
             Some(ctx.ok_val(arr_id as u64))
         }
