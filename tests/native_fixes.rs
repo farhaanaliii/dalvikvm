@@ -4257,3 +4257,63 @@ fn string_hash_code_folds_utf16_units_for_supplementary_characters() {
     let hash = invoke_native(&mut vm, "java/lang/String", "hashCode", "I", Some("()I"), false, &[mixed]).unwrap().unwrap() as u32 as i32;
     assert_eq!(hash, expected);
 }
+
+#[test]
+fn zip_entry_time_round_trips_and_defaults_to_unset() {
+    let mut vm = Vm::new();
+    let name = vm.heap.alloc_string("entry.txt");
+    let entry = vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name("Ljava/util/zip/ZipEntry;"),
+        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+    });
+    invoke_native(&mut vm, "java/util/zip/ZipEntry", "<init>", "VL", Some("(Ljava/lang/String;)V"), false, &[entry, name]).unwrap();
+    let unset = invoke_native(&mut vm, "java/util/zip/ZipEntry", "getTime", "J", Some("()J"), false, &[entry]).unwrap().unwrap() as i64;
+    assert_eq!(unset, -1);
+
+    let stamp: i64 = 1_700_000_000_123;
+    invoke_native(&mut vm, "java/util/zip/ZipEntry", "setTime", "VJ", Some("(J)V"), false, &[entry, stamp as u64 as u32, (stamp as u64 >> 32) as u32]).unwrap();
+    let got = invoke_native(&mut vm, "java/util/zip/ZipEntry", "getTime", "J", Some("()J"), false, &[entry]).unwrap().unwrap() as i64;
+    assert_eq!(got, stamp);
+}
+
+#[test]
+fn executor_shutdown_state_is_real() {
+    let mut vm = Vm::new();
+    let executor = invoke_native(&mut vm, "java/util/concurrent/Executors", "newSingleThreadExecutor", "L", None, true, &[]).unwrap().unwrap() as u32;
+    let call = |vm: &mut Vm, method: &str, shorty: &str| invoke_native(vm, "java/util/concurrent/ExecutorService", method, shorty, None, false, &[executor]);
+    assert_eq!(call(&mut vm, "isShutdown", "Z").unwrap(), Some(0));
+    assert_eq!(call(&mut vm, "isTerminated", "Z").unwrap(), Some(0));
+    assert_eq!(invoke_native(&mut vm, "java/util/concurrent/ExecutorService", "awaitTermination", "ZJL", None, false, &[executor, 1, 0, 0]).unwrap(), Some(0));
+
+    call(&mut vm, "shutdown", "V").unwrap();
+    assert_eq!(call(&mut vm, "isShutdown", "Z").unwrap(), Some(1));
+    assert_eq!(call(&mut vm, "isTerminated", "Z").unwrap(), Some(1));
+    assert_eq!(invoke_native(&mut vm, "java/util/concurrent/ExecutorService", "awaitTermination", "ZJL", None, false, &[executor, 1, 0, 0]).unwrap(), Some(1));
+
+    let task = vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name("Ljava/lang/Object;"),
+        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+    });
+    let rejected = invoke_native(&mut vm, "java/util/concurrent/ExecutorService", "execute", "VL", Some("(Ljava/lang/Runnable;)V"), false, &[executor, task]);
+    assert!(rejected.unwrap_err().starts_with("java.util.concurrent.RejectedExecutionException"), "execute after shutdown must reject");
+
+    let pending = call(&mut vm, "shutdownNow", "L").unwrap().unwrap() as u32;
+    assert_ne!(pending, 0);
+    assert_eq!(invoke_native(&mut vm, "java/util/ArrayList", "size", "I", Some("()I"), false, &[pending]).unwrap(), Some(0));
+}
+
+#[test]
+fn thread_context_class_loader_is_stable_and_settable() {
+    let mut vm = Vm::new();
+    let thread = vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name("Ljava/lang/Thread;"),
+        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+    });
+    let first = invoke_native(&mut vm, "java/lang/Thread", "getContextClassLoader", "L", Some("()Ljava/lang/ClassLoader;"), false, &[thread]).unwrap().unwrap();
+    let second = invoke_native(&mut vm, "java/lang/Thread", "getContextClassLoader", "L", Some("()Ljava/lang/ClassLoader;"), false, &[thread]).unwrap().unwrap();
+    assert_eq!(first, second);
+    assert_ne!(first, 0);
+
+    invoke_native(&mut vm, "java/lang/Thread", "setContextClassLoader", "VL", Some("(Ljava/lang/ClassLoader;)V"), false, &[thread, 0]).unwrap();
+    assert_eq!(invoke_native(&mut vm, "java/lang/Thread", "getContextClassLoader", "L", Some("()Ljava/lang/ClassLoader;"), false, &[thread]).unwrap(), Some(0));
+}

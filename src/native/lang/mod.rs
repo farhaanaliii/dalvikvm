@@ -2097,15 +2097,34 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         }
 
         ("java/lang/Thread", "getContextClassLoader") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                if let Some(&loader_id) = fields.get("contextClassLoader") {
+                    return Some(ctx.ok_val(loader_id as u64));
+                }
+            }
+
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/ClassLoader;"),
                 fields: crate::fast_hash::FastHashMap::default().into(),
             });
 
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("contextClassLoader".to_string(), id);
+            }
+
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/Thread", "setContextClassLoader") => Some(ctx.ok_void()),
+        ("java/lang/Thread", "setContextClassLoader") => {
+            let this_id = ctx.this();
+            let loader_id = ctx.arg(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("contextClassLoader".to_string(), loader_id);
+            }
+
+            Some(ctx.ok_void())
+        }
 
         ("java/lang/Thread", "sleep") => {
             let (millis, nanos) = if ctx.args.len() <= 1 {

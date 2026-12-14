@@ -68,6 +68,20 @@ fn thread_list(ctx: &mut NativeContext, thread_ids: &[u32]) -> u64 {
     id as u64
 }
 
+fn executor_is_shutdown(ctx: &NativeContext) -> bool {
+    match ctx.vm.heap.get(ctx.this()) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("_shutdown").copied().unwrap_or(0) != 0,
+        _ => false,
+    }
+}
+
+fn executor_mark_shutdown(ctx: &mut NativeContext) {
+    let this_id = ctx.this();
+    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+        fields.insert("_shutdown".to_string(), 1);
+    }
+}
+
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     match (ctx.class, ctx.method) {
         ("java/util/concurrent/atomic/AtomicInteger", "<init>") => {
@@ -562,6 +576,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/AbstractExecutorService", "execute")
         | ("java/util/concurrent/ThreadPoolExecutor", "execute")
         | ("java/util/concurrent/ScheduledThreadPoolExecutor", "execute") => {
+            if executor_is_shutdown(ctx) {
+                return Some(Err("java.util.concurrent.RejectedExecutionException: executor is shut down".to_string()));
+            }
+
             let task_id = ctx.arg(1);
             if task_id != 0 {
                 if let Err(e) = invoke_instance_method(ctx.vm, task_id, "run", &[]) {
@@ -576,6 +594,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/AbstractExecutorService", "submit")
         | ("java/util/concurrent/ThreadPoolExecutor", "submit")
         | ("java/util/concurrent/ScheduledThreadPoolExecutor", "submit") => {
+            if executor_is_shutdown(ctx) {
+                return Some(Err("java.util.concurrent.RejectedExecutionException: executor is shut down".to_string()));
+            }
+
             let task_id = ctx.arg(1);
             let is_callable = ctx.sig.map_or(false, |s| s.contains("Callable"));
             let result = if is_callable {
@@ -606,19 +628,36 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/concurrent/ExecutorService", "shutdown")
-        | ("java/util/concurrent/ExecutorService", "shutdownNow")
         | ("java/util/concurrent/AbstractExecutorService", "shutdown")
-        | ("java/util/concurrent/AbstractExecutorService", "shutdownNow")
         | ("java/util/concurrent/ThreadPoolExecutor", "shutdown")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "shutdown") => {
+            executor_mark_shutdown(ctx);
+            Some(Ok(None))
+        }
+
+        ("java/util/concurrent/ExecutorService", "shutdownNow")
+        | ("java/util/concurrent/AbstractExecutorService", "shutdownNow")
         | ("java/util/concurrent/ThreadPoolExecutor", "shutdownNow")
-        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "shutdown")
-        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "shutdownNow") => Some(Ok(None)),
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "shutdownNow") => {
+            executor_mark_shutdown(ctx);
+            // Tasks run synchronously on submit, so nothing is ever
+            // queued and the not-commenced list is always empty.
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
+                fields: crate::fast_hash::FastHashMap::default().into(),
+            });
+
+            Some(Ok(Some(id as u64)))
+        }
 
         ("java/util/concurrent/ExecutorService", "awaitTermination")
         | ("java/util/concurrent/AbstractExecutorService", "awaitTermination")
         | ("java/util/concurrent/ThreadPoolExecutor", "awaitTermination")
         | ("java/util/concurrent/ScheduledThreadPoolExecutor", "awaitTermination") => {
-            Some(Ok(Some(1)))
+            // Synchronous execution leaves no pending tasks, so a shut
+            // down executor is already terminated; one that was never
+            // shut down reports false instead of blocking.
+            Some(Ok(Some(if executor_is_shutdown(ctx) { 1 } else { 0 })))
         }
 
         ("java/util/concurrent/ExecutorService", "isShutdown")
@@ -629,7 +668,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/AbstractExecutorService", "isTerminated")
         | ("java/util/concurrent/ThreadPoolExecutor", "isTerminated")
         | ("java/util/concurrent/ScheduledThreadPoolExecutor", "isTerminated") => {
-            Some(Ok(Some(1)))
+            Some(Ok(Some(if executor_is_shutdown(ctx) { 1 } else { 0 })))
         }
 
         ("java/util/concurrent/ThreadPoolExecutor$CallerRunsPolicy", "rejectedExecution")

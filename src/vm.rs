@@ -3030,6 +3030,7 @@ pub struct ZipEntryMeta {
     pub(crate) method: u16,
     pub(crate) comp_size: u64,
     pub(crate) size: u64,
+    pub(crate) mod_time_ms: i64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -3054,6 +3055,10 @@ impl ZipEntryMeta {
     pub fn local_offset(&self) -> u64 {
         self.local_offset
     }
+
+    pub fn mod_time_ms(&self) -> i64 {
+        self.mod_time_ms
+    }
 }
 
 impl ZipDir {
@@ -3064,6 +3069,26 @@ impl ZipDir {
     pub fn entries(&self) -> &FastHashMap<String, ZipEntryMeta> {
         &self.entries
     }
+}
+
+// ZIP stores entry timestamps as DOS date/time in local time with
+// two-second resolution. Convert through the local timezone the way
+// java.util.zip.ZipEntry.getTime does; an unset or invalid DOS stamp
+// is -1, matching the Java unset value.
+fn dos_datetime_to_epoch_ms(dos_date: u16, dos_time: u16) -> i64 {
+    use chrono::TimeZone as _;
+
+    let day = (dos_date & 0x1f) as u32;
+    let month = ((dos_date >> 5) & 0x0f) as u32;
+    let year = ((dos_date >> 9) & 0x7f) as i32 + 1980;
+    let second = ((dos_time & 0x1f) as u32) * 2;
+    let minute = ((dos_time >> 5) & 0x3f) as u32;
+    let hour = ((dos_time >> 11) & 0x1f) as u32;
+    let Some(naive) = chrono::NaiveDate::from_ymd_opt(year, month, day).and_then(|date| date.and_hms_opt(hour, minute, second)) else {
+        return -1;
+    };
+
+    chrono::Local.from_local_datetime(&naive).earliest().map(|dt| dt.timestamp_millis()).unwrap_or(-1)
 }
 
 pub fn parse_zip_dir(bytes: &[u8]) -> Option<ZipDir> {
@@ -3126,6 +3151,7 @@ pub fn parse_zip_dir(bytes: &[u8]) -> Option<ZipDir> {
         }
 
         let method = rd16(bytes, p + 10);
+        let mod_time_ms = dos_datetime_to_epoch_ms(rd16(bytes, p + 14), rd16(bytes, p + 12));
         let mut comp_size = rd32(bytes, p + 20) as u64;
         let mut size = rd32(bytes, p + 24) as u64;
         let name_len = rd16(bytes, p + 28) as usize;
@@ -3173,7 +3199,7 @@ pub fn parse_zip_dir(bytes: &[u8]) -> Option<ZipDir> {
         }
 
         dir.order.push(name.clone());
-        dir.entries.insert(name, ZipEntryMeta { local_offset, method, comp_size, size });
+        dir.entries.insert(name, ZipEntryMeta { local_offset, method, comp_size, size, mod_time_ms });
         p = name_start + name_len + extra_len + comment_len;
     }
 
@@ -6107,10 +6133,10 @@ impl Vm {
         parsed
     }
 
-    pub fn zip_entry_meta(&mut self, path: &str, name: &str) -> Option<(bool, u64)> {
+    pub fn zip_entry_meta(&mut self, path: &str, name: &str) -> Option<(bool, u64, i64)> {
         let dir = self.get_zip_dir(path)?;
         let meta = dir.entries.get(name)?;
-        Some((name.ends_with('/'), meta.size))
+        Some((name.ends_with('/'), meta.size, meta.mod_time_ms))
     }
 
     pub fn zip_names(&mut self, path: &str) -> Option<Vec<String>> {
