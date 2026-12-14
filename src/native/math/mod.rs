@@ -634,6 +634,13 @@ fn rounding_mode_of(vm: &Vm, mode_id: u32) -> i32 {
     }
 }
 
+// JDK: precision + roundingMode.hashCode() * 59. Enum hashCode is the
+// identity hash, which in this VM is the heap id of the enum singleton,
+// so equal MathContexts (same precision, same RoundingMode) hash equal.
+fn math_context_hash_code(precision: i32, rounding_mode_id: u32) -> i32 {
+    precision.wrapping_add((rounding_mode_id as i32).wrapping_mul(59))
+}
+
 fn math_context_of(vm: &Vm, mc_id: u32) -> (i32, i32) {
     match vm.heap.get(mc_id) {
         Some(DalvikObject::Instance { fields, .. }) => {
@@ -2043,6 +2050,19 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(if a == b { 1 } else { 0 })))
         }
 
+        ("java/math/MathContext", "hashCode") => {
+            let (precision, mode_id) = match ctx.vm.heap.get(ctx.this()) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let precision = fields.get("precision").copied().unwrap_or(0) as i32;
+                    let mode_id = fields.get("roundingMode").copied().unwrap_or(0);
+                    (precision, mode_id)
+                }
+                _ => (0, 0),
+            };
+            let hash = math_context_hash_code(precision, mode_id);
+            Some(Ok(Some(hash as u32 as u64)))
+        }
+
         _ => None,
     }
 }
@@ -2125,4 +2145,28 @@ fn exact_decimal_int(unscaled: &BigInt, scale: i32, min: BigInt, max: BigInt) ->
     }
 
     Ok(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::math_context_hash_code;
+
+    #[test]
+    fn math_context_hash_code_matches_jdk_formula() {
+        assert_eq!(math_context_hash_code(0, 0), 0);
+        assert_eq!(math_context_hash_code(7, 10), 7 + 10 * 59);
+        assert_eq!(math_context_hash_code(34, 3), 34 + 3 * 59);
+    }
+
+    #[test]
+    fn math_context_hash_code_equal_inputs_hash_equal() {
+        assert_eq!(math_context_hash_code(16, 42), math_context_hash_code(16, 42));
+        assert_ne!(math_context_hash_code(16, 42), math_context_hash_code(16, 43));
+        assert_ne!(math_context_hash_code(16, 42), math_context_hash_code(17, 42));
+    }
+
+    #[test]
+    fn math_context_hash_code_wraps_like_java_int() {
+        assert_eq!(math_context_hash_code(i32::MAX, u32::MAX), i32::MAX.wrapping_add(-59));
+    }
 }

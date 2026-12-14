@@ -336,7 +336,6 @@ FastNative shortcut for hot calls.
   - Regex backreferences and lookarounds are unimplemented (the engine
     is finite-automaton based). Programs using them must fail visibly,
     not match wrongly.
-  - `MathContext.hashCode()` is unimplemented.
   - `HashMap` iteration order is insertion order; the Java spec does not
     specify an order, but tests must not depend on JDK bucket order.
 - Numeric behavior matches the JDK where observable: float/double

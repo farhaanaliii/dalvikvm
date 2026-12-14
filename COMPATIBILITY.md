@@ -46,7 +46,6 @@ Plenty of methods have never been exercised by a real program yet.
 - Regex backreferences and lookarounds do not work. The engine is a
   finite automaton, so patterns using them fail visibly instead of
   matching wrong.
-- `MathContext.hashCode()` is not implemented.
 - `HashMap` iterates in insertion order. The Java spec does not
   define an order, but it can differ from what a JDK prints.
 - No JIT, and bytecode runs one thread at a time. Correctness first,
