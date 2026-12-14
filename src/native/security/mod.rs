@@ -2151,6 +2151,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/security/Provider", "<init>") => Some(Ok(None)),
         ("java/security/Provider", "put")
+        | ("java/security/Provider", "putAll")
         | ("java/security/Provider", "get")
         | ("java/security/Provider", "getOrDefault")
         | ("java/security/Provider", "containsKey")

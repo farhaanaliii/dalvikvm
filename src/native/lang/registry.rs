@@ -30,6 +30,8 @@ static KNOWN_NATIVE_CLASSES: &[&str] = &[
     "java/io/FileReader",
     "java/io/FileWriter",
     "java/io/FilenameFilter",
+    "java/io/FilterInputStream",
+    "java/io/FilterOutputStream",
     "java/io/Flushable",
     "java/io/IOException",
     "java/io/InputStream",

@@ -422,3 +422,112 @@ fn vmsec_string_value_cycle_terminates() {
     let dst = vm.heap.alloc_string("dst");
     assert!(!vm.heap.append_to_string(dst, a));
 }
+
+fn source_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            source_files(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+fn quoted_strings(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('"') {
+        rest = &rest[start + 1..];
+        let Some(end) = rest.find('"') else { break };
+        out.push(rest[..end].to_string());
+        rest = &rest[end + 1..];
+    }
+    out
+}
+
+fn handler_route(path: &std::path::Path) -> Option<u8> {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let marker = "src/native/";
+    let rel = &text[text.find(marker)? + marker.len()..];
+    let top = rel.split('/').next()?;
+    match top {
+        "lang" | "lang.rs" => Some(1),
+        "util" | "util.rs" => Some(2),
+        "io" | "io.rs" => Some(3),
+        "nio" | "nio.rs" => Some(4),
+        "security" | "security.rs" => Some(5),
+        "net" | "net.rs" => Some(6),
+        "text" | "text.rs" => Some(7),
+        "math" | "math.rs" => Some(8),
+        _ => None,
+    }
+}
+
+#[test]
+fn native_handler_arms_are_reachable_through_the_route_table() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    source_files(&root.join("src/native"), &mut files);
+    let texts: Vec<(std::path::PathBuf, String)> = files.iter().map(|path| (path.clone(), std::fs::read_to_string(path).unwrap())).collect();
+    let native_rs = std::fs::read_to_string(root.join("src/native.rs")).unwrap();
+    let mut unreachable = Vec::new();
+
+    for (path, text) in &texts {
+        let Some(file_route) = handler_route(path) else { continue };
+        let strings = quoted_strings(text);
+        for pair in strings.windows(2) {
+            let (class, method) = (&pair[0], &pair[1]);
+            if !class.contains('/') || !class.chars().next().is_some_and(|c| c.is_ascii_lowercase()) {
+                continue;
+            }
+            if method.contains('/') || method.contains(' ') || method.is_empty() {
+                continue;
+            }
+            // Only match-arm shaped pairs: the class literal is directly
+            // followed by the method literal in the source text.
+            let arm = format!("(\"{}\", \"{}\")", class, method);
+            if !text.contains(&arm) {
+                continue;
+            }
+            let route = dalvikvm::native::native_route(class) & 0x0f;
+            if route == file_route {
+                continue;
+            }
+            // Cross-handler arms are reachable only when the routed
+            // handler delegates the same pair, or native.rs routes the
+            // class to this handler explicitly (java/lang/Iterable).
+            let delegated = texts.iter().any(|(other_path, other_text)| handler_route(other_path) == Some(route) && other_text.contains(&arm));
+            let explicit = native_rs.contains(&format!("\"{}\"", class));
+            if !delegated && !explicit {
+                unreachable.push(format!("{} {}.{} routes to {} but is implemented in {}", path.display(), class, method, route, file_route));
+            }
+        }
+    }
+
+    assert!(unreachable.is_empty(), "unreachable native arms:\n{}", unreachable.join("\n"));
+}
+
+#[test]
+fn native_registry_and_parent_tables_agree() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let registry = std::fs::read_to_string(root.join("src/native/lang/registry.rs")).unwrap();
+    let start = registry.find("KNOWN_NATIVE_CLASSES").unwrap();
+    let names: Vec<String> = quoted_strings(&registry[start..]).into_iter().filter(|name| name.contains('/')).collect();
+    let mut sorted = names.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(names, sorted, "registry must stay sorted and duplicate-free for binary search");
+    for name in &names {
+        assert_ne!(dalvikvm::native::native_route(name) & 0x0f, 0, "registry class {name} has no native route");
+    }
+
+    let common = std::fs::read_to_string(root.join("src/native/common.rs")).unwrap();
+    let parents_start = common.find("pub(crate) fn native_parents").unwrap();
+    let parents_end = common[parents_start..].find("// One hierarchy walk").unwrap() + parents_start;
+    for name in quoted_strings(&common[parents_start..parents_end]) {
+        if name.contains('/') {
+            assert!(names.binary_search(&name).is_ok(), "native_parents names {name}, which is missing from the registry");
+        }
+    }
+}

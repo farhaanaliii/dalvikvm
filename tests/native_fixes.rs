@@ -4204,3 +4204,24 @@ fn sec_digest_clone_and_reset_mid_stream() {
         assert_eq!(sec_digest_finish(&mut vm, digest), sec_hex(abc), "{algo} reuse after reset");
     }
 }
+
+#[test]
+fn provider_put_all_is_routed_to_map_implementation() {
+    let mut vm = Vm::new();
+    let provider = vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name("Ljava/security/Provider;"),
+        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+    });
+    let source = vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name("Ljava/util/HashMap;"),
+        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+    });
+    let key = vm.heap.alloc_string("alpha");
+    let value = vm.heap.alloc_string("one");
+    invoke_native(&mut vm, "java/util/HashMap", "put", "LLL", None, false, &[source, key, value]).unwrap();
+
+    invoke_native(&mut vm, "java/security/Provider", "putAll", "VL", Some("(Ljava/util/Map;)V"), false, &[provider, source]).unwrap();
+    let got = invoke_native(&mut vm, "java/security/Provider", "get", "LL", Some("(Ljava/lang/Object;)Ljava/lang/Object;"), false, &[provider, key]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(got), Some("one"));
+    assert!(vm.unimplemented_natives.is_empty());
+}
