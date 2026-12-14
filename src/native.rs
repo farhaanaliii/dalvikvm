@@ -252,6 +252,43 @@ fn sensitive_overload(clean_class: &str, method_name: &str) -> Option<(bool, &'s
 }
 
 fn receiver_belongs_to(vm: &Vm, receiver_id: u32, clean_class: &str) -> bool {
+    let receiver_class: &str = match vm.heap.get(receiver_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => common::clean_class_name(class_name),
+        Some(DalvikObject::String(_)) => "java/lang/String",
+        Some(DalvikObject::Class(_)) => "java/lang/Class",
+        _ => return receiver_belongs_uncached(vm, receiver_id, clean_class),
+    };
+
+    if receiver_class == clean_class || clean_class == "java/lang/Object" {
+        return true;
+    }
+
+    let key_hash = {
+        use std::hash::Hasher;
+        let mut hasher = crate::fast_hash::FxHasher::default();
+        hasher.write(receiver_class.as_bytes());
+        hasher.write_u8(0);
+        hasher.write(clean_class.as_bytes());
+        hasher.finish()
+    };
+    if let Ok(cache) = vm.receiver_belongs_cache.try_borrow() {
+        if let Some(entries) = cache.get(&key_hash) {
+            for entry in entries {
+                if entry.0 == receiver_class && entry.1 == clean_class {
+                    return entry.2;
+                }
+            }
+        }
+    }
+
+    let result = receiver_belongs_uncached(vm, receiver_id, clean_class);
+    if let Ok(mut cache) = vm.receiver_belongs_cache.try_borrow_mut() {
+        cache.entry(key_hash).or_default().push((receiver_class.to_string(), clean_class.to_string(), result));
+    }
+    result
+}
+
+fn receiver_belongs_uncached(vm: &Vm, receiver_id: u32, clean_class: &str) -> bool {
     if clean_class == "java/lang/Object" {
         return true;
     }
@@ -418,7 +455,9 @@ pub fn invoke_native_handled(
     sub: u8,
 ) -> Result<Option<u64>, String> {
     let clean_class = common::clean_class_name(class_name);
-    if !is_static {
+    // With a signature, validate_dispatch performs the stricter
+    // receiver check below; running both walks the hierarchy twice.
+    if sig.is_none() && !is_static {
         let receiver_id = args.first().copied().unwrap_or(0);
         if receiver_id != 0 && !receiver_matches_native_class(vm, clean_class, receiver_id) {
             return Err(format!("java.lang.IncompatibleClassChangeError: receiver is not a {}", clean_class.replace('/', ".")));

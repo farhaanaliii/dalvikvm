@@ -3386,6 +3386,7 @@ pub struct Vm {
     pub(crate) callback_cache: FastHashMap<u64, Vec<CallbackEntry>>,
     pub(crate) callback_direct: Vec<Option<CallbackEntry>>,
     pub(crate) type_compat_cache: std::cell::RefCell<FastHashMap<u64, Vec<(String, String, bool)>>>,
+    pub(crate) receiver_belongs_cache: std::cell::RefCell<FastHashMap<u64, Vec<(String, String, bool)>>>,
     pub open_files: FastHashMap<u32, std::fs::File>,
     pub(crate) interned_strings: FastHashMap<u64, ObjectId>,
     pub(crate) interned_overflow: FastHashMap<String, ObjectId>,
@@ -4088,6 +4089,7 @@ impl Vm {
             callback_cache: FastHashMap::default(),
             callback_direct: vec![None; 1024],
             type_compat_cache: std::cell::RefCell::new(FastHashMap::default()),
+            receiver_belongs_cache: std::cell::RefCell::new(FastHashMap::default()),
             open_files: FastHashMap::default(),
             interned_strings: FastHashMap::default(),
             interned_overflow: FastHashMap::default(),
@@ -6691,6 +6693,9 @@ impl Vm {
         self.key_override_by_id.clear();
 
         if let Ok(mut cache) = self.type_compat_cache.try_borrow_mut() {
+            cache.clear();
+        }
+        if let Ok(mut cache) = self.receiver_belongs_cache.try_borrow_mut() {
             cache.clear();
         }
         for d in &self.dex_files {
