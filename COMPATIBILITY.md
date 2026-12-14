@@ -28,7 +28,8 @@ deep where those programs needed it and thin elsewhere:
   and accept timeout, InetAddress.
 - `java.util.regex`: Pattern and Matcher, with the limits below.
 - `java.security` and `javax.crypto`: message digests, HMAC, AES,
-  RSA verification, X.509 parsing, SecureRandom, Base64.
+  RSA signing and verification, X.509 parsing, SecureRandom.
+  `java.util.Base64` is covered under `java.util` above.
 - `java.util.concurrent`: atomics, CountDownLatch,
   ConcurrentLinkedQueue, ReentrantLock with Condition.
 - `android.util.Log`: the logging calls, routed to plain output.
@@ -37,7 +38,7 @@ deep where those programs needed it and thin elsewhere:
 
 Behavior fixtures in `tests/fixtures/` are small Java programs run
 both on dalvikvm and on a real JDK, with output diffed byte for byte.
-There are 48 of them, plus unit tests, 138 tests in total. See
+There are 48 of them, 326 tests in total across all suites. See
 `tests/README.md` for how the tiers work.
 
 That testing catches a lot, but it is not proof of full JDK parity.

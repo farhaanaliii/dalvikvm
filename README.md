@@ -10,7 +10,7 @@ A single Rust binary that executes dex bytecode on Windows and Linux, runs real 
 [![Rust](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](https://www.rust-lang.org)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey.svg)](#)
 [![Spec](https://img.shields.io/badge/spec-DEX%20035%20%7C%20037%20%7C%20038%20%7C%20039-brightgreen.svg)](#)
-[![Tests](https://img.shields.io/badge/tests-138%20passed%20%7C%200%20failed-success.svg)](#)
+[![Tests](https://img.shields.io/badge/tests-326%20passed%20%7C%200%20failed-success.svg)](#)
 [![Version](https://img.shields.io/badge/version-0.1.0-blue.svg)](#)
 
 </div>
@@ -81,16 +81,16 @@ flowchart LR
 ## Engineering Highlights
 
 ### 1. Monomorphic & Polymorphic Inline Caching
-Virtual and interface invocations in object-oriented bytecode are traditionally bottlenecked by virtual method table lookups. dalvikvm embeds static and polymorphic inline caches directly into the predecoded instruction stream, resolving target methods on the first invocation and executing subsequent calls with zero lookup overhead.
+Virtual and interface invocations in object-oriented bytecode are traditionally bottlenecked by virtual method table lookups. dalvikvm embeds static and polymorphic inline caches directly into the predecoded instruction stream, resolving target methods on the first invocation and executing subsequent calls without repeating the name and signature lookup.
 
-### 2. FastNative Dispatch & Zero-Copy Arrays
-High-frequency runtime calls (`System.arraycopy`, `Math.*`, `Object.*`, `Enum.*`, and `StringBuilder.append`) bypass standard interpreter call frame construction. Primitives are dispatched directly via native Rust function pointers, and array operations are performed through zero-copy memory slices.
+### 2. FastNative Dispatch & Direct Array Access
+High-frequency runtime calls (`System.arraycopy`, `Math.*`, `Object.*`, `Enum.*`, and `StringBuilder.append`) bypass standard interpreter call frame construction. Primitives are dispatched directly via native Rust function pointers, and array operations work directly on the heap array storage.
 
 ### 3. Native Memory-Backed Collections
 Core `java.util` data structures (`HashMap`, `TreeMap`, `LinkedHashMap`, `HashSet`, `TreeSet`, and `EnumSet`) are backed directly by native Rust collection state rather than simulated Dalvik heap objects. Bucket indices and incremental write-drift healing provide Java-compatible hashing with native hash table execution speeds.
 
 ### 4. Dense Instance Slot Indexing & In-Memory ZIP Cache
-32-bit instance fields utilize dense slot storage to eliminate hash map lookups on field access. ZIP central directories of archives that contain dex (`.apk` files, dex-packaged tool jars) are parsed once and cached in memory, providing stateless, zero-allocation entry reading across all class loading and resource lookups.
+32-bit instance fields utilize dense slot storage to eliminate hash map lookups on field access. ZIP central directories of archives that contain dex (`.apk` files, dex-packaged tool jars) are parsed once and cached in memory, and entry data is shared rather than copied per read across class loading and resource lookups.
 
 ## Quickstart
 
@@ -210,15 +210,18 @@ The same engine is exposed as a Rust library crate: DEX parsing (`dalvikvm::dex`
 
 ```rust
 let bytes = dexbuild::build_example_dex();
-let dex = Arc::new(DexFile::parse(&bytes)?);
+let dex = common::parse_dex("embed_dex", &bytes, "the hand-built dex did not parse");
 
-let mut vm = Vm::new();
-vm.add_dex(Arc::clone(&dex));
+let mut vm = common::vm_with_dex(&dex);
 
-let (proto, code) = find_method(&dex, dexbuild::CLASS_DESC, "main");
-ensure_class_initialized(&mut vm, dexbuild::CLASS_DESC)?;
-execute_method(&mut vm, &dex, dexbuild::CLASS_DESC, "main", &proto, code, &[args_array_id])?;
+let (proto, code) =
+    common::find_direct_method_or_exit("embed_dex", &dex, dexbuild::CLASS_DESC, "main");
+let args_array_id = common::alloc_string_array(&mut vm, Vec::new());
+common::initialize_class_or_exit("embed_dex", &mut vm, dexbuild::CLASS_DESC);
+execute_method(&mut vm, &dex, dexbuild::CLASS_DESC, "main", &proto, &code, &[args_array_id])?;
 ```
+
+(`common` and `dexbuild` above are the example helpers in `examples/shared/`; `execute_method` is `dalvikvm::interp::execute_method`.)
 
 The `examples/` directory shows the API end to end:
 
@@ -229,7 +232,7 @@ The `examples/` directory shows the API end to end:
 
 ## JDK Parity & Verification
 
-dalvikvm maintains rigorous behavioral fidelity against the OpenJDK. The test suite includes 138 automated tests consisting of unit assertions, integration flows, and 48 end-to-end behavioral test programs that diff dalvikvm standard output directly against reference executions from the OpenJDK:
+dalvikvm is tested against the OpenJDK. The test suite includes 326 automated tests consisting of unit assertions, integration flows, and 48 end-to-end behavioral test programs that diff dalvikvm standard output directly against reference executions from the OpenJDK:
 
 ```bash
 cargo test --release --tests
@@ -266,7 +269,6 @@ The release binary is about 7.1 MB, and `dalvikvm -version` starts in ~6 ms (med
 - Dex only. JVM `.class` bytecode does not run, so a normal Java `.jar` will not work. Convert it to dex first (for example with D8), or use a JVM.
 
 - Regular expression backreferences and lookarounds are not supported; the regex engine is a finite-automaton implementation.
-- `MathContext.hashCode()` is not implemented.
 - `HashMap` iteration order is insertion order, which can differ from OpenJDK's order; the Java specification does not specify an iteration order for `HashMap`.
 
 ## Author
