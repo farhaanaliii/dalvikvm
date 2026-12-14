@@ -693,6 +693,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
             }
 
+            if !exact_found {
+                if let Some(want) = &want_params {
+                    param_types = want.iter().map(|ptype| ctx.vm.heap.get_or_create_class_object(ptype)).collect();
+                }
+            }
+
             let ret_id = ctx.vm.get_or_create_class_object(&ret_desc);
             let param_arr = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("Ljava/lang/Class;"),
