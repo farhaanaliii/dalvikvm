@@ -9963,14 +9963,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         let start = from.min(v.len());
                         let end = to.min(v.len());
                         if start < end {
-                            v[start..end].sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                            v[start..end].sort_unstable_by(|a, b| crate::native::common::java_float_cmp(*a, *b));
                         }
                     }
                     ArrayData::Double(v) => {
                         let start = from.min(v.len());
                         let end = to.min(v.len());
                         if start < end {
-                            v[start..end].sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                            v[start..end].sort_unstable_by(|a, b| crate::native::common::java_double_cmp(*a, *b));
                         }
                     }
                     _ => {}

@@ -3972,3 +3972,37 @@ fn test_abstract_map_clear_and_is_empty() {
     assert_eq!(invoke_native(&mut vm, "java/util/AbstractMap", "clear", "V", None, false, &[map]), Ok(None));
     assert_eq!(invoke_native(&mut vm, "java/util/AbstractMap", "isEmpty", "Z", None, false, &[map]), Ok(Some(1)));
 }
+
+#[test]
+fn test_sort_nan_and_missing_state_defaults() {
+    let mut vm = Vm::new();
+    let arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: dalvikvm::vm::intern_class_name("[D"),
+        data: ArrayData::Double(vec![f64::NAN, 0.0, -0.0, -1.0, f64::INFINITY]),
+    });
+    invoke_native(&mut vm, "java/util/Arrays", "sort", "V[D", None, true, &[arr]).unwrap();
+    if let Some(DalvikObject::Array { data: ArrayData::Double(items), .. }) = vm.heap.get(arr) {
+        assert_eq!(items[0], -1.0);
+        assert!(items[1] == 0.0 && items[1].is_sign_negative(), "-0.0 before 0.0: {items:?}");
+        assert!(items[2] == 0.0 && items[2].is_sign_positive());
+        assert_eq!(items[3], f64::INFINITY);
+        assert!(items[4].is_nan(), "NaN greatest: {items:?}");
+    } else {
+        panic!("double array missing");
+    }
+
+    let sr = alloc_instance(&mut vm, "Ljava/security/SecureRandom;");
+    assert_eq!(invoke_native(&mut vm, "java/security/SecureRandom", "getAlgorithm", "L", None, false, &[sr]), Ok(Some(0)));
+
+    let conn = alloc_instance(&mut vm, "Ljava/net/HttpURLConnection;");
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(conn) {
+        fields.insert("connected".to_string(), 1);
+    }
+    let err = invoke_native(&mut vm, "java/net/HttpURLConnection", "getResponseCode", "I", None, false, &[conn]).unwrap_err();
+    assert!(err.starts_with("java.io.IOException"), "{err}");
+
+    let socket = alloc_instance(&mut vm, "Ljava/net/Socket;");
+    let endpoint = alloc_instance(&mut vm, "Ljava/net/InetSocketAddress;");
+    let err = invoke_native(&mut vm, "java/net/Socket", "connect", "VL", None, false, &[socket, endpoint]).unwrap_err();
+    assert!(err.starts_with("java.net.UnknownHostException"), "{err}");
+}

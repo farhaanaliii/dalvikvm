@@ -1801,9 +1801,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             let final_code = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("responseCode").copied().unwrap_or(200),
-                _ => 200,
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("responseCode").copied().unwrap_or(0),
+                _ => 0,
             };
+
+            if final_code == 0 {
+                return Some(Err("java.io.IOException: no response code".to_string()));
+            }
 
             Some(ctx.ok_val(final_code as u64))
         }
@@ -1853,12 +1857,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let (code, in_id) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     (
-                        fields.get("responseCode").copied().unwrap_or(200),
+                        fields.get("responseCode").copied().unwrap_or(0),
                         fields.get("inputStream").copied().unwrap_or(0),
                     )
                 }
-                _ => (200, 0),
+                _ => (0, 0),
             };
+
+            if code == 0 && in_id == 0 {
+                return Some(Err("java.io.IOException: no response".to_string()));
+            }
 
             if code >= 400 {
                 return Some(Err(format!("java.io.IOException: Server returned HTTP response code: {}", code)));
@@ -2413,7 +2421,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     Some(DalvikObject::Instance { fields, .. }) => {
                         let ip_id = fields.get("ip").copied().unwrap_or(0);
 
-                        ctx.vm.heap.get_string(ip_id).unwrap_or("127.0.0.1").to_string()
+                        match ctx.vm.heap.get_string(ip_id) {
+                            Some(ip) => ip.to_string(),
+                            None => return Some(Err("java.net.UnknownHostException: unresolved address".to_string())),
+                        }
                     }
                     _ => ctx.string_arg(1),
                 };
@@ -2472,22 +2483,27 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     let pt = fields.get("port").copied().unwrap_or(0);
                     let h_id = fields.get("host").copied().unwrap_or(0);
                     let h = if h_id != 0 {
-                        ctx.vm.heap.get_string(h_id).unwrap_or("127.0.0.1").to_string()
+                        ctx.vm.heap.get_string(h_id).map(|s| s.to_string())
                     } else {
                         let addr = fields.get("addr").copied().unwrap_or(0);
 
                         match ctx.vm.heap.get(addr) {
                             Some(DalvikObject::Instance { fields: af, .. }) => {
                                 let ip_id = af.get("ip").copied().unwrap_or(0);
-                                ctx.vm.heap.get_string(ip_id).unwrap_or("127.0.0.1").to_string()
+                                ctx.vm.heap.get_string(ip_id).map(|s| s.to_string())
                             }
-                            _ => "127.0.0.1".to_string(),
+                            _ => None,
                         }
                     };
 
                     (h, pt)
                 }
-                _ => ("127.0.0.1".to_string(), 0),
+                _ => (None, 0),
+            };
+
+            let host_str = match host_str {
+                Some(h) if !h.is_empty() => h,
+                _ => return Some(Err("java.net.UnknownHostException: unresolved address".to_string())),
             };
 
             let port = match validate_port(port as i32) {

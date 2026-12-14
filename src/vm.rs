@@ -5524,13 +5524,13 @@ impl Vm {
                     "java/lang/Float" => {
                         let x = f32::from_bits(fa.get("value").copied().unwrap_or(0));
                         let y = f32::from_bits(fb.get("value").copied().unwrap_or(0));
-                        Some(x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal))
+                        Some(crate::native::common::java_float_cmp(x, y))
                     }
 
                     "java/lang/Double" => {
                         let x = f64::from_bits((fa.get("value").copied().unwrap_or(0) as u64) | ((fa.get("value_high").copied().unwrap_or(0) as u64) << 32));
                         let y = f64::from_bits((fb.get("value").copied().unwrap_or(0) as u64) | ((fb.get("value_high").copied().unwrap_or(0) as u64) << 32));
-                        Some(x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal))
+                        Some(crate::native::common::java_double_cmp(x, y))
                     }
 
                     _ => None,

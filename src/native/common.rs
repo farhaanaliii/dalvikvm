@@ -22,6 +22,43 @@ pub fn java_string_hash(s: &str) -> i32 {
     }
 }
 
+// Java Float.compare / Double.compare total order: NaN is greatest
+// and equal to itself, and -0.0 sorts below 0.0. partial_cmp with an
+// Equal fallback treated NaN as equal to everything.
+#[inline]
+pub fn java_float_cmp(a: f32, b: f32) -> Ordering {
+    if a.is_nan() || b.is_nan() {
+        return match (a.is_nan(), b.is_nan()) {
+            (true, true) => Ordering::Equal,
+            (true, false) => Ordering::Greater,
+            _ => Ordering::Less,
+        };
+    }
+
+    match a.partial_cmp(&b) {
+        Some(Ordering::Equal) => a.is_sign_negative().cmp(&b.is_sign_negative()).reverse(),
+        Some(ord) => ord,
+        None => Ordering::Equal,
+    }
+}
+
+#[inline]
+pub fn java_double_cmp(a: f64, b: f64) -> Ordering {
+    if a.is_nan() || b.is_nan() {
+        return match (a.is_nan(), b.is_nan()) {
+            (true, true) => Ordering::Equal,
+            (true, false) => Ordering::Greater,
+            _ => Ordering::Less,
+        };
+    }
+
+    match a.partial_cmp(&b) {
+        Some(Ordering::Equal) => a.is_sign_negative().cmp(&b.is_sign_negative()).reverse(),
+        Some(ord) => ord,
+        None => Ordering::Equal,
+    }
+}
+
 #[inline]
 pub fn clean_class_name(s: &str) -> &str {
     let s = s.strip_prefix('L').unwrap_or(s);

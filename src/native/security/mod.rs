@@ -1319,17 +1319,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/security/SecureRandom", "getAlgorithm") => {
             let this_id = ctx.this();
-            let algo = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields
-                    .get("algorithm")
-                    .and_then(|&id| ctx.vm.heap.get_string(id))
-                    .unwrap_or("SHA1PRNG")
-                    .to_string(),
-                _ => "SHA1PRNG".to_string(),
+            let algo_id = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("algorithm").copied().unwrap_or(0),
+                _ => 0,
             };
 
-            let id = ctx.vm.heap.alloc_string(&algo);
-            Some(Ok(Some(id as u64)))
+            Some(Ok(Some(algo_id as u64)))
         }
 
         ("java/security/SecureRandom", "generateSeed") => {
