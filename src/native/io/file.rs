@@ -48,7 +48,8 @@ fn normalize_lexical(path: &str) -> String {
     }
 
     let joined = parts.join("/");
-    if absolute {
+    let has_prefix = p.components().any(|c| matches!(c, std::path::Component::Prefix(_)));
+    if absolute && !has_prefix {
         format!("/{}", joined)
     } else {
         joined
