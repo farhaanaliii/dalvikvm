@@ -1301,10 +1301,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("transformation".to_string(), trans_id);
-            let buf_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: crate::vm::intern_class_name("B"),
-                data: ArrayData::Byte(Vec::new()),
-            });
+            let buf_id = alloc_byte_array(ctx.vm, &[]);
             fields.insert("buffer".to_string(), buf_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljavax/crypto/Cipher;"),
@@ -1323,13 +1320,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err(format!("java.security.InvalidParameterException: unsupported opmode {opmode}")));
             }
 
-            let trans_str = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("transformation").and_then(|&id| ctx.vm.heap.get_string(id)).unwrap_or("").to_string()
-                }
-                _ => String::new(),
-            };
-
+            let trans_str = instance_string_field(ctx.vm, this_id, "transformation");
             let trans = match validate_cipher_transformation(&trans_str) {
                 Ok(t) => t,
                 Err(e) => return Some(Err(e)),
@@ -1366,184 +1357,185 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             let iv_arr_id = if !final_iv.is_empty() {
-                ctx.vm.heap.alloc(DalvikObject::Array {
-                    element_type: crate::vm::intern_class_name("B"),
-                    data: ArrayData::Byte(to_i8_vec(&final_iv)),
-                })
+                alloc_byte_array(ctx.vm, &final_iv)
             } else {
                 0
             };
+            let chain_id = alloc_byte_array(ctx.vm, &final_iv);
+            let buf_id = instance_field(ctx.vm, this_id, "buffer");
+            write_byte_array(ctx.vm, buf_id, &[]);
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("opmode".to_string(), opmode);
                 fields.insert("key".to_string(), key_id);
                 fields.insert("iv".to_string(), iv_arr_id);
-
-                let buf_id = fields.get("buffer").copied().unwrap_or(0);
-                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(buf_id) {
-                    b.clear();
-                }
+                fields.insert("chain".to_string(), chain_id);
             }
             Some(Ok(None))
         }
 
         ("javax/crypto/Cipher", "update") => {
             let this_id = ctx.this();
-            let update_args = unpack_update_args(ctx);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let buf_id = fields.get("buffer").copied().unwrap_or(0);
-                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(buf_id) {
-                    b.extend(to_i8_vec(&update_args.input_bytes));
-                }
-            }
-
-            if let Some(out_id) = update_args.output_array_id {
-                let _ = out_id;
-                Some(Ok(Some(0)))
-            } else {
-                let empty_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                    element_type: crate::vm::intern_class_name("B"),
-                    data: ArrayData::Byte(Vec::new()),
-                });
-                Some(Ok(Some(empty_id as u64)))
-            }
-        }
-
-        ("javax/crypto/Cipher", "doFinal") => {
-            let this_id = ctx.this();
-            let do_final_args = unpack_do_final_args(ctx);
-
-            let (trans_str, opmode, key_id, iv_id, buf_id) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let t = fields.get("transformation").and_then(|&id| ctx.vm.heap.get_string(id)).unwrap_or("").to_string();
-                    let m = fields.get("opmode").copied().unwrap_or(0);
-                    let k = fields.get("key").copied().unwrap_or(0);
-                    let iv = fields.get("iv").copied().unwrap_or(0);
-                    let b = fields.get("buffer").copied().unwrap_or(0);
-                    (t, m, k, iv, b)
-                }
-                _ => (String::new(), 0, 0, 0, 0),
-            };
-
-            let trans = match validate_cipher_transformation(&trans_str) {
-                Ok(t) => t,
-                Err(e) => return Some(Err(e)),
-            };
-
+            let opmode = instance_field(ctx.vm, this_id, "opmode");
             if opmode != 1 && opmode != 2 {
                 return Some(Err("java.lang.IllegalStateException: Cipher not initialized".to_string()));
             }
 
-            let mut full_input = match ctx.vm.heap.get_mut(buf_id) {
-                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
-                    let res = to_u8_vec(b);
-                    b.clear();
-                    res
-                }
-                _ => Vec::new(),
+            let trans_str = instance_string_field(ctx.vm, this_id, "transformation");
+            let trans = match validate_cipher_transformation(&trans_str) {
+                Ok(t) => t,
+                Err(e) => return Some(Err(e)),
+            };
+            let key_id = instance_field(ctx.vm, this_id, "key");
+            let key_bytes = extract_key_bytes(&ctx.vm.heap, key_id);
+            let cipher = match AesCipher::new(&key_bytes) {
+                Ok(cipher) => cipher,
+                Err(e) => return Some(Err(e)),
             };
 
-            full_input.extend_from_slice(&do_final_args.input_bytes);
+            let args = unpack_cipher_args(ctx, false);
+            let buf_id = instance_field(ctx.vm, this_id, "buffer");
+            let held = read_byte_array(ctx.vm, buf_id);
+            let total = held.len() + args.input.len();
+            let padded = !trans.padding.eq_ignore_ascii_case("NoPadding");
+            // Encrypt and NoPadding decrypt emit every full block and
+            // hold only a partial block. Padded decrypt also holds the
+            // last full block, because only doFinal can tell whether
+            // it carries padding. Either way the held state is bounded
+            // by 31 bytes no matter how much update() is fed.
+            let process_len = if opmode == 2 && padded {
+                total.saturating_sub(16) / 16 * 16
+            } else {
+                total / 16 * 16
+            };
 
-            let key_bytes = extract_key_bytes(&ctx.vm.heap, key_id);
-            if !matches!(key_bytes.len(), 16 | 24 | 32) {
-                return Some(Err("java.security.InvalidKeyException: Invalid AES key length".to_string()));
+            if let Err(e) = check_cipher_output(ctx.vm, &args.output, process_len) {
+                return Some(Err(e));
             }
 
-            let is_padded = !trans.padding.eq_ignore_ascii_case("NoPadding");
-            let result = if trans.mode == "CBC" {
-                let iv_bytes = extract_iv_bytes(&ctx.vm.heap, iv_id);
-                if iv_bytes.len() != 16 {
-                    return Some(Err("java.security.InvalidAlgorithmParameterException: IV must be 16 bytes".to_string()));
-                }
+            let mut combined = held;
+            combined.extend_from_slice(&args.input);
+            let new_held = combined[process_len..].to_vec();
+            let mut chain = cipher_chain(ctx.vm, this_id);
+            let out = aes_process_blocks(&cipher, &trans.mode, opmode, &mut chain, &combined[..process_len]);
 
-                let mut iv = [0u8; 16];
-                iv.copy_from_slice(&iv_bytes);
-                let outcome = if opmode == 1 {
-                    aes_encrypt_cbc(&key_bytes, &iv, &full_input, is_padded)
-                } else {
-                    aes_decrypt_cbc(&key_bytes, &iv, &full_input, is_padded)
-                };
+            write_byte_array(ctx.vm, buf_id, &new_held);
+            let chain_id = instance_field(ctx.vm, this_id, "chain");
+            write_byte_array(ctx.vm, chain_id, &chain);
+            commit_byte_buffer_input(ctx.vm, &args);
+            Some(Ok(Some(write_cipher_output(ctx.vm, &args.output, &out))))
+        }
 
-                match outcome {
-                    Ok(r) => r,
-                    Err(e) => return Some(Err(e)),
-                }
-            } else {
-                let outcome = if opmode == 1 {
-                    aes_encrypt_ecb(&key_bytes, &full_input, is_padded)
-                } else {
-                    aes_decrypt_ecb(&key_bytes, &full_input, is_padded)
-                };
+        ("javax/crypto/Cipher", "doFinal") => {
+            let this_id = ctx.this();
+            let opmode = instance_field(ctx.vm, this_id, "opmode");
+            if opmode != 1 && opmode != 2 {
+                return Some(Err("java.lang.IllegalStateException: Cipher not initialized".to_string()));
+            }
 
-                match outcome {
-                    Ok(r) => r,
-                    Err(e) => return Some(Err(e)),
-                }
+            let trans_str = instance_string_field(ctx.vm, this_id, "transformation");
+            let trans = match validate_cipher_transformation(&trans_str) {
+                Ok(t) => t,
+                Err(e) => return Some(Err(e)),
+            };
+            let key_id = instance_field(ctx.vm, this_id, "key");
+            let key_bytes = extract_key_bytes(&ctx.vm.heap, key_id);
+            let cipher = match AesCipher::new(&key_bytes) {
+                Ok(cipher) => cipher,
+                Err(e) => return Some(Err(e)),
             };
 
-            if let Some(out_id) = do_final_args.output_array_id {
-                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(out_id) {
-                    let out_off = do_final_args.output_offset;
-                    for (i, &byte) in result.iter().enumerate() {
-                        if out_off + i < b.len() {
-                            b[out_off + i] = byte as i8;
-                        }
+            let args = unpack_cipher_args(ctx, true);
+            let buf_id = instance_field(ctx.vm, this_id, "buffer");
+            let held = read_byte_array(ctx.vm, buf_id);
+            let mut combined = held;
+            combined.extend_from_slice(&args.input);
+            let padded = !trans.padding.eq_ignore_ascii_case("NoPadding");
+
+            if opmode == 2 && padded && combined.is_empty() {
+                cipher_reset_state(ctx.vm, this_id);
+                return Some(Err("javax.crypto.BadPaddingException: Given final block not properly padded".to_string()));
+            }
+            if (opmode == 2 || !padded) && combined.len() % 16 != 0 {
+                // IllegalBlockSize keeps the held bytes and does not
+                // consume the doFinal input, matching the JDK: the
+                // caller can top up to a block boundary and retry.
+                return Some(Err("javax.crypto.IllegalBlockSizeException: Input length not multiple of 16 bytes".to_string()));
+            }
+
+            let input = if opmode == 1 && padded {
+                pkcs7_pad(&combined, 16)
+            } else {
+                combined
+            };
+            let mut chain = cipher_chain(ctx.vm, this_id);
+            let processed = aes_process_blocks(&cipher, &trans.mode, opmode, &mut chain, &input);
+            let out = if opmode == 2 && padded {
+                match pkcs7_unpad(&processed, 16) {
+                    Ok(out) => out,
+                    Err(e) => {
+                        // BadPadding resets the cipher to its
+                        // just-initialized state, as in the JDK.
+                        cipher_reset_state(ctx.vm, this_id);
+                        return Some(Err(e));
                     }
                 }
-
-                Some(Ok(Some(result.len() as u64)))
             } else {
-                let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                    element_type: crate::vm::intern_class_name("B"),
-                    data: ArrayData::Byte(to_i8_vec(&result)),
-                });
-                Some(Ok(Some(arr_id as u64)))
+                processed
+            };
+
+            if let Err(e) = check_cipher_output(ctx.vm, &args.output, out.len()) {
+                return Some(Err(e));
             }
+
+            // doFinal resets to the just-initialized state, original
+            // IV included, so the cipher is reusable without init.
+            cipher_reset_state(ctx.vm, this_id);
+            commit_byte_buffer_input(ctx.vm, &args);
+            Some(Ok(Some(write_cipher_output(ctx.vm, &args.output, &out))))
         }
 
         ("javax/crypto/Cipher", "getIV") => {
             let this_id = ctx.this();
-            let iv_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("iv").copied().unwrap_or(0),
-                _ => 0,
-            };
+            let iv_id = instance_field(ctx.vm, this_id, "iv");
+            if iv_id == 0 {
+                return Some(Ok(Some(0)));
+            }
 
-            Some(Ok(Some(iv_id as u64)))
+            let iv = read_byte_array(ctx.vm, iv_id);
+            let copy_id = alloc_byte_array(ctx.vm, &iv);
+            Some(Ok(Some(copy_id as u64)))
         }
 
         ("javax/crypto/Cipher", "getBlockSize") => Some(Ok(Some(16))),
         ("javax/crypto/Cipher", "getAlgorithm") => {
             let this_id = ctx.this();
-            let trans_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("transformation").copied().unwrap_or(0),
-                _ => 0,
-            };
+            let trans_id = instance_field(ctx.vm, this_id, "transformation");
 
             Some(Ok(Some(trans_id as u64)))
         }
 
         ("javax/crypto/Cipher", "getOutputSize") => {
             let this_id = ctx.this();
-            let input_len = ctx.arg_i32(1).max(0) as usize;
-            let (buf_len, opmode) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let b_len = fields.get("buffer")
-                        .and_then(|&bid| ctx.vm.heap.get(bid))
-                        .map(|obj| match obj {
-                            DalvikObject::Array { data: ArrayData::Byte(b), .. } => b.len(),
-                            _ => 0,
-                        })
-                        .unwrap_or(0);
-                    let mode = fields.get("opmode").copied().unwrap_or(1);
-                    (b_len, mode)
-                }
-                _ => (0, 1),
-            };
+            let opmode = instance_field(ctx.vm, this_id, "opmode");
+            if opmode != 1 && opmode != 2 {
+                return Some(Err("java.lang.IllegalStateException: Cipher not initialized".to_string()));
+            }
+            let input_len = ctx.arg_i32(1);
+            if input_len < 0 {
+                return Some(Err("java.lang.IllegalArgumentException: negative input length".to_string()));
+            }
 
-            let total = input_len + buf_len;
-            let out_size = if opmode == 1 {
-                ((total / 16) + 1) * 16
+            let trans_str = instance_string_field(ctx.vm, this_id, "transformation");
+            let trans = match validate_cipher_transformation(&trans_str) {
+                Ok(t) => t,
+                Err(e) => return Some(Err(e)),
+            };
+            let buf_id = instance_field(ctx.vm, this_id, "buffer");
+            let total = input_len as usize + read_byte_array(ctx.vm, buf_id).len();
+            let padded = !trans.padding.eq_ignore_ascii_case("NoPadding");
+            let out_size = if opmode == 1 && padded {
+                (total / 16 + 1) * 16
             } else {
                 total
             };
@@ -2199,32 +2191,86 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     }
 }
 
-fn aes_encrypt_block(key: &[u8], block: &mut [u8; 16]) -> Result<(), String> {
-    use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
-    let mut ga = Array::from(*block);
-    match key.len() {
-        16 => aes::Aes128::new_from_slice(key).map_err(|e| e.to_string())?.encrypt_block(&mut ga),
-        24 => aes::Aes192::new_from_slice(key).map_err(|e| e.to_string())?.encrypt_block(&mut ga),
-        32 => aes::Aes256::new_from_slice(key).map_err(|e| e.to_string())?.encrypt_block(&mut ga),
-        _ => return Err("java.security.InvalidKeyException: Invalid key length".to_string()),
-    }
-    block.copy_from_slice(&ga);
-
-    Ok(())
+// One expanded AES key schedule per Cipher call, not per block: the
+// old helpers constructed a fresh cipher (full key expansion) for
+// every 16-byte block.
+enum AesCipher {
+    Aes128(aes::Aes128),
+    Aes192(aes::Aes192),
+    Aes256(aes::Aes256),
 }
 
-fn aes_decrypt_block(key: &[u8], block: &mut [u8; 16]) -> Result<(), String> {
-    use aes::cipher::{Array, BlockCipherDecrypt, KeyInit};
-    let mut ga = Array::from(*block);
-    match key.len() {
-        16 => aes::Aes128::new_from_slice(key).map_err(|e| e.to_string())?.decrypt_block(&mut ga),
-        24 => aes::Aes192::new_from_slice(key).map_err(|e| e.to_string())?.decrypt_block(&mut ga),
-        32 => aes::Aes256::new_from_slice(key).map_err(|e| e.to_string())?.decrypt_block(&mut ga),
-        _ => return Err("java.security.InvalidKeyException: Invalid key length".to_string()),
-    }
-    block.copy_from_slice(&ga);
+impl AesCipher {
+    fn new(key: &[u8]) -> Result<Self, String> {
+        use aes::cipher::KeyInit;
 
-    Ok(())
+        match key.len() {
+            16 => Ok(Self::Aes128(aes::Aes128::new_from_slice(key).map_err(|e| e.to_string())?)),
+            24 => Ok(Self::Aes192(aes::Aes192::new_from_slice(key).map_err(|e| e.to_string())?)),
+            32 => Ok(Self::Aes256(aes::Aes256::new_from_slice(key).map_err(|e| e.to_string())?)),
+            _ => Err("java.security.InvalidKeyException: Invalid AES key length".to_string()),
+        }
+    }
+
+    fn encrypt_block(&self, block: &mut [u8; 16]) {
+        use aes::cipher::{Array, BlockCipherEncrypt};
+
+        let mut ga = Array::from(*block);
+        match self {
+            Self::Aes128(cipher) => cipher.encrypt_block(&mut ga),
+            Self::Aes192(cipher) => cipher.encrypt_block(&mut ga),
+            Self::Aes256(cipher) => cipher.encrypt_block(&mut ga),
+        }
+        block.copy_from_slice(&ga);
+    }
+
+    fn decrypt_block(&self, block: &mut [u8; 16]) {
+        use aes::cipher::{Array, BlockCipherDecrypt};
+
+        let mut ga = Array::from(*block);
+        match self {
+            Self::Aes128(cipher) => cipher.decrypt_block(&mut ga),
+            Self::Aes192(cipher) => cipher.decrypt_block(&mut ga),
+            Self::Aes256(cipher) => cipher.decrypt_block(&mut ga),
+        }
+        block.copy_from_slice(&ga);
+    }
+}
+
+// Process whole blocks, advancing the CBC chain. `data` length is a
+// multiple of 16; partial-block policy lives in the Cipher arms.
+fn aes_process_blocks(cipher: &AesCipher, mode: &str, opmode: u32, chain: &mut [u8; 16], data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+
+    for chunk in data.chunks_exact(16) {
+        let mut block = [0u8; 16];
+        block.copy_from_slice(chunk);
+
+        if opmode == 1 {
+            if mode == "CBC" {
+                for i in 0..16 {
+                    block[i] ^= chain[i];
+                }
+            }
+            cipher.encrypt_block(&mut block);
+            if mode == "CBC" {
+                *chain = block;
+            }
+        } else {
+            let ciphertext = block;
+            cipher.decrypt_block(&mut block);
+            if mode == "CBC" {
+                for i in 0..16 {
+                    block[i] ^= chain[i];
+                }
+                *chain = ciphertext;
+            }
+        }
+
+        out.extend_from_slice(&block);
+    }
+
+    out
 }
 
 fn pkcs7_pad(data: &[u8], block_size: usize) -> Vec<u8> {
@@ -2239,110 +2285,177 @@ fn pkcs7_unpad(data: &[u8], block_size: usize) -> Result<Vec<u8>, String> {
     if data.is_empty() || data.len() % block_size != 0 {
         return Err("javax.crypto.IllegalBlockSizeException: Input length not multiple of block size".to_string());
     }
+
+    // One message and no early exit on the first bad pad byte: the
+    // old split messages and early return were a padding oracle the
+    // exception type alone does not need to provide.
     let pad_len = *data.last().unwrap() as usize;
+    let mut diff = 0u8;
     if pad_len == 0 || pad_len > block_size || pad_len > data.len() {
-        return Err("javax.crypto.BadPaddingException: Invalid padding".to_string());
+        diff = 1;
+    } else {
+        for &byte in &data[data.len() - pad_len..] {
+            diff |= byte ^ pad_len as u8;
+        }
     }
 
-    for &b in &data[data.len() - pad_len..] {
-        if b as usize != pad_len {
-            return Err("javax.crypto.BadPaddingException: Invalid padding bytes".to_string());
-        }
+    if diff != 0 {
+        return Err("javax.crypto.BadPaddingException: Invalid padding".to_string());
     }
     Ok(data[..data.len() - pad_len].to_vec())
 }
 
-fn aes_encrypt_ecb(key: &[u8], data: &[u8], pad: bool) -> Result<Vec<u8>, String> {
-    let input = if pad {
-        pkcs7_pad(data, 16)
+fn cipher_chain(vm: &crate::vm::Vm, this_id: u32) -> [u8; 16] {
+    let chain_id = instance_field(vm, this_id, "chain");
+    let stored = if chain_id != 0 {
+        read_byte_array(vm, chain_id)
     } else {
-        if data.len() % 16 != 0 {
-            return Err("javax.crypto.IllegalBlockSizeException: Input length not multiple of 16 bytes".to_string());
-        }
-
-        data.to_vec()
+        read_byte_array(vm, instance_field(vm, this_id, "iv"))
     };
-    let mut out = Vec::with_capacity(input.len());
-    for chunk in input.chunks_exact(16) {
-        let mut b = [0u8; 16];
-        b.copy_from_slice(chunk);
-        aes_encrypt_block(key, &mut b)?;
-        out.extend_from_slice(&b);
-    }
 
-    Ok(out)
+    let mut chain = [0u8; 16];
+    if stored.len() == 16 {
+        chain.copy_from_slice(&stored);
+    }
+    chain
 }
 
-fn aes_decrypt_ecb(key: &[u8], data: &[u8], pad: bool) -> Result<Vec<u8>, String> {
-    if data.len() % 16 != 0 {
-        return Err("javax.crypto.IllegalBlockSizeException: Input length not multiple of 16 bytes".to_string());
-    }
-    let mut out = Vec::with_capacity(data.len());
-    for chunk in data.chunks_exact(16) {
-        let mut b = [0u8; 16];
-        b.copy_from_slice(chunk);
-        aes_decrypt_block(key, &mut b)?;
-        out.extend_from_slice(&b);
-    }
+fn cipher_reset_state(vm: &mut crate::vm::Vm, this_id: u32) {
+    let buf_id = instance_field(vm, this_id, "buffer");
+    write_byte_array(vm, buf_id, &[]);
 
-    if pad {
-        pkcs7_unpad(&out, 16)
+    let iv = read_byte_array(vm, instance_field(vm, this_id, "iv"));
+    let chain_id = instance_field(vm, this_id, "chain");
+    if chain_id != 0 {
+        write_byte_array(vm, chain_id, &iv);
     } else {
-        Ok(out)
-    }
-}
-
-fn aes_encrypt_cbc(key: &[u8], iv: &[u8; 16], data: &[u8], pad: bool) -> Result<Vec<u8>, String> {
-    let input = if pad {
-        pkcs7_pad(data, 16)
-    } else {
-        if data.len() % 16 != 0 {
-            return Err("javax.crypto.IllegalBlockSizeException: Input length not multiple of 16 bytes".to_string());
+        let new_chain = alloc_byte_array(vm, &iv);
+        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+            fields.insert("chain".to_string(), new_chain);
         }
+    }
+}
 
-        data.to_vec()
+enum CipherOutput {
+    NewArray,
+    IntoArray(u32, i32),
+    IntoBuffer(u32),
+}
+
+struct CipherArgs {
+    input: Vec<u8>,
+    input_buffer: Option<(u32, u32)>,
+    output: CipherOutput,
+}
+
+// Cipher.update/doFinal overloads, including the ByteBuffer pair
+// forms. ByteBuffer input is only peeked here; its position advances
+// in commit_byte_buffer_input after the call has succeeded, so a
+// ShortBufferException or IllegalBlockSizeException does not consume
+// the caller's input.
+fn unpack_cipher_args(ctx: &NativeContext, is_final: bool) -> CipherArgs {
+    if ctx.args.len() == 3 {
+        if let Some((input, limit)) = peek_byte_buffer_bytes(ctx.vm, ctx.arg(1)) {
+            return CipherArgs { input, input_buffer: Some((ctx.arg(1), limit)), output: CipherOutput::IntoBuffer(ctx.arg(2)) };
+        }
+    }
+
+    let slice = |off_arg: usize, len_arg: usize| {
+        let off = ctx.arg_i32(off_arg).max(0) as usize;
+        let len = ctx.arg_i32(len_arg).max(0) as usize;
+        get_array_slice(ctx.vm, ctx.arg(1), off, Some(len))
     };
-    let mut out = Vec::with_capacity(input.len());
-    let mut prev = *iv;
-    for chunk in input.chunks_exact(16) {
-        let mut b = [0u8; 16];
 
-        for i in 0..16 {
-            b[i] = chunk[i] ^ prev[i];
-        }
-        aes_encrypt_block(key, &mut b)?;
-        prev = b;
-        out.extend_from_slice(&b);
-    }
+    let (input, output) = match (is_final, ctx.args.len()) {
+        (false, 2) => (get_array_slice(ctx.vm, ctx.arg(1), 0, None), CipherOutput::NewArray),
+        (false, 4) => (slice(2, 3), CipherOutput::NewArray),
+        (false, 5) => (slice(2, 3), CipherOutput::IntoArray(ctx.arg(4), 0)),
+        (false, _) => (slice(2, 3), CipherOutput::IntoArray(ctx.arg(4), ctx.arg_i32(5))),
+        (true, 1) => (Vec::new(), CipherOutput::NewArray),
+        (true, 2) => (get_array_slice(ctx.vm, ctx.arg(1), 0, None), CipherOutput::NewArray),
+        (true, 3) => (Vec::new(), CipherOutput::IntoArray(ctx.arg(1), ctx.arg_i32(2))),
+        (true, 4) => (slice(2, 3), CipherOutput::NewArray),
+        (true, 5) => (slice(2, 3), CipherOutput::IntoArray(ctx.arg(4), 0)),
+        (true, _) => (slice(2, 3), CipherOutput::IntoArray(ctx.arg(4), ctx.arg_i32(5))),
+    };
 
-    Ok(out)
+    CipherArgs { input, input_buffer: None, output }
 }
 
-fn aes_decrypt_cbc(key: &[u8], iv: &[u8; 16], data: &[u8], pad: bool) -> Result<Vec<u8>, String> {
-    if data.len() % 16 != 0 {
-        return Err("javax.crypto.IllegalBlockSizeException: Input length not multiple of 16 bytes".to_string());
-    }
-    let mut out = Vec::with_capacity(data.len());
-    let mut prev = *iv;
-
-    for chunk in data.chunks_exact(16) {
-        let mut c = [0u8; 16];
-        c.copy_from_slice(chunk);
-        let mut p = c;
-        aes_decrypt_block(key, &mut p)?;
-        let mut b = [0u8; 16];
-
-        for i in 0..16 {
-            b[i] = p[i] ^ prev[i];
+fn commit_byte_buffer_input(vm: &mut crate::vm::Vm, args: &CipherArgs) {
+    if let Some((buffer_id, limit)) = args.input_buffer {
+        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(buffer_id) {
+            fields.insert("_position".to_string(), limit);
         }
-        prev = c;
-        out.extend_from_slice(&b);
     }
+}
 
-    if pad {
-        pkcs7_unpad(&out, 16)
-    } else {
-        Ok(out)
+fn check_cipher_output(vm: &crate::vm::Vm, output: &CipherOutput, needed: usize) -> Result<(), String> {
+    match output {
+        CipherOutput::NewArray => Ok(()),
+        CipherOutput::IntoArray(out_id, offset) => {
+            if *offset < 0 {
+                return Err("java.lang.IllegalArgumentException: negative output offset".to_string());
+            }
+            let dst_len = match vm.heap.get(*out_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                _ => return Err("java.lang.NullPointerException".to_string()),
+            };
+            if *offset as usize > dst_len || needed > dst_len - *offset as usize {
+                return Err("javax.crypto.ShortBufferException: output buffer too small".to_string());
+            }
+            Ok(())
+        }
+        CipherOutput::IntoBuffer(buffer_id) => {
+            let remaining = match vm.heap.get(*buffer_id) {
+                Some(DalvikObject::Instance { class_name, fields }) if &**class_name == "Ljava/nio/ByteBuffer;" => {
+                    let position = fields.get("_position").copied().unwrap_or(0) as usize;
+                    let limit = fields.get("_limit").copied().unwrap_or(0) as usize;
+                    limit.saturating_sub(position)
+                }
+                _ => return Err("java.lang.NullPointerException".to_string()),
+            };
+            if needed > remaining {
+                return Err("javax.crypto.ShortBufferException: output buffer too small".to_string());
+            }
+            Ok(())
+        }
+    }
+}
+
+// Capacity was validated by check_cipher_output before any state was
+// committed, so writing here cannot fail part-way.
+fn write_cipher_output(vm: &mut crate::vm::Vm, output: &CipherOutput, bytes: &[u8]) -> u64 {
+    match output {
+        CipherOutput::NewArray => alloc_byte_array(vm, bytes) as u64,
+        CipherOutput::IntoArray(out_id, offset) => {
+            if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = vm.heap.get_mut(*out_id) {
+                for (i, &byte) in bytes.iter().enumerate() {
+                    dst[*offset as usize + i] = byte as i8;
+                }
+            }
+            bytes.len() as u64
+        }
+        CipherOutput::IntoBuffer(buffer_id) => {
+            let (arr_id, offset, position) = match vm.heap.get(*buffer_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("_array").copied().unwrap_or(0),
+                    fields.get("_offset").copied().unwrap_or(0) as usize,
+                    fields.get("_position").copied().unwrap_or(0) as usize,
+                ),
+                _ => (0, 0, 0),
+            };
+
+            if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = vm.heap.get_mut(arr_id) {
+                for (i, &byte) in bytes.iter().enumerate() {
+                    dst[offset + position + i] = byte as i8;
+                }
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(*buffer_id) {
+                fields.insert("_position".to_string(), (position + bytes.len()) as u32);
+            }
+            bytes.len() as u64
+        }
     }
 }
 
@@ -2680,7 +2793,9 @@ fn alloc_byte_array(vm: &mut crate::vm::Vm, bytes: &[u8]) -> u32 {
 
 // ByteBuffer argument: remaining bytes, position advanced to limit, the
 // same contract MessageDigest.update(ByteBuffer) already implements.
-fn take_byte_buffer_bytes(vm: &mut crate::vm::Vm, id: u32) -> Option<Vec<u8>> {
+// peek does not advance, for callers that must validate before
+// consuming the caller's input.
+fn peek_byte_buffer_bytes(vm: &crate::vm::Vm, id: u32) -> Option<(Vec<u8>, u32)> {
     let (arr_id, offset, position, limit) = match vm.heap.get(id) {
         Some(DalvikObject::Instance { class_name, fields }) if &**class_name == "Ljava/nio/ByteBuffer;" => (
             fields.get("_array").copied().unwrap_or(0),
@@ -2705,8 +2820,14 @@ fn take_byte_buffer_bytes(vm: &mut crate::vm::Vm, id: u32) -> Option<Vec<u8>> {
         _ => Vec::new(),
     };
 
+    Some((bytes, limit as u32))
+}
+
+fn take_byte_buffer_bytes(vm: &mut crate::vm::Vm, id: u32) -> Option<Vec<u8>> {
+    let (bytes, limit) = peek_byte_buffer_bytes(vm, id)?;
+
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id) {
-        fields.insert("_position".to_string(), limit as u32);
+        fields.insert("_position".to_string(), limit);
     }
 
     Some(bytes)
@@ -2880,99 +3001,5 @@ fn get_array_slice(vm: &crate::vm::Vm, arr_id: u32, off: usize, len: Option<usiz
             }
         }
         _ => Vec::new(),
-    }
-}
-
-struct UpdateArgs {
-    input_bytes: Vec<u8>,
-    output_array_id: Option<u32>,
-}
-
-fn unpack_update_args(ctx: &NativeContext) -> UpdateArgs {
-    let (input_bytes, output_array_id) = match ctx.args.len() {
-        1 => (Vec::new(), None),
-        2 => {
-            let in_id = ctx.arg(1);
-            (get_array_slice(ctx.vm, in_id, 0, None), None)
-        }
-        3 => {
-            let in_id = ctx.arg(1);
-            (get_array_slice(ctx.vm, in_id, 0, None), None)
-        }
-        4 => {
-            let in_id = ctx.arg(1);
-            let in_off = ctx.arg_i32(2).max(0) as usize;
-            let in_len = ctx.arg_i32(3).max(0) as usize;
-            (get_array_slice(ctx.vm, in_id, in_off, Some(in_len)), None)
-        }
-
-        5 => {
-            let in_id = ctx.arg(1);
-            let in_off = ctx.arg_i32(2).max(0) as usize;
-            let in_len = ctx.arg_i32(3).max(0) as usize;
-            let out_id = ctx.arg(4);
-            (get_array_slice(ctx.vm, in_id, in_off, Some(in_len)), Some(out_id))
-        }
-        _ => {
-            let in_id = ctx.arg(1);
-            let in_off = ctx.arg_i32(2).max(0) as usize;
-            let in_len = ctx.arg_i32(3).max(0) as usize;
-            let out_id = ctx.arg(4);
-            (get_array_slice(ctx.vm, in_id, in_off, Some(in_len)), Some(out_id))
-        }
-    };
-
-    UpdateArgs {
-        input_bytes,
-        output_array_id,
-    }
-}
-
-struct DoFinalArgs {
-    input_bytes: Vec<u8>,
-    output_array_id: Option<u32>,
-    output_offset: usize,
-}
-
-fn unpack_do_final_args(ctx: &NativeContext) -> DoFinalArgs {
-    let (input_bytes, output_array_id, output_offset) = match ctx.args.len() {
-        1 => (Vec::new(), None, 0),
-        2 => {
-            let in_id = ctx.arg(1);
-            (get_array_slice(ctx.vm, in_id, 0, None), None, 0)
-        }
-        3 => {
-            let out_id = ctx.arg(1);
-            let out_off = ctx.arg_i32(2).max(0) as usize;
-            (Vec::new(), Some(out_id), out_off)
-        }
-        4 => {
-            let in_id = ctx.arg(1);
-            let in_off = ctx.arg_i32(2).max(0) as usize;
-            let in_len = ctx.arg_i32(3).max(0) as usize;
-            (get_array_slice(ctx.vm, in_id, in_off, Some(in_len)), None, 0)
-        }
-
-        5 => {
-            let in_id = ctx.arg(1);
-            let in_off = ctx.arg_i32(2).max(0) as usize;
-            let in_len = ctx.arg_i32(3).max(0) as usize;
-            let out_id = ctx.arg(4);
-            (get_array_slice(ctx.vm, in_id, in_off, Some(in_len)), Some(out_id), 0)
-        }
-        _ => {
-            let in_id = ctx.arg(1);
-            let in_off = ctx.arg_i32(2).max(0) as usize;
-            let in_len = ctx.arg_i32(3).max(0) as usize;
-            let out_id = ctx.arg(4);
-            let out_off = ctx.arg_i32(5).max(0) as usize;
-            (get_array_slice(ctx.vm, in_id, in_off, Some(in_len)), Some(out_id), out_off)
-        }
-    };
-
-    DoFinalArgs {
-        input_bytes,
-        output_array_id,
-        output_offset,
     }
 }

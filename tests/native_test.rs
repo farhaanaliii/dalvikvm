@@ -678,8 +678,21 @@ fn test_native_aes_cipher() {
     }
 
     invoke_native(&mut vm, "javax/crypto/Cipher", "init", "V", None, false, &[cipher_id, 1, key_spec as u32, iv_spec as u32]).unwrap();
-    invoke_native(&mut vm, "javax/crypto/Cipher", "update", "L", None, false, &[cipher_id, plain_arr as u32]).unwrap();
-    let enc_stream_arr = invoke_native(&mut vm, "javax/crypto/Cipher", "doFinal", "L", None, false, &[cipher_id]).unwrap().unwrap() as u32;
+    // update() emits full blocks as they fill; the ciphertext is the
+    // update output followed by the doFinal output.
+    let enc_update_arr = invoke_native(&mut vm, "javax/crypto/Cipher", "update", "L", None, false, &[cipher_id, plain_arr as u32]).unwrap().unwrap() as u32;
+    let enc_final_arr = invoke_native(&mut vm, "javax/crypto/Cipher", "doFinal", "L", None, false, &[cipher_id]).unwrap().unwrap() as u32;
+    let mut enc_stream_bytes: Vec<i8> = Vec::new();
+    for part in [enc_update_arr, enc_final_arr] {
+        if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get(part) {
+            enc_stream_bytes.extend_from_slice(b);
+        }
+    }
+    assert_eq!(enc_stream_bytes.len(), enc_len);
+    let enc_stream_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: dalvikvm::vm::intern_class_name("B"),
+        data: ArrayData::Byte(enc_stream_bytes),
+    });
 
     invoke_native(&mut vm, "javax/crypto/Cipher", "init", "V", None, false, &[cipher_id, 2, key_spec as u32, iv_spec as u32]).unwrap();
     let dec_stream_arr = invoke_native(&mut vm, "javax/crypto/Cipher", "doFinal", "L", None, false, &[cipher_id, enc_stream_arr as u32]).unwrap().unwrap() as u32;

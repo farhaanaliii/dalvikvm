@@ -4540,3 +4540,145 @@ fn sec_signature_streaming_reset_bounded() {
     let big_sig_id = invoke_native(&mut vm, "java/security/Signature", "sign", "L", None, false, &[sig]).unwrap().unwrap() as u32;
     assert_eq!(sec_read_bytes(&vm, big_sig_id).len(), 128);
 }
+
+fn sec_cipher_init(vm: &mut Vm, trans: &str, opmode: u32, key: &[u8], iv: Option<&[u8]>) -> u32 {
+    let cipher = sec_get_instance(vm, "javax/crypto/Cipher", trans).unwrap().unwrap() as u32;
+    let spec = sec_key_spec(vm, key, "AES");
+    match iv {
+        Some(iv) => {
+            let iv_arr = sec_bytes(vm, iv);
+            let iv_spec = alloc_instance(vm, "Ljavax/crypto/spec/IvParameterSpec;");
+            invoke_native(vm, "javax/crypto/spec/IvParameterSpec", "<init>", "V", None, false, &[iv_spec, iv_arr]).unwrap();
+            invoke_native(vm, "javax/crypto/Cipher", "init", "V", None, false, &[cipher, opmode, spec, iv_spec]).unwrap();
+        }
+        None => {
+            invoke_native(vm, "javax/crypto/Cipher", "init", "V", None, false, &[cipher, opmode, spec]).unwrap();
+        }
+    }
+    cipher
+}
+
+fn sec_cipher_update(vm: &mut Vm, cipher: u32, data: &[u8]) -> Vec<u8> {
+    let arr = sec_bytes(vm, data);
+    let out = invoke_native(vm, "javax/crypto/Cipher", "update", "L", None, false, &[cipher, arr]).unwrap().unwrap() as u32;
+    sec_read_bytes(vm, out)
+}
+
+fn sec_cipher_final(vm: &mut Vm, cipher: u32, data: &[u8]) -> Vec<u8> {
+    let arr = sec_bytes(vm, data);
+    let out = invoke_native(vm, "javax/crypto/Cipher", "doFinal", "L", None, false, &[cipher, arr]).unwrap().unwrap() as u32;
+    sec_read_bytes(vm, out)
+}
+
+#[test]
+fn sec_cipher_streaming_nist_vectors_and_state() {
+    // NIST SP 800-38A AES-128 ECB/CBC vectors, NoPadding, split updates.
+    let key = sec_hex("2b7e151628aed2a6abf7158809cf4f3c");
+    let iv = sec_hex("000102030405060708090a0b0c0d0e0f");
+    let plain = sec_hex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710");
+    let cases = [
+        ("AES/ECB/NoPadding", None, "3ad77bb40d7a3660a89ecaf32466ef97f5d3d58503b9699de785895a96fdbaaf43b1cd7f598ece23881b00e3ed0306887b0c785e27e8ad3f8223207104725dd4"),
+        ("AES/CBC/NoPadding", Some(&iv[..]), "7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b273bed6b8e3c1743b7116e69e222295163ff1caa1681fac09120eca307586e1a7"),
+    ];
+    for (trans, iv_arg, expected) in cases {
+        let mut vm = Vm::new();
+        let cipher = sec_cipher_init(&mut vm, trans, 1, &key, iv_arg);
+        let mut ct = Vec::new();
+        ct.extend(sec_cipher_update(&mut vm, cipher, &plain[..10]));
+        assert!(sec_field_bytes_len(&vm, cipher, "buffer") <= 31);
+        ct.extend(sec_cipher_update(&mut vm, cipher, &plain[10..40]));
+        ct.extend(sec_cipher_final(&mut vm, cipher, &plain[40..]));
+        assert_eq!(ct, sec_hex(expected), "{trans} encrypt split");
+
+        // doFinal reset the cipher: encrypting again without init
+        // reproduces the same ciphertext, IV included.
+        assert_eq!(sec_cipher_final(&mut vm, cipher, &plain), sec_hex(expected), "{trans} reuse after doFinal");
+
+        let cipher = sec_cipher_init(&mut vm, trans, 2, &key, iv_arg);
+        let mut pt = Vec::new();
+        pt.extend(sec_cipher_update(&mut vm, cipher, &ct[..17]));
+        pt.extend(sec_cipher_update(&mut vm, cipher, &ct[17..]));
+        pt.extend(sec_cipher_final(&mut vm, cipher, &[]));
+        assert_eq!(pt, plain, "{trans} decrypt split");
+    }
+
+    // Padded decrypt holds the last full block until doFinal.
+    let mut vm = Vm::new();
+    let cipher = sec_cipher_init(&mut vm, "AES/CBC/PKCS5Padding", 1, &key, Some(&iv));
+    assert_eq!(invoke_native(&mut vm, "javax/crypto/Cipher", "getOutputSize", "I", None, false, &[cipher, 0]).unwrap(), Some(16));
+    assert_eq!(invoke_native(&mut vm, "javax/crypto/Cipher", "getOutputSize", "I", None, false, &[cipher, 17]).unwrap(), Some(32));
+    let mut ct = sec_cipher_update(&mut vm, cipher, &plain[..10]);
+    assert_eq!(ct.len(), 0);
+    ct.extend(sec_cipher_update(&mut vm, cipher, &plain[10..]));
+    assert_eq!(ct.len(), 64);
+    ct.extend(sec_cipher_final(&mut vm, cipher, &[]));
+    assert_eq!(ct.len(), 80);
+
+    let cipher = sec_cipher_init(&mut vm, "AES/CBC/PKCS5Padding", 2, &key, Some(&iv));
+    assert_eq!(sec_cipher_update(&mut vm, cipher, &ct[..16]).len(), 0, "padded decrypt holds first block");
+    let mut pt = sec_cipher_update(&mut vm, cipher, &ct[16..]);
+    assert_eq!(pt.len(), 64);
+    pt.extend(sec_cipher_final(&mut vm, cipher, &[]));
+    assert_eq!(pt, plain);
+
+    // Output-array and ByteBuffer forms, short buffers keep state.
+    let cipher = sec_cipher_init(&mut vm, "AES/ECB/PKCS5Padding", 1, &key, None);
+    let input = sec_bytes(&mut vm, &plain[..32]);
+    let out_arr = sec_bytes(&mut vm, &[0u8; 64]);
+    let n = invoke_native(&mut vm, "javax/crypto/Cipher", "update", "ILIIL", None, false, &[cipher, input, 0, 32, out_arr]).unwrap().unwrap();
+    assert_eq!(n, 32);
+    let small = sec_bytes(&mut vm, &[0u8; 4]);
+    let empty = sec_bytes(&mut vm, &[]);
+    let err = invoke_native(&mut vm, "javax/crypto/Cipher", "doFinal", "ILIILI", None, false, &[cipher, empty, 0, 0, small, 0]).unwrap_err();
+    assert!(err.contains("ShortBufferException"), "{err}");
+    let final_arr = sec_bytes(&mut vm, &[0u8; 16]);
+    let n = invoke_native(&mut vm, "javax/crypto/Cipher", "doFinal", "ILIILI", None, false, &[cipher, empty, 0, 0, final_arr, 0]).unwrap().unwrap();
+    assert_eq!(n, 16, "short-buffer doFinal must not consume state");
+
+    let cipher = sec_cipher_init(&mut vm, "AES/ECB/PKCS5Padding", 1, &key, None);
+    let in_buffer = create_byte_buffer(&mut vm, &plain[..20], false);
+    let out_buffer = create_byte_buffer(&mut vm, &[0u8; 64], false);
+    let n = invoke_native(&mut vm, "javax/crypto/Cipher", "update", "ILL", None, false, &[cipher, in_buffer, out_buffer]).unwrap().unwrap();
+    assert_eq!(n, 16);
+    let in_empty = create_byte_buffer(&mut vm, &[], false);
+    let n = invoke_native(&mut vm, "javax/crypto/Cipher", "doFinal", "ILL", None, false, &[cipher, in_empty, out_buffer]).unwrap().unwrap();
+    assert_eq!(n, 16);
+
+    // IllegalBlockSize keeps held bytes; BadPadding resets.
+    let cipher = sec_cipher_init(&mut vm, "AES/ECB/NoPadding", 2, &key, None);
+    sec_cipher_update(&mut vm, cipher, &[0u8; 10]);
+    let arr = sec_bytes(&mut vm, &[0u8; 7]);
+    let err = invoke_native(&mut vm, "javax/crypto/Cipher", "doFinal", "L", None, false, &[cipher, arr]).unwrap_err();
+    assert!(err.contains("IllegalBlockSizeException"), "{err}");
+    assert_eq!(sec_cipher_final(&mut vm, cipher, &[0u8; 6]).len(), 16, "held bytes survive IllegalBlockSize");
+
+    let cipher = sec_cipher_init(&mut vm, "AES/ECB/PKCS5Padding", 1, &key, None);
+    let mut bad = sec_cipher_final(&mut vm, cipher, b"0123456789abcdef");
+    *bad.last_mut().unwrap() ^= 1;
+    let cipher = sec_cipher_init(&mut vm, "AES/ECB/PKCS5Padding", 2, &key, None);
+    let arr = sec_bytes(&mut vm, &bad);
+    let err = invoke_native(&mut vm, "javax/crypto/Cipher", "doFinal", "L", None, false, &[cipher, arr]).unwrap_err();
+    assert!(err.contains("BadPaddingException"), "{err}");
+    assert_eq!(invoke_native(&mut vm, "javax/crypto/Cipher", "getOutputSize", "I", None, false, &[cipher, 0]).unwrap(), Some(0), "BadPadding resets");
+
+    // Uninitialized use throws; 1MB in chunks keeps held state bounded.
+    let cipher = sec_get_instance(&mut vm, "javax/crypto/Cipher", "AES/ECB/PKCS5Padding").unwrap().unwrap() as u32;
+    let arr = sec_bytes(&mut vm, &[0u8; 16]);
+    let err = invoke_native(&mut vm, "javax/crypto/Cipher", "update", "L", None, false, &[cipher, arr]).unwrap_err();
+    assert!(err.contains("IllegalStateException"), "{err}");
+    let err = invoke_native(&mut vm, "javax/crypto/Cipher", "getOutputSize", "I", None, false, &[cipher, 16]).unwrap_err();
+    assert!(err.contains("IllegalStateException"), "{err}");
+
+    let cipher = sec_cipher_init(&mut vm, "AES/CBC/PKCS5Padding", 1, &key, Some(&iv));
+    let chunk = vec![b'a'; 65_536];
+    let mut produced = 0usize;
+    let mut fed = 0usize;
+    while fed < 1_000_000 {
+        let take = chunk.len().min(1_000_000 - fed);
+        produced += sec_cipher_update(&mut vm, cipher, &chunk[..take]).len();
+        fed += take;
+    }
+    assert!(sec_field_bytes_len(&vm, cipher, "buffer") <= 31, "Cipher held state must stay bounded");
+    produced += sec_cipher_final(&mut vm, cipher, &[]).len();
+    assert_eq!(produced, 1_000_016);
+}
