@@ -2,6 +2,7 @@ use base64::prelude::*;
 use rsa::pkcs1::{DecodeRsaPrivateKey, DecodeRsaPublicKey};
 use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey};
 use rsa::pkcs1v15::{SigningKey, VerifyingKey};
+use rsa::signature::hazmat::{PrehashSigner, PrehashVerifier};
 use rsa::signature::{SignatureEncoding, Signer, Verifier};
 use rsa::{RsaPrivateKey, RsaPublicKey};
 use sha2::{Sha256, Sha384, Sha512};
@@ -86,6 +87,49 @@ pub fn verify_rsa_pkcs1v15(pubkey_der: &[u8], data: &[u8], signature: &[u8], alg
     };
 
     Ok(verified)
+}
+
+// Sign a precomputed digest: Signature.update streams into a bounded
+// digest state, so by sign() time only the digest remains, never the
+// whole message. The rsa crate builds the same DigestInfo prefix the
+// one-shot Signer path builds.
+pub fn sign_rsa_pkcs1v15_digest(key_der: &[u8], digest: &[u8], alg: &str) -> Result<Vec<u8>, String> {
+    let digest_alg = rsa_signature_alg(alg)?;
+    let key = RsaPrivateKey::from_pkcs8_der(key_der)
+        .or_else(|_| RsaPrivateKey::from_pkcs1_der(key_der))
+        .map_err(|e| format!("java.security.InvalidKeyException: failed to parse RSA private key: {e}"))?;
+
+    let signed = match digest_alg {
+        "SHA1" => SigningKey::<sha1::Sha1>::new(key).sign_prehash(digest),
+        "SHA384" => SigningKey::<Sha384>::new(key).sign_prehash(digest),
+        "SHA512" => SigningKey::<Sha512>::new(key).sign_prehash(digest),
+        _ => SigningKey::<Sha256>::new(key).sign_prehash(digest),
+    };
+
+    signed.map(|sig| sig.to_vec()).map_err(|e| format!("java.security.SignatureException: {e}"))
+}
+
+pub fn verify_rsa_pkcs1v15_digest(pubkey_der: &[u8], digest: &[u8], signature: &[u8], alg: &str) -> Result<bool, String> {
+    let digest_alg = rsa_signature_alg(alg)?;
+    let key = RsaPublicKey::from_public_key_der(pubkey_der)
+        .or_else(|_| RsaPublicKey::from_pkcs1_der(pubkey_der))
+        .map_err(|e| format!("java.security.InvalidKeyException: failed to parse RSA public key: {e}"))?;
+
+    let rsa_sig = rsa::pkcs1v15::Signature::try_from(signature)
+        .map_err(|e| format!("java.security.SignatureException: invalid signature format: {e}"))?;
+
+    let verified = match digest_alg {
+        "SHA1" => VerifyingKey::<sha1::Sha1>::new(key).verify_prehash(digest, &rsa_sig).is_ok(),
+        "SHA384" => VerifyingKey::<Sha384>::new(key).verify_prehash(digest, &rsa_sig).is_ok(),
+        "SHA512" => VerifyingKey::<Sha512>::new(key).verify_prehash(digest, &rsa_sig).is_ok(),
+        _ => VerifyingKey::<Sha256>::new(key).verify_prehash(digest, &rsa_sig).is_ok(),
+    };
+
+    Ok(verified)
+}
+
+pub fn sign_rsa_pkcs1v15_sha256(key_der: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
+    sign_rsa_pkcs1v15(key_der, data, "SHA256withRSA")
 }
 
 pub struct X509CertInfo {
@@ -225,6 +269,13 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
         class_name: crate::vm::intern_class_name("Ljava/security/cert/X509Certificate;"),
         fields: fields.into(),
     })
+}
+
+pub fn alloc_x509_from_stream(vm: &mut Vm, stream_id: u32) -> u32 {
+    let raw = read_all_stream_bytes(vm, stream_id);
+    let info = parse_x509_cert(&raw);
+
+    alloc_x509_certificate(vm, info.as_ref())
 }
 
 fn der_element(bytes: &[u8], off: usize, limit: usize) -> Option<(u8, usize, usize)> {

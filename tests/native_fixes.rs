@@ -4461,3 +4461,82 @@ fn sec_mac_streaming_vectors_clone_reset_bounded() {
     assert!(err.contains("ShortBufferException"), "{err}");
     assert_eq!(sec_mac_finish(&mut vm, mac), sec_hex("5bdcc146bf60754e6a042426089575c75a003f0896d2739839dec58b964ec3843"));
 }
+
+#[test]
+fn sec_signature_streaming_reset_bounded() {
+    // Fixed 1024-bit RSA test keypair (PKCS#8 private, SPKI public).
+    let key_der = sec_hex("30820278020100300d06092a864886f70d0101010500048202623082025e02010002818100cdc339ba074d7c7877f49bbfda001493b5c28b3a37b64bc750239288cf57432bbbbafb6c78c60736effd0bfc1fa93c1d64c60d9144d1f79ce007b9325717a9671777ac083ed11a52385cdb63104d4699fe70a3aaf401a663a3e16b10af06d9a883d725be75de7fe7da533263253f6459ff4028bacac2c9244e442a1b8bd9dae9020301000102818100a6f750148070841c4d5a9437edf23ac051b177c0da0c771959124489f795dbcfd51a39831fcdb17506f0d394d72c40b7a95a7d0ff04461254f357536402dd72b776a695363064bed66f56bd303f70f83e1945074509da4e05e986681ec81a3751b37602c137685672058041e277cfd68d62e981534b804963bf9827bf293c1c1024100f321fae7145bc3b28330dd8faaed2bf4708841d1f24156e045e1ebcd68ea9a965bfc98505cb0e9c4b356a318d9cb229333f7bb5bf6286f0a1df50d250f7a12bd024100d8a6f22a5e44342880cd8cc195f747c94e67129bddad2ececfeda4603d19d6f1a8b550c7409eab45928d169651199e1dcf9e3cca4582ae4b8e86d876e9fa219d02407a1b2cb9753e08f0d4766c2fc5364c06fda550f931e3a2d00c08c4b66ae4b8329f8c22aae9826845439455611bb0ab72a67cda79fb0c9f87c337d91c2dc3af3902410081d348ba6ad2a40ec1606b4076054057394c3ab27c1c13388b10f4b756e5ed0fd2f113fed292423fe699f5370e523395d99c110184b5d28c245459d2a852e361024100d8df663b4748beb985e23ef402d48c68f955167df488eeeb3642e66d1f9897ec4828447186f92f68d6ec1c94c73080f618c9f271a30cee26f5035b5ce8fff86b");
+    let pub_der = sec_hex("30819f300d06092a864886f70d010101050003818d0030818902818100cdc339ba074d7c7877f49bbfda001493b5c28b3a37b64bc750239288cf57432bbbbafb6c78c60736effd0bfc1fa93c1d64c60d9144d1f79ce007b9325717a9671777ac083ed11a52385cdb63104d4699fe70a3aaf401a663a3e16b10af06d9a883d725be75de7fe7da533263253f6459ff4028bacac2c9244e442a1b8bd9dae90203010001");
+
+    let mut vm = Vm::new();
+    let make_key = |vm: &mut Vm, class: &str, field: &str, der: &[u8]| {
+        let der_id = sec_bytes(vm, der);
+        let id = alloc_instance(vm, class);
+        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id) {
+            fields.insert(field.to_string(), der_id);
+        }
+        id
+    };
+    let private_key = make_key(&mut vm, "Ljava/security/interfaces/RSAPrivateKey;", "keyBytes", &key_der);
+    let public_key = make_key(&mut vm, "Ljava/security/interfaces/RSAPublicKey;", "encoded", &pub_der);
+
+    // Uninitialized update/sign/verify throw SignatureException.
+    let sig = sec_get_instance(&mut vm, "java/security/Signature", "SHA256withRSA").unwrap().unwrap() as u32;
+    let arr = sec_bytes(&mut vm, b"abc");
+    let err = invoke_native(&mut vm, "java/security/Signature", "update", "VL", None, false, &[sig, arr]).unwrap_err();
+    assert!(err.contains("SignatureException"), "{err}");
+    let err = invoke_native(&mut vm, "java/security/Signature", "sign", "L", None, false, &[sig]).unwrap_err();
+    assert!(err.contains("SignatureException"), "{err}");
+
+    // Split updates sign the same as one update; sign resets, so
+    // feeding the same message again reproduces the signature.
+    invoke_native(&mut vm, "java/security/Signature", "initSign", "V", None, false, &[sig, private_key]).unwrap();
+    for chunk in [&b"a"[..], &b"b"[..], &b"c"[..]] {
+        let arr = sec_bytes(&mut vm, chunk);
+        invoke_native(&mut vm, "java/security/Signature", "update", "VL", None, false, &[sig, arr]).unwrap();
+    }
+    let sig1_id = invoke_native(&mut vm, "java/security/Signature", "sign", "L", None, false, &[sig]).unwrap().unwrap() as u32;
+    let sig1 = sec_read_bytes(&vm, sig1_id);
+    assert_eq!(sig1.len(), 128);
+
+    let arr = sec_bytes(&mut vm, b"abc");
+    invoke_native(&mut vm, "java/security/Signature", "update", "VL", None, false, &[sig, arr]).unwrap();
+    let sig2_id = invoke_native(&mut vm, "java/security/Signature", "sign", "L", None, false, &[sig]).unwrap().unwrap() as u32;
+    assert_eq!(sec_read_bytes(&vm, sig2_id), sig1, "sign must reset to the initialized state");
+
+    // Verify in split updates, reuse after verify, tamper fails,
+    // truncated signature is an exception rather than false.
+    let verifier = sec_get_instance(&mut vm, "java/security/Signature", "SHA256withRSA").unwrap().unwrap() as u32;
+    invoke_native(&mut vm, "java/security/Signature", "initVerify", "V", None, false, &[verifier, public_key]).unwrap();
+    for chunk in [&b"ab"[..], &b"c"[..]] {
+        let arr = sec_bytes(&mut vm, chunk);
+        invoke_native(&mut vm, "java/security/Signature", "update", "VL", None, false, &[verifier, arr]).unwrap();
+    }
+    let sig_arr = sec_bytes(&mut vm, &sig1);
+    assert_eq!(invoke_native(&mut vm, "java/security/Signature", "verify", "Z", None, false, &[verifier, sig_arr]).unwrap(), Some(1));
+
+    let arr = sec_bytes(&mut vm, b"abd");
+    invoke_native(&mut vm, "java/security/Signature", "update", "VL", None, false, &[verifier, arr]).unwrap();
+    let sig_arr = sec_bytes(&mut vm, &sig1);
+    assert_eq!(invoke_native(&mut vm, "java/security/Signature", "verify", "Z", None, false, &[verifier, sig_arr]).unwrap(), Some(0));
+
+    let arr = sec_bytes(&mut vm, b"abc");
+    invoke_native(&mut vm, "java/security/Signature", "update", "VL", None, false, &[verifier, arr]).unwrap();
+    let short_sig = sec_bytes(&mut vm, &sig1[..64]);
+    let err = invoke_native(&mut vm, "java/security/Signature", "verify", "Z", None, false, &[verifier, short_sig]).unwrap_err();
+    assert!(err.contains("SignatureException"), "{err}");
+
+    // One million bytes in chunks: state stays bounded.
+    invoke_native(&mut vm, "java/security/Signature", "initSign", "V", None, false, &[sig, private_key]).unwrap();
+    let chunk = vec![b'a'; 65_536];
+    let mut fed = 0usize;
+    while fed < 1_000_000 {
+        let take = chunk.len().min(1_000_000 - fed);
+        let arr = sec_bytes(&mut vm, &chunk[..take]);
+        invoke_native(&mut vm, "java/security/Signature", "update", "VL", None, false, &[sig, arr]).unwrap();
+        fed += take;
+    }
+    assert!(sec_field_bytes_len(&vm, sig, "data") <= 256, "Signature state must stay bounded");
+    let big_sig_id = invoke_native(&mut vm, "java/security/Signature", "sign", "L", None, false, &[sig]).unwrap().unwrap() as u32;
+    assert_eq!(sec_read_bytes(&vm, big_sig_id).len(), 128);
+}

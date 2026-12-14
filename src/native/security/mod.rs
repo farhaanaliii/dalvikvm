@@ -137,13 +137,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/security/Signature", "initSign") => {
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
-            let buf_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: crate::vm::intern_class_name("B"),
-                data: ArrayData::Byte(Vec::new()),
-            });
+            let buf_id = alloc_byte_array(ctx.vm, &[]);
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("privateKey".to_string(), key_id);
+                fields.remove("publicKey");
                 fields.insert("data".to_string(), buf_id);
             }
             Some(Ok(None))
@@ -162,12 +160,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 arg1
             };
 
-            let buf_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: crate::vm::intern_class_name("B"),
-                data: ArrayData::Byte(Vec::new()),
-            });
+            let buf_id = alloc_byte_array(ctx.vm, &[]);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("publicKey".to_string(), pubkey_id);
+                fields.remove("privateKey");
                 fields.insert("data".to_string(), buf_id);
             }
 
@@ -176,113 +172,90 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/security/Signature", "update") => {
             let this_id = ctx.this();
+            if instance_field(ctx.vm, this_id, "privateKey") == 0 && instance_field(ctx.vm, this_id, "publicKey") == 0 {
+                return Some(Err("java.security.SignatureException: object not initialized for signing or verification".to_string()));
+            }
+
             let data_id = ctx.arg(1);
-            let new_bytes: Vec<i8> = match ctx.vm.heap.get(data_id) {
-                Some(DalvikObject::Array {
-                    data: ArrayData::Byte(b),
-                    ..
-                }) => {
-                    if ctx.args.len() >= 4 {
-                        let off = ctx.arg(2) as usize;
-                        let len = ctx.arg(3) as usize;
-                        let end = (off + len).min(b.len());
+            let new_bytes: Vec<u8> = if let Some(bytes) = take_byte_buffer_bytes(ctx.vm, data_id) {
+                bytes
+            } else {
+                match ctx.vm.heap.get(data_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+                        if ctx.args.len() >= 4 {
+                            let off = ctx.arg(2) as usize;
+                            let len = ctx.arg(3) as usize;
+                            let end = (off + len).min(b.len());
 
-                        if off < b.len() {
-                            b[off..end].to_vec()
-                        } else {
-                            Vec::new()
-                        }
-                    } else {
-                        b.clone()
-                    }
-                }
-
-                Some(DalvikObject::Instance { class_name, fields }) if &**class_name == "Ljava/nio/ByteBuffer;" => {
-                    let arr_id = fields.get("_array").copied().unwrap_or(0);
-                    let offset = fields.get("_offset").copied().unwrap_or(0) as usize;
-                    let position = fields.get("_position").copied().unwrap_or(0) as usize;
-                    let limit = fields.get("_limit").copied().unwrap_or(0) as usize;
-                    let rem = limit.saturating_sub(position);
-                    let bytes = match ctx.vm.heap.get(arr_id) {
-                        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
-                            let start = offset + position;
-                            let end = (start + rem).min(b.len());
-
-                            if start < b.len() {
-                                b[start..end].to_vec()
+                            if off < b.len() {
+                                b[off..end].iter().map(|&x| x as u8).collect()
                             } else {
                                 Vec::new()
                             }
+                        } else {
+                            to_u8_vec(b)
                         }
-                        _ => Vec::new(),
-                    };
-
-                    if let Some(DalvikObject::Instance { fields: buf_fields, .. }) = ctx.vm.heap.get_mut(data_id) {
-                        buf_fields.insert("_position".to_string(), limit as u32);
                     }
-                    bytes
-                }
-                _ => {
-                    if ctx.shorty == "VB" || ctx.shorty.starts_with("VB") {
-                        vec![data_id as i8]
-                    } else {
-                        Vec::new()
+                    _ => {
+                        if ctx.shorty == "VB" || ctx.shorty.starts_with("VB") {
+                            vec![data_id as u8]
+                        } else {
+                            return Some(Err("java.lang.NullPointerException".to_string()));
+                        }
                     }
                 }
             };
 
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let buf_id = fields.get("data").copied().unwrap_or(0);
-                if let Some(DalvikObject::Array {
-                    data: ArrayData::Byte(buf),
-                    ..
-                }) = ctx.vm.heap.get_mut(buf_id)
-                {
-                    buf.extend(new_bytes);
-                }
-            }
+            let algo = instance_string_field(ctx.vm, this_id, "algorithm");
+            let digest_algo = match signature_digest_algo(&algo) {
+                Some(algo) => algo,
+                None => return Some(Err(no_such_algorithm(&algo))),
+            };
+            let buf_id = instance_field(ctx.vm, this_id, "data");
+            let stored = read_byte_array(ctx.vm, buf_id);
+            let mut state = match digest_state::DigestState::load(digest_algo, &stored) {
+                Ok(state) => state,
+                Err(e) => return Some(Err(e)),
+            };
+            state.update(&new_bytes);
+            let mut serialized = Vec::new();
+            state.store(&mut serialized);
+            write_byte_array(ctx.vm, buf_id, &serialized);
 
             Some(Ok(None))
         }
 
         ("java/security/Signature", "sign") => {
             let this_id = ctx.this();
-            let (key_bytes_id, data_buf_id, alg_id) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("privateKey").copied().unwrap_or(0),
-                    fields.get("data").copied().unwrap_or(0),
-                    fields.get("algorithm").copied().unwrap_or(0),
-                ),
-                _ => (0, 0, 0),
+            let key_bytes_id = instance_field(ctx.vm, this_id, "privateKey");
+            if key_bytes_id == 0 {
+                return Some(Err("java.security.SignatureException: object not initialized for signing".to_string()));
+            }
+            let data_buf_id = instance_field(ctx.vm, this_id, "data");
+            let algo = instance_string_field(ctx.vm, this_id, "algorithm");
+            let digest_algo = match signature_digest_algo(&algo) {
+                Some(algo) => algo,
+                None => return Some(Err(no_such_algorithm(&algo))),
             };
 
-            let alg = match ctx.vm.heap.get_string(alg_id) {
-                Some(a) if is_supported_signature_algo(a) => a.to_string(),
-                other => return Some(Err(no_such_algorithm(other.unwrap_or("")))),
-            };
             let key_der: Vec<u8> = match ctx.vm.heap.get(key_bytes_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     let kb_id = fields.get("keyBytes").copied().unwrap_or(0);
-                    match ctx.vm.heap.get(kb_id) {
-                        Some(DalvikObject::Array {
-                            data: ArrayData::Byte(b),
-                            ..
-                        }) => b.iter().map(|&x| x as u8).collect(),
-                        _ => Vec::new(),
-                    }
+                    read_byte_array(ctx.vm, kb_id)
                 }
                 _ => Vec::new(),
             };
 
-            let data: Vec<u8> = match ctx.vm.heap.get(data_buf_id) {
-                Some(DalvikObject::Array {
-                    data: ArrayData::Byte(b),
-                    ..
-                }) => b.iter().map(|&x| x as u8).collect(),
-                _ => Vec::new(),
+            let stored = read_byte_array(ctx.vm, data_buf_id);
+            let state = match digest_state::DigestState::load(digest_algo, &stored) {
+                Ok(state) => state,
+                Err(e) => return Some(Err(e)),
             };
+            let digest = state.finalize();
+            // sign() resets the object to its just-initialized state.
+            write_byte_array(ctx.vm, data_buf_id, &[]);
 
-            let sig_bytes = match crate::crypto::sign_rsa_pkcs1v15(&key_der, &data, &alg) {
+            let sig_bytes = match crate::crypto::sign_rsa_pkcs1v15_digest(&key_der, &digest, &algo) {
                 Ok(b) => b,
                 Err(e) => return Some(Err(e)),
             };
@@ -308,30 +281,24 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
                 return Some(Ok(Some(0)));
             }
-            let sig_i8: Vec<i8> = sig_bytes.iter().map(|&b| b as i8).collect();
-            let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: crate::vm::intern_class_name("B"),
-                data: ArrayData::Byte(sig_i8),
-            });
+            let arr_id = alloc_byte_array(ctx.vm, &sig_bytes);
             Some(Ok(Some(arr_id as u64)))
         }
 
         ("java/security/Signature", "verify") => {
             let this_id = ctx.this();
             let sig_arr_id = ctx.arg(1);
-            let (pubkey_id, data_buf_id, alg_id) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("publicKey").copied().unwrap_or(0),
-                    fields.get("data").copied().unwrap_or(0),
-                    fields.get("algorithm").copied().unwrap_or(0),
-                ),
-                _ => (0, 0, 0),
+            let pubkey_id = instance_field(ctx.vm, this_id, "publicKey");
+            if pubkey_id == 0 {
+                return Some(Err("java.security.SignatureException: object not initialized for verification".to_string()));
+            }
+            let data_buf_id = instance_field(ctx.vm, this_id, "data");
+            let algo = instance_string_field(ctx.vm, this_id, "algorithm");
+            let digest_algo = match signature_digest_algo(&algo) {
+                Some(algo) => algo,
+                None => return Some(Err(no_such_algorithm(&algo))),
             };
 
-            let alg = match ctx.vm.heap.get_string(alg_id) {
-                Some(a) if is_supported_signature_algo(a) => a.to_string(),
-                other => return Some(Err(no_such_algorithm(other.unwrap_or("")))),
-            };
             let pubkey_der: Vec<u8> = match ctx.vm.heap.get(pubkey_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     let enc_id = fields
@@ -339,38 +306,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         .or_else(|| fields.get("keyBytes"))
                         .copied()
                         .unwrap_or(0);
-                    match ctx.vm.heap.get(enc_id) {
-                        Some(DalvikObject::Array {
-                            data: ArrayData::Byte(b),
-                            ..
-                        }) => b.iter().map(|&x| x as u8).collect(),
-                        _ => Vec::new(),
-                    }
+                    read_byte_array(ctx.vm, enc_id)
                 }
-
-                Some(DalvikObject::Array {
-                    data: ArrayData::Byte(b),
-                    ..
-                }) => b.iter().map(|&x| x as u8).collect(),
+                Some(DalvikObject::Array { .. }) => read_byte_array(ctx.vm, pubkey_id),
                 _ => Vec::new(),
             };
 
-            let data: Vec<u8> = match ctx.vm.heap.get(data_buf_id) {
-                Some(DalvikObject::Array {
-                    data: ArrayData::Byte(b),
-                    ..
-                }) => b.iter().map(|&x| x as u8).collect(),
-                _ => Vec::new(),
-            };
-
-            let sig_bytes: Vec<u8> = match ctx.vm.heap.get(sig_arr_id) {
-                Some(DalvikObject::Array {
-                    data: ArrayData::Byte(b),
-                    ..
-                }) => b.iter().map(|&x| x as u8).collect(),
-                _ => Vec::new(),
-            };
-
+            let sig_bytes = read_byte_array(ctx.vm, sig_arr_id);
             let (off, len) = if ctx.args.len() >= 4 {
                 (ctx.arg(2) as usize, ctx.arg(3) as usize)
             } else {
@@ -382,7 +324,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 &sig_bytes[..]
             };
 
-            let verified = match crate::crypto::verify_rsa_pkcs1v15(&pubkey_der, &data, sig_slice, &alg) {
+            let stored = read_byte_array(ctx.vm, data_buf_id);
+            let state = match digest_state::DigestState::load(digest_algo, &stored) {
+                Ok(state) => state,
+                Err(e) => return Some(Err(e)),
+            };
+            let digest = state.finalize();
+            // verify() resets the object to its just-initialized state,
+            // whether the signature matched or not.
+            write_byte_array(ctx.vm, data_buf_id, &[]);
+
+            let verified = match crate::crypto::verify_rsa_pkcs1v15_digest(&pubkey_der, &digest, sig_slice, &algo) {
                 Ok(v) => v,
                 Err(e) => return Some(Err(e)),
             };
@@ -2580,6 +2532,16 @@ fn is_supported_signature_algo(algo: &str) -> bool {
         algo.to_ascii_uppercase().replace('-', "").as_str(),
         "SHA1WITHRSA" | "SHA256WITHRSA" | "SHA384WITHRSA" | "SHA512WITHRSA"
     )
+}
+
+fn signature_digest_algo(algo: &str) -> Option<&'static str> {
+    match algo.to_ascii_uppercase().replace('-', "").as_str() {
+        "SHA1WITHRSA" => Some("SHA-1"),
+        "SHA256WITHRSA" => Some("SHA-256"),
+        "SHA384WITHRSA" => Some("SHA-384"),
+        "SHA512WITHRSA" => Some("SHA-512"),
+        _ => None,
+    }
 }
 
 fn is_supported_securerandom_algo(algo: &str) -> bool {
