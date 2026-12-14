@@ -316,7 +316,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/lang/Object", "clone") => {
             let this_id = ctx.arg(0);
             if this_id == 0 {
-                return Some(Err("NullPointerException in clone".to_string()));
+                return Some(Err("java.lang.NullPointerException: clone".to_string()));
             }
             let exact_reference = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { class_name, .. }) => matches!(&**class_name, "Ljava/lang/ref/Reference;" | "Ljava/lang/ref/WeakReference;" | "Ljava/lang/ref/SoftReference;" | "Ljava/lang/ref/PhantomReference;"),
@@ -342,7 +342,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         && (hierarchy_is_cloneable(ctx.vm, &clean) || !hierarchy_is_known(ctx.vm, &clean))
                 }
                 Some(_) => false,
-                None => return Some(Err("NullPointerException in clone".to_string())),
+                None => return Some(Err("java.lang.NullPointerException: clone".to_string())),
             };
             if !cloneable {
                 return Some(Err("java.lang.CloneNotSupportedException".to_string()));
@@ -350,7 +350,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             let cloned = match ctx.vm.heap.get(this_id) {
                 Some(obj) => obj.clone(),
-                None => return Some(Err("NullPointerException in clone".to_string())),
+                None => return Some(Err("java.lang.NullPointerException: clone".to_string())),
             };
 
             let builder_value = match &cloned {

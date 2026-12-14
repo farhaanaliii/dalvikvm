@@ -9043,7 +9043,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             match ctx.vm.set_first(this_id) {
                 Some(first) => Some(Ok(Some(first as u64))),
-                None => Some(Err("java/util/NoSuchElementException".to_string())),
+                None => Some(Err("java.util.NoSuchElementException".to_string())),
             }
         }
 
@@ -9051,7 +9051,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             match ctx.vm.set_last(this_id) {
                 Some(last) => Some(Ok(Some(last as u64))),
-                None => Some(Err("java/util/NoSuchElementException".to_string())),
+                None => Some(Err("java.util.NoSuchElementException".to_string())),
             }
         }
 

@@ -531,3 +531,28 @@ fn native_registry_and_parent_tables_agree() {
         }
     }
 }
+
+#[test]
+fn exception_strings_use_fully_qualified_dotted_names() {
+    // Catch matching recovers the exception type by splitting the error
+    // string at the first colon, so a simple name, a slash form, or a
+    // plain sentence produces a bogus descriptor that only catch
+    // Throwable/Object can match. Every thrown name must be the fully
+    // qualified dotted form.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    source_files(&root.join("src"), &mut files);
+    let mut bad = Vec::new();
+    for path in &files {
+        let text = std::fs::read_to_string(path).unwrap();
+        for literal in quoted_strings(&text) {
+            let head = literal.split(':').next().unwrap_or("");
+            let simple = !head.contains('.') && !head.contains('/') && (head.ends_with("Exception") || head.ends_with("Error")) && head.chars().all(|c| c.is_ascii_alphanumeric());
+            let slash = head.contains('/') && (head.ends_with("Exception") || head.ends_with("Error")) && head.chars().all(|c| c.is_ascii_alphanumeric() || c == '/' || c == '$');
+            if (simple || slash) && text.contains(&format!("Err(\"{}\"", literal)) || (simple || slash) && text.contains(&format!("Err(format!(\"{}\"", literal)) {
+                bad.push(format!("{}: {:?}", path.display(), literal));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "non-qualified exception names:\n{}", bad.join("\n"));
+}

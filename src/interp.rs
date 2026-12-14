@@ -655,7 +655,7 @@ fn execute_method_nested(
     layout: CalleeLayout,
 ) -> Result<u64, String> {
     if vm.call_stack.len() > vm.max_stack_depth {
-        return Err(format!("StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name));
+        return Err(format!("java.lang.StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name));
     }
     execute_method_internal(vm, dex, class_name, method_name, proto, code, args, pre, layout)
 }
@@ -3372,7 +3372,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
 
             Opcode::InvokeVirtual | Opcode::InvokeSuper | Opcode::InvokeDirect | Opcode::InvokeStatic | Opcode::InvokeInterface | Opcode::InvokeVirtualRange | Opcode::InvokeSuperRange | Opcode::InvokeDirectRange | Opcode::InvokeStaticRange | Opcode::InvokeInterfaceRange => {
                 if vm.call_stack.len() > vm.max_stack_depth {
-                    return Some(Err(format!("StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name)));
+                    return Some(Err(format!("java.lang.StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name)));
                 }
                 if vm.profiling {
                     vm.profiler.tiny_invokes += 1;
@@ -4105,7 +4105,7 @@ fn dispatch_invoke_miss(
             return execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: t, actual_class: target_class, target_method: target_method, args: call_args });
         }
         let trace = vm.format_stack_trace();
-        return Err(format!("NoSuchMethodError: Method not found: {}.{}\n{}", target_class, target_method, trace));
+        return Err(format!("java.lang.NoSuchMethodError: Method not found: {}.{}\n{}", target_class, target_method, trace));
     }
 
     // Fast path: polymorphic calls (Virtual & Interface)
@@ -4177,7 +4177,7 @@ fn dispatch_invoke_miss(
     }
 
     let trace = vm.format_stack_trace();
-    Err(format!("NoSuchMethodError: Method not found: {}.{}\n{}", actual_class, target_method, trace))
+    Err(format!("java.lang.NoSuchMethodError: Method not found: {}.{}\n{}", actual_class, target_method, trace))
 }
 
 fn zeroed_vec<T: Copy>(len: usize, zero: T) -> Option<Vec<T>> {
