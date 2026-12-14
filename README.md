@@ -128,10 +128,10 @@ Pass system properties directly to the runtime:
 dalvikvm -Dcustom.property=value -cp classes.dex com.example.Main
 ```
 
-Enable verbose class loading and JNI tracing:
+Enable verbose class loading:
 
 ```bash
-dalvikvm -verbose:class,jni -cp classes.dex com.example.Main
+dalvikvm -verbose:class -cp classes.dex com.example.Main
 ```
 
 ### Command-Line Interface
@@ -145,7 +145,7 @@ dalvikvm [options] class [argument ...]
 - `class` is a dotted name (`com.example.Main`) or a descriptor (`Lcom/example/Main;`). Its `public static void main(String[] args)` runs.
 - Everything after the class name is passed to `main` unchanged, even if it starts with a dash. `--` stops option parsing explicitly.
 - There is no `-jar` option, same as the original. Put the dex file (or an `.apk` / dex-packaged `.jar` containing `classes.dex`) on `-cp` and name the class.
-- With no class, it prints `Class name required` and exits 1. Unknown options, a missing `-cp` value, a bad heap size, and an unknown `-verbose:` tag are errors too, never silently ignored.
+- With no class, it prints `Class name required` and exits 1. Unknown options, a missing or empty `-cp` value, an empty `-Xbootclasspath:` value, a `-D` with no property name, a bad heap size, and an unknown or empty `-verbose:` tag are errors too, never silently ignored.
 
 #### Options that do something
 
@@ -156,8 +156,8 @@ dalvikvm [options] class [argument ...]
 | `-D<name>=<value>` | Set a system property the program can read. `-D<name>` alone sets it to `true`. |
 | `-Xmx<size>` | Heap limit, for example `-Xmx512m`. |
 | `-Xms<size>` | Initial heap size. Parsed and validated, currently advisory. |
-| `-Xss<size>` | Stack size, mapped to a call-depth limit. |
-| `-verbose:<tags>` | Comma-separated tags. `class`, `gc`, `jit`, and `jni` are wired up. The other tags the original accepts (`collector`, `compiler`, `deopt`, `dex`, `heap`, `interpreter`, `jdwp`, `monitor`, `oat`, `profiler`, `signals`, `startup`, `threads`, `verifier`) are accepted and do nothing. An unknown tag is an error. |
+| `-Xss<size>` | Stack size, mapped to a call-depth limit (size in KiB, minimum depth 100). |
+| `-verbose:<tags>` | Comma-separated tags. Only `class` is wired up (dex loading and invoke tracing). The other tags the original accepts (`gc`, `jit`, `jni`, `collector`, `compiler`, `deopt`, `dex`, `heap`, `interpreter`, `jdwp`, `monitor`, `oat`, `profiler`, `signals`, `startup`, `threads`, `verifier`) are accepted, print a notice that they are not implemented here, and produce no output. An unknown or empty tag is an error. |
 | `-verbose` | Same as `-verbose:class,gc,jit,jni`. |
 | `-showversion` | Print the version banner, then run the class. |
 | `-version`, `--version` | Print the version banner and exit. |
@@ -178,7 +178,9 @@ These use the long `--` form so they can never collide with an original single-d
 
 #### Accepted and ignored
 
-Android launch scripts pass options for a JIT, oat files, and agents. This VM is an interpreter with none of those, so the following are accepted and change nothing, instead of breaking the script: `-Xint`, `-Xzygote`, `-ea`, `-da`, `-esa`, `-dsa`, `-Xrs`, `-Xnoquithandler`, `-Xcheckdexsum`, `-Xno-dex-file-fallback`, `-Xrelocate`, `-Xnorelocate`, `-Xdex2oat`, `-Xnodex2oat`, `-Ximage-dex2oat`, `-Xnoimage-dex2oat`, `-Xmethod-trace`, and anything starting with `-XX:`, `-Xgc:`, `-Xcheck:`, `-Xverify:`, `-Xdexopt:`, `-Xjniopts:`, `-Xusejit:`, `-Xjit`, `-Xcompiler:`, `-Xcompiler-option`, `-Ximage:`, `-Ximage-compiler-option`, `-Xpatchoat:`, `-Xplugin:`, `-Xexperimental:`, `-Xprofile:`, `-Xmethod-trace-file:`, `-Xmethod-trace-file-size:`, `-Xps-`, `-Xstacktracefile:`, `-Xjnitrace:`, `-Xbootclasspath-locations:`, `-Xrunjdwp:`, `-agentlib:`, or `-agentpath:`.
+Android launch scripts pass options for a JIT, oat files, and agents. This VM is an interpreter with none of those, so the following are accepted instead of breaking the script: `-Xint`, `-Xzygote`, `-ea`, `-da`, `-esa`, `-dsa`, `-Xrs`, `-Xnoquithandler`, `-Xcheckdexsum`, `-Xno-dex-file-fallback`, `-Xrelocate`, `-Xnorelocate`, `-Xdex2oat`, `-Xnodex2oat`, `-Ximage-dex2oat`, `-Xnoimage-dex2oat`, `-Xmethod-trace`, and anything starting with `-XX:`, `-Xgc:`, `-Xcheck:`, `-Xverify:`, `-Xdexopt:`, `-Xjniopts:`, `-Xusejit:`, `-Xjit`, `-Xcompiler:`, `-Xcompiler-option`, `-Ximage:`, `-Ximage-compiler-option`, `-Xpatchoat:`, `-Xplugin:`, `-Xexperimental:`, `-Xprofile:`, `-Xmethod-trace-file:`, `-Xmethod-trace-file-size:`, `-Xps-`, `-Xstacktracefile:`, `-Xjnitrace:`, `-Xbootclasspath-locations:`, `-Xrunjdwp:`, `-agentlib:`, `-agentpath:`, or `-javaagent:`.
+
+Options that already match this VM (interpreter-only, no oat files, assertions off, dex checksum always verified) are silent. Options that request something this VM does not do (assertions on with `-ea`/`-esa`, agents, JDWP, bytecode verification, JNI tracing, method tracing, GC tuning, `-XX:` tuning) print a one-line `dalvikvm: notice:` message naming what will not happen, and the program still runs. Nothing semantic is dropped silently.
 
 Anything else starting with a dash is `Unknown argument: <option>` and exit 1. That is deliberate: a typo should fail loudly, not run with different settings than asked.
 
