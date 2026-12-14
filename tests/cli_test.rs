@@ -19,6 +19,8 @@ fn cli_help_version_and_errors() {
     let help = stdout(&help);
 
     assert!(help.contains("--profile"));
+    assert!(help.contains("print rich version info"));
+    assert!(help.contains("--about                 alias for --version"));
     assert!(help.contains("--report-unimplemented"));
     assert!(help.contains("Accepted and ignored"));
     assert!(!help.contains("unique to ART"));
@@ -42,6 +44,8 @@ fn cli_help_version_and_errors() {
         assert!(text.contains(env!("CARGO_PKG_REPOSITORY")));
         assert!(!text.contains("ART version"));
     }
+
+    assert_eq!(stdout(&run(&["--version"])), stdout(&run(&["--about"])));
 
     let no_args = run(&[]);
     assert!(!no_args.status.success());

@@ -58,7 +58,9 @@ Options that do something here:
                           Unknown or empty tags error.
   -verbose                same as -verbose:class,gc,jit,jni
   -showversion            print version, then run the class
-  -version, --version     print version and exit
+  -version, --version     print rich version info and exit:
+                          version, target, build, author, license,
+                          source (same info --about used to own)
   -help, --help, -h       print this help and exit
   --                      stop option parsing; next argument is the class
 
@@ -70,7 +72,7 @@ option are errors too.
 
 dalvikvm's own options (long form, so they never collide with the
 original single-dash options):
-  --about                 print version, author, license, and source
+  --about                 alias for --version, same rich info
   --profile               print runtime profile counters on exit
                           (same as DALVIKVM_PROFILE=1)
   --report-unimplemented  report unimplemented native methods as they
@@ -107,7 +109,7 @@ Examples:
   dalvikvm -Xmx512m -Dcustom.property=value -cp app.apk com.example.Main
   dalvikvm --profile -cp classes.dex com.example.Main
 
-Not affiliated with Google or Android. See --about for author,
+Not affiliated with Google or Android. See --version for author,
 license, and source."#;
 
 fn cli_error(message: &str) -> ! {
