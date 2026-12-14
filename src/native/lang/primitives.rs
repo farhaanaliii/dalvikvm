@@ -1,5 +1,5 @@
 use crate::native::context::NativeContext;
-use crate::vm::{DalvikObject, InstanceFields};
+use crate::vm::{DalvikObject, InstanceFields, Vm};
 use crate::native::common::clean_class_name;
 
 fn float_compare(a: f32, b: f32) -> i32 {
@@ -260,7 +260,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     let clean = clean_class_name(ctx.class);
     match (clean, ctx.method) {
         ("java/lang/Boolean", "equals") | ("java/lang/Byte", "equals") | ("java/lang/Character", "equals") | ("java/lang/Short", "equals") | ("java/lang/Integer", "equals") | ("java/lang/Long", "equals") | ("java/lang/Float", "equals") | ("java/lang/Double", "equals") => {
-            Some(super::super::direct::wrapper_equals(ctx.vm, ctx.args))
+            Some(wrapper_equals(ctx.vm, ctx.args))
         }
 
         ("java/lang/Double", "isNaN") => {
@@ -1321,4 +1321,188 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         _ => None,
     }
+}
+
+// Direct-dispatch bodies: the generic arm and the direct table
+// both call these, so there is one implementation per method.
+
+pub(crate) fn integer_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let val = args.first().copied().unwrap_or(0);
+    Ok(Some(vm.heap.integer_value_of(val) as u64))
+}
+
+pub(crate) fn integer_compare_to(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = match vm.heap.get(args.first().copied().unwrap_or(0)) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.value_field() as i32,
+        _ => 0,
+    };
+
+    let b = match vm.heap.get(args.get(1).copied().unwrap_or(0)) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.value_field() as i32,
+        _ => 0,
+    };
+
+    Ok(Some((a.cmp(&b) as i32) as u32 as u64))
+}
+
+pub(crate) fn integer_int_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    match vm.heap.get(args.first().copied().unwrap_or(0)) {
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.value_field() as u64)),
+        _ => Ok(Some(0)),
+    }
+}
+
+pub(crate) fn wrapper_value_of(vm: &mut Vm, class: &'static str, low: u32, high: Option<u32>, cacheable: bool) -> Result<Option<u64>, String> {
+    let bits = (low as u64) | ((high.unwrap_or(0) as u64) << 32);
+    let cache_key = (class, bits);
+    if cacheable {
+        if let Some(&cached) = vm.heap.valueof_cache.get(&cache_key) {
+            return Ok(Some(cached as u64));
+        }
+    }
+
+    let id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name(class),
+        fields: InstanceFields::wrapper(low, high),
+    });
+
+    if cacheable {
+        vm.heap.valueof_cache.insert(cache_key, id);
+    }
+
+    Ok(Some(id as u64))
+}
+
+pub(crate) fn long_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let low = args.first().copied().unwrap_or(0);
+    let high = args.get(1).copied().unwrap_or(0);
+    let bits = (low as u64) | ((high as u64) << 32);
+
+    wrapper_value_of(vm, "Ljava/lang/Long;", low, Some(high), (-128..=127).contains(&(bits as i64)))
+}
+
+pub(crate) fn boolean_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let val = if args.first().copied().unwrap_or(0) != 0 { 1 } else { 0 };
+    wrapper_value_of(vm, "Ljava/lang/Boolean;", val, None, true)
+}
+
+pub(crate) fn byte_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let val = (args.first().copied().unwrap_or(0) as i8 as u8) as u32;
+    wrapper_value_of(vm, "Ljava/lang/Byte;", val, None, true)
+}
+
+pub(crate) fn short_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let val = (args.first().copied().unwrap_or(0) as i16 as u16) as u32;
+    wrapper_value_of(vm, "Ljava/lang/Short;", val, None, val <= 127 || val >= 65408)
+}
+
+pub(crate) fn character_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let val = args.first().copied().unwrap_or(0);
+    wrapper_value_of(vm, "Ljava/lang/Character;", val, None, val <= 127)
+}
+
+pub(crate) fn float_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    wrapper_value_of(vm, "Ljava/lang/Float;", args.first().copied().unwrap_or(0), None, false)
+}
+
+pub(crate) fn double_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let low = args.first().copied().unwrap_or(0);
+    let high = args.get(1).copied().unwrap_or(0);
+
+    wrapper_value_of(vm, "Ljava/lang/Double;", low, Some(high), false)
+}
+
+pub(crate) fn wrapper_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    match vm.heap.get(args.first().copied().unwrap_or(0)) {
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.value_field() as u64)),
+        _ => Ok(Some(0)),
+    }
+}
+
+pub(crate) fn wrapper_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a_id = args.first().copied().unwrap_or(0);
+    let b_id = args.get(1).copied().unwrap_or(0);
+    if a_id == b_id {
+        return Ok(Some(1));
+    }
+
+    let eq = match (vm.heap.get(a_id), vm.heap.get(b_id)) {
+        (Some(DalvikObject::Instance { class_name: ca, fields: fa }), Some(DalvikObject::Instance { class_name: cb, fields: fb })) => {
+            if ca != cb {
+                false
+            } else if &**ca == "Ljava/lang/Float;" {
+                let a = f32::from_bits(fa.value_field());
+                let b = f32::from_bits(fb.value_field());
+
+                a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+            } else if &**ca == "Ljava/lang/Double;" {
+                let a = f64::from_bits(fa.wrapper_wide());
+                let b = f64::from_bits(fb.wrapper_wide());
+
+                a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+            } else if &**ca == "Ljava/lang/Long;" {
+                fa.wrapper_wide() == fb.wrapper_wide()
+            } else {
+                fa.value_field() == fb.value_field()
+            }
+        }
+        _ => false,
+    };
+
+    Ok(Some(if eq { 1 } else { 0 }))
+}
+
+pub(crate) fn long_long_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    match vm.heap.get(args.first().copied().unwrap_or(0)) {
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.wrapper_wide())),
+        _ => Ok(Some(0)),
+    }
+}
+
+pub(crate) fn byte_byte_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    match vm.heap.get(args.first().copied().unwrap_or(0)) {
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some((fields.value_field() as u8) as u64)),
+        _ => Ok(Some(0)),
+    }
+}
+
+pub(crate) fn short_short_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    match vm.heap.get(args.first().copied().unwrap_or(0)) {
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some((fields.value_field() as i16 as u16) as u64)),
+        _ => Ok(Some(0)),
+    }
+}
+
+pub(crate) fn character_char_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    match vm.heap.get(args.first().copied().unwrap_or(0)) {
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some((fields.value_field() as u16) as u64)),
+        _ => Ok(Some(0)),
+    }
+}
+
+pub(crate) fn character_char_count(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let cp = args.first().copied().unwrap_or(0);
+    Ok(Some(if cp >= 0x10000 { 2 } else { 1 }))
+}
+
+pub(crate) fn character_is_digit(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let cp = args.first().copied().unwrap_or(0);
+    let b = if cp <= 127 {
+        (cp as u8).is_ascii_digit()
+    } else {
+        char::from_u32(cp).map_or(false, |c| c.is_numeric())
+    };
+
+    Ok(Some(if b { 1 } else { 0 }))
+}
+
+pub(crate) fn character_is_whitespace(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let cp = args.first().copied().unwrap_or(0);
+    let b = if cp <= 127 {
+        (cp as u8).is_ascii_whitespace()
+    } else {
+        char::from_u32(cp).map_or(false, |c| c.is_whitespace())
+    };
+
+    Ok(Some(if b { 1 } else { 0 }))
 }

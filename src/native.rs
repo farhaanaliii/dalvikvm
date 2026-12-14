@@ -467,9 +467,9 @@ pub fn invoke_native_handled(
     match method_name {
         "<init>" => Ok(None),
 
-        "hashCode" => direct::object_hash_code(vm, args),
+        "hashCode" => lang::object_hash_code(vm, args),
 
-        "equals" => direct::object_equals(vm, args),
+        "equals" => lang::object_equals(vm, args),
 
         "wait" => {
             let this_id = args.first().copied().unwrap_or(0);
@@ -533,7 +533,7 @@ pub fn invoke_native_handled(
             Ok(Some(id as u64))
         }
 
-        "getClass" => direct::object_get_class(vm, args),
+        "getClass" => lang::object_get_class(vm, args),
 
         "ordinal" => {
             let this_id = args.first().copied().unwrap_or(0);

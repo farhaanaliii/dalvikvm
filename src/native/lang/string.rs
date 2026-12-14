@@ -1,6 +1,7 @@
 use crate::native::common::{clean_class_name, format_arg, to_i8_vec};
 use crate::native::context::NativeContext;
-use crate::vm::{ArrayData, DalvikObject};
+use crate::native::direct::{check_receiver, BUILDER_RECEIVERS};
+use crate::vm::{ArrayData, DalvikObject, Vm};
 
 #[derive(Clone)]
 enum FmtArg {
@@ -1810,7 +1811,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(empty))
         }
 
-        ("java/lang/String", "startsWith") => Some(super::super::direct::string_starts_with(ctx.vm, ctx.args)),
+        ("java/lang/String", "startsWith") => Some(string_starts_with(ctx.vm, ctx.args)),
 
         ("java/lang/String", "regionMatches") => {
             let this_id = ctx.arg(0);
@@ -2215,4 +2216,521 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         _ => None,
     }
+}
+
+// Direct-dispatch bodies: the generic arm and the direct table
+// both call these, so there is one implementation per method.
+
+pub(crate) fn string_length(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let len = vm.heap.string_len_ascii(this_id).map(|meta| meta.0).unwrap_or(0);
+
+    Ok(Some(len as u64))
+}
+
+pub(crate) fn string_char_at(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let idx = args.get(1).copied().unwrap_or(0) as i32;
+    if idx > 64 && vm.heap.string_ascii_cached(this_id).is_none() {
+        vm.heap.string_len_ascii(this_id);
+    }
+
+    let s = vm.heap.get_string(this_id).unwrap_or("");
+
+    if idx >= 0 && (idx as usize) < s.len() && (vm.heap.string_ascii_cached(this_id) == Some(true) || s.as_bytes()[..=idx as usize].is_ascii()) {
+        return Ok(Some(s.as_bytes()[idx as usize] as u64));
+    }
+
+    if idx < 0 {
+        return Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx));
+    }
+
+    match s.encode_utf16().nth(idx as usize) {
+        Some(unit) => Ok(Some(unit as u64)),
+        None => Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx)),
+    }
+}
+
+pub(crate) fn string_code_point_at(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let idx = args.get(1).copied().unwrap_or(0) as i32;
+    if idx > 64 && vm.heap.string_ascii_cached(this_id).is_none() {
+        vm.heap.string_len_ascii(this_id);
+    }
+
+    let s = vm.heap.get_string(this_id).unwrap_or("");
+
+    if idx >= 0 && (idx as usize) < s.len() && (vm.heap.string_ascii_cached(this_id) == Some(true) || s.as_bytes()[..=idx as usize].is_ascii()) {
+        return Ok(Some(s.as_bytes()[idx as usize] as u64));
+    }
+
+    if idx < 0 {
+        return Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx));
+    }
+
+    let mut units = s.encode_utf16().skip(idx as usize);
+    let first = match units.next() {
+        Some(unit) => unit,
+        None => return Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx)),
+    };
+
+    if (0xD800..0xDC00).contains(&first) {
+        if let Some(second) = units.next() {
+            if (0xDC00..0xE000).contains(&second) {
+                let cp = 0x10000 + (((first as u32 - 0xD800) << 10) | (second as u32 - 0xDC00));
+                return Ok(Some(cp as u64));
+            }
+        }
+    }
+
+    Ok(Some(first as u64))
+}
+
+pub(crate) fn string_starts_with(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let prefix_id = args.get(1).copied().unwrap_or(0);
+    let offset = args.get(2).copied().unwrap_or(0) as i32;
+    vm.heap.string_len_ascii(this_id);
+    vm.heap.string_len_ascii(prefix_id);
+
+    let matches = match (
+        vm.heap.get_string(this_id),
+        vm.heap.get_string(prefix_id),
+    ) {
+        (Some(s), Some(pre)) => {
+            if offset < 0 {
+                false
+            } else if vm.heap.string_ascii_cached(this_id).unwrap_or_else(|| s.is_ascii()) && vm.heap.string_ascii_cached(prefix_id).unwrap_or_else(|| pre.is_ascii()) {
+                s.get(offset as usize..).map_or(false, |tail| tail.starts_with(pre))
+            } else {
+                let units: Vec<u16> = s.encode_utf16().collect();
+                let pre_units: Vec<u16> = pre.encode_utf16().collect();
+
+                units.get(offset as usize..).map_or(false, |tail| tail.starts_with(&pre_units))
+            }
+        }
+
+        _ => false,
+    };
+
+    Ok(Some(if matches { 1 } else { 0 }))
+}
+
+pub(crate) fn utf16_index(s: &str, byte_idx: usize) -> i32 {
+    if s.is_ascii() {
+        byte_idx as i32
+    } else {
+        s[..byte_idx].encode_utf16().count() as i32
+    }
+}
+
+pub(crate) fn byte_index_for_utf16(s: &str, utf16_idx: i32) -> Option<usize> {
+    if utf16_idx < 0 {
+        return None;
+    }
+
+    if s.is_ascii() {
+        return if (utf16_idx as usize) <= s.len() { Some(utf16_idx as usize) } else { None };
+    }
+
+    let mut count = 0usize;
+
+    for (byte_idx, ch) in s.char_indices() {
+        if count == utf16_idx as usize {
+            return Some(byte_idx);
+        }
+
+        count += ch.len_utf16();
+
+        if count > utf16_idx as usize {
+            return Some(byte_idx);
+        }
+    }
+
+    if count == utf16_idx as usize { Some(s.len()) } else { None }
+}
+
+pub(crate) fn string_index_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let s = vm.heap.get_string(this_id).unwrap_or("");
+    let from = if args.len() > 2 { args[2] as i32 } else { 0 };
+    let from_byte = match byte_index_for_utf16(s, from.max(0)) {
+        Some(b) => b,
+        None => return Ok(Some((-1i32) as u32 as u64)),
+    };
+
+    let target_id = args.get(1).copied().unwrap_or(0);
+    let found = match vm.heap.get_string(target_id) {
+        Some(sub) if sub.is_empty() => Some(from_byte),
+        Some(sub) => s[from_byte..].find(sub).map(|i| i + from_byte),
+        None => None,
+    };
+
+    let idx = found.map(|b| utf16_index(s, b)).unwrap_or(-1);
+
+    Ok(Some(idx as u32 as u64))
+}
+
+pub(crate) fn string_last_index_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let s = vm.heap.get_string(this_id).unwrap_or("");
+    let target_id = args.get(1).copied().unwrap_or(0);
+    let limit_byte = if args.len() > 2 {
+        let from = args[2] as i32;
+        if from < 0 {
+            return Ok(Some((-1i32) as u32 as u64));
+        }
+
+        byte_index_for_utf16(s, from).unwrap_or(s.len())
+    } else {
+        s.len()
+    };
+
+    let found = match vm.heap.get_string(target_id) {
+        Some(sub) if sub.is_empty() => Some(limit_byte.min(s.len())),
+        Some(sub) => s[..limit_byte.min(s.len())].rfind(sub),
+        None => None,
+    };
+
+    let idx = found.map(|b| utf16_index(s, b)).unwrap_or(-1);
+
+    Ok(Some(idx as u32 as u64))
+}
+
+pub(crate) fn string_contains(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let target_id = args.get(1).copied().unwrap_or(0);
+    let found = match (vm.heap.get_string(this_id), vm.heap.get_string(target_id)) {
+        (Some(s), Some(sub)) => s.contains(sub),
+        _ => false,
+    };
+
+    Ok(Some(if found { 1 } else { 0 }))
+}
+
+pub(crate) fn string_compare_to(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a_id = args.first().copied().unwrap_or(0);
+    let b_id = args.get(1).copied().unwrap_or(0);
+    let a_ascii = vm.heap.string_len_ascii(a_id).map(|m| m.1).unwrap_or(false);
+    let b_ascii = vm.heap.string_len_ascii(b_id).map(|m| m.1).unwrap_or(false);
+    let cmp = match (vm.heap.get_string(a_id), vm.heap.get_string(b_id)) {
+        (Some(a), Some(b)) => {
+            if a_ascii && b_ascii {
+                let mut result = 0i32;
+                for (x, y) in a.bytes().zip(b.bytes()) {
+                    if x != y {
+                        result = x as i32 - y as i32;
+                        break;
+                    }
+                }
+
+                if result == 0 {
+                    result = a.len() as i32 - b.len() as i32;
+                }
+
+                result
+            } else {
+                let mut result = 0i32;
+                let mut ai = a.encode_utf16();
+                let mut bi = b.encode_utf16();
+
+                loop {
+                    match (ai.next(), bi.next()) {
+                        (Some(x), Some(y)) if x == y => continue,
+                        (Some(x), Some(y)) => { result = x as i32 - y as i32; break; }
+                        (Some(_), None) => { result = 1; break; }
+                        (None, Some(_)) => { result = -1; break; }
+                        (None, None) => break,
+                    }
+                }
+
+                result
+            }
+        }
+
+        _ => 0,
+    };
+
+    Ok(Some(cmp as u32 as u64))
+}
+
+pub(crate) fn string_equals_ignore_case(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a_id = args.first().copied().unwrap_or(0);
+    let b_id = args.get(1).copied().unwrap_or(0);
+    let eq = match (vm.heap.get_string(a_id), vm.heap.get_string(b_id)) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        _ => false,
+    };
+
+    Ok(Some(if eq { 1 } else { 0 }))
+}
+
+pub(crate) fn string_ends_with(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let suffix_id = args.get(1).copied().unwrap_or(0);
+    let matches = match (
+        vm.heap.get_string(this_id),
+        vm.heap.get_string(suffix_id),
+    ) {
+        (Some(s), Some(suf)) => s.ends_with(suf),
+        _ => false,
+    };
+
+    Ok(Some(if matches { 1 } else { 0 }))
+}
+
+pub(crate) fn string_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a_id = args.first().copied().unwrap_or(0);
+    let b_id = args.get(1).copied().unwrap_or(0);
+    if a_id == b_id {
+        return Ok(Some(1));
+    }
+
+    if let (Some(a), Some(b)) = (vm.heap.string_len_cached(a_id), vm.heap.string_len_cached(b_id)) {
+        if a != b {
+            return Ok(Some(0));
+        }
+    }
+
+    let eq = match (vm.heap.get_string(a_id), vm.heap.get_string(b_id)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    };
+
+    Ok(Some(if eq { 1 } else { 0 }))
+}
+
+pub(crate) fn string_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let empty = vm.heap.get_string(this_id).map(|s| s.is_empty()).unwrap_or(true);
+
+    Ok(Some(if empty { 1 } else { 0 }))
+}
+
+pub(crate) fn string_hash_code(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let h = vm.heap.string_meta(this_id).map(|meta| meta.1 as u32).unwrap_or(0);
+
+    Ok(Some(h as u64))
+}
+
+pub(crate) fn string_to_string(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    Ok(Some(this_id as u64))
+}
+
+pub(crate) fn string_builder_length(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let str_id = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.value_field(),
+        _ => 0,
+    };
+
+    let len = vm.heap.string_len_ascii(str_id).map(|meta| meta.0 as usize).unwrap_or(0);
+
+    Ok(Some(len as u64))
+}
+
+pub(crate) fn string_builder_to_string(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let value_id = builder_value_id(vm, this_id);
+    let text = if value_id != 0 {
+        vm.heap.get_string(value_id).unwrap_or("").to_string()
+    } else {
+        String::new()
+    };
+
+    let result_id = vm.heap.alloc_string_owned(text);
+
+    Ok(Some(result_id as u64))
+}
+
+pub(crate) fn builder_value_id(vm: &Vm, this_id: u32) -> u32 {
+    match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.value_field(),
+        _ => 0,
+    }
+}
+
+pub(crate) fn set_builder_value(vm: &mut Vm, this_id: u32, new_str_id: u32) {
+    vm.attach_layout(this_id);
+    let class_name = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => Some(*class_name),
+        _ => None,
+    };
+
+    let slot = class_name.and_then(|c| vm.get_or_compute_field_slot(&c, "value"));
+
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        fields.remove_extra("value");
+    }
+
+    match slot {
+        Some(s) => vm.heap.set_slot(this_id, s as usize, new_str_id),
+        None => {
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                fields.insert("value".to_string(), new_str_id);
+            }
+        }
+    }
+}
+
+pub(crate) fn string_builder_append_string(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, this_id, BUILDER_RECEIVERS)?;
+    if this_id == 0 {
+        return Ok(Some(0));
+    }
+
+    let str_arg_id = args.get(1).copied().unwrap_or(0);
+    let value_id = builder_value_id(vm, this_id);
+
+    if value_id != 0 {
+        if str_arg_id == 0 {
+            if vm.heap.append_str_to_string(value_id, "null") {
+                return Ok(Some(this_id as u64));
+            }
+        } else if vm.heap.append_to_string(value_id, str_arg_id) {
+            return Ok(Some(this_id as u64));
+        }
+    }
+
+    let init = if str_arg_id != 0 {
+        vm.heap.get_string(str_arg_id).unwrap_or("").to_string()
+    } else {
+        "null".to_string()
+    };
+
+    let new_str_id = vm.heap.alloc_string_owned(init);
+    set_builder_value(vm, this_id, new_str_id);
+
+    Ok(Some(this_id as u64))
+}
+
+pub(crate) fn string_builder_append_char(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, this_id, BUILDER_RECEIVERS)?;
+    if this_id == 0 {
+        return Ok(Some(0));
+    }
+
+    let char_code = args.get(1).copied().unwrap_or(0);
+    let ch = char::from_u32(char_code).unwrap_or('?');
+    let value_id = builder_value_id(vm, this_id);
+
+    if value_id != 0 && vm.heap.push_to_string(value_id, ch) {
+        return Ok(Some(this_id as u64));
+    }
+
+    let mut s = String::with_capacity(4);
+    s.push(ch);
+    let new_str_id = vm.heap.alloc_string_owned(s);
+    set_builder_value(vm, this_id, new_str_id);
+
+    Ok(Some(this_id as u64))
+}
+
+pub(crate) fn append_builder_text(vm: &mut Vm, this_id: u32, text: &str) -> Result<Option<u64>, String> {
+    if this_id == 0 {
+        return Ok(Some(0));
+    }
+
+    let value_id = builder_value_id(vm, this_id);
+
+    if value_id != 0 && vm.heap.append_str_to_string(value_id, text) {
+        return Ok(Some(this_id as u64));
+    }
+
+    let new_str_id = vm.heap.alloc_string(text);
+    set_builder_value(vm, this_id, new_str_id);
+
+    Ok(Some(this_id as u64))
+}
+
+pub(crate) fn string_builder_append_int(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, this_id, BUILDER_RECEIVERS)?;
+    let value = args.get(1).copied().unwrap_or(0) as i32;
+    let mut buf = [0u8; 12];
+    let text = format_int(value as i64, &mut buf);
+
+    append_builder_text(vm, this_id, text)
+}
+
+pub(crate) fn string_builder_append_long(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, this_id, BUILDER_RECEIVERS)?;
+    let low = args.get(1).copied().unwrap_or(0) as u64;
+    let high = args.get(2).copied().unwrap_or(0) as u64;
+    let value = (low | (high << 32)) as i64;
+    let mut buf = [0u8; 20];
+    let text = format_int(value, &mut buf);
+
+    append_builder_text(vm, this_id, text)
+}
+
+pub(crate) fn string_builder_append_bool(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, this_id, BUILDER_RECEIVERS)?;
+    let value = args.get(1).copied().unwrap_or(0) != 0;
+
+    append_builder_text(vm, this_id, if value { "true" } else { "false" })
+}
+
+pub(crate) fn format_int(value: i64, buf: &mut [u8]) -> &str {
+    let mut pos = buf.len();
+    let mut n = value.unsigned_abs();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+
+        if n == 0 {
+            break;
+        }
+    }
+
+    if value < 0 {
+        pos -= 1;
+        buf[pos] = b'-';
+    }
+
+    std::str::from_utf8(&buf[pos..]).unwrap_or("0")
+}
+
+pub(crate) fn string_index_of_char(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let s = vm.heap.get_string(this_id).unwrap_or("");
+    let from = if args.len() > 2 { args[2] as i32 } else { 0 };
+    let from_byte = match byte_index_for_utf16(s, from.max(0)) {
+        Some(b) => b,
+        None => return Ok(Some((-1i32) as u32 as u64)),
+    };
+
+    let code = args.get(1).copied().unwrap_or(0);
+    let found = char::from_u32(code).and_then(|ch| s[from_byte..].find(ch).map(|i| i + from_byte));
+    let idx = found.map(|b| utf16_index(s, b)).unwrap_or(-1);
+
+    Ok(Some(idx as u32 as u64))
+}
+
+pub(crate) fn string_last_index_of_char(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let s = vm.heap.get_string(this_id).unwrap_or("");
+    let limit_byte = if args.len() > 2 {
+        let from = args[2] as i32;
+        if from < 0 {
+            return Ok(Some((-1i32) as u32 as u64));
+        }
+
+        byte_index_for_utf16(s, from).unwrap_or(s.len())
+    } else {
+        s.len()
+    };
+
+    let code = args.get(1).copied().unwrap_or(0);
+    let found = char::from_u32(code).and_then(|ch| s[..limit_byte.min(s.len())].rfind(ch));
+    let idx = found.map(|b| utf16_index(s, b)).unwrap_or(-1);
+
+    Ok(Some(idx as u32 as u64))
 }

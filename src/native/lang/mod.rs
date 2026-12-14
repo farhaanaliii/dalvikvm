@@ -262,7 +262,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_bool(a == b))
         }
 
-        ("java/lang/Object", "getClass") => Some(super::direct::object_get_class(ctx.vm, ctx.args)),
+        ("java/lang/Object", "getClass") => Some(object_get_class(ctx.vm, ctx.args)),
 
         ("java/lang/Object", "toString") => {
             let this_id = ctx.arg(0);
@@ -1724,11 +1724,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_void())
         }
 
-        ("java/lang/Enum", "ordinal") => Some(super::direct::enum_ordinal(ctx.vm, ctx.args)),
+        ("java/lang/Enum", "ordinal") => Some(enum_ordinal(ctx.vm, ctx.args)),
 
-        ("java/lang/Enum", "name") | ("java/lang/Enum", "toString") => Some(super::direct::enum_name(ctx.vm, ctx.args)),
+        ("java/lang/Enum", "name") | ("java/lang/Enum", "toString") => Some(enum_name(ctx.vm, ctx.args)),
 
-        ("java/lang/Enum", "compareTo") => Some(super::direct::enum_compare_to(ctx.vm, ctx.args)),
+        ("java/lang/Enum", "compareTo") => Some(enum_compare_to(ctx.vm, ctx.args)),
 
         ("java/lang/Enum", "valueOf") => {
             let class_id = ctx.arg(0);
@@ -2305,11 +2305,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             } else if ctx.shorty.starts_with("FFF") {
                 let a = f32::from_bits(ctx.arg(0));
                 let b = f32::from_bits(ctx.arg(1));
-                Some(ctx.ok_val(super::direct::java_min_f32(a, b).to_bits() as u64))
+                Some(ctx.ok_val(java_min_f32(a, b).to_bits() as u64))
             } else if ctx.shorty.starts_with("DDD") {
                 let a = f64::from_bits(ctx.arg_u64(0));
                 let b = f64::from_bits(ctx.arg_u64(2));
-                Some(ctx.ok_val(super::direct::java_min_f64(a, b).to_bits()))
+                Some(ctx.ok_val(java_min_f64(a, b).to_bits()))
             } else {
                 let a = (ctx.arg(0) as u64) | ((ctx.arg(1) as u64) << 32);
                 let b = (ctx.arg(2) as u64) | ((ctx.arg(3) as u64) << 32);
@@ -2325,11 +2325,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             } else if ctx.shorty.starts_with("FFF") {
                 let a = f32::from_bits(ctx.arg(0));
                 let b = f32::from_bits(ctx.arg(1));
-                Some(ctx.ok_val(super::direct::java_max_f32(a, b).to_bits() as u64))
+                Some(ctx.ok_val(java_max_f32(a, b).to_bits() as u64))
             } else if ctx.shorty.starts_with("DDD") {
                 let a = f64::from_bits(ctx.arg_u64(0));
                 let b = f64::from_bits(ctx.arg_u64(2));
-                Some(ctx.ok_val(super::direct::java_max_f64(a, b).to_bits()))
+                Some(ctx.ok_val(java_max_f64(a, b).to_bits()))
             } else {
                 let a = (ctx.arg(0) as u64) | ((ctx.arg(1) as u64) << 32);
                 let b = (ctx.arg(2) as u64) | ((ctx.arg(3) as u64) << 32);
@@ -2876,4 +2876,253 @@ fn class_assignable(vm: &Vm, from: &str, to: &str) -> bool {
     }
 
     crate::interp::is_type_compatible(vm, from, to)
+}
+
+// Direct-dispatch bodies: the generic arm and the direct table
+// both call these, so there is one implementation per method.
+
+pub(crate) fn object_equals(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = args.first().copied().unwrap_or(0);
+    if a == 0 {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+
+    let b = args.get(1).copied().unwrap_or(0);
+
+    Ok(Some(if a == b { 1 } else { 0 }))
+}
+
+pub(crate) fn object_hash_code(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(args.first().copied().unwrap_or(0) as u64))
+}
+
+pub(crate) fn object_init(_vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(None)
+}
+
+pub(crate) fn object_get_class(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    if this_id == 0 {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+
+    if let Some(id) = vm.heap.class_object_for(this_id) {
+        return Ok(Some(id as u64));
+    }
+
+    let class_str = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+        Some(DalvikObject::String(_)) => crate::vm::intern_class_name("Ljava/lang/String;"),
+        Some(DalvikObject::Class(_)) => crate::vm::intern_class_name("Ljava/lang/Class;"),
+        Some(DalvikObject::Array { element_type, .. }) => crate::vm::intern_class_name(&format!("[{}", element_type)),
+        _ => crate::vm::intern_class_name("Ljava/lang/Object;"),
+    };
+
+    let id = vm.get_or_create_class_object(&class_str);
+
+    Ok(Some(id as u64))
+}
+
+pub(crate) fn math_min_int(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = args.first().copied().unwrap_or(0) as i32;
+    let b = args.get(1).copied().unwrap_or(0) as i32;
+
+    Ok(Some(a.min(b) as u32 as u64))
+}
+
+pub(crate) fn math_max_int(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = args.first().copied().unwrap_or(0) as i32;
+    let b = args.get(1).copied().unwrap_or(0) as i32;
+
+    Ok(Some(a.max(b) as u32 as u64))
+}
+
+pub(crate) fn math_abs_int(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = args.first().copied().unwrap_or(0) as i32;
+    Ok(Some(a.wrapping_abs() as u32 as u64))
+}
+
+pub(crate) fn arg_i64(args: &[u32], idx: usize) -> i64 {
+    let low = args.get(idx).copied().unwrap_or(0) as u64;
+    let high = args.get(idx + 1).copied().unwrap_or(0) as u64;
+
+    (low | (high << 32)) as i64
+}
+
+pub(crate) fn arg_f64(args: &[u32], idx: usize) -> f64 {
+    f64::from_bits(arg_i64(args, idx) as u64)
+}
+
+pub(crate) fn java_min_f64(a: f64, b: f64) -> f64 {
+    if a.is_nan() { return a; }
+    if b.is_nan() { return b; }
+    if a == b {
+        if a == 0.0 { return if a.is_sign_negative() { a } else { b }; }
+        return a;
+    }
+
+    if a < b { a } else { b }
+}
+
+pub(crate) fn java_max_f64(a: f64, b: f64) -> f64 {
+    if a.is_nan() { return a; }
+    if b.is_nan() { return b; }
+    if a == b {
+        if a == 0.0 { return if a.is_sign_negative() { b } else { a }; }
+        return a;
+    }
+
+    if a > b { a } else { b }
+}
+
+pub(crate) fn java_min_f32(a: f32, b: f32) -> f32 {
+    if a.is_nan() { return a; }
+    if b.is_nan() { return b; }
+    if a == b {
+        if a == 0.0 { return if a.is_sign_negative() { a } else { b }; }
+        return a;
+    }
+
+    if a < b { a } else { b }
+}
+
+pub(crate) fn java_max_f32(a: f32, b: f32) -> f32 {
+    if a.is_nan() { return a; }
+    if b.is_nan() { return b; }
+    if a == b {
+        if a == 0.0 { return if a.is_sign_negative() { b } else { a }; }
+        return a;
+    }
+
+    if a > b { a } else { b }
+}
+
+pub(crate) fn math_min_long(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(arg_i64(args, 0).min(arg_i64(args, 2)) as u64))
+}
+
+pub(crate) fn math_max_long(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(arg_i64(args, 0).max(arg_i64(args, 2)) as u64))
+}
+
+pub(crate) fn math_abs_long(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(arg_i64(args, 0).wrapping_abs() as u64))
+}
+
+pub(crate) fn math_min_float(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = f32::from_bits(args.first().copied().unwrap_or(0));
+    let b = f32::from_bits(args.get(1).copied().unwrap_or(0));
+
+    Ok(Some(java_min_f32(a, b).to_bits() as u64))
+}
+
+pub(crate) fn math_max_float(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = f32::from_bits(args.first().copied().unwrap_or(0));
+    let b = f32::from_bits(args.get(1).copied().unwrap_or(0));
+
+    Ok(Some(java_max_f32(a, b).to_bits() as u64))
+}
+
+pub(crate) fn math_abs_float(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = f32::from_bits(args.first().copied().unwrap_or(0));
+    Ok(Some(a.abs().to_bits() as u64))
+}
+
+pub(crate) fn math_min_double(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(java_min_f64(arg_f64(args, 0), arg_f64(args, 2)).to_bits()))
+}
+
+pub(crate) fn math_max_double(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(java_max_f64(arg_f64(args, 0), arg_f64(args, 2)).to_bits()))
+}
+
+pub(crate) fn math_abs_double(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(arg_f64(args, 0).abs().to_bits()))
+}
+
+pub(crate) fn math_sqrt(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(arg_f64(args, 0).sqrt().to_bits()))
+}
+
+pub(crate) fn math_ceil(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(arg_f64(args, 0).ceil().to_bits()))
+}
+
+pub(crate) fn math_floor(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(arg_f64(args, 0).floor().to_bits()))
+}
+
+pub(crate) fn math_round_float(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = f32::from_bits(args.first().copied().unwrap_or(0));
+    let res = if a.is_nan() { 0i32 } else { (a + 0.5f32).floor() as i32 };
+
+    Ok(Some(res as u32 as u64))
+}
+
+pub(crate) fn math_round_double(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = arg_f64(args, 0);
+    let res = if a.is_nan() { 0i64 } else { (a + 0.5f64).floor() as i64 };
+
+    Ok(Some(res as u64))
+}
+
+pub(crate) fn system_identity_hash_code(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(args.first().copied().unwrap_or(0) as u64))
+}
+
+pub(crate) fn system_current_time_millis(_vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    Ok(Some(ms))
+}
+
+pub(crate) fn system_nano_time(_vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
+    let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
+    Ok(Some(ns))
+}
+
+pub(crate) fn system_arraycopy(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let src_id = args.first().copied().unwrap_or(0);
+    let src_pos = args.get(1).copied().unwrap_or(0) as usize;
+    let dst_id = args.get(2).copied().unwrap_or(0);
+    let dst_pos = args.get(3).copied().unwrap_or(0) as usize;
+    let length = args.get(4).copied().unwrap_or(0) as usize;
+
+    crate::native::common::arraycopy_checked(vm, src_id, src_pos, dst_id, dst_pos, length)?;
+    Ok(None)
+}
+
+pub(crate) fn enum_compare_to(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a_id = args.first().copied().unwrap_or(0);
+    let b_id = args.get(1).copied().unwrap_or(0);
+    let a_ord = match vm.heap.get(a_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(0) as i32,
+        _ => 0,
+    };
+
+    let b_ord = match vm.heap.get(b_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(0) as i32,
+        _ => 0,
+    };
+
+    Ok(Some((a_ord - b_ord) as u32 as u64))
+}
+
+pub(crate) fn enum_name(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let name = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("name").copied().unwrap_or(0),
+        _ => 0,
+    };
+
+    Ok(Some(name as u64))
+}
+
+pub(crate) fn enum_ordinal(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let ord = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(0),
+        _ => 0,
+    };
+
+    Ok(Some(ord as u64))
 }

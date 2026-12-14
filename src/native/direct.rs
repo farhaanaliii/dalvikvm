@@ -1,16 +1,16 @@
 use crate::vm::{ArrayData, CollState, DalvikObject, InstanceFields, Vm};
 
 
-const MAP_RECEIVERS: &[&str] = &["java/util/HashMap", "java/util/LinkedHashMap", "java/util/WeakHashMap", "java/util/Hashtable", "java/util/TreeMap", "java/util/IdentityHashMap", "java/util/concurrent/ConcurrentHashMap"];
-const SET_RECEIVERS: &[&str] = &["java/util/HashSet", "java/util/LinkedHashSet", "java/util/TreeSet"];
-const LIST_RECEIVERS: &[&str] = &["java/util/ArrayList", "java/util/LinkedList", "java/util/ArrayDeque", "java/util/Vector", "java/util/Stack"];
-const DEQUE_RECEIVERS: &[&str] = &["java/util/LinkedList", "java/util/ArrayDeque"];
-const BUILDER_RECEIVERS: &[&str] = &["java/lang/StringBuilder", "java/lang/StringBuffer"];
-const ATOMIC_REFERENCE_RECEIVERS: &[&str] = &["java/util/concurrent/atomic/AtomicReference"];
-const ARRAY_LIST_RECEIVERS: &[&str] = &["java/util/ArrayList"];
-const BIT_SET_RECEIVERS: &[&str] = &["java/util/BitSet"];
+pub(crate) const MAP_RECEIVERS: &[&str] = &["java/util/HashMap", "java/util/LinkedHashMap", "java/util/WeakHashMap", "java/util/Hashtable", "java/util/TreeMap", "java/util/IdentityHashMap", "java/util/concurrent/ConcurrentHashMap"];
+pub(crate) const SET_RECEIVERS: &[&str] = &["java/util/HashSet", "java/util/LinkedHashSet", "java/util/TreeSet"];
+pub(crate) const LIST_RECEIVERS: &[&str] = &["java/util/ArrayList", "java/util/LinkedList", "java/util/ArrayDeque", "java/util/Vector", "java/util/Stack"];
+pub(crate) const DEQUE_RECEIVERS: &[&str] = &["java/util/LinkedList", "java/util/ArrayDeque"];
+pub(crate) const BUILDER_RECEIVERS: &[&str] = &["java/lang/StringBuilder", "java/lang/StringBuffer"];
+pub(crate) const ATOMIC_REFERENCE_RECEIVERS: &[&str] = &["java/util/concurrent/atomic/AtomicReference"];
+pub(crate) const ARRAY_LIST_RECEIVERS: &[&str] = &["java/util/ArrayList"];
+pub(crate) const BIT_SET_RECEIVERS: &[&str] = &["java/util/BitSet"];
 
-fn check_receiver(vm: &Vm, this_id: u32, classes: &[&str]) -> Result<(), String> {
+pub(crate) fn check_receiver(vm: &Vm, this_id: u32, classes: &[&str]) -> Result<(), String> {
     if this_id == 0 || classes.iter().any(|class| super::receiver_matches_native_class(vm, class, this_id)) {
         return Ok(());
     }
@@ -21,32 +21,32 @@ pub type DirectNativeFn = fn(&mut Vm, &[u32]) -> Result<Option<u64>, String>;
 
 pub fn find_direct_native(clean_class: &str, method_name: &str, sig: Option<&str>, is_static: Option<bool>) -> Option<DirectNativeFn> {
     let entry: Option<(bool, DirectNativeFn)> = match (clean_class, method_name) {
-        ("java/lang/Object", "<init>") if matches!(sig, None | Some("()V")) => Some((false, object_init)),
-        ("java/lang/Object", "getClass") if matches!(sig, None | Some("()Ljava/lang/Class;")) => Some((false, object_get_class)),
+        ("java/lang/Object", "<init>") if matches!(sig, None | Some("()V")) => Some((false, super::lang::object_init)),
+        ("java/lang/Object", "getClass") if matches!(sig, None | Some("()Ljava/lang/Class;")) => Some((false, super::lang::object_get_class)),
 
-        ("java/lang/System", "arraycopy") if matches!(sig, None | Some("(Ljava/lang/Object;ILjava/lang/Object;II)V")) => Some((true, system_arraycopy)),
+        ("java/lang/System", "arraycopy") if matches!(sig, None | Some("(Ljava/lang/Object;ILjava/lang/Object;II)V")) => Some((true, super::lang::system_arraycopy)),
 
-        ("java/lang/Enum", "compareTo") if sig == Some("(Ljava/lang/Enum;)I") => Some((false, enum_compare_to)),
-        ("java/lang/Enum", "ordinal") if sig == Some("()I") => Some((false, enum_ordinal)),
-        ("java/lang/Enum", "name") | ("java/lang/Enum", "toString") if sig == Some("()Ljava/lang/String;") => Some((false, enum_name)),
+        ("java/lang/Enum", "compareTo") if sig == Some("(Ljava/lang/Enum;)I") => Some((false, super::lang::enum_compare_to)),
+        ("java/lang/Enum", "ordinal") if sig == Some("()I") => Some((false, super::lang::enum_ordinal)),
+        ("java/lang/Enum", "name") | ("java/lang/Enum", "toString") if sig == Some("()Ljava/lang/String;") => Some((false, super::lang::enum_name)),
 
-        ("java/lang/Math", "min") if sig == Some("(II)I") => Some((true, math_min_int)),
-        ("java/lang/Math", "max") if sig == Some("(II)I") => Some((true, math_max_int)),
-        ("java/lang/Math", "abs") if sig == Some("(I)I") => Some((true, math_abs_int)),
-        ("java/lang/Math", "min") if sig == Some("(JJ)J") => Some((true, math_min_long)),
-        ("java/lang/Math", "max") if sig == Some("(JJ)J") => Some((true, math_max_long)),
-        ("java/lang/Math", "abs") if sig == Some("(J)J") => Some((true, math_abs_long)),
-        ("java/lang/Math", "min") if sig == Some("(FF)F") => Some((true, math_min_float)),
-        ("java/lang/Math", "max") if sig == Some("(FF)F") => Some((true, math_max_float)),
-        ("java/lang/Math", "abs") if sig == Some("(F)F") => Some((true, math_abs_float)),
-        ("java/lang/Math", "min") if sig == Some("(DD)D") => Some((true, math_min_double)),
-        ("java/lang/Math", "max") if sig == Some("(DD)D") => Some((true, math_max_double)),
-        ("java/lang/Math", "abs") if sig == Some("(D)D") => Some((true, math_abs_double)),
-        ("java/lang/Math", "sqrt") if sig == Some("(D)D") => Some((true, math_sqrt)),
-        ("java/lang/Math", "ceil") if sig == Some("(D)D") => Some((true, math_ceil)),
-        ("java/lang/Math", "floor") if sig == Some("(D)D") => Some((true, math_floor)),
-        ("java/lang/Math", "round") if sig == Some("(F)I") => Some((true, math_round_float)),
-        ("java/lang/Math", "round") if sig == Some("(D)J") => Some((true, math_round_double)),
+        ("java/lang/Math", "min") if sig == Some("(II)I") => Some((true, super::lang::math_min_int)),
+        ("java/lang/Math", "max") if sig == Some("(II)I") => Some((true, super::lang::math_max_int)),
+        ("java/lang/Math", "abs") if sig == Some("(I)I") => Some((true, super::lang::math_abs_int)),
+        ("java/lang/Math", "min") if sig == Some("(JJ)J") => Some((true, super::lang::math_min_long)),
+        ("java/lang/Math", "max") if sig == Some("(JJ)J") => Some((true, super::lang::math_max_long)),
+        ("java/lang/Math", "abs") if sig == Some("(J)J") => Some((true, super::lang::math_abs_long)),
+        ("java/lang/Math", "min") if sig == Some("(FF)F") => Some((true, super::lang::math_min_float)),
+        ("java/lang/Math", "max") if sig == Some("(FF)F") => Some((true, super::lang::math_max_float)),
+        ("java/lang/Math", "abs") if sig == Some("(F)F") => Some((true, super::lang::math_abs_float)),
+        ("java/lang/Math", "min") if sig == Some("(DD)D") => Some((true, super::lang::math_min_double)),
+        ("java/lang/Math", "max") if sig == Some("(DD)D") => Some((true, super::lang::math_max_double)),
+        ("java/lang/Math", "abs") if sig == Some("(D)D") => Some((true, super::lang::math_abs_double)),
+        ("java/lang/Math", "sqrt") if sig == Some("(D)D") => Some((true, super::lang::math_sqrt)),
+        ("java/lang/Math", "ceil") if sig == Some("(D)D") => Some((true, super::lang::math_ceil)),
+        ("java/lang/Math", "floor") if sig == Some("(D)D") => Some((true, super::lang::math_floor)),
+        ("java/lang/Math", "round") if sig == Some("(F)I") => Some((true, super::lang::math_round_float)),
+        ("java/lang/Math", "round") if sig == Some("(D)J") => Some((true, super::lang::math_round_double)),
 
         ("java/util/Objects", "isNull") if sig == Some("(Ljava/lang/Object;)Z") => Some((true, objects_is_null)),
         ("java/util/Objects", "nonNull") if sig == Some("(Ljava/lang/Object;)Z") => Some((true, objects_non_null)),
@@ -54,9 +54,9 @@ pub fn find_direct_native(clean_class: &str, method_name: &str, sig: Option<&str
         ("java/util/Objects", "equals") if sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Z") => Some((true, objects_equals)),
         ("java/util/Objects", "hashCode") if sig == Some("(Ljava/lang/Object;)I") => Some((true, objects_hash_code)),
 
-        ("java/lang/System", "identityHashCode") if sig == Some("(Ljava/lang/Object;)I") => Some((true, system_identity_hash_code)),
-        ("java/lang/System", "currentTimeMillis") if sig == Some("()J") => Some((true, system_current_time_millis)),
-        ("java/lang/System", "nanoTime") if sig == Some("()J") => Some((true, system_nano_time)),
+        ("java/lang/System", "identityHashCode") if sig == Some("(Ljava/lang/Object;)I") => Some((true, super::lang::system_identity_hash_code)),
+        ("java/lang/System", "currentTimeMillis") if sig == Some("()J") => Some((true, super::lang::system_current_time_millis)),
+        ("java/lang/System", "nanoTime") if sig == Some("()J") => Some((true, super::lang::system_nano_time)),
 
         ("java/util/Arrays", "equals") if matches!(sig, None | Some("([Ljava/lang/Object;[Ljava/lang/Object;)Z") | Some("([Z[Z)Z") | Some("([B[B)Z") | Some("([C[C)Z") | Some("([S[S)Z") | Some("([I[I)Z") | Some("([J[J)Z") | Some("([F[F)Z") | Some("([D[D)Z")) => Some((true, arrays_equals)),
         ("java/util/Arrays", "hashCode") if matches!(sig, Some("([Ljava/lang/Object;)I") | Some("([Z)I") | Some("([B)I") | Some("([C)I") | Some("([S)I") | Some("([I)I") | Some("([J)I") | Some("([F)I") | Some("([D)I")) => Some((true, arrays_hash_code)),
@@ -66,53 +66,53 @@ pub fn find_direct_native(clean_class: &str, method_name: &str, sig: Option<&str
         ("java/util/concurrent/atomic/AtomicReference", "getAndSet") if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, atomic_reference_get_and_set)),
         ("java/util/concurrent/atomic/AtomicReference", "compareAndSet") | ("java/util/concurrent/atomic/AtomicReference", "weakCompareAndSet") if sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Z") => Some((false, atomic_reference_compare_and_set)),
 
-        ("java/lang/String", "length") if matches!(sig, None | Some("()I")) => Some((false, string_length)),
-        ("java/lang/String", "charAt") if matches!(sig, None | Some("(I)C")) => Some((false, string_char_at)),
-        ("java/lang/String", "codePointAt") if matches!(sig, None | Some("(I)I")) => Some((false, string_code_point_at)),
-        ("java/lang/String", "startsWith") if sig == Some("(Ljava/lang/String;)Z") || sig == Some("(Ljava/lang/String;I)Z") => Some((false, string_starts_with)),
-        ("java/lang/String", "endsWith") if sig == Some("(Ljava/lang/String;)Z") => Some((false, string_ends_with)),
-        ("java/lang/String", "indexOf") if matches!(sig, Some("(Ljava/lang/String;)I") | Some("(Ljava/lang/String;I)I")) => Some((false, string_index_of)),
-        ("java/lang/String", "indexOf") if matches!(sig, Some("(I)I") | Some("(II)I")) => Some((false, string_index_of_char)),
-        ("java/lang/String", "lastIndexOf") if matches!(sig, Some("(Ljava/lang/String;)I") | Some("(Ljava/lang/String;I)I")) => Some((false, string_last_index_of)),
-        ("java/lang/String", "lastIndexOf") if matches!(sig, Some("(I)I") | Some("(II)I")) => Some((false, string_last_index_of_char)),
-        ("java/lang/String", "contains") if sig == Some("(Ljava/lang/CharSequence;)Z") => Some((false, string_contains)),
-        ("java/lang/String", "compareTo") if sig == Some("(Ljava/lang/String;)I") => Some((false, string_compare_to)),
-        ("java/lang/String", "equalsIgnoreCase") if sig == Some("(Ljava/lang/String;)Z") => Some((false, string_equals_ignore_case)),
-        ("java/lang/String", "equals") if matches!(sig, None | Some("(Ljava/lang/Object;)Z")) => Some((false, string_equals)),
-        ("java/lang/String", "isEmpty") if matches!(sig, None | Some("()Z")) => Some((false, string_is_empty)),
-        ("java/lang/String", "hashCode") if matches!(sig, None | Some("()I")) => Some((false, string_hash_code)),
-        ("java/lang/String", "toString") if matches!(sig, None | Some("()Ljava/lang/String;")) => Some((false, string_to_string)),
+        ("java/lang/String", "length") if matches!(sig, None | Some("()I")) => Some((false, super::lang::string::string_length)),
+        ("java/lang/String", "charAt") if matches!(sig, None | Some("(I)C")) => Some((false, super::lang::string::string_char_at)),
+        ("java/lang/String", "codePointAt") if matches!(sig, None | Some("(I)I")) => Some((false, super::lang::string::string_code_point_at)),
+        ("java/lang/String", "startsWith") if sig == Some("(Ljava/lang/String;)Z") || sig == Some("(Ljava/lang/String;I)Z") => Some((false, super::lang::string::string_starts_with)),
+        ("java/lang/String", "endsWith") if sig == Some("(Ljava/lang/String;)Z") => Some((false, super::lang::string::string_ends_with)),
+        ("java/lang/String", "indexOf") if matches!(sig, Some("(Ljava/lang/String;)I") | Some("(Ljava/lang/String;I)I")) => Some((false, super::lang::string::string_index_of)),
+        ("java/lang/String", "indexOf") if matches!(sig, Some("(I)I") | Some("(II)I")) => Some((false, super::lang::string::string_index_of_char)),
+        ("java/lang/String", "lastIndexOf") if matches!(sig, Some("(Ljava/lang/String;)I") | Some("(Ljava/lang/String;I)I")) => Some((false, super::lang::string::string_last_index_of)),
+        ("java/lang/String", "lastIndexOf") if matches!(sig, Some("(I)I") | Some("(II)I")) => Some((false, super::lang::string::string_last_index_of_char)),
+        ("java/lang/String", "contains") if sig == Some("(Ljava/lang/CharSequence;)Z") => Some((false, super::lang::string::string_contains)),
+        ("java/lang/String", "compareTo") if sig == Some("(Ljava/lang/String;)I") => Some((false, super::lang::string::string_compare_to)),
+        ("java/lang/String", "equalsIgnoreCase") if sig == Some("(Ljava/lang/String;)Z") => Some((false, super::lang::string::string_equals_ignore_case)),
+        ("java/lang/String", "equals") if matches!(sig, None | Some("(Ljava/lang/Object;)Z")) => Some((false, super::lang::string::string_equals)),
+        ("java/lang/String", "isEmpty") if matches!(sig, None | Some("()Z")) => Some((false, super::lang::string::string_is_empty)),
+        ("java/lang/String", "hashCode") if matches!(sig, None | Some("()I")) => Some((false, super::lang::string::string_hash_code)),
+        ("java/lang/String", "toString") if matches!(sig, None | Some("()Ljava/lang/String;")) => Some((false, super::lang::string::string_to_string)),
 
-        ("java/lang/Character", "charCount") if matches!(sig, None | Some("(I)I")) => Some((true, character_char_count)),
-        ("java/lang/Character", "isDigit") if matches!(sig, None | Some("(C)Z") | Some("(I)Z")) => Some((true, character_is_digit)),
-        ("java/lang/Character", "isWhitespace") if matches!(sig, None | Some("(C)Z") | Some("(I)Z")) => Some((true, character_is_whitespace)),
+        ("java/lang/Character", "charCount") if matches!(sig, None | Some("(I)I")) => Some((true, super::lang::primitives::character_char_count)),
+        ("java/lang/Character", "isDigit") if matches!(sig, None | Some("(C)Z") | Some("(I)Z")) => Some((true, super::lang::primitives::character_is_digit)),
+        ("java/lang/Character", "isWhitespace") if matches!(sig, None | Some("(C)Z") | Some("(I)Z")) => Some((true, super::lang::primitives::character_is_whitespace)),
 
-        ("java/lang/StringBuilder", "length") | ("java/lang/StringBuffer", "length") if matches!(sig, None | Some("()I")) => Some((false, string_builder_length)),
-        ("java/lang/StringBuilder", "toString") | ("java/lang/StringBuffer", "toString") if matches!(sig, None | Some("()Ljava/lang/String;")) => Some((false, string_builder_to_string)),
+        ("java/lang/StringBuilder", "length") | ("java/lang/StringBuffer", "length") if matches!(sig, None | Some("()I")) => Some((false, super::lang::string::string_builder_length)),
+        ("java/lang/StringBuilder", "toString") | ("java/lang/StringBuffer", "toString") if matches!(sig, None | Some("()Ljava/lang/String;")) => Some((false, super::lang::string::string_builder_to_string)),
         ("java/lang/StringBuilder", "append") | ("java/lang/StringBuffer", "append")
             if sig == Some("(Ljava/lang/String;)Ljava/lang/StringBuilder;")
                 || sig == Some("(Ljava/lang/String;)Ljava/lang/StringBuffer;")
                 || sig == Some("(Ljava/lang/String;)Ljava/lang/Appendable;") =>
         {
-            Some((false, string_builder_append_string))
+            Some((false, super::lang::string::string_builder_append_string))
         }
 
         ("java/lang/StringBuilder", "append") | ("java/lang/StringBuffer", "append")
             if matches!(sig, Some("(I)Ljava/lang/StringBuilder;") | Some("(I)Ljava/lang/StringBuffer;")) =>
         {
-            Some((false, string_builder_append_int))
+            Some((false, super::lang::string::string_builder_append_int))
         }
 
         ("java/lang/StringBuilder", "append") | ("java/lang/StringBuffer", "append")
             if matches!(sig, Some("(J)Ljava/lang/StringBuilder;") | Some("(J)Ljava/lang/StringBuffer;")) =>
         {
-            Some((false, string_builder_append_long))
+            Some((false, super::lang::string::string_builder_append_long))
         }
 
         ("java/lang/StringBuilder", "append") | ("java/lang/StringBuffer", "append")
             if matches!(sig, Some("(Z)Ljava/lang/StringBuilder;") | Some("(Z)Ljava/lang/StringBuffer;")) =>
         {
-            Some((false, string_builder_append_bool))
+            Some((false, super::lang::string::string_builder_append_bool))
         }
 
         ("java/lang/StringBuilder", "append") | ("java/lang/StringBuffer", "append")
@@ -120,7 +120,7 @@ pub fn find_direct_native(clean_class: &str, method_name: &str, sig: Option<&str
                 || sig == Some("(C)Ljava/lang/StringBuffer;")
                 || sig == Some("(C)Ljava/lang/Appendable;") =>
         {
-            Some((false, string_builder_append_char))
+            Some((false, super::lang::string::string_builder_append_char))
         }
 
         ("java/util/ArrayList", "size") if sig == Some("()I") => Some((false, array_list_size)),
@@ -158,11 +158,11 @@ pub fn find_direct_native(clean_class: &str, method_name: &str, sig: Option<&str
 
         ("java/util/Collections", "newSetFromMap") if sig == Some("(Ljava/util/Map;)Ljava/util/Set;") => Some((true, new_set_from_map)),
 
-        ("java/lang/Object", "equals") if matches!(sig, None | Some("(Ljava/lang/Object;)Z")) => Some((false, object_equals)),
+        ("java/lang/Object", "equals") if matches!(sig, None | Some("(Ljava/lang/Object;)Z")) => Some((false, super::lang::object_equals)),
 
-        ("java/lang/Boolean", "equals") | ("java/lang/Byte", "equals") | ("java/lang/Character", "equals") | ("java/lang/Short", "equals") | ("java/lang/Integer", "equals") | ("java/lang/Long", "equals") | ("java/lang/Float", "equals") | ("java/lang/Double", "equals") if matches!(sig, None | Some("(Ljava/lang/Object;)Z")) => Some((false, wrapper_equals)),
+        ("java/lang/Boolean", "equals") | ("java/lang/Byte", "equals") | ("java/lang/Character", "equals") | ("java/lang/Short", "equals") | ("java/lang/Integer", "equals") | ("java/lang/Long", "equals") | ("java/lang/Float", "equals") | ("java/lang/Double", "equals") if matches!(sig, None | Some("(Ljava/lang/Object;)Z")) => Some((false, super::lang::primitives::wrapper_equals)),
 
-        ("java/lang/Object", "hashCode") | ("java/lang/Class", "hashCode") if matches!(sig, None | Some("()I")) => Some((false, object_hash_code)),
+        ("java/lang/Object", "hashCode") | ("java/lang/Class", "hashCode") if matches!(sig, None | Some("()I")) => Some((false, super::lang::object_hash_code)),
 
         ("java/util/AbstractMap$SimpleEntry", "getKey") | ("java/util/AbstractMap$SimpleImmutableEntry", "getKey") if sig == Some("()Ljava/lang/Object;") => Some((false, entry_get_key)),
         ("java/util/AbstractMap$SimpleEntry", "getValue") | ("java/util/AbstractMap$SimpleImmutableEntry", "getValue") if sig == Some("()Ljava/lang/Object;") => Some((false, entry_get_value)),
@@ -202,30 +202,30 @@ pub fn find_direct_native(clean_class: &str, method_name: &str, sig: Option<&str
         ("java/util/LinkedList", "isEmpty") | ("java/util/ArrayDeque", "isEmpty") if sig == Some("()Z") => Some((false, array_list_is_empty)),
         ("java/util/LinkedList", "get") if sig == Some("(I)Ljava/lang/Object;") => Some((false, array_list_get)),
 
-        ("java/lang/Integer", "valueOf") if sig == Some("(I)Ljava/lang/Integer;") => Some((true, integer_value_of)),
-        ("java/lang/Integer", "compareTo") if sig == Some("(Ljava/lang/Integer;)I") => Some((false, integer_compare_to)),
-        ("java/lang/Integer", "intValue") if sig == Some("()I") => Some((false, integer_int_value)),
+        ("java/lang/Integer", "valueOf") if sig == Some("(I)Ljava/lang/Integer;") => Some((true, super::lang::primitives::integer_value_of)),
+        ("java/lang/Integer", "compareTo") if sig == Some("(Ljava/lang/Integer;)I") => Some((false, super::lang::primitives::integer_compare_to)),
+        ("java/lang/Integer", "intValue") if sig == Some("()I") => Some((false, super::lang::primitives::integer_int_value)),
 
-        ("java/lang/Long", "valueOf") if sig == Some("(J)Ljava/lang/Long;") => Some((true, long_value_of)),
-        ("java/lang/Long", "longValue") if sig == Some("()J") => Some((false, long_long_value)),
+        ("java/lang/Long", "valueOf") if sig == Some("(J)Ljava/lang/Long;") => Some((true, super::lang::primitives::long_value_of)),
+        ("java/lang/Long", "longValue") if sig == Some("()J") => Some((false, super::lang::primitives::long_long_value)),
 
-        ("java/lang/Boolean", "valueOf") if sig == Some("(Z)Ljava/lang/Boolean;") => Some((true, boolean_value_of)),
-        ("java/lang/Boolean", "booleanValue") if sig == Some("()Z") => Some((false, wrapper_value)),
+        ("java/lang/Boolean", "valueOf") if sig == Some("(Z)Ljava/lang/Boolean;") => Some((true, super::lang::primitives::boolean_value_of)),
+        ("java/lang/Boolean", "booleanValue") if sig == Some("()Z") => Some((false, super::lang::primitives::wrapper_value)),
 
-        ("java/lang/Byte", "valueOf") if sig == Some("(B)Ljava/lang/Byte;") => Some((true, byte_value_of)),
-        ("java/lang/Byte", "byteValue") if sig == Some("()B") => Some((false, byte_byte_value)),
+        ("java/lang/Byte", "valueOf") if sig == Some("(B)Ljava/lang/Byte;") => Some((true, super::lang::primitives::byte_value_of)),
+        ("java/lang/Byte", "byteValue") if sig == Some("()B") => Some((false, super::lang::primitives::byte_byte_value)),
 
-        ("java/lang/Short", "valueOf") if sig == Some("(S)Ljava/lang/Short;") => Some((true, short_value_of)),
-        ("java/lang/Short", "shortValue") if sig == Some("()S") => Some((false, short_short_value)),
+        ("java/lang/Short", "valueOf") if sig == Some("(S)Ljava/lang/Short;") => Some((true, super::lang::primitives::short_value_of)),
+        ("java/lang/Short", "shortValue") if sig == Some("()S") => Some((false, super::lang::primitives::short_short_value)),
 
-        ("java/lang/Character", "valueOf") if sig == Some("(C)Ljava/lang/Character;") => Some((true, character_value_of)),
-        ("java/lang/Character", "charValue") if sig == Some("()C") => Some((false, character_char_value)),
+        ("java/lang/Character", "valueOf") if sig == Some("(C)Ljava/lang/Character;") => Some((true, super::lang::primitives::character_value_of)),
+        ("java/lang/Character", "charValue") if sig == Some("()C") => Some((false, super::lang::primitives::character_char_value)),
 
-        ("java/lang/Float", "valueOf") if sig == Some("(F)Ljava/lang/Float;") => Some((true, float_value_of)),
-        ("java/lang/Float", "floatValue") if sig == Some("()F") => Some((false, wrapper_value)),
+        ("java/lang/Float", "valueOf") if sig == Some("(F)Ljava/lang/Float;") => Some((true, super::lang::primitives::float_value_of)),
+        ("java/lang/Float", "floatValue") if sig == Some("()F") => Some((false, super::lang::primitives::wrapper_value)),
 
-        ("java/lang/Double", "valueOf") if sig == Some("(D)Ljava/lang/Double;") => Some((true, double_value_of)),
-        ("java/lang/Double", "doubleValue") if sig == Some("()D") => Some((false, long_long_value)),
+        ("java/lang/Double", "valueOf") if sig == Some("(D)Ljava/lang/Double;") => Some((true, super::lang::primitives::double_value_of)),
+        ("java/lang/Double", "doubleValue") if sig == Some("()D") => Some((false, super::lang::primitives::long_long_value)),
 
         ("java/util/BitSet", "get") if sig == Some("(I)Z") => Some((false, bit_set_get)),
 
@@ -234,7 +234,7 @@ pub fn find_direct_native(clean_class: &str, method_name: &str, sig: Option<&str
         ("java/util/Collections$UnmodifiableList", "size") if sig == Some("()I") => Some((false, unmodifiable_list_size)),
         ("java/util/Collections$UnmodifiableList", "isEmpty") if sig == Some("()Z") => Some((false, unmodifiable_list_is_empty)),
         ("java/util/Collections$UnmodifiableList", "get") if sig == Some("(I)Ljava/lang/Object;") => Some((false, unmodifiable_list_get)),
-        (c, "getClass") if sig == Some("()Ljava/lang/Class;") && !c.starts_with("java/util/stream/") && !c.starts_with("java/security/") && !c.starts_with("java/util/zip/") => Some((false, object_get_class)),
+        (c, "getClass") if sig == Some("()Ljava/lang/Class;") && !c.starts_with("java/util/stream/") && !c.starts_with("java/security/") && !c.starts_with("java/util/zip/") => Some((false, super::lang::object_get_class)),
 
         _ => None,
     };
@@ -247,7 +247,7 @@ pub fn find_direct_native(clean_class: &str, method_name: &str, sig: Option<&str
     Some(func)
 }
 
-fn resolve_view_id(vm: &Vm, mut id: u32) -> u32 {
+pub(crate) fn resolve_view_id(vm: &Vm, mut id: u32) -> u32 {
     if !vm.heap.has_object_flag(id, 4) {
         return id;
     }
@@ -265,17 +265,6 @@ fn resolve_view_id(vm: &Vm, mut id: u32) -> u32 {
     }
 
     id
-}
-
-pub fn object_equals(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let a = args.first().copied().unwrap_or(0);
-    if a == 0 {
-        return Err("java.lang.NullPointerException".to_string());
-    }
-
-    let b = args.get(1).copied().unwrap_or(0);
-
-    Ok(Some(if a == b { 1 } else { 0 }))
 }
 
 fn iterator_state(vm: &Vm, this_id: u32) -> Option<(Option<u32>, u32, u32)> {
@@ -421,160 +410,6 @@ fn collection_iterator(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String>
     }, crate::vm::iterator_class_id());
 
     Ok(Some(id as u64))
-}
-
-fn integer_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let val = args.first().copied().unwrap_or(0);
-    Ok(Some(vm.heap.integer_value_of(val) as u64))
-}
-
-fn integer_compare_to(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let a = match vm.heap.get(args.first().copied().unwrap_or(0)) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.value_field() as i32,
-        _ => 0,
-    };
-
-    let b = match vm.heap.get(args.get(1).copied().unwrap_or(0)) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.value_field() as i32,
-        _ => 0,
-    };
-
-    Ok(Some((a.cmp(&b) as i32) as u32 as u64))
-}
-
-fn integer_int_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    match vm.heap.get(args.first().copied().unwrap_or(0)) {
-        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.value_field() as u64)),
-        _ => Ok(Some(0)),
-    }
-}
-
-fn wrapper_value_of(vm: &mut Vm, class: &'static str, low: u32, high: Option<u32>, cacheable: bool) -> Result<Option<u64>, String> {
-    let bits = (low as u64) | ((high.unwrap_or(0) as u64) << 32);
-    let cache_key = (class, bits);
-    if cacheable {
-        if let Some(&cached) = vm.heap.valueof_cache.get(&cache_key) {
-            return Ok(Some(cached as u64));
-        }
-    }
-
-    let id = vm.heap.alloc(DalvikObject::Instance {
-        class_name: crate::vm::intern_class_name(class),
-        fields: InstanceFields::wrapper(low, high),
-    });
-
-    if cacheable {
-        vm.heap.valueof_cache.insert(cache_key, id);
-    }
-
-    Ok(Some(id as u64))
-}
-
-fn long_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let low = args.first().copied().unwrap_or(0);
-    let high = args.get(1).copied().unwrap_or(0);
-    let bits = (low as u64) | ((high as u64) << 32);
-
-    wrapper_value_of(vm, "Ljava/lang/Long;", low, Some(high), (-128..=127).contains(&(bits as i64)))
-}
-
-fn boolean_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let val = if args.first().copied().unwrap_or(0) != 0 { 1 } else { 0 };
-    wrapper_value_of(vm, "Ljava/lang/Boolean;", val, None, true)
-}
-
-fn byte_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let val = (args.first().copied().unwrap_or(0) as i8 as u8) as u32;
-    wrapper_value_of(vm, "Ljava/lang/Byte;", val, None, true)
-}
-
-fn short_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let val = (args.first().copied().unwrap_or(0) as i16 as u16) as u32;
-    wrapper_value_of(vm, "Ljava/lang/Short;", val, None, val <= 127 || val >= 65408)
-}
-
-fn character_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let val = args.first().copied().unwrap_or(0);
-    wrapper_value_of(vm, "Ljava/lang/Character;", val, None, val <= 127)
-}
-
-fn float_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    wrapper_value_of(vm, "Ljava/lang/Float;", args.first().copied().unwrap_or(0), None, false)
-}
-
-fn double_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let low = args.first().copied().unwrap_or(0);
-    let high = args.get(1).copied().unwrap_or(0);
-
-    wrapper_value_of(vm, "Ljava/lang/Double;", low, Some(high), false)
-}
-
-fn wrapper_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    match vm.heap.get(args.first().copied().unwrap_or(0)) {
-        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.value_field() as u64)),
-        _ => Ok(Some(0)),
-    }
-}
-
-pub(crate) fn wrapper_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let a_id = args.first().copied().unwrap_or(0);
-    let b_id = args.get(1).copied().unwrap_or(0);
-    if a_id == b_id {
-        return Ok(Some(1));
-    }
-
-    let eq = match (vm.heap.get(a_id), vm.heap.get(b_id)) {
-        (Some(DalvikObject::Instance { class_name: ca, fields: fa }), Some(DalvikObject::Instance { class_name: cb, fields: fb })) => {
-            if ca != cb {
-                false
-            } else if &**ca == "Ljava/lang/Float;" {
-                let a = f32::from_bits(fa.value_field());
-                let b = f32::from_bits(fb.value_field());
-
-                a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
-            } else if &**ca == "Ljava/lang/Double;" {
-                let a = f64::from_bits(fa.wrapper_wide());
-                let b = f64::from_bits(fb.wrapper_wide());
-
-                a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
-            } else if &**ca == "Ljava/lang/Long;" {
-                fa.wrapper_wide() == fb.wrapper_wide()
-            } else {
-                fa.value_field() == fb.value_field()
-            }
-        }
-        _ => false,
-    };
-
-    Ok(Some(if eq { 1 } else { 0 }))
-}
-
-fn long_long_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    match vm.heap.get(args.first().copied().unwrap_or(0)) {
-        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.wrapper_wide())),
-        _ => Ok(Some(0)),
-    }
-}
-
-fn byte_byte_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    match vm.heap.get(args.first().copied().unwrap_or(0)) {
-        Some(DalvikObject::Instance { fields, .. }) => Ok(Some((fields.value_field() as u8) as u64)),
-        _ => Ok(Some(0)),
-    }
-}
-
-fn short_short_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    match vm.heap.get(args.first().copied().unwrap_or(0)) {
-        Some(DalvikObject::Instance { fields, .. }) => Ok(Some((fields.value_field() as i16 as u16) as u64)),
-        _ => Ok(Some(0)),
-    }
-}
-
-fn character_char_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    match vm.heap.get(args.first().copied().unwrap_or(0)) {
-        Some(DalvikObject::Instance { fields, .. }) => Ok(Some((fields.value_field() as u16) as u64)),
-        _ => Ok(Some(0)),
-    }
 }
 
 fn bit_set_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
@@ -725,7 +560,7 @@ fn hash_set_contains(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     Ok(Some(if vm.set_contains(this_id, elem_id) { 1 } else { 0 }))
 }
 
-fn is_unmodifiable_receiver(vm: &Vm, id: u32) -> bool {
+pub(crate) fn is_unmodifiable_receiver(vm: &Vm, id: u32) -> bool {
     match vm.heap.get(id) {
         Some(DalvikObject::Instance { fields, .. }) => fields.get("_unmodifiable").copied().unwrap_or(0) != 0,
         _ => false,
@@ -873,10 +708,6 @@ fn new_set_from_map(vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
     Ok(Some(id as u64))
 }
 
-pub(crate) fn object_hash_code(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    Ok(Some(args.first().copied().unwrap_or(0) as u64))
-}
-
 fn entry_get_key(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     match vm.heap.get(this_id) {
@@ -970,527 +801,6 @@ fn set_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     Ok(None)
 }
 
-fn string_length(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    let len = vm.heap.string_len_ascii(this_id).map(|meta| meta.0).unwrap_or(0);
-
-    Ok(Some(len as u64))
-}
-
-fn string_char_at(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    let idx = args.get(1).copied().unwrap_or(0) as i32;
-    if idx > 64 && vm.heap.string_ascii_cached(this_id).is_none() {
-        vm.heap.string_len_ascii(this_id);
-    }
-
-    let s = vm.heap.get_string(this_id).unwrap_or("");
-
-    if idx >= 0 && (idx as usize) < s.len() && (vm.heap.string_ascii_cached(this_id) == Some(true) || s.as_bytes()[..=idx as usize].is_ascii()) {
-        return Ok(Some(s.as_bytes()[idx as usize] as u64));
-    }
-
-    if idx < 0 {
-        return Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx));
-    }
-
-    match s.encode_utf16().nth(idx as usize) {
-        Some(unit) => Ok(Some(unit as u64)),
-        None => Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx)),
-    }
-}
-
-fn string_code_point_at(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    let idx = args.get(1).copied().unwrap_or(0) as i32;
-    if idx > 64 && vm.heap.string_ascii_cached(this_id).is_none() {
-        vm.heap.string_len_ascii(this_id);
-    }
-
-    let s = vm.heap.get_string(this_id).unwrap_or("");
-
-    if idx >= 0 && (idx as usize) < s.len() && (vm.heap.string_ascii_cached(this_id) == Some(true) || s.as_bytes()[..=idx as usize].is_ascii()) {
-        return Ok(Some(s.as_bytes()[idx as usize] as u64));
-    }
-
-    if idx < 0 {
-        return Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx));
-    }
-
-    let mut units = s.encode_utf16().skip(idx as usize);
-    let first = match units.next() {
-        Some(unit) => unit,
-        None => return Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx)),
-    };
-
-    if (0xD800..0xDC00).contains(&first) {
-        if let Some(second) = units.next() {
-            if (0xDC00..0xE000).contains(&second) {
-                let cp = 0x10000 + (((first as u32 - 0xD800) << 10) | (second as u32 - 0xDC00));
-                return Ok(Some(cp as u64));
-            }
-        }
-    }
-
-    Ok(Some(first as u64))
-}
-
-pub(crate) fn string_starts_with(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    let prefix_id = args.get(1).copied().unwrap_or(0);
-    let offset = args.get(2).copied().unwrap_or(0) as i32;
-    vm.heap.string_len_ascii(this_id);
-    vm.heap.string_len_ascii(prefix_id);
-
-    let matches = match (
-        vm.heap.get_string(this_id),
-        vm.heap.get_string(prefix_id),
-    ) {
-        (Some(s), Some(pre)) => {
-            if offset < 0 {
-                false
-            } else if vm.heap.string_ascii_cached(this_id).unwrap_or_else(|| s.is_ascii()) && vm.heap.string_ascii_cached(prefix_id).unwrap_or_else(|| pre.is_ascii()) {
-                s.get(offset as usize..).map_or(false, |tail| tail.starts_with(pre))
-            } else {
-                let units: Vec<u16> = s.encode_utf16().collect();
-                let pre_units: Vec<u16> = pre.encode_utf16().collect();
-
-                units.get(offset as usize..).map_or(false, |tail| tail.starts_with(&pre_units))
-            }
-        }
-
-        _ => false,
-    };
-
-    Ok(Some(if matches { 1 } else { 0 }))
-}
-
-fn utf16_index(s: &str, byte_idx: usize) -> i32 {
-    if s.is_ascii() {
-        byte_idx as i32
-    } else {
-        s[..byte_idx].encode_utf16().count() as i32
-    }
-}
-
-fn byte_index_for_utf16(s: &str, utf16_idx: i32) -> Option<usize> {
-    if utf16_idx < 0 {
-        return None;
-    }
-
-    if s.is_ascii() {
-        return if (utf16_idx as usize) <= s.len() { Some(utf16_idx as usize) } else { None };
-    }
-
-    let mut count = 0usize;
-
-    for (byte_idx, ch) in s.char_indices() {
-        if count == utf16_idx as usize {
-            return Some(byte_idx);
-        }
-
-        count += ch.len_utf16();
-
-        if count > utf16_idx as usize {
-            return Some(byte_idx);
-        }
-    }
-
-    if count == utf16_idx as usize { Some(s.len()) } else { None }
-}
-
-fn string_index_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    let s = vm.heap.get_string(this_id).unwrap_or("");
-    let from = if args.len() > 2 { args[2] as i32 } else { 0 };
-    let from_byte = match byte_index_for_utf16(s, from.max(0)) {
-        Some(b) => b,
-        None => return Ok(Some((-1i32) as u32 as u64)),
-    };
-
-    let target_id = args.get(1).copied().unwrap_or(0);
-    let found = match vm.heap.get_string(target_id) {
-        Some(sub) if sub.is_empty() => Some(from_byte),
-        Some(sub) => s[from_byte..].find(sub).map(|i| i + from_byte),
-        None => None,
-    };
-
-    let idx = found.map(|b| utf16_index(s, b)).unwrap_or(-1);
-
-    Ok(Some(idx as u32 as u64))
-}
-
-fn string_last_index_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    let s = vm.heap.get_string(this_id).unwrap_or("");
-    let target_id = args.get(1).copied().unwrap_or(0);
-    let limit_byte = if args.len() > 2 {
-        let from = args[2] as i32;
-        if from < 0 {
-            return Ok(Some((-1i32) as u32 as u64));
-        }
-
-        byte_index_for_utf16(s, from).unwrap_or(s.len())
-    } else {
-        s.len()
-    };
-
-    let found = match vm.heap.get_string(target_id) {
-        Some(sub) if sub.is_empty() => Some(limit_byte.min(s.len())),
-        Some(sub) => s[..limit_byte.min(s.len())].rfind(sub),
-        None => None,
-    };
-
-    let idx = found.map(|b| utf16_index(s, b)).unwrap_or(-1);
-
-    Ok(Some(idx as u32 as u64))
-}
-
-fn string_contains(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    let target_id = args.get(1).copied().unwrap_or(0);
-    let found = match (vm.heap.get_string(this_id), vm.heap.get_string(target_id)) {
-        (Some(s), Some(sub)) => s.contains(sub),
-        _ => false,
-    };
-
-    Ok(Some(if found { 1 } else { 0 }))
-}
-
-fn string_compare_to(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let a_id = args.first().copied().unwrap_or(0);
-    let b_id = args.get(1).copied().unwrap_or(0);
-    let a_ascii = vm.heap.string_len_ascii(a_id).map(|m| m.1).unwrap_or(false);
-    let b_ascii = vm.heap.string_len_ascii(b_id).map(|m| m.1).unwrap_or(false);
-    let cmp = match (vm.heap.get_string(a_id), vm.heap.get_string(b_id)) {
-        (Some(a), Some(b)) => {
-            if a_ascii && b_ascii {
-                let mut result = 0i32;
-                for (x, y) in a.bytes().zip(b.bytes()) {
-                    if x != y {
-                        result = x as i32 - y as i32;
-                        break;
-                    }
-                }
-
-                if result == 0 {
-                    result = a.len() as i32 - b.len() as i32;
-                }
-
-                result
-            } else {
-                let mut result = 0i32;
-                let mut ai = a.encode_utf16();
-                let mut bi = b.encode_utf16();
-
-                loop {
-                    match (ai.next(), bi.next()) {
-                        (Some(x), Some(y)) if x == y => continue,
-                        (Some(x), Some(y)) => { result = x as i32 - y as i32; break; }
-                        (Some(_), None) => { result = 1; break; }
-                        (None, Some(_)) => { result = -1; break; }
-                        (None, None) => break,
-                    }
-                }
-
-                result
-            }
-        }
-
-        _ => 0,
-    };
-
-    Ok(Some(cmp as u32 as u64))
-}
-
-fn string_equals_ignore_case(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let a_id = args.first().copied().unwrap_or(0);
-    let b_id = args.get(1).copied().unwrap_or(0);
-    let eq = match (vm.heap.get_string(a_id), vm.heap.get_string(b_id)) {
-        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-        _ => false,
-    };
-
-    Ok(Some(if eq { 1 } else { 0 }))
-}
-
-fn string_ends_with(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    let suffix_id = args.get(1).copied().unwrap_or(0);
-    let matches = match (
-        vm.heap.get_string(this_id),
-        vm.heap.get_string(suffix_id),
-    ) {
-        (Some(s), Some(suf)) => s.ends_with(suf),
-        _ => false,
-    };
-
-    Ok(Some(if matches { 1 } else { 0 }))
-}
-
-fn string_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let a_id = args.first().copied().unwrap_or(0);
-    let b_id = args.get(1).copied().unwrap_or(0);
-    if a_id == b_id {
-        return Ok(Some(1));
-    }
-
-    if let (Some(a), Some(b)) = (vm.heap.string_len_cached(a_id), vm.heap.string_len_cached(b_id)) {
-        if a != b {
-            return Ok(Some(0));
-        }
-    }
-
-    let eq = match (vm.heap.get_string(a_id), vm.heap.get_string(b_id)) {
-        (Some(a), Some(b)) => a == b,
-        _ => false,
-    };
-
-    Ok(Some(if eq { 1 } else { 0 }))
-}
-
-fn string_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    let empty = vm.heap.get_string(this_id).map(|s| s.is_empty()).unwrap_or(true);
-
-    Ok(Some(if empty { 1 } else { 0 }))
-}
-
-fn string_hash_code(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    let h = vm.heap.string_meta(this_id).map(|meta| meta.1 as u32).unwrap_or(0);
-
-    Ok(Some(h as u64))
-}
-
-fn string_to_string(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    Ok(Some(this_id as u64))
-}
-
-fn character_char_count(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let cp = args.first().copied().unwrap_or(0);
-    Ok(Some(if cp >= 0x10000 { 2 } else { 1 }))
-}
-
-fn character_is_digit(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let cp = args.first().copied().unwrap_or(0);
-    let b = if cp <= 127 {
-        (cp as u8).is_ascii_digit()
-    } else {
-        char::from_u32(cp).map_or(false, |c| c.is_numeric())
-    };
-
-    Ok(Some(if b { 1 } else { 0 }))
-}
-
-fn character_is_whitespace(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let cp = args.first().copied().unwrap_or(0);
-    let b = if cp <= 127 {
-        (cp as u8).is_ascii_whitespace()
-    } else {
-        char::from_u32(cp).map_or(false, |c| c.is_whitespace())
-    };
-
-    Ok(Some(if b { 1 } else { 0 }))
-}
-
-fn string_builder_length(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    let str_id = match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.value_field(),
-        _ => 0,
-    };
-
-    let len = vm.heap.string_len_ascii(str_id).map(|meta| meta.0 as usize).unwrap_or(0);
-
-    Ok(Some(len as u64))
-}
-
-fn string_builder_to_string(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    let value_id = builder_value_id(vm, this_id);
-    let text = if value_id != 0 {
-        vm.heap.get_string(value_id).unwrap_or("").to_string()
-    } else {
-        String::new()
-    };
-
-    let result_id = vm.heap.alloc_string_owned(text);
-
-    Ok(Some(result_id as u64))
-}
-
-fn object_init(_vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
-    Ok(None)
-}
-
-pub(crate) fn object_get_class(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    if this_id == 0 {
-        return Err("java.lang.NullPointerException".to_string());
-    }
-
-    if let Some(id) = vm.heap.class_object_for(this_id) {
-        return Ok(Some(id as u64));
-    }
-
-    let class_str = match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { class_name, .. }) => *class_name,
-        Some(DalvikObject::String(_)) => crate::vm::intern_class_name("Ljava/lang/String;"),
-        Some(DalvikObject::Class(_)) => crate::vm::intern_class_name("Ljava/lang/Class;"),
-        Some(DalvikObject::Array { element_type, .. }) => crate::vm::intern_class_name(&format!("[{}", element_type)),
-        _ => crate::vm::intern_class_name("Ljava/lang/Object;"),
-    };
-
-    let id = vm.get_or_create_class_object(&class_str);
-
-    Ok(Some(id as u64))
-}
-
-fn math_min_int(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let a = args.first().copied().unwrap_or(0) as i32;
-    let b = args.get(1).copied().unwrap_or(0) as i32;
-
-    Ok(Some(a.min(b) as u32 as u64))
-}
-
-fn math_max_int(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let a = args.first().copied().unwrap_or(0) as i32;
-    let b = args.get(1).copied().unwrap_or(0) as i32;
-
-    Ok(Some(a.max(b) as u32 as u64))
-}
-
-fn math_abs_int(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let a = args.first().copied().unwrap_or(0) as i32;
-    Ok(Some(a.wrapping_abs() as u32 as u64))
-}
-
-fn arg_i64(args: &[u32], idx: usize) -> i64 {
-    let low = args.get(idx).copied().unwrap_or(0) as u64;
-    let high = args.get(idx + 1).copied().unwrap_or(0) as u64;
-
-    (low | (high << 32)) as i64
-}
-
-fn arg_f64(args: &[u32], idx: usize) -> f64 {
-    f64::from_bits(arg_i64(args, idx) as u64)
-}
-
-pub(crate) fn java_min_f64(a: f64, b: f64) -> f64 {
-    if a.is_nan() { return a; }
-    if b.is_nan() { return b; }
-    if a == b {
-        if a == 0.0 { return if a.is_sign_negative() { a } else { b }; }
-        return a;
-    }
-
-    if a < b { a } else { b }
-}
-
-pub(crate) fn java_max_f64(a: f64, b: f64) -> f64 {
-    if a.is_nan() { return a; }
-    if b.is_nan() { return b; }
-    if a == b {
-        if a == 0.0 { return if a.is_sign_negative() { b } else { a }; }
-        return a;
-    }
-
-    if a > b { a } else { b }
-}
-
-pub(crate) fn java_min_f32(a: f32, b: f32) -> f32 {
-    if a.is_nan() { return a; }
-    if b.is_nan() { return b; }
-    if a == b {
-        if a == 0.0 { return if a.is_sign_negative() { a } else { b }; }
-        return a;
-    }
-
-    if a < b { a } else { b }
-}
-
-pub(crate) fn java_max_f32(a: f32, b: f32) -> f32 {
-    if a.is_nan() { return a; }
-    if b.is_nan() { return b; }
-    if a == b {
-        if a == 0.0 { return if a.is_sign_negative() { b } else { a }; }
-        return a;
-    }
-
-    if a > b { a } else { b }
-}
-
-fn math_min_long(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    Ok(Some(arg_i64(args, 0).min(arg_i64(args, 2)) as u64))
-}
-
-fn math_max_long(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    Ok(Some(arg_i64(args, 0).max(arg_i64(args, 2)) as u64))
-}
-
-fn math_abs_long(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    Ok(Some(arg_i64(args, 0).wrapping_abs() as u64))
-}
-
-fn math_min_float(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let a = f32::from_bits(args.first().copied().unwrap_or(0));
-    let b = f32::from_bits(args.get(1).copied().unwrap_or(0));
-
-    Ok(Some(java_min_f32(a, b).to_bits() as u64))
-}
-
-fn math_max_float(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let a = f32::from_bits(args.first().copied().unwrap_or(0));
-    let b = f32::from_bits(args.get(1).copied().unwrap_or(0));
-
-    Ok(Some(java_max_f32(a, b).to_bits() as u64))
-}
-
-fn math_abs_float(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let a = f32::from_bits(args.first().copied().unwrap_or(0));
-    Ok(Some(a.abs().to_bits() as u64))
-}
-
-fn math_min_double(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    Ok(Some(java_min_f64(arg_f64(args, 0), arg_f64(args, 2)).to_bits()))
-}
-
-fn math_max_double(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    Ok(Some(java_max_f64(arg_f64(args, 0), arg_f64(args, 2)).to_bits()))
-}
-
-fn math_abs_double(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    Ok(Some(arg_f64(args, 0).abs().to_bits()))
-}
-
-fn math_sqrt(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    Ok(Some(arg_f64(args, 0).sqrt().to_bits()))
-}
-
-fn math_ceil(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    Ok(Some(arg_f64(args, 0).ceil().to_bits()))
-}
-
-fn math_floor(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    Ok(Some(arg_f64(args, 0).floor().to_bits()))
-}
-
-fn math_round_float(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let a = f32::from_bits(args.first().copied().unwrap_or(0));
-    let res = if a.is_nan() { 0i32 } else { (a + 0.5f32).floor() as i32 };
-
-    Ok(Some(res as u32 as u64))
-}
-
-fn math_round_double(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let a = arg_f64(args, 0);
-    let res = if a.is_nan() { 0i64 } else { (a + 0.5f64).floor() as i64 };
-
-    Ok(Some(res as u64))
-}
-
 fn objects_is_null(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     Ok(Some(if args.first().copied().unwrap_or(0) == 0 { 1 } else { 0 }))
 }
@@ -1520,20 +830,6 @@ fn objects_hash_code(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let h = if obj == 0 { 0 } else { crate::native::common::object_hash(vm, obj) };
 
     Ok(Some(h as u64))
-}
-
-fn system_identity_hash_code(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    Ok(Some(args.first().copied().unwrap_or(0) as u64))
-}
-
-fn system_current_time_millis(_vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
-    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-    Ok(Some(ms))
-}
-
-fn system_nano_time(_vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
-    let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
-    Ok(Some(ns))
 }
 
 fn atomic_reference_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
@@ -1618,241 +914,4 @@ fn arrays_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let eq = crate::native::common::arrays_equal(vm, a_id, b_id);
 
     Ok(Some(if eq { 1 } else { 0 }))
-}
-
-fn system_arraycopy(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let src_id = args.first().copied().unwrap_or(0);
-    let src_pos = args.get(1).copied().unwrap_or(0) as usize;
-    let dst_id = args.get(2).copied().unwrap_or(0);
-    let dst_pos = args.get(3).copied().unwrap_or(0) as usize;
-    let length = args.get(4).copied().unwrap_or(0) as usize;
-
-    crate::native::common::arraycopy_checked(vm, src_id, src_pos, dst_id, dst_pos, length)?;
-    Ok(None)
-}
-
-pub(crate) fn enum_compare_to(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let a_id = args.first().copied().unwrap_or(0);
-    let b_id = args.get(1).copied().unwrap_or(0);
-    let a_ord = match vm.heap.get(a_id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(0) as i32,
-        _ => 0,
-    };
-
-    let b_ord = match vm.heap.get(b_id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(0) as i32,
-        _ => 0,
-    };
-
-    Ok(Some((a_ord - b_ord) as u32 as u64))
-}
-
-pub(crate) fn enum_name(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    let name = match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get("name").copied().unwrap_or(0),
-        _ => 0,
-    };
-
-    Ok(Some(name as u64))
-}
-
-pub(crate) fn enum_ordinal(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    let ord = match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(0),
-        _ => 0,
-    };
-
-    Ok(Some(ord as u64))
-}
-
-fn builder_value_id(vm: &Vm, this_id: u32) -> u32 {
-    match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.value_field(),
-        _ => 0,
-    }
-}
-
-fn set_builder_value(vm: &mut Vm, this_id: u32, new_str_id: u32) {
-    vm.attach_layout(this_id);
-    let class_name = match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { class_name, .. }) => Some(*class_name),
-        _ => None,
-    };
-
-    let slot = class_name.and_then(|c| vm.get_or_compute_field_slot(&c, "value"));
-
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-        fields.remove_extra("value");
-    }
-
-    match slot {
-        Some(s) => vm.heap.set_slot(this_id, s as usize, new_str_id),
-        None => {
-            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-                fields.insert("value".to_string(), new_str_id);
-            }
-        }
-    }
-}
-
-fn string_builder_append_string(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, this_id, BUILDER_RECEIVERS)?;
-    if this_id == 0 {
-        return Ok(Some(0));
-    }
-
-    let str_arg_id = args.get(1).copied().unwrap_or(0);
-    let value_id = builder_value_id(vm, this_id);
-
-    if value_id != 0 {
-        if str_arg_id == 0 {
-            if vm.heap.append_str_to_string(value_id, "null") {
-                return Ok(Some(this_id as u64));
-            }
-        } else if vm.heap.append_to_string(value_id, str_arg_id) {
-            return Ok(Some(this_id as u64));
-        }
-    }
-
-    let init = if str_arg_id != 0 {
-        vm.heap.get_string(str_arg_id).unwrap_or("").to_string()
-    } else {
-        "null".to_string()
-    };
-
-    let new_str_id = vm.heap.alloc_string_owned(init);
-    set_builder_value(vm, this_id, new_str_id);
-
-    Ok(Some(this_id as u64))
-}
-
-fn string_builder_append_char(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, this_id, BUILDER_RECEIVERS)?;
-    if this_id == 0 {
-        return Ok(Some(0));
-    }
-
-    let char_code = args.get(1).copied().unwrap_or(0);
-    let ch = char::from_u32(char_code).unwrap_or('?');
-    let value_id = builder_value_id(vm, this_id);
-
-    if value_id != 0 && vm.heap.push_to_string(value_id, ch) {
-        return Ok(Some(this_id as u64));
-    }
-
-    let mut s = String::with_capacity(4);
-    s.push(ch);
-    let new_str_id = vm.heap.alloc_string_owned(s);
-    set_builder_value(vm, this_id, new_str_id);
-
-    Ok(Some(this_id as u64))
-}
-
-fn append_builder_text(vm: &mut Vm, this_id: u32, text: &str) -> Result<Option<u64>, String> {
-    if this_id == 0 {
-        return Ok(Some(0));
-    }
-
-    let value_id = builder_value_id(vm, this_id);
-
-    if value_id != 0 && vm.heap.append_str_to_string(value_id, text) {
-        return Ok(Some(this_id as u64));
-    }
-
-    let new_str_id = vm.heap.alloc_string(text);
-    set_builder_value(vm, this_id, new_str_id);
-
-    Ok(Some(this_id as u64))
-}
-
-fn string_builder_append_int(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, this_id, BUILDER_RECEIVERS)?;
-    let value = args.get(1).copied().unwrap_or(0) as i32;
-    let mut buf = [0u8; 12];
-    let text = format_int(value as i64, &mut buf);
-
-    append_builder_text(vm, this_id, text)
-}
-
-fn string_builder_append_long(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, this_id, BUILDER_RECEIVERS)?;
-    let low = args.get(1).copied().unwrap_or(0) as u64;
-    let high = args.get(2).copied().unwrap_or(0) as u64;
-    let value = (low | (high << 32)) as i64;
-    let mut buf = [0u8; 20];
-    let text = format_int(value, &mut buf);
-
-    append_builder_text(vm, this_id, text)
-}
-
-fn string_builder_append_bool(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, this_id, BUILDER_RECEIVERS)?;
-    let value = args.get(1).copied().unwrap_or(0) != 0;
-
-    append_builder_text(vm, this_id, if value { "true" } else { "false" })
-}
-
-fn format_int(value: i64, buf: &mut [u8]) -> &str {
-    let mut pos = buf.len();
-    let mut n = value.unsigned_abs();
-    loop {
-        pos -= 1;
-        buf[pos] = b'0' + (n % 10) as u8;
-        n /= 10;
-
-        if n == 0 {
-            break;
-        }
-    }
-
-    if value < 0 {
-        pos -= 1;
-        buf[pos] = b'-';
-    }
-
-    std::str::from_utf8(&buf[pos..]).unwrap_or("0")
-}
-
-fn string_index_of_char(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    let s = vm.heap.get_string(this_id).unwrap_or("");
-    let from = if args.len() > 2 { args[2] as i32 } else { 0 };
-    let from_byte = match byte_index_for_utf16(s, from.max(0)) {
-        Some(b) => b,
-        None => return Ok(Some((-1i32) as u32 as u64)),
-    };
-
-    let code = args.get(1).copied().unwrap_or(0);
-    let found = char::from_u32(code).and_then(|ch| s[from_byte..].find(ch).map(|i| i + from_byte));
-    let idx = found.map(|b| utf16_index(s, b)).unwrap_or(-1);
-
-    Ok(Some(idx as u32 as u64))
-}
-
-fn string_last_index_of_char(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    let s = vm.heap.get_string(this_id).unwrap_or("");
-    let limit_byte = if args.len() > 2 {
-        let from = args[2] as i32;
-        if from < 0 {
-            return Ok(Some((-1i32) as u32 as u64));
-        }
-
-        byte_index_for_utf16(s, from).unwrap_or(s.len())
-    } else {
-        s.len()
-    };
-
-    let code = args.get(1).copied().unwrap_or(0);
-    let found = char::from_u32(code).and_then(|ch| s[..limit_byte.min(s.len())].rfind(ch));
-    let idx = found.map(|b| utf16_index(s, b)).unwrap_or(-1);
-
-    Ok(Some(idx as u32 as u64))
 }

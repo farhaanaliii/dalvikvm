@@ -7021,7 +7021,7 @@ impl Vm {
             }
 
             if eligible {
-                let res = ResolvedMethodTarget::DirectNative(crate::native::direct::object_equals);
+                let res = ResolvedMethodTarget::DirectNative(crate::native::lang::object_equals);
                 cache_insert!(res.clone());
                 return res;
             }
