@@ -3959,3 +3959,16 @@ fn test_zip_file_entries_enumerates_names_and_directories() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn test_abstract_map_clear_and_is_empty() {
+    let mut vm = Vm::new();
+    let key = vm.heap.alloc_string("key");
+    let value = vm.heap.alloc_string("value");
+    let map = alloc_instance(&mut vm, "Ljava/util/AbstractMap;");
+    vm.map_put(map, key, value);
+
+    assert_eq!(invoke_native(&mut vm, "java/util/AbstractMap", "isEmpty", "Z", None, false, &[map]), Ok(Some(0)));
+    assert_eq!(invoke_native(&mut vm, "java/util/AbstractMap", "clear", "V", None, false, &[map]), Ok(None));
+    assert_eq!(invoke_native(&mut vm, "java/util/AbstractMap", "isEmpty", "Z", None, false, &[map]), Ok(Some(1)));
+}

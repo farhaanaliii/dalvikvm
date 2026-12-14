@@ -9,6 +9,48 @@ use super::common::{coll_equals, coll_hash, get_file_path, objects_equal};
 use super::context::NativeContext;
 use crate::native::common::clean_class_name;
 
+// The map family for the shared isEmpty/clear implementations. One
+// list drives both methods; the per-method match-arm copies had
+// already drifted (clear omitted AbstractMap, so that receiver fell
+// through to the unimplemented fallback).
+const MAP_CLASSES: &[&str] = &[
+    "java/security/Provider",
+    "java/util/Properties",
+    "java/util/Hashtable",
+    "java/util/Map",
+    "java/util/AbstractMap",
+    "java/util/SortedMap",
+    "java/util/NavigableMap",
+    "java/util/HashMap",
+    "java/util/LinkedHashMap",
+    "java/util/TreeMap",
+    "java/util/EnumMap",
+    "java/util/IdentityHashMap",
+    "java/util/WeakHashMap",
+    "java/util/concurrent/ConcurrentHashMap",
+    "java/util/jar/Attributes",
+];
+
+fn map_is_empty(ctx: &mut NativeContext) -> Result<Option<u64>, String> {
+    let this_id = ctx.this();
+    if is_dex_map_receiver(ctx.vm, this_id) {
+        let entries = dex_map_entries(ctx.vm, this_id)?;
+        return Ok(Some(if entries.is_empty() { 1 } else { 0 }));
+    }
+
+    Ok(Some(if ctx.vm.map_size(this_id) == 0 { 1 } else { 0 }))
+}
+
+fn map_clear(ctx: &mut NativeContext) -> Result<Option<u64>, String> {
+    let this_id = ctx.this();
+    if let Some(e) = check_modifiable(ctx) {
+        return Err(e);
+    }
+
+    ctx.vm.map_clear(this_id);
+    Ok(None)
+}
+
 fn properties_unescape(chars: &[char]) -> Result<String, String> {
     let mut out = String::with_capacity(chars.len());
     let mut i = 0;
@@ -1398,6 +1440,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
     }
 
     let clean = crate::native::common::clean_class_name(ctx.class);
+    if MAP_CLASSES.contains(&clean) {
+        match ctx.method {
+            "isEmpty" => return Some(map_is_empty(ctx)),
+            "clear" => return Some(map_clear(ctx)),
+            _ => {}
+        }
+    }
+
     match (clean, ctx.method) {
         ("java/util/concurrent/ConcurrentLinkedQueue", "poll") => {
             let this_id = ctx.this();
@@ -4613,57 +4663,6 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             let equal = objects_equal(ctx.vm, key, other_key) && objects_equal(ctx.vm, value, other_value);
             Some(ctx.ok_bool(equal))
-        }
-
-        ("java/security/Provider", "isEmpty")
-        | ("java/util/Properties", "isEmpty")
-        | ("java/util/Hashtable", "isEmpty")
-        | ("java/util/Map", "isEmpty")
-        | ("java/util/AbstractMap", "isEmpty")
-        | ("java/util/SortedMap", "isEmpty")
-        | ("java/util/NavigableMap", "isEmpty")
-        | ("java/util/HashMap", "isEmpty")
-        | ("java/util/LinkedHashMap", "isEmpty")
-        | ("java/util/TreeMap", "isEmpty")
-        | ("java/util/EnumMap", "isEmpty")
-        | ("java/util/IdentityHashMap", "isEmpty")
-        | ("java/util/WeakHashMap", "isEmpty")
-        | ("java/util/concurrent/ConcurrentHashMap", "isEmpty")
-        | ("java/util/jar/Attributes", "isEmpty") => {
-            let this_id = ctx.this();
-            if is_dex_map_receiver(ctx.vm, this_id) {
-                let entries = match dex_map_entries(ctx.vm, this_id) {
-                    Ok(entries) => entries,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                return Some(Ok(Some(if entries.is_empty() { 1 } else { 0 })));
-            }
-
-            Some(Ok(Some(if ctx.vm.map_size(this_id) == 0 { 1 } else { 0 })))
-        }
-
-        ("java/security/Provider", "clear")
-        | ("java/util/Properties", "clear")
-        | ("java/util/Hashtable", "clear")
-        | ("java/util/Map", "clear")
-        | ("java/util/SortedMap", "clear")
-        | ("java/util/NavigableMap", "clear")
-        | ("java/util/HashMap", "clear")
-        | ("java/util/LinkedHashMap", "clear")
-        | ("java/util/TreeMap", "clear")
-        | ("java/util/EnumMap", "clear")
-        | ("java/util/IdentityHashMap", "clear")
-        | ("java/util/WeakHashMap", "clear")
-        | ("java/util/concurrent/ConcurrentHashMap", "clear")
-        | ("java/util/jar/Attributes", "clear") => {
-            let this_id = ctx.this();
-            if let Some(e) = check_modifiable(ctx) {
-                return Some(Err(e));
-            }
-
-            ctx.vm.map_clear(this_id);
-            Some(Ok(None))
         }
 
         ("java/util/jar/Attributes", "<init>") => {
