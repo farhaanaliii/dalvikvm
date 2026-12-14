@@ -62,7 +62,7 @@ print a one-line `dalvikvm: notice:` and the program still runs.
 Only `-verbose:class` is wired up; other accepted `-verbose:` tags
 print that notice. Do not remove an accepted flag
 just because it does nothing; scripts in the wild pass them. Own
-options use long form only (`--about`, `--profile`,
+options use long form only (`--profile`,
 `--report-unimplemented`, `--max-steps=<n>`) so they never collide with the original
 single-dash space. Argument errors match the original: missing `-cp`
 value, bad heap size, unknown `-verbose:` tag, and unknown option all

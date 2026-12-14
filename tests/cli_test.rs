@@ -19,11 +19,13 @@ fn cli_help_version_and_errors() {
     let help = stdout(&help);
 
     assert!(help.contains("--profile"));
+    assert!(help.contains("print rich version info"));
+    assert!(!help.contains("--about"));
     assert!(help.contains("--report-unimplemented"));
     assert!(help.contains("Accepted and ignored"));
     assert!(!help.contains("unique to ART"));
 
-    for flag in ["-version", "--version", "--about", "-showversion"] {
+    for flag in ["-version", "--version", "-showversion"] {
         let out = run(&[flag]);
         assert!(out.status.success(), "{}", flag);
         let text = stdout(&out);
@@ -42,6 +44,10 @@ fn cli_help_version_and_errors() {
         assert!(text.contains(env!("CARGO_PKG_REPOSITORY")));
         assert!(!text.contains("ART version"));
     }
+
+    let about = run(&["--about"]);
+    assert!(!about.status.success());
+    assert!(stderr(&about).contains("Unknown argument: --about"));
 
     let no_args = run(&[]);
     assert!(!no_args.status.success());

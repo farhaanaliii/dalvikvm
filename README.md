@@ -160,7 +160,7 @@ dalvikvm [options] class [argument ...]
 | `-verbose:<tags>` | Comma-separated tags. Only `class` is wired up (dex loading and invoke tracing). The other tags the original accepts (`gc`, `jit`, `jni`, `collector`, `compiler`, `deopt`, `dex`, `heap`, `interpreter`, `jdwp`, `monitor`, `oat`, `profiler`, `signals`, `startup`, `threads`, `verifier`) are accepted, print a notice that they are not implemented here, and produce no output. An unknown or empty tag is an error. |
 | `-verbose` | Same as `-verbose:class,gc,jit,jni`. |
 | `-showversion` | Print the version banner, then run the class. |
-| `-version`, `--version` | Print the version banner and exit. |
+| `-version`, `--version` | Print rich version info (version, target, build, author, license, source) and exit. |
 | `-help`, `--help`, `-h` | Print help and exit. |
 | `--` | Stop option parsing; the next argument is the class. |
 
@@ -172,7 +172,6 @@ These use the long `--` form so they can never collide with an original single-d
 
 | Option | What it does |
 | :--- | :--- |
-| `--about` | Print version, target, build info, author, license, and source, then exit. |
 | `--profile` | Print runtime profile counters on exit: instructions, invocations, inline-cache hits, native calls, top opcodes. Same as `DALVIKVM_PROFILE=1`. |
 | `--report-unimplemented` | Report each unimplemented native method as it is first hit, plus a counted summary on exit. Same as `DALVIKVM_REPORT_UNIMPLEMENTED=1`. |
 | `--max-steps=<n>` | Abort guest execution after roughly `n` interpreter steps (checked every 1024 backward branches or invokes). Default is unlimited. For untrusted dex that might loop forever. |
@@ -189,7 +188,7 @@ Anything else starting with a dash is `Unknown argument: <option>` and exit 1. T
 
 #### Version output
 
-`-version`, `--version`, `--about`, and `-showversion` print this project's own identity, clang-style. The version comes from `Cargo.toml`, the single source the release scripts check:
+`--version` prints this project's own rich identity, clang-style. `-version` and `-showversion` print the same banner. The version comes from `Cargo.toml`, the single source the release scripts check:
 
 ```text
 dalvikvm 0.1.0 (independent Dalvik VM in Rust)
