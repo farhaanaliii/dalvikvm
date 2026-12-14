@@ -2501,14 +2501,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => (None, 0),
             };
 
-            let host_str = match host_str {
-                Some(h) if !h.is_empty() => h,
-                _ => return Some(Err("java.net.UnknownHostException: unresolved address".to_string())),
-            };
-
+            // Port validation first: a forged out-of-range port is an
+            // IllegalArgumentException even when the host is missing.
             let port = match validate_port(port as i32) {
                 Ok(p) => p,
                 Err(e) => return Some(Err(e)),
+            };
+
+            let host_str = match host_str {
+                Some(h) if !h.is_empty() => h,
+                _ => return Some(Err("java.net.UnknownHostException: unresolved address".to_string())),
             };
 
             let addr_str = format!("{}:{}", host_str, port);
