@@ -472,7 +472,7 @@ pub fn invoke_instance_method_sig(
             let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns, code.registers_size));
             let tiny = match bake_tiny_plan(vm, &dex, &code, pre) {
                 Ok(plan) => plan,
-                Err(_) => crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 16, start: 0, shape: 0, slots: [u32::MAX; 16] },
+                Err(_) => crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 16, start: 0, shape: 0, slots: [u32::MAX; 32] },
             };
 
             let layout = CalleeLayout::compute(&code, pre);
@@ -2749,7 +2749,9 @@ fn tiny_opcode_supported(opcode: Opcode) -> bool {
         | Opcode::AddFloat2Addr | Opcode::SubFloat2Addr | Opcode::MulFloat2Addr | Opcode::DivFloat2Addr | Opcode::RemFloat2Addr
         | Opcode::AddDouble2Addr | Opcode::SubDouble2Addr | Opcode::MulDouble2Addr | Opcode::DivDouble2Addr | Opcode::RemDouble2Addr
         | Opcode::CmpLong | Opcode::CmplFloat | Opcode::CmpgFloat | Opcode::CmplDouble | Opcode::CmpgDouble
-        | Opcode::ArrayLength | Opcode::ConstString | Opcode::ConstStringJumbo | Opcode::ConstClass | Opcode::CheckCast
+        | Opcode::ArrayLength | Opcode::ConstString | Opcode::ConstStringJumbo | Opcode::ConstClass | Opcode::CheckCast | Opcode::InstanceOf
+        | Opcode::Aget | Opcode::AgetWide | Opcode::AgetObject | Opcode::AgetBoolean | Opcode::AgetByte | Opcode::AgetChar | Opcode::AgetShort
+        | Opcode::Aput | Opcode::AputWide | Opcode::AputObject | Opcode::AputBoolean | Opcode::AputByte | Opcode::AputChar | Opcode::AputShort
         | Opcode::Goto | Opcode::Goto16 | Opcode::Goto32
         | Opcode::IfEq | Opcode::IfNe | Opcode::IfLt | Opcode::IfGe | Opcode::IfGt | Opcode::IfLe
         | Opcode::IfEqz | Opcode::IfNez | Opcode::IfLtz | Opcode::IfGez | Opcode::IfGtz | Opcode::IfLez
@@ -2782,10 +2784,8 @@ fn tiny_reject_bucket(code: &CodeItem, pre: &crate::opcode::PredecodedCode, need
         }
 
         groups |= match insn.opcode {
-            Opcode::Aget | Opcode::AgetWide | Opcode::AgetObject | Opcode::AgetBoolean | Opcode::AgetByte | Opcode::AgetChar | Opcode::AgetShort | Opcode::Aput | Opcode::AputWide | Opcode::AputObject | Opcode::AputBoolean | Opcode::AputByte | Opcode::AputChar | Opcode::AputShort => 1,
             Opcode::DivInt | Opcode::RemInt | Opcode::DivLong | Opcode::RemLong | Opcode::DivInt2Addr | Opcode::RemInt2Addr | Opcode::DivLong2Addr | Opcode::RemLong2Addr | Opcode::DivIntLit16 | Opcode::RemIntLit16 | Opcode::DivIntLit8 | Opcode::RemIntLit8 => 2,
             Opcode::NewInstance | Opcode::NewArray | Opcode::FilledNewArray | Opcode::FilledNewArrayRange => 4,
-            Opcode::InstanceOf => 8,
             Opcode::MonitorEnter | Opcode::MonitorExit | Opcode::Throw | Opcode::MoveException => 16,
             Opcode::PackedSwitch | Opcode::SparseSwitch | Opcode::FillArrayData => 32,
             _ => 64,
@@ -2793,20 +2793,18 @@ fn tiny_reject_bucket(code: &CodeItem, pre: &crate::opcode::PredecodedCode, need
     }
 
     if groups == 0 {
-        if len <= 16 {
+        if len <= 32 {
             return 14;
         }
-        return if len <= 24 { 2 } else if len <= 32 { 3 } else { 4 };
+        return if len <= 48 { 2 } else if len <= 64 { 3 } else { 4 };
     }
-    if len > 16 {
-        return if len <= 32 { 13 } else { 17 };
+    if len > 32 {
+        return if len <= 64 { 13 } else { 17 };
     }
 
     match groups {
-        1 => 5,
         2 => 6,
         4 => 7,
-        8 => 8,
         16 => 9,
         32 => 10,
         64 => 11,
@@ -2827,8 +2825,8 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
         _ => 0,
     };
 
-    let reject = |vm: &Vm| crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: tiny_reject_bucket(code, pre, needed), start: 0, shape: 0, slots: [u32::MAX; 16] };
-    if !code.tries.is_empty() || code.registers_size > 64 || code.insns.len() > 80 || bucket == 0 || pre.insns.is_empty() || pre.insns.len() > 16 {
+    let reject = |vm: &Vm| crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: tiny_reject_bucket(code, pre, needed), start: 0, shape: 0, slots: [u32::MAX; 32] };
+    if !code.tries.is_empty() || code.registers_size > 64 || code.insns.len() > 160 || bucket == 0 || pre.insns.is_empty() || pre.insns.len() > 32 {
         let plan = reject(vm);
         pre.tiny_plan.store(plan);
         return Ok(plan);
@@ -2849,7 +2847,7 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
         return Ok(plan);
     }
 
-    let mut slots = [u32::MAX; 16];
+    let mut slots = [u32::MAX; 32];
     for (i, insn) in pre.insns.iter().enumerate() {
         if matches!(insn.opcode, Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort | Opcode::IgetIfEqz | Opcode::IgetIfNez | Opcode::IgetReturn | Opcode::IgetWide | Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide) {
             slots[i] = field_slot(vm, dex, insn.index)?;
@@ -3074,7 +3072,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
 
             Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort | Opcode::IgetIfEqz | Opcode::IgetIfNez | Opcode::IgetReturn => {
                 let obj_id = regs[(insn.vb as usize) & (N - 1)];
-                // SAFETY: A supported tiny plan has at most 16 instructions and slots is a fixed [u32; 16] baked per instruction index.
+                // SAFETY: A supported tiny plan has at most 32 instructions and slots is a fixed [u32; 32] baked per instruction index.
                 let slot = unsafe { *plan.slots.get_unchecked(cur_idx) };
                 let mut val = if slot != u32::MAX { vm.heap.get_slot(obj_id, slot as usize).unwrap_or(0) } else { 0 };
                 if val == 0 && slot == u32::MAX {
@@ -3096,7 +3094,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
 
             Opcode::IgetWide => {
                 let obj_id = regs[(insn.vb as usize) & (N - 1)];
-                // SAFETY: A supported tiny plan has at most 16 instructions and slots is a fixed [u32; 16] baked per instruction index.
+                // SAFETY: A supported tiny plan has at most 32 instructions and slots is a fixed [u32; 32] baked per instruction index.
                 let slot = unsafe { *plan.slots.get_unchecked(cur_idx) };
                 let slot_val = if slot != u32::MAX { vm.heap.get_slot_wide(obj_id, slot as usize) } else { None };
                 let (mut low, mut high) = match slot_val {
@@ -3119,7 +3117,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
 
             Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort => {
                 let obj_id = regs[(insn.vb as usize) & (N - 1)];
-                // SAFETY: A supported tiny plan has at most 16 instructions and slots is a fixed [u32; 16] baked per instruction index.
+                // SAFETY: A supported tiny plan has at most 32 instructions and slots is a fixed [u32; 32] baked per instruction index.
                 let slot = unsafe { *plan.slots.get_unchecked(cur_idx) };
                 if slot == u32::MAX {
                     return None;
@@ -3129,7 +3127,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
 
             Opcode::IputWide => {
                 let obj_id = regs[(insn.vb as usize) & (N - 1)];
-                // SAFETY: A supported tiny plan has at most 16 instructions and slots is a fixed [u32; 16] baked per instruction index.
+                // SAFETY: A supported tiny plan has at most 32 instructions and slots is a fixed [u32; 32] baked per instruction index.
                 let slot = unsafe { *plan.slots.get_unchecked(cur_idx) };
                 if slot == u32::MAX {
                     return None;
@@ -3310,6 +3308,176 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                 };
             }
 
+            Opcode::Aget | Opcode::AgetObject | Opcode::AgetBoolean | Opcode::AgetByte | Opcode::AgetChar | Opcode::AgetShort => {
+                let arr_id = regs[(insn.vb as usize) & (N - 1)];
+                let idx_signed = regs[(insn.vc as usize) & (N - 1)] as i32;
+                if arr_id == 0 {
+                    let ex_id = new_exception_id(vm, "Ljava/lang/NullPointerException;", "array access on null array");
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                }
+
+                let fetched: Result<u32, (&'static str, String)> = match vm.heap.get_array_data(arr_id) {
+                    Some(data) => {
+                        if idx_signed < 0 || idx_signed as usize >= data.len() {
+                            Err(("Ljava/lang/ArrayIndexOutOfBoundsException;", format!("Index {} out of bounds for length {}", idx_signed, data.len())))
+                        } else {
+                            let idx = idx_signed as usize;
+                            let typed = match (insn.opcode, data) {
+                                (Opcode::Aget, ArrayData::Int(v)) => v.get(idx).map(|&x| x as u32),
+                                (Opcode::Aget, ArrayData::Float(v)) => v.get(idx).map(|&x| x.to_bits()),
+                                (Opcode::AgetObject, ArrayData::Object(v)) => v.get(idx).copied(),
+                                (Opcode::AgetBoolean, ArrayData::Boolean(v)) => v.get(idx).map(|&x| x as u32),
+                                (Opcode::AgetByte, ArrayData::Byte(v)) => v.get(idx).map(|&x| x as i32 as u32),
+                                (Opcode::AgetChar, ArrayData::Char(v)) => v.get(idx).map(|&x| x as u32),
+                                (Opcode::AgetShort, ArrayData::Short(v)) => v.get(idx).map(|&x| x as i32 as u32),
+                                _ => None,
+                            };
+                            typed.ok_or_else(|| ("Ljava/lang/ClassCastException;", "array element type mismatch".to_string()))
+                        }
+                    }
+
+                    None => Err(("Ljava/lang/ClassCastException;", "array access on non-array".to_string())),
+                };
+                match fetched {
+                    Ok(val) => regs[(insn.va as usize) & (N - 1)] = val,
+                    Err((desc, message)) => {
+                        let ex_id = new_exception_id(vm, desc, &message);
+                        return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                    }
+                }
+            }
+
+            Opcode::AgetWide => {
+                let arr_id = regs[(insn.vb as usize) & (N - 1)];
+                let idx_signed = regs[(insn.vc as usize) & (N - 1)] as i32;
+                if arr_id == 0 {
+                    let ex_id = new_exception_id(vm, "Ljava/lang/NullPointerException;", "array access on null array");
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                }
+
+                let fetched: Result<u64, (&'static str, String)> = match vm.heap.get_array_data(arr_id) {
+                    Some(data) => {
+                        if idx_signed < 0 || idx_signed as usize >= data.len() {
+                            Err(("Ljava/lang/ArrayIndexOutOfBoundsException;", format!("Index {} out of bounds for length {}", idx_signed, data.len())))
+                        } else {
+                            let idx = idx_signed as usize;
+                            let typed = match data {
+                                ArrayData::Long(v) => v.get(idx).map(|&x| x as u64),
+                                ArrayData::Double(v) => v.get(idx).map(|&x| x.to_bits()),
+                                _ => None,
+                            };
+                            typed.ok_or_else(|| ("Ljava/lang/ClassCastException;", "array element type mismatch".to_string()))
+                        }
+                    }
+
+                    None => Err(("Ljava/lang/ClassCastException;", "array access on non-array".to_string())),
+                };
+                match fetched {
+                    Ok(val) => {
+                        regs[(insn.va as usize) & (N - 1)] = val as u32;
+                        regs[(insn.va as usize + 1) & (N - 1)] = (val >> 32) as u32;
+                    }
+                    Err((desc, message)) => {
+                        let ex_id = new_exception_id(vm, desc, &message);
+                        return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                    }
+                }
+            }
+
+            Opcode::Aput | Opcode::AputObject | Opcode::AputBoolean | Opcode::AputByte | Opcode::AputChar | Opcode::AputShort => {
+                let val = regs[(insn.va as usize) & (N - 1)];
+                let arr_id = regs[(insn.vb as usize) & (N - 1)];
+                let idx_signed = regs[(insn.vc as usize) & (N - 1)] as i32;
+                if arr_id == 0 {
+                    let ex_id = new_exception_id(vm, "Ljava/lang/NullPointerException;", "array access on null array");
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                }
+
+                if let Some(DalvikObject::Array { data, .. }) = vm.heap.get(arr_id) {
+                    if idx_signed < 0 || idx_signed as usize >= data.len() {
+                        let ex_id = new_exception_id(vm, "Ljava/lang/ArrayIndexOutOfBoundsException;", &format!("Index {} out of bounds for length {}", idx_signed, data.len()));
+                        return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                    }
+                }
+
+                if insn.opcode == Opcode::AputObject && val != 0 {
+                    let element_type = match vm.heap.get(arr_id) {
+                        Some(DalvikObject::Array { element_type, data: ArrayData::Object(_) }) => *element_type,
+                        Some(DalvikObject::Array { .. }) => {
+                            let ex_id = new_exception_id(vm, "Ljava/lang/ArrayStoreException;", "array element type mismatch");
+                            return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                        }
+                        _ => {
+                            let ex_id = new_exception_id(vm, "Ljava/lang/ClassCastException;", "array access on non-array");
+                            return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                        }
+                    };
+                    if !checkcast_ok(vm, val, element_type) {
+                        let ex_id = new_exception_id(vm, "Ljava/lang/ArrayStoreException;", &format!("cannot store into array of {}", clean_class_name(element_type).replace('/', ".")));
+                        return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                    }
+                }
+
+                let outcome: Result<(), (&'static str, String)> = match vm.heap.get_array_data_mut(arr_id) {
+                    Some(data) => {
+                        if idx_signed < 0 || idx_signed as usize >= data.len() {
+                            Err(("Ljava/lang/ArrayIndexOutOfBoundsException;", format!("Index {} out of bounds for length {}", idx_signed, data.len())))
+                        } else {
+                            let idx = idx_signed as usize;
+                            let stored = match (insn.opcode, data) {
+                                (Opcode::Aput, ArrayData::Int(v)) => v.get_mut(idx).map(|slot| *slot = val as i32),
+                                (Opcode::Aput, ArrayData::Float(v)) => v.get_mut(idx).map(|slot| *slot = f32::from_bits(val)),
+                                (Opcode::AputObject, ArrayData::Object(v)) => v.get_mut(idx).map(|slot| *slot = val),
+                                (Opcode::AputBoolean, ArrayData::Boolean(v)) => v.get_mut(idx).map(|slot| *slot = val as u8),
+                                (Opcode::AputByte, ArrayData::Byte(v)) => v.get_mut(idx).map(|slot| *slot = val as i8),
+                                (Opcode::AputChar, ArrayData::Char(v)) => v.get_mut(idx).map(|slot| *slot = val as u16),
+                                (Opcode::AputShort, ArrayData::Short(v)) => v.get_mut(idx).map(|slot| *slot = val as i16),
+                                _ => None,
+                            };
+                            stored.ok_or_else(|| ("Ljava/lang/ArrayStoreException;", "array element type mismatch".to_string()))
+                        }
+                    }
+
+                    None => Err(("Ljava/lang/ClassCastException;", "array access on non-array".to_string())),
+                };
+                if let Err((desc, message)) = outcome {
+                    let ex_id = new_exception_id(vm, desc, &message);
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                }
+            }
+
+            Opcode::AputWide => {
+                let val = regs[(insn.va as usize) & (N - 1)] as u64 | ((regs[(insn.va as usize + 1) & (N - 1)] as u64) << 32);
+                let arr_id = regs[(insn.vb as usize) & (N - 1)];
+                let idx_signed = regs[(insn.vc as usize) & (N - 1)] as i32;
+                if arr_id == 0 {
+                    let ex_id = new_exception_id(vm, "Ljava/lang/NullPointerException;", "array access on null array");
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                }
+
+                let outcome: Result<(), (&'static str, String)> = match vm.heap.get_array_data_mut(arr_id) {
+                    Some(data) => {
+                        if idx_signed < 0 || idx_signed as usize >= data.len() {
+                            Err(("Ljava/lang/ArrayIndexOutOfBoundsException;", format!("Index {} out of bounds for length {}", idx_signed, data.len())))
+                        } else {
+                            let idx = idx_signed as usize;
+                            let stored = match data {
+                                ArrayData::Long(v) => v.get_mut(idx).map(|slot| *slot = val as i64),
+                                ArrayData::Double(v) => v.get_mut(idx).map(|slot| *slot = f64::from_bits(val)),
+                                _ => None,
+                            };
+                            stored.ok_or_else(|| ("Ljava/lang/ArrayStoreException;", "array element type mismatch".to_string()))
+                        }
+                    }
+
+                    None => Err(("Ljava/lang/ClassCastException;", "array access on non-array".to_string())),
+                };
+                if let Err((desc, message)) = outcome {
+                    let ex_id = new_exception_id(vm, desc, &message);
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                }
+            }
+
             Opcode::ConstString | Opcode::ConstStringJumbo => {
                 let idx = insn.index as usize;
                 let obj_id = dex.interned_string_ids.get(idx).map(|cell| cell.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0);
@@ -3324,17 +3492,60 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
             Opcode::CheckCast => {
                 let obj_id = regs[(insn.va as usize) & (N - 1)];
                 if obj_id != 0 {
-                    let target_type = match dex.get_type_name(insn.index) {
-                        Some(target_type) => target_type,
-                        None => return Some(Err(format!("Invalid type index {}", insn.index))),
+                    let cid = vm.heap.class_id(obj_id);
+
+                    // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+                    let cached = if cid != 0 { unsafe { pre.type_caches.get_unchecked(cur_idx) }.lookup(cid as u64, vm.cache_tag) } else { None };
+                    let ok = match cached {
+                        Some(v) => v,
+                        None => {
+                            let target_type = match dex.get_type_name(insn.index) {
+                                Some(target_type) => target_type,
+                                None => return Some(Err(format!("Invalid type index {}", insn.index))),
+                            };
+
+                            let result = checkcast_ok(vm, obj_id, target_type);
+                            if cid != 0 {
+                                // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+                                unsafe { pre.type_caches.get_unchecked(cur_idx) }.store(cid as u64, vm.cache_tag, result);
+                            }
+                            result
+                        }
                     };
 
-                    if !checkcast_ok(vm, obj_id, target_type) {
+                    if !ok {
+                        let target_type = dex.get_type_name(insn.index).unwrap_or("");
                         let message = format!("cannot be cast to {}", clean_class_name(target_type).replace('/', "."));
                         let ex_id = new_exception_id(vm, "Ljava/lang/ClassCastException;", &message);
                         return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
                     }
                 }
+            }
+
+            Opcode::InstanceOf => {
+                let obj_id = regs[(insn.vb as usize) & (N - 1)];
+                let cid = if obj_id != 0 { vm.heap.class_id(obj_id) } else { 0 };
+
+                // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+                let cached = if cid != 0 { unsafe { pre.type_caches.get_unchecked(cur_idx) }.lookup(cid as u64, vm.cache_tag) } else { None };
+                let is_inst = match cached {
+                    Some(v) => v,
+                    None => {
+                        let target_type = match dex.get_type_name(insn.index) {
+                            Some(target_type) => target_type,
+                            None => return Some(Err(format!("Invalid type index {}", insn.index))),
+                        };
+
+                        let result = is_instance_of(vm, obj_id, target_type);
+                        if cid != 0 {
+                            // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+                            unsafe { pre.type_caches.get_unchecked(cur_idx) }.store(cid as u64, vm.cache_tag, result);
+                        }
+                        result
+                    }
+                };
+
+                regs[(insn.va as usize) & (N - 1)] = if is_inst { 1 } else { 0 };
             }
 
             Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 => insn_idx = insn.index as usize,

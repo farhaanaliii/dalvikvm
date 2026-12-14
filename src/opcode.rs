@@ -1303,7 +1303,7 @@ pub struct TinyPlan {
     pub start: u8,
     pub shape: u8,
 
-    pub slots: [u32; 16],
+    pub slots: [u32; 32],
 }
 
 pub struct FieldSlotCell {
