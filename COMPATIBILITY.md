@@ -23,7 +23,9 @@ deep where those programs needed it and thin elsewhere:
 - `java.text`: date, number, message, and choice formatting.
 - `java.io` and `java.nio`: files, streams, readers and writers,
   buffers, and `java.nio.file` basics.
-- `java.net`: URL, HttpURLConnection, sockets, InetAddress.
+- `java.net`: URL, HttpURLConnection (including chunked and
+  fixed-length streaming modes), sockets, ServerSocket with backlog
+  and accept timeout, InetAddress.
 - `java.util.regex`: Pattern and Matcher, with the limits below.
 - `java.security` and `javax.crypto`: message digests, HMAC, AES,
   RSA verification, X.509 parsing, SecureRandom, Base64.

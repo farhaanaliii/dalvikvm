@@ -113,6 +113,124 @@ fn validate_timeout(timeout: i32) -> Result<u32, String> {
     }
 }
 
+const DEFAULT_BACKLOG: i32 = 50;
+const DEFAULT_CHUNK_LENGTH: i32 = 1024;
+
+fn normalize_backlog(backlog: i32) -> i32 {
+    if backlog <= 0 {
+        DEFAULT_BACKLOG
+    } else {
+        backlog
+    }
+}
+
+#[cfg(unix)]
+fn apply_backlog(listener: &TcpListener, backlog: i32) -> Result<(), String> {
+    use std::os::unix::io::AsRawFd;
+
+    unsafe extern "C" {
+        fn listen(fd: i32, backlog: i32) -> i32;
+    }
+
+    // SAFETY: the fd is borrowed from a live TcpListener for the call,
+    // and listen only adjusts the pending-connection queue length of
+    // the already-bound socket. It neither takes ownership nor
+    // retains the fd.
+    let rc = unsafe { listen(listener.as_raw_fd(), normalize_backlog(backlog)) };
+    if rc != 0 {
+        return Err(format!("java.net.SocketException: {}", std::io::Error::last_os_error()));
+    }
+
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn apply_backlog(_listener: &TcpListener, _backlog: i32) -> Result<(), String> {
+    Ok(())
+}
+
+fn accept_with_timeout(listener: &TcpListener, timeout_ms: u32, is_closed: impl Fn() -> bool) -> Result<(TcpStream, SocketAddr), String> {
+    listener.set_nonblocking(true).map_err(|e| format!("java.io.IOException: {}", e))?;
+    let deadline = if timeout_ms > 0 {
+        Some(std::time::Instant::now() + Duration::from_millis(timeout_ms as u64))
+    } else {
+        None
+    };
+
+    let result = loop {
+        match listener.accept() {
+            Ok(pair) => break Ok(pair),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if is_closed() {
+                    break Err("java.net.SocketException: Socket is closed".to_string());
+                }
+
+                let wait = match deadline {
+                    Some(deadline) => {
+                        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                        if remaining.is_zero() {
+                            break Err("java.net.SocketTimeoutException: Accept timed out".to_string());
+                        }
+
+                        remaining.min(Duration::from_millis(5))
+                    }
+                    None => Duration::from_millis(5),
+                };
+
+                std::thread::sleep(wait);
+            }
+            Err(e) => {
+                if is_closed() {
+                    break Err("java.net.SocketException: Socket is closed".to_string());
+                }
+
+                break Err(format!("java.io.IOException: {}", e));
+            }
+        }
+    };
+
+    let _ = listener.set_nonblocking(false);
+    if let Ok((stream, _)) = &result {
+        let _ = stream.set_nonblocking(false);
+    }
+
+    result
+}
+
+fn frame_http_body(body: &[u8], chunk_length: Option<i32>, fixed_length: Option<i64>, do_output: bool) -> Result<(Option<String>, Vec<u8>), String> {
+    if let Some(chunk_length) = chunk_length {
+        let chunk_size = if chunk_length <= 0 { DEFAULT_CHUNK_LENGTH } else { chunk_length } as usize;
+        let mut framed = Vec::new();
+        for chunk in body.chunks(chunk_size) {
+            framed.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+            framed.extend_from_slice(chunk);
+            framed.extend_from_slice(b"\r\n");
+        }
+
+        framed.extend_from_slice(b"0\r\n\r\n");
+        return Ok((Some("Transfer-Encoding: chunked\r\n".to_string()), framed));
+    }
+
+    if let Some(fixed_length) = fixed_length {
+        if (body.len() as i64) < fixed_length {
+            return Err("java.io.IOException: insufficient data written".to_string());
+        }
+
+        if (body.len() as i64) > fixed_length {
+            return Err("java.io.IOException: too many bytes written".to_string());
+        }
+
+        return Ok((Some(format!("Content-Length: {}\r\n", fixed_length)), body.to_vec()));
+    }
+
+    if do_output || !body.is_empty() {
+        return Ok((Some(format!("Content-Length: {}\r\n", body.len())), body.to_vec()));
+    }
+
+    Ok((None, Vec::new()))
+}
+
 pub fn read_socket_stream(
     vm: &mut Vm,
     handle: u32,
@@ -549,7 +667,7 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
             }
         };
         let addr_str = format!("{}:{}", host, actual_port);
-        let (connect_timeout, read_timeout, method_str, do_output, out_stream_id) = {
+        let (connect_timeout, read_timeout, method_str, do_output, out_stream_id, chunk_length, fixed_length) = {
             match vm.heap.get(conn_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     let ct = fields.get("connectTimeout").copied().unwrap_or(0);
@@ -558,10 +676,22 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
                     let m = vm.heap.get_string(m_id).unwrap_or("GET").to_string();
                     let do_out = fields.get("doOutput").copied().unwrap_or(0) != 0;
                     let out_s = fields.get("outputStream").copied().unwrap_or(0);
+                    let chunk = if fields.get("chunkedSet").copied().unwrap_or(0) != 0 {
+                        Some(fields.get("chunkLength").copied().unwrap_or(DEFAULT_CHUNK_LENGTH as u32) as i32)
+                    } else {
+                        None
+                    };
+                    let fixed = if fields.get("fixedLenSet").copied().unwrap_or(0) != 0 {
+                        let lo = fields.get("fixedLenLo").copied().unwrap_or(0) as u64;
+                        let hi = fields.get("fixedLenHi").copied().unwrap_or(0) as u64;
+                        Some(((hi << 32) | lo) as i64)
+                    } else {
+                        None
+                    };
 
-                    (ct, rt, m, do_out, out_s)
+                    (ct, rt, m, do_out, out_s, chunk, fixed)
                 }
-                _ => (0, 0, "GET".to_string(), false, 0),
+                _ => (0, 0, "GET".to_string(), false, 0, None, None),
             }
         };
 
@@ -627,16 +757,22 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
             Vec::new()
         };
 
+        let (framing_header, framed_body) = frame_http_body(&body_bytes, chunk_length, fixed_length, do_output)?;
+
         let mut req = format!(
             "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nUser-Agent: DalvikVM/1.0\r\n",
             method_str, full_path, host
         );
 
-        if !body_bytes.is_empty() {
-            req.push_str(&format!("Content-Length: {}\r\n", body_bytes.len()));
+        if let Some(header) = framing_header {
+            req.push_str(&header);
         }
 
         for (k, v) in &request_headers {
+            if k.eq_ignore_ascii_case("content-length") || k.eq_ignore_ascii_case("transfer-encoding") {
+                continue;
+            }
+
             req.push_str(&format!("{}: {}\r\n", k, v));
         }
 
@@ -645,8 +781,8 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
         stream.write_all(req.as_bytes())
             .map_err(|e| format!("java.io.IOException: {}", e))?;
 
-        if !body_bytes.is_empty() {
-            stream.write_all(&body_bytes)
+        if !framed_body.is_empty() {
+            stream.write_all(&framed_body)
                 .map_err(|e| format!("java.io.IOException: {}", e))?;
         }
 
@@ -800,7 +936,7 @@ fn endpoint_ip(vm: &Vm, endpoint_id: u32) -> Result<IpAddr, String> {
     resolve_host(&host)?.into_iter().next().ok_or_else(|| format!("java.net.UnknownHostException: {}", host))
 }
 
-fn bind_server_socket(vm: &mut Vm, this_id: u32, ip: IpAddr, port: u16) -> Result<(), String> {
+fn bind_server_socket(vm: &mut Vm, this_id: u32, ip: IpAddr, port: u16, backlog: i32) -> Result<(), String> {
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
         if fields.get("closed").copied().unwrap_or(0) != 0 {
             return Err("java.net.SocketException: Socket is closed".to_string());
@@ -812,6 +948,7 @@ fn bind_server_socket(vm: &mut Vm, this_id: u32, ip: IpAddr, port: u16) -> Resul
     }
 
     let listener = TcpListener::bind((ip, port)).map_err(|e| format!("java.net.BindException: {}", e))?;
+    apply_backlog(&listener, backlog)?;
     let local = listener.local_addr().map_err(|e| format!("java.net.SocketException: {}", e))?;
     let handle = next_handle();
 
@@ -826,6 +963,9 @@ fn bind_server_socket(vm: &mut Vm, this_id: u32, ip: IpAddr, port: u16) -> Resul
         fields.insert("closed".to_string(), 0);
         fields.insert("port".to_string(), local.port() as u32);
         fields.insert("bindIp".to_string(), bind_ip_id);
+        if fields.get("soTimeout").is_none() {
+            fields.insert("soTimeout".to_string(), 0);
+        }
     }
 
     Ok(())
@@ -2200,6 +2340,73 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         ("java/net/HttpURLConnection", "usingProxy") => Some(ctx.ok_bool(false)),
 
+        ("java/net/HttpURLConnection", "setChunkedStreamingMode")
+        | ("sun/net/www/protocol/http/HttpURLConnection", "setChunkedStreamingMode") => {
+            let this_id = ctx.this();
+            let (connected, fixed_set) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("connected").copied().unwrap_or(0) != 0,
+                    fields.get("fixedLenSet").copied().unwrap_or(0) != 0,
+                ),
+                _ => (false, false),
+            };
+
+            if connected {
+                return Some(Err("java.lang.IllegalStateException: Already connected".to_string()));
+            }
+
+            if fixed_set {
+                return Some(Err("java.lang.IllegalStateException: Already in fixed length streaming mode".to_string()));
+            }
+
+            let chunk_length = ctx.arg_i32(1);
+            let chunk_length = if chunk_length <= 0 { DEFAULT_CHUNK_LENGTH } else { chunk_length };
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("chunkedSet".to_string(), 1);
+                fields.insert("chunkLength".to_string(), chunk_length as u32);
+            }
+
+            Some(ctx.ok_void())
+        }
+
+        ("java/net/HttpURLConnection", "setFixedLengthStreamingMode")
+        | ("sun/net/www/protocol/http/HttpURLConnection", "setFixedLengthStreamingMode") => {
+            let this_id = ctx.this();
+            let fixed_length = if ctx.args.len() >= 3 {
+                ctx.arg_u64(1) as i64
+            } else {
+                ctx.arg_i32(1) as i64
+            };
+
+            if fixed_length < 0 {
+                return Some(Err("java.lang.IllegalArgumentException: contentLength < 0".to_string()));
+            }
+
+            let (connected, chunked_set) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("connected").copied().unwrap_or(0) != 0,
+                    fields.get("chunkedSet").copied().unwrap_or(0) != 0,
+                ),
+                _ => (false, false),
+            };
+
+            if connected {
+                return Some(Err("java.lang.IllegalStateException: Already connected".to_string()));
+            }
+
+            if chunked_set {
+                return Some(Err("java.lang.IllegalStateException: Already in chunked streaming mode".to_string()));
+            }
+
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("fixedLenSet".to_string(), 1);
+                fields.insert("fixedLenLo".to_string(), fixed_length as u64 as u32);
+                fields.insert("fixedLenHi".to_string(), ((fixed_length as u64) >> 32) as u32);
+            }
+
+            Some(ctx.ok_void())
+        }
+
         ("java/net/ServerSocket", "<init>") => {
             let this_id = ctx.this();
             if ctx.args.len() > 1 {
@@ -2208,6 +2415,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     Err(e) => return Some(Err(e)),
                 };
 
+                let backlog = if ctx.args.len() >= 3 { ctx.arg_i32(2) } else { DEFAULT_BACKLOG };
                 let ip = if ctx.args.len() >= 4 && ctx.arg(3) != 0 {
                     match inet_address_ip(ctx.vm, ctx.arg(3)) {
                         Some(ip) => ip,
@@ -2217,7 +2425,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     IpAddr::V4(Ipv4Addr::UNSPECIFIED)
                 };
 
-                if let Err(e) = bind_server_socket(ctx.vm, this_id, ip, port) {
+                if let Err(e) = bind_server_socket(ctx.vm, this_id, ip, port, backlog) {
                     return Some(Err(e));
                 }
             } else if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -2225,6 +2433,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields.insert("bound".to_string(), 0);
                 fields.insert("closed".to_string(), 0);
                 fields.insert("port".to_string(), 0);
+                fields.insert("soTimeout".to_string(), 0);
             }
 
             Some(ctx.ok_void())
@@ -2254,7 +2463,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 (IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
             };
 
-            if let Err(e) = bind_server_socket(ctx.vm, this_id, ip, port) {
+            let backlog = if ctx.args.len() >= 3 { ctx.arg_i32(2) } else { DEFAULT_BACKLOG };
+            if let Err(e) = bind_server_socket(ctx.vm, this_id, ip, port, backlog) {
                 return Some(Err(e));
             }
 
@@ -2263,10 +2473,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/net/ServerSocket", "accept") => {
             let this_id = ctx.this();
-            let handle = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("handle").copied().unwrap_or(0),
-                _ => 0,
+            let (handle, closed, so_timeout) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("handle").copied().unwrap_or(0),
+                    fields.get("closed").copied().unwrap_or(0) != 0,
+                    fields.get("soTimeout").copied().unwrap_or(0),
+                ),
+                _ => (0, false, 0),
             };
+
+            if closed {
+                return Some(Err("java.net.SocketException: Socket is closed".to_string()));
+            }
 
             let listener_arc = lookup_listener(ctx.vm, handle);
 
@@ -2275,16 +2493,27 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 None => return Some(Err("java.net.SocketException: ServerSocket is not bound or closed".to_string())),
             };
 
-            let (stream, remote_addr) = {
-                let listener = match listener_arc.lock() {
+            let listener = {
+                let guard = match listener_arc.lock() {
                     Ok(l) => l,
                     Err(e) => return Some(Err(e.to_string())),
                 };
 
-                match listener.accept() {
-                    Ok(pair) => pair,
+                match guard.try_clone() {
+                    Ok(clone) => clone,
                     Err(e) => return Some(Err(format!("java.io.IOException: {}", e))),
                 }
+            };
+
+            let vm_ref = &*ctx.vm;
+            let (stream, remote_addr) = match accept_with_timeout(&listener, so_timeout, || {
+                match vm_ref.heap.get(this_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get("closed").copied().unwrap_or(0) != 0,
+                    _ => true,
+                }
+            }) {
+                Ok(pair) => pair,
+                Err(e) => return Some(Err(e)),
             };
 
             let local_port = stream.local_addr().map(|a| a.port()).unwrap_or(0);
@@ -2398,6 +2627,39 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             Some(ctx.ok_bool(closed != 0))
+        }
+
+        ("java/net/ServerSocket", "setSoTimeout") => {
+            let this_id = ctx.this();
+            let timeout = match validate_timeout(ctx.arg_i32(1)) {
+                Ok(t) => t,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let closed = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("closed").copied().unwrap_or(0) != 0,
+                _ => false,
+            };
+
+            if closed {
+                return Some(Err("java.net.SocketException: Socket is closed".to_string()));
+            }
+
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("soTimeout".to_string(), timeout);
+            }
+
+            Some(ctx.ok_void())
+        }
+
+        ("java/net/ServerSocket", "getSoTimeout") => {
+            let this_id = ctx.this();
+            let timeout = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("soTimeout").copied().unwrap_or(0),
+                _ => 0,
+            };
+
+            Some(ctx.ok_val(timeout as u64))
         }
 
         ("java/net/Socket", "<init>") => {
@@ -2796,5 +3058,67 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backlog_defaults_when_non_positive() {
+        assert_eq!(normalize_backlog(0), DEFAULT_BACKLOG);
+        assert_eq!(normalize_backlog(-5), DEFAULT_BACKLOG);
+        assert_eq!(normalize_backlog(5), 5);
+    }
+
+    #[test]
+    fn accept_times_out_and_listener_stays_usable() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let err = accept_with_timeout(&listener, 30, || false).unwrap_err();
+        assert!(err.contains("SocketTimeoutException"), "{}", err);
+
+        let addr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(addr).unwrap();
+        let (stream, _) = accept_with_timeout(&listener, 1000, || false).unwrap();
+        drop(stream);
+        drop(client);
+    }
+
+    #[test]
+    fn accept_aborts_when_closed() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let err = accept_with_timeout(&listener, 0, || true).unwrap_err();
+        assert!(err.contains("SocketException"), "{}", err);
+    }
+
+    #[test]
+    fn chunked_framing_splits_and_terminates() {
+        let (header, framed) = frame_http_body(b"abcdef", Some(2), None, true).unwrap();
+        assert_eq!(header.as_deref(), Some("Transfer-Encoding: chunked\r\n"));
+        assert_eq!(framed, b"2\r\nab\r\n2\r\ncd\r\n2\r\nef\r\n0\r\n\r\n");
+
+        let (_, framed) = frame_http_body(b"", Some(0), None, true).unwrap();
+        assert_eq!(framed, b"0\r\n\r\n");
+    }
+
+    #[test]
+    fn fixed_length_framing_validates_body_size() {
+        let (header, framed) = frame_http_body(b"abc", None, Some(3), true).unwrap();
+        assert_eq!(header.as_deref(), Some("Content-Length: 3\r\n"));
+        assert_eq!(framed, b"abc");
+
+        assert!(frame_http_body(b"ab", None, Some(3), true).unwrap_err().contains("insufficient"));
+        assert!(frame_http_body(b"abcd", None, Some(3), true).unwrap_err().contains("too many"));
+    }
+
+    #[test]
+    fn plain_framing_sends_zero_length_for_output() {
+        let (header, framed) = frame_http_body(b"", None, None, true).unwrap();
+        assert_eq!(header.as_deref(), Some("Content-Length: 0\r\n"));
+        assert!(framed.is_empty());
+
+        let (header, _) = frame_http_body(b"", None, None, false).unwrap();
+        assert!(header.is_none());
     }
 }
