@@ -91,6 +91,7 @@ fn test_message_format_resolves_to_native() {
         "Ljava/text/MessageFormat;",
         "format",
         Some("(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;"),
+        Some(false),
     );
 
     assert!(

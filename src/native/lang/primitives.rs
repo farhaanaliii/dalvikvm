@@ -260,7 +260,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     let clean = clean_class_name(ctx.class);
     match (clean, ctx.method) {
         ("java/lang/Boolean", "equals") | ("java/lang/Byte", "equals") | ("java/lang/Character", "equals") | ("java/lang/Short", "equals") | ("java/lang/Integer", "equals") | ("java/lang/Long", "equals") | ("java/lang/Float", "equals") | ("java/lang/Double", "equals") => {
-            Some(super::super::fast::fast_wrapper_equals(ctx.vm, ctx.args))
+            Some(super::super::direct::wrapper_equals(ctx.vm, ctx.args))
         }
 
         ("java/lang/Double", "isNaN") => {

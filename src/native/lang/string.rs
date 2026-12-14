@@ -1810,7 +1810,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(empty))
         }
 
-        ("java/lang/String", "startsWith") => Some(super::super::fast::fast_string_starts_with(ctx.vm, ctx.args)),
+        ("java/lang/String", "startsWith") => Some(super::super::direct::string_starts_with(ctx.vm, ctx.args)),
 
         ("java/lang/String", "regionMatches") => {
             let this_id = ctx.arg(0);

@@ -3,7 +3,7 @@ use dalvikvm::vm::{native_method_overloads, validate_native_dispatch, ResolvedMe
 fn resolves_to_not_found(class_name: &str, target_class: &str, method_name: &str, signature: Option<&str>) -> bool {
     let mut vm = Vm::new();
 
-    matches!(vm.resolve_method_target(class_name, target_class, method_name, signature), ResolvedMethodTarget::NotFound)
+    matches!(vm.resolve_method_target(class_name, target_class, method_name, signature, None), ResolvedMethodTarget::NotFound)
 }
 
 #[test]

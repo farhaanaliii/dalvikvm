@@ -254,10 +254,10 @@ pub fn invoke_instance_method(
 
 fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::CallbackTarget, method_name: &str, signature: Option<&str>, args_len: usize, full_args: &[u32]) -> Option<Result<u64, String>> {
     match target {
-        crate::vm::CallbackTarget::Fast(f) => {
+        crate::vm::CallbackTarget::Direct(f) => {
             let f = *f;
             if vm.profiling {
-                vm.profiler.callback_fast_hits += 1;
+                vm.profiler.callback_direct_hits += 1;
             }
             Some(match f(vm, full_args) {
                 Ok(Some(v)) => Ok(v),
@@ -439,10 +439,10 @@ pub fn invoke_instance_method_sig(
     }
 
     let clean = crate::native::common::clean_class_name(&class_name);
-    if let Some(f) = crate::native::fast::find_fast_native(clean, method_name, signature) {
-        callback_insert(vm, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Fast(f));
+    if let Some(f) = crate::native::direct::find_direct_native(clean, method_name, signature, Some(false)) {
+        callback_insert(vm, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Direct(f));
         if vm.profiling {
-            vm.profiler.callback_fast_hits += 1;
+            vm.profiler.callback_direct_hits += 1;
         }
 
         match f(vm, full_args) {
@@ -452,7 +452,7 @@ pub fn invoke_instance_method_sig(
         }
     }
 
-    match vm.resolve_method_target(&class_name, &class_name, method_name, signature) {
+    match vm.resolve_method_target(&class_name, &class_name, method_name, signature, Some(false)) {
         crate::vm::ResolvedMethodTarget::Native(nat_class) => {
             if vm.profiling {
                 vm.profiler.callback_native_calls += 1;
@@ -3689,10 +3689,10 @@ fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, Strin
             }
         }
 
-        InlineTarget::FastNative(func) => {
+        InlineTarget::DirectNative(func) => {
             if vm.profiling {
                 vm.profiler.native_invocations += 1;
-                vm.profiler.fast_native_invocations += 1;
+                vm.profiler.direct_native_invocations += 1;
             }
 
             let mut args_buf = [0u32; 5];
@@ -3814,12 +3814,12 @@ fn dispatch_hit(vm: &mut Vm, dex: &DexFile, caller_pre: &crate::opcode::Predecod
             }
         }
 
-        crate::vm::TARGET_FAST_NATIVE => {
-            // SAFETY: payload came from kind_payload of a FastNativeFn function pointer.
-            let func: crate::native::FastNativeFn = unsafe { std::mem::transmute(payload) };
+        crate::vm::TARGET_DIRECT => {
+            // SAFETY: payload came from kind_payload of a DirectNativeFn function pointer.
+            let func: crate::native::DirectNativeFn = unsafe { std::mem::transmute(payload) };
             if vm.profiling {
                 vm.profiler.native_invocations += 1;
-                vm.profiler.fast_native_invocations += 1;
+                vm.profiler.direct_native_invocations += 1;
             }
 
             let mut args_buf = [0u32; 5];
@@ -3831,7 +3831,7 @@ fn dispatch_hit(vm: &mut Vm, dex: &DexFile, caller_pre: &crate::opcode::Predecod
                     Ok(None)
                 }
                 Err(err) => {
-                    let target = InlineTarget::FastNative(func);
+                    let target = InlineTarget::DirectNative(func);
                     native_error_target(vm, &TargetCall { dex, caller_pre, frame, target: &target, actual_class, target_method, args }, err, true)
                 }
             }
@@ -4074,13 +4074,13 @@ fn dispatch_invoke_miss(
         if vm.profiling {
             vm.profiler.inline_cache_misses += 1;
         }
-        let resolved = vm.resolve_method_target(target_class, target_class, target_method, target_sig);
+        let resolved = vm.resolve_method_target(target_class, target_class, target_method, target_sig, Some(is_static));
         let inline_target = match resolved {
             crate::vm::ResolvedMethodTarget::Dex { dex: d, code: c, proto: p } => {
                 Some(bake_dex_target(vm, d, c, p)?)
             }
-            crate::vm::ResolvedMethodTarget::FastNative(func) => {
-                Some(InlineTarget::FastNative(func))
+            crate::vm::ResolvedMethodTarget::DirectNative(func) => {
+                Some(InlineTarget::DirectNative(func))
             }
             crate::vm::ResolvedMethodTarget::Native(nat_class) => {
                 Some(InlineTarget::Native(Box::leak(Box::new(bake_native(&nat_class, target_method, shorty, target_sig, is_static)))))
@@ -4129,13 +4129,13 @@ fn dispatch_invoke_miss(
     if vm.profiling {
         vm.profiler.inline_cache_misses += 1;
     }
-    let resolved = vm.resolve_method_target(actual_class, target_class, target_method, target_sig);
+    let resolved = vm.resolve_method_target(actual_class, target_class, target_method, target_sig, Some(is_static));
     let inline_target = match resolved {
         crate::vm::ResolvedMethodTarget::Dex { dex: d, code: c, proto: p } => {
             Some(bake_dex_target(vm, d, c, p)?)
         }
-        crate::vm::ResolvedMethodTarget::FastNative(func) => {
-            Some(InlineTarget::FastNative(func))
+        crate::vm::ResolvedMethodTarget::DirectNative(func) => {
+            Some(InlineTarget::DirectNative(func))
         }
         crate::vm::ResolvedMethodTarget::Native(nat_class) => {
             Some(InlineTarget::Native(Box::leak(Box::new(bake_native(&nat_class, target_method, shorty, target_sig, is_static)))))

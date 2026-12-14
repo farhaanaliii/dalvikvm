@@ -262,7 +262,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_bool(a == b))
         }
 
-        ("java/lang/Object", "getClass") => Some(super::fast::fast_object_get_class(ctx.vm, ctx.args)),
+        ("java/lang/Object", "getClass") => Some(super::direct::object_get_class(ctx.vm, ctx.args)),
 
         ("java/lang/Object", "toString") => {
             let this_id = ctx.arg(0);
@@ -1724,11 +1724,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_void())
         }
 
-        ("java/lang/Enum", "ordinal") => Some(super::fast::fast_enum_ordinal(ctx.vm, ctx.args)),
+        ("java/lang/Enum", "ordinal") => Some(super::direct::enum_ordinal(ctx.vm, ctx.args)),
 
-        ("java/lang/Enum", "name") | ("java/lang/Enum", "toString") => Some(super::fast::fast_enum_name(ctx.vm, ctx.args)),
+        ("java/lang/Enum", "name") | ("java/lang/Enum", "toString") => Some(super::direct::enum_name(ctx.vm, ctx.args)),
 
-        ("java/lang/Enum", "compareTo") => Some(super::fast::fast_enum_compare_to(ctx.vm, ctx.args)),
+        ("java/lang/Enum", "compareTo") => Some(super::direct::enum_compare_to(ctx.vm, ctx.args)),
 
         ("java/lang/Enum", "valueOf") => {
             let class_id = ctx.arg(0);
@@ -2305,11 +2305,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             } else if ctx.shorty.starts_with("FFF") {
                 let a = f32::from_bits(ctx.arg(0));
                 let b = f32::from_bits(ctx.arg(1));
-                Some(ctx.ok_val(java_min_f32(a, b).to_bits() as u64))
+                Some(ctx.ok_val(super::direct::java_min_f32(a, b).to_bits() as u64))
             } else if ctx.shorty.starts_with("DDD") {
                 let a = f64::from_bits(ctx.arg_u64(0));
                 let b = f64::from_bits(ctx.arg_u64(2));
-                Some(ctx.ok_val(java_min_f64(a, b).to_bits()))
+                Some(ctx.ok_val(super::direct::java_min_f64(a, b).to_bits()))
             } else {
                 let a = (ctx.arg(0) as u64) | ((ctx.arg(1) as u64) << 32);
                 let b = (ctx.arg(2) as u64) | ((ctx.arg(3) as u64) << 32);
@@ -2325,11 +2325,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             } else if ctx.shorty.starts_with("FFF") {
                 let a = f32::from_bits(ctx.arg(0));
                 let b = f32::from_bits(ctx.arg(1));
-                Some(ctx.ok_val(java_max_f32(a, b).to_bits() as u64))
+                Some(ctx.ok_val(super::direct::java_max_f32(a, b).to_bits() as u64))
             } else if ctx.shorty.starts_with("DDD") {
                 let a = f64::from_bits(ctx.arg_u64(0));
                 let b = f64::from_bits(ctx.arg_u64(2));
-                Some(ctx.ok_val(java_max_f64(a, b).to_bits()))
+                Some(ctx.ok_val(super::direct::java_max_f64(a, b).to_bits()))
             } else {
                 let a = (ctx.arg(0) as u64) | ((ctx.arg(1) as u64) << 32);
                 let b = (ctx.arg(2) as u64) | ((ctx.arg(3) as u64) << 32);
@@ -2645,78 +2645,6 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         _ => None,
     }
-}
-
-fn java_max_f64(a: f64, b: f64) -> f64 {
-    if a.is_nan() {
-        return a;
-    }
-    if b.is_nan() {
-        return b;
-    }
-    if a == b {
-        if a == 0.0 {
-            return if a.is_sign_negative() { b } else { a };
-        }
-
-        return a;
-    }
-
-    if a > b { a } else { b }
-}
-
-fn java_min_f64(a: f64, b: f64) -> f64 {
-    if a.is_nan() {
-        return a;
-    }
-    if b.is_nan() {
-        return b;
-    }
-    if a == b {
-        if a == 0.0 {
-            return if a.is_sign_negative() { a } else { b };
-        }
-
-        return a;
-    }
-
-    if a < b { a } else { b }
-}
-
-fn java_max_f32(a: f32, b: f32) -> f32 {
-    if a.is_nan() {
-        return a;
-    }
-    if b.is_nan() {
-        return b;
-    }
-    if a == b {
-        if a == 0.0 {
-            return if a.is_sign_negative() { b } else { a };
-        }
-
-        return a;
-    }
-
-    if a > b { a } else { b }
-}
-
-fn java_min_f32(a: f32, b: f32) -> f32 {
-    if a.is_nan() {
-        return a;
-    }
-    if b.is_nan() {
-        return b;
-    }
-    if a == b {
-        if a == 0.0 {
-            return if a.is_sign_negative() { a } else { b };
-        }
-
-        return a;
-    }
-
-    if a < b { a } else { b }
 }
 
 fn java_ulp_f64(v: f64) -> f64 {

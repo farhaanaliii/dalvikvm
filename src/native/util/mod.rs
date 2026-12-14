@@ -6487,27 +6487,27 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         }
 
         ("java/util/Iterator", "hasNext") | ("java/util/ListIterator", "hasNext") => {
-            Some(super::fast::fast_iterator_has_next(ctx.vm, &[ctx.this()]))
+            Some(super::direct::iterator_has_next(ctx.vm, &[ctx.this()]))
         }
 
         ("java/util/Iterator", "next") | ("java/util/ListIterator", "next") => {
-            Some(super::fast::fast_iterator_next(ctx.vm, &[ctx.this()]))
+            Some(super::direct::iterator_next(ctx.vm, &[ctx.this()]))
         }
 
         ("java/util/Iterator", "hasPrevious") | ("java/util/ListIterator", "hasPrevious") => {
-            Some(super::fast::fast_iterator_has_previous(ctx.vm, &[ctx.this()]))
+            Some(super::direct::iterator_has_previous(ctx.vm, &[ctx.this()]))
         }
 
         ("java/util/Iterator", "previous") | ("java/util/ListIterator", "previous") => {
-            Some(super::fast::fast_iterator_previous(ctx.vm, &[ctx.this()]))
+            Some(super::direct::iterator_previous(ctx.vm, &[ctx.this()]))
         }
 
         ("java/util/Iterator", "previousIndex") | ("java/util/ListIterator", "previousIndex") => {
-            Some(super::fast::fast_iterator_previous_index(ctx.vm, &[ctx.this()]))
+            Some(super::direct::iterator_previous_index(ctx.vm, &[ctx.this()]))
         }
 
         ("java/util/Iterator", "nextIndex") | ("java/util/ListIterator", "nextIndex") => {
-            Some(super::fast::fast_iterator_next_index(ctx.vm, &[ctx.this()]))
+            Some(super::direct::iterator_next_index(ctx.vm, &[ctx.this()]))
         }
 
         ("java/util/Iterator", "set") | ("java/util/ListIterator", "set") => {
@@ -9483,7 +9483,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/util/Objects", "requireNonNull") => {
             if ctx.sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") || (ctx.sig.is_none() && ctx.args.len() == 1) {
-                return Some(super::fast::fast_objects_require_non_null(ctx.vm, ctx.args));
+                return Some(super::direct::objects_require_non_null(ctx.vm, ctx.args));
             }
 
             let obj_id = ctx.arg(0);
@@ -9567,7 +9567,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/util/Arrays", "hashCode") | ("java/util/Arrays", "deepHashCode") => {
             if ctx.method == "hashCode" && matches!(ctx.sig, None | Some("([Ljava/lang/Object;)I") | Some("([Z)I") | Some("([B)I") | Some("([C)I") | Some("([S)I") | Some("([I)I") | Some("([J)I") | Some("([F)I") | Some("([D)I")) {
-                return Some(super::fast::fast_arrays_hash_code(ctx.vm, ctx.args));
+                return Some(super::direct::arrays_hash_code(ctx.vm, ctx.args));
             }
 
             let arr_id = ctx.this();

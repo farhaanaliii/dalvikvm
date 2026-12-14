@@ -95,7 +95,7 @@ src/native.rs        native dispatch routing by class-name prefix
 src/native/          class-library natives, split by Java package:
   common.rs          shared helpers, object equality/hashing
   context.rs         NativeContext: argument access, return helpers
-  fast.rs            FastNative: hot natives dispatched without a frame
+  direct.rs          DirectNative: hot natives dispatched without a frame
   lang/              java.lang: string, primitives, reflect, annotation;
                      registry.rs is the known-native-class table that
                      gates Class.forName
@@ -137,7 +137,7 @@ drive-by refactor. A split needs its own justification and its own A/B.
 Execution pipeline: DEX bytes -> parsed tables (`DexFile`) -> predecoded
 instruction stream with baked caches (`PredecodedCode`) -> register
 interpreter -> either dex bytecode, a native Rust implementation, or a
-FastNative shortcut for hot calls.
+DirectNative shortcut for hot calls.
 
 ### DEX parsing (`src/dex.rs`)
 
@@ -310,12 +310,12 @@ FastNative shortcut for hot calls.
   the `u64`), `Ok(None)` for void, `Err(String)` for a thrown Java
   exception. Use the `ok_val` / `ok_void` / `ok_bool` / `ok_string`
   helpers instead of hand-rolling.
-- FastNative (`src/native/fast.rs`) dispatches hot methods
+- DirectNative (`src/native/direct.rs`) dispatches hot methods
   (`System.arraycopy`, `Math.*`, `Object.*`, `StringBuilder.append`,
   enum helpers, and similar) without building a call frame. A
-  FastNative entry must be behaviorally identical to the general native
+  DirectNative entry must be behaviorally identical to the general native
   path, including bounds checks and exception types. If it cannot be,
-  it does not belong in FastNative.
+  it does not belong in DirectNative.
 - Unimplemented natives are tracked and reported
   (`report_unimplemented_native`, `UnimplementedNativeInfo`), deduplicated
   so a hot missing method does not flood output. Never silence that
@@ -446,7 +446,7 @@ report names it. The full path, using the existing `Math.min` arm in
    `None` means "not handled here" and falls through to the
    unimplemented report; never return `None` for a method you claim to
    implement.
-4. Decide FastNative separately. Only add a `src/native/fast.rs` entry
+4. Decide DirectNative separately. Only add a `src/native/direct.rs` entry
    if the method is hot and the fast path is behaviorally identical,
    exceptions included. Most new natives do not need one.
 5. Update `COMPATIBILITY.md` in the same commit if the implemented
@@ -572,7 +572,7 @@ before it lands:
 - A cached invoke hit does not allocate, does not hash or compare
   name/signature strings, and does not re-resolve the target. Guard is
   receiver class identity (interned id) plus cache generation.
-- Tiny-method and FastNative hits run frameless from the dispatch site:
+- Tiny-method and DirectNative hits run frameless from the dispatch site:
   no call frame, no intermediate target-call record, no argument-vector
   copy beyond the register words themselves.
 - Allocating an instance or array does not clone class or field name
@@ -612,7 +612,7 @@ before it lands:
 - Flattened cache descriptors: callsite/static entries store kind plus
   payload inline instead of an enum that must be loaded and matched
   through a dispatch layer; every cached target kind (tiny, general
-  dex, FastNative, generic native) dispatches from the hit site.
+  dex, DirectNative, generic native) dispatches from the hit site.
 - Monomorphic shortcut cell in front of polymorphic invoke caches: one
   pointer load plus class check for the common single-receiver site.
 - Allocation-count reduction over allocation recycling: not allocating
@@ -647,7 +647,7 @@ or slower. Retrying needs a profile showing the bottleneck moved:
   cell, and flattening the callback descriptor: flat to slower; the
   store side runs on polymorphic misses too.
 - Forcing `execute_target` inline, hot-arm dispatch through an extra
-  hit function, and zero-copy fast-native argument views: code-size /
+  hit function, and zero-copy direct-native argument views: code-size /
   register pressure ate the saved call.
 - Instruction-pair fusion beyond the existing fusions, widening tiny
   plans to more shapes/lengths, and callsite inlining of tiny methods
@@ -663,7 +663,7 @@ or slower. Retrying needs a profile showing the bottleneck moved:
 ### Interpreter model notes
 
 - This is a hybrid interpreter: predecoding, inline caches, tiny plans,
-  and FastNative shortcuts, with no JIT. Starting JIT work needs
+  and DirectNative shortcuts, with no JIT. Starting JIT work needs
   maintainer approval first (see Boundaries); do not add a JIT, a
   transpiler, or native-code emission as a "performance fix".
 - Guest threads are serialized by the global interpreter lock (see

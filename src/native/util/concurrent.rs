@@ -544,7 +544,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/concurrent/atomic/AtomicReference", "compareAndSet")
         | ("java/util/concurrent/atomic/AtomicReference", "weakCompareAndSet") => {
-            Some(super::super::fast::fast_atomic_reference_compare_and_set(ctx.vm, ctx.args))
+            Some(super::super::direct::atomic_reference_compare_and_set(ctx.vm, ctx.args))
         }
 
         ("java/util/concurrent/Executors", "newWorkStealingPool")

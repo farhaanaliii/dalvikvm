@@ -74,7 +74,7 @@ flowchart LR
     A["DEX"] --> B["DEX Parser & MUTF-8 Decoder"]
     B --> C["Predecoder & Inline Cache"]
     C --> D["Register Interpreter (16-bit)"]
-    D --> E["FastNative Dispatch"]
+    D --> E["DirectNative Dispatch"]
     E --> F["Pure Rust Native Kernel"]
 ```
 
@@ -83,7 +83,7 @@ flowchart LR
 ### 1. Monomorphic & Polymorphic Inline Caching
 Virtual and interface invocations in object-oriented bytecode are traditionally bottlenecked by virtual method table lookups. dalvikvm embeds static and polymorphic inline caches directly into the predecoded instruction stream, resolving target methods on the first invocation and executing subsequent calls with zero lookup overhead.
 
-### 2. FastNative Dispatch & Zero-Copy Arrays
+### 2. DirectNative Dispatch & Zero-Copy Arrays
 High-frequency runtime calls (`System.arraycopy`, `Math.*`, `Object.*`, `Enum.*`, and `StringBuilder.append`) bypass standard interpreter call frame construction. Primitives are dispatched directly via native Rust function pointers, and array operations are performed through zero-copy memory slices.
 
 ### 3. Native Memory-Backed Collections

@@ -3381,7 +3381,7 @@ pub struct Vm {
     pub(crate) exec_owner: u64,
     pub(crate) exec_states: FastHashMap<u64, ExecState>,
     pub(crate) exception_traces: FastHashMap<ObjectId, Vec<StackFrameInfo>>,
-    pub(crate) method_cache: FastHashMap<u64, Vec<(&'static str, &'static str, &'static str, Option<&'static str>, ResolvedMethodTarget)>>,
+    pub(crate) method_cache: FastHashMap<u64, Vec<(&'static str, &'static str, &'static str, Option<&'static str>, Option<bool>, ResolvedMethodTarget)>>,
     pub(crate) mega_cache: FastHashMap<u64, (u64, &'static crate::opcode::CallsiteEntry)>,
     pub(crate) callback_cache: FastHashMap<u64, Vec<CallbackEntry>>,
     pub(crate) callback_direct: Vec<Option<CallbackEntry>>,
@@ -3432,11 +3432,11 @@ pub struct VmProfiler {
     pub tiny_reject: [u64; 20],
     pub tiny_invokes: u64,
     pub tiny_invoke_executions: u64,
-    pub fast_native_invocations: u64,
+    pub direct_native_invocations: u64,
     pub generic_native_invocations: u64,
     pub native_fallthroughs: u64,
     pub callback_invocations: u64,
-    pub callback_fast_hits: u64,
+    pub callback_direct_hits: u64,
     pub callback_native_calls: u64,
     pub callback_dex_calls: u64,
     pub resolve_method_calls: u64,
@@ -3458,11 +3458,11 @@ impl Default for VmProfiler {
             tiny_reject: [0; 20],
             tiny_invokes: 0,
             tiny_invoke_executions: 0,
-            fast_native_invocations: 0,
+            direct_native_invocations: 0,
             generic_native_invocations: 0,
             native_fallthroughs: 0,
             callback_invocations: 0,
-            callback_fast_hits: 0,
+            callback_direct_hits: 0,
             callback_native_calls: 0,
             callback_dex_calls: 0,
             resolve_method_calls: 0,
@@ -3487,7 +3487,7 @@ pub enum ResolvedMethodTarget {
         code: Arc<CodeItem>,
         proto: Arc<ProtoId>,
     },
-    FastNative(crate::native::FastNativeFn),
+    DirectNative(crate::native::DirectNativeFn),
     Native(&'static str),
     NotFound,
 }
@@ -3496,7 +3496,7 @@ impl std::fmt::Debug for ResolvedMethodTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ResolvedMethodTarget::Dex { .. } => write!(f, "Dex"),
-            ResolvedMethodTarget::FastNative(_) => write!(f, "FastNative"),
+            ResolvedMethodTarget::DirectNative(_) => write!(f, "DirectNative"),
             ResolvedMethodTarget::Native(s) => write!(f, "Native({})", s),
             ResolvedMethodTarget::NotFound => write!(f, "NotFound"),
         }
@@ -3545,7 +3545,7 @@ pub struct DexTarget {
 #[derive(Clone, Copy)]
 pub enum InlineTarget {
     Dex(&'static DexTarget),
-    FastNative(crate::native::FastNativeFn),
+    DirectNative(crate::native::DirectNativeFn),
     Native(&'static NativeBaked),
 }
 
@@ -3553,7 +3553,7 @@ const _: () = assert!(std::mem::size_of::<InlineTarget>() == 16);
 
 pub const TARGET_DEX: u8 = 0;
 
-pub const TARGET_FAST_NATIVE: u8 = 1;
+pub const TARGET_DIRECT: u8 = 1;
 
 pub const TARGET_NATIVE: u8 = 2;
 
@@ -3562,7 +3562,7 @@ impl InlineTarget {
     pub fn kind_payload(self) -> (u8, usize) {
         match self {
             InlineTarget::Dex(t) => (TARGET_DEX, t as *const DexTarget as usize),
-            InlineTarget::FastNative(f) => (TARGET_FAST_NATIVE, f as usize),
+            InlineTarget::DirectNative(f) => (TARGET_DIRECT, f as usize),
             InlineTarget::Native(b) => (TARGET_NATIVE, b as *const NativeBaked as usize),
         }
     }
@@ -3583,7 +3583,7 @@ impl std::fmt::Debug for InlineTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             InlineTarget::Dex(_)  => write!(f, "Dex"),
-            InlineTarget::FastNative(_) => write!(f, "FastNative"),
+            InlineTarget::DirectNative(_) => write!(f, "DirectNative"),
             InlineTarget::Native(baked) => write!(f, "Native({})", baked.class),
         }
     }
@@ -3591,7 +3591,7 @@ impl std::fmt::Debug for InlineTarget {
 
 #[derive(Clone)]
 pub enum CallbackTarget {
-    Fast(crate::native::FastNativeFn),
+    Direct(crate::native::DirectNativeFn),
     Native(&'static str, Option<crate::native::NativeHandlerFn>, u8),
     Dex {
         dex: Arc<DexFile>,
@@ -6639,11 +6639,11 @@ impl Vm {
             }
         }
         eprintln!("    Native Calls:        {}", self.profiler.native_invocations);
-        eprintln!("      Fast Native:       {}", self.profiler.fast_native_invocations);
+        eprintln!("      Fast Native:       {}", self.profiler.direct_native_invocations);
         eprintln!("      Generic Native:    {}", self.profiler.generic_native_invocations);
         eprintln!("      Native Fallthrough:{}", self.profiler.native_fallthroughs);
         eprintln!("    Callback Calls:      {}", self.profiler.callback_invocations);
-        eprintln!("      Callback Fast:     {}", self.profiler.callback_fast_hits);
+        eprintln!("      Callback Fast:     {}", self.profiler.callback_direct_hits);
         eprintln!("      Callback Native:   {}", self.profiler.callback_native_calls);
         eprintln!("      Callback Dex:      {}", self.profiler.callback_dex_calls);
         eprintln!("    resolve_method Calls:{}", self.profiler.resolve_method_calls);
@@ -6897,6 +6897,7 @@ impl Vm {
         target_class: &str,
         method_name: &str,
         signature: Option<&str>,
+        is_static: Option<bool>,
     ) -> ResolvedMethodTarget {
         if self.profiling {
             self.profiler.resolve_method_calls += 1;
@@ -6909,20 +6910,22 @@ impl Vm {
             if let Some(sig) = signature {
                 h = (h ^ (sig.as_ptr() as u64)).rotate_left(11) ^ (sig.len() as u64);
             }
+
+            h = (h ^ is_static.map_or(2u64, |s| s as u64)).rotate_left(5);
             h.wrapping_mul(0x9e3779b97f4a7c15)
         };
 
         if let Some(entries) = self.method_cache.get(&key_hash) {
             for entry in entries {
-                if entry.0 == class_name && (std::ptr::eq(class_name, target_class) && entry.0.as_ptr() == entry.1.as_ptr() || entry.1 == target_class) && entry.2 == method_name && entry.3 == signature {
-                    return entry.4.clone();
+                if entry.0 == class_name && (std::ptr::eq(class_name, target_class) && entry.0.as_ptr() == entry.1.as_ptr() || entry.1 == target_class) && entry.2 == method_name && entry.3 == signature && entry.4 == is_static {
+                    return entry.5.clone();
                 }
             }
         }
 
         macro_rules! cache_insert {
             ($res:expr) => {
-                self.method_cache.entry(key_hash).or_default().push((intern_class_name(class_name), intern_class_name(target_class), intern_string(method_name), signature.map(intern_string), $res))
+                self.method_cache.entry(key_hash).or_default().push((intern_class_name(class_name), intern_class_name(target_class), intern_string(method_name), signature.map(intern_string), is_static, $res))
             };
         }
 
@@ -6965,7 +6968,7 @@ impl Vm {
         }
 
         // No dex code backs this reference, so it can only reach a
-        // native or fast-native handler. For tabled methods a
+        // native or direct-native handler. For tabled methods a
         // signature that is not a real overload is a forged
         // reference (typically invoke-static smuggling the receiver
         // in as a fake first parameter, or extra args a fixed-slot
@@ -6986,7 +6989,7 @@ impl Vm {
             }
         }
 
-        if !dex_found && method_name == "equals" && signature == Some("(Ljava/lang/Object;)Z") {
+        if !dex_found && is_static != Some(true) && method_name == "equals" && signature == Some("(Ljava/lang/Object;)Z") {
             let mut eligible = class_name.starts_with('[');
             let mut curr = class_name;
             for _ in 0..64 {
@@ -7018,24 +7021,24 @@ impl Vm {
             }
 
             if eligible {
-                let res = ResolvedMethodTarget::FastNative(crate::native::fast::fast_object_equals);
+                let res = ResolvedMethodTarget::DirectNative(crate::native::direct::object_equals);
                 cache_insert!(res.clone());
                 return res;
             }
         }
 
         let clean = crate::native::common::clean_class_name(class_name);
-        let fast_fn = crate::native::fast::find_fast_native(clean, method_name, signature)
+        let direct_fn = crate::native::direct::find_direct_native(clean, method_name, signature, is_static)
             .or_else(|| {
                 if crate::native::common::clean_class_name(target_class) == "java/lang/Enum" {
-                    crate::native::fast::find_fast_native("java/lang/Enum", method_name, signature)
+                    crate::native::direct::find_direct_native("java/lang/Enum", method_name, signature, is_static)
                 } else {
                     None
                 }
             });
 
-        if let Some(fast_fn) = fast_fn {
-            let res = ResolvedMethodTarget::FastNative(fast_fn);
+        if let Some(direct_fn) = direct_fn {
+            let res = ResolvedMethodTarget::DirectNative(direct_fn);
             cache_insert!(res.clone());
             return res;
         }

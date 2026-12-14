@@ -3,9 +3,9 @@
 //! carry a differential_ prefix so they cannot collide with helpers
 //! in other test files.
 
-use dalvikvm::native::fast::find_fast_native;
+use dalvikvm::native::direct::find_direct_native;
 use dalvikvm::native::invoke_native;
-use dalvikvm::vm::{intern_class_name, ArrayData, DalvikObject, InstanceFields, Vm};
+use dalvikvm::vm::{intern_class_name, ArrayData, DalvikObject, InstanceFields, ResolvedMethodTarget, Vm};
 
 fn differential_instance(vm: &mut Vm, class_desc: &str, fields: &[(&str, u32)]) -> u32 {
     let mut map = dalvikvm::fast_hash::FastHashMap::default();
@@ -31,9 +31,10 @@ fn differential_direct(
     class: &str,
     method: &str,
     sig: &str,
+    is_static: bool,
     args: &[u32],
 ) -> Result<Option<u64>, String> {
-    let func = find_fast_native(class, method, Some(sig)).expect("direct entry exists");
+    let func = find_direct_native(class, method, Some(sig), Some(is_static)).expect("direct entry exists");
     func(vm, args)
 }
 
@@ -64,7 +65,7 @@ fn differential_string_starts_with_offset() {
         let args = [text_id, prefix_id, offset as u32];
         let sig = "(Ljava/lang/String;I)Z";
 
-        assert_eq!(differential_direct(&mut vm, "java/lang/String", "startsWith", sig, &args), Ok(Some(want)), "{text} {prefix} {offset}");
+        assert_eq!(differential_direct(&mut vm, "java/lang/String", "startsWith", sig, false, &args), Ok(Some(want)), "{text} {prefix} {offset}");
         assert_eq!(differential_generic(&mut vm, "java/lang/String", "startsWith", Some(sig), false, &args), Ok(Some(want)), "{text} {prefix} {offset}");
         assert_eq!(differential_generic(&mut vm, "java/lang/String", "startsWith", None, false, &args), Ok(Some(want)), "{text} {prefix} {offset}");
     }
@@ -80,7 +81,7 @@ fn differential_arrays_short_hash_code_sign_extends() {
 
     // JDK: result = 1; result = 31 * result + (-1); result = 31 * result + 2.
     let want = Ok(Some(932u64));
-    assert_eq!(differential_direct(&mut vm, "java/util/Arrays", "hashCode", "([S)I", &[arr_id]), want);
+    assert_eq!(differential_direct(&mut vm, "java/util/Arrays", "hashCode", "([S)I", true, &[arr_id]), want);
     assert_eq!(differential_generic(&mut vm, "java/util/Arrays", "hashCode", Some("([S)I"), true, &[arr_id]), want);
     assert_eq!(differential_generic(&mut vm, "java/util/Arrays", "hashCode", None, true, &[arr_id]), want);
     assert_eq!(differential_generic(&mut vm, "java/util/Arrays", "hashCode", Some("([S)I"), true, &[0]), Ok(Some(0)));
@@ -92,13 +93,13 @@ fn differential_iterator_exhaustion_throws() {
     let iter_id = differential_instance(&mut vm, "Ljava/util/Iterator;", &[("target", 0), ("cursor", 0)]);
 
     let want_err = Err("java.util.NoSuchElementException".to_string());
-    assert_eq!(differential_direct(&mut vm, "java/util/Iterator", "next", "()Ljava/lang/Object;", &[iter_id]), want_err);
+    assert_eq!(differential_direct(&mut vm, "java/util/Iterator", "next", "()Ljava/lang/Object;", false, &[iter_id]), want_err);
     assert_eq!(differential_generic(&mut vm, "java/util/Iterator", "next", Some("()Ljava/lang/Object;"), false, &[iter_id]), want_err);
     assert_eq!(differential_generic(&mut vm, "java/util/ListIterator", "previous", None, false, &[iter_id]), want_err);
-    assert_eq!(differential_direct(&mut vm, "java/util/ListIterator", "previous", "()Ljava/lang/Object;", &[iter_id]), want_err);
+    assert_eq!(differential_direct(&mut vm, "java/util/ListIterator", "previous", "()Ljava/lang/Object;", false, &[iter_id]), want_err);
 
     // A failed next must not move the cursor.
-    assert_eq!(differential_direct(&mut vm, "java/util/Iterator", "nextIndex", "()I", &[iter_id]), Ok(Some(0)));
+    assert_eq!(differential_direct(&mut vm, "java/util/Iterator", "nextIndex", "()I", false, &[iter_id]), Ok(Some(0)));
     assert_eq!(differential_generic(&mut vm, "java/util/Iterator", "hasNext", Some("()Z"), false, &[iter_id]), Ok(Some(0)));
 }
 
@@ -112,7 +113,7 @@ fn differential_iterator_delegate_exhaustion_keeps_cursor() {
         differential_generic(&mut vm, "java/util/Iterator", "next", Some("()Ljava/lang/Object;"), false, &[iter_id]),
         Err("java.util.NoSuchElementException".to_string())
     );
-    assert_eq!(differential_direct(&mut vm, "java/util/Iterator", "nextIndex", "()I", &[iter_id]), Ok(Some(0)));
+    assert_eq!(differential_direct(&mut vm, "java/util/Iterator", "nextIndex", "()I", false, &[iter_id]), Ok(Some(0)));
 }
 
 fn differential_class_desc(vm: &Vm, class_id: u64) -> String {
@@ -139,7 +140,7 @@ fn differential_get_class_returns_actual_class() {
         (array_id, "[I"),
         (class_id, "Ljava/lang/Class;"),
     ] {
-        let direct = differential_direct(&mut vm, "java/lang/Object", "getClass", "()Ljava/lang/Class;", &[receiver]).unwrap().unwrap();
+        let direct = differential_direct(&mut vm, "java/lang/Object", "getClass", "()Ljava/lang/Class;", false, &[receiver]).unwrap().unwrap();
         assert_eq!(differential_class_desc(&vm, direct), want);
 
         let generic = differential_generic(&mut vm, "java/lang/Object", "getClass", Some("()Ljava/lang/Class;"), false, &[receiver]).unwrap().unwrap();
@@ -148,7 +149,7 @@ fn differential_get_class_returns_actual_class() {
     }
 
     assert_eq!(
-        differential_direct(&mut vm, "java/lang/Object", "getClass", "()Ljava/lang/Class;", &[0]),
+        differential_direct(&mut vm, "java/lang/Object", "getClass", "()Ljava/lang/Class;", false, &[0]),
         Err("java.lang.NullPointerException".to_string())
     );
     assert_eq!(
@@ -163,11 +164,11 @@ fn differential_require_non_null() {
     let obj_id = differential_instance(&mut vm, "Ljava/lang/Object;", &[]);
     let sig = "(Ljava/lang/Object;)Ljava/lang/Object;";
 
-    assert_eq!(differential_direct(&mut vm, "java/util/Objects", "requireNonNull", sig, &[obj_id]), Ok(Some(obj_id as u64)));
+    assert_eq!(differential_direct(&mut vm, "java/util/Objects", "requireNonNull", sig, true, &[obj_id]), Ok(Some(obj_id as u64)));
     assert_eq!(differential_generic(&mut vm, "java/util/Objects", "requireNonNull", Some(sig), true, &[obj_id]), Ok(Some(obj_id as u64)));
 
     let want_err = Err("java.lang.NullPointerException: ".to_string());
-    assert_eq!(differential_direct(&mut vm, "java/util/Objects", "requireNonNull", sig, &[0]), want_err);
+    assert_eq!(differential_direct(&mut vm, "java/util/Objects", "requireNonNull", sig, true, &[0]), want_err);
     assert_eq!(differential_generic(&mut vm, "java/util/Objects", "requireNonNull", Some(sig), true, &[0]), want_err);
     assert_eq!(differential_generic(&mut vm, "java/util/Objects", "requireNonNull", None, true, &[0]), want_err);
 
@@ -189,15 +190,15 @@ fn differential_enum_name_ordinal_compare_to() {
     let unnamed_id = differential_instance(&mut vm, "Ljava/lang/Enum;", &[("ordinal", 0)]);
 
     for method_sig in [("name", "()Ljava/lang/String;"), ("toString", "()Ljava/lang/String;")] {
-        assert_eq!(differential_direct(&mut vm, "java/lang/Enum", method_sig.0, method_sig.1, &[red_id]), Ok(Some(name_id as u64)));
+        assert_eq!(differential_direct(&mut vm, "java/lang/Enum", method_sig.0, method_sig.1, false, &[red_id]), Ok(Some(name_id as u64)));
         assert_eq!(differential_generic(&mut vm, "java/lang/Enum", method_sig.0, Some(method_sig.1), false, &[red_id]), Ok(Some(name_id as u64)));
         assert_eq!(differential_generic(&mut vm, "java/lang/Enum", method_sig.0, Some(method_sig.1), false, &[unnamed_id]), Ok(Some(0)));
-        assert_eq!(differential_direct(&mut vm, "java/lang/Enum", method_sig.0, method_sig.1, &[unnamed_id]), Ok(Some(0)));
+        assert_eq!(differential_direct(&mut vm, "java/lang/Enum", method_sig.0, method_sig.1, false, &[unnamed_id]), Ok(Some(0)));
     }
 
-    assert_eq!(differential_direct(&mut vm, "java/lang/Enum", "ordinal", "()I", &[red_id]), Ok(Some(2)));
+    assert_eq!(differential_direct(&mut vm, "java/lang/Enum", "ordinal", "()I", false, &[red_id]), Ok(Some(2)));
     assert_eq!(differential_generic(&mut vm, "java/lang/Enum", "ordinal", Some("()I"), false, &[red_id]), Ok(Some(2)));
-    assert_eq!(differential_direct(&mut vm, "java/lang/Enum", "compareTo", "(Ljava/lang/Enum;)I", &[red_id, blue_id]), Ok(Some((-3i32) as u32 as u64)));
+    assert_eq!(differential_direct(&mut vm, "java/lang/Enum", "compareTo", "(Ljava/lang/Enum;)I", false, &[red_id, blue_id]), Ok(Some((-3i32) as u32 as u64)));
     assert_eq!(differential_generic(&mut vm, "java/lang/Enum", "compareTo", Some("(Ljava/lang/Enum;)I"), false, &[red_id, blue_id]), Ok(Some((-3i32) as u32 as u64)));
 }
 
@@ -223,10 +224,10 @@ fn differential_wrapper_equals_all_eight() {
 
         // Float NaN equals itself; the unequal case below covers
         // Double -0.0 versus 0.0.
-        assert_eq!(differential_direct(&mut vm, class, "equals", sig, &[a_id, b_id]), Ok(Some(1)), "{class} equal");
+        assert_eq!(differential_direct(&mut vm, class, "equals", sig, false, &[a_id, b_id]), Ok(Some(1)), "{class} equal");
         assert_eq!(differential_generic(&mut vm, class, "equals", Some(sig), false, &[a_id, b_id]), Ok(Some(1)), "{class} equal generic");
         assert_eq!(differential_generic(&mut vm, class, "equals", None, false, &[a_id, b_id]), Ok(Some(1)), "{class} equal generic sig-none");
-        assert_eq!(differential_direct(&mut vm, class, "equals", sig, &[a_id, c_id]), Ok(Some(0)), "{class} unequal");
+        assert_eq!(differential_direct(&mut vm, class, "equals", sig, false, &[a_id, c_id]), Ok(Some(0)), "{class} unequal");
         assert_eq!(differential_generic(&mut vm, class, "equals", Some(sig), false, &[a_id, c_id]), Ok(Some(0)), "{class} unequal generic");
         assert_eq!(differential_generic(&mut vm, class, "equals", Some(sig), false, &[a_id, 0]), Ok(Some(0)), "{class} null generic");
     }
@@ -250,7 +251,86 @@ fn differential_atomic_reference_weak_compare_and_set() {
 
     assert_eq!(differential_generic(&mut vm, class, "weakCompareAndSet", Some(sig), false, &[ref_id, second_id, third_id]), Ok(Some(0)));
     assert_eq!(differential_generic(&mut vm, class, "weakCompareAndSet", Some(sig), false, &[ref_id, first_id, second_id]), Ok(Some(1)));
-    assert_eq!(differential_direct(&mut vm, class, "weakCompareAndSet", sig, &[ref_id, second_id, third_id]), Ok(Some(1)));
+    assert_eq!(differential_direct(&mut vm, class, "weakCompareAndSet", sig, false, &[ref_id, second_id, third_id]), Ok(Some(1)));
     assert_eq!(differential_generic(&mut vm, class, "compareAndSet", Some(sig), false, &[ref_id, third_id, first_id]), Ok(Some(1)));
     assert_eq!(differential_generic(&mut vm, class, "get", Some("()Ljava/lang/Object;"), false, &[ref_id]), Ok(Some(first_id as u64)));
+}
+
+#[test]
+fn differential_direct_is_static_bake_validation() {
+    assert!(find_direct_native("java/lang/Math", "min", Some("(II)I"), Some(true)).is_some());
+    assert!(find_direct_native("java/lang/Math", "min", Some("(II)I"), Some(false)).is_none());
+    assert!(find_direct_native("java/lang/String", "length", Some("()I"), Some(false)).is_some());
+    assert!(find_direct_native("java/lang/String", "length", Some("()I"), Some(true)).is_none());
+    assert!(find_direct_native("java/lang/Object", "equals", Some("(Ljava/lang/Object;)Z"), Some(true)).is_none());
+    // Internal sig-none callers keep the unchecked contract.
+    assert!(find_direct_native("java/lang/Math", "min", Some("(II)I"), None).is_some());
+
+    // Resolution caches must not let a forged static-ness poison the
+    // legitimate entry, in either order.
+    let mut vm = Vm::new();
+    assert!(!matches!(
+        vm.resolve_method_target("Ljava/lang/Math;", "Ljava/lang/Math;", "min", Some("(II)I"), Some(false)),
+        ResolvedMethodTarget::DirectNative(_)
+    ));
+    assert!(matches!(
+        vm.resolve_method_target("Ljava/lang/Math;", "Ljava/lang/Math;", "min", Some("(II)I"), Some(true)),
+        ResolvedMethodTarget::DirectNative(_)
+    ));
+    assert!(matches!(
+        vm.resolve_method_target("Ljava/lang/String;", "Ljava/lang/String;", "length", Some("()I"), Some(false)),
+        ResolvedMethodTarget::DirectNative(_)
+    ));
+    assert!(!matches!(
+        vm.resolve_method_target("Ljava/lang/String;", "Ljava/lang/String;", "length", Some("()I"), Some(true)),
+        ResolvedMethodTarget::DirectNative(_)
+    ));
+    assert!(!matches!(
+        vm.resolve_method_target("Ljava/lang/Object;", "Ljava/lang/Object;", "equals", Some("(Ljava/lang/Object;)Z"), Some(true)),
+        ResolvedMethodTarget::DirectNative(_)
+    ));
+}
+
+#[test]
+fn differential_generic_exact_sig_dispatches_direct_body() {
+    let mut vm = Vm::new();
+
+    // Static exact signature through the generic entry.
+    assert_eq!(
+        differential_generic(&mut vm, "java/lang/Math", "min", Some("(II)I"), true, &[7, 3]),
+        Ok(Some(3))
+    );
+    // Forged instance call to a static method is rejected, not dispatched.
+    assert!(differential_generic(&mut vm, "java/lang/Math", "min", Some("(II)I"), false, &[0, 7, 3]).is_err());
+
+    // Instance exact signature with an exact-class receiver.
+    let map_id = differential_instance(&mut vm, "Ljava/util/HashMap;", &[]);
+    let key_id = vm.heap.alloc_string("k");
+    let val_id = vm.heap.alloc_string("v");
+    let put_sig = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
+    assert_eq!(differential_generic(&mut vm, "java/util/HashMap", "put", Some(put_sig), false, &[map_id, key_id, val_id]), Ok(Some(0)));
+    assert_eq!(
+        differential_generic(&mut vm, "java/util/HashMap", "get", Some("(Ljava/lang/Object;)Ljava/lang/Object;"), false, &[map_id, key_id]),
+        Ok(Some(val_id as u64))
+    );
+
+    // A subclass receiver declared as its superclass keeps the
+    // grouped generic arm and still works.
+    let linked_id = differential_instance(&mut vm, "Ljava/util/LinkedHashMap;", &[]);
+    assert_eq!(differential_generic(&mut vm, "java/util/HashMap", "put", Some(put_sig), false, &[linked_id, key_id, val_id]), Ok(Some(0)));
+    assert_eq!(
+        differential_generic(&mut vm, "java/util/HashMap", "get", Some("(Ljava/lang/Object;)Ljava/lang/Object;"), false, &[linked_id, key_id]),
+        Ok(Some(val_id as u64))
+    );
+
+    // Collection iterator creation stays generic and terminates.
+    let list_id = differential_instance(&mut vm, "Ljava/util/ArrayList;", &[]);
+    let iter_id = differential_generic(&mut vm, "java/util/ArrayList", "iterator", Some("()Ljava/util/Iterator;"), false, &[list_id])
+        .unwrap()
+        .unwrap() as u32;
+    assert_ne!(iter_id, 0);
+    assert_eq!(
+        differential_generic(&mut vm, "java/util/Iterator", "next", Some("()Ljava/lang/Object;"), false, &[iter_id]),
+        Err("java.util.NoSuchElementException".to_string())
+    );
 }

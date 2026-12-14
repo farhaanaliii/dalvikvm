@@ -1,6 +1,6 @@
 pub mod common;
 pub mod context;
-pub mod fast;
+pub mod direct;
 pub mod io;
 pub mod lang;
 pub mod math;
@@ -11,7 +11,7 @@ pub mod text;
 pub mod util;
 
 pub use common::objects_equal;
-pub use fast::FastNativeFn;
+pub use direct::DirectNativeFn;
 
 pub type NativeHandlerFn = for<'a, 'b> fn(&mut NativeContext<'a, 'b>, u8) -> Option<Result<Option<u64>, String>>;
 
@@ -385,6 +385,27 @@ pub fn invoke_native_routed(
     invoke_native_handled(vm, class_name, method_name, shorty, sig, is_static, args, native_handler(route), route >> 4)
 }
 
+fn direct_receiver_matches(vm: &Vm, clean_class: &str, is_static: bool, args: &[u32]) -> bool {
+    if is_static {
+        return true;
+    }
+
+    let receiver_id = args.first().copied().unwrap_or(0);
+    if receiver_id == 0 {
+        return true;
+    }
+
+    match vm.heap.get(receiver_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => common::clean_class_name(class_name) == clean_class,
+        Some(DalvikObject::String(_)) => clean_class == "java/lang/String",
+        Some(DalvikObject::Class(_)) => clean_class == "java/lang/Class",
+        Some(DalvikObject::Array { element_type, .. }) => {
+            clean_class.len() == element_type.len() + 1 && clean_class.starts_with('[') && &clean_class[1..] == &**element_type
+        }
+        _ => false,
+    }
+}
+
 pub fn invoke_native_handled(
     vm: &mut Vm,
     class_name: &str,
@@ -404,6 +425,25 @@ pub fn invoke_native_handled(
         }
     }
     validate_dispatch(vm, clean_class, method_name, sig, is_static, args)?;
+
+    // Exact-signature generic calls run the same body as direct
+    // dispatch, so the two entries cannot drift. Collection
+    // iterator creation stays on the generic arm: its direct body
+    // falls back to generic dispatch for non-backed receivers.
+    // Instance calls only take the direct body when the receiver
+    // class is exactly the declaring class; subclass, view and
+    // dex receivers keep the grouped generic arm, which delegates
+    // to the same body where one exists.
+    if let Some(sig) = sig {
+        if method_name != "iterator" && method_name != "listIterator" {
+            if let Some(func) = direct::find_direct_native(clean_class, method_name, Some(sig), Some(is_static)) {
+                if direct_receiver_matches(vm, clean_class, is_static, args) {
+                    return func(vm, args);
+                }
+            }
+        }
+    }
+
     if vm.profiling {
         vm.profiler.native_invocations += 1;
         *vm.profiler.native_counts.entry((clean_class.to_string(), method_name.to_string())).or_default() += 1;
@@ -427,9 +467,9 @@ pub fn invoke_native_handled(
     match method_name {
         "<init>" => Ok(None),
 
-        "hashCode" => fast::fast_object_hash_code(vm, args),
+        "hashCode" => direct::object_hash_code(vm, args),
 
-        "equals" => fast::fast_object_equals(vm, args),
+        "equals" => direct::object_equals(vm, args),
 
         "wait" => {
             let this_id = args.first().copied().unwrap_or(0);
@@ -493,7 +533,7 @@ pub fn invoke_native_handled(
             Ok(Some(id as u64))
         }
 
-        "getClass" => fast::fast_object_get_class(vm, args),
+        "getClass" => direct::object_get_class(vm, args),
 
         "ordinal" => {
             let this_id = args.first().copied().unwrap_or(0);
