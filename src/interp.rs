@@ -751,6 +751,25 @@ fn execute_method_internal(
             }};
         }
 
+        macro_rules! gc_poll {
+            (always) => {{
+                gc_counter -= 1;
+                if gc_counter == 0 {
+                    gc_counter = 1024;
+                    vm.maybe_collect();
+                }
+            }};
+            ($insn:expr) => {{
+                if $insn.result_kind & 32 != 0 {
+                    gc_counter -= 1;
+                    if gc_counter == 0 {
+                        gc_counter = 1024;
+                        vm.maybe_collect();
+                    }
+                }
+            }};
+        }
+
         while insn_idx < pre.insns.len() {
             // SAFETY: insn_idx is checked against insns.len() by the loop condition.
             let insn = unsafe { pre.insns.get_unchecked(insn_idx) };
@@ -1078,13 +1097,7 @@ fn execute_method_internal(
                 },
 
                 Opcode::Goto | Opcode::Goto16 | Opcode::Goto32 => {
-                    if insn.result_kind & 32 != 0 {
-                        gc_counter -= 1;
-                        if gc_counter == 0 {
-                            gc_counter = 1024;
-                            vm.maybe_collect();
-                        }
-                    }
+                    gc_poll!(insn);
                     insn_idx = insn.index as usize;
                     continue;
                 }
@@ -1141,168 +1154,96 @@ fn execute_method_internal(
 
                 Opcode::IfEq => {
                     if frame.get_reg(insn.va) == frame.get_reg(insn.vb) {
-                        if insn.result_kind & 32 != 0 {
-                        gc_counter -= 1;
-                        if gc_counter == 0 {
-                            gc_counter = 1024;
-                            vm.maybe_collect();
-                        }
-                    }
-                    insn_idx = insn.index as usize;
+                        gc_poll!(insn);
+                        insn_idx = insn.index as usize;
                         continue;
                     }
                 }
 
                 Opcode::IfNe => {
                     if frame.get_reg(insn.va) != frame.get_reg(insn.vb) {
-                        if insn.result_kind & 32 != 0 {
-                        gc_counter -= 1;
-                        if gc_counter == 0 {
-                            gc_counter = 1024;
-                            vm.maybe_collect();
-                        }
-                    }
-                    insn_idx = insn.index as usize;
+                        gc_poll!(insn);
+                        insn_idx = insn.index as usize;
                         continue;
                     }
                 }
 
                 Opcode::IfLt => {
                     if (frame.get_reg(insn.va) as i32) < (frame.get_reg(insn.vb) as i32) {
-                        if insn.result_kind & 32 != 0 {
-                        gc_counter -= 1;
-                        if gc_counter == 0 {
-                            gc_counter = 1024;
-                            vm.maybe_collect();
-                        }
-                    }
-                    insn_idx = insn.index as usize;
+                        gc_poll!(insn);
+                        insn_idx = insn.index as usize;
                         continue;
                     }
                 }
 
                 Opcode::IfGe => {
                     if (frame.get_reg(insn.va) as i32) >= (frame.get_reg(insn.vb) as i32) {
-                        if insn.result_kind & 32 != 0 {
-                        gc_counter -= 1;
-                        if gc_counter == 0 {
-                            gc_counter = 1024;
-                            vm.maybe_collect();
-                        }
-                    }
-                    insn_idx = insn.index as usize;
+                        gc_poll!(insn);
+                        insn_idx = insn.index as usize;
                         continue;
                     }
                 }
 
                 Opcode::IfGt => {
                     if (frame.get_reg(insn.va) as i32) > (frame.get_reg(insn.vb) as i32) {
-                        if insn.result_kind & 32 != 0 {
-                        gc_counter -= 1;
-                        if gc_counter == 0 {
-                            gc_counter = 1024;
-                            vm.maybe_collect();
-                        }
-                    }
-                    insn_idx = insn.index as usize;
+                        gc_poll!(insn);
+                        insn_idx = insn.index as usize;
                         continue;
                     }
                 }
 
                 Opcode::IfLe => {
                     if (frame.get_reg(insn.va) as i32) <= (frame.get_reg(insn.vb) as i32) {
-                        if insn.result_kind & 32 != 0 {
-                        gc_counter -= 1;
-                        if gc_counter == 0 {
-                            gc_counter = 1024;
-                            vm.maybe_collect();
-                        }
-                    }
-                    insn_idx = insn.index as usize;
+                        gc_poll!(insn);
+                        insn_idx = insn.index as usize;
                         continue;
                     }
                 }
 
                 Opcode::IfEqz => {
                     if frame.get_reg(insn.va) == 0 {
-                        if insn.result_kind & 32 != 0 {
-                        gc_counter -= 1;
-                        if gc_counter == 0 {
-                            gc_counter = 1024;
-                            vm.maybe_collect();
-                        }
-                    }
-                    insn_idx = insn.index as usize;
+                        gc_poll!(insn);
+                        insn_idx = insn.index as usize;
                         continue;
                     }
                 }
 
                 Opcode::IfNez => {
                     if frame.get_reg(insn.va) != 0 {
-                        if insn.result_kind & 32 != 0 {
-                        gc_counter -= 1;
-                        if gc_counter == 0 {
-                            gc_counter = 1024;
-                            vm.maybe_collect();
-                        }
-                    }
-                    insn_idx = insn.index as usize;
+                        gc_poll!(insn);
+                        insn_idx = insn.index as usize;
                         continue;
                     }
                 }
 
                 Opcode::IfLtz => {
                     if (frame.get_reg(insn.va) as i32) < 0 {
-                        if insn.result_kind & 32 != 0 {
-                        gc_counter -= 1;
-                        if gc_counter == 0 {
-                            gc_counter = 1024;
-                            vm.maybe_collect();
-                        }
-                    }
-                    insn_idx = insn.index as usize;
+                        gc_poll!(insn);
+                        insn_idx = insn.index as usize;
                         continue;
                     }
                 }
 
                 Opcode::IfGez => {
                     if (frame.get_reg(insn.va) as i32) >= 0 {
-                        if insn.result_kind & 32 != 0 {
-                        gc_counter -= 1;
-                        if gc_counter == 0 {
-                            gc_counter = 1024;
-                            vm.maybe_collect();
-                        }
-                    }
-                    insn_idx = insn.index as usize;
+                        gc_poll!(insn);
+                        insn_idx = insn.index as usize;
                         continue;
                     }
                 }
 
                 Opcode::IfGtz => {
                     if (frame.get_reg(insn.va) as i32) > 0 {
-                        if insn.result_kind & 32 != 0 {
-                        gc_counter -= 1;
-                        if gc_counter == 0 {
-                            gc_counter = 1024;
-                            vm.maybe_collect();
-                        }
-                    }
-                    insn_idx = insn.index as usize;
+                        gc_poll!(insn);
+                        insn_idx = insn.index as usize;
                         continue;
                     }
                 }
 
                 Opcode::IfLez => {
                     if (frame.get_reg(insn.va) as i32) <= 0 {
-                        if insn.result_kind & 32 != 0 {
-                        gc_counter -= 1;
-                        if gc_counter == 0 {
-                            gc_counter = 1024;
-                            vm.maybe_collect();
-                        }
-                    }
-                    insn_idx = insn.index as usize;
+                        gc_poll!(insn);
+                        insn_idx = insn.index as usize;
                         continue;
                     }
                 }
@@ -1493,13 +1434,7 @@ fn execute_method_internal(
                     frame.set_reg(insn.va, val);
                     let taken = if insn.opcode == Opcode::IgetIfEqz { val == 0 } else { val != 0 };
                     if taken {
-                        if insn.result_kind & 32 != 0 {
-                            gc_counter -= 1;
-                            if gc_counter == 0 {
-                                gc_counter = 1024;
-                                vm.maybe_collect();
-                            }
-                        }
+                        gc_poll!(insn);
                         insn_idx = insn.literal as usize;
                     } else {
                         insn_idx += 2;
@@ -1575,13 +1510,7 @@ fn execute_method_internal(
                     frame.set_reg(insn.va, val);
                     let taken = if insn.opcode == Opcode::SgetIfEqz { val == 0 } else { val != 0 };
                     if taken {
-                        if insn.result_kind & 32 != 0 {
-                            gc_counter -= 1;
-                            if gc_counter == 0 {
-                                gc_counter = 1024;
-                                vm.maybe_collect();
-                            }
-                        }
+                        gc_poll!(insn);
                         insn_idx = insn.literal as usize;
                     } else {
                         insn_idx += 2;
@@ -1627,11 +1556,7 @@ fn execute_method_internal(
                 | Opcode::InvokeDirectRange
                 | Opcode::InvokeStaticRange
                 | Opcode::InvokeInterfaceRange => {
-                    gc_counter -= 1;
-                    if gc_counter == 0 {
-                        gc_counter = 1024;
-                        vm.maybe_collect();
-                    }
+                    gc_poll!(always);
 
                     // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
                     frame.pc = if insn.vc != u16::MAX { insn.vc as usize } else { (unsafe { *pre.insn_pcs.get_unchecked(insn_idx) }) as usize };
@@ -1809,13 +1734,7 @@ fn execute_method_internal(
                     let a = frame.get_reg(insn.vb) as i32;
                     let b = frame.get_reg(insn.vc) as i32;
                     if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
-                            Ok(idx) => {
-                                insn_idx = idx;
-                                continue;
-                            }
-                            Err(e) => return Err(e),
-                        }
+                        throw_catchable!("Ljava/lang/ArithmeticException;", "/ by zero");
                     }
 
                     frame.set_reg(insn.va, a.wrapping_div(b) as u32);
@@ -1825,13 +1744,7 @@ fn execute_method_internal(
                     let a = frame.get_reg(insn.vb) as i32;
                     let b = frame.get_reg(insn.vc) as i32;
                     if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
-                            Ok(idx) => {
-                                insn_idx = idx;
-                                continue;
-                            }
-                            Err(e) => return Err(e),
-                        }
+                        throw_catchable!("Ljava/lang/ArithmeticException;", "/ by zero");
                     }
 
                     frame.set_reg(insn.va, a.wrapping_rem(b) as u32);
@@ -1883,13 +1796,7 @@ fn execute_method_internal(
                     let a = frame.get_wide(insn.vb) as i64;
                     let b = frame.get_wide(insn.vc) as i64;
                     if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
-                            Ok(idx) => {
-                                insn_idx = idx;
-                                continue;
-                            }
-                            Err(e) => return Err(e),
-                        }
+                        throw_catchable!("Ljava/lang/ArithmeticException;", "/ by zero");
                     }
 
                     frame.set_wide(insn.va, a.wrapping_div(b) as u64);
@@ -1899,13 +1806,7 @@ fn execute_method_internal(
                     let a = frame.get_wide(insn.vb) as i64;
                     let b = frame.get_wide(insn.vc) as i64;
                     if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
-                            Ok(idx) => {
-                                insn_idx = idx;
-                                continue;
-                            }
-                            Err(e) => return Err(e),
-                        }
+                        throw_catchable!("Ljava/lang/ArithmeticException;", "/ by zero");
                     }
 
                     frame.set_wide(insn.va, a.wrapping_rem(b) as u64);
@@ -2011,13 +1912,7 @@ fn execute_method_internal(
                     let a = frame.get_reg(insn.va) as i32;
                     let b = frame.get_reg(insn.vb) as i32;
                     if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
-                            Ok(idx) => {
-                                insn_idx = idx;
-                                continue;
-                            }
-                            Err(e) => return Err(e),
-                        }
+                        throw_catchable!("Ljava/lang/ArithmeticException;", "/ by zero");
                     }
 
                     frame.set_reg(insn.va, a.wrapping_div(b) as u32);
@@ -2027,13 +1922,7 @@ fn execute_method_internal(
                     let a = frame.get_reg(insn.va) as i32;
                     let b = frame.get_reg(insn.vb) as i32;
                     if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
-                            Ok(idx) => {
-                                insn_idx = idx;
-                                continue;
-                            }
-                            Err(e) => return Err(e),
-                        }
+                        throw_catchable!("Ljava/lang/ArithmeticException;", "/ by zero");
                     }
 
                     frame.set_reg(insn.va, a.wrapping_rem(b) as u32);
@@ -2085,13 +1974,7 @@ fn execute_method_internal(
                     let a = frame.get_wide(insn.va) as i64;
                     let b = frame.get_wide(insn.vb) as i64;
                     if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
-                            Ok(idx) => {
-                                insn_idx = idx;
-                                continue;
-                            }
-                            Err(e) => return Err(e),
-                        }
+                        throw_catchable!("Ljava/lang/ArithmeticException;", "/ by zero");
                     }
 
                     frame.set_wide(insn.va, a.wrapping_div(b) as u64);
@@ -2101,13 +1984,7 @@ fn execute_method_internal(
                     let a = frame.get_wide(insn.va) as i64;
                     let b = frame.get_wide(insn.vb) as i64;
                     if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
-                            Ok(idx) => {
-                                insn_idx = idx;
-                                continue;
-                            }
-                            Err(e) => return Err(e),
-                        }
+                        throw_catchable!("Ljava/lang/ArithmeticException;", "/ by zero");
                     }
 
                     frame.set_wide(insn.va, a.wrapping_rem(b) as u64);
@@ -2223,13 +2100,7 @@ fn execute_method_internal(
                         _ => a <= 0,
                     };
                     if taken {
-                        if insn.result_kind & 32 != 0 {
-                            gc_counter -= 1;
-                            if gc_counter == 0 {
-                                gc_counter = 1024;
-                                vm.maybe_collect();
-                            }
-                        }
+                        gc_poll!(insn);
                         insn_idx = insn.index as usize;
                     } else {
                         insn_idx += 2;
@@ -2238,113 +2109,46 @@ fn execute_method_internal(
                     continue;
                 }
 
-                Opcode::AddIntLit16 => {
+                Opcode::AddIntLit16 | Opcode::AddIntLit8 => {
                     let a = frame.get_reg(insn.vb) as i32;
                     frame.set_reg(insn.va, a.wrapping_add(insn.literal as i32) as u32);
                 }
-                Opcode::RsubInt => {
+                Opcode::RsubInt | Opcode::RsubIntLit8 => {
                     let a = frame.get_reg(insn.vb) as i32;
                     frame.set_reg(insn.va, (insn.literal as i32).wrapping_sub(a) as u32);
                 }
-                Opcode::MulIntLit16 => {
+                Opcode::MulIntLit16 | Opcode::MulIntLit8 => {
                     let a = frame.get_reg(insn.vb) as i32;
                     frame.set_reg(insn.va, a.wrapping_mul(insn.literal as i32) as u32);
                 }
 
-                Opcode::DivIntLit16 => {
+                Opcode::DivIntLit16 | Opcode::DivIntLit8 => {
                     let a = frame.get_reg(insn.vb) as i32;
                     let b = insn.literal as i32;
                     if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
-                            Ok(idx) => {
-                                insn_idx = idx;
-                                continue;
-                            }
-                            Err(e) => return Err(e),
-                        }
+                        throw_catchable!("Ljava/lang/ArithmeticException;", "/ by zero");
                     }
 
                     frame.set_reg(insn.va, a.wrapping_div(b) as u32);
                 }
 
-                Opcode::RemIntLit16 => {
+                Opcode::RemIntLit16 | Opcode::RemIntLit8 => {
                     let a = frame.get_reg(insn.vb) as i32;
                     let b = insn.literal as i32;
                     if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
-                            Ok(idx) => {
-                                insn_idx = idx;
-                                continue;
-                            }
-                            Err(e) => return Err(e),
-                        }
+                        throw_catchable!("Ljava/lang/ArithmeticException;", "/ by zero");
                     }
 
                     frame.set_reg(insn.va, a.wrapping_rem(b) as u32);
                 }
 
-                Opcode::AndIntLit16 => {
+                Opcode::AndIntLit16 | Opcode::AndIntLit8 => {
                     frame.set_reg(insn.va, frame.get_reg(insn.vb) & (insn.literal as u32));
                 }
-                Opcode::OrIntLit16 => {
+                Opcode::OrIntLit16 | Opcode::OrIntLit8 => {
                     frame.set_reg(insn.va, frame.get_reg(insn.vb) | (insn.literal as u32));
                 }
-                Opcode::XorIntLit16 => {
-                    frame.set_reg(insn.va, frame.get_reg(insn.vb) ^ (insn.literal as u32));
-                }
-
-                Opcode::AddIntLit8 => {
-                    let a = frame.get_reg(insn.vb) as i32;
-                    frame.set_reg(insn.va, a.wrapping_add(insn.literal as i32) as u32);
-                }
-                Opcode::RsubIntLit8 => {
-                    let a = frame.get_reg(insn.vb) as i32;
-                    frame.set_reg(insn.va, (insn.literal as i32).wrapping_sub(a) as u32);
-                }
-                Opcode::MulIntLit8 => {
-                    let a = frame.get_reg(insn.vb) as i32;
-                    frame.set_reg(insn.va, a.wrapping_mul(insn.literal as i32) as u32);
-                }
-
-                Opcode::DivIntLit8 => {
-                    let a = frame.get_reg(insn.vb) as i32;
-                    let b = insn.literal as i32;
-                    if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
-                            Ok(idx) => {
-                                insn_idx = idx;
-                                continue;
-                            }
-                            Err(e) => return Err(e),
-                        }
-                    }
-
-                    frame.set_reg(insn.va, a.wrapping_div(b) as u32);
-                }
-
-                Opcode::RemIntLit8 => {
-                    let a = frame.get_reg(insn.vb) as i32;
-                    let b = insn.literal as i32;
-                    if b == 0 {
-                        match throw_new_exception(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize, "Ljava/lang/ArithmeticException;", "/ by zero") {
-                            Ok(idx) => {
-                                insn_idx = idx;
-                                continue;
-                            }
-                            Err(e) => return Err(e),
-                        }
-                    }
-
-                    frame.set_reg(insn.va, a.wrapping_rem(b) as u32);
-                }
-
-                Opcode::AndIntLit8 => {
-                    frame.set_reg(insn.va, frame.get_reg(insn.vb) & (insn.literal as u32));
-                }
-                Opcode::OrIntLit8 => {
-                    frame.set_reg(insn.va, frame.get_reg(insn.vb) | (insn.literal as u32));
-                }
-                Opcode::XorIntLit8 => {
+                Opcode::XorIntLit16 | Opcode::XorIntLit8 => {
                     frame.set_reg(insn.va, frame.get_reg(insn.vb) ^ (insn.literal as u32));
                 }
 
