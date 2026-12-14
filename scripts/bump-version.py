@@ -13,6 +13,7 @@ v<version> and push the tag to trigger the release workflow.
 """
 
 import re
+import shutil
 import subprocess
 import sys
 from datetime import date
@@ -21,35 +22,42 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def replace_once(pattern: str, replacement: str, text: str, place: str) -> str:
+    text, count = re.subn(pattern, replacement, text, count=1)
+
+    if count != 1:
+        sys.exit(f"bump-version: {place} not found, nothing was written")
+
+    return text
+
+
 def main() -> None:
     if len(sys.argv) != 2 or not re.fullmatch(r"\d+\.\d+\.\d+", sys.argv[1]):
         sys.exit("usage: bump-version.py X.Y.Z")
+
     version = sys.argv[1]
 
+    if shutil.which("cargo") is None:
+        sys.exit("bump-version: cargo is not on PATH, nothing was written")
+
     cargo = ROOT / "Cargo.toml"
-    text = cargo.read_text()
-    text, count = re.subn(r'(?m)^version = "[^"]+"', f'version = "{version}"', text, count=1)
-    assert count == 1, "Cargo.toml package version not found"
-    cargo.write_text(text)
-
     readme = ROOT / "README.md"
-    text = readme.read_text()
-    text, count = re.subn(r"badge/version-[0-9.]+-", f"badge/version-{version}-", text, count=1)
-    assert count == 1, "README.md version badge not found"
-    text, count = re.subn(r"(?m)^dalvikvm [0-9]+\.[0-9]+\.[0-9]+ \(independent Dalvik VM in Rust\)$", f"dalvikvm {version} (independent Dalvik VM in Rust)", text, count=1)
-    assert count == 1, "README.md version-output example not found"
-    readme.write_text(text)
-
     changelog = ROOT / "CHANGELOG.md"
-    text = changelog.read_text()
-    if "## [Unreleased]" in text:
-        text = text.replace(
+    cargo_text = replace_once(r'(?m)^version = "[^"]+"', f'version = "{version}"', cargo.read_text(), "Cargo.toml package version")
+    readme_text = replace_once(r"badge/version-[0-9.]+-", f"badge/version-{version}-", readme.read_text(), "README.md version badge")
+    readme_text = replace_once(r"(?m)^dalvikvm [0-9]+\.[0-9]+\.[0-9]+ \(independent Dalvik VM in Rust\)$", f"dalvikvm {version} (independent Dalvik VM in Rust)", readme_text, "README.md version-output example")
+    changelog_text = changelog.read_text()
+
+    if "## [Unreleased]" in changelog_text:
+        changelog_text = changelog_text.replace(
             "## [Unreleased]",
             f"## [Unreleased]\n\n## [{version}] - {date.today().isoformat()}",
             1,
         )
-        changelog.write_text(text)
 
+    cargo.write_text(cargo_text)
+    readme.write_text(readme_text)
+    changelog.write_text(changelog_text)
     subprocess.run(["cargo", "update", "-p", "dalvikvm"], cwd=ROOT, check=True)
     print(f"version set to {version} in Cargo.toml, Cargo.lock, README.md, CHANGELOG.md")
     print("next: review diff, commit, tag v" + version + ", push tag for draft release")
