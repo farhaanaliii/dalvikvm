@@ -11,7 +11,18 @@ pub(crate) const ARRAY_LIST_RECEIVERS: &[&str] = &["java/util/ArrayList"];
 pub(crate) const BIT_SET_RECEIVERS: &[&str] = &["java/util/BitSet"];
 
 pub(crate) fn check_receiver(vm: &Vm, this_id: u32, classes: &[&str]) -> Result<(), String> {
-    if this_id == 0 || classes.iter().any(|class| super::receiver_matches_native_class(vm, class, this_id)) {
+    if this_id == 0 {
+        return Ok(());
+    }
+    // Exact class match against the whole list first, so a receiver
+    // later in the list does not pay a hierarchy check per earlier entry.
+    let exact = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => classes.contains(&super::common::clean_class_name(class_name)),
+        Some(DalvikObject::String(_)) => classes.contains(&"java/lang/String"),
+        Some(DalvikObject::Class(_)) => classes.contains(&"java/lang/Class"),
+        _ => false,
+    };
+    if exact || classes.iter().any(|class| super::receiver_matches_native_class(vm, class, this_id)) {
         return Ok(());
     }
     Err("java.lang.IncompatibleClassChangeError".to_string())
