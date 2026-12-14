@@ -21,8 +21,8 @@ path = "src/main.rs"
 
 [dependencies]
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
-sha2 = "0.10"
-sha1 = { version = "0.10", features = ["oid"] }
+sha2 = { version = "0.10", features = ["compress"] }
+sha1 = { version = "0.10", features = ["oid", "compress"] }
 md-5 = "0.10"
 base64 = "0.22"
 crc32fast = "1.4"
