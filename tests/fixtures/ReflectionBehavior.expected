@@ -30,4 +30,5 @@ isInstance-pos2: true true true
 assignable: true false true true
 primitive: true false
 modifier: true false
+suppressed: 1 1
 done

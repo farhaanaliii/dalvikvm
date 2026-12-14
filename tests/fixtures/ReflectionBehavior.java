@@ -79,6 +79,14 @@ public class ReflectionBehavior {
         System.out.println("assignable: " + Target.class.isAssignableFrom(Child.class) + " " + Child.class.isAssignableFrom(Target.class) + " " + Object.class.isAssignableFrom(Target.class) + " " + Iface2.class.isAssignableFrom(Impl.class));
         System.out.println("primitive: " + int.class.isPrimitive() + " " + String.class.isPrimitive());
         System.out.println("modifier: " + Modifier.isPublic(c.getModifiers()) + " " + Modifier.isPublic(pf.getModifiers()));
+        try {
+            Method suppressed = Throwable.class.getMethod("addSuppressed", Throwable.class);
+            RuntimeException holder = new RuntimeException("holder");
+            suppressed.invoke(holder, new RuntimeException("inner"));
+            System.out.println("suppressed: " + holder.getSuppressed().length + " " + suppressed.getParameterTypes().length);
+        } catch (Exception e) {
+            System.out.println("suppressed: " + e.getClass().getSimpleName());
+        }
         System.out.println("done");
     }
 }

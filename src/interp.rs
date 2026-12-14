@@ -4316,9 +4316,23 @@ fn is_exception_subclass(ex: &str, target: &str) -> bool {
             | "java.util.NoSuchElementException"
             | "java.util.ConcurrentModificationException"
             | "java.security.InvalidParameterException"
+            | "java.nio.charset.UnsupportedCharsetException"
+            | "java.nio.charset.IllegalCharsetNameException"
     );
 
     if is_runtime && (target_clean == "java.lang.RuntimeException" || target_clean == "java.lang.Exception") {
+        return true;
+    }
+
+    let is_illegal_argument = matches!(
+        ex_clean.as_str(),
+        "java.lang.NumberFormatException"
+            | "java.nio.charset.UnsupportedCharsetException"
+            | "java.nio.charset.IllegalCharsetNameException"
+            | "java.security.InvalidParameterException"
+    );
+
+    if is_illegal_argument && target_clean == "java.lang.IllegalArgumentException" {
         return true;
     }
 

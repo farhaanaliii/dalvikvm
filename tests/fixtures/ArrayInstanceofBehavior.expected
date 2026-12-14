@@ -10,3 +10,6 @@ nested object true
 byte class [B
 string class [Ljava.lang.String;
 class equal true
+deep dims 2 3 4 5
+deep cast 2 true
+reflect dims 2 3 true

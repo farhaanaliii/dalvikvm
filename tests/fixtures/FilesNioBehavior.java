@@ -64,6 +64,18 @@ public class FilesNioBehavior {
         Files.delete(nf.toPath());
         Files.delete(dir);
         System.out.println("cleaned: " + Files.exists(dir));
+        try {
+            java.nio.charset.Charset.forName(null);
+            System.out.println("charset null: ok");
+        } catch (IllegalArgumentException e) {
+            System.out.println("charset null: IllegalArgumentException");
+        }
+        try {
+            java.nio.charset.Charset.forName("no-such-charset-xyz");
+            System.out.println("charset unknown: ok");
+        } catch (IllegalArgumentException e) {
+            System.out.println("charset unknown: IllegalArgumentException");
+        }
         System.out.println("done");
     }
 }
