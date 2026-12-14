@@ -4417,13 +4417,13 @@ fn sec_mac_streaming_vectors_clone_reset_bounded() {
     let cloned = invoke_native(&mut vm, "javax/crypto/Mac", "clone", "L", None, false, &[mac]).unwrap().unwrap() as u32;
     sec_mac_update(&mut vm, mac, b"want for nothing?");
     sec_mac_update(&mut vm, cloned, b"want for something?");
-    assert_eq!(sec_mac_finish(&mut vm, mac), sec_hex("5bdcc146bf60754e6a042426089575c75a003f0896d2739839dec58b964ec3843"));
-    assert_ne!(sec_mac_finish(&mut vm, cloned), sec_hex("5bdcc146bf60754e6a042426089575c75a003f0896d2739839dec58b964ec3843"));
+    assert_eq!(sec_mac_finish(&mut vm, mac), sec_hex("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"));
+    assert_ne!(sec_mac_finish(&mut vm, cloned), sec_hex("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"));
 
     sec_mac_update(&mut vm, mac, b"garbage");
     invoke_native(&mut vm, "javax/crypto/Mac", "reset", "V", None, false, &[mac]).unwrap();
     sec_mac_update(&mut vm, mac, b"what do ya want for nothing?");
-    assert_eq!(sec_mac_finish(&mut vm, mac), sec_hex("5bdcc146bf60754e6a042426089575c75a003f0896d2739839dec58b964ec3843"));
+    assert_eq!(sec_mac_finish(&mut vm, mac), sec_hex("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"));
 
     // One million bytes in chunks: state stays bounded, result is exact.
     let chunk = vec![b'a'; 65_536];
@@ -4459,7 +4459,7 @@ fn sec_mac_streaming_vectors_clone_reset_bounded() {
     let small = sec_bytes(&mut vm, &[0u8; 4]);
     let err = invoke_native(&mut vm, "javax/crypto/Mac", "doFinal", "VLI", None, false, &[mac, small, 0]).unwrap_err();
     assert!(err.contains("ShortBufferException"), "{err}");
-    assert_eq!(sec_mac_finish(&mut vm, mac), sec_hex("5bdcc146bf60754e6a042426089575c75a003f0896d2739839dec58b964ec3843"));
+    assert_eq!(sec_mac_finish(&mut vm, mac), sec_hex("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"));
 }
 
 #[test]
