@@ -25,6 +25,41 @@ fn check_zip_range(off: u32, len: u32, total: usize) -> Result<(usize, usize), S
     Ok((off as usize, len as usize))
 }
 
+fn entry_long(ctx: &NativeContext, id: u32, low_key: &str, high_key: &str) -> u64 {
+    match ctx.vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => match fields.get(low_key) {
+            Some(&low) => (low as u64) | ((fields.get(high_key).copied().unwrap_or(0) as u64) << 32),
+            None => u64::MAX,
+        },
+        _ => u64::MAX,
+    }
+}
+
+fn set_entry_long(ctx: &mut NativeContext, id: u32, low_key: &str, high_key: &str, value: u64) {
+    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(id) {
+        fields.insert(low_key.to_string(), value as u32);
+        fields.insert(high_key.to_string(), (value >> 32) as u32);
+    }
+}
+
+// DOS date/time fields carry no zone; the JDK reads them in the default
+// zone. Convert as UTC here so the value is at least the stored wall
+// time, never a fabricated zero.
+fn dos_to_epoch_millis(dt: zip::DateTime) -> i64 {
+    let (y, mo, d) = (dt.year() as i64, dt.month() as i64, dt.day() as i64);
+    let days = {
+        let y_adj = if mo <= 2 { y - 1 } else { y };
+        let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
+        let yoe = y_adj - era * 400;
+        let mp = (mo + 9) % 12;
+        let doy = (153 * mp + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146097 + doe - 719468
+    };
+    let secs = days * 86400 + dt.hour() as i64 * 3600 + dt.minute() as i64 * 60 + dt.second() as i64;
+    secs * 1000
+}
+
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     match (ctx.class, ctx.method) {
         ("java/util/zip/ZipFile", "<init>") => {
@@ -67,11 +102,19 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let clean_name = name.replace('\\', "/");
             let path_str = get_file_path(ctx.vm, this_id).unwrap_or_default();
             let mut found = ctx.vm.zip_entry_meta(&path_str, &clean_name);
+            let mut archive_meta: Option<(i64, i32, u64, u64)> = None;
 
             if found.is_none() {
                 if let Some(mut archive) = ctx.vm.open_zip_archive(&path_str) {
                     if let Ok(zf) = archive.by_name(&clean_name) {
                         found = Some((zf.is_dir(), zf.size()));
+                        let method = match zf.compression() {
+                            zip::CompressionMethod::Stored => 0,
+                            zip::CompressionMethod::Deflated => 8,
+                            _ => -1,
+                        };
+                        let time = zf.last_modified().map(dos_to_epoch_millis).unwrap_or(-1);
+                        archive_meta = Some((time, method, zf.crc32() as u64, zf.compressed_size()));
                     }
                 }
             }
@@ -82,6 +125,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 f.insert("is_dir".to_string(), if is_dir { 1 } else { 0 });
                 f.insert("size_low".to_string(), size as u32);
                 f.insert("size_high".to_string(), (size >> 32) as u32);
+                if let Some((time, method, crc, compressed)) = archive_meta {
+                    f.insert("time_low".to_string(), time as u32);
+                    f.insert("time_high".to_string(), ((time as u64) >> 32) as u32);
+                    f.insert("method".to_string(), method as u32);
+                    f.insert("crc_low".to_string(), crc as u32);
+                    f.insert("crc_high".to_string(), (crc >> 32) as u32);
+                    f.insert("csize_low".to_string(), compressed as u32);
+                    f.insert("csize_high".to_string(), (compressed >> 32) as u32);
+                }
 
                 if let Some(path_id) = get_file_path_id(ctx.vm, this_id) {
                     f.insert("path".to_string(), path_id);
@@ -283,6 +335,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/zip/ZipEntry", "<init>") => {
             let this_id = ctx.this();
             let name_id = ctx.arg(1);
+            if name_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("name".to_string(), name_id);
             }
@@ -322,8 +377,119 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(0xffffffffffffffff)))
         }
 
-        ("java/util/zip/ZipEntry", "getTime") => Some(Ok(Some(0))),
-        ("java/util/zip/ZipEntry", "setTime") => Some(Ok(None)),
+        ("java/util/zip/ZipEntry", "getTime") => {
+            Some(Ok(Some(entry_long(ctx, ctx.this(), "time_low", "time_high"))))
+        }
+
+        ("java/util/zip/ZipEntry", "setTime") => {
+            let value = ctx.arg_u64(1);
+            set_entry_long(ctx, ctx.this(), "time_low", "time_high", value);
+            Some(Ok(None))
+        }
+
+        ("java/util/zip/ZipEntry", "getMethod") => {
+            let this_id = ctx.this();
+            match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    Some(Ok(Some(fields.get("method").copied().unwrap_or(u32::MAX) as u64)))
+                }
+                _ => Some(Ok(Some(u64::MAX))),
+            }
+        }
+
+        ("java/util/zip/ZipEntry", "setMethod") => {
+            let method = ctx.arg_i32(1);
+            if method != 0 && method != 8 {
+                return Some(Err("java.lang.IllegalArgumentException: invalid compression method".to_string()));
+            }
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("method".to_string(), method as u32);
+            }
+            Some(Ok(None))
+        }
+
+        ("java/util/zip/ZipEntry", "getCrc") => {
+            Some(Ok(Some(entry_long(ctx, ctx.this(), "crc_low", "crc_high"))))
+        }
+
+        ("java/util/zip/ZipEntry", "setCrc") => {
+            let value = ctx.arg_u64(1) as i64;
+            if value < 0 || value > 0xffff_ffff {
+                return Some(Err("java.lang.IllegalArgumentException: invalid entry CRC-32".to_string()));
+            }
+            set_entry_long(ctx, ctx.this(), "crc_low", "crc_high", value as u64);
+            Some(Ok(None))
+        }
+
+        ("java/util/zip/ZipEntry", "setSize") => {
+            let value = ctx.arg_u64(1) as i64;
+            if value < 0 {
+                return Some(Err("java.lang.IllegalArgumentException: invalid entry size".to_string()));
+            }
+            set_entry_long(ctx, ctx.this(), "size_low", "size_high", value as u64);
+            Some(Ok(None))
+        }
+
+        ("java/util/zip/ZipEntry", "getCompressedSize") => {
+            Some(Ok(Some(entry_long(ctx, ctx.this(), "csize_low", "csize_high"))))
+        }
+
+        ("java/util/zip/ZipEntry", "setCompressedSize") => {
+            let value = ctx.arg_u64(1) as i64;
+            if value < 0 {
+                return Some(Err("java.lang.IllegalArgumentException: invalid entry compressed size".to_string()));
+            }
+            set_entry_long(ctx, ctx.this(), "csize_low", "csize_high", value as u64);
+            Some(Ok(None))
+        }
+
+        ("java/util/zip/ZipEntry", "getComment") => {
+            let this_id = ctx.this();
+            match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    Some(Ok(Some(fields.get("comment").copied().unwrap_or(0) as u64)))
+                }
+                _ => Some(Ok(Some(0))),
+            }
+        }
+
+        ("java/util/zip/ZipEntry", "setComment") => {
+            let this_id = ctx.this();
+            let comment_id = ctx.arg(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("comment".to_string(), comment_id);
+            }
+            Some(Ok(None))
+        }
+
+        ("java/util/zip/ZipEntry", "getExtra") => {
+            let this_id = ctx.this();
+            match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    Some(Ok(Some(fields.get("extra").copied().unwrap_or(0) as u64)))
+                }
+                _ => Some(Ok(Some(0))),
+            }
+        }
+
+        ("java/util/zip/ZipEntry", "setExtra") => {
+            let this_id = ctx.this();
+            let extra_id = ctx.arg(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("extra".to_string(), extra_id);
+            }
+            Some(Ok(None))
+        }
+
+        ("java/util/zip/ZipEntry", "toString") => {
+            let this_id = ctx.this();
+            let name_id = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("name").copied().unwrap_or(0),
+                _ => 0,
+            };
+            Some(Ok(Some(name_id as u64)))
+        }
 
         (c, "hasMoreElements") if c.ends_with("Enumeration") => {
             let this_id = ctx.this();

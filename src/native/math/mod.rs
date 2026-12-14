@@ -1223,17 +1223,27 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(alloc_bigint(ctx.vm, &a.max(b)) as u64)))
         }
 
-        ("java/math/BigInteger", "shiftLeft") => {
+        ("java/math/BigInteger", "shiftLeft") | ("java/math/BigInteger", "shiftRight") => {
             let a = load_bigint(ctx.vm, ctx.this());
-            let n = ctx.arg_i32(1);
-            let r = if n >= 0 { a << (n as usize) } else { a >> ((-n) as usize) };
-            Some(Ok(Some(alloc_bigint(ctx.vm, &r) as u64)))
-        }
+            let n = ctx.arg_i32(1) as i64;
+            let left = if ctx.method == "shiftLeft" { n } else { -n };
 
-        ("java/math/BigInteger", "shiftRight") => {
-            let a = load_bigint(ctx.vm, ctx.this());
-            let n = ctx.arg_i32(1);
-            let r = if n >= 0 { a >> (n as usize) } else { a << ((-n) as usize) };
+            // A guest-controlled shift must not panic on i32::MIN
+            // negation or force an unbounded allocation. Shifts past
+            // the supported range fail the way the JDK reports an
+            // overflowing BigInteger; huge right shifts saturate to
+            // the sign value, matching arithmetic shift semantics.
+            const MAX_SHIFT_BITS: i64 = 100_000_000;
+            let r = if left >= 0 {
+                if left > MAX_SHIFT_BITS && a != BigInt::from(0) {
+                    return Some(Err("java.lang.ArithmeticException: BigInteger would overflow supported range".to_string()));
+                }
+                if a == BigInt::from(0) { a } else { a << (left as usize) }
+            } else if -left > MAX_SHIFT_BITS {
+                if a < BigInt::from(0) { BigInt::from(-1) } else { BigInt::from(0) }
+            } else {
+                a >> ((-left) as usize)
+            };
             Some(Ok(Some(alloc_bigint(ctx.vm, &r) as u64)))
         }
 
