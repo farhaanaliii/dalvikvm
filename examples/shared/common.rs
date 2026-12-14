@@ -40,12 +40,11 @@ pub fn find_direct_method(
     let def = dex.find_class(class_desc)?;
 
     for method in &def.direct_methods {
-        if let Some((_, method_name, proto)) = dex.get_method(method.method_idx) {
-            if method_name == name {
-                if let Some(code) = &method.code {
-                    return Some((proto.clone(), Arc::clone(code)));
-                }
-            }
+        if let Some((_, method_name, proto)) = dex.get_method(method.method_idx)
+            && method_name == name
+            && let Some(code) = &method.code
+        {
+            return Some((proto.clone(), Arc::clone(code)));
         }
     }
 
