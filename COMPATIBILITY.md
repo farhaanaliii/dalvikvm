@@ -18,7 +18,8 @@ deep where those programs needed it and thin elsewhere:
   Thread, Enum, Math, reflection basics.
 - `java.util`: collections (lists, maps, sets, queues, views and
   wrappers), Arrays, Collections, Objects, Properties, Random, UUID,
-  BitSet, Calendar and TimeZone, streams and Optionals.
+  BitSet, Calendar and TimeZone, streams and Optionals, Base64
+  (including MIME encoding), and zip entries.
 - `java.math`: BigInteger, BigDecimal, MathContext.
 - `java.text`: date, number, message, and choice formatting.
 - `java.io` and `java.nio`: files, streams, readers and writers,
@@ -27,13 +28,9 @@ deep where those programs needed it and thin elsewhere:
   fixed-length streaming modes), sockets, ServerSocket with backlog
   and accept timeout, InetAddress.
 - `java.util.regex`: Pattern and Matcher, with the limits below.
-- `java.security` and `javax.crypto`: message digests (MD5, SHA-1,
-  SHA-224/256/384/512), HMAC, AES in ECB/CBC with PKCS5 or no padding,
-  RSA PKCS#1 v1.5 signing and verification, PBKDF2, X.509 parsing,
-  SecureRandom, Base64. MessageDigest, Mac, Signature and Cipher all
-  stream: update calls process input into bounded state instead of
-  buffering the whole message. `java.util.Base64` is covered under
-  `java.util` above.
+- `java.security` and `javax.crypto`: message digests, HMAC, AES,
+  RSA signing and verification, X.509 parsing, SecureRandom.
+  `java.util.Base64` is covered under `java.util` above.
 - `java.util.concurrent`: atomics, CountDownLatch,
   ConcurrentLinkedQueue, ReentrantLock with Condition.
 - `android.util.Log`: the logging calls, routed to plain output.
@@ -42,7 +39,7 @@ deep where those programs needed it and thin elsewhere:
 
 Behavior fixtures in `tests/fixtures/` are small Java programs run
 both on dalvikvm and on a real JDK, with output diffed byte for byte.
-There are 48 of them, 358 tests in total across all suites. See
+There are 48 of them, 361 tests in total across all suites. See
 `tests/README.md` for how the tiers work.
 
 That testing catches a lot, but it is not proof of full JDK parity.
@@ -53,13 +50,6 @@ Plenty of methods have never been exercised by a real program yet.
 - Regex backreferences and lookarounds do not work. The engine is a
   finite automaton, so patterns using them fail visibly instead of
   matching wrong.
-- Crypto algorithm coverage is narrow and fails visibly outside it:
-  Cipher is AES ECB/CBC only (no DES, ChaCha20, GCM or CTR), Mac is
-  HMAC only, Signature is RSA PKCS#1 v1.5 only (no ECDSA or PSS).
-  KeyGenerator still generates real OS-random keys for DES, DESede,
-  ARCFOUR, ChaCha20 and Blowfish with correct lengths and DES parity,
-  because the encoded key material is usable outside the VM, but
-  Cipher cannot encrypt with those keys here.
 - `HashMap` iterates in insertion order. The Java spec does not
   define an order, but it can differ from what a JDK prints.
 - No JIT, and bytecode runs one thread at a time. Correctness first,

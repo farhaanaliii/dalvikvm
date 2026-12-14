@@ -27,10 +27,185 @@ fn check_range(off: i32, len: i32, total: usize) -> Result<(usize, usize), Strin
     Ok((off as usize, len as usize))
 }
 
+fn normalize_lexical(path: &str) -> String {
+    let p = Path::new(path);
+    let absolute = p.is_absolute();
+    let mut parts: Vec<String> = Vec::new();
+
+    for component in p.components() {
+        match component {
+            std::path::Component::RootDir | std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if parts.last().map(|s| s != "..").unwrap_or(false) {
+                    parts.pop();
+                } else if !absolute {
+                    parts.push("..".to_string());
+                }
+            }
+            std::path::Component::Normal(part) => parts.push(part.to_string_lossy().to_string()),
+            std::path::Component::Prefix(prefix) => parts.push(prefix.as_os_str().to_string_lossy().to_string()),
+        }
+    }
+
+    let joined = parts.join("/");
+    if absolute {
+        format!("/{}", joined)
+    } else {
+        joined
+    }
+}
+
+fn absolutize_path(path: &str, cwd: &Path) -> String {
+    if path.is_empty() {
+        return cwd.to_string_lossy().to_string();
+    }
+
+    let p = Path::new(path);
+    if p.is_absolute() {
+        path.to_string()
+    } else {
+        cwd.join(p).to_string_lossy().to_string()
+    }
+}
+
+fn canonical_path(path: &str) -> String {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| Path::new("/").to_path_buf());
+    let absolute = absolutize_path(path, &cwd);
+    let mut ancestor = Path::new(&absolute).to_path_buf();
+    let mut remainder: Vec<String> = Vec::new();
+
+    loop {
+        if let Ok(real) = std::fs::canonicalize(&ancestor) {
+            let mut full = real.to_string_lossy().to_string();
+            let clean = full.strip_prefix(r"\\?\").map(|s| s.to_string()).unwrap_or_else(|| full.clone());
+            full = clean;
+            for part in remainder.iter().rev() {
+                if !full.ends_with('/') {
+                    full.push('/');
+                }
+
+                full.push_str(part);
+            }
+
+            return normalize_lexical(&full);
+        }
+
+        match ancestor.file_name() {
+            Some(name) => {
+                remainder.push(name.to_string_lossy().to_string());
+                ancestor.pop();
+            }
+            None => return normalize_lexical(&absolute),
+        }
+    }
+}
+
+fn join_parent_child(parent: &str, child: &str) -> String {
+    if parent.is_empty() {
+        return child.to_string();
+    }
+
+    if child.is_empty() {
+        return parent.to_string();
+    }
+
+    let child = child.trim_start_matches('/');
+
+    if parent.ends_with('/') {
+        format!("{}{}", parent, child)
+    } else {
+        format!("{}/{}", parent, child)
+    }
+}
+
+fn file_uri_string(absolute: &str, is_dir: bool) -> String {
+    let path = absolute.replace('\\', "/");
+    let mut out = String::from("file://");
+    if !path.starts_with('/') {
+        out.push('/');
+    }
+
+    for byte in path.bytes() {
+        let keep = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/' | b':' | b'@' | b'!' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*' | b'+' | b',' | b';' | b'=');
+        if keep {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{:02X}", byte));
+        }
+    }
+
+    if is_dir && !out.ends_with('/') {
+        out.push('/');
+    }
+
+    out
+}
+
+fn permission_allows(mode: u32, file_uid: u32, file_gid: u32, uid: u32, gid: u32, write: bool) -> bool {
+    let shift = if uid == file_uid {
+        6
+    } else if gid == file_gid {
+        3
+    } else {
+        0
+    };
+
+    let bit = if write { 0o2 } else { 0o4 };
+    mode & (bit << shift) != 0
+}
+
+fn effective_ids() -> (Option<u32>, Option<u32>) {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let mut uid = None;
+    let mut gid = None;
+
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Uid:") {
+            uid = rest.split_whitespace().nth(1).and_then(|v| v.parse().ok());
+        }
+
+        if let Some(rest) = line.strip_prefix("Gid:") {
+            gid = rest.split_whitespace().nth(1).and_then(|v| v.parse().ok());
+        }
+    }
+
+    (uid, gid)
+}
+
+fn can_access(path: &str, write: bool) -> bool {
+    let metadata = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(_) => return false,
+    };
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (uid, gid) = effective_ids();
+        match (uid, gid) {
+            (Some(uid), Some(gid)) => permission_allows(metadata.mode(), metadata.uid(), metadata.gid(), uid, gid, write),
+            _ => metadata.mode() & if write { 0o222 } else { 0o444 } != 0,
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        if write {
+            !metadata.permissions().readonly()
+        } else {
+            true
+        }
+    }
+}
+
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     match (ctx.class, ctx.method) {
         ("java/io/RandomAccessFile", "<init>") => {
             let this_id = ctx.this();
+            if ctx.arg(1) == 0 || ctx.arg(2) == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
             let path_str = if ctx.args.len() > 1 {
                 let arg = ctx.arg(1);
 
@@ -91,6 +266,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/io/RandomAccessFile", "length") => {
             let this_id = ctx.this();
+            if field_u32(ctx, this_id, "closed") != 0 {
+                return Some(Err("java.io.IOException: Stream closed".to_string()));
+            }
+
+            if let Some(file) = ctx.vm.open_files.get(&this_id) {
+                return match file.metadata() {
+                    Ok(m) => Some(Ok(Some(m.len()))),
+                    Err(e) => Some(Err(format!("java.io.IOException: {}", e))),
+                };
+            }
+
             let len = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields
                     .get("path")
@@ -125,6 +311,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/io/RandomAccessFile", "getFilePointer") => {
             let this_id = ctx.this();
+            if field_u32(ctx, this_id, "closed") != 0 {
+                return Some(Err("java.io.IOException: Stream closed".to_string()));
+            }
+
             let pos = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     let low = fields.get("pos").copied().unwrap_or(0) as u64;
@@ -315,6 +505,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/io/FileInputStream", "<init>") => {
             let this_id = ctx.this();
+            if ctx.arg(1) == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
             let path_str = if ctx.args.len() > 1 {
                 let arg = ctx.arg(1);
 
@@ -360,6 +554,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/io/FileOutputStream", "<init>") => {
             let this_id = ctx.this();
+            if ctx.arg(1) == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
             let path_str = if ctx.args.len() > 1 {
                 let arg = ctx.arg(1);
 
@@ -401,64 +599,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.io.IOException: Stream closed".to_string()));
             }
 
-            let mut data: Vec<u8> = Vec::new();
-            if ctx.args.len() == 2 {
-                if let Some(arg) = ctx.args.get(1) {
-                    if let Some(DalvikObject::Array {
-                        data: ArrayData::Byte(bytes),
-                        ..
-                    }) = ctx.vm.heap.get(*arg)
-                    {
-                        data.extend(bytes.iter().map(|&b| b as u8));
-                    } else if let Some(DalvikObject::Array {
-                        data: ArrayData::Int(ints),
-                        ..
-                    }) = ctx.vm.heap.get(*arg)
-                    {
-                        data.extend(ints.iter().map(|&i| i as u8));
-                    } else {
-                        data.push(*arg as u8);
-                    }
-                }
-            } else if ctx.args.len() >= 4 {
-                let arr_id = ctx.arg(1);
-                let off = ctx.arg(2) as usize;
-                let len = ctx.arg(3) as usize;
+            let data = match super::parse_byte_arg(ctx) {
+                Ok(b) => b,
+                Err(e) => return Some(Err(e)),
+            };
 
-                let total = match ctx.vm.heap.get(arr_id) {
-                    Some(DalvikObject::Array { data, .. }) => data.len(),
-                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
-                };
-
-                let (off, len) = match check_range(off as i32, len as i32, total) {
-                    Ok(v) => v,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                if let Some(DalvikObject::Array {
-                    data: ArrayData::Byte(bytes),
-                    ..
-                }) = ctx.vm.heap.get(arr_id)
-                {
-                    data.extend(bytes[off..off + len].iter().map(|&b| b as u8));
-                } else if let Some(DalvikObject::Array {
-                    data: ArrayData::Int(ints),
-                    ..
-                }) = ctx.vm.heap.get(arr_id)
-                {
-                    data.extend(ints[off..off + len].iter().map(|&i| i as u8));
-                }
+            use std::io::Write;
+            match std::fs::OpenOptions::new().create(true).append(true).open(&path).and_then(|mut f| f.write_all(&data)) {
+                Ok(()) => Some(Ok(None)),
+                Err(e) => Some(Err(format!("java.io.IOException: {} ({})", path, e))),
             }
-
-            if !data.is_empty() {
-                use std::io::Write;
-                match std::fs::OpenOptions::new().append(true).open(&path).and_then(|mut f| f.write_all(&data)) {
-                    Ok(()) => {}
-                    Err(e) => return Some(Err(format!("java.io.IOException: {}", e))),
-                }
-            }
-
-            Some(Ok(None))
         }
 
         ("java/io/FileOutputStream", "close") => {
@@ -479,27 +629,24 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/io/File", "<init>") => {
             let this_id = ctx.this();
             let path_str = if ctx.args.len() > 2 {
-                let p1 = ctx
-                    .vm
-                    .heap
-                    .get_string(ctx.arg(1))
-                    .map(|s| s.to_string())
-                    .or_else(|| get_file_path(ctx.vm, ctx.arg(1)))
-                    .unwrap_or_default();
+                let child = match ctx.vm.heap.get_string(ctx.arg(2)) {
+                    Some(s) => s.to_string(),
+                    None => return Some(Err("java.lang.NullPointerException".to_string())),
+                };
 
-                let p2 = ctx.vm.heap.get_string(ctx.arg(2)).unwrap_or("");
-                if p1.is_empty() {
-                    p2.to_string()
+                let parent = if ctx.arg(1) == 0 {
+                    String::new()
                 } else {
-                    format!("{}/{}", p1, p2)
-                }
+                    ctx.vm.heap.get_string(ctx.arg(1)).map(|s| s.to_string()).or_else(|| get_file_path(ctx.vm, ctx.arg(1))).unwrap_or_default()
+                };
+
+                join_parent_child(&parent, &child)
             } else if ctx.args.len() > 1 {
-                ctx.vm
-                    .heap
-                    .get_string(ctx.arg(1))
-                    .map(|s| s.to_string())
-                    .or_else(|| get_file_path(ctx.vm, ctx.arg(1)))
-                    .unwrap_or_default()
+                if ctx.arg(1) == 0 {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
+
+                ctx.vm.heap.get_string(ctx.arg(1)).map(|s| s.to_string()).or_else(|| get_file_path(ctx.vm, ctx.arg(1))).unwrap_or_default()
             } else {
                 String::new()
             };
@@ -531,19 +678,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/io/File", "canRead") => {
             let this_id = ctx.this();
-            let can = get_file_path(ctx.vm, this_id)
-                .map(|p| Path::new(&p).exists())
-                .unwrap_or(false);
-
+            let can = get_file_path(ctx.vm, this_id).map(|p| can_access(&p, false)).unwrap_or(false);
             Some(Ok(Some(if can { 1 } else { 0 })))
         }
         ("java/io/File", "canWrite") => {
             let this_id = ctx.this();
-            let can = get_file_path(ctx.vm, this_id)
-                .and_then(|p| std::fs::metadata(&p).ok())
-                .map(|m| !m.permissions().readonly())
-                .unwrap_or(false);
-
+            let can = get_file_path(ctx.vm, this_id).map(|p| can_access(&p, true)).unwrap_or(false);
             Some(Ok(Some(if can { 1 } else { 0 })))
         }
         ("java/io/File", "isFile") => {
@@ -593,16 +733,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let path = get_file_path(ctx.vm, this_id).unwrap_or_default();
             let resolved = if ctx.method == "getPath" {
                 path
+            } else if let Ok(cwd) = std::env::current_dir() {
+                absolutize_path(&path, &cwd)
             } else {
-                let p = Path::new(&path);
-
-                if p.is_absolute() {
-                    path
-                } else if let Ok(cwd) = std::env::current_dir() {
-                    cwd.join(p).to_string_lossy().to_string()
-                } else {
-                    path
-                }
+                path
             };
 
             let id = ctx.vm.heap.alloc_string(&resolved);
@@ -623,11 +757,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/io/File", "getCanonicalPath") | ("java/io/File", "getCanonicalFile") => {
             let this_id = ctx.this();
             let path = get_file_path(ctx.vm, this_id).unwrap_or_default();
-            let canonical = std::fs::canonicalize(&path)
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or(path);
-
-            let clean = canonical.strip_prefix(r"\\?\").unwrap_or(&canonical).to_string();
+            let clean = canonical_path(&path);
             let id = ctx.vm.heap.alloc_string(&clean);
 
             if ctx.method == "getCanonicalFile" {
@@ -682,7 +812,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             if let Some(p) = get_file_path(ctx.vm, this_id) {
                 let ok = if ctx.method == "mkdirs" {
-                    std::fs::create_dir_all(&p).is_ok() && Path::new(&p).is_dir()
+                    if Path::new(&p).exists() {
+                        false
+                    } else {
+                        std::fs::create_dir_all(&p).is_ok() && Path::new(&p).is_dir()
+                    }
                 } else {
                     std::fs::create_dir(&p).is_ok()
                 };
@@ -757,9 +891,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/io/File", "createNewFile") => {
             let this_id = ctx.this();
             let path = get_file_path(ctx.vm, this_id).unwrap_or_default();
-            let ok = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).is_ok();
-
-            Some(Ok(Some(if ok { 1 } else { 0 })))
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(_) => Some(Ok(Some(1))),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Some(Ok(Some(0))),
+                Err(e) => Some(Err(format!("java.io.IOException: {} ({})", path, e))),
+            }
         }
 
         ("java/io/File", "delete") => {
@@ -790,7 +926,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/io/File", "toURI") => {
             let this_id = ctx.this();
             let path = get_file_path(ctx.vm, this_id).unwrap_or_default();
-            let uri_str = format!("file:///{}", path.replace('\\', "/").trim_start_matches('/'));
+            let cwd = std::env::current_dir().unwrap_or_else(|_| Path::new("/").to_path_buf());
+            let absolute = absolutize_path(&path, &cwd);
+            let uri_str = file_uri_string(&absolute, Path::new(&absolute).is_dir());
             let uri_str_id = ctx.vm.heap.alloc_string(&uri_str);
             let mut f = crate::fast_hash::FastHashMap::default();
 
@@ -808,16 +946,22 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let suffix_id = ctx.arg(1);
             let dir_id = if ctx.args.len() > 2 { ctx.arg(2) } else { 0 };
 
-            let prefix = ctx.vm.heap.get_string(prefix_id).unwrap_or("tmp");
-            let suffix_str = if suffix_id != 0 {
-                ctx.vm.heap.get_string(suffix_id).unwrap_or(".tmp")
-            } else {
-                ".tmp"
+            let prefix = match ctx.vm.heap.get_string(prefix_id) {
+                Some(s) => s.to_string(),
+                None => return Some(Err("java.lang.NullPointerException".to_string())),
             };
 
-            let suffix = if suffix_str.is_empty() { ".tmp" } else { suffix_str };
+            let suffix = if suffix_id != 0 {
+                ctx.vm.heap.get_string(suffix_id).unwrap_or(".tmp").to_string()
+            } else {
+                ".tmp".to_string()
+            };
+
             let dir = if dir_id != 0 {
-                get_file_path(ctx.vm, dir_id).unwrap_or_else(|| std::env::temp_dir().to_string_lossy().to_string())
+                match get_file_path(ctx.vm, dir_id) {
+                    Some(d) => d,
+                    None => return Some(Err("java.io.IOException: Invalid directory".to_string())),
+                }
             } else {
                 std::env::temp_dir().to_string_lossy().to_string()
             };
@@ -827,7 +971,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 .map(|d| d.as_nanos())
                 .unwrap_or(0);
 
-            if prefix.len() < 3 || prefix.contains('/') || prefix.contains('\\') || suffix.contains('/') || suffix.contains('\\') {
+            if prefix.chars().count() < 3 || prefix.contains('/') || prefix.contains('\\') || suffix.contains('/') || suffix.contains('\\') {
                 return Some(Err("java.lang.IllegalArgumentException: Invalid prefix or suffix".to_string()));
             }
 
@@ -860,5 +1004,51 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_paths() {
+        assert_eq!(normalize_lexical("/a/b/../c/./d"), "/a/c/d");
+        assert_eq!(normalize_lexical("/a/../../b"), "/b");
+        assert_eq!(normalize_lexical("a/../b"), "b");
+        assert_eq!(normalize_lexical("../a"), "../a");
+    }
+
+    #[test]
+    fn absolutize_paths() {
+        assert_eq!(absolutize_path("x/y", Path::new("/work")), "/work/x/y");
+        assert_eq!(absolutize_path("/x/y", Path::new("/work")), "/x/y");
+        assert_eq!(absolutize_path("", Path::new("/work")), "/work");
+    }
+
+    #[test]
+    fn join_parent_child_paths() {
+        assert_eq!(join_parent_child("/a", "b"), "/a/b");
+        assert_eq!(join_parent_child("/a/", "b"), "/a/b");
+        assert_eq!(join_parent_child("/a", "/b"), "/a/b");
+        assert_eq!(join_parent_child("", "b"), "b");
+        assert_eq!(join_parent_child("/a", ""), "/a");
+    }
+
+    #[test]
+    fn file_uri_encoding() {
+        assert_eq!(file_uri_string("/tmp/a b#c", false), "file:///tmp/a%20b%23c");
+        assert_eq!(file_uri_string("/tmp/dir", true), "file:///tmp/dir/");
+        assert_eq!(file_uri_string("/tmp/dir/", true), "file:///tmp/dir/");
+    }
+
+    #[test]
+    fn permission_bits() {
+        assert!(permission_allows(0o400, 10, 20, 10, 99, false));
+        assert!(!permission_allows(0o400, 10, 20, 10, 99, true));
+        assert!(permission_allows(0o020, 10, 20, 99, 20, true));
+        assert!(!permission_allows(0o020, 10, 20, 99, 88, true));
+        assert!(permission_allows(0o004, 10, 20, 99, 88, false));
+        assert!(!permission_allows(0o000, 10, 20, 10, 20, false));
     }
 }

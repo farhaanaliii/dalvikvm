@@ -89,9 +89,76 @@ pub fn flush_socket_stream(handle: u32) -> Result<(), String> {
         guard.get(&handle).map(|(_, stream)| stream.clone())
     };
 
-    if let Some(stream_arc) = s {
-        let mut stream = stream_arc.lock().map_err(|e| e.to_string())?;
-        stream.flush().map_err(|e| format!("java.io.IOException: {}", e))?;
+    match s {
+        Some(stream_arc) => {
+            let mut stream = stream_arc.lock().map_err(|e| e.to_string())?;
+            stream.flush().map_err(|e| format!("java.io.IOException: {}", e))
+        }
+        None => Err("java.io.IOException: Socket is closed".to_string()),
+    }
+}
+
+fn socket_io_error(e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => format!("java.net.SocketTimeoutException: {}", e),
+        std::io::ErrorKind::ConnectionRefused => format!("java.net.ConnectException: {}", e),
+        _ => format!("java.io.IOException: {}", e),
+    }
+}
+
+fn field_u32(vm: &Vm, id: u32, name: &str) -> u32 {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get(name).copied().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn set_field(vm: &mut Vm, id: u32, name: &str, value: u32) {
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id) {
+        fields.insert(name.to_string(), value);
+    }
+}
+
+fn string_field(vm: &Vm, id: u32, name: &str) -> Option<String> {
+    let value_id = field_u32(vm, id, name);
+    vm.heap.get_string(value_id).map(|s| s.to_string())
+}
+
+fn strip_request_header(vm: &mut Vm, conn_id: u32, name: &str) {
+    let count = field_u32(vm, conn_id, "req_hdr_count").min(MAX_REQUEST_HEADERS);
+    let mut kept: Vec<(u32, u32)> = Vec::new();
+    for i in 0..count {
+        let k_id = field_u32(vm, conn_id, &format!("req_hdr_k_{}", i));
+        let v_id = field_u32(vm, conn_id, &format!("req_hdr_v_{}", i));
+        let key = vm.heap.get_string(k_id).unwrap_or("");
+        if !key.eq_ignore_ascii_case(name) {
+            kept.push((k_id, v_id));
+        }
+    }
+
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(conn_id) {
+        for (i, (k_id, v_id)) in kept.iter().enumerate() {
+            fields.insert(format!("req_hdr_k_{}", i), *k_id);
+            fields.insert(format!("req_hdr_v_{}", i), *v_id);
+        }
+
+        fields.insert("req_hdr_count".to_string(), kept.len() as u32);
+    }
+}
+
+fn header_content_length(vm: &Vm, conn_id: u32) -> i64 {
+    if field_u32(vm, conn_id, "hdrContentLengthSet") == 0 {
+        return -1;
+    }
+
+    let lo = field_u32(vm, conn_id, "hdrContentLengthLo") as u64;
+    let hi = field_u32(vm, conn_id, "hdrContentLengthHi") as u64;
+    ((hi << 32) | lo) as i64
+}
+
+fn ensure_connected(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
+    if field_u32(vm, conn_id, "connected") == 0 {
+        execute_connection(vm, conn_id)?;
     }
 
     Ok(())
@@ -268,7 +335,7 @@ pub fn read_socket_stream(
             match stream.read(&mut tmp) {
                 Ok(0) => return Ok(Some(0xFFFFFFFF)),
                 Ok(n) => n,
-                Err(e) => return Err(format!("java.io.IOException: {}", e)),
+                Err(e) => return Err(socket_io_error(&e)),
             }
         };
 
@@ -287,7 +354,7 @@ pub fn read_socket_stream(
         Ok(0) => Ok(Some(0xFFFFFFFF)),
         Ok(1) => Ok(Some(buf[0] as u64)),
         Ok(_) => Ok(Some(0xFFFFFFFF)),
-        Err(e) => Err(format!("java.io.IOException: {}", e)),
+        Err(e) => Err(socket_io_error(&e)),
     }
 }
 
@@ -326,23 +393,71 @@ pub fn write_socket_stream(
         };
 
         let mut stream = stream_arc.lock().map_err(|e| e.to_string())?;
-        stream.write_all(&slice).map_err(|e| format!("java.io.IOException: {}", e))?;
+        stream.write_all(&slice).map_err(|e| socket_io_error(&e))?;
     } else {
         let mut stream = stream_arc.lock().map_err(|e| e.to_string())?;
-        stream.write_all(&[arg1 as u8]).map_err(|e| format!("java.io.IOException: {}", e))?;
+        stream.write_all(&[arg1 as u8]).map_err(|e| socket_io_error(&e))?;
     }
 
     Ok(None)
 }
 
+#[derive(Clone, Debug)]
 struct ParsedUrl {
     protocol: String,
-    authority: String,
+    authority: Option<String>,
     host: String,
     port: i32,
     path: String,
     query: Option<String>,
     ref_part: Option<String>,
+}
+
+impl ParsedUrl {
+    fn external_form(&self) -> String {
+        let mut out = format!("{}:", self.protocol);
+        if let Some(authority) = &self.authority {
+            out.push_str("//");
+            out.push_str(authority);
+        }
+
+        out.push_str(&self.path);
+        if let Some(query) = &self.query {
+            out.push('?');
+            out.push_str(query);
+        }
+
+        if let Some(ref_part) = &self.ref_part {
+            out.push('#');
+            out.push_str(ref_part);
+        }
+
+        out
+    }
+}
+
+fn is_known_protocol(protocol: &str) -> bool {
+    matches!(protocol, "http" | "https" | "ftp" | "file" | "jar" | "mailto")
+}
+
+fn valid_scheme(scheme: &str) -> bool {
+    let mut chars = scheme.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_alphabetic() => {}
+        _ => return false,
+    }
+
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.')
+}
+
+fn split_scheme(spec: &str) -> Option<(&str, &str)> {
+    let colon = spec.find(':')?;
+    let scheme = &spec[..colon];
+    if scheme.contains('/') || scheme.contains('?') || scheme.contains('#') || !valid_scheme(scheme) {
+        return None;
+    }
+
+    Some((scheme, &spec[colon + 1..]))
 }
 
 fn validate_port(port: i32) -> Result<u16, String> {
@@ -402,15 +517,23 @@ fn parse_authority(authority: &str) -> Result<(String, i32), String> {
 
 fn parse_url(spec: &str) -> Result<ParsedUrl, String> {
     let spec = spec.trim();
-    let colon_pos = spec.find(':')
-        .ok_or_else(|| format!("java.net.MalformedURLException: no protocol: {}", spec))?;
+    let (raw_protocol, rest) = match split_scheme(spec) {
+        Some(pair) => pair,
+        None => {
+            return Err(match spec.find(':') {
+                Some(colon) if !spec[..colon].contains('/') && !spec[..colon].contains('?') && !spec[..colon].contains('#') => {
+                    format!("java.net.MalformedURLException: unknown protocol: {}", &spec[..colon])
+                }
+                _ => format!("java.net.MalformedURLException: no protocol: {}", spec),
+            });
+        }
+    };
 
-    let protocol = &spec[..colon_pos].to_ascii_lowercase();
-    if protocol.is_empty() || !protocol.chars().all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.') {
+    let protocol = raw_protocol.to_ascii_lowercase();
+    if !is_known_protocol(&protocol) {
         return Err(format!("java.net.MalformedURLException: unknown protocol: {}", protocol));
     }
 
-    let rest = &spec[colon_pos + 1..];
     let (rest_no_ref, ref_part) = if let Some(idx) = rest.find('#') {
         (&rest[..idx], Some(rest[idx + 1..].to_string()))
     } else {
@@ -423,8 +546,7 @@ fn parse_url(spec: &str) -> Result<ParsedUrl, String> {
         (rest_no_ref, None)
     };
 
-    let (authority, host, port, path) = if rest_no_query.starts_with("//") {
-        let after_slashes = &rest_no_query[2..];
+    let (authority, host, port, path) = if let Some(after_slashes) = rest_no_query.strip_prefix("//") {
         let (authority, p) = if let Some(slash_idx) = after_slashes.find('/') {
             (&after_slashes[..slash_idx], &after_slashes[slash_idx..])
         } else {
@@ -432,29 +554,159 @@ fn parse_url(spec: &str) -> Result<ParsedUrl, String> {
         };
 
         let (h, pt) = parse_authority(authority)?;
-        let p_str = if p.is_empty() {
-            if protocol == "http" || protocol == "https" {
-                "/".to_string()
-            } else {
-                "".to_string()
-            }
-        } else {
-            p.to_string()
-        };
+        if matches!(protocol.as_str(), "http" | "https" | "ftp") && h.is_empty() {
+            return Err("java.net.MalformedURLException: no host".to_string());
+        }
 
-        (authority.to_string(), h, pt, p_str)
+        (Some(authority.to_string()), h, pt, p.to_string())
     } else {
-        (String::new(), String::new(), -1, rest_no_query.to_string())
+        (None, String::new(), -1, rest_no_query.to_string())
     };
 
     Ok(ParsedUrl {
-        protocol: protocol.to_string(),
+        protocol,
         authority,
         host,
         port,
         path,
         query,
         ref_part,
+    })
+}
+
+fn remove_dot_segments(path: &str) -> String {
+    let absolute = path.starts_with('/');
+    let trailing_slash = path.ends_with('/') || path.ends_with("/.") || path.ends_with("/..");
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            _ => segments.push(segment),
+        }
+    }
+
+    let mut out = if absolute { "/".to_string() } else { String::new() };
+    out.push_str(&segments.join("/"));
+    if trailing_slash && !out.ends_with('/') {
+        out.push('/');
+    }
+
+    if out.is_empty() && absolute {
+        out.push('/');
+    }
+
+    out
+}
+
+fn resolve_url(context: &ParsedUrl, spec: &str) -> Result<ParsedUrl, String> {
+    let spec = spec.trim();
+    if let Some((scheme, rest)) = split_scheme(spec) {
+        if !scheme.eq_ignore_ascii_case(&context.protocol) {
+            return parse_url(spec);
+        }
+
+        return resolve_url(context, rest);
+    }
+
+    let (rest_no_ref, ref_part) = match spec.find('#') {
+        Some(idx) => (&spec[..idx], Some(spec[idx + 1..].to_string())),
+        None => (spec, None),
+    };
+    let (rest_no_query, query) = match rest_no_ref.find('?') {
+        Some(idx) => (&rest_no_ref[..idx], Some(rest_no_ref[idx + 1..].to_string())),
+        None => (rest_no_ref, None),
+    };
+
+    if let Some(after_slashes) = rest_no_query.strip_prefix("//") {
+        let absolute = format!("{}://{}{}", context.protocol, after_slashes, match &query {
+            Some(q) => format!("?{}", q),
+            None => String::new(),
+        });
+        let mut parsed = parse_url(&absolute)?;
+        parsed.path = remove_dot_segments(&parsed.path);
+        parsed.ref_part = ref_part;
+        return Ok(parsed);
+    }
+
+    let mut resolved = context.clone();
+    resolved.ref_part = ref_part;
+    if rest_no_query.is_empty() {
+        if query.is_some() {
+            resolved.query = query;
+        } else if spec.is_empty() || spec.starts_with('#') {
+            if spec.is_empty() {
+                resolved.ref_part = None;
+            }
+        } else {
+            resolved.query = None;
+        }
+
+        return Ok(resolved);
+    }
+
+    resolved.query = query;
+    if rest_no_query.starts_with('/') {
+        resolved.path = remove_dot_segments(rest_no_query);
+    } else {
+        let base_dir = match context.path.rfind('/') {
+            Some(idx) => &context.path[..idx + 1],
+            None => "",
+        };
+        resolved.path = remove_dot_segments(&format!("{}{}", base_dir, rest_no_query));
+    }
+
+    Ok(resolved)
+}
+
+fn store_url_fields(vm: &mut Vm, this_id: u32, parsed: &ParsedUrl) {
+    let spec_id = vm.heap.alloc_string(&parsed.external_form());
+    let proto_id = vm.heap.alloc_string(&parsed.protocol);
+    let authority_id = parsed.authority.as_ref().map(|a| vm.heap.alloc_string(a)).unwrap_or(0);
+    let host_id = vm.heap.alloc_string(&parsed.host);
+    let path_id = vm.heap.alloc_string(&parsed.path);
+    let q_id = parsed.query.as_ref().map(|q| vm.heap.alloc_string(q)).unwrap_or(0);
+    let ref_id = parsed.ref_part.as_ref().map(|r| vm.heap.alloc_string(r)).unwrap_or(0);
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        fields.insert("spec".to_string(), spec_id);
+        fields.insert("protocol".to_string(), proto_id);
+        fields.insert("authority".to_string(), authority_id);
+        fields.insert("host".to_string(), host_id);
+        fields.insert("port".to_string(), parsed.port as u32);
+        fields.insert("path".to_string(), path_id);
+        fields.insert("query".to_string(), q_id);
+        fields.insert("ref".to_string(), ref_id);
+    }
+}
+
+fn alloc_url(vm: &mut Vm, parsed: &ParsedUrl) -> u32 {
+    let id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name("Ljava/net/URL;"),
+        fields: crate::fast_hash::FastHashMap::default().into(),
+    });
+    store_url_fields(vm, id, parsed);
+    id
+}
+
+fn url_fields(vm: &Vm, url_id: u32) -> Option<ParsedUrl> {
+    let instance = match vm.heap.get(url_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields,
+        _ => return None,
+    };
+    let authority_id = instance.get("authority").copied().unwrap_or(0);
+    let query_id = instance.get("query").copied().unwrap_or(0);
+    let ref_id = instance.get("ref").copied().unwrap_or(0);
+
+    Some(ParsedUrl {
+        protocol: string_field(vm, url_id, "protocol").unwrap_or_default(),
+        authority: vm.heap.get_string(authority_id).map(|s| s.to_string()),
+        host: string_field(vm, url_id, "host").unwrap_or_default(),
+        port: instance.get("port").copied().unwrap_or(u32::MAX) as i32,
+        path: string_field(vm, url_id, "path").unwrap_or_default(),
+        query: vm.heap.get_string(query_id).map(|s| s.to_string()),
+        ref_part: vm.heap.get_string(ref_id).map(|s| s.to_string()),
     })
 }
 
@@ -479,7 +731,7 @@ fn validate_header(name: &str, value: &str) -> Result<(), String> {
 
 fn validate_http_request(method: &str, host: &str, target: &str, headers: &[(String, String)]) -> Result<(), String> {
     match method {
-        "GET" | "POST" | "HEAD" | "OPTIONS" | "PUT" | "DELETE" | "TRACE" | "PATCH" => {}
+        "GET" | "POST" | "HEAD" | "OPTIONS" | "PUT" | "DELETE" | "TRACE" => {}
         _ => return Err(format!("java.net.ProtocolException: Invalid HTTP method: {:?}", method)),
     }
 
@@ -528,7 +780,22 @@ fn decode_chunked(body: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-fn parse_http_response(raw: &[u8]) -> Result<(i32, String, Vec<(String, String)>, Vec<u8>), String> {
+struct HttpResponse {
+    code: i32,
+    message: String,
+    status_line: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    content_length: Option<i64>,
+}
+
+impl HttpResponse {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+}
+
+fn parse_http_response(raw: &[u8], is_head: bool) -> Result<HttpResponse, String> {
     let (headers_bytes, body_bytes) = if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
         (&raw[..pos], &raw[pos + 4..])
     } else if let Some(pos) = raw.windows(2).position(|w| w == b"\n\n") {
@@ -552,7 +819,7 @@ fn parse_http_response(raw: &[u8]) -> Result<(i32, String, Vec<(String, String)>
 
     let mut headers = Vec::new();
     let mut is_chunked = false;
-    let mut content_length: Option<usize> = None;
+    let mut content_length: Option<i64> = None;
 
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
@@ -568,16 +835,39 @@ fn parse_http_response(raw: &[u8]) -> Result<(i32, String, Vec<(String, String)>
             }
 
             if key.eq_ignore_ascii_case("content-length") {
-                content_length = Some(val.parse::<usize>().map_err(|_| "java.io.IOException: Invalid Content-Length".to_string())?);
+                let parsed = val.parse::<i64>().map_err(|_| "java.io.IOException: Invalid Content-Length".to_string())?;
+                if parsed < 0 {
+                    return Err("java.io.IOException: Invalid Content-Length".to_string());
+                }
+
+                if let Some(existing) = content_length {
+                    if existing != parsed {
+                        return Err("java.io.IOException: Invalid Content-Length".to_string());
+                    }
+                }
+
+                content_length = Some(parsed);
             }
 
             headers.push((key, val));
         }
     }
 
-    let final_body = if is_chunked {
+    if (100..200).contains(&status_code) && status_code != 101 {
+        if body_bytes.is_empty() {
+            return Err("java.io.IOException: Truncated HTTP response".to_string());
+        }
+
+        return parse_http_response(body_bytes, is_head);
+    }
+
+    let no_body = is_head || status_code == 101 || status_code == 204 || status_code == 304;
+    let final_body = if no_body {
+        Vec::new()
+    } else if is_chunked {
         decode_chunked(body_bytes)?
     } else if let Some(len) = content_length {
+        let len = usize::try_from(len).map_err(|_| "java.io.IOException: Invalid Content-Length".to_string())?;
         if body_bytes.len() < len {
             return Err("java.io.IOException: Truncated HTTP response".to_string());
         }
@@ -587,8 +877,32 @@ fn parse_http_response(raw: &[u8]) -> Result<(i32, String, Vec<(String, String)>
         body_bytes.to_vec()
     };
 
-    Ok((status_code, if reason_phrase.is_empty() { "OK".to_string() } else { reason_phrase }, headers, final_body))
+    Ok(HttpResponse {
+        code: status_code,
+        message: reason_phrase,
+        status_line: status_line.to_string(),
+        headers,
+        body: final_body,
+        content_length,
+    })
 }
+
+fn redirect_target(current: &ParsedUrl, method: &str, response: &HttpResponse, follow: bool) -> Option<ParsedUrl> {
+    if !follow || !matches!(method, "GET" | "HEAD") || !matches!(response.code, 301 | 302 | 303 | 307) {
+        return None;
+    }
+
+    let location = response.header("location")?;
+    let target = resolve_url(current, location).ok()?;
+    if target.protocol != current.protocol {
+        return None;
+    }
+
+    Some(target)
+}
+
+static FOLLOW_REDIRECTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+const MAX_REDIRECTS: u32 = 20;
 
 fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
     let url_id = match vm.heap.get(conn_id) {
@@ -596,26 +910,13 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
         _ => return Err("java.lang.NullPointerException".to_string()),
     };
 
-    let (protocol, host, port, path, query, spec) = match vm.heap.get(url_id) {
-        Some(DalvikObject::Instance { fields, .. }) => {
-            let p_id = fields.get("protocol").copied().unwrap_or(0);
-            let h_id = fields.get("host").copied().unwrap_or(0);
-            let pt = fields.get("port").copied().unwrap_or(u32::MAX) as i32;
-            let path_id = fields.get("path").copied().unwrap_or(0);
-            let q_id = fields.get("query").copied().unwrap_or(0);
-            let s_id = fields.get("spec").copied().unwrap_or(0);
-
-            (
-                vm.heap.get_string(p_id).unwrap_or("").to_string(),
-                vm.heap.get_string(h_id).unwrap_or("").to_string(),
-                pt,
-                vm.heap.get_string(path_id).unwrap_or("/").to_string(),
-                vm.heap.get_string(q_id).map(|s| s.to_string()),
-                vm.heap.get_string(s_id).unwrap_or("").to_string(),
-            )
-        }
-        _ => return Err("java.lang.NullPointerException".to_string()),
+    let url = match url_fields(vm, url_id) {
+        Some(url) => url,
+        None => return Err("java.lang.NullPointerException".to_string()),
     };
+    let protocol = url.protocol.clone();
+    let path = url.path.clone();
+    let spec = url.external_form();
 
     if protocol == "file" {
         let clean_path = path.strip_prefix('/').unwrap_or(&path);
@@ -651,13 +952,26 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
             fields.insert("responseCode".to_string(), 200);
             fields.insert("responseMessage".to_string(), msg_id);
             fields.insert("inputStream".to_string(), in_id);
+            fields.insert("errorStream".to_string(), 0);
             fields.insert("contentLength".to_string(), len as u32);
+            fields.insert("hdrContentLengthSet".to_string(), 1);
+            fields.insert("hdrContentLengthLo".to_string(), len as u32);
+            fields.insert("hdrContentLengthHi".to_string(), 0);
+            fields.insert("statusLine".to_string(), 0);
+            fields.insert("hdr_count".to_string(), 0);
         }
 
         return Ok(());
     }
 
     if protocol == "http" {
+        if field_u32(vm, conn_id, "redirecting") == 0 {
+            set_field(vm, conn_id, "redirectCount", 0);
+        }
+
+        let host = url.host.clone();
+        let port = url.port;
+        let query = url.query.clone();
         let actual_port = if port == -1 {
             80
         } else {
@@ -667,7 +981,7 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
             }
         };
         let addr_str = format!("{}:{}", host, actual_port);
-        let (connect_timeout, read_timeout, method_str, do_output, out_stream_id, chunk_length, fixed_length) = {
+        let (connect_timeout, read_timeout, method_str, do_output, out_stream_id, chunk_length, fixed_length, follow_redirects) = {
             match vm.heap.get(conn_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     let ct = fields.get("connectTimeout").copied().unwrap_or(0);
@@ -688,10 +1002,15 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
                     } else {
                         None
                     };
+                    let follow = if fields.get("followRedirectsSet").copied().unwrap_or(0) != 0 {
+                        fields.get("followRedirects").copied().unwrap_or(1) != 0
+                    } else {
+                        FOLLOW_REDIRECTS.load(Ordering::SeqCst)
+                    };
 
-                    (ct, rt, m, do_out, out_s, chunk, fixed)
+                    (ct, rt, m, do_out, out_s, chunk, fixed, follow)
                 }
-                _ => (0, 0, "GET".to_string(), false, 0, None, None),
+                _ => (0, 0, "GET".to_string(), false, 0, None, None, true),
             }
         };
 
@@ -707,15 +1026,20 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
             for i in 0..hdr_count {
                 let k_id = fields.get(&format!("req_hdr_k_{}", i)).copied().unwrap_or(0);
                 let v_id = fields.get(&format!("req_hdr_v_{}", i)).copied().unwrap_or(0);
+                if v_id == 0 {
+                    continue;
+                }
+
                 let k = vm.heap.get_string(k_id).unwrap_or("").to_string();
                 let v = vm.heap.get_string(v_id).unwrap_or("").to_string();
                 request_headers.push((k, v));
             }
         }
 
+        let request_path = if path.is_empty() { "/".to_string() } else { path.clone() };
         let full_path = match query {
-            Some(q) => format!("{}?{}", path, q),
-            None => path,
+            Some(q) => format!("{}?{}", request_path, q),
+            None => request_path,
         };
 
         validate_http_request(&method_str, &host, &full_path, &request_headers)?;
@@ -728,14 +1052,31 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
             return Err(format!("java.net.UnknownHostException: {}", host));
         }
 
-        let mut stream = if connect_timeout > 0 {
-            TcpStream::connect_timeout(&addrs[0], Duration::from_millis(connect_timeout as u64))
-        } else {
-            TcpStream::connect(&addrs[0])
-        }.map_err(|e| format!("java.net.ConnectException: {}", e))?;
+        let mut stream = None;
+        let mut last_error = None;
+        for addr in &addrs {
+            let attempt = if connect_timeout > 0 {
+                TcpStream::connect_timeout(addr, Duration::from_millis(connect_timeout as u64))
+            } else {
+                TcpStream::connect(addr)
+            };
+            match attempt {
+                Ok(connected) => {
+                    stream = Some(connected);
+                    break;
+                }
+                Err(e) => last_error = Some(e),
+            }
+        }
+
+        let mut stream = match stream {
+            Some(stream) => stream,
+            None => return Err(socket_io_error(&last_error.expect("at least one address was tried"))),
+        };
 
         if read_timeout > 0 {
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(read_timeout as u64)));
+            stream.set_read_timeout(Some(Duration::from_millis(read_timeout as u64)))
+                .map_err(|e| format!("java.net.SocketException: {}", e))?;
         }
 
         let body_bytes = if do_output && out_stream_id != 0 {
@@ -759,9 +1100,14 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
 
         let (framing_header, framed_body) = frame_http_body(&body_bytes, chunk_length, fixed_length, do_output)?;
 
+        let host_header = if port == -1 || port == 80 {
+            host.clone()
+        } else {
+            format!("{}:{}", host, port)
+        };
         let mut req = format!(
             "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nUser-Agent: DalvikVM/1.0\r\n",
-            method_str, full_path, host
+            method_str, full_path, host_header
         );
 
         if let Some(header) = framing_header {
@@ -769,7 +1115,7 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
         }
 
         for (k, v) in &request_headers {
-            if k.eq_ignore_ascii_case("content-length") || k.eq_ignore_ascii_case("transfer-encoding") {
+            if k.eq_ignore_ascii_case("content-length") || k.eq_ignore_ascii_case("transfer-encoding") || k.eq_ignore_ascii_case("host") || k.eq_ignore_ascii_case("connection") {
                 continue;
             }
 
@@ -778,29 +1124,49 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
 
         req.push_str("\r\n");
 
-        stream.write_all(req.as_bytes())
-            .map_err(|e| format!("java.io.IOException: {}", e))?;
+        stream.write_all(req.as_bytes()).map_err(|e| socket_io_error(&e))?;
 
         if !framed_body.is_empty() {
-            stream.write_all(&framed_body)
-                .map_err(|e| format!("java.io.IOException: {}", e))?;
+            stream.write_all(&framed_body).map_err(|e| socket_io_error(&e))?;
         }
 
-        stream.flush().map_err(|e| format!("java.io.IOException: {}", e))?;
+        stream.flush().map_err(|e| socket_io_error(&e))?;
 
         let mut resp_raw = Vec::new();
         std::io::Read::by_ref(&mut stream).take(MAX_BUFFERED_RESPONSE_BYTES + 1).read_to_end(&mut resp_raw)
-            .map_err(|e| format!("java.io.IOException: {}", e))?;
+            .map_err(|e| socket_io_error(&e))?;
         if resp_raw.len() as u64 > MAX_BUFFERED_RESPONSE_BYTES {
             return Err("java.io.IOException: response too large to buffer".to_string());
         }
 
-        let (code, msg, headers, body) = parse_http_response(&resp_raw)?;
-        let msg_id = vm.heap.alloc_string(&msg);
-        let body_len = body.len();
+        let response = parse_http_response(&resp_raw, method_str == "HEAD")?;
+        if let Some(target) = redirect_target(&url, &method_str, &response, follow_redirects) {
+            let hops = field_u32(vm, conn_id, "redirectCount");
+            if hops >= MAX_REDIRECTS {
+                set_field(vm, conn_id, "redirecting", 0);
+                return Err(format!("java.net.ProtocolException: Server redirected too many times ({})", MAX_REDIRECTS));
+            }
+
+            if !target.host.eq_ignore_ascii_case(&url.host) {
+                strip_request_header(vm, conn_id, "authorization");
+            }
+
+            let target_id = alloc_url(vm, &target);
+            set_field(vm, conn_id, "url", target_id);
+            set_field(vm, conn_id, "redirectCount", hops + 1);
+            set_field(vm, conn_id, "redirecting", 1);
+            let result = execute_connection(vm, conn_id);
+            set_field(vm, conn_id, "redirecting", 0);
+            return result;
+        }
+
+        let code = response.code;
+        let msg_id = vm.heap.alloc_string(&response.message);
+        let status_line_id = vm.heap.alloc_string(&response.status_line);
+        let body_len = response.body.len();
         let body_arr = vm.heap.alloc(DalvikObject::Array {
             element_type: crate::vm::intern_class_name("B"),
-            data: ArrayData::Byte(to_i8_vec(&body)),
+            data: ArrayData::Byte(to_i8_vec(&response.body)),
         });
 
         let mut strm_fields = crate::fast_hash::FastHashMap::default();
@@ -813,7 +1179,7 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
             fields: strm_fields.into(),
         });
 
-        let hdr_pairs: Vec<(u32, u32)> = headers.iter().map(|(k, v)| {
+        let hdr_pairs: Vec<(u32, u32)> = response.headers.iter().map(|(k, v)| {
             (vm.heap.alloc_string(k), vm.heap.alloc_string(v))
         }).collect();
 
@@ -821,11 +1187,26 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
             fields.insert("connected".to_string(), 1);
             fields.insert("responseCode".to_string(), code as u32);
             fields.insert("responseMessage".to_string(), msg_id);
+            fields.insert("statusLine".to_string(), status_line_id);
             fields.insert("contentLength".to_string(), body_len as u32);
+            match response.content_length {
+                Some(len) => {
+                    fields.insert("hdrContentLengthSet".to_string(), 1);
+                    fields.insert("hdrContentLengthLo".to_string(), len as u64 as u32);
+                    fields.insert("hdrContentLengthHi".to_string(), ((len as u64) >> 32) as u32);
+                }
+                None => {
+                    fields.insert("hdrContentLengthSet".to_string(), 0);
+                    fields.insert("hdrContentLengthLo".to_string(), 0);
+                    fields.insert("hdrContentLengthHi".to_string(), 0);
+                }
+            }
 
             if code < 400 {
                 fields.insert("inputStream".to_string(), in_id);
+                fields.insert("errorStream".to_string(), 0);
             } else {
+                fields.insert("inputStream".to_string(), 0);
                 fields.insert("errorStream".to_string(), in_id);
             }
 
@@ -919,10 +1300,18 @@ fn inet_ip(ctx: &NativeContext, this_id: u32) -> Option<IpAddr> {
 }
 
 fn endpoint_ip(vm: &Vm, endpoint_id: u32) -> Result<IpAddr, String> {
-    let (host_id, addr_id) = match vm.heap.get(endpoint_id) {
-        Some(DalvikObject::Instance { fields, .. }) => (fields.get("host").copied().unwrap_or(0), fields.get("addr").copied().unwrap_or(0)),
+    let (host_id, addr_id, unresolved) = match vm.heap.get(endpoint_id) {
+        Some(DalvikObject::Instance { fields, .. }) => (
+            fields.get("host").copied().unwrap_or(0),
+            fields.get("addr").copied().unwrap_or(0),
+            fields.get("unresolved").copied().unwrap_or(0) != 0,
+        ),
         _ => return Err("java.net.SocketException: invalid endpoint".to_string()),
     };
+
+    if unresolved {
+        return Err("java.net.SocketException: Unresolved address".to_string());
+    }
 
     if addr_id != 0 {
         return inet_address_ip(vm, addr_id).ok_or_else(|| "java.net.SocketException: invalid bind address".to_string());
@@ -937,10 +1326,11 @@ fn endpoint_ip(vm: &Vm, endpoint_id: u32) -> Result<IpAddr, String> {
 }
 
 fn bind_server_socket(vm: &mut Vm, this_id: u32, ip: IpAddr, port: u16, backlog: i32) -> Result<(), String> {
+    if server_socket_closed(vm, this_id) {
+        return Err("java.net.SocketException: Socket is closed".to_string());
+    }
+
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-        if fields.get("closed").copied().unwrap_or(0) != 0 {
-            return Err("java.net.SocketException: Socket is closed".to_string());
-        }
 
         if fields.get("bound").copied().unwrap_or(0) != 0 {
             return Err("java.net.BindException: Already bound".to_string());
@@ -1075,6 +1465,544 @@ fn inet_check(ip: IpAddr, method: &str) -> bool {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+struct ParsedUri {
+    scheme: Option<String>,
+    authority: Option<String>,
+    user_info: Option<String>,
+    host: Option<String>,
+    port: i32,
+    path: Option<String>,
+    query: Option<String>,
+    fragment: Option<String>,
+    opaque: Option<String>,
+}
+
+fn uri_error(message: &str, input: &str) -> String {
+    format!("java.net.URISyntaxException: {}: {}", message, input)
+}
+
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(byte) = u8::from_str_radix(&raw[i + 1..i + 3], 16) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+
+        out.push(bytes[i]);
+        i += 1;
+    }
+
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn validate_uri_chars(raw: &str) -> Result<(), String> {
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b <= 0x20 || b == 0x7f || b >= 0x80 || matches!(b, b'"' | b'<' | b'>' | b'\\' | b'^' | b'`' | b'{' | b'|' | b'}') {
+            return Err(uri_error("Illegal character in URI", raw));
+        }
+
+        if b == b'%' {
+            if i + 2 >= bytes.len() || !bytes[i + 1].is_ascii_hexdigit() || !bytes[i + 2].is_ascii_hexdigit() {
+                return Err(uri_error("Malformed escape pair", raw));
+            }
+
+            i += 3;
+            continue;
+        }
+
+        i += 1;
+    }
+
+    Ok(())
+}
+
+fn parse_uri_authority(authority: &str, parsed: &mut ParsedUri) {
+    parsed.authority = Some(authority.to_string());
+    let (user_info, host_port) = match authority.rfind('@') {
+        Some(idx) => (Some(authority[..idx].to_string()), &authority[idx + 1..]),
+        None => (None, authority),
+    };
+
+    let (host, port_str) = if let Some(rest) = host_port.strip_prefix('[') {
+        match rest.find(']') {
+            Some(close) => {
+                let tail = &host_port[close + 2..];
+                if tail.is_empty() {
+                    (Some(host_port[1..close + 1].to_string()), None)
+                } else if let Some(port) = tail.strip_prefix(':') {
+                    (Some(host_port[1..close + 1].to_string()), Some(port))
+                } else {
+                    (None, None)
+                }
+            }
+            None => (None, None),
+        }
+    } else if let Some(colon) = host_port.rfind(':') {
+        (Some(host_port[..colon].to_string()), Some(&host_port[colon + 1..]))
+    } else {
+        (Some(host_port.to_string()), None)
+    };
+
+    let port = match port_str {
+        None | Some("") => -1,
+        Some(s) if s.bytes().all(|b| b.is_ascii_digit()) => match s.parse::<i64>() {
+            Ok(value) if value <= 65535 => value as i32,
+            _ => {
+                parsed.host = None;
+                parsed.user_info = None;
+                parsed.port = -1;
+                return;
+            }
+        },
+        Some(_) => {
+            parsed.host = None;
+            parsed.user_info = None;
+            parsed.port = -1;
+            return;
+        }
+    };
+
+    let host_ok = match &host {
+        Some(h) if h.is_empty() => true,
+        Some(h) if h.contains(':') => h.parse::<Ipv6Addr>().is_ok(),
+        Some(h) => h.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'%' | b'!' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*' | b'+' | b',' | b';' | b'=' | b'~')),
+        None => false,
+    };
+    if !host_ok {
+        parsed.host = None;
+        parsed.user_info = None;
+        parsed.port = -1;
+        return;
+    }
+
+    parsed.user_info = user_info;
+    parsed.host = host.map(|h| percent_decode(&h));
+    parsed.port = port;
+}
+
+fn parse_uri(raw: &str) -> Result<ParsedUri, String> {
+    validate_uri_chars(raw)?;
+    let mut parsed = ParsedUri { port: -1, ..Default::default() };
+    let (rest, fragment) = match raw.find('#') {
+        Some(idx) => (&raw[..idx], Some(raw[idx + 1..].to_string())),
+        None => (raw, None),
+    };
+    parsed.fragment = fragment;
+
+    let mut rest = rest;
+    if let Some(colon) = rest.find(':') {
+        let before = &rest[..colon];
+        if !before.contains('/') && !before.contains('?') {
+            if !valid_scheme(before) {
+                return Err(uri_error("Illegal character in scheme name", raw));
+            }
+
+            parsed.scheme = Some(before.to_string());
+            rest = &rest[colon + 1..];
+            if rest.is_empty() {
+                return Err(uri_error("Expected scheme-specific part", raw));
+            }
+
+            if !rest.starts_with('/') {
+                if rest.contains('[') || rest.contains(']') {
+                    return Err(uri_error("Illegal character in opaque part", raw));
+                }
+
+                parsed.opaque = Some(rest.to_string());
+                return Ok(parsed);
+            }
+        }
+    }
+
+    let (rest_no_query, query) = match rest.find('?') {
+        Some(idx) => (&rest[..idx], Some(rest[idx + 1..].to_string())),
+        None => (rest, None),
+    };
+    if query.as_deref().map_or(false, |q| q.contains('[') || q.contains(']'))
+        || parsed.fragment.as_deref().map_or(false, |f| f.contains('[') || f.contains(']')) {
+        return Err(uri_error("Illegal character in query or fragment", raw));
+    }
+
+    parsed.query = query;
+
+    let path = if let Some(after_slashes) = rest_no_query.strip_prefix("//") {
+        let (authority, p) = match after_slashes.find('/') {
+            Some(idx) => (&after_slashes[..idx], &after_slashes[idx..]),
+            None => (after_slashes, ""),
+        };
+        if authority.contains('[') || authority.contains(']') {
+            let host_port = authority.rfind('@').map(|idx| &authority[idx + 1..]).unwrap_or(authority);
+            let user_info = authority.rfind('@').map(|idx| &authority[..idx]).unwrap_or("");
+            let bracket_ok = !user_info.contains('[') && !user_info.contains(']')
+                && host_port.starts_with('[')
+                && host_port.matches('[').count() == 1
+                && host_port.matches(']').count() == 1
+                && host_port.find(']').map_or(false, |close| {
+                    let tail = &host_port[close + 1..];
+                    tail.is_empty() || tail.strip_prefix(':').map_or(false, |port| port.bytes().all(|b| b.is_ascii_digit()))
+                });
+            if !bracket_ok {
+                return Err(uri_error("Illegal character in authority", raw));
+            }
+        }
+
+        parse_uri_authority(authority, &mut parsed);
+        p
+    } else {
+        rest_no_query
+    };
+
+    if path.contains('[') || path.contains(']') {
+        return Err(uri_error("Illegal character in path", raw));
+    }
+
+    if parsed.scheme.is_none() && parsed.authority.is_none() {
+        let first_segment = path.split('/').next().unwrap_or("");
+        if first_segment.contains(':') {
+            return Err(uri_error("Relative path in absolute URI", raw));
+        }
+    }
+
+    parsed.path = Some(path.to_string());
+    Ok(parsed)
+}
+
+fn quote_uri_component(value: &str, extra_allowed: &[u8]) -> String {
+    let mut out = String::new();
+    for &b in value.as_bytes() {
+        let allowed = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'!' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*' | b'+' | b',' | b';' | b'=' | b':' | b'@') || extra_allowed.contains(&b);
+        if allowed {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+
+    out
+}
+
+fn quote_uri_path(value: &str) -> String {
+    quote_uri_component(value, b"/")
+}
+
+fn quote_uri_query(value: &str) -> String {
+    quote_uri_component(value, b"/?")
+}
+
+fn assemble_uri(scheme: Option<&str>, authority: Option<&str>, path: Option<&str>, query: Option<&str>, fragment: Option<&str>) -> Result<String, String> {
+    if let Some(scheme) = scheme {
+        if !valid_scheme(scheme) {
+            return Err(uri_error("Illegal character in scheme name", scheme));
+        }
+    }
+
+    if let Some(path) = path {
+        if scheme.is_some() && !path.is_empty() && !path.starts_with('/') {
+            return Err(uri_error("Relative path in absolute URI", path));
+        }
+
+        if authority.is_some() && !path.is_empty() && !path.starts_with('/') {
+            return Err(uri_error("Relative path in absolute URI", path));
+        }
+
+        if authority.is_none() && path.starts_with("//") {
+            return Err(uri_error("Illegal character in path", path));
+        }
+    }
+
+    let mut out = String::new();
+    if let Some(scheme) = scheme {
+        out.push_str(scheme);
+        out.push(':');
+    }
+
+    if let Some(authority) = authority {
+        out.push_str("//");
+        out.push_str(&quote_uri_component(authority, b"[]"));
+    }
+
+    if let Some(path) = path {
+        out.push_str(&quote_uri_path(path));
+    }
+
+    if let Some(query) = query {
+        out.push('?');
+        out.push_str(&quote_uri_query(query));
+    }
+
+    if let Some(fragment) = fragment {
+        out.push('#');
+        out.push_str(&quote_uri_query(fragment));
+    }
+
+    parse_uri(&out)?;
+    Ok(out)
+}
+
+fn uri_string_field(vm: &Vm, this_id: u32) -> String {
+    string_field(vm, this_id, "string").unwrap_or_default()
+}
+
+fn alloc_uri(vm: &mut Vm, raw: &str) -> u32 {
+    let str_id = vm.heap.alloc_string(raw);
+    let mut fields = crate::fast_hash::FastHashMap::default();
+    fields.insert("string".to_string(), str_id);
+    vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name("Ljava/net/URI;"),
+        fields: fields.into(),
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TextCharset {
+    Utf8,
+    Iso88591,
+    UsAscii,
+    Utf16Be,
+    Utf16Le,
+    Utf16,
+}
+
+fn parse_charset(name: &str) -> Result<TextCharset, String> {
+    let squashed: String = name.chars().filter(|c| *c != '-' && *c != '_' && *c != ' ').map(|c| c.to_ascii_uppercase()).collect();
+    match squashed.as_str() {
+        "UTF8" => Ok(TextCharset::Utf8),
+        "ISO88591" | "LATIN1" | "ISO8859" => Ok(TextCharset::Iso88591),
+        "USASCII" | "ASCII" | "ANSIX341968" => Ok(TextCharset::UsAscii),
+        "UTF16BE" => Ok(TextCharset::Utf16Be),
+        "UTF16LE" => Ok(TextCharset::Utf16Le),
+        "UTF16" => Ok(TextCharset::Utf16),
+        _ => Err(format!("java.io.UnsupportedEncodingException: {}", name)),
+    }
+}
+
+fn charset_name_arg(ctx: &NativeContext, idx: usize) -> Result<TextCharset, String> {
+    let id = ctx.arg(idx);
+    if id == 0 {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+
+    if let Some(name) = ctx.vm.heap.get_string(id) {
+        return parse_charset(name);
+    }
+
+    let name_id = field_u32(ctx.vm, id, "name");
+    match ctx.vm.heap.get_string(name_id) {
+        Some(name) => parse_charset(name),
+        None => Err("java.lang.NullPointerException".to_string()),
+    }
+}
+
+fn encode_charset(text: &str, charset: TextCharset) -> Vec<u8> {
+    match charset {
+        TextCharset::Utf8 => text.as_bytes().to_vec(),
+        TextCharset::Iso88591 => text.chars().map(|c| if (c as u32) <= 0xff { c as u8 } else { b'?' }).collect(),
+        TextCharset::UsAscii => text.chars().map(|c| if (c as u32) < 0x80 { c as u8 } else { b'?' }).collect(),
+        TextCharset::Utf16Be | TextCharset::Utf16Le | TextCharset::Utf16 => {
+            let mut out = Vec::new();
+            if charset == TextCharset::Utf16 {
+                out.extend_from_slice(&[0xfe, 0xff]);
+            }
+
+            for unit in text.encode_utf16() {
+                if charset == TextCharset::Utf16Le {
+                    out.extend_from_slice(&unit.to_le_bytes());
+                } else {
+                    out.extend_from_slice(&unit.to_be_bytes());
+                }
+            }
+
+            out
+        }
+    }
+}
+
+fn decode_charset(bytes: &[u8], charset: TextCharset) -> String {
+    match charset {
+        TextCharset::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
+        TextCharset::Iso88591 => bytes.iter().map(|&b| b as char).collect(),
+        TextCharset::UsAscii => bytes.iter().map(|&b| if b < 0x80 { b as char } else { '\u{fffd}' }).collect(),
+        TextCharset::Utf16Be | TextCharset::Utf16Le | TextCharset::Utf16 => {
+            let (little_endian, body) = if charset == TextCharset::Utf16Le {
+                (true, bytes)
+            } else if charset == TextCharset::Utf16 && bytes.starts_with(&[0xff, 0xfe]) {
+                (true, &bytes[2..])
+            } else if charset == TextCharset::Utf16 && bytes.starts_with(&[0xfe, 0xff]) {
+                (false, &bytes[2..])
+            } else {
+                (false, bytes)
+            };
+            let mut units: Vec<u16> = body.chunks_exact(2).map(|pair| {
+                if little_endian {
+                    u16::from_le_bytes([pair[0], pair[1]])
+                } else {
+                    u16::from_be_bytes([pair[0], pair[1]])
+                }
+            }).collect();
+            if body.len() % 2 == 1 {
+                units.push(0xfffd);
+            }
+
+            String::from_utf16_lossy(&units)
+        }
+    }
+}
+
+fn form_encode(text: &str, charset: TextCharset) -> String {
+    let mut out = String::new();
+    for byte in encode_charset(text, charset) {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'*' => out.push(byte as char),
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{:02X}", byte)),
+        }
+    }
+
+    out
+}
+
+fn form_decode(text: &str, charset: TextCharset) -> Result<String, String> {
+    let raw = text.as_bytes();
+    let mut bytes = Vec::new();
+    let mut i = 0;
+    while i < raw.len() {
+        match raw[i] {
+            b'+' => {
+                bytes.push(b' ');
+                i += 1;
+            }
+            b'%' => {
+                if i + 2 >= raw.len() || !raw[i + 1].is_ascii_hexdigit() || !raw[i + 2].is_ascii_hexdigit() {
+                    return Err(format!("java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - {}", &text[i..]));
+                }
+
+                bytes.push(u8::from_str_radix(&text[i + 1..i + 3], 16).expect("hex digits were checked"));
+                i += 3;
+            }
+            _ => {
+                let ch = text[i..].chars().next().expect("index is inside the string");
+                bytes.extend_from_slice(&encode_charset(&ch.to_string(), charset));
+                i += ch.len_utf8();
+            }
+        }
+    }
+
+    Ok(decode_charset(&bytes, charset))
+}
+
+fn alloc_inet_socket_address(vm: &mut Vm, host_id: u32, addr_id: u32, port: i32, unresolved: bool) -> u32 {
+    let mut fields = crate::fast_hash::FastHashMap::default();
+    fields.insert("host".to_string(), host_id);
+    fields.insert("port".to_string(), port as u32);
+    fields.insert("addr".to_string(), addr_id);
+    fields.insert("unresolved".to_string(), if unresolved { 1 } else { 0 });
+    vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name("Ljava/net/InetSocketAddress;"),
+        fields: fields.into(),
+    })
+}
+
+fn is_ip_literal(host: &str) -> bool {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    bare.parse::<IpAddr>().is_ok() || matches!(parse_ipv4_literal(bare), Some(Ok(_)))
+}
+
+fn socket_closed(vm: &Vm, this_id: u32) -> bool {
+    if field_u32(vm, this_id, "closed") != 0 {
+        return true;
+    }
+
+    let handle = field_u32(vm, this_id, "handle");
+    let was_open = field_u32(vm, this_id, "connected") != 0 || field_u32(vm, this_id, "bound") != 0;
+    was_open && handle != 0 && lookup_socket(vm, handle).is_none()
+}
+
+fn server_socket_closed(vm: &Vm, this_id: u32) -> bool {
+    if field_u32(vm, this_id, "closed") != 0 {
+        return true;
+    }
+
+    let handle = field_u32(vm, this_id, "handle");
+    field_u32(vm, this_id, "bound") != 0 && handle != 0 && lookup_listener(vm, handle).is_none()
+}
+
+fn apply_socket_options(stream: &TcpStream, so_timeout: u32, tcp_no_delay: bool) -> Result<(), String> {
+    let duration = if so_timeout > 0 { Some(Duration::from_millis(so_timeout as u64)) } else { None };
+    stream.set_read_timeout(duration).map_err(|e| format!("java.net.SocketException: {}", e))?;
+    stream.set_nodelay(tcp_no_delay).map_err(|e| format!("java.net.SocketException: {}", e))
+}
+
+fn connect_tcp(addrs: &[SocketAddr], timeout_ms: u32) -> Result<TcpStream, String> {
+    let mut last_error = None;
+    for addr in addrs {
+        let attempt = if timeout_ms > 0 {
+            TcpStream::connect_timeout(addr, Duration::from_millis(timeout_ms as u64))
+        } else {
+            TcpStream::connect(addr)
+        };
+        match attempt {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last_error = Some(e),
+        }
+    }
+
+    Err(socket_io_error(&last_error.expect("at least one address was tried")))
+}
+
+fn store_connected_socket(vm: &mut Vm, this_id: u32, stream: TcpStream, remote_port: u16) -> Result<(), String> {
+    let so_timeout = field_u32(vm, this_id, "soTimeout");
+    let tcp_no_delay = field_u32(vm, this_id, "tcpNoDelay") != 0;
+    apply_socket_options(&stream, so_timeout, tcp_no_delay)?;
+    let local_port = stream.local_addr().map(|a| a.port()).unwrap_or(0);
+    let local_ip = stream.local_addr().map(|a| java_ip_string(a.ip())).unwrap_or_default();
+    let remote_ip = stream.peer_addr().map(|a| java_ip_string(a.ip())).unwrap_or_default();
+    let handle = next_handle();
+
+    if let Ok(mut map) = SOCKETS.lock() {
+        map.insert(handle, (vm_key(vm), Arc::new(Mutex::new(stream))));
+    }
+
+    let local_ip_id = vm.heap.alloc_string(&local_ip);
+    let remote_ip_id = vm.heap.alloc_string(&remote_ip);
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        fields.insert("handle".to_string(), handle);
+        fields.insert("connected".to_string(), 1);
+        fields.insert("bound".to_string(), 1);
+        fields.insert("closed".to_string(), 0);
+        fields.insert("port".to_string(), remote_port as u32);
+        fields.insert("localPort".to_string(), local_port as u32);
+        fields.insert("localIp".to_string(), local_ip_id);
+        fields.insert("remoteIp".to_string(), remote_ip_id);
+    }
+
+    Ok(())
+}
+
+fn close_socket_object(vm: &mut Vm, this_id: u32) {
+    let handle = field_u32(vm, this_id, "handle");
+    let input_id = field_u32(vm, this_id, "inputStream");
+    let output_id = field_u32(vm, this_id, "outputStream");
+    close_socket_handle_for(vm, handle);
+    set_field(vm, this_id, "closed", 1);
+    if input_id != 0 {
+        set_field(vm, input_id, "closed", 1);
+    }
+
+    if output_id != 0 {
+        set_field(vm, output_id, "closed", 1);
+    }
+}
+
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     let clean = crate::native::common::clean_class_name(ctx.class);
     match (clean, ctx.method) {
@@ -1148,10 +2076,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/net/InetAddress", "getLocalHost")
         | ("java/net/Inet4Address", "getLocalHost")
         | ("java/net/Inet6Address", "getLocalHost") => {
-            let hostname = std::env::var("HOSTNAME").ok().filter(|h| !h.is_empty())
-                .or_else(|| std::fs::read_to_string("/etc/hostname").ok().map(|h| h.trim().to_string()).filter(|h| !h.is_empty()))
-                .unwrap_or_else(|| "localhost".to_string());
-            let ip = resolve_host(&hostname).map(|ips| ips[0]).unwrap_or(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)));
+            let hostname = std::env::var("HOSTNAME").ok().map(|h| h.trim().to_string()).filter(|h| !h.is_empty())
+                .or_else(|| std::fs::read_to_string("/etc/hostname").ok().map(|h| h.trim().to_string()).filter(|h| !h.is_empty()));
+            let hostname = match hostname {
+                Some(hostname) => hostname,
+                None => return Some(Err("java.net.UnknownHostException: local host name could not be determined".to_string())),
+            };
+            let ip = match resolve_host(&hostname) {
+                Ok(ips) => ips[0],
+                Err(e) => return Some(Err(e)),
+            };
             let id = alloc_inet_address(ctx.vm, &hostname, ip);
             Some(ctx.ok_val(id as u64))
         }
@@ -1320,36 +2254,73 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/net/InetSocketAddress", "<init>") => {
             let this_id = ctx.this();
-            let (host_id, port, addr_id) = if ctx.args.len() == 2 {
-                let pt = ctx.arg_i32(1);
-                let def_host = ctx.vm.heap.alloc_string("0.0.0.0");
-
-                (def_host, pt, 0)
+            let port = if ctx.args.len() == 2 {
+                ctx.arg_i32(1)
             } else if ctx.args.len() >= 3 {
-                let first_arg = ctx.arg(1);
-                let pt = ctx.arg_i32(2);
-
-                match ctx.vm.heap.get(first_arg) {
-                    Some(DalvikObject::Instance { class_name, .. }) if class_name.contains("InetAddress") => {
-                        (0, pt, first_arg)
-                    }
-                    _ => (first_arg, pt, 0),
-                }
+                ctx.arg_i32(2)
             } else {
-                (0, 0, 0)
+                0
             };
-
             if let Err(e) = validate_port(port) {
                 return Some(Err(e));
             }
+
+            let (host_id, addr_id, unresolved) = if ctx.args.len() == 2 {
+                let addr_id = alloc_inet_address(ctx.vm, "", IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+                (0, addr_id, false)
+            } else if ctx.args.len() >= 3 {
+                let first_arg = ctx.arg(1);
+                let inet_arg = matches!(ctx.vm.heap.get(first_arg), Some(DalvikObject::Instance { class_name, .. }) if class_name.contains("InetAddress"));
+                let sig_is_inet = ctx.sig.map_or(false, |sig| sig.starts_with("(Ljava/net/InetAddress;"));
+                if inet_arg || sig_is_inet {
+                    let addr_id = if first_arg == 0 {
+                        alloc_inet_address(ctx.vm, "", IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+                    } else {
+                        first_arg
+                    };
+                    (0, addr_id, false)
+                } else {
+                    if first_arg == 0 {
+                        return Some(Err("java.lang.IllegalArgumentException: hostname can't be null".to_string()));
+                    }
+
+                    let hostname = ctx.string_arg(1);
+                    match resolve_host(hostname.trim().trim_start_matches('[').trim_end_matches(']')) {
+                        Ok(ips) => {
+                            let addr_host = if is_ip_literal(&hostname) { "" } else { hostname.as_str() };
+                            let addr_id = alloc_inet_address(ctx.vm, addr_host, ips[0]);
+                            (first_arg, addr_id, false)
+                        }
+                        Err(_) => (first_arg, 0, true),
+                    }
+                }
+            } else {
+                let addr_id = alloc_inet_address(ctx.vm, "", IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+                (0, addr_id, false)
+            };
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("host".to_string(), host_id);
                 fields.insert("port".to_string(), port as u32);
                 fields.insert("addr".to_string(), addr_id);
+                fields.insert("unresolved".to_string(), if unresolved { 1 } else { 0 });
             }
 
             Some(ctx.ok_void())
+        }
+
+        ("java/net/InetSocketAddress", "createUnresolved") => {
+            if ctx.arg(0) == 0 {
+                return Some(Err("java.lang.IllegalArgumentException: hostname can't be null".to_string()));
+            }
+
+            let port = ctx.arg_i32(1);
+            if let Err(e) = validate_port(port) {
+                return Some(Err(e));
+            }
+
+            let id = alloc_inet_socket_address(ctx.vm, ctx.arg(0), 0, port, true);
+            Some(ctx.ok_val(id as u64))
         }
 
         ("java/net/InetSocketAddress", "getPort") => {
@@ -1362,28 +2333,33 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(pt as u64))
         }
 
-        ("java/net/InetSocketAddress", "getHostName") | ("java/net/InetSocketAddress", "getHostString") => {
+        ("java/net/InetSocketAddress", "getHostName") => {
             let this_id = ctx.this();
-            let host_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let h = fields.get("host").copied().unwrap_or(0);
+            let host_id = field_u32(ctx.vm, this_id, "host");
+            if host_id != 0 {
+                return Some(ctx.ok_val(host_id as u64));
+            }
 
-                    if h != 0 {
-                        h
-                    } else {
-                        let addr = fields.get("addr").copied().unwrap_or(0);
-                        match ctx.vm.heap.get(addr) {
-                            Some(DalvikObject::Instance { fields: af, .. }) => {
-                                af.get("hostName").copied().or_else(|| af.get("ip").copied()).unwrap_or(0)
-                            }
-                            _ => 0,
-                        }
-                    }
-                }
-                _ => 0,
-            };
+            let addr_id = field_u32(ctx.vm, this_id, "addr");
+            let name_id = field_u32(ctx.vm, addr_id, "hostName");
+            if name_id != 0 {
+                return Some(ctx.ok_val(name_id as u64));
+            }
 
-            Some(ctx.ok_val(host_id as u64))
+            let ip_id = field_u32(ctx.vm, addr_id, "ip");
+            Some(ctx.ok_val(ip_id as u64))
+        }
+
+        ("java/net/InetSocketAddress", "getHostString") => {
+            let this_id = ctx.this();
+            let host_id = field_u32(ctx.vm, this_id, "host");
+            if host_id != 0 {
+                return Some(ctx.ok_val(host_id as u64));
+            }
+
+            let addr_id = field_u32(ctx.vm, this_id, "addr");
+            let ip_id = field_u32(ctx.vm, addr_id, "ip");
+            Some(ctx.ok_val(ip_id as u64))
         }
 
         ("java/net/InetSocketAddress", "getAddress") => {
@@ -1395,45 +2371,192 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             Some(ctx.ok_val(addr_id as u64))
         }
-        ("java/net/InetSocketAddress", "isUnresolved") => Some(ctx.ok_bool(false)),
+        ("java/net/InetSocketAddress", "isUnresolved") => {
+            let this_id = ctx.this();
+            let unresolved = field_u32(ctx.vm, this_id, "unresolved") != 0
+                || (field_u32(ctx.vm, this_id, "addr") == 0 && field_u32(ctx.vm, this_id, "host") != 0);
+            Some(ctx.ok_bool(unresolved))
+        }
+
         ("java/net/InetSocketAddress", "toString") => {
             let this_id = ctx.this();
-            let (h, pt) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let h_id = fields.get("host").copied().unwrap_or(0);
-                    let port = fields.get("port").copied().unwrap_or(0) as i32;
-                    let h_str = if h_id != 0 {
-                        ctx.vm.heap.get_string(h_id).unwrap_or("").to_string()
-                    } else {
-                        let addr = fields.get("addr").copied().unwrap_or(0);
-
-                        match ctx.vm.heap.get(addr) {
-                            Some(DalvikObject::Instance { fields: af, .. }) => {
-                                let ip_id = af.get("ip").copied().unwrap_or(0);
-                                ctx.vm.heap.get_string(ip_id).unwrap_or("").to_string()
-                            }
-                            _ => "".to_string(),
-                        }
-                    };
-
-                    (h_str, port)
+            let port = field_u32(ctx.vm, this_id, "port") as i32;
+            let host = string_field(ctx.vm, this_id, "host");
+            let addr_id = field_u32(ctx.vm, this_id, "addr");
+            let text = if let Some(hostname) = host {
+                if addr_id == 0 {
+                    format!("{}/<unresolved>:{}", hostname, port)
+                } else {
+                    let ip = string_field(ctx.vm, addr_id, "ip").unwrap_or_default();
+                    format!("{}/{}:{}", hostname, ip, port)
                 }
-                _ => ("".to_string(), 0),
+            } else if addr_id != 0 {
+                let addr_host = string_field(ctx.vm, addr_id, "hostName").unwrap_or_default();
+                let ip = string_field(ctx.vm, addr_id, "ip").unwrap_or_default();
+                format!("{}/{}:{}", addr_host, ip, port)
+            } else {
+                format!("<unresolved>:{}", port)
             };
-
-            let s = format!("{}:{}", h, pt);
-            let sid = ctx.vm.heap.alloc_string(&s);
+            let sid = ctx.vm.heap.alloc_string(&text);
             Some(ctx.ok_val(sid as u64))
+        }
+
+        ("java/net/InetSocketAddress", "equals") => {
+            let this_id = ctx.this();
+            let other_id = ctx.arg(1);
+            if this_id == other_id {
+                return Some(ctx.ok_bool(true));
+            }
+
+            let other_is_address = matches!(ctx.vm.heap.get(other_id), Some(DalvikObject::Instance { class_name, .. }) if class_name.contains("InetSocketAddress"));
+            if !other_is_address || field_u32(ctx.vm, this_id, "port") != field_u32(ctx.vm, other_id, "port") {
+                return Some(ctx.ok_bool(false));
+            }
+
+            let this_addr = field_u32(ctx.vm, this_id, "addr");
+            let other_addr = field_u32(ctx.vm, other_id, "addr");
+            let equal = if this_addr != 0 && other_addr != 0 {
+                inet_address_ip(ctx.vm, this_addr) == inet_address_ip(ctx.vm, other_addr)
+            } else if this_addr == 0 && other_addr == 0 {
+                let this_host = string_field(ctx.vm, this_id, "host").unwrap_or_default();
+                let other_host = string_field(ctx.vm, other_id, "host").unwrap_or_default();
+                this_host.eq_ignore_ascii_case(&other_host)
+            } else {
+                false
+            };
+            Some(ctx.ok_bool(equal))
+        }
+
+        ("java/net/InetSocketAddress", "hashCode") => {
+            let this_id = ctx.this();
+            let port = field_u32(ctx.vm, this_id, "port") as i32;
+            let addr_id = field_u32(ctx.vm, this_id, "addr");
+            let base = if addr_id != 0 {
+                match inet_address_ip(ctx.vm, addr_id) {
+                    Some(IpAddr::V4(v4)) => u32::from(v4) as i32,
+                    Some(IpAddr::V6(v6)) => v6.octets().chunks(4).fold(0i32, |acc, chunk| {
+                        acc.wrapping_add(i32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                    }),
+                    None => 0,
+                }
+            } else {
+                string_field(ctx.vm, this_id, "host").unwrap_or_default().to_ascii_lowercase().chars()
+                    .fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32))
+            };
+            Some(ctx.ok_val(base.wrapping_add(port) as u32 as u64))
         }
 
         ("java/net/URI", "<init>") => {
             let this_id = ctx.this();
-            let str_id = ctx.arg(1);
+            let opt_string = |ctx: &NativeContext, idx: usize| -> Option<String> {
+                if ctx.arg(idx) == 0 {
+                    None
+                } else {
+                    Some(ctx.string_arg(idx))
+                }
+            };
+            let assembled = if ctx.args.len() == 2 {
+                if ctx.arg(1) == 0 {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
 
-            if str_id == 0 {
+                let raw = ctx.string_arg(1);
+                match parse_uri(&raw) {
+                    Ok(_) => raw,
+                    Err(e) => return Some(Err(e)),
+                }
+            } else if ctx.args.len() == 4 {
+                let scheme = opt_string(ctx, 1);
+                if ctx.arg(2) == 0 {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
+
+                let ssp = ctx.string_arg(2);
+                let fragment = opt_string(ctx, 3);
+                if let Some(scheme) = &scheme {
+                    if !valid_scheme(scheme) {
+                        return Some(Err(uri_error("Illegal character in scheme name", scheme)));
+                    }
+                }
+
+                let mut out = String::new();
+                if let Some(scheme) = &scheme {
+                    out.push_str(scheme);
+                    out.push(':');
+                }
+
+                out.push_str(&quote_uri_component(&ssp, b"/?"));
+                if let Some(fragment) = &fragment {
+                    out.push('#');
+                    out.push_str(&quote_uri_query(fragment));
+                }
+
+                match parse_uri(&out) {
+                    Ok(_) => out,
+                    Err(e) => return Some(Err(e)),
+                }
+            } else if ctx.args.len() == 6 {
+                let scheme = opt_string(ctx, 1);
+                let authority = opt_string(ctx, 2);
+                let path = opt_string(ctx, 3);
+                let query = opt_string(ctx, 4);
+                let fragment = opt_string(ctx, 5);
+                match assemble_uri(scheme.as_deref(), authority.as_deref(), path.as_deref(), query.as_deref(), fragment.as_deref()) {
+                    Ok(out) => out,
+                    Err(e) => return Some(Err(e)),
+                }
+            } else if ctx.args.len() >= 8 {
+                let scheme = opt_string(ctx, 1);
+                let user_info = opt_string(ctx, 2);
+                let host = opt_string(ctx, 3);
+                let port = ctx.arg_i32(4);
+                let path = opt_string(ctx, 5);
+                let query = opt_string(ctx, 6);
+                let fragment = opt_string(ctx, 7);
+                if port < -1 {
+                    return Some(Err(uri_error("Invalid port number", &port.to_string())));
+                }
+
+                let authority = match &host {
+                    Some(host) => {
+                        let mut authority = String::new();
+                        if let Some(user_info) = &user_info {
+                            authority.push_str(user_info);
+                            authority.push('@');
+                        }
+
+                        if host.contains(':') && !host.starts_with('[') {
+                            authority.push('[');
+                            authority.push_str(host);
+                            authority.push(']');
+                        } else {
+                            authority.push_str(host);
+                        }
+
+                        if port != -1 {
+                            authority.push(':');
+                            authority.push_str(&port.to_string());
+                        }
+
+                        Some(authority)
+                    }
+                    None => {
+                        if user_info.is_some() || port != -1 {
+                            return Some(Err(uri_error("Authority expected", "")));
+                        }
+
+                        None
+                    }
+                };
+                match assemble_uri(scheme.as_deref(), authority.as_deref(), path.as_deref(), query.as_deref(), fragment.as_deref()) {
+                    Ok(out) => out,
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
                 return Some(Err("java.lang.NullPointerException".to_string()));
-            }
+            };
 
+            let str_id = ctx.vm.heap.alloc_string(&assembled);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("string".to_string(), str_id);
             }
@@ -1447,13 +2570,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
 
-            let mut f = crate::fast_hash::FastHashMap::default();
-            f.insert("string".to_string(), str_id);
-            let uid = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/net/URI;"),
-                fields: f.into(),
-            });
+            let raw = ctx.string_arg(0);
+            if let Err(e) = parse_uri(&raw) {
+                return Some(Err(format!("java.lang.IllegalArgumentException: {}", e)));
+            }
 
+            let uid = alloc_uri(ctx.vm, &raw);
             Some(ctx.ok_val(uid as u64))
         }
 
@@ -1468,217 +2590,224 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/net/URI", "getPath") => {
-            let this_id = ctx.this();
-            let path_str = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let sid = fields.get("string").copied().unwrap_or(0);
-
-                ctx.vm
-                    .heap
-                    .get_string(sid)
-                    .map(|s| s.strip_prefix("file://").unwrap_or(s).to_string())
-            } else {
-                None
-            };
-
-            if let Some(p) = path_str {
-                let pid = ctx.vm.heap.alloc_string(&p);
-                return Some(ctx.ok_val(pid as u64));
+            let raw = uri_string_field(ctx.vm, ctx.this());
+            match parse_uri(&raw).ok().and_then(|parsed| parsed.path) {
+                Some(path) => {
+                    let id = ctx.vm.heap.alloc_string(&percent_decode(&path));
+                    Some(ctx.ok_val(id as u64))
+                }
+                None => Some(ctx.ok_val(0)),
             }
-
-            Some(ctx.ok_val(0))
         }
 
         ("java/net/URI", "getScheme") => {
-            let this_id = ctx.this();
-            let raw = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let sid = fields.get("string").copied().unwrap_or(0);
-
-                    ctx.vm.heap.get_string(sid).unwrap_or("").to_string()
+            let raw = uri_string_field(ctx.vm, ctx.this());
+            match parse_uri(&raw).ok().and_then(|parsed| parsed.scheme) {
+                Some(scheme) => {
+                    let id = ctx.vm.heap.alloc_string(&scheme);
+                    Some(ctx.ok_val(id as u64))
                 }
-                _ => String::new(),
-            };
-
-            if let Some(idx) = raw.find(':') {
-                let sch = &raw[..idx];
-                let id = ctx.vm.heap.alloc_string(sch);
-                Some(ctx.ok_val(id as u64))
-            } else {
-                Some(ctx.ok_val(0))
+                None => Some(ctx.ok_val(0)),
             }
         }
 
         ("java/net/URI", "getHost") => {
-            let this_id = ctx.this();
-            let raw = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let sid = fields.get("string").copied().unwrap_or(0);
-
-                    ctx.vm.heap.get_string(sid).unwrap_or("").to_string()
+            let raw = uri_string_field(ctx.vm, ctx.this());
+            match parse_uri(&raw).ok().and_then(|parsed| parsed.host) {
+                Some(host) => {
+                    let id = ctx.vm.heap.alloc_string(&host);
+                    Some(ctx.ok_val(id as u64))
                 }
-                _ => String::new(),
-            };
-
-            if let Ok(parsed) = parse_url(&raw) {
-                if !parsed.host.is_empty() {
-                    let id = ctx.vm.heap.alloc_string(&parsed.host);
-                    return Some(ctx.ok_val(id as u64));
-                }
+                None => Some(ctx.ok_val(0)),
             }
-
-            Some(ctx.ok_val(0))
         }
 
         ("java/net/URI", "getPort") => {
-            let this_id = ctx.this();
-            let raw = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let sid = fields.get("string").copied().unwrap_or(0);
-
-                    ctx.vm.heap.get_string(sid).unwrap_or("").to_string()
-                }
-                _ => String::new(),
-            };
-
-            let port = parse_url(&raw).map(|p| p.port).unwrap_or(-1);
+            let raw = uri_string_field(ctx.vm, ctx.this());
+            let port = parse_uri(&raw).map(|parsed| parsed.port).unwrap_or(-1);
             Some(ctx.ok_val(port as u32 as u64))
         }
 
         ("java/net/URI", "getQuery") => {
-            let this_id = ctx.this();
-            let raw = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let sid = fields.get("string").copied().unwrap_or(0);
-
-                    ctx.vm.heap.get_string(sid).unwrap_or("").to_string()
+            let raw = uri_string_field(ctx.vm, ctx.this());
+            match parse_uri(&raw).ok().and_then(|parsed| parsed.query) {
+                Some(query) => {
+                    let id = ctx.vm.heap.alloc_string(&percent_decode(&query));
+                    Some(ctx.ok_val(id as u64))
                 }
-                _ => String::new(),
-            };
+                None => Some(ctx.ok_val(0)),
+            }
+        }
 
-            if let Ok(parsed) = parse_url(&raw) {
-                if let Some(q) = parsed.query {
-                    let id = ctx.vm.heap.alloc_string(&q);
-                    return Some(ctx.ok_val(id as u64));
-                }
+        ("java/net/URI", "getAuthority")
+        | ("java/net/URI", "getRawAuthority")
+        | ("java/net/URI", "getUserInfo")
+        | ("java/net/URI", "getRawUserInfo")
+        | ("java/net/URI", "getRawPath")
+        | ("java/net/URI", "getRawQuery")
+        | ("java/net/URI", "getFragment")
+        | ("java/net/URI", "getRawFragment")
+        | ("java/net/URI", "getSchemeSpecificPart")
+        | ("java/net/URI", "getRawSchemeSpecificPart")
+        | ("java/net/URI", "isAbsolute")
+        | ("java/net/URI", "isOpaque") => {
+            let raw = uri_string_field(ctx.vm, ctx.this());
+            let parsed = parse_uri(&raw).unwrap_or_default();
+            if ctx.method == "isAbsolute" {
+                return Some(ctx.ok_bool(parsed.scheme.is_some()));
             }
 
-            Some(ctx.ok_val(0))
+            if ctx.method == "isOpaque" {
+                return Some(ctx.ok_bool(parsed.opaque.is_some()));
+            }
+
+            let raw_ssp = {
+                let without_fragment = raw.split('#').next().unwrap_or("");
+                match &parsed.scheme {
+                    Some(scheme) => without_fragment[scheme.len() + 1..].to_string(),
+                    None => without_fragment.to_string(),
+                }
+            };
+            let value = match ctx.method {
+                "getAuthority" => parsed.authority.map(|value| percent_decode(&value)),
+                "getRawAuthority" => parsed.authority,
+                "getUserInfo" => parsed.user_info.map(|value| percent_decode(&value)),
+                "getRawUserInfo" => parsed.user_info,
+                "getRawPath" => parsed.path,
+                "getRawQuery" => parsed.query,
+                "getFragment" => parsed.fragment.map(|value| percent_decode(&value)),
+                "getRawFragment" => parsed.fragment,
+                "getSchemeSpecificPart" => Some(percent_decode(&raw_ssp)),
+                "getRawSchemeSpecificPart" => Some(raw_ssp),
+                _ => None,
+            };
+            match value {
+                Some(value) => {
+                    let id = ctx.vm.heap.alloc_string(&value);
+                    Some(ctx.ok_val(id as u64))
+                }
+                None => Some(ctx.ok_val(0)),
+            }
         }
 
         ("java/net/URI", "toURL") => {
-            let this_id = ctx.this();
-            let sid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("string").copied().unwrap_or(0),
-                _ => 0,
+            let spec = uri_string_field(ctx.vm, ctx.this());
+            let uri = match parse_uri(&spec) {
+                Ok(uri) => uri,
+                Err(e) => return Some(Err(e)),
             };
+            if uri.scheme.is_none() {
+                return Some(Err("java.lang.IllegalArgumentException: URI is not absolute".to_string()));
+            }
 
-            let spec = ctx.vm.heap.get_string(sid).unwrap_or("");
-            let parsed = match parse_url(spec) {
+            let parsed = match parse_url(&spec) {
                 Ok(p) => p,
                 Err(e) => return Some(Err(e)),
             };
-
-            let proto_id = ctx.vm.heap.alloc_string(&parsed.protocol);
-            let authority_id = ctx.vm.heap.alloc_string(&parsed.authority);
-            let host_id = ctx.vm.heap.alloc_string(&parsed.host);
-            let path_id = ctx.vm.heap.alloc_string(&parsed.path);
-            let q_id = parsed.query.map(|q| ctx.vm.heap.alloc_string(&q)).unwrap_or(0);
-            let ref_id = parsed.ref_part.map(|r| ctx.vm.heap.alloc_string(&r)).unwrap_or(0);
-            let mut uf = crate::fast_hash::FastHashMap::default();
-
-            uf.insert("spec".to_string(), sid);
-            uf.insert("protocol".to_string(), proto_id);
-            uf.insert("authority".to_string(), authority_id);
-            uf.insert("host".to_string(), host_id);
-            uf.insert("port".to_string(), parsed.port as u32);
-            uf.insert("path".to_string(), path_id);
-            uf.insert("query".to_string(), q_id);
-            uf.insert("ref".to_string(), ref_id);
-
-            let url_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/net/URL;"),
-                fields: uf.into(),
-            });
-
+            let url_id = alloc_url(ctx.vm, &parsed);
             Some(ctx.ok_val(url_id as u64))
         }
 
         ("java/net/URL", "<init>") => {
             let this_id = ctx.this();
-            if ctx.args.len() == 2 {
-                let spec_id = ctx.arg(1);
-                if spec_id == 0 {
+            let first_is_url = matches!(ctx.vm.heap.get(ctx.arg(1)), Some(DalvikObject::Instance { class_name, .. }) if class_name.contains("java/net/URL"));
+            let parsed = if ctx.args.len() == 2 {
+                if ctx.arg(1) == 0 {
                     return Some(Err("java.lang.NullPointerException".to_string()));
                 }
 
-                let spec = ctx.string_arg(1);
-                let parsed = match parse_url(&spec) {
-                    Ok(p) => p,
+                match parse_url(&ctx.string_arg(1)) {
+                    Ok(parsed) => parsed,
                     Err(e) => return Some(Err(e)),
-                };
+                }
+            } else if ctx.args.len() == 3 || (ctx.args.len() == 4 && (first_is_url || ctx.arg(1) == 0 && ctx.sig.map_or(false, |sig| sig.starts_with("(Ljava/net/URL;")))) {
+                if ctx.arg(2) == 0 {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
 
-                let proto_id = ctx.vm.heap.alloc_string(&parsed.protocol);
-                let authority_id = ctx.vm.heap.alloc_string(&parsed.authority);
-                let host_id = ctx.vm.heap.alloc_string(&parsed.host);
-                let path_id = ctx.vm.heap.alloc_string(&parsed.path);
-                let q_id = parsed.query.map(|q| ctx.vm.heap.alloc_string(&q)).unwrap_or(0);
-                let ref_id = parsed.ref_part.map(|r| ctx.vm.heap.alloc_string(&r)).unwrap_or(0);
-
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("spec".to_string(), spec_id);
-                    fields.insert("protocol".to_string(), proto_id);
-                    fields.insert("authority".to_string(), authority_id);
-                    fields.insert("host".to_string(), host_id);
-                    fields.insert("port".to_string(), parsed.port as u32);
-                    fields.insert("path".to_string(), path_id);
-                    fields.insert("query".to_string(), q_id);
-                    fields.insert("ref".to_string(), ref_id);
+                let spec = ctx.string_arg(2);
+                if ctx.arg(1) == 0 {
+                    match parse_url(&spec) {
+                        Ok(parsed) => parsed,
+                        Err(e) => return Some(Err(e)),
+                    }
+                } else {
+                    let context = match url_fields(ctx.vm, ctx.arg(1)) {
+                        Some(context) if !context.protocol.is_empty() => context,
+                        _ => return Some(Err("java.net.MalformedURLException: no protocol".to_string())),
+                    };
+                    match resolve_url(&context, &spec) {
+                        Ok(parsed) => parsed,
+                        Err(e) => return Some(Err(e)),
+                    }
                 }
             } else if ctx.args.len() >= 4 {
-                let proto = ctx.string_arg(1);
-                let host = ctx.string_arg(2);
+                if ctx.arg(1) == 0 {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
+
+                let protocol = ctx.string_arg(1).to_ascii_lowercase();
+                if !valid_scheme(&protocol) || !is_known_protocol(&protocol) {
+                    return Some(Err(format!("java.net.MalformedURLException: unknown protocol: {}", protocol)));
+                }
+
+                let host = if ctx.arg(2) == 0 { String::new() } else { ctx.string_arg(2) };
                 let (port, file) = if ctx.args.len() >= 5 {
+                    if ctx.arg(4) == 0 {
+                        return Some(Err("java.lang.NullPointerException".to_string()));
+                    }
+
                     (ctx.arg_i32(3), ctx.string_arg(4))
                 } else {
+                    if ctx.arg(3) == 0 {
+                        return Some(Err("java.lang.NullPointerException".to_string()));
+                    }
+
                     (-1, ctx.string_arg(3))
                 };
-
                 let port = match validate_url_port(port) {
-                    Ok(p) => p,
+                    Ok(port) => port,
                     Err(e) => return Some(Err(e)),
                 };
-
-                let authority = if port >= 0 {
-                    format!("{}:{}", host, port)
+                let authority_host = if host.contains(':') && !host.starts_with('[') {
+                    format!("[{}]", host)
                 } else {
                     host.clone()
                 };
-
-                let spec = format!("{}://{}{}", proto, authority, file);
-                let spec_id = ctx.vm.heap.alloc_string(&spec);
-                let proto_id = ctx.vm.heap.alloc_string(&proto);
-                let authority_id = ctx.vm.heap.alloc_string(&authority);
-                let host_id = ctx.vm.heap.alloc_string(&host);
-                let (path_str, q_opt) = match file.split_once('?') {
-                    Some((p, q)) => (p.to_string(), Some(q.to_string())),
-                    None => (file, None),
+                let authority = if host.is_empty() && port == -1 {
+                    Some(String::new())
+                } else if port >= 0 {
+                    Some(format!("{}:{}", authority_host, port))
+                } else {
+                    Some(authority_host)
                 };
-
-                let path_id = ctx.vm.heap.alloc_string(&path_str);
-                let q_id = q_opt.map(|q| ctx.vm.heap.alloc_string(&q)).unwrap_or(0);
-
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("spec".to_string(), spec_id);
-                    fields.insert("protocol".to_string(), proto_id);
-                    fields.insert("authority".to_string(), authority_id);
-                    fields.insert("host".to_string(), host_id);
-                    fields.insert("port".to_string(), port as u32);
-                    fields.insert("path".to_string(), path_id);
-                    fields.insert("query".to_string(), q_id);
-                    fields.insert("ref".to_string(), 0);
+                let (file_no_ref, ref_part) = match file.find('#') {
+                    Some(idx) => (&file[..idx], Some(file[idx + 1..].to_string())),
+                    None => (file.as_str(), None),
+                };
+                let (path, query) = match file_no_ref.find('?') {
+                    Some(idx) => (file_no_ref[..idx].to_string(), Some(file_no_ref[idx + 1..].to_string())),
+                    None => (file_no_ref.to_string(), None),
+                };
+                let mut parsed = ParsedUrl {
+                    protocol,
+                    authority,
+                    host,
+                    port,
+                    path,
+                    query,
+                    ref_part,
+                };
+                if parsed.host.is_empty() && parsed.port == -1 {
+                    parsed.authority = None;
                 }
-            }
 
+                parsed
+            } else {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            };
+
+            store_url_fields(ctx.vm, this_id, &parsed);
             Some(ctx.ok_void())
         }
 
@@ -1788,27 +2917,19 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/net/URL", "getAuthority") => {
-            let this_id = ctx.this();
-            let (authority, host, port) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let aid = fields.get("authority").copied().unwrap_or(0);
-                    let hid = fields.get("host").copied().unwrap_or(0);
-                    let pt = fields.get("port").copied().unwrap_or(u32::MAX) as i32;
+            let authority_id = field_u32(ctx.vm, ctx.this(), "authority");
+            Some(ctx.ok_val(authority_id as u64))
+        }
 
-                    (ctx.vm.heap.get_string(aid).unwrap_or("").to_string(), ctx.vm.heap.get_string(hid).unwrap_or("").to_string(), pt)
+        ("java/net/URL", "getUserInfo") => {
+            let authority = string_field(ctx.vm, ctx.this(), "authority");
+            match authority.and_then(|authority| authority.rfind('@').map(|idx| authority[..idx].to_string())) {
+                Some(user_info) => {
+                    let id = ctx.vm.heap.alloc_string(&user_info);
+                    Some(ctx.ok_val(id as u64))
                 }
-                _ => (String::new(), String::new(), -1),
-            };
-
-            let auth = if !authority.is_empty() {
-                authority
-            } else if port >= 0 {
-                format!("{}:{}", host, port)
-            } else {
-                host
-            };
-            let aid = ctx.vm.heap.alloc_string(&auth);
-            Some(ctx.ok_val(aid as u64))
+                None => Some(ctx.ok_val(0)),
+            }
         }
 
         ("java/net/URL", "toString") | ("java/net/URL", "toExternalForm") => {
@@ -1822,19 +2943,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/net/URL", "toURI") => {
-            let this_id = ctx.this();
-            let sid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("spec").copied().unwrap_or(0),
-                _ => 0,
-            };
+            let spec = string_field(ctx.vm, ctx.this(), "spec").unwrap_or_default();
+            if let Err(e) = parse_uri(&spec) {
+                return Some(Err(e));
+            }
 
-            let mut f = crate::fast_hash::FastHashMap::default();
-            f.insert("string".to_string(), sid);
-            let uid = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/net/URI;"),
-                fields: f.into(),
-            });
-
+            let uid = alloc_uri(ctx.vm, &spec);
             Some(ctx.ok_val(uid as u64))
         }
 
@@ -1895,12 +3009,22 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err(e));
             }
 
-            let in_id = match ctx.vm.heap.get(conn_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("inputStream").copied().unwrap_or(0),
-                _ => 0,
-            };
+            let code = field_u32(ctx.vm, conn_id, "responseCode") as i32;
+            if code >= 400 {
+                let url_id = field_u32(ctx.vm, conn_id, "url");
+                let spec = string_field(ctx.vm, url_id, "spec").unwrap_or_default();
+                return Some(Err(format!("java.io.IOException: Server returned HTTP response code: {} for URL: {}", code, spec)));
+            }
 
+            let in_id = field_u32(ctx.vm, conn_id, "inputStream");
             Some(ctx.ok_val(in_id as u64))
+        }
+
+        ("java/net/URLConnection", "getURL")
+        | ("java/net/HttpURLConnection", "getURL")
+        | ("sun/net/www/protocol/http/HttpURLConnection", "getURL") => {
+            let url_id = field_u32(ctx.vm, ctx.this(), "url");
+            Some(ctx.ok_val(url_id as u64))
         }
 
         ("java/net/URLConnection", "connect")
@@ -1941,13 +3065,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             let final_code = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("responseCode").copied().unwrap_or(0),
-                _ => 0,
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("responseCode").copied().unwrap_or(200),
+                _ => 200,
             };
-
-            if final_code == 0 {
-                return Some(Err("java.io.IOException: no response code".to_string()));
-            }
 
             Some(ctx.ok_val(final_code as u64))
         }
@@ -1983,33 +3103,24 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/net/HttpURLConnection", "getInputStream")
         | ("sun/net/www/protocol/http/HttpURLConnection", "getInputStream") => {
             let this_id = ctx.this();
-            let is_conn = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("connected").copied().unwrap_or(0),
-                _ => 0,
+            let do_input = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("doInput").copied().unwrap_or(1),
+                _ => 1,
             };
-
-            if is_conn == 0 {
-                if let Err(e) = execute_connection(ctx.vm, this_id) {
-                    return Some(Err(e));
-                }
+            if do_input == 0 {
+                return Some(Err("java.net.ProtocolException: Cannot read from URLConnection if doInput=false (call setDoInput(true))".to_string()));
             }
 
-            let (code, in_id) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    (
-                        fields.get("responseCode").copied().unwrap_or(0),
-                        fields.get("inputStream").copied().unwrap_or(0),
-                    )
-                }
-                _ => (0, 0),
-            };
-
-            if code == 0 && in_id == 0 {
-                return Some(Err("java.io.IOException: no response".to_string()));
+            if let Err(e) = ensure_connected(ctx.vm, this_id) {
+                return Some(Err(e));
             }
 
+            let code = field_u32(ctx.vm, this_id, "responseCode");
+            let in_id = field_u32(ctx.vm, this_id, "inputStream");
             if code >= 400 {
-                return Some(Err(format!("java.io.IOException: Server returned HTTP response code: {}", code)));
+                let url_id = field_u32(ctx.vm, this_id, "url");
+                let spec = string_field(ctx.vm, url_id, "spec").unwrap_or_default();
+                return Some(Err(format!("java.io.IOException: Server returned HTTP response code: {} for URL: {}", code, spec)));
             }
 
             Some(ctx.ok_val(in_id as u64))
@@ -2030,22 +3141,23 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/net/HttpURLConnection", "getOutputStream")
         | ("sun/net/www/protocol/http/HttpURLConnection", "getOutputStream") => {
             let this_id = ctx.this();
-            let do_out = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("doOutput").copied().unwrap_or(0) != 0,
-                _ => false,
-            };
-
+            let do_out = field_u32(ctx.vm, this_id, "doOutput") != 0;
             if !do_out {
                 return Some(Err("java.net.ProtocolException: cannot write to a URLConnection if doOutput=false".to_string()));
             }
 
-            let existing = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("outputStream").copied().unwrap_or(0),
-                _ => 0,
-            };
-
+            let existing = field_u32(ctx.vm, this_id, "outputStream");
             if existing != 0 {
                 return Some(ctx.ok_val(existing as u64));
+            }
+
+            if field_u32(ctx.vm, this_id, "connected") != 0 {
+                return Some(Err("java.net.ProtocolException: Cannot write output after reading input".to_string()));
+            }
+
+            if string_field(ctx.vm, this_id, "method").as_deref() == Some("GET") {
+                let post_id = ctx.vm.heap.alloc_string("POST");
+                set_field(ctx.vm, this_id, "method", post_id);
             }
 
             let out_id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -2063,10 +3175,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/net/HttpURLConnection", "setRequestMethod")
         | ("sun/net/www/protocol/http/HttpURLConnection", "setRequestMethod") => {
             let this_id = ctx.this();
-            let method = ctx.string_arg(1).to_ascii_uppercase();
+            if field_u32(ctx.vm, this_id, "connected") != 0 {
+                return Some(Err("java.net.ProtocolException: Can't reset method: already connected".to_string()));
+            }
 
+            if ctx.arg(1) == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            let method = ctx.string_arg(1);
             match method.as_str() {
-                "GET" | "POST" | "HEAD" | "OPTIONS" | "PUT" | "DELETE" | "TRACE" | "PATCH" => {}
+                "GET" | "POST" | "HEAD" | "OPTIONS" | "PUT" | "DELETE" | "TRACE" => {}
                 _ => return Some(Err(format!("java.net.ProtocolException: Invalid HTTP method: {}", method))),
             }
 
@@ -2096,6 +3215,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/net/HttpURLConnection", "addRequestProperty")
         | ("sun/net/www/protocol/http/HttpURLConnection", "addRequestProperty") => {
             let this_id = ctx.this();
+            if field_u32(ctx.vm, this_id, "connected") != 0 {
+                return Some(Err("java.lang.IllegalStateException: Already connected".to_string()));
+            }
+
             if ctx.arg(1) == 0 {
                 return Some(Err("java.lang.NullPointerException: key is null".to_string()));
             }
@@ -2123,7 +3246,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             let kid = ctx.vm.heap.alloc_string(&key);
-            let vid = ctx.vm.heap.alloc_string(&val);
+            let vid = if ctx.arg(2) == 0 { 0 } else { ctx.vm.heap.alloc_string(&val) };
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 if let Some(i) = existing {
@@ -2147,6 +3270,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/net/HttpURLConnection", "getRequestProperty")
         | ("sun/net/www/protocol/http/HttpURLConnection", "getRequestProperty") => {
             let this_id = ctx.this();
+            if ctx.arg(1) == 0 {
+                return Some(Err("java.lang.NullPointerException: key is null".to_string()));
+            }
+
             let key = ctx.string_arg(1);
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -2167,20 +3294,57 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/net/URLConnection", "getHeaderField")
         | ("java/net/HttpURLConnection", "getHeaderField")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "getHeaderField") => {
+        | ("sun/net/www/protocol/http/HttpURLConnection", "getHeaderField")
+        | ("java/net/URLConnection", "getHeaderFieldKey")
+        | ("java/net/HttpURLConnection", "getHeaderFieldKey")
+        | ("sun/net/www/protocol/http/HttpURLConnection", "getHeaderFieldKey") => {
             let this_id = ctx.this();
-            let key = ctx.string_arg(1);
+            if let Err(e) = ensure_connected(ctx.vm, this_id) {
+                return Some(Err(e));
+            }
 
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let count = fields.get("hdr_count").copied().unwrap_or(0).min(MAX_RESPONSE_HEADERS as u32);
-                for i in 0..count {
-                    let kid = fields.get(&format!("hdr_k_{}", i)).copied().unwrap_or(0);
-                    let k = ctx.vm.heap.get_string(kid).unwrap_or("");
-
-                    if k.eq_ignore_ascii_case(&key) {
-                        let vid = fields.get(&format!("hdr_v_{}", i)).copied().unwrap_or(0);
-                        return Some(ctx.ok_val(vid as u64));
+            let by_index = ctx.method == "getHeaderFieldKey"
+                || ctx.sig.map_or(false, |sig| sig.starts_with("(I)"))
+                || ctx.shorty == "LI"
+                || (ctx.arg(1) != 0 && ctx.vm.heap.get_string(ctx.arg(1)).is_none());
+            if by_index {
+                let index = ctx.arg_i32(1);
+                if index == 0 {
+                    if ctx.method == "getHeaderFieldKey" {
+                        return Some(ctx.ok_val(0));
                     }
+
+                    let status_line_id = field_u32(ctx.vm, this_id, "statusLine");
+                    return Some(ctx.ok_val(status_line_id as u64));
+                }
+
+                let count = field_u32(ctx.vm, this_id, "hdr_count").min(MAX_RESPONSE_HEADERS as u32) as i32;
+                if index < 1 || index > count {
+                    return Some(ctx.ok_val(0));
+                }
+
+                let field_name = if ctx.method == "getHeaderFieldKey" {
+                    format!("hdr_k_{}", index - 1)
+                } else {
+                    format!("hdr_v_{}", index - 1)
+                };
+                let value_id = field_u32(ctx.vm, this_id, &field_name);
+                return Some(ctx.ok_val(value_id as u64));
+            }
+
+            if ctx.arg(1) == 0 {
+                let status_line_id = field_u32(ctx.vm, this_id, "statusLine");
+                return Some(ctx.ok_val(status_line_id as u64));
+            }
+
+            let key = ctx.string_arg(1);
+            let count = field_u32(ctx.vm, this_id, "hdr_count").min(MAX_RESPONSE_HEADERS as u32);
+            for i in 0..count {
+                let kid = field_u32(ctx.vm, this_id, &format!("hdr_k_{}", i));
+                let k = ctx.vm.heap.get_string(kid).unwrap_or("");
+                if k.eq_ignore_ascii_case(&key) {
+                    let vid = field_u32(ctx.vm, this_id, &format!("hdr_v_{}", i));
+                    return Some(ctx.ok_val(vid as u64));
                 }
             }
 
@@ -2191,11 +3355,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/net/HttpURLConnection", "getContentLength")
         | ("sun/net/www/protocol/http/HttpURLConnection", "getContentLength") => {
             let this_id = ctx.this();
-            let len = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("contentLength").copied().unwrap_or(u32::MAX) as i32,
-                _ => -1,
-            };
+            if let Err(e) = ensure_connected(ctx.vm, this_id) {
+                return Some(Err(e));
+            }
 
+            let len = header_content_length(ctx.vm, this_id);
+            let len = if len > i32::MAX as i64 { -1 } else { len as i32 };
             Some(ctx.ok_val(len as u32 as u64))
         }
 
@@ -2203,11 +3368,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/net/HttpURLConnection", "getContentLengthLong")
         | ("sun/net/www/protocol/http/HttpURLConnection", "getContentLengthLong") => {
             let this_id = ctx.this();
-            let len = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("contentLength").copied().unwrap_or(u32::MAX) as i32 as i64,
-                _ => -1,
-            };
+            if let Err(e) = ensure_connected(ctx.vm, this_id) {
+                return Some(Err(e));
+            }
 
+            let len = header_content_length(ctx.vm, this_id);
             Some(ctx.ok_val(len as u64))
         }
 
@@ -2215,6 +3380,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/net/HttpURLConnection", "getContentType")
         | ("sun/net/www/protocol/http/HttpURLConnection", "getContentType") => {
             let this_id = ctx.this();
+            if let Err(e) = ensure_connected(ctx.vm, this_id) {
+                return Some(Err(e));
+            }
+
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 let count = fields.get("hdr_count").copied().unwrap_or(0).min(MAX_RESPONSE_HEADERS as u32);
                 for i in 0..count {
@@ -2235,12 +3404,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/net/HttpURLConnection", "setDoInput")
         | ("sun/net/www/protocol/http/HttpURLConnection", "setDoInput") => {
             let this_id = ctx.this();
-            let b = ctx.arg(1);
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("doInput".to_string(), b);
+            if field_u32(ctx.vm, this_id, "connected") != 0 {
+                return Some(Err("java.lang.IllegalStateException: Already connected".to_string()));
             }
 
+            set_field(ctx.vm, this_id, "doInput", ctx.arg(1));
             Some(ctx.ok_void())
         }
 
@@ -2260,10 +3428,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/net/HttpURLConnection", "setDoOutput")
         | ("sun/net/www/protocol/http/HttpURLConnection", "setDoOutput") => {
             let this_id = ctx.this();
-            let b = ctx.arg(1);
+            if field_u32(ctx.vm, this_id, "connected") != 0 {
+                return Some(Err("java.lang.IllegalStateException: Already connected".to_string()));
+            }
 
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("doOutput".to_string(), b);
+            let do_output = ctx.arg(1);
+            set_field(ctx.vm, this_id, "doOutput", do_output);
+            if do_output != 0 && string_field(ctx.vm, this_id, "method").as_deref() == Some("GET") {
+                let post_id = ctx.vm.heap.alloc_string("POST");
+                set_field(ctx.vm, this_id, "method", post_id);
             }
 
             Some(ctx.ok_void())
@@ -2347,6 +3520,36 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_void())
         }
         ("java/net/HttpURLConnection", "usingProxy") => Some(ctx.ok_bool(false)),
+
+        ("java/net/HttpURLConnection", "setFollowRedirects")
+        | ("sun/net/www/protocol/http/HttpURLConnection", "setFollowRedirects") => {
+            FOLLOW_REDIRECTS.store(ctx.arg(0) != 0, Ordering::SeqCst);
+            Some(ctx.ok_void())
+        }
+
+        ("java/net/HttpURLConnection", "getFollowRedirects")
+        | ("sun/net/www/protocol/http/HttpURLConnection", "getFollowRedirects") => {
+            Some(ctx.ok_bool(FOLLOW_REDIRECTS.load(Ordering::SeqCst)))
+        }
+
+        ("java/net/HttpURLConnection", "setInstanceFollowRedirects")
+        | ("sun/net/www/protocol/http/HttpURLConnection", "setInstanceFollowRedirects") => {
+            let this_id = ctx.this();
+            set_field(ctx.vm, this_id, "followRedirectsSet", 1);
+            set_field(ctx.vm, this_id, "followRedirects", ctx.arg(1));
+            Some(ctx.ok_void())
+        }
+
+        ("java/net/HttpURLConnection", "getInstanceFollowRedirects")
+        | ("sun/net/www/protocol/http/HttpURLConnection", "getInstanceFollowRedirects") => {
+            let this_id = ctx.this();
+            let follow = if field_u32(ctx.vm, this_id, "followRedirectsSet") != 0 {
+                field_u32(ctx.vm, this_id, "followRedirects") != 0
+            } else {
+                FOLLOW_REDIRECTS.load(Ordering::SeqCst)
+            };
+            Some(ctx.ok_bool(follow))
+        }
 
         ("java/net/HttpURLConnection", "setChunkedStreamingMode")
         | ("sun/net/www/protocol/http/HttpURLConnection", "setChunkedStreamingMode") => {
@@ -2481,14 +3684,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/net/ServerSocket", "accept") => {
             let this_id = ctx.this();
-            let (handle, closed, so_timeout) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("handle").copied().unwrap_or(0),
-                    fields.get("closed").copied().unwrap_or(0) != 0,
-                    fields.get("soTimeout").copied().unwrap_or(0),
-                ),
-                _ => (0, false, 0),
-            };
+            let handle = field_u32(ctx.vm, this_id, "handle");
+            let closed = server_socket_closed(ctx.vm, this_id);
+            let so_timeout = field_u32(ctx.vm, this_id, "soTimeout");
 
             if closed {
                 return Some(Err("java.net.SocketException: Socket is closed".to_string()));
@@ -2525,6 +3723,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             let local_port = stream.local_addr().map(|a| a.port()).unwrap_or(0);
+            let local_ip_id = ctx.vm.heap.alloc_string(&stream.local_addr().map(|a| java_ip_string(a.ip())).unwrap_or_default());
+            let remote_ip_id = ctx.vm.heap.alloc_string(&java_ip_string(remote_addr.ip()));
             let s_handle = next_handle();
 
             if let Ok(mut map) = SOCKETS.lock() {
@@ -2538,6 +3738,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             sf.insert("closed".to_string(), 0);
             sf.insert("port".to_string(), remote_addr.port() as u32);
             sf.insert("localPort".to_string(), local_port as u32);
+            sf.insert("soTimeout".to_string(), 0);
+            sf.insert("tcpNoDelay".to_string(), 0);
+            sf.insert("inputStream".to_string(), 0);
+            sf.insert("outputStream".to_string(), 0);
+            sf.insert("localIp".to_string(), local_ip_id);
+            sf.insert("remoteIp".to_string(), remote_ip_id);
 
             let sock_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/net/Socket;"),
@@ -2555,11 +3761,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             close_socket_handle_for(ctx.vm, handle);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("closed".to_string(), 1);
-                fields.insert("bound".to_string(), 0);
-            }
-
+            set_field(ctx.vm, this_id, "closed", 1);
             Some(ctx.ok_void())
         }
 
@@ -2594,26 +3796,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/net/ServerSocket", "getLocalSocketAddress") => {
             let this_id = ctx.this();
-            let (bind_ip_id, port) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) if fields.get("bound").copied().unwrap_or(0) != 0 => {
-                    (fields.get("bindIp").copied().unwrap_or(0), fields.get("port").copied().unwrap_or(0))
-                }
-                _ => (0, 0),
-            };
-
-            if bind_ip_id == 0 {
+            if field_u32(ctx.vm, this_id, "bound") == 0 {
                 return Some(ctx.ok_val(0));
             }
 
-            let mut fields = crate::fast_hash::FastHashMap::default();
-            fields.insert("host".to_string(), bind_ip_id);
-            fields.insert("port".to_string(), port);
-            fields.insert("addr".to_string(), 0);
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/net/InetSocketAddress;"),
-                fields: fields.into(),
-            });
-
+            let bind_ip = string_field(ctx.vm, this_id, "bindIp").unwrap_or_default();
+            let ip = match bind_ip.parse::<IpAddr>() {
+                Ok(ip) => ip,
+                Err(_) => return Some(ctx.ok_val(0)),
+            };
+            let addr_id = alloc_inet_address(ctx.vm, "", ip);
+            let port = field_u32(ctx.vm, this_id, "port") as i32;
+            let id = alloc_inet_socket_address(ctx.vm, 0, addr_id, port, false);
             Some(ctx.ok_val(id as u64))
         }
 
@@ -2628,13 +3822,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/net/ServerSocket", "isClosed") => {
-            let this_id = ctx.this();
-            let closed = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("closed").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(ctx.ok_bool(closed != 0))
+            Some(ctx.ok_bool(server_socket_closed(ctx.vm, ctx.this())))
         }
 
         ("java/net/ServerSocket", "setSoTimeout") => {
@@ -2644,30 +3832,21 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Err(e) => return Some(Err(e)),
             };
 
-            let closed = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("closed").copied().unwrap_or(0) != 0,
-                _ => false,
-            };
-
-            if closed {
+            if server_socket_closed(ctx.vm, this_id) {
                 return Some(Err("java.net.SocketException: Socket is closed".to_string()));
             }
 
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("soTimeout".to_string(), timeout);
-            }
-
+            set_field(ctx.vm, this_id, "soTimeout", timeout);
             Some(ctx.ok_void())
         }
 
         ("java/net/ServerSocket", "getSoTimeout") => {
             let this_id = ctx.this();
-            let timeout = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("soTimeout").copied().unwrap_or(0),
-                _ => 0,
-            };
+            if server_socket_closed(ctx.vm, this_id) {
+                return Some(Err("java.net.SocketException: Socket is closed".to_string()));
+            }
 
-            Some(ctx.ok_val(timeout as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, this_id, "soTimeout") as u64))
         }
 
         ("java/net/Socket", "<init>") => {
@@ -2679,47 +3858,34 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     Err(e) => return Some(Err(e)),
                 };
 
-                let host_str = match ctx.vm.heap.get(first_arg) {
-                    Some(DalvikObject::Instance { fields, .. }) => {
-                        let ip_id = fields.get("ip").copied().unwrap_or(0);
-
-                        match ctx.vm.heap.get_string(ip_id) {
-                            Some(ip) => ip.to_string(),
-                            None => return Some(Err("java.net.UnknownHostException: unresolved address".to_string())),
-                        }
+                let ips = if first_arg == 0 {
+                    vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]
+                } else if matches!(ctx.vm.heap.get(first_arg), Some(DalvikObject::Instance { class_name, .. }) if class_name.contains("InetAddress")) {
+                    match inet_address_ip(ctx.vm, first_arg) {
+                        Some(ip) => vec![ip],
+                        None => return Some(Err("java.net.UnknownHostException: invalid address".to_string())),
                     }
-                    _ => ctx.string_arg(1),
+                } else {
+                    let host = ctx.string_arg(1);
+                    match resolve_host(host.trim().trim_start_matches('[').trim_end_matches(']')) {
+                        Ok(ips) => ips,
+                        Err(e) => return Some(Err(e)),
+                    }
                 };
-
-                let addr_str = format!("{}:{}", host_str, port);
-                let addrs: Vec<SocketAddr> = match addr_str.to_socket_addrs() {
-                    Ok(iter) => iter.collect(),
-                    Err(e) => return Some(Err(format!("java.net.UnknownHostException: {}", e))),
-                };
-
-                if addrs.is_empty() {
-                    return Some(Err(format!("java.net.UnknownHostException: {}", host_str)));
+                if ctx.args.len() >= 5 {
+                    if let Err(e) = validate_port(ctx.arg_i32(4)) {
+                        return Some(Err(e));
+                    }
                 }
 
-                let stream = match TcpStream::connect(&addrs[0]) {
-                    Ok(s) => s,
-                    Err(e) => return Some(Err(format!("java.net.ConnectException: {}", e))),
+                let addrs: Vec<SocketAddr> = ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
+                let stream = match connect_tcp(&addrs, 0) {
+                    Ok(stream) => stream,
+                    Err(e) => return Some(Err(e)),
                 };
 
-                let local_port = stream.local_addr().map(|a| a.port()).unwrap_or(0);
-                let handle = next_handle();
-
-                if let Ok(mut map) = SOCKETS.lock() {
-                    map.insert(handle, (vm_key(ctx.vm), Arc::new(Mutex::new(stream))));
-                }
-
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("handle".to_string(), handle);
-                    fields.insert("connected".to_string(), 1);
-                    fields.insert("bound".to_string(), 1);
-                    fields.insert("closed".to_string(), 0);
-                    fields.insert("port".to_string(), port as u32);
-                    fields.insert("localPort".to_string(), local_port as u32);
+                if let Err(e) = store_connected_socket(ctx.vm, this_id, stream, port) {
+                    return Some(Err(e));
                 }
             } else if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("handle".to_string(), 0);
@@ -2728,6 +3894,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields.insert("closed".to_string(), 0);
                 fields.insert("port".to_string(), 0);
                 fields.insert("localPort".to_string(), 0);
+                fields.insert("soTimeout".to_string(), 0);
+                fields.insert("tcpNoDelay".to_string(), 0);
+                fields.insert("inputStream".to_string(), 0);
+                fields.insert("outputStream".to_string(), 0);
             }
 
             Some(ctx.ok_void())
@@ -2740,155 +3910,109 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Ok(t) => t,
                 Err(e) => return Some(Err(e)),
             };
-            let (host_str, port) = match ctx.vm.heap.get(endpoint_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let pt = fields.get("port").copied().unwrap_or(0);
-                    let h_id = fields.get("host").copied().unwrap_or(0);
-                    let h = if h_id != 0 {
-                        ctx.vm.heap.get_string(h_id).map(|s| s.to_string())
-                    } else {
-                        let addr = fields.get("addr").copied().unwrap_or(0);
 
-                        match ctx.vm.heap.get(addr) {
-                            Some(DalvikObject::Instance { fields: af, .. }) => {
-                                let ip_id = af.get("ip").copied().unwrap_or(0);
-                                ctx.vm.heap.get_string(ip_id).map(|s| s.to_string())
-                            }
-                            _ => None,
-                        }
-                    };
+            if socket_closed(ctx.vm, this_id) {
+                return Some(Err("java.net.SocketException: Socket is closed".to_string()));
+            }
 
-                    (h, pt)
-                }
-                _ => (None, 0),
-            };
+            if field_u32(ctx.vm, this_id, "connected") != 0 {
+                return Some(Err("java.net.SocketException: already connected".to_string()));
+            }
 
-            // Port validation first: a forged out-of-range port is an
-            // IllegalArgumentException even when the host is missing.
-            let port = match validate_port(port as i32) {
+            if endpoint_id == 0 {
+                return Some(Err("java.lang.IllegalArgumentException: connect: The address can't be null".to_string()));
+            }
+
+            let endpoint_is_inet = matches!(ctx.vm.heap.get(endpoint_id), Some(DalvikObject::Instance { class_name, .. }) if class_name.contains("InetSocketAddress"));
+            if !endpoint_is_inet {
+                return Some(Err("java.lang.IllegalArgumentException: Unsupported address type".to_string()));
+            }
+
+            let port = match validate_port(field_u32(ctx.vm, endpoint_id, "port") as i32) {
                 Ok(p) => p,
                 Err(e) => return Some(Err(e)),
             };
 
-            let host_str = match host_str {
-                Some(h) if !h.is_empty() => h,
-                _ => return Some(Err("java.net.UnknownHostException: unresolved address".to_string())),
-            };
-
-            let addr_str = format!("{}:{}", host_str, port);
-            let addrs: Vec<SocketAddr> = match addr_str.to_socket_addrs() {
-                Ok(iter) => iter.collect(),
-                Err(e) => return Some(Err(format!("java.net.UnknownHostException: {}", e))),
-            };
-
-            if addrs.is_empty() {
-                return Some(Err(format!("java.net.UnknownHostException: {}", host_str)));
+            if field_u32(ctx.vm, endpoint_id, "unresolved") != 0 {
+                let host = string_field(ctx.vm, endpoint_id, "host").unwrap_or_default();
+                return Some(Err(format!("java.net.UnknownHostException: {}", host)));
             }
 
-            let stream_res = if timeout > 0 {
-                TcpStream::connect_timeout(&addrs[0], Duration::from_millis(timeout as u64))
+            let addr_id = field_u32(ctx.vm, endpoint_id, "addr");
+            let ips = if addr_id != 0 {
+                match inet_address_ip(ctx.vm, addr_id) {
+                    Some(ip) => vec![ip],
+                    None => return Some(Err("java.net.UnknownHostException: invalid address".to_string())),
+                }
             } else {
-                TcpStream::connect(&addrs[0])
+                let host = string_field(ctx.vm, endpoint_id, "host").unwrap_or_default();
+                if host.is_empty() {
+                    vec![IpAddr::V4(Ipv4Addr::UNSPECIFIED)]
+                } else {
+                    match resolve_host(host.trim().trim_start_matches('[').trim_end_matches(']')) {
+                        Ok(ips) => ips,
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+            };
+            let addrs: Vec<SocketAddr> = ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
+            let stream = match connect_tcp(&addrs, timeout) {
+                Ok(stream) => stream,
+                Err(e) => return Some(Err(e)),
             };
 
-            let stream = match stream_res {
-                Ok(s) => s,
-                Err(e) => return Some(Err(format!("java.net.ConnectException: {}", e))),
-            };
-
-            let local_port = stream.local_addr().map(|a| a.port()).unwrap_or(0);
-            let handle = next_handle();
-
-            if let Ok(mut map) = SOCKETS.lock() {
-                map.insert(handle, (vm_key(ctx.vm), Arc::new(Mutex::new(stream))));
-            }
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("handle".to_string(), handle);
-                fields.insert("connected".to_string(), 1);
-                fields.insert("bound".to_string(), 1);
-                fields.insert("closed".to_string(), 0);
-                fields.insert("port".to_string(), port as u32);
-                fields.insert("localPort".to_string(), local_port as u32);
+            if let Err(e) = store_connected_socket(ctx.vm, this_id, stream, port) {
+                return Some(Err(e));
             }
 
             Some(ctx.ok_void())
         }
 
-        ("java/net/Socket", "getInputStream") => {
+        ("java/net/Socket", "getInputStream") | ("java/net/Socket", "getOutputStream") => {
             let this_id = ctx.this();
-            let handle = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("handle").copied().unwrap_or(0),
-                _ => 0,
-            };
+            if socket_closed(ctx.vm, this_id) {
+                return Some(Err("java.net.SocketException: Socket is closed".to_string()));
+            }
 
+            if field_u32(ctx.vm, this_id, "connected") == 0 {
+                return Some(Err("java.net.SocketException: Socket is not connected".to_string()));
+            }
+
+            let field_name = if ctx.method == "getInputStream" { "inputStream" } else { "outputStream" };
+            let existing = field_u32(ctx.vm, this_id, field_name);
+            if existing != 0 {
+                return Some(ctx.ok_val(existing as u64));
+            }
+
+            let handle = field_u32(ctx.vm, this_id, "handle");
             let mut strm_fields = crate::fast_hash::FastHashMap::default();
             strm_fields.insert("socket".to_string(), this_id);
             strm_fields.insert("socket_handle".to_string(), handle);
-
-            let strm_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/net/SocketInputStream;"),
-                fields: strm_fields.into(),
-            });
-
-            Some(ctx.ok_val(strm_id as u64))
-        }
-
-        ("java/net/Socket", "getOutputStream") => {
-            let this_id = ctx.this();
-            let handle = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("handle").copied().unwrap_or(0),
-                _ => 0,
+            strm_fields.insert("closed".to_string(), 0);
+            let class_name = if ctx.method == "getInputStream" {
+                crate::vm::intern_class_name("Ljava/net/SocketInputStream;")
+            } else {
+                crate::vm::intern_class_name("Ljava/net/SocketOutputStream;")
             };
-
-            let mut strm_fields = crate::fast_hash::FastHashMap::default();
-            strm_fields.insert("socket".to_string(), this_id);
-            strm_fields.insert("socket_handle".to_string(), handle);
-
             let strm_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/net/SocketOutputStream;"),
+                class_name,
                 fields: strm_fields.into(),
             });
-
+            set_field(ctx.vm, this_id, field_name, strm_id);
             Some(ctx.ok_val(strm_id as u64))
         }
 
         ("java/net/Socket", "close") => {
-            let this_id = ctx.this();
-            let handle = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("handle").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            close_socket_handle_for(ctx.vm, handle);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("closed".to_string(), 1);
-                fields.insert("connected".to_string(), 0);
-            }
-
+            close_socket_object(ctx.vm, ctx.this());
             Some(ctx.ok_void())
         }
 
         ("java/net/Socket", "isConnected") => {
-            let this_id = ctx.this();
-            let conn = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("connected").copied().unwrap_or(0) == 1 && fields.get("closed").copied().unwrap_or(0) == 0
-                }
-                _ => false,
-            };
-
-            Some(ctx.ok_bool(conn))
+            Some(ctx.ok_bool(field_u32(ctx.vm, ctx.this(), "connected") != 0))
         }
 
         ("java/net/Socket", "isClosed") => {
-            let this_id = ctx.this();
-            let closed = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("closed").copied().unwrap_or(0) == 1,
-                _ => false,
-            };
-
-            Some(ctx.ok_bool(closed))
+            Some(ctx.ok_bool(socket_closed(ctx.vm, ctx.this())))
         }
 
         ("java/net/Socket", "isBound") => {
@@ -2913,60 +4037,150 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/net/Socket", "getLocalPort") => {
             let this_id = ctx.this();
-            let pt = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("localPort").copied().unwrap_or(0),
-                _ => 0,
-            };
+            if field_u32(ctx.vm, this_id, "bound") == 0 {
+                return Some(ctx.ok_val(u32::MAX as u64));
+            }
 
-            Some(ctx.ok_val(pt as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, this_id, "localPort") as u64))
+        }
+
+        ("java/net/Socket", "getInetAddress") => {
+            let this_id = ctx.this();
+            if field_u32(ctx.vm, this_id, "connected") == 0 {
+                return Some(ctx.ok_val(0));
+            }
+
+            let ip = string_field(ctx.vm, this_id, "remoteIp").unwrap_or_default();
+            match ip.parse::<IpAddr>() {
+                Ok(ip) => {
+                    let id = alloc_inet_address(ctx.vm, "", ip);
+                    Some(ctx.ok_val(id as u64))
+                }
+                Err(_) => Some(ctx.ok_val(0)),
+            }
+        }
+
+        ("java/net/Socket", "getLocalAddress") => {
+            let this_id = ctx.this();
+            let ip = string_field(ctx.vm, this_id, "localIp").unwrap_or_default();
+            let ip = ip.parse::<IpAddr>().unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+            let id = alloc_inet_address(ctx.vm, "", ip);
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("java/net/Socket", "getRemoteSocketAddress") => {
+            let this_id = ctx.this();
+            if field_u32(ctx.vm, this_id, "connected") == 0 {
+                return Some(ctx.ok_val(0));
+            }
+
+            let ip = string_field(ctx.vm, this_id, "remoteIp").unwrap_or_default();
+            match ip.parse::<IpAddr>() {
+                Ok(ip) => {
+                    let addr_id = alloc_inet_address(ctx.vm, "", ip);
+                    let port = field_u32(ctx.vm, this_id, "port") as i32;
+                    let id = alloc_inet_socket_address(ctx.vm, 0, addr_id, port, false);
+                    Some(ctx.ok_val(id as u64))
+                }
+                Err(_) => Some(ctx.ok_val(0)),
+            }
+        }
+
+        ("java/net/Socket", "getLocalSocketAddress") => {
+            let this_id = ctx.this();
+            if field_u32(ctx.vm, this_id, "bound") == 0 {
+                return Some(ctx.ok_val(0));
+            }
+
+            let ip = string_field(ctx.vm, this_id, "localIp").unwrap_or_default();
+            match ip.parse::<IpAddr>() {
+                Ok(ip) => {
+                    let addr_id = alloc_inet_address(ctx.vm, "", ip);
+                    let port = field_u32(ctx.vm, this_id, "localPort") as i32;
+                    let id = alloc_inet_socket_address(ctx.vm, 0, addr_id, port, false);
+                    Some(ctx.ok_val(id as u64))
+                }
+                Err(_) => Some(ctx.ok_val(0)),
+            }
         }
 
         ("java/net/Socket", "setSoTimeout") => {
             let this_id = ctx.this();
-            let to = match validate_timeout(ctx.arg_i32(1)) {
+            let timeout = match validate_timeout(ctx.arg_i32(1)) {
                 Ok(t) => t,
                 Err(e) => return Some(Err(e)),
             };
-            let handle = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("handle").copied().unwrap_or(0),
-                _ => 0,
-            };
 
-            let stream_arc = lookup_socket(ctx.vm, handle);
+            if socket_closed(ctx.vm, this_id) {
+                return Some(Err("java.net.SocketException: Socket is closed".to_string()));
+            }
 
-            if let Some(st) = stream_arc {
-                let stream = match st.lock() {
-                    Ok(s) => s,
+            set_field(ctx.vm, this_id, "soTimeout", timeout);
+            let handle = field_u32(ctx.vm, this_id, "handle");
+            if let Some(stream_arc) = lookup_socket(ctx.vm, handle) {
+                let stream = match stream_arc.lock() {
+                    Ok(stream) => stream,
                     Err(e) => return Some(Err(e.to_string())),
                 };
-
-                let dur = if to > 0 { Some(Duration::from_millis(to as u64)) } else { None };
-                let _ = stream.set_read_timeout(dur);
+                let duration = if timeout > 0 { Some(Duration::from_millis(timeout as u64)) } else { None };
+                if let Err(e) = stream.set_read_timeout(duration) {
+                    return Some(Err(format!("java.net.SocketException: {}", e)));
+                }
             }
 
             Some(ctx.ok_void())
         }
 
+        ("java/net/Socket", "getSoTimeout") => {
+            let this_id = ctx.this();
+            if socket_closed(ctx.vm, this_id) {
+                return Some(Err("java.net.SocketException: Socket is closed".to_string()));
+            }
+
+            Some(ctx.ok_val(field_u32(ctx.vm, this_id, "soTimeout") as u64))
+        }
+
         ("java/net/Socket", "setTcpNoDelay") => {
             let this_id = ctx.this();
-            let nodelay = ctx.arg(1) != 0;
-            let handle = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("handle").copied().unwrap_or(0),
-                _ => 0,
-            };
+            if socket_closed(ctx.vm, this_id) {
+                return Some(Err("java.net.SocketException: Socket is closed".to_string()));
+            }
 
-            let stream_arc = lookup_socket(ctx.vm, handle);
-
-            if let Some(st) = stream_arc {
-                let stream = match st.lock() {
-                    Ok(s) => s,
+            let no_delay = ctx.arg(1) != 0;
+            set_field(ctx.vm, this_id, "tcpNoDelay", if no_delay { 1 } else { 0 });
+            let handle = field_u32(ctx.vm, this_id, "handle");
+            if let Some(stream_arc) = lookup_socket(ctx.vm, handle) {
+                let stream = match stream_arc.lock() {
+                    Ok(stream) => stream,
                     Err(e) => return Some(Err(e.to_string())),
                 };
-
-                let _ = stream.set_nodelay(nodelay);
+                if let Err(e) = stream.set_nodelay(no_delay) {
+                    return Some(Err(format!("java.net.SocketException: {}", e)));
+                }
             }
 
             Some(ctx.ok_void())
+        }
+
+        ("java/net/Socket", "getTcpNoDelay") => {
+            let this_id = ctx.this();
+            if socket_closed(ctx.vm, this_id) {
+                return Some(Err("java.net.SocketException: Socket is closed".to_string()));
+            }
+
+            let handle = field_u32(ctx.vm, this_id, "handle");
+            if let Some(stream_arc) = lookup_socket(ctx.vm, handle) {
+                let stream = match stream_arc.lock() {
+                    Ok(stream) => stream,
+                    Err(e) => return Some(Err(e.to_string())),
+                };
+                return match stream.nodelay() {
+                    Ok(no_delay) => Some(ctx.ok_bool(no_delay)),
+                    Err(e) => Some(Err(format!("java.net.SocketException: {}", e))),
+                };
+            }
+
+            Some(ctx.ok_bool(field_u32(ctx.vm, this_id, "tcpNoDelay") != 0))
         }
 
         ("java/net/SocketInputStream", "read") => {
@@ -2980,14 +4194,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(read_socket_stream(ctx.vm, handle, &args))
         }
 
-        ("java/net/SocketInputStream", "close") => {
+        ("java/net/SocketInputStream", "close") | ("java/net/SocketOutputStream", "close") => {
             let this_id = ctx.this();
-            let handle = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("socket_handle").copied().unwrap_or(0),
-                _ => 0,
-            };
+            let socket_id = field_u32(ctx.vm, this_id, "socket");
+            let handle = field_u32(ctx.vm, this_id, "socket_handle");
+            set_field(ctx.vm, this_id, "closed", 1);
+            if socket_id != 0 {
+                close_socket_object(ctx.vm, socket_id);
+            } else {
+                close_socket_handle_for(ctx.vm, handle);
+            }
 
-            close_socket_handle_for(ctx.vm, handle);
             Some(ctx.ok_void())
         }
 
@@ -3009,70 +4226,54 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => 0,
             };
 
+            if field_u32(ctx.vm, this_id, "closed") != 0 {
+                return Some(Err("java.io.IOException: Socket is closed".to_string()));
+            }
+
             Some(match lookup_socket(ctx.vm, handle) {
                 Some(stream_arc) => stream_arc.lock().map_err(|e| e.to_string()).and_then(|mut stream| stream.flush().map_err(|e| format!("java.io.IOException: {}", e))).map(|_| None),
-                None => Ok(None),
+                None => Err("java.io.IOException: Socket is closed".to_string()),
             })
         }
 
-        ("java/net/SocketOutputStream", "close") => {
-            let this_id = ctx.this();
-            let handle = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("socket_handle").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            close_socket_handle_for(ctx.vm, handle);
-            Some(ctx.ok_void())
-        }
-
         ("java/net/URLEncoder", "encode") => {
-            let s = ctx.string_arg(0);
-            let mut out = String::new();
-
-            for b in s.bytes() {
-                match b {
-                    b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'*' => {
-                        out.push(b as char);
-                    }
-                    b' ' => out.push('+'),
-                    _ => {
-                        out.push_str(&format!("%{:02X}", b));
-                    }
-                }
+            if ctx.arg(0) == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
             }
 
-            let id = ctx.vm.heap.alloc_string(&out);
+            let charset = if ctx.args.len() >= 2 {
+                match charset_name_arg(ctx, 1) {
+                    Ok(charset) => charset,
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
+                TextCharset::Utf8
+            };
+            let encoded = form_encode(&ctx.string_arg(0), charset);
+            let id = ctx.vm.heap.alloc_string(&encoded);
             Some(ctx.ok_val(id as u64))
         }
 
         ("java/net/URLDecoder", "decode") => {
-            let s = ctx.string_arg(0);
-            let mut bytes = Vec::new();
-            let raw = s.as_bytes();
-            let mut i = 0;
-
-            while i < raw.len() {
-                if raw[i] == b'+' {
-                    bytes.push(b' ');
-                    i += 1;
-                } else if raw[i] == b'%' && i + 2 < raw.len() {
-                    if let Ok(b) = u8::from_str_radix(std::str::from_utf8(&raw[i + 1..i + 3]).unwrap_or(""), 16) {
-                        bytes.push(b);
-                        i += 3;
-                    } else {
-                        bytes.push(raw[i]);
-                        i += 1;
-                    }
-                } else {
-                    bytes.push(raw[i]);
-                    i += 1;
-                }
+            if ctx.arg(0) == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
             }
 
-            let decoded = String::from_utf8_lossy(&bytes).to_string();
-            let id = ctx.vm.heap.alloc_string(&decoded);
-            Some(ctx.ok_val(id as u64))
+            let charset = if ctx.args.len() >= 2 {
+                match charset_name_arg(ctx, 1) {
+                    Ok(charset) => charset,
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
+                TextCharset::Utf8
+            };
+            match form_decode(&ctx.string_arg(0), charset) {
+                Ok(decoded) => {
+                    let id = ctx.vm.heap.alloc_string(&decoded);
+                    Some(ctx.ok_val(id as u64))
+                }
+                Err(e) => Some(Err(e)),
+            }
         }
 
         _ => None,
@@ -3082,6 +4283,36 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn call(vm: &mut Vm, class: &str, method: &str, shorty: &str, sig: Option<&str>, is_static: bool, args: &[u32]) -> Result<Option<u64>, String> {
+        let mut ctx = NativeContext::new(vm, class, method, shorty, sig, is_static, args);
+        invoke(&mut ctx).expect("native arm must be handled")
+    }
+
+    fn instance(vm: &mut Vm, class: &str) -> u32 {
+        vm.heap.alloc(DalvikObject::Instance {
+            class_name: crate::vm::intern_class_name(class),
+            fields: crate::fast_hash::FastHashMap::default().into(),
+        })
+    }
+
+    fn string_value(vm: &Vm, id: u64) -> Option<String> {
+        vm.heap.get_string(id as u32).map(|s| s.to_string())
+    }
+
+    fn make_url(vm: &mut Vm, spec: &str) -> u32 {
+        let url = instance(vm, "Ljava/net/URL;");
+        let spec_id = vm.heap.alloc_string(spec);
+        call(vm, "java/net/URL", "<init>", "VL", None, false, &[url, spec_id]).unwrap();
+        url
+    }
+
+    fn make_uri(vm: &mut Vm, spec: &str) -> u32 {
+        let uri = instance(vm, "Ljava/net/URI;");
+        let spec_id = vm.heap.alloc_string(spec);
+        call(vm, "java/net/URI", "<init>", "VL", None, false, &[uri, spec_id]).unwrap();
+        uri
+    }
 
     #[test]
     fn backlog_defaults_when_non_positive() {
@@ -3138,5 +4369,351 @@ mod tests {
 
         let (header, _) = frame_http_body(b"", None, None, false).unwrap();
         assert!(header.is_none());
+    }
+
+    #[test]
+    fn url_parse_lowercases_protocol_and_keeps_empty_path() {
+        let parsed = parse_url("HTTP://Example.COM?x=1#frag").unwrap();
+        assert_eq!(parsed.protocol, "http");
+        assert_eq!(parsed.authority.as_deref(), Some("Example.COM"));
+        assert_eq!(parsed.path, "");
+        assert_eq!(parsed.query.as_deref(), Some("x=1"));
+        assert_eq!(parsed.ref_part.as_deref(), Some("frag"));
+        assert_eq!(parsed.external_form(), "http://Example.COM?x=1#frag");
+
+        let parsed = parse_url("mailto:someone@example.com?subject=hi").unwrap();
+        assert_eq!(parsed.authority, None);
+        assert_eq!(parsed.host, "");
+        assert_eq!(parsed.path, "someone@example.com");
+
+        assert!(parse_url("gopher://example.com/").unwrap_err().contains("unknown protocol"));
+        assert!(parse_url("example.com/path").unwrap_err().contains("no protocol"));
+        assert!(parse_url("http:///path").unwrap_err().contains("no host"));
+    }
+
+    #[test]
+    fn url_context_resolution_merges_relative_paths() {
+        let context = parse_url("http://example.com/a/b/c?old=1#old").unwrap();
+        assert_eq!(resolve_url(&context, "d").unwrap().external_form(), "http://example.com/a/b/d");
+        assert_eq!(resolve_url(&context, "../d?x=1").unwrap().external_form(), "http://example.com/a/d?x=1");
+        assert_eq!(resolve_url(&context, "/x/../y").unwrap().external_form(), "http://example.com/y");
+        assert_eq!(resolve_url(&context, "//other.example/p").unwrap().external_form(), "http://other.example/p");
+        assert_eq!(resolve_url(&context, "#new").unwrap().external_form(), "http://example.com/a/b/c?old=1#new");
+        assert_eq!(resolve_url(&context, "?new=2").unwrap().external_form(), "http://example.com/a/b/c?new=2");
+        assert_eq!(resolve_url(&context, "").unwrap().external_form(), "http://example.com/a/b/c?old=1");
+        assert_eq!(resolve_url(&context, "https://other.example/p").unwrap().protocol, "https");
+        assert!(resolve_url(&context, "gopher://other.example/p").is_err());
+    }
+
+    #[test]
+    fn uri_parse_components_and_decoding() {
+        let parsed = parse_uri("https://user:p%40ss@example.com:8443/a%20b?x=%2F#frag%20ment").unwrap();
+        assert_eq!(parsed.scheme.as_deref(), Some("https"));
+        assert_eq!(parsed.user_info.as_deref(), Some("user:p%40ss"));
+        assert_eq!(parsed.host.as_deref(), Some("example.com"));
+        assert_eq!(parsed.port, 8443);
+        assert_eq!(percent_decode(parsed.path.as_deref().unwrap()), "/a b");
+        assert_eq!(percent_decode(parsed.query.as_deref().unwrap()), "x=/");
+        assert_eq!(percent_decode(parsed.fragment.as_deref().unwrap()), "frag ment");
+
+        let opaque = parse_uri("mailto:someone@example.com?subject=hi").unwrap();
+        assert_eq!(opaque.opaque.as_deref(), Some("someone@example.com?subject=hi"));
+        assert_eq!(opaque.path, None);
+        assert_eq!(opaque.query, None);
+
+        let relative = parse_uri("../a%20b?x=1#y").unwrap();
+        assert_eq!(relative.scheme, None);
+        assert_eq!(relative.path.as_deref(), Some("../a%20b"));
+
+        let registry = parse_uri("http://exa_mple.com/").unwrap();
+        assert_eq!(registry.authority.as_deref(), Some("exa_mple.com"));
+        assert_eq!(registry.host, None);
+        assert_eq!(registry.port, -1);
+
+        let empty_host = parse_uri("file:///tmp/x").unwrap();
+        assert_eq!(empty_host.authority.as_deref(), Some(""));
+        assert_eq!(empty_host.host.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn uri_parse_rejects_illegal_syntax() {
+        for raw in ["http://example.com/a b", "http://example.com/%zz", "1http://example.com/", "http://example.com/{x}", "http:"] {
+            assert!(parse_uri(raw).unwrap_err().contains("URISyntaxException"), "{}", raw);
+        }
+    }
+
+    #[test]
+    fn uri_multi_arg_assembly_quotes_components() {
+        let assembled = assemble_uri(Some("https"), Some("user@example.com:8443"), Some("/a b"), Some("x=1 2"), Some("frag ment")).unwrap();
+        assert_eq!(assembled, "https://user@example.com:8443/a%20b?x=1%202#frag%20ment");
+        assert!(assemble_uri(Some("https"), Some("example.com"), Some("relative"), None, None).is_err());
+        assert!(assemble_uri(Some("1https"), None, Some("/x"), None, None).is_err());
+    }
+
+    #[test]
+    fn http_response_keeps_status_line_and_header_length() {
+        let response = parse_http_response(b"HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nhello", false).unwrap();
+        assert_eq!(response.code, 404);
+        assert_eq!(response.message, "Not Found");
+        assert_eq!(response.status_line, "HTTP/1.1 404 Not Found");
+        assert_eq!(response.content_length, Some(5));
+        assert_eq!(response.body, b"hello");
+
+        let chunked = parse_http_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n", false).unwrap();
+        assert_eq!(chunked.content_length, None);
+        assert_eq!(chunked.body, b"abc");
+
+        let head = parse_http_response(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n", true).unwrap();
+        assert_eq!(head.content_length, Some(5));
+        assert!(head.body.is_empty());
+    }
+
+    #[test]
+    fn redirect_rules_limit_method_status_and_protocol() {
+        let current = parse_url("http://example.com/a").unwrap();
+        let response = parse_http_response(b"HTTP/1.1 302 Found\r\nLocation: /b\r\nContent-Length: 0\r\n\r\n", false).unwrap();
+        assert_eq!(redirect_target(&current, "GET", &response, true).unwrap().external_form(), "http://example.com/b");
+        assert!(redirect_target(&current, "POST", &response, true).is_none());
+        assert!(redirect_target(&current, "GET", &response, false).is_none());
+
+        let cross = parse_http_response(b"HTTP/1.1 301 Moved\r\nLocation: https://example.com/b\r\nContent-Length: 0\r\n\r\n", false).unwrap();
+        assert!(redirect_target(&current, "GET", &cross, true).is_none());
+
+        let permanent = parse_http_response(b"HTTP/1.1 308 Permanent Redirect\r\nLocation: /b\r\nContent-Length: 0\r\n\r\n", false).unwrap();
+        assert!(redirect_target(&current, "GET", &permanent, true).is_none());
+    }
+
+    #[test]
+    fn form_codec_honors_charsets() {
+        assert_eq!(form_encode("caf\u{e9} x", TextCharset::Utf8), "caf%C3%A9+x");
+        assert_eq!(form_encode("caf\u{e9} x", TextCharset::Iso88591), "caf%E9+x");
+        assert_eq!(form_encode("caf\u{e9} x", TextCharset::UsAscii), "caf%3F+x");
+        assert_eq!(form_decode("caf%C3%A9+x", TextCharset::Utf8).unwrap(), "caf\u{e9} x");
+        assert_eq!(form_decode("caf%E9+x", TextCharset::Iso88591).unwrap(), "caf\u{e9} x");
+        assert_eq!(form_decode("caf%E9+x", TextCharset::UsAscii).unwrap(), "caf\u{fffd} x");
+        assert!(form_decode("caf%zz", TextCharset::Utf8).unwrap_err().contains("IllegalArgumentException"));
+        assert!(form_decode("caf%", TextCharset::Utf8).unwrap_err().contains("IllegalArgumentException"));
+        assert!(parse_charset("no-such-charset").unwrap_err().contains("UnsupportedEncodingException"));
+        assert_eq!(parse_charset("iso8859-1").unwrap(), TextCharset::Iso88591);
+    }
+
+    #[test]
+    fn inet_socket_address_resolution_states() {
+        let mut vm = Vm::new();
+        let wildcard = instance(&mut vm, "Ljava/net/InetSocketAddress;");
+        call(&mut vm, "java/net/InetSocketAddress", "<init>", "VI", None, false, &[wildcard, 80]).unwrap();
+        assert_ne!(call(&mut vm, "java/net/InetSocketAddress", "getAddress", "L", None, false, &[wildcard]).unwrap().unwrap(), 0);
+        assert_eq!(call(&mut vm, "java/net/InetSocketAddress", "isUnresolved", "Z", None, false, &[wildcard]).unwrap(), Some(0));
+        let host = call(&mut vm, "java/net/InetSocketAddress", "getHostString", "L", None, false, &[wildcard]).unwrap().unwrap();
+        assert_eq!(string_value(&vm, host).as_deref(), Some("0.0.0.0"));
+        let text = call(&mut vm, "java/net/InetSocketAddress", "toString", "L", None, false, &[wildcard]).unwrap().unwrap();
+        assert_eq!(string_value(&vm, text).as_deref(), Some("/0.0.0.0:80"));
+
+        let literal = instance(&mut vm, "Ljava/net/InetSocketAddress;");
+        let host_id = vm.heap.alloc_string("127.0.0.1");
+        call(&mut vm, "java/net/InetSocketAddress", "<init>", "VLI", None, false, &[literal, host_id, 8080]).unwrap();
+        assert_ne!(call(&mut vm, "java/net/InetSocketAddress", "getAddress", "L", None, false, &[literal]).unwrap().unwrap(), 0);
+        let text = call(&mut vm, "java/net/InetSocketAddress", "toString", "L", None, false, &[literal]).unwrap().unwrap();
+        assert_eq!(string_value(&vm, text).as_deref(), Some("127.0.0.1/127.0.0.1:8080"));
+
+        let unresolved = instance(&mut vm, "Ljava/net/InetSocketAddress;");
+        let host_id = vm.heap.alloc_string("999.999.999.999");
+        call(&mut vm, "java/net/InetSocketAddress", "<init>", "VLI", None, false, &[unresolved, host_id, 80]).unwrap();
+        assert_eq!(call(&mut vm, "java/net/InetSocketAddress", "isUnresolved", "Z", None, false, &[unresolved]).unwrap(), Some(1));
+        assert_eq!(call(&mut vm, "java/net/InetSocketAddress", "getAddress", "L", None, false, &[unresolved]).unwrap(), Some(0));
+        let text = call(&mut vm, "java/net/InetSocketAddress", "toString", "L", None, false, &[unresolved]).unwrap().unwrap();
+        assert_eq!(string_value(&vm, text).as_deref(), Some("999.999.999.999/<unresolved>:80"));
+
+        let null_host = instance(&mut vm, "Ljava/net/InetSocketAddress;");
+        let err = call(&mut vm, "java/net/InetSocketAddress", "<init>", "VLI", Some("(Ljava/lang/String;I)V"), false, &[null_host, 0, 80]).unwrap_err();
+        assert!(err.contains("IllegalArgumentException"), "{}", err);
+
+        let localhost_id = vm.heap.alloc_string("localhost");
+        let inet = call(&mut vm, "java/net/InetAddress", "getByName", "LL", None, true, &[localhost_id]).unwrap().unwrap() as u32;
+        let named = instance(&mut vm, "Ljava/net/InetSocketAddress;");
+        call(&mut vm, "java/net/InetSocketAddress", "<init>", "VLI", Some("(Ljava/net/InetAddress;I)V"), false, &[named, inet, 443]).unwrap();
+        let host_name = call(&mut vm, "java/net/InetSocketAddress", "getHostName", "L", None, false, &[named]).unwrap().unwrap();
+        assert_eq!(string_value(&vm, host_name).as_deref(), Some("localhost"));
+        let host_string = call(&mut vm, "java/net/InetSocketAddress", "getHostString", "L", None, false, &[named]).unwrap().unwrap();
+        assert_eq!(string_value(&vm, host_string).as_deref(), Some("127.0.0.1"));
+    }
+
+    #[test]
+    fn socket_options_and_close_state() {
+        let mut vm = Vm::new();
+        let server = instance(&mut vm, "Ljava/net/ServerSocket;");
+        call(&mut vm, "java/net/ServerSocket", "<init>", "VI", None, false, &[server, 0]).unwrap();
+        let port = call(&mut vm, "java/net/ServerSocket", "getLocalPort", "I", None, false, &[server]).unwrap().unwrap() as u32;
+        let local = call(&mut vm, "java/net/ServerSocket", "getLocalSocketAddress", "L", None, false, &[server]).unwrap().unwrap() as u32;
+        assert_ne!(call(&mut vm, "java/net/InetSocketAddress", "getAddress", "L", None, false, &[local]).unwrap().unwrap(), 0);
+
+        let socket = instance(&mut vm, "Ljava/net/Socket;");
+        call(&mut vm, "java/net/Socket", "<init>", "V", None, false, &[socket]).unwrap();
+        assert_eq!(call(&mut vm, "java/net/Socket", "getLocalPort", "I", None, false, &[socket]).unwrap(), Some(u32::MAX as u64));
+        assert!(call(&mut vm, "java/net/Socket", "getInputStream", "L", None, false, &[socket]).unwrap_err().contains("SocketException"));
+        call(&mut vm, "java/net/Socket", "setSoTimeout", "VI", None, false, &[socket, 123]).unwrap();
+        call(&mut vm, "java/net/Socket", "setTcpNoDelay", "VZ", None, false, &[socket, 1]).unwrap();
+        assert_eq!(call(&mut vm, "java/net/Socket", "getSoTimeout", "I", None, false, &[socket]).unwrap(), Some(123));
+        assert_eq!(call(&mut vm, "java/net/Socket", "getTcpNoDelay", "Z", None, false, &[socket]).unwrap(), Some(1));
+        assert!(call(&mut vm, "java/net/Socket", "connect", "VL", None, false, &[socket, 0]).unwrap_err().contains("IllegalArgumentException"));
+
+        let endpoint = instance(&mut vm, "Ljava/net/InetSocketAddress;");
+        let host_id = vm.heap.alloc_string("127.0.0.1");
+        call(&mut vm, "java/net/InetSocketAddress", "<init>", "VLI", None, false, &[endpoint, host_id, port]).unwrap();
+        call(&mut vm, "java/net/Socket", "connect", "VL", None, false, &[socket, endpoint]).unwrap();
+        assert_eq!(call(&mut vm, "java/net/Socket", "getSoTimeout", "I", None, false, &[socket]).unwrap(), Some(123));
+        assert_eq!(call(&mut vm, "java/net/Socket", "getTcpNoDelay", "Z", None, false, &[socket]).unwrap(), Some(1));
+        assert!(call(&mut vm, "java/net/Socket", "connect", "VL", None, false, &[socket, endpoint]).unwrap_err().contains("SocketException"));
+
+        let input = call(&mut vm, "java/net/Socket", "getInputStream", "L", None, false, &[socket]).unwrap().unwrap();
+        let input_again = call(&mut vm, "java/net/Socket", "getInputStream", "L", None, false, &[socket]).unwrap().unwrap();
+        assert_eq!(input, input_again);
+        let output = call(&mut vm, "java/net/Socket", "getOutputStream", "L", None, false, &[socket]).unwrap().unwrap() as u32;
+        let local_port = call(&mut vm, "java/net/Socket", "getLocalPort", "I", None, false, &[socket]).unwrap().unwrap();
+        assert_ne!(local_port, u32::MAX as u64);
+
+        call(&mut vm, "java/net/Socket", "close", "V", None, false, &[socket]).unwrap();
+        assert_eq!(call(&mut vm, "java/net/Socket", "isConnected", "Z", None, false, &[socket]).unwrap(), Some(1));
+        assert_eq!(call(&mut vm, "java/net/Socket", "isBound", "Z", None, false, &[socket]).unwrap(), Some(1));
+        assert_eq!(call(&mut vm, "java/net/Socket", "isClosed", "Z", None, false, &[socket]).unwrap(), Some(1));
+        assert_eq!(call(&mut vm, "java/net/Socket", "getLocalPort", "I", None, false, &[socket]).unwrap(), Some(local_port));
+        assert!(call(&mut vm, "java/net/Socket", "setSoTimeout", "VI", None, false, &[socket, 1]).unwrap_err().contains("SocketException"));
+        assert!(call(&mut vm, "java/net/Socket", "getTcpNoDelay", "Z", None, false, &[socket]).unwrap_err().contains("SocketException"));
+        assert!(call(&mut vm, "java/net/SocketOutputStream", "flush", "V", None, false, &[output]).unwrap_err().contains("IOException"));
+        assert!(call(&mut vm, "java/net/Socket", "getOutputStream", "L", None, false, &[socket]).unwrap_err().contains("SocketException"));
+
+        call(&mut vm, "java/net/ServerSocket", "close", "V", None, false, &[server]).unwrap();
+        assert_eq!(call(&mut vm, "java/net/ServerSocket", "isBound", "Z", None, false, &[server]).unwrap(), Some(1));
+        assert_eq!(call(&mut vm, "java/net/ServerSocket", "isClosed", "Z", None, false, &[server]).unwrap(), Some(1));
+    }
+
+    #[test]
+    fn uri_and_url_arm_semantics() {
+        let mut vm = Vm::new();
+        let opaque = make_uri(&mut vm, "mailto:someone@example.com?subject=hi");
+        assert_eq!(call(&mut vm, "java/net/URI", "getPath", "L", None, false, &[opaque]).unwrap(), Some(0));
+        assert_eq!(call(&mut vm, "java/net/URI", "getQuery", "L", None, false, &[opaque]).unwrap(), Some(0));
+        let scheme = call(&mut vm, "java/net/URI", "getScheme", "L", None, false, &[opaque]).unwrap().unwrap();
+        assert_eq!(string_value(&vm, scheme).as_deref(), Some("mailto"));
+
+        let relative = make_uri(&mut vm, "../a%20b?x=1");
+        let path = call(&mut vm, "java/net/URI", "getPath", "L", None, false, &[relative]).unwrap().unwrap();
+        assert_eq!(string_value(&vm, path).as_deref(), Some("../a b"));
+        assert!(call(&mut vm, "java/net/URI", "toURL", "L", None, false, &[relative]).unwrap_err().contains("IllegalArgumentException"));
+
+        let unknown = make_uri(&mut vm, "gopher://example.com/");
+        assert!(call(&mut vm, "java/net/URI", "toURL", "L", None, false, &[unknown]).unwrap_err().contains("MalformedURLException"));
+
+        let multi = instance(&mut vm, "Ljava/net/URI;");
+        let scheme_id = vm.heap.alloc_string("https");
+        let authority_id = vm.heap.alloc_string("example.com");
+        let path_id = vm.heap.alloc_string("/a b");
+        let query_id = vm.heap.alloc_string("x=1 2");
+        call(&mut vm, "java/net/URI", "<init>", "VLLLLL", None, false, &[multi, scheme_id, authority_id, path_id, query_id, 0]).unwrap();
+        let text = call(&mut vm, "java/net/URI", "toString", "L", None, false, &[multi]).unwrap().unwrap();
+        assert_eq!(string_value(&vm, text).as_deref(), Some("https://example.com/a%20b?x=1%202"));
+
+        let context = make_url(&mut vm, "http://example.com/a/b?old=1#old");
+        let resolved = instance(&mut vm, "Ljava/net/URL;");
+        let spec_id = vm.heap.alloc_string("../c?x=1#new");
+        call(&mut vm, "java/net/URL", "<init>", "VLL", None, false, &[resolved, context, spec_id]).unwrap();
+        let text = call(&mut vm, "java/net/URL", "toString", "L", None, false, &[resolved]).unwrap().unwrap();
+        assert_eq!(string_value(&vm, text).as_deref(), Some("http://example.com/c?x=1#new"));
+
+        let mailto = make_url(&mut vm, "MAILTO:someone@example.com#frag");
+        assert_eq!(call(&mut vm, "java/net/URL", "getAuthority", "L", None, false, &[mailto]).unwrap(), Some(0));
+        let protocol = call(&mut vm, "java/net/URL", "getProtocol", "L", None, false, &[mailto]).unwrap().unwrap();
+        assert_eq!(string_value(&vm, protocol).as_deref(), Some("mailto"));
+        let path = call(&mut vm, "java/net/URL", "getPath", "L", None, false, &[mailto]).unwrap().unwrap();
+        assert_eq!(string_value(&vm, path).as_deref(), Some("someone@example.com"));
+        let empty_path = make_url(&mut vm, "http://example.com");
+        let path = call(&mut vm, "java/net/URL", "getPath", "L", None, false, &[empty_path]).unwrap().unwrap();
+        assert_eq!(string_value(&vm, path).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn form_codec_arm_errors() {
+        let mut vm = Vm::new();
+        let text_id = vm.heap.alloc_string("caf\u{e9}");
+        let latin_id = vm.heap.alloc_string("ISO-8859-1");
+        let encoded = call(&mut vm, "java/net/URLEncoder", "encode", "LLL", None, true, &[text_id, latin_id]).unwrap().unwrap();
+        assert_eq!(string_value(&vm, encoded).as_deref(), Some("caf%E9"));
+
+        let bad_charset = vm.heap.alloc_string("no-such-charset");
+        assert!(call(&mut vm, "java/net/URLEncoder", "encode", "LLL", None, true, &[text_id, bad_charset]).unwrap_err().contains("UnsupportedEncodingException"));
+        assert!(call(&mut vm, "java/net/URLEncoder", "encode", "LLL", None, true, &[0, latin_id]).unwrap_err().contains("NullPointerException"));
+        let bad_escape = vm.heap.alloc_string("a%zz");
+        let utf8_id = vm.heap.alloc_string("UTF-8");
+        assert!(call(&mut vm, "java/net/URLDecoder", "decode", "LLL", None, true, &[bad_escape, utf8_id]).unwrap_err().contains("IllegalArgumentException"));
+    }
+
+    #[test]
+    fn http_connection_redirect_headers_and_state() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0u8; 1];
+                while !request.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).unwrap() == 0 {
+                        break;
+                    }
+
+                    request.push(byte[0]);
+                }
+
+                let request = String::from_utf8_lossy(&request).into_owned();
+                let response = if request.contains(" /missing ") {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\nnope"
+                } else if request.contains(" /redir ") {
+                    "HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\n\r\n"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Test: yes\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n"
+                };
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+
+        let mut vm = Vm::new();
+        let missing = make_url(&mut vm, &format!("http://127.0.0.1:{}/missing", port));
+        assert!(call(&mut vm, "java/net/URL", "openStream", "L", None, false, &[missing]).unwrap_err().contains("IOException"));
+
+        let url = make_url(&mut vm, &format!("http://127.0.0.1:{}/redir", port));
+        let conn = call(&mut vm, "java/net/URL", "openConnection", "L", None, false, &[url]).unwrap().unwrap() as u32;
+        let patch_id = vm.heap.alloc_string("PATCH");
+        assert!(call(&mut vm, "java/net/HttpURLConnection", "setRequestMethod", "VL", None, false, &[conn, patch_id]).unwrap_err().contains("ProtocolException"));
+        let lower_id = vm.heap.alloc_string("get");
+        assert!(call(&mut vm, "java/net/HttpURLConnection", "setRequestMethod", "VL", None, false, &[conn, lower_id]).unwrap_err().contains("ProtocolException"));
+
+        let status = call(&mut vm, "java/net/HttpURLConnection", "getHeaderField", "LI", Some("(I)Ljava/lang/String;"), false, &[conn, 0]).unwrap().unwrap();
+        assert_eq!(string_value(&vm, status).as_deref(), Some("HTTP/1.1 200 OK"));
+        let first = call(&mut vm, "java/net/HttpURLConnection", "getHeaderField", "LI", Some("(I)Ljava/lang/String;"), false, &[conn, 1]).unwrap().unwrap();
+        assert_eq!(string_value(&vm, first).as_deref(), Some("text/plain"));
+        assert_eq!(call(&mut vm, "java/net/HttpURLConnection", "getContentLength", "I", None, false, &[conn]).unwrap(), Some(u32::MAX as u64));
+        assert_eq!(call(&mut vm, "java/net/HttpURLConnection", "getContentLengthLong", "J", None, false, &[conn]).unwrap(), Some(u64::MAX));
+        let content_type = call(&mut vm, "java/net/HttpURLConnection", "getContentType", "L", None, false, &[conn]).unwrap().unwrap();
+        assert_eq!(string_value(&vm, content_type).as_deref(), Some("text/plain"));
+        let key_id = vm.heap.alloc_string("X-Test");
+        let value_id = vm.heap.alloc_string("late");
+        assert!(call(&mut vm, "java/net/HttpURLConnection", "setRequestProperty", "VLL", None, false, &[conn, key_id, value_id]).unwrap_err().contains("IllegalStateException"));
+        assert!(call(&mut vm, "java/net/HttpURLConnection", "setDoInput", "VZ", None, false, &[conn, 1]).unwrap_err().contains("IllegalStateException"));
+        let method_id = vm.heap.alloc_string("POST");
+        assert!(call(&mut vm, "java/net/HttpURLConnection", "setRequestMethod", "VL", None, false, &[conn, method_id]).unwrap_err().contains("ProtocolException"));
+
+        let final_url = make_url(&mut vm, &format!("http://127.0.0.1:{}/final", port));
+        let no_input = call(&mut vm, "java/net/URL", "openConnection", "L", None, false, &[final_url]).unwrap().unwrap() as u32;
+        call(&mut vm, "java/net/HttpURLConnection", "setDoInput", "VZ", None, false, &[no_input, 0]).unwrap();
+        assert!(call(&mut vm, "java/net/HttpURLConnection", "getInputStream", "L", None, false, &[no_input]).unwrap_err().contains("ProtocolException"));
+
+        let output_conn = call(&mut vm, "java/net/URL", "openConnection", "L", None, false, &[final_url]).unwrap().unwrap() as u32;
+        call(&mut vm, "java/net/HttpURLConnection", "setDoOutput", "VZ", None, false, &[output_conn, 1]).unwrap();
+        let method = call(&mut vm, "java/net/HttpURLConnection", "getRequestMethod", "L", None, false, &[output_conn]).unwrap().unwrap();
+        assert_eq!(string_value(&vm, method).as_deref(), Some("POST"));
+        call(&mut vm, "java/net/HttpURLConnection", "connect", "V", None, false, &[output_conn]).unwrap();
+        assert!(call(&mut vm, "java/net/HttpURLConnection", "getOutputStream", "L", None, false, &[output_conn]).unwrap_err().contains("ProtocolException"));
+
+        server.join().unwrap();
     }
 }
