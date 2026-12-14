@@ -4682,3 +4682,48 @@ fn sec_cipher_streaming_nist_vectors_and_state() {
     produced += sec_cipher_final(&mut vm, cipher, &[]).len();
     assert_eq!(produced, 1_000_016);
 }
+
+#[test]
+fn sec_keygenerator_generate_then_use_and_des_parity() {
+    let mut vm = Vm::new();
+
+    // Generated AES key actually encrypts and decrypts; algorithm name
+    // is canonical even when requested in lower case.
+    let kg = sec_get_instance(&mut vm, "javax/crypto/KeyGenerator", "aes").unwrap().unwrap() as u32;
+    let algo_id = invoke_native(&mut vm, "javax/crypto/KeyGenerator", "getAlgorithm", "L", None, false, &[kg]).unwrap().unwrap() as u32;
+    assert_eq!(vm.heap.get_string(algo_id), Some("AES"));
+    let key = invoke_native(&mut vm, "javax/crypto/KeyGenerator", "generateKey", "L", None, false, &[kg]).unwrap().unwrap() as u32;
+    let enc_id = invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "getEncoded", "L", None, false, &[key]).unwrap().unwrap() as u32;
+    let key_bytes = sec_read_bytes(&vm, enc_id);
+    assert!(matches!(key_bytes.len(), 16 | 24 | 32));
+
+    let cipher = sec_cipher_init(&mut vm, "AES/ECB/PKCS5Padding", 1, &key_bytes, None);
+    let ct = sec_cipher_final(&mut vm, cipher, b"generated key roundtrip");
+    let cipher = sec_cipher_init(&mut vm, "AES/ECB/PKCS5Padding", 2, &key_bytes, None);
+    assert_eq!(sec_cipher_final(&mut vm, cipher, &ct), b"generated key roundtrip".to_vec());
+
+    // Generated HMAC key actually MACs.
+    let kg = sec_get_instance(&mut vm, "javax/crypto/KeyGenerator", "HmacSHA256").unwrap().unwrap() as u32;
+    let key = invoke_native(&mut vm, "javax/crypto/KeyGenerator", "generateKey", "L", None, false, &[kg]).unwrap().unwrap() as u32;
+    let mac = sec_get_instance(&mut vm, "javax/crypto/Mac", "HmacSHA256").unwrap().unwrap() as u32;
+    invoke_native(&mut vm, "javax/crypto/Mac", "init", "V", None, false, &[mac, key]).unwrap();
+    sec_mac_update(&mut vm, mac, b"abc");
+    assert_eq!(sec_mac_finish(&mut vm, mac).len(), 32);
+
+    // DES/DESede keys have odd parity in every byte.
+    for (algo, len) in [("DES", 8usize), ("DESede", 24), ("ARCFOUR", 16), ("ChaCha20", 32), ("Blowfish", 16)] {
+        let kg = sec_get_instance(&mut vm, "javax/crypto/KeyGenerator", algo).unwrap().unwrap() as u32;
+        let key = invoke_native(&mut vm, "javax/crypto/KeyGenerator", "generateKey", "L", None, false, &[kg]).unwrap().unwrap() as u32;
+        let enc_id = invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "getEncoded", "L", None, false, &[key]).unwrap().unwrap() as u32;
+        let bytes = sec_read_bytes(&vm, enc_id);
+        assert_eq!(bytes.len(), len, "{algo} key length");
+        if algo == "DES" || algo == "DESede" {
+            assert!(bytes.iter().all(|b| b.count_ones() % 2 == 1), "{algo} odd parity: {bytes:02x?}");
+        }
+    }
+
+    // Invalid key size throws at init, not at generateKey.
+    let kg = sec_get_instance(&mut vm, "javax/crypto/KeyGenerator", "AES").unwrap().unwrap() as u32;
+    let err = invoke_native(&mut vm, "javax/crypto/KeyGenerator", "init", "V", Some("(I)V"), false, &[kg, 129]).unwrap_err();
+    assert!(err.contains("InvalidParameterException"), "{err}");
+}

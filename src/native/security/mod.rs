@@ -1921,11 +1921,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("javax/crypto/KeyGenerator", "getInstance") => {
-            let algo_id = ctx.arg(0);
-            let algo = ctx.vm.heap.get_string(algo_id).unwrap_or("").to_string();
-            if !is_supported_keygenerator_algo(&algo) {
-                return Some(Err(no_such_algorithm(&algo)));
-            }
+            let algo = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("").to_string();
+            let canonical = match keygenerator_canonical_algo(&algo) {
+                Some(canonical) => canonical,
+                None => return Some(Err(no_such_algorithm(&algo))),
+            };
+            let algo_id = ctx.vm.heap.alloc_string(canonical);
 
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("algorithm".to_string(), algo_id);
@@ -1946,6 +1947,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             if takes_keysize && ctx.args.len() >= 2 {
                 let keysize = ctx.arg(1);
+                // An invalid key size throws at init, not later at
+                // generateKey, matching the JDK.
+                let algo = instance_string_field(ctx.vm, this_id, "algorithm");
+                if let Err(e) = keygenerator_byte_count(&algo, keysize) {
+                    return Some(Err(e));
+                }
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                     fields.insert("keysize".to_string(), keysize);
                 }
@@ -1971,10 +1978,19 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Err(e) => return Some(Err(e)),
             };
 
-            let key_bytes = match crate::crypto::os_random_bytes(byte_count) {
+            let mut key_bytes = match crate::crypto::os_random_bytes(byte_count) {
                 Ok(b) => b,
                 Err(e) => return Some(Err(e)),
             };
+
+            // DES and DESede keys carry odd parity in the low bit of
+            // each byte; a generated key without it is not the key
+            // Java would have produced.
+            if algo.eq_ignore_ascii_case("DES") || algo.eq_ignore_ascii_case("DESede") {
+                for byte in key_bytes.iter_mut() {
+                    *byte = (*byte & 0xfe) | if (*byte & 0xfe).count_ones() % 2 == 0 { 1 } else { 0 };
+                }
+            }
 
             let key_arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
                 element_type: crate::vm::intern_class_name("B"),
@@ -1988,6 +2004,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields: spec_fields.into(),
             });
             Some(Ok(Some(spec_id as u64)))
+        }
+
+        ("javax/crypto/KeyGenerator", "getAlgorithm") => {
+            let this_id = ctx.this();
+            let algo_id = instance_field(ctx.vm, this_id, "algorithm");
+            Some(Ok(Some(algo_id as u64)))
         }
 
         ("javax/crypto/SecretKeyFactory", "getInstance") => {
@@ -2662,6 +2684,30 @@ fn is_supported_securerandom_algo(algo: &str) -> bool {
         algo.to_ascii_uppercase().as_str(),
         "SHA1PRNG" | "NATIVEPRNG" | "NATIVEPRNGBLOCKING" | "NATIVEPRNGNONBLOCKING" | "DRBG" | "WINDOWS-PRNG"
     )
+}
+
+// KeyGenerator deliberately generates for more algorithms than Cipher
+// can use: generation is real OS-random key material with correct
+// lengths and DES parity, and the encoded key is usable outside this
+// VM, while Cipher itself is AES-only and Mac is HMAC-only. That gap
+// is documented in COMPATIBILITY.md rather than narrowing generation
+// to fail where Java and Android both succeed.
+fn keygenerator_canonical_algo(algo: &str) -> Option<&'static str> {
+    match algo.to_ascii_uppercase().replace('-', "").as_str() {
+        "AES" => Some("AES"),
+        "DES" => Some("DES"),
+        "DESEDE" => Some("DESede"),
+        "ARCFOUR" => Some("ARCFOUR"),
+        "CHACHA20" => Some("ChaCha20"),
+        "BLOWFISH" => Some("Blowfish"),
+        "HMACMD5" => Some("HmacMD5"),
+        "HMACSHA1" => Some("HmacSHA1"),
+        "HMACSHA224" => Some("HmacSHA224"),
+        "HMACSHA256" => Some("HmacSHA256"),
+        "HMACSHA384" => Some("HmacSHA384"),
+        "HMACSHA512" => Some("HmacSHA512"),
+        _ => None,
+    }
 }
 
 fn is_supported_keygenerator_algo(algo: &str) -> bool {
