@@ -4,6 +4,7 @@ use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey};
 use rsa::pkcs1v15::{SigningKey, VerifyingKey};
 use rsa::signature::hazmat::{PrehashSigner, PrehashVerifier};
 use rsa::signature::{SignatureEncoding, Signer, Verifier};
+use rsa::traits::PublicKeyParts;
 use rsa::{RsaPrivateKey, RsaPublicKey};
 use sha2::{Sha256, Sha384, Sha512};
 
@@ -76,6 +77,13 @@ pub fn verify_rsa_pkcs1v15(pubkey_der: &[u8], data: &[u8], signature: &[u8], alg
         .or_else(|_| RsaPublicKey::from_pkcs1_der(pubkey_der))
         .map_err(|e| format!("java.security.InvalidKeyException: failed to parse RSA public key: {e}"))?;
 
+    // A signature whose length is not the modulus size is malformed
+    // and throws SignatureException in Java; only a well-formed
+    // mismatch returns false. The rsa crate accepts short signatures
+    // and would collapse that distinction into false.
+    if signature.len() != key.size() {
+        return Err("java.security.SignatureException: invalid signature length".to_string());
+    }
     let rsa_sig = rsa::pkcs1v15::Signature::try_from(signature)
         .map_err(|e| format!("java.security.SignatureException: invalid signature format: {e}"))?;
 
@@ -115,6 +123,13 @@ pub fn verify_rsa_pkcs1v15_digest(pubkey_der: &[u8], digest: &[u8], signature: &
         .or_else(|_| RsaPublicKey::from_pkcs1_der(pubkey_der))
         .map_err(|e| format!("java.security.InvalidKeyException: failed to parse RSA public key: {e}"))?;
 
+    // A signature whose length is not the modulus size is malformed
+    // and throws SignatureException in Java; only a well-formed
+    // mismatch returns false. The rsa crate accepts short signatures
+    // and would collapse that distinction into false.
+    if signature.len() != key.size() {
+        return Err("java.security.SignatureException: invalid signature length".to_string());
+    }
     let rsa_sig = rsa::pkcs1v15::Signature::try_from(signature)
         .map_err(|e| format!("java.security.SignatureException: invalid signature format: {e}"))?;
 
