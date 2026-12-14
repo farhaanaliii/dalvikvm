@@ -57,20 +57,6 @@ fn rsa_signature_alg(alg: &str) -> Result<&'static str, String> {
     }
 }
 
-pub fn sign_rsa_pkcs1v15(key_der: &[u8], data: &[u8], alg: &str) -> Result<Vec<u8>, String> {
-    let digest = rsa_signature_alg(alg)?;
-    let key = RsaPrivateKey::from_pkcs8_der(key_der)
-        .or_else(|_| RsaPrivateKey::from_pkcs1_der(key_der))
-        .map_err(|e| format!("java.security.InvalidKeyException: failed to parse RSA private key: {e}"))?;
-
-    match digest {
-        "SHA1" => Ok(SigningKey::<sha1::Sha1>::new(key).sign(data).to_vec()),
-        "SHA384" => Ok(SigningKey::<Sha384>::new(key).sign(data).to_vec()),
-        "SHA512" => Ok(SigningKey::<Sha512>::new(key).sign(data).to_vec()),
-        _ => Ok(SigningKey::<Sha256>::new(key).sign(data).to_vec()),
-    }
-}
-
 pub fn verify_rsa_pkcs1v15(pubkey_der: &[u8], data: &[u8], signature: &[u8], alg: &str) -> Result<bool, String> {
     let digest = rsa_signature_alg(alg)?;
     let key = RsaPublicKey::from_public_key_der(pubkey_der)
@@ -141,10 +127,6 @@ pub fn verify_rsa_pkcs1v15_digest(pubkey_der: &[u8], digest: &[u8], signature: &
     };
 
     Ok(verified)
-}
-
-pub fn sign_rsa_pkcs1v15_sha256(key_der: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
-    sign_rsa_pkcs1v15(key_der, data, "SHA256withRSA")
 }
 
 pub struct X509CertInfo {
@@ -284,13 +266,6 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
         class_name: crate::vm::intern_class_name("Ljava/security/cert/X509Certificate;"),
         fields: fields.into(),
     })
-}
-
-pub fn alloc_x509_from_stream(vm: &mut Vm, stream_id: u32) -> u32 {
-    let raw = read_all_stream_bytes(vm, stream_id);
-    let info = parse_x509_cert(&raw);
-
-    alloc_x509_certificate(vm, info.as_ref())
 }
 
 fn der_element(bytes: &[u8], off: usize, limit: usize) -> Option<(u8, usize, usize)> {
