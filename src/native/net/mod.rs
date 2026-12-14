@@ -183,6 +183,7 @@ fn validate_timeout(timeout: i32) -> Result<u32, String> {
 const DEFAULT_BACKLOG: i32 = 50;
 const DEFAULT_CHUNK_LENGTH: i32 = 1024;
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn normalize_backlog(backlog: i32) -> i32 {
     if backlog <= 0 {
         DEFAULT_BACKLOG

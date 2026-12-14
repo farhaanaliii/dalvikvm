@@ -2269,10 +2269,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 match (src_real, dst_real) {
                     (Some(a), Some(b)) => a == b,
                     _ => {
-                        use std::os::unix::fs::MetadataExt as _;
-                        match std::fs::symlink_metadata(effective_path(&dst)) {
-                            Ok(dst_link) => src_link.dev() == dst_link.dev() && src_link.ino() == dst_link.ino(),
-                            Err(_) => false,
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::MetadataExt as _;
+                            match std::fs::symlink_metadata(effective_path(&dst)) {
+                                Ok(dst_link) => src_link.dev() == dst_link.dev() && src_link.ino() == dst_link.ino(),
+                                Err(_) => false,
+                            }
+                        }
+                        #[cfg(not(unix))]
+                        {
+                            false
                         }
                     }
                 }
@@ -2327,7 +2334,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     }
                 }
 
-                return match std::os::unix::fs::symlink(&target, effective_path(&dst)) {
+                #[cfg(unix)]
+                let link_result = std::os::unix::fs::symlink(&target, effective_path(&dst));
+                #[cfg(windows)]
+                let link_result = if std::fs::metadata(effective_path(&src)).is_ok_and(|m| m.is_dir()) {
+                    std::os::windows::fs::symlink_dir(&target, effective_path(&dst))
+                } else {
+                    std::os::windows::fs::symlink_file(&target, effective_path(&dst))
+                };
+                return match link_result {
                     Ok(()) => Some(Ok(Some(dst_id as u64))),
                     Err(e) => Some(Err(map_fs_error(&dst, &e))),
                 };

@@ -141,6 +141,7 @@ fn file_uri_string(absolute: &str, is_dir: bool) -> String {
     out
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn permission_allows(mode: u32, file_uid: u32, file_gid: u32, uid: u32, gid: u32, write: bool) -> bool {
     let shift = if uid == file_uid {
         6
@@ -154,6 +155,7 @@ fn permission_allows(mode: u32, file_uid: u32, file_gid: u32, uid: u32, gid: u32
     mode & (bit << shift) != 0
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn effective_ids() -> (Option<u32>, Option<u32>) {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let mut uid = None;
