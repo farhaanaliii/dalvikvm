@@ -1,5 +1,6 @@
 use crate::interp::invoke_instance_method;
-use crate::vm::{ConditionOutcome, DalvikObject};
+use crate::native::direct::{check_receiver, ATOMIC_REFERENCE_RECEIVERS};
+use crate::vm::{ConditionOutcome, DalvikObject, Vm};
 
 use super::super::context::NativeContext;
 
@@ -544,7 +545,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/concurrent/atomic/AtomicReference", "compareAndSet")
         | ("java/util/concurrent/atomic/AtomicReference", "weakCompareAndSet") => {
-            Some(super::super::direct::atomic_reference_compare_and_set(ctx.vm, ctx.args))
+            Some(atomic_reference_compare_and_set(ctx.vm, ctx.args))
         }
 
         ("java/util/concurrent/Executors", "newWorkStealingPool")
@@ -1190,4 +1191,59 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         _ => None,
     }
+}
+
+// Direct-dispatch bodies: the generic arm and the direct table
+// both call these, so there is one implementation per method.
+
+pub(crate) fn atomic_reference_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let val = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.value_field(),
+        _ => 0,
+    };
+
+    Ok(Some(val as u64))
+}
+
+pub(crate) fn atomic_reference_set(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, this_id, ATOMIC_REFERENCE_RECEIVERS)?;
+    let val = args.get(1).copied().unwrap_or(0);
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        match fields.get_mut("value") { Some(v) => *v = val, None => { fields.insert("value".to_string(), val); } }
+    }
+
+    Ok(None)
+}
+
+pub(crate) fn atomic_reference_get_and_set(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, this_id, ATOMIC_REFERENCE_RECEIVERS)?;
+    let val = args.get(1).copied().unwrap_or(0);
+    let mut old = 0;
+
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        old = fields.value_field();
+        match fields.get_mut("value") { Some(v) => *v = val, None => { fields.insert("value".to_string(), val); } }
+    }
+
+    Ok(Some(old as u64))
+}
+
+pub(crate) fn atomic_reference_compare_and_set(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, this_id, ATOMIC_REFERENCE_RECEIVERS)?;
+    let expect = args.get(1).copied().unwrap_or(0);
+    let update = args.get(2).copied().unwrap_or(0);
+    let mut swapped = false;
+
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        if fields.value_field() == expect {
+            match fields.get_mut("value") { Some(v) => *v = update, None => { fields.insert("value".to_string(), update); } }
+            swapped = true;
+        }
+    }
+
+    Ok(Some(if swapped { 1 } else { 0 }))
 }

@@ -95,7 +95,8 @@ src/native.rs        native dispatch routing by class-name prefix
 src/native/          class-library natives, split by Java package:
   common.rs          shared helpers, object equality/hashing
   context.rs         NativeContext: argument access, return helpers
-  direct.rs          DirectNative: hot natives dispatched without a frame
+  direct.rs          DirectNative table: hot natives dispatched without a frame;
+                     bodies live in the package modules below
   lang/              java.lang: string, primitives, reflect, annotation;
                      registry.rs is the known-native-class table that
                      gates Class.forName
@@ -310,12 +311,17 @@ DirectNative shortcut for hot calls.
   the `u64`), `Ok(None)` for void, `Err(String)` for a thrown Java
   exception. Use the `ok_val` / `ok_void` / `ok_bool` / `ok_string`
   helpers instead of hand-rolling.
-- DirectNative (`src/native/direct.rs`) dispatches hot methods
-  (`System.arraycopy`, `Math.*`, `Object.*`, `StringBuilder.append`,
-  enum helpers, and similar) without building a call frame. A
-  DirectNative entry must be behaviorally identical to the general native
-  path, including bounds checks and exception types. If it cannot be,
-  it does not belong in DirectNative.
+- DirectNative (`src/native/direct.rs`) is a dispatch table only: it
+  points hot methods (`System.arraycopy`, `Math.*`, `Object.*`,
+  `StringBuilder.append`, enum helpers, and similar) at bodies in
+  their package modules, dispatched without building a call frame.
+  There is one body per method with a plain name; the generic native
+  arm delegates to it or generic exact-signature dispatch runs it, so
+  the two entries cannot drift. Table entries carry their real
+  static-ness and forged static/instance references are rejected at
+  bake time. A DirectNative entry must be behaviorally identical to
+  the general native path, including bounds checks and exception
+  types. If it cannot be, it does not belong in DirectNative.
 - Unimplemented natives are tracked and reported
   (`report_unimplemented_native`, `UnimplementedNativeInfo`), deduplicated
   so a hot missing method does not flood output. Never silence that
@@ -446,9 +452,10 @@ report names it. The full path, using the existing `Math.min` arm in
    `None` means "not handled here" and falls through to the
    unimplemented report; never return `None` for a method you claim to
    implement.
-4. Decide DirectNative separately. Only add a `src/native/direct.rs` entry
-   if the method is hot and the fast path is behaviorally identical,
-   exceptions included. Most new natives do not need one.
+4. Decide DirectNative separately. Only add a `src/native/direct.rs` table
+   entry, pointing at the package-module body from step 2, if the
+   method is hot. Never write a second body for the direct entry.
+   Most new natives do not need one.
 5. Update `COMPATIBILITY.md` in the same commit if the implemented
    surface changed.
 6. Prove it with a behavior fixture (below) that prints the result,

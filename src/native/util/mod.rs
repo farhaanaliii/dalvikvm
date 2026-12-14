@@ -4,7 +4,8 @@ pub mod zip;
 
 use crate::interp::invoke_instance_method;
 use crate::native::invoke_native;
-use crate::vm::{ArrayData, DalvikObject, NativeResource, Vm};
+use super::direct::{check_receiver, is_unmodifiable_receiver, resolve_view_id, ARRAY_LIST_RECEIVERS, BIT_SET_RECEIVERS, DEQUE_RECEIVERS, LIST_RECEIVERS, MAP_RECEIVERS, SET_RECEIVERS};
+use crate::vm::{ArrayData, CollState, DalvikObject, InstanceFields, NativeResource, Vm};
 use super::common::{coll_equals, coll_hash, get_file_path, objects_equal};
 use super::context::NativeContext;
 use crate::native::common::clean_class_name;
@@ -6487,27 +6488,27 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         }
 
         ("java/util/Iterator", "hasNext") | ("java/util/ListIterator", "hasNext") => {
-            Some(super::direct::iterator_has_next(ctx.vm, &[ctx.this()]))
+            Some(iterator_has_next(ctx.vm, &[ctx.this()]))
         }
 
         ("java/util/Iterator", "next") | ("java/util/ListIterator", "next") => {
-            Some(super::direct::iterator_next(ctx.vm, &[ctx.this()]))
+            Some(iterator_next(ctx.vm, &[ctx.this()]))
         }
 
         ("java/util/Iterator", "hasPrevious") | ("java/util/ListIterator", "hasPrevious") => {
-            Some(super::direct::iterator_has_previous(ctx.vm, &[ctx.this()]))
+            Some(iterator_has_previous(ctx.vm, &[ctx.this()]))
         }
 
         ("java/util/Iterator", "previous") | ("java/util/ListIterator", "previous") => {
-            Some(super::direct::iterator_previous(ctx.vm, &[ctx.this()]))
+            Some(iterator_previous(ctx.vm, &[ctx.this()]))
         }
 
         ("java/util/Iterator", "previousIndex") | ("java/util/ListIterator", "previousIndex") => {
-            Some(super::direct::iterator_previous_index(ctx.vm, &[ctx.this()]))
+            Some(iterator_previous_index(ctx.vm, &[ctx.this()]))
         }
 
         ("java/util/Iterator", "nextIndex") | ("java/util/ListIterator", "nextIndex") => {
-            Some(super::direct::iterator_next_index(ctx.vm, &[ctx.this()]))
+            Some(iterator_next_index(ctx.vm, &[ctx.this()]))
         }
 
         ("java/util/Iterator", "set") | ("java/util/ListIterator", "set") => {
@@ -9483,7 +9484,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/util/Objects", "requireNonNull") => {
             if ctx.sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") || (ctx.sig.is_none() && ctx.args.len() == 1) {
-                return Some(super::direct::objects_require_non_null(ctx.vm, ctx.args));
+                return Some(objects_require_non_null(ctx.vm, ctx.args));
             }
 
             let obj_id = ctx.arg(0);
@@ -9567,7 +9568,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/util/Arrays", "hashCode") | ("java/util/Arrays", "deepHashCode") => {
             if ctx.method == "hashCode" && matches!(ctx.sig, None | Some("([Ljava/lang/Object;)I") | Some("([Z)I") | Some("([B)I") | Some("([C)I") | Some("([S)I") | Some("([I)I") | Some("([J)I") | Some("([F)I") | Some("([D)I")) {
-                return Some(super::direct::arrays_hash_code(ctx.vm, ctx.args));
+                return Some(arrays_hash_code(ctx.vm, ctx.args));
             }
 
             let arr_id = ctx.this();
@@ -10117,4 +10118,597 @@ pub fn enum_constants(vm: &mut Vm, class_id: u32) -> Result<Vec<u32>, String> {
     });
 
     Ok(constants)
+}
+
+// Direct-dispatch bodies: the generic arm and the direct table
+// both call these, so there is one implementation per method.
+
+pub(crate) fn iterator_state(vm: &Vm, this_id: u32) -> Option<(Option<u32>, u32, u32)> {
+    match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => Some(fields.iterator_state()),
+        _ => None,
+    }
+}
+
+pub(crate) fn iterator_has_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let Some((delegate, target_id, cursor)) = iterator_state(vm, this_id) else {
+        return Ok(Some(0));
+    };
+
+    if let Some(delegate) = delegate {
+        return Ok(Some(crate::interp::invoke_instance_method(vm, delegate, "hasNext", &[])?));
+    }
+
+    let size = vm.heap.coll_len(target_id).unwrap_or(0) as u32;
+
+    Ok(Some(if cursor < size { 1 } else { 0 }))
+}
+
+pub(crate) fn iterator_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let Some((delegate, target_id, cursor)) = iterator_state(vm, this_id) else {
+        return Err("java.util.NoSuchElementException".to_string());
+    };
+
+    if let Some(delegate) = delegate {
+        let val = crate::interp::invoke_instance_method(vm, delegate, "next", &[])?;
+        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+            fields.set_iterator_cursor(cursor + 1, cursor);
+        }
+
+        return Ok(Some(val));
+    }
+
+    if cursor as usize >= vm.heap.coll_len(target_id).unwrap_or(0) {
+        return Err("java.util.NoSuchElementException".to_string());
+    }
+
+    let val = vm.heap.coll_get(target_id, cursor as usize).unwrap_or(0);
+
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        fields.set_iterator_cursor(cursor + 1, cursor);
+    }
+
+    Ok(Some(val as u64))
+}
+
+pub(crate) fn iterator_has_previous(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+
+    let cursor = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.iterator_state().2,
+        _ => return Ok(Some(0)),
+    };
+
+    Ok(Some(if cursor > 0 { 1 } else { 0 }))
+}
+
+pub(crate) fn iterator_previous(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+
+    let (_, target_id, cursor) = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.iterator_state(),
+        _ => return Err("java.util.NoSuchElementException".to_string()),
+    };
+
+    if cursor == 0 {
+        return Err("java.util.NoSuchElementException".to_string());
+    }
+
+    let prev_idx = cursor - 1;
+
+    if (prev_idx as usize) < vm.heap.coll_len(target_id).unwrap_or(0) {
+        let val = vm.heap.coll_get(target_id, prev_idx as usize).unwrap_or(0);
+        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+            fields.set_iterator_cursor(prev_idx, prev_idx);
+        }
+
+        return Ok(Some(val as u64));
+    }
+
+    Err("java.util.NoSuchElementException".to_string())
+}
+
+pub(crate) fn iterator_previous_index(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+
+    match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => {
+            let cursor = fields.iterator_state().2 as i32;
+
+            Ok(Some((cursor - 1) as u32 as u64))
+        }
+        _ => Ok(Some((-1i32) as u32 as u64)),
+    }
+}
+
+pub(crate) fn iterator_next_index(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+
+    match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.iterator_state().2 as u64)),
+        _ => Ok(Some(0)),
+    }
+}
+
+pub(crate) fn collection_iterator(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let raw_id = args.first().copied().unwrap_or(0);
+    let this_id = resolve_view_id(vm, raw_id);
+    let start_cursor = if args.len() > 1 { args[1] } else { 0 };
+
+    let backed = vm.heap.coll_is_backed(this_id) || matches!(vm.heap.get(this_id), Some(DalvikObject::Array { .. }));
+
+    if !backed {
+        let class_name = match vm.heap.get(raw_id) {
+            Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+            _ => return Ok(Some(0)),
+        };
+
+        let clean = crate::native::common::clean_class_name(&class_name).to_string();
+        let sig = if args.len() > 1 { "(I)Ljava/util/ListIterator;" } else { "()Ljava/util/Iterator;" };
+
+        return crate::native::invoke_native(vm, &clean, if args.len() > 1 { "listIterator" } else { "iterator" }, "", Some(sig), false, args);
+    }
+
+    let unmodifiable = match vm.heap.get(raw_id) {
+        Some(DalvikObject::Instance { class_name, fields, .. }) => fields.view_unmodifiable() || class_name.contains("$Unmodifiable"),
+        _ => false,
+    };
+
+    if unmodifiable && start_cursor == 0 && vm.heap.coll_len(this_id) == Some(0) {
+        return Ok(Some(vm.heap.empty_iterator() as u64));
+    }
+
+    let id = vm.heap.alloc_with_class_id(DalvikObject::Instance {
+        class_name: crate::vm::iterator_class_name(),
+        fields: InstanceFields::iterator(this_id, start_cursor, 0, unmodifiable),
+    }, crate::vm::iterator_class_id());
+
+    Ok(Some(id as u64))
+}
+
+pub(crate) fn bit_set_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    if (args.get(1).copied().unwrap_or(0) as i32) < 0 {
+        return Err("java.lang.IndexOutOfBoundsException".to_string());
+    }
+
+    let bit_idx = args.get(1).copied().unwrap_or(0) as usize;
+    let word_idx = bit_idx / 32;
+    let bit_off = bit_idx % 32;
+
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+        let mut buf = [0u8; 16];
+        let key = {
+            use std::io::Write;
+            let mut cursor_buf = std::io::Cursor::new(&mut buf[..]);
+            let _ = write!(cursor_buf, "word_{}", word_idx);
+            let len = cursor_buf.position() as usize;
+
+            std::str::from_utf8(&buf[..len]).unwrap_or("")
+        };
+
+        let word = fields.get(key).copied().unwrap_or(0);
+
+        return Ok(Some(((word >> bit_off) & 1) as u64));
+    }
+
+    Ok(Some(0))
+}
+
+pub(crate) fn unmodifiable_list(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let src = args.first().copied().unwrap_or(0);
+    if !matches!(vm.heap.get(src), Some(DalvikObject::Instance { .. })) {
+        return Ok(Some(src as u64));
+    }
+
+    let id = vm.heap.alloc_with_class_id(DalvikObject::Instance {
+        class_name: crate::vm::unmodifiable_list_class_name(),
+        fields: crate::vm::InstanceFields::view(src, true),
+    }, crate::vm::unmodifiable_list_class_id());
+    vm.heap.set_object_flag(id, 4);
+
+    Ok(Some(id as u64))
+}
+
+pub(crate) fn backing_is_native_list(vm: &Vm, backing_id: u32) -> bool {
+    vm.heap.coll_is_backed(backing_id)
+}
+
+pub(crate) fn unmodifiable_list_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let backing_id = resolve_view_id(vm, this_id);
+    if backing_is_native_list(vm, backing_id) {
+        return array_list_size(vm, args);
+    }
+
+    if backing_id == this_id {
+        return Ok(Some(0));
+    }
+
+    Ok(Some(crate::interp::invoke_instance_method(vm, backing_id, "size", &[])?))
+}
+
+pub(crate) fn unmodifiable_list_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(if unmodifiable_list_size(vm, args)? == Some(0) { 1 } else { 0 }))
+}
+
+pub(crate) fn unmodifiable_list_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let backing_id = resolve_view_id(vm, this_id);
+    if backing_is_native_list(vm, backing_id) {
+        return array_list_get(vm, args);
+    }
+
+    if backing_id == this_id {
+        return Err("java.lang.IndexOutOfBoundsException".to_string());
+    }
+
+    let idx = args.get(1).copied().unwrap_or(0);
+
+    Ok(Some(crate::interp::invoke_instance_method(vm, backing_id, "get", &[idx])?))
+}
+
+pub(crate) fn array_list_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    if vm.heap.coll_is_set(this_id) {
+        return Ok(Some(vm.set_size(this_id) as u64));
+    }
+
+    Ok(Some(vm.heap.coll_len(this_id).unwrap_or(0) as u64))
+}
+
+pub(crate) fn array_list_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(if array_list_size(vm, args)? == Some(0) { 1 } else { 0 }))
+}
+
+pub(crate) fn array_list_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    let idx = args.get(1).copied().unwrap_or(0);
+    if let Some(size) = vm.heap.coll_len(this_id) {
+        if idx as usize >= size {
+            return Err(format!("java.lang.IndexOutOfBoundsException: Index {} out of bounds for length {}", idx, size));
+        }
+
+        return Ok(Some(vm.heap.coll_get(this_id, idx as usize).unwrap_or(0) as u64));
+    }
+
+    Ok(Some(0))
+}
+
+pub(crate) fn hash_map_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    Ok(Some(vm.map_size(this_id) as u64))
+}
+
+pub(crate) fn hash_map_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(if hash_map_size(vm, args)? == Some(0) { 1 } else { 0 }))
+}
+
+pub(crate) fn hash_map_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    let key_id = args.get(1).copied().unwrap_or(0);
+
+    Ok(Some(vm.map_get(this_id, key_id).unwrap_or(0) as u64))
+}
+
+pub(crate) fn hash_map_contains_key(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    let key_id = args.get(1).copied().unwrap_or(0);
+
+    Ok(Some(if vm.map_contains_key(this_id, key_id) { 1 } else { 0 }))
+}
+
+pub(crate) fn hash_set_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    Ok(Some(vm.set_size(this_id) as u64))
+}
+
+pub(crate) fn hash_set_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(if hash_set_size(vm, args)? == Some(0) { 1 } else { 0 }))
+}
+
+pub(crate) fn hash_set_contains(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    let elem_id = args.get(1).copied().unwrap_or(0);
+
+    Ok(Some(if vm.set_contains(this_id, elem_id) { 1 } else { 0 }))
+}
+
+pub(crate) fn map_get_raw(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let key_id = args.get(1).copied().unwrap_or(0);
+
+    Ok(Some(vm.map_get(this_id, key_id).unwrap_or(0) as u64))
+}
+
+pub(crate) fn map_get_or_default(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let key_id = args.get(1).copied().unwrap_or(0);
+    let default_val = args.get(2).copied().unwrap_or(0);
+
+    Ok(Some(vm.map_get(this_id, key_id).unwrap_or(default_val) as u64))
+}
+
+pub(crate) fn map_put(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, this_id, MAP_RECEIVERS)?;
+    if is_unmodifiable_receiver(vm, this_id) {
+        return Err("java.lang.UnsupportedOperationException".to_string());
+    }
+
+    let key_id = args.get(1).copied().unwrap_or(0);
+    let val_id = args.get(2).copied().unwrap_or(0);
+
+    Ok(Some(vm.map_put(this_id, key_id, val_id).unwrap_or(0) as u64))
+}
+
+pub(crate) fn hash_set_add(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, this_id, SET_RECEIVERS)?;
+    if is_unmodifiable_receiver(vm, this_id) {
+        return Err("java.lang.UnsupportedOperationException".to_string());
+    }
+
+    let elem_id = args.get(1).copied().unwrap_or(0);
+    Ok(Some(if vm.set_add(this_id, elem_id) { 1 } else { 0 }))
+}
+
+pub(crate) fn hash_set_remove(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, this_id, SET_RECEIVERS)?;
+    if is_unmodifiable_receiver(vm, this_id) {
+        return Err("java.lang.UnsupportedOperationException".to_string());
+    }
+
+    let elem_id = args.get(1).copied().unwrap_or(0);
+
+    Ok(Some(if vm.set_remove(this_id, elem_id) { 1 } else { 0 }))
+}
+
+pub(crate) fn list_append(vm: &mut Vm, this_id: u32, item_id: u32) {
+    if let Some(coll) = vm.heap.ensure_coll(this_id, crate::vm::CollKind::List) {
+        coll.elems.push(item_id);
+    }
+}
+
+pub(crate) fn array_list_add(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, this_id, ARRAY_LIST_RECEIVERS)?;
+    if is_unmodifiable_receiver(vm, this_id) {
+        return Err("java.lang.UnsupportedOperationException".to_string());
+    }
+
+    list_append(vm, this_id, args.get(1).copied().unwrap_or(0));
+    Ok(Some(1))
+}
+
+pub(crate) fn list_add(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
+    list_append(vm, this_id, args.get(1).copied().unwrap_or(0));
+
+    Ok(Some(1))
+}
+
+pub(crate) fn list_add_last(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
+    list_append(vm, this_id, args.get(1).copied().unwrap_or(0));
+
+    Ok(None)
+}
+
+pub(crate) fn list_remove_last(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
+    if let Some(coll) = vm.heap.coll_mut(this_id) {
+        return Ok(Some(coll.elems.pop().unwrap_or(0) as u64));
+    }
+
+    Ok(Some(0))
+}
+
+pub(crate) fn list_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, this_id, LIST_RECEIVERS)?;
+    if is_unmodifiable_receiver(vm, this_id) {
+        return Err("java.lang.UnsupportedOperationException".to_string());
+    }
+    if let Some(coll) = vm.heap.ensure_coll(this_id, crate::vm::CollKind::List) {
+        coll.elems.clear();
+    }
+
+    Ok(None)
+}
+
+pub(crate) fn map_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, this_id, MAP_RECEIVERS)?;
+    vm.ensure_map(this_id);
+
+    Ok(None)
+}
+
+pub(crate) fn arrays_as_list(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let arr_id = args.first().copied().unwrap_or(0);
+    let mut fields = InstanceFields::default();
+    if let Some(DalvikObject::Array { data: ArrayData::Object(obj_ids), .. }) = vm.heap.get(arr_id) {
+        let elems = obj_ids.clone();
+        fields.extra.insert("_unmodifiable".to_string(), 1);
+        fields.coll = Some(Box::new(CollState { elems, ..CollState::default() }));
+    }
+
+    let id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
+        fields,
+    });
+
+    Ok(Some(id as u64))
+}
+
+pub(crate) fn new_set_from_map(vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
+    let id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name("Ljava/util/HashSet;"),
+        fields: InstanceFields::default(),
+    });
+
+    Ok(Some(id as u64))
+}
+
+pub(crate) fn entry_get_key(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.entry_parts().0 as u64)),
+        _ => Ok(Some(0)),
+    }
+}
+
+pub(crate) fn entry_get_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.value_field() as u64)),
+        _ => Ok(Some(0)),
+    }
+}
+
+pub(crate) fn map_remove(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, this_id, MAP_RECEIVERS)?;
+    if is_unmodifiable_receiver(vm, this_id) {
+        return Err("java.lang.UnsupportedOperationException".to_string());
+    }
+
+    let key_id = args.get(1).copied().unwrap_or(0);
+    Ok(Some(vm.map_remove(this_id, key_id).unwrap_or(0) as u64))
+}
+
+pub(crate) fn noop_init(_vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(None)
+}
+
+pub(crate) fn empty_list(vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(vm.get_static_field("Ljava/util/Collections;", "EMPTY_LIST")))
+}
+
+pub(crate) fn empty_set(vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(vm.get_static_field("Ljava/util/Collections;", "EMPTY_SET")))
+}
+
+pub(crate) fn empty_map(vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(vm.get_static_field("Ljava/util/Collections;", "EMPTY_MAP")))
+}
+
+pub(crate) fn bit_set_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, this_id, BIT_SET_RECEIVERS)?;
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        match fields.extra.get_mut("_words_len") { Some(v) => *v = 0, None => { fields.extra.insert("_words_len".to_string(), 0); } }
+    }
+
+    Ok(None)
+}
+
+pub(crate) fn list_clear(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, this_id, LIST_RECEIVERS)?;
+    if is_unmodifiable_receiver(vm, this_id) {
+        return Err("java.lang.UnsupportedOperationException".to_string());
+    }
+
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        fields.clear();
+    }
+
+    Ok(None)
+}
+
+pub(crate) fn list_remove_first(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        if let Some(coll) = fields.coll.as_mut() {
+            if !coll.elems.is_empty() {
+                return Ok(Some(coll.elems.remove(0) as u64));
+            }
+        }
+    }
+
+    Ok(Some(0))
+}
+
+pub(crate) fn set_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, this_id, SET_RECEIVERS)?;
+    if is_unmodifiable_receiver(vm, this_id) {
+        return Err("java.lang.UnsupportedOperationException".to_string());
+    }
+    if let Some(coll) = vm.heap.ensure_coll(this_id, crate::vm::CollKind::List) {
+        coll.elems.clear();
+    }
+    Ok(None)
+}
+
+pub(crate) fn objects_is_null(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(if args.first().copied().unwrap_or(0) == 0 { 1 } else { 0 }))
+}
+
+pub(crate) fn objects_non_null(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(if args.first().copied().unwrap_or(0) != 0 { 1 } else { 0 }))
+}
+
+pub(crate) fn objects_require_non_null(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let obj = args.first().copied().unwrap_or(0);
+    if obj == 0 {
+        return Err("java.lang.NullPointerException: ".to_string());
+    }
+
+    Ok(Some(obj as u64))
+}
+
+pub(crate) fn objects_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = args.first().copied().unwrap_or(0);
+    let b = args.get(1).copied().unwrap_or(0);
+
+    Ok(Some(if crate::native::common::objects_equal(vm, a, b) { 1 } else { 0 }))
+}
+
+pub(crate) fn objects_hash_code(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let obj = args.first().copied().unwrap_or(0);
+    let h = if obj == 0 { 0 } else { crate::native::common::object_hash(vm, obj) };
+
+    Ok(Some(h as u64))
+}
+
+pub(crate) fn arrays_hash_code(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let arr_id = args.first().copied().unwrap_or(0);
+    if arr_id == 0 {
+        return Ok(Some(0));
+    }
+
+    let hash = match vm.heap.get(arr_id) {
+        Some(DalvikObject::Array { data, .. }) => match data {
+            ArrayData::Byte(b) => b.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v as i32)),
+            ArrayData::Char(c) => c.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v as i32)),
+            ArrayData::Short(s) => s.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v as i32)),
+            ArrayData::Int(ints) => ints.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v)),
+            ArrayData::Long(l) => l.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add((v ^ ((v as u64 >> 32) as i64)) as i32)),
+            ArrayData::Boolean(bools) => bools.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(if v != 0 { 1231 } else { 1237 })),
+            ArrayData::Float(f) => f.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v.to_bits() as i32)),
+            ArrayData::Double(d) => d.iter().fold(1i32, |r, &v| { let bits = v.to_bits(); r.wrapping_mul(31).wrapping_add((bits ^ (bits >> 32)) as i32) }),
+            ArrayData::Object(objs) => objs.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(crate::native::common::object_hash(vm, v) as i32)),
+        },
+        _ => 0,
+    };
+
+    Ok(Some(hash as u32 as u64))
+}
+
+pub(crate) fn arrays_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a_id = args.first().copied().unwrap_or(0);
+    let b_id = args.get(1).copied().unwrap_or(0);
+    let eq = crate::native::common::arrays_equal(vm, a_id, b_id);
+
+    Ok(Some(if eq { 1 } else { 0 }))
 }
