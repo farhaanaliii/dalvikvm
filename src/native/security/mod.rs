@@ -1016,7 +1016,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let mut input: Vec<u8> = Vec::new();
             if ctx.args.len() == 2 {
-                let arr_id = ctx.args[1];
+                let arr_id = ctx.arg(1);
                 match ctx.vm.heap.get(arr_id) {
                     Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) => {
                         input = to_u8_vec(bytes);
@@ -1149,7 +1149,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/security/SecureRandom", "<init>") => {
             let this_id = ctx.this();
             let algo_id = ctx.vm.heap.alloc_string("SHA1PRNG");
-            let seed_bytes = if ctx.sig.unwrap_or("").contains("[B") {
+            let seed_bytes = if ctx.sig_has_param("[B") {
                 match ctx.vm.heap.get(ctx.arg(1)) {
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => Some(to_u8_vec(b)),
                     _ => None,
@@ -1172,7 +1172,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/security/SecureRandom", "setSeed") => {
             let this_id = ctx.this();
-            if ctx.sig.unwrap_or("").contains("[B") {
+            if ctx.sig_has_param("[B") {
                 let seed = match ctx.vm.heap.get(ctx.arg(1)) {
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => to_u8_vec(b),
                     _ => Vec::new(),

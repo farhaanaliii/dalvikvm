@@ -1449,7 +1449,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 ctx.vm.record_exception_trace(this_id);
             }
             if ctx.args.len() > 1 {
-                let arg1 = ctx.args[1];
+                let arg1 = ctx.arg(1);
                 if ctx.vm.heap.get_string(arg1).is_some() {
                     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                         fields.insert("detailMessage".to_string(), arg1);
@@ -1472,7 +1472,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             if ctx.args.len() > 2 {
-                let arg2 = ctx.args[2];
+                let arg2 = ctx.arg(2);
                 if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(arg2) {
                     if class_name.contains("Throwable")
                         || class_name.contains("Exception")
@@ -1695,8 +1695,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 ctx.vm.format_stack_trace()
             };
 
-            if ctx.args.len() > 1 && ctx.args[1] != 0 {
-                let mut writer_id = ctx.args[1];
+            if ctx.args.len() > 1 && ctx.arg(1) != 0 {
+                let mut writer_id = ctx.arg(1);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(writer_id) {
                     if let Some(&out_id) = fields.get("out") {
                         writer_id = out_id;
@@ -1834,7 +1834,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 let id = ctx.vm.heap.alloc_string(val);
                 Some(ctx.ok_val(id as u64))
             } else if ctx.args.len() > 1 {
-                Some(ctx.ok_val(ctx.args[1] as u64))
+                Some(ctx.ok_val(ctx.arg(1) as u64))
             } else {
                 Some(ctx.ok_val(0))
             }
@@ -1969,7 +1969,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let mut target_id = 0;
             let mut name_id = 0;
 
-            for &arg in &ctx.args[1..] {
+            for &arg in ctx.rest_args(1) {
                 if arg != 0 {
                     match ctx.vm.heap.get(arg) {
                         Some(DalvikObject::String(_)) => {

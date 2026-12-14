@@ -484,7 +484,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let text = if ctx.args.len() <= 1 {
                 "".to_string()
             } else if ctx.shorty.starts_with("VL") || ctx.shorty == "L" {
-                let obj_id = ctx.args[1];
+                let obj_id = ctx.arg(1);
                 if obj_id == 0 {
                     "null".to_string()
                 } else if let Some(DalvikObject::String(s)) = ctx.vm.heap.get(obj_id) {
@@ -494,10 +494,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 } else if let Ok(s_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, "toString", &[]) {
                     ctx.vm.heap.get_string(s_id as u32).unwrap_or("").to_string()
                 } else {
-                    format_arg(ctx.vm, ctx.shorty, &ctx.args[1..])
+                    format_arg(ctx.vm, ctx.shorty, ctx.rest_args(1))
                 }
             } else {
-                format_arg(ctx.vm, ctx.shorty, &ctx.args[1..])
+                format_arg(ctx.vm, ctx.shorty, ctx.rest_args(1))
             };
 
             if ctx.class == "java/io/PrintWriter" {
@@ -531,7 +531,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let text = if ctx.args.len() <= 1 {
                 "".to_string()
             } else if ctx.shorty.starts_with("VL") || ctx.shorty == "L" {
-                let obj_id = ctx.args[1];
+                let obj_id = ctx.arg(1);
                 if obj_id == 0 {
                     "null".to_string()
                 } else if let Some(DalvikObject::String(s)) = ctx.vm.heap.get(obj_id) {
@@ -541,10 +541,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 } else if let Ok(s_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, "toString", &[]) {
                     ctx.vm.heap.get_string(s_id as u32).unwrap_or("").to_string()
                 } else {
-                    format_arg(ctx.vm, ctx.shorty, &ctx.args[1..])
+                    format_arg(ctx.vm, ctx.shorty, ctx.rest_args(1))
                 }
             } else {
-                format_arg(ctx.vm, ctx.shorty, &ctx.args[1..])
+                format_arg(ctx.vm, ctx.shorty, ctx.rest_args(1))
             };
 
             if ctx.class == "java/io/PrintWriter" {
@@ -573,7 +573,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/io/InputStream", "<init>") | ("java/io/ByteArrayInputStream", "<init>") => {
             let this_id = ctx.this();
             if ctx.args.len() > 1 {
-                let buf_id = ctx.args[1];
+                let buf_id = ctx.arg(1);
                 let total = if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get(buf_id) {
                     data.len() as u32
                 } else {
@@ -581,8 +581,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 };
 
                 let (pos, count) = if ctx.args.len() >= 4 {
-                    let off = (ctx.args[2] as i32).max(0) as u32;
-                    let len = (ctx.args[3] as i32).max(0) as u32;
+                    let off = (ctx.arg(2) as i32).max(0) as u32;
+                    let len = (ctx.arg(3) as i32).max(0) as u32;
                     let pos = off.min(total);
                     let count = pos.saturating_add(len).min(total);
 
@@ -656,9 +656,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/io/PushbackInputStream", "unread") => {
             let this_id = ctx.this();
             let bytes: Vec<i8> = if ctx.args.len() >= 4 {
-                let arr_id = ctx.args[1];
-                let off = ctx.args[2] as usize;
-                let len = ctx.args[3] as usize;
+                let arr_id = ctx.arg(1);
+                let off = ctx.arg(2) as usize;
+                let len = ctx.arg(3) as usize;
 
                 let total = match ctx.vm.heap.get(arr_id) {
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
@@ -675,7 +675,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     _ => Vec::new(),
                 }
             } else if ctx.args.len() == 3 {
-                let arr_id = ctx.args[1];
+                let arr_id = ctx.arg(1);
                 match ctx.vm.heap.get(arr_id) {
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.clone(),
                     _ => Vec::new(),
@@ -724,7 +724,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             let dst_id = ctx.arg(1);
             let (off, len) = if ctx.args.len() >= 4 {
-                (ctx.args[2] as usize, ctx.args[3] as usize)
+                (ctx.arg(2) as usize, ctx.arg(3) as usize)
             } else {
                 let dst_len = match ctx.vm.heap.get(dst_id) {
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
@@ -798,7 +798,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             let dst_id = ctx.arg(1);
             let (off, len) = if ctx.args.len() >= 4 {
-                (ctx.args[2] as usize, ctx.args[3] as usize)
+                (ctx.arg(2) as usize, ctx.arg(3) as usize)
             } else {
                 let dst_len = match ctx.vm.heap.get(dst_id) {
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
@@ -896,7 +896,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     };
 
                     let (off, len) = if ctx.args.len() >= 4 {
-                        match check_stream_range(ctx.args[2], ctx.args[3], dst_total) {
+                        match check_stream_range(ctx.arg(2), ctx.arg(3), dst_total) {
                             Ok(v) => v,
                             Err(e) => return Some(Err(e)),
                         }
@@ -982,8 +982,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         (c, "skip") if c.ends_with("InputStream") => {
             let this_id = ctx.this();
             let n = if ctx.args.len() > 2 {
-                let low = ctx.args[1] as u64;
-                let high = ctx.args[2] as u64;
+                let low = ctx.arg(1) as u64;
+                let high = ctx.arg(2) as u64;
 
                 (low | (high << 32)) as usize
             } else {
@@ -1051,7 +1051,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         {
             let this_id = ctx.this();
             if ctx.args.len() > 1 {
-                let in_id = ctx.args[1];
+                let in_id = ctx.arg(1);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                     fields.insert("in".to_string(), in_id);
                 }
@@ -1067,7 +1067,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         {
             let this_id = ctx.this();
             if ctx.args.len() > 1 {
-                let out_id = ctx.args[1];
+                let out_id = ctx.arg(1);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                     fields.insert("out".to_string(), out_id);
                 }
@@ -1079,9 +1079,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/io/DataOutputStream", "write") => {
             let this_id = ctx.this();
             if ctx.args.len() >= 4 {
-                let arr_id = ctx.args[1];
-                let off = ctx.args[2] as usize;
-                let len = ctx.args[3] as usize;
+                let arr_id = ctx.arg(1);
+                let off = ctx.arg(2) as usize;
+                let len = ctx.arg(3) as usize;
                 let total = match ctx.vm.heap.get(arr_id) {
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
                     _ => return Some(Err("java.lang.NullPointerException".to_string())),
@@ -1101,7 +1101,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
                 dos_write(ctx, &bytes);
             } else if ctx.args.len() == 3 {
-                let arr_id = ctx.args[1];
+                let arr_id = ctx.arg(1);
                 let bytes: Vec<u8> = match ctx.vm.heap.get(arr_id) {
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.iter().map(|&x| x as u8).collect(),
                     _ => Vec::new(),
@@ -1220,9 +1220,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
                 if buf_id != 0 {
                     if ctx.args.len() >= 4 {
-                        let src_id = ctx.args[1];
-                        let off = ctx.args[2] as usize;
-                        let len = ctx.args[3] as usize;
+                        let src_id = ctx.arg(1);
+                        let off = ctx.arg(2) as usize;
+                        let len = ctx.arg(3) as usize;
                         let total = match ctx.vm.heap.get(src_id) {
                             Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
                             _ => return Some(Err("java.lang.NullPointerException".to_string())),
@@ -1259,7 +1259,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                             }
                         }
                     } else if ctx.args.len() == 2 {
-                        let arg1 = ctx.args[1];
+                        let arg1 = ctx.arg(1);
                         let mut count = None;
 
                         if let Some(DalvikObject::Array {
@@ -1331,9 +1331,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     .open(&path_str)
                 {
                     if ctx.args.len() >= 4 {
-                        let arr_id = ctx.args[1];
-                        let off = ctx.args[2] as usize;
-                        let len = ctx.args[3] as usize;
+                        let arr_id = ctx.arg(1);
+                        let off = ctx.arg(2) as usize;
+                        let len = ctx.arg(3) as usize;
 
                         let total = match ctx.vm.heap.get(arr_id) {
                             Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
@@ -1358,7 +1358,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                             }
                         }
                     } else if ctx.args.len() == 2 {
-                        let arg1 = ctx.args[1];
+                        let arg1 = ctx.arg(1);
                         if let Some(DalvikObject::Array {
                             data: ArrayData::Byte(bytes),
                             ..
@@ -1483,7 +1483,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             };
 
             let charset_name = if ctx.args.len() > 1 {
-                ctx.vm.heap.get_string(ctx.args[1]).map(|s| canonical_encoding(s)).unwrap_or_else(|| "UTF8".to_string())
+                ctx.vm.heap.get_string(ctx.arg(1)).map(|s| canonical_encoding(s)).unwrap_or_else(|| "UTF8".to_string())
             } else {
                 "UTF8".to_string()
             };
@@ -1608,7 +1608,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let dst_id = ctx.arg(1);
             let (off, len) = if ctx.args.len() >= 4 {
-                (ctx.args[2] as usize, ctx.args[3] as usize)
+                (ctx.arg(2) as usize, ctx.arg(3) as usize)
             } else {
                 let dst_len = if let Some(DalvikObject::Array {
                     data: ArrayData::Byte(b),
@@ -1890,7 +1890,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             let charset_name = if ctx.args.len() > 2 {
-                ctx.vm.heap.get_string(ctx.args[2]).map(|s| canonical_encoding(s)).unwrap_or_else(|| "UTF8".to_string())
+                ctx.vm.heap.get_string(ctx.arg(2)).map(|s| canonical_encoding(s)).unwrap_or_else(|| "UTF8".to_string())
             } else {
                 "UTF8".to_string()
             };
@@ -1912,7 +1912,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/io/FileReader", "<init>") => {
             let this_id = ctx.this();
             let path_str = if ctx.args.len() > 1 {
-                let arg = ctx.args[1];
+                let arg = ctx.arg(1);
 
                 ctx.vm.heap.get_string(arg).map(|s| s.to_string()).or_else(|| get_file_path(ctx.vm, arg)).unwrap_or_default()
             } else {
@@ -1964,7 +1964,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             let dst_id = ctx.arg(1);
             let (off, len) = if ctx.args.len() >= 4 {
-                (ctx.args[2] as usize, ctx.args[3] as usize)
+                (ctx.arg(2) as usize, ctx.arg(3) as usize)
             } else {
                 let dst_len = match ctx.vm.heap.get(dst_id) {
                     Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => c.len(),
@@ -2029,7 +2029,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             let charset_name = if ctx.args.len() > 2 {
-                ctx.vm.heap.get_string(ctx.args[2]).map(|s| canonical_encoding(s)).unwrap_or_else(|| "UTF8".to_string())
+                ctx.vm.heap.get_string(ctx.arg(2)).map(|s| canonical_encoding(s)).unwrap_or_else(|| "UTF8".to_string())
             } else {
                 "UTF8".to_string()
             };
@@ -2046,7 +2046,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/io/FileWriter", "<init>") => {
             let this_id = ctx.this();
             let path_str = if ctx.args.len() > 1 {
-                let arg = ctx.args[1];
+                let arg = ctx.arg(1);
 
                 ctx.vm.heap.get_string(arg).map(|s| s.to_string()).or_else(|| get_file_path(ctx.vm, arg)).unwrap_or_default()
             } else {
@@ -2087,9 +2087,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let text = match ctx.sig {
                 Some("(I)V") => char::from_u32(ctx.arg(1)).map(|c| c.to_string()).unwrap_or_default(),
                 Some("([CII)V") => {
-                    let arr_id = ctx.args[1];
-                    let off = ctx.args[2] as usize;
-                    let len = ctx.args[3] as usize;
+                    let arr_id = ctx.arg(1);
+                    let off = ctx.arg(2) as usize;
+                    let len = ctx.arg(3) as usize;
 
                     match ctx.vm.heap.get(arr_id) {
                         Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) => {
@@ -2101,15 +2101,15 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
 
                 Some("(Ljava/lang/String;II)V") => {
-                    let s = ctx.vm.heap.get_string(ctx.args[1]).map(|s| s.to_string()).unwrap_or_default();
+                    let s = ctx.vm.heap.get_string(ctx.arg(1)).map(|s| s.to_string()).unwrap_or_default();
                     let units: Vec<u16> = s.encode_utf16().collect();
-                    let off = ctx.args[2] as usize;
-                    let len = ctx.args[3] as usize;
+                    let off = ctx.arg(2) as usize;
+                    let len = ctx.arg(3) as usize;
                     let end = (off + len).min(units.len());
 
                     if off < units.len() { String::from_utf16_lossy(&units[off..end]) } else { String::new() }
                 }
-                Some("(Ljava/lang/String;)V") => ctx.vm.heap.get_string(ctx.args[1]).map(|s| s.to_string()).unwrap_or_default(),
+                Some("(Ljava/lang/String;)V") => ctx.vm.heap.get_string(ctx.arg(1)).map(|s| s.to_string()).unwrap_or_default(),
                 _ => String::new(),
             };
 
@@ -2159,7 +2159,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             };
 
             let text = if ctx.args.len() > 1 {
-                let arg_id = ctx.args[1];
+                let arg_id = ctx.arg(1);
                 if let Some(s) = ctx.vm.heap.get_string(arg_id) {
                     s.to_string()
                 } else if let Some(DalvikObject::Array {
@@ -2178,7 +2178,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 } else if ctx.shorty == "VI" {
                     char::from_u32(arg_id).unwrap_or('?').to_string()
                 } else {
-                    format_arg(ctx.vm, ctx.shorty, &ctx.args[1..])
+                    format_arg(ctx.vm, ctx.shorty, ctx.rest_args(1))
                 }
             } else {
                 "".to_string()
@@ -2208,7 +2208,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/io/PrintWriter", "format") | ("java/io/PrintWriter", "printf") => {
             let this_id = ctx.this();
             if ctx.args.len() > 1 {
-                let fmt_id = ctx.args[1];
+                let fmt_id = ctx.arg(1);
                 if let Some(fmt) = ctx.vm.heap.get_string(fmt_id) {
                     if let Some(buf) = &mut ctx.vm.stdout_buffer {
                         buf.push_str(fmt);
@@ -2248,9 +2248,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let text = match ctx.sig {
                 Some("(I)V") => char::from_u32(ctx.arg(1)).map(|c| c.to_string()).unwrap_or_default(),
                 Some("([CII)V") => {
-                    let arr_id = ctx.args[1];
-                    let off = ctx.args[2] as usize;
-                    let len = ctx.args[3] as usize;
+                    let arr_id = ctx.arg(1);
+                    let off = ctx.arg(2) as usize;
+                    let len = ctx.arg(3) as usize;
 
                     match ctx.vm.heap.get(arr_id) {
                         Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) => {
@@ -2262,20 +2262,20 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
 
                 Some("(Ljava/lang/String;II)V") => {
-                    let s = ctx.vm.heap.get_string(ctx.args[1]).map(|s| s.to_string()).unwrap_or_default();
+                    let s = ctx.vm.heap.get_string(ctx.arg(1)).map(|s| s.to_string()).unwrap_or_default();
                     let units: Vec<u16> = s.encode_utf16().collect();
-                    let off = ctx.args[2] as usize;
-                    let len = ctx.args[3] as usize;
+                    let off = ctx.arg(2) as usize;
+                    let len = ctx.arg(3) as usize;
                     let end = (off + len).min(units.len());
 
                     if off < units.len() { String::from_utf16_lossy(&units[off..end]) } else { String::new() }
                 }
 
                 _ => {
-                    if let Some(s) = ctx.vm.heap.get_string(ctx.args[1]) {
+                    if let Some(s) = ctx.vm.heap.get_string(ctx.arg(1)) {
                         s.to_string()
                     } else {
-                        format_arg(ctx.vm, ctx.shorty, &ctx.args[1..])
+                        format_arg(ctx.vm, ctx.shorty, ctx.rest_args(1))
                     }
                 }
             };
@@ -2302,14 +2302,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let text = match ctx.sig {
                 Some("(C)Ljava/io/StringWriter;") => char::from_u32(ctx.arg(1)).map(|c| c.to_string()).unwrap_or_default(),
                 Some("(Ljava/lang/CharSequence;II)Ljava/io/StringWriter;") => {
-                    let full = char_sequence_text(ctx.vm, ctx.args[1]);
+                    let full = char_sequence_text(ctx.vm, ctx.arg(1));
                     let units: Vec<u16> = full.encode_utf16().collect();
-                    let start = ctx.args[2] as usize;
-                    let end = (ctx.args[3] as usize).min(units.len());
+                    let start = ctx.arg(2) as usize;
+                    let end = (ctx.arg(3) as usize).min(units.len());
 
                     if start < units.len() { String::from_utf16_lossy(&units[start..end]) } else { String::new() }
                 }
-                _ => char_sequence_text(ctx.vm, ctx.args[1]),
+                _ => char_sequence_text(ctx.vm, ctx.arg(1)),
             };
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -2331,7 +2331,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             match ctx.sig {
                 Some("(Ljava/lang/String;)V") => {
-                    let text = ctx.vm.heap.get_string(ctx.args[1]).map(|s| s.to_string()).unwrap_or_default();
+                    let text = ctx.vm.heap.get_string(ctx.arg(1)).map(|s| s.to_string()).unwrap_or_default();
                     deliver_text(ctx.vm, this_id, &text);
                     Some(Ok(None))
                 }
@@ -2350,14 +2350,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let text = match ctx.sig {
                 Some("(C)Ljava/io/Writer;") | Some("(C)Ljava/lang/Appendable;") => char::from_u32(ctx.arg(1)).map(|c| c.to_string()).unwrap_or_default(),
                 Some("(Ljava/lang/CharSequence;II)Ljava/io/Writer;") | Some("(Ljava/lang/CharSequence;II)Ljava/lang/Appendable;") => {
-                    let full = char_sequence_text(ctx.vm, ctx.args[1]);
+                    let full = char_sequence_text(ctx.vm, ctx.arg(1));
                     let units: Vec<u16> = full.encode_utf16().collect();
-                    let start = ctx.args[2] as usize;
-                    let end = (ctx.args[3] as usize).min(units.len());
+                    let start = ctx.arg(2) as usize;
+                    let end = (ctx.arg(3) as usize).min(units.len());
 
                     if start < units.len() { String::from_utf16_lossy(&units[start..end]) } else { String::new() }
                 }
-                _ => char_sequence_text(ctx.vm, ctx.args[1]),
+                _ => char_sequence_text(ctx.vm, ctx.arg(1)),
             };
 
             deliver_text(ctx.vm, this_id, &text);
@@ -2407,9 +2407,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let text = match ctx.sig {
                 Some("(I)V") => char::from_u32(ctx.arg(1)).map(|c| c.to_string()).unwrap_or_default(),
                 Some("([CII)V") => {
-                    let arr_id = ctx.args[1];
-                    let off = ctx.args[2] as usize;
-                    let len = ctx.args[3] as usize;
+                    let arr_id = ctx.arg(1);
+                    let off = ctx.arg(2) as usize;
+                    let len = ctx.arg(3) as usize;
 
                     match ctx.vm.heap.get(arr_id) {
                         Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) => {
@@ -2421,20 +2421,20 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
 
                 Some("(Ljava/lang/String;II)V") => {
-                    let s = ctx.vm.heap.get_string(ctx.args[1]).map(|s| s.to_string()).unwrap_or_default();
+                    let s = ctx.vm.heap.get_string(ctx.arg(1)).map(|s| s.to_string()).unwrap_or_default();
                     let units: Vec<u16> = s.encode_utf16().collect();
-                    let off = ctx.args[2] as usize;
-                    let len = ctx.args[3] as usize;
+                    let off = ctx.arg(2) as usize;
+                    let len = ctx.arg(3) as usize;
                     let end = (off + len).min(units.len());
 
                     if off < units.len() { String::from_utf16_lossy(&units[off..end]) } else { String::new() }
                 }
 
                 _ => {
-                    if let Some(s) = ctx.vm.heap.get_string(ctx.args[1]) {
+                    if let Some(s) = ctx.vm.heap.get_string(ctx.arg(1)) {
                         s.to_string()
                     } else {
-                        format_arg(ctx.vm, ctx.shorty, &ctx.args[1..])
+                        format_arg(ctx.vm, ctx.shorty, ctx.rest_args(1))
                     }
                 }
             };
@@ -2499,7 +2499,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     let dst_id = ctx.arg(1);
                     let off = ctx.args.get(2).copied().unwrap_or(0) as usize;
                     let len = if ctx.args.len() >= 4 {
-                        ctx.args[3] as usize
+                        ctx.arg(3) as usize
                     } else {
                         match ctx.vm.heap.get(dst_id) {
                             Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => c.len(),

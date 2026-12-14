@@ -32,7 +32,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/io/RandomAccessFile", "<init>") => {
             let this_id = ctx.this();
             let path_str = if ctx.args.len() > 1 {
-                let arg = ctx.args[1];
+                let arg = ctx.arg(1);
 
                 ctx.vm
                     .heap
@@ -45,7 +45,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             let mode = if ctx.args.len() > 2 {
-                ctx.vm.heap.get_string(ctx.args[2]).unwrap_or("r").to_string()
+                ctx.vm.heap.get_string(ctx.arg(2)).unwrap_or("r").to_string()
             } else {
                 "r".to_string()
             };
@@ -316,7 +316,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/io/FileInputStream", "<init>") => {
             let this_id = ctx.this();
             let path_str = if ctx.args.len() > 1 {
-                let arg = ctx.args[1];
+                let arg = ctx.arg(1);
 
                 ctx.vm
                     .heap
@@ -361,7 +361,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/io/FileOutputStream", "<init>") => {
             let this_id = ctx.this();
             let path_str = if ctx.args.len() > 1 {
-                let arg = ctx.args[1];
+                let arg = ctx.arg(1);
 
                 ctx.vm
                     .heap
@@ -421,9 +421,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     }
                 }
             } else if ctx.args.len() >= 4 {
-                let arr_id = ctx.args[1];
-                let off = ctx.args[2] as usize;
-                let len = ctx.args[3] as usize;
+                let arr_id = ctx.arg(1);
+                let off = ctx.arg(2) as usize;
+                let len = ctx.arg(3) as usize;
 
                 let total = match ctx.vm.heap.get(arr_id) {
                     Some(DalvikObject::Array { data, .. }) => data.len(),
@@ -482,12 +482,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let p1 = ctx
                     .vm
                     .heap
-                    .get_string(ctx.args[1])
+                    .get_string(ctx.arg(1))
                     .map(|s| s.to_string())
-                    .or_else(|| get_file_path(ctx.vm, ctx.args[1]))
+                    .or_else(|| get_file_path(ctx.vm, ctx.arg(1)))
                     .unwrap_or_default();
 
-                let p2 = ctx.vm.heap.get_string(ctx.args[2]).unwrap_or("");
+                let p2 = ctx.vm.heap.get_string(ctx.arg(2)).unwrap_or("");
                 if p1.is_empty() {
                     p2.to_string()
                 } else {
@@ -496,9 +496,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else if ctx.args.len() > 1 {
                 ctx.vm
                     .heap
-                    .get_string(ctx.args[1])
+                    .get_string(ctx.arg(1))
                     .map(|s| s.to_string())
-                    .or_else(|| get_file_path(ctx.vm, ctx.args[1]))
+                    .or_else(|| get_file_path(ctx.vm, ctx.arg(1)))
                     .unwrap_or_default()
             } else {
                 String::new()

@@ -1897,7 +1897,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/util/regex/Matcher", "group") => {
             let this_id = ctx.this();
-            if ctx.sig == Some("(Ljava/lang/String;)Ljava/lang/String;") {
+            if ctx.sig_is(&["(Ljava/lang/String;)Ljava/lang/String;"]) {
                 let name_id = ctx.arg(1);
                 let is_matched = match ctx.vm.heap.get(this_id) {
                     Some(DalvikObject::Instance { fields, .. }) => fields.get("matched").copied().unwrap_or(0) != 0,
@@ -2609,7 +2609,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let mut tz_sid = 0u32;
 
             for i in 0..ctx.args.len() {
-                let a = ctx.args[i];
+                let a = ctx.arg(i);
                 if a != 0 {
                     if let Some(DalvikObject::Instance { class_name, fields }) = ctx.vm.heap.get(a) {
                         if class_name.contains("TimeZone") {
@@ -2652,7 +2652,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
             } else if !sig.contains('L') {
                 for i in 1..ctx.args.len() {
-                    numeric.push(ctx.args[i] as i32);
+                    numeric.push(ctx.arg(i) as i32);
                 }
             }
 
@@ -2743,7 +2743,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/util/TimeZone", "getOffset") => {
             let this_id = ctx.this();
-            if ctx.sig == Some("(J)I") {
+            if ctx.sig_is(&["(J)I"]) {
                 if let Some(zid) = cal_tz_id(ctx.vm, this_id) {
                     if let Some((raw, dst)) = iana_offsets_at(&zid, ctx.arg_u64(1) as i64) {
                         return Some(ctx.ok_val((raw + dst) as u32 as u64));
@@ -6309,8 +6309,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/LinkedList", "toArray") => {
             let this_id = ctx.this();
             let items = get_collection_items(ctx.vm, this_id);
-            if ctx.args.len() > 1 && ctx.args[1] != 0 {
-                let arr_id = ctx.args[1];
+            if ctx.args.len() > 1 && ctx.arg(1) != 0 {
+                let arr_id = ctx.arg(1);
                 let (arr_len, elem_type) = match ctx.vm.heap.get(arr_id) {
                     Some(DalvikObject::Array {
                         data: ArrayData::Object(obj_ids),

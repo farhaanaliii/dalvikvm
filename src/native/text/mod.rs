@@ -1448,7 +1448,7 @@ fn mf_format(vm: &mut Vm, pattern: &str, args: &[u32], mf_id: u32) -> Result<Str
 }
 
 fn is_buffer_form(ctx: &NativeContext) -> bool {
-    if ctx.sig.map_or(false, |sg| sg.contains("Ljava/lang/StringBuffer;")) {
+    if ctx.sig_has_param("Ljava/lang/StringBuffer;") {
         return true;
     }
     if ctx.args.len() >= 4 {
@@ -1487,7 +1487,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             let pid = ctx.vm.heap.alloc_string(&text);
             set_field(ctx.vm, this_id, "pattern", pid);
-            let locale = if ctx.sig.map_or(false, |sg| sg.contains("Ljava/util/Locale;")) { ctx.arg(2) } else { 0 };
+            let locale = if ctx.sig_has_param("Ljava/util/Locale;") { ctx.arg(2) } else { 0 };
             set_field(ctx.vm, this_id, "locale", locale);
             Some(ctx.ok_void())
         }
@@ -1972,7 +1972,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let is_mf = rcv_class.contains("MessageFormat");
             let is_cf = rcv_class.contains("ChoiceFormat");
 
-            if ctx.sig == Some("(Ljava/lang/Object;)Ljava/lang/String;")
+            if ctx.sig_is(&["(Ljava/lang/Object;)Ljava/lang/String;"])
                 && (is_mf || is_cf || rcv_class.contains("SimpleDateFormat") || rcv_class.contains("DecimalFormat") || class == "java/text/Format" || class == "java/text/MessageFormat" || class == "java/text/ChoiceFormat") {
                 let obj = ctx.arg(1);
                 let sb_id = make_string_buffer(ctx.vm);

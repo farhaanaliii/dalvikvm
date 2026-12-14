@@ -2,6 +2,14 @@ use crate::vm::Vm;
 
 use super::common;
 
+// Argument and overload contract: guest dispatch is validated
+// against the method-reference signature before routing, so handlers
+// may read fixed arg slots. Internal native-to-native and direct-call
+// embedders pass sig: None and may omit trailing args; arg() then
+// defaults a missing slot to 0 instead of panicking. Overload
+// discrimination is sig-primary (sig_is / sig_has_param, exact
+// descriptor tokens); shorty and args.len() are fallbacks for the
+// sig-None path only, since shorty collapses reference types to L.
 pub struct NativeContext<'a, 'b> {
     pub vm: &'a mut Vm,
     pub class: &'b str,
@@ -53,6 +61,52 @@ impl<'a, 'b> NativeContext<'a, 'b> {
     #[inline]
     pub fn arg(&self, idx: usize) -> u32 {
         self.args.get(idx).copied().unwrap_or(0)
+    }
+
+    #[inline]
+    pub fn rest_args(&self, from: usize) -> &'b [u32] {
+        self.args.get(from..).unwrap_or(&[])
+    }
+
+    #[inline]
+    pub fn sig_is(&self, sigs: &[&str]) -> bool {
+        self.sig.map_or(false, |sig| sigs.contains(&sig))
+    }
+
+    // True when a parameter descriptor exactly equals desc. Unlike a
+    // substring search this cannot match the return type, an array of
+    // desc, or a longer class name containing desc.
+    pub fn sig_has_param(&self, desc: &str) -> bool {
+        let Some(sig) = self.sig else {
+            return false;
+        };
+        let Some(params) = sig.strip_prefix('(').and_then(|rest| rest.split(')').next()) else {
+            return false;
+        };
+
+        let bytes = params.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let start = i;
+            while i < bytes.len() && bytes[i] == b'[' {
+                i += 1;
+            }
+
+            if i < bytes.len() && bytes[i] == b'L' {
+                while i < bytes.len() && bytes[i] != b';' {
+                    i += 1;
+                }
+                i += 1;
+            } else {
+                i += 1;
+            }
+
+            if &params[start..i.min(params.len())] == desc {
+                return true;
+            }
+        }
+
+        false
     }
 
     #[inline]

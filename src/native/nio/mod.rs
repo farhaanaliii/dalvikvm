@@ -1436,7 +1436,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 .unwrap_or_default();
 
             if ctx.args.len() > 1 {
-                let more_id = ctx.args[1];
+                let more_id = ctx.arg(1);
                 if let Some(DalvikObject::Array {
                     data: ArrayData::Object(parts),
                     ..
@@ -1749,11 +1749,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if true {
 
                 let append = ctx.args.iter().skip(2).any(|&a| options_append(ctx.vm, a));
-                let sig = ctx.sig.unwrap_or("");
-
-                if sig.contains("Ljava/lang/Iterable;") {
+                if ctx.sig_has_param("Ljava/lang/Iterable;") {
                     let elems = iterable_elements(ctx.vm, ctx.arg(1));
-                    let charset_name = if sig.contains("Ljava/nio/Charset;") { charset_name_of(ctx.vm, ctx.arg(2)) } else { String::new() };
+                    let charset_name = if ctx.sig_has_param("Ljava/nio/Charset;") { charset_name_of(ctx.vm, ctx.arg(2)) } else { String::new() };
                     let mut text = String::new();
 
                     for &eid in &elems {

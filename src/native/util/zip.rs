@@ -30,7 +30,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/zip/ZipFile", "<init>") => {
             let this_id = ctx.this();
             let path_str = if ctx.args.len() > 1 {
-                let arg = ctx.args[1];
+                let arg = ctx.arg(1);
                 ctx.vm
                     .heap
                     .get_string(arg)
@@ -385,16 +385,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else { 0 };
 
             let bytes_to_add: Vec<u8> = if ctx.args.len() == 2 {
-                let arg = ctx.args[1];
+                let arg = ctx.arg(1);
                 if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(arg) {
                     b.iter().map(|&x| x as u8).collect()
                 } else {
                     vec![(arg & 0xff) as u8]
                 }
             } else if ctx.args.len() >= 4 {
-                let arr_id = ctx.args[1];
-                let off = ctx.args[2] as usize;
-                let len = ctx.args[3] as usize;
+                let arr_id = ctx.arg(1);
+                let off = ctx.arg(2) as usize;
+                let len = ctx.arg(3) as usize;
 
                 let total = match ctx.vm.heap.get(arr_id) {
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
@@ -461,16 +461,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/zip/Adler32", "update") => {
             let this_id = ctx.this();
             let bytes_to_add: Vec<u8> = if ctx.args.len() == 2 {
-                let arg = ctx.args[1];
+                let arg = ctx.arg(1);
                 if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(arg) {
                     b.iter().map(|&x| x as u8).collect()
                 } else {
                     vec![(arg & 0xff) as u8]
                 }
             } else if ctx.args.len() >= 4 {
-                let arr_id = ctx.args[1];
-                let off = ctx.args[2] as usize;
-                let len = ctx.args[3] as usize;
+                let arr_id = ctx.arg(1);
+                let off = ctx.arg(2) as usize;
+                let len = ctx.arg(3) as usize;
 
                 let total = match ctx.vm.heap.get(arr_id) {
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
@@ -532,7 +532,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/zip/Deflater", "<init>") => {
             let this_id = ctx.this();
             let level = if ctx.args.len() >= 2 { ctx.arg_i32(1) } else { -1 };
-            let nowrap = if ctx.args.len() >= 3 { ctx.args[2] != 0 } else { false };
+            let nowrap = if ctx.args.len() >= 3 { ctx.arg(2) != 0 } else { false };
             let zlib_header = !nowrap;
             let compression = if level < 0 {
                 Compression::default()
@@ -559,7 +559,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let arr_id = ctx.arg(1);
             let (off, len) = if ctx.args.len() >= 4 {
-                (ctx.args[2], ctx.args[3])
+                (ctx.arg(2), ctx.arg(3))
             } else {
                 let l = ctx.vm.heap.get(arr_id).map(|o| match o {
                     DalvikObject::Array { data, .. } => data.len() as u32,
@@ -623,7 +623,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let out_arr_id = ctx.arg(1);
             let (out_off, out_len) = if ctx.args.len() >= 4 {
-                (ctx.args[2] as usize, ctx.args[3] as usize)
+                (ctx.arg(2) as usize, ctx.arg(3) as usize)
             } else {
                 let l = ctx.vm.heap.get(out_arr_id).map(|o| match o {
                     DalvikObject::Array { data, .. } => data.len(),
@@ -681,7 +681,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let flush_mode = if finish {
                 FlushCompress::Finish
-            } else if ctx.args.len() >= 5 && (ctx.args[4] == 2 || ctx.args[4] == 3) {
+            } else if ctx.args.len() >= 5 && (ctx.arg(4) == 2 || ctx.arg(4) == 3) {
                 FlushCompress::Sync
             } else {
                 FlushCompress::None
@@ -807,7 +807,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/zip/Inflater", "<init>") => {
             let this_id = ctx.this();
-            let nowrap = if ctx.args.len() >= 2 { ctx.args[1] != 0 } else { false };
+            let nowrap = if ctx.args.len() >= 2 { ctx.arg(1) != 0 } else { false };
             let zlib_header = !nowrap;
             let decomp = Decompress::new(zlib_header);
             let native_id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Inflater(Arc::new(Mutex::new(decomp)))));
@@ -828,7 +828,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let arr_id = ctx.arg(1);
             let (off, len) = if ctx.args.len() >= 4 {
-                (ctx.args[2], ctx.args[3])
+                (ctx.arg(2), ctx.arg(3))
             } else {
                 let l = ctx.vm.heap.get(arr_id).map(|o| match o {
                     DalvikObject::Array { data, .. } => data.len() as u32,
@@ -883,7 +883,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let out_arr_id = ctx.arg(1);
             let (out_off, out_len) = if ctx.args.len() >= 4 {
-                (ctx.args[2] as usize, ctx.args[3] as usize)
+                (ctx.arg(2) as usize, ctx.arg(3) as usize)
             } else {
                 let l = ctx.vm.heap.get(out_arr_id).map(|o| match o {
                     DalvikObject::Array { data, .. } => data.len(),

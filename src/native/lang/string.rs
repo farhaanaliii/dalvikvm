@@ -898,14 +898,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     match (clean, ctx.method) {
         ("java/lang/StringBuilder", "<init>") | ("java/lang/StringBuffer", "<init>") => {
             let this_id = ctx.arg(0);
-            let init_str = if ctx.sig == Some("(Ljava/lang/String;)V") || ctx.sig == Some("(Ljava/lang/CharSequence;)V") || (ctx.sig.is_none() && ctx.args.len() > 1 && ctx.vm.heap.get_string(ctx.args[1]).is_some()) {
-                let str_id = ctx.args[1];
+            let init_str = if ctx.sig_is(&["(Ljava/lang/String;)V", "(Ljava/lang/CharSequence;)V"]) || (ctx.sig.is_none() && ctx.args.len() > 1 && ctx.vm.heap.get_string(ctx.arg(1)).is_some()) {
+                let str_id = ctx.arg(1);
                 ctx.vm.heap.get_string(str_id).unwrap_or("").to_string()
             } else {
                 String::new()
             };
 
-            let capacity = if ctx.sig == Some("(I)V") {
+            let capacity = if ctx.sig_is(&["(I)V"]) {
                 let cap = ctx.arg(1) as i32;
                 if cap < 0 {
                     return Some(Err(format!("java.lang.NegativeArraySizeException: {}", cap)));
@@ -927,15 +927,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/StringBuilder", "append") | ("java/lang/StringBuffer", "append") => {
             let this_id = ctx.arg(0);
-            let rest_args = if ctx.args.len() > 1 { &ctx.args[1..] } else { &[] };
+            let rest_args = if ctx.args.len() > 1 { ctx.rest_args(1) } else { &[] };
 
-            let append_str = if ctx.sig == Some("([C)Ljava/lang/StringBuilder;") || ctx.sig == Some("([C)Ljava/lang/StringBuffer;") {
+            let append_str = if ctx.sig_is(&["([C)Ljava/lang/StringBuilder;", "([C)Ljava/lang/StringBuffer;"]) {
                 let arr_id = rest_args.first().copied().unwrap_or(0);
                 match ctx.vm.heap.get(arr_id) {
                     Some(DalvikObject::Array { data, .. }) => char_array_text(data).unwrap_or_default(),
                     _ => "null".to_string(),
                 }
-            } else if ctx.sig == Some("([CII)Ljava/lang/StringBuilder;") || ctx.sig == Some("([CII)Ljava/lang/StringBuffer;") {
+            } else if ctx.sig_is(&["([CII)Ljava/lang/StringBuilder;", "([CII)Ljava/lang/StringBuffer;"]) {
                 let arr_id = rest_args.first().copied().unwrap_or(0);
                 let offset = rest_args.get(1).copied().unwrap_or(0) as usize;
                 let len = rest_args.get(2).copied().unwrap_or(0) as usize;
@@ -949,7 +949,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
                     _ => String::new(),
                 }
-            } else if ctx.sig == Some("(Ljava/lang/CharSequence;II)Ljava/lang/StringBuilder;") || ctx.sig == Some("(Ljava/lang/CharSequence;II)Ljava/lang/StringBuffer;") {
+            } else if ctx.sig_is(&["(Ljava/lang/CharSequence;II)Ljava/lang/StringBuilder;", "(Ljava/lang/CharSequence;II)Ljava/lang/StringBuffer;"]) {
                 match builder_subrange_text(ctx, rest_args) {
                     Ok(text) => text,
                     Err(e) => return Some(Err(e)),
@@ -990,10 +990,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", offset)));
             }
             let offset = offset as usize;
-            let rest_args = if ctx.args.len() > 2 { &ctx.args[2..] } else { &[] };
+            let rest_args = if ctx.args.len() > 2 { ctx.rest_args(2) } else { &[] };
             let param_char = ctx.shorty.chars().nth(2).unwrap_or('L');
 
-            let insert_str = if ctx.sig == Some("(ILjava/lang/CharSequence;II)Ljava/lang/StringBuilder;") || ctx.sig == Some("(ILjava/lang/CharSequence;II)Ljava/lang/StringBuffer;") {
+            let insert_str = if ctx.sig_is(&["(ILjava/lang/CharSequence;II)Ljava/lang/StringBuilder;", "(ILjava/lang/CharSequence;II)Ljava/lang/StringBuffer;"]) {
                 match builder_subrange_text(ctx, rest_args) {
                     Ok(text) => text,
                     Err(e) => return Some(Err(e)),
@@ -1410,7 +1410,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let init_str = if ctx.args.len() == 1 {
                 String::new()
             } else if ctx.args.len() == 2 {
-                let arg1 = ctx.args[1];
+                let arg1 = ctx.arg(1);
                 match ctx.vm.heap.get(arg1) {
                     Some(DalvikObject::String(s)) => s.clone(),
                     Some(DalvikObject::Instance { class_name, fields }) if &**class_name == "Ljava/lang/String;" => {
@@ -1431,7 +1431,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     _ => String::new(),
                 }
             } else if ctx.args.len() == 3 {
-                let arg1 = ctx.args[1];
+                let arg1 = ctx.arg(1);
                 match ctx.vm.heap.get(arg1) {
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
                         let u8_vec: Vec<u8> = b.iter().map(|&x| x as u8).collect();
@@ -1447,10 +1447,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     _ => String::new(),
                 }
             } else if ctx.args.len() == 4 {
-                let (arr_arg, offset, count) = if let Some(DalvikObject::Array { .. }) = ctx.vm.heap.get(ctx.args[1]) {
-                    (ctx.args[1], ctx.args[2] as usize, ctx.args[3] as usize)
+                let (arr_arg, offset, count) = if let Some(DalvikObject::Array { .. }) = ctx.vm.heap.get(ctx.arg(1)) {
+                    (ctx.arg(1), ctx.arg(2) as usize, ctx.arg(3) as usize)
                 } else {
-                    (ctx.args[3], ctx.args[1] as usize, ctx.args[2] as usize)
+                    (ctx.arg(3), ctx.arg(1) as usize, ctx.arg(2) as usize)
                 };
 
                 match ctx.vm.heap.get(arr_arg) {
@@ -1485,9 +1485,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     _ => String::new(),
                 }
             } else if ctx.args.len() >= 5 {
-                let arg1 = ctx.args[1];
-                let offset = ctx.args[2] as usize;
-                let count = ctx.args[3] as usize;
+                let arg1 = ctx.arg(1);
+                let offset = ctx.arg(2) as usize;
+                let count = ctx.arg(3) as usize;
 
                 match ctx.vm.heap.get(arg1) {
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
@@ -1540,7 +1540,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/lang/String", "valueOf") => {
-            if ctx.sig == Some("([C)Ljava/lang/String;") || (ctx.shorty == "LL" && ctx.args.len() == 1) {
+            if ctx.sig_is(&["([C)Ljava/lang/String;"]) || (ctx.shorty == "LL" && ctx.args.len() == 1) {
                 let arr_id = ctx.arg(0);
                 if arr_id == 0 {
                     let id = ctx.vm.heap.alloc_string("null");
@@ -1564,7 +1564,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
             }
 
-            if ctx.sig == Some("([CII)Ljava/lang/String;") || (ctx.shorty == "LLII" && ctx.args.len() >= 3) {
+            if ctx.sig_is(&["([CII)Ljava/lang/String;"]) || (ctx.shorty == "LLII" && ctx.args.len() >= 3) {
                 let arr_id = ctx.arg(0);
                 let offset = ctx.arg(1) as usize;
                 let count = ctx.arg(2) as usize;
@@ -1654,10 +1654,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/lang/String", "format") => {
-            let (fmt_id, varargs_id) = if ctx.args.len() >= 3 && ctx.vm.heap.get_string(ctx.args[0]).is_none() {
-                (ctx.args[1], ctx.args[2])
+            let (fmt_id, varargs_id) = if ctx.args.len() >= 3 && ctx.vm.heap.get_string(ctx.arg(0)).is_none() {
+                (ctx.arg(1), ctx.arg(2))
             } else {
-                (ctx.args[0], ctx.args.get(1).copied().unwrap_or(0))
+                (ctx.arg(0), ctx.args.get(1).copied().unwrap_or(0))
             };
 
             let fmt_str = ctx.vm.heap.get_string(fmt_id).unwrap_or("").to_string();
