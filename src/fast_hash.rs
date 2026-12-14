@@ -5,6 +5,13 @@ pub struct FxHasher {
     hash: usize,
 }
 
+impl FxHasher {
+    #[inline(always)]
+    fn add(&mut self, value: usize) {
+        self.hash = (self.hash.rotate_left(5) ^ value).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
 impl Hasher for FxHasher {
     #[inline(always)]
     fn finish(&self) -> u64 {
@@ -12,29 +19,40 @@ impl Hasher for FxHasher {
     }
 
     #[inline(always)]
-    fn write(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            self.hash = self.hash.rotate_left(5) ^ (byte as usize);
-            self.hash = self.hash.wrapping_mul(0x517cc1b727220a95);
+    fn write(&mut self, mut bytes: &[u8]) {
+        while bytes.len() >= 8 {
+            self.add(u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize);
+            bytes = &bytes[8..];
+        }
+
+        if bytes.len() >= 4 {
+            self.add(u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize);
+            bytes = &bytes[4..];
+        }
+
+        if bytes.len() >= 2 {
+            self.add(u16::from_le_bytes(bytes[..2].try_into().unwrap()) as usize);
+            bytes = &bytes[2..];
+        }
+
+        if let Some(&byte) = bytes.first() {
+            self.add(byte as usize);
         }
     }
 
     #[inline(always)]
     fn write_usize(&mut self, i: usize) {
-        self.hash = self.hash.rotate_left(5) ^ i;
-        self.hash = self.hash.wrapping_mul(0x517cc1b727220a95);
+        self.add(i);
     }
 
     #[inline(always)]
     fn write_u64(&mut self, i: u64) {
-        self.hash = self.hash.rotate_left(5) ^ (i as usize);
-        self.hash = self.hash.wrapping_mul(0x517cc1b727220a95);
+        self.add(i as usize);
     }
 
     #[inline(always)]
     fn write_u32(&mut self, i: u32) {
-        self.hash = self.hash.rotate_left(5) ^ (i as usize);
-        self.hash = self.hash.wrapping_mul(0x517cc1b727220a95);
+        self.add(i as usize);
     }
 }
 
