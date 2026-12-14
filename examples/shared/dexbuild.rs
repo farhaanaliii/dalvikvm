@@ -46,61 +46,49 @@ struct Tables {
     methods: Vec<(u16, u16, u32)>,
 }
 
+fn intern<T: PartialEq>(items: &mut Vec<T>, item: T) -> u32 {
+    if let Some(idx) = items.iter().position(|existing| *existing == item) {
+        return idx as u32;
+    }
+
+    items.push(item);
+    (items.len() - 1) as u32
+}
+
 impl Tables {
     fn string(&mut self, value: &str) -> u32 {
         assert!(value.is_ascii(), "dexbuild only encodes ASCII strings: {value}");
 
-        if let Some(idx) = self.strings.iter().position(|s| s == value) {
-            return idx as u32;
-        }
-
-        self.strings.push(value.to_string());
-        (self.strings.len() - 1) as u32
+        intern(&mut self.strings, value.to_string())
     }
 
     fn type_idx(&mut self, descriptor: &str) -> u16 {
         let string_idx = self.string(descriptor);
 
-        if let Some(idx) = self.types.iter().position(|&s| s == string_idx) {
-            return idx as u16;
-        }
-
-        self.types.push(string_idx);
-        (self.types.len() - 1) as u16
+        intern(&mut self.types, string_idx) as u16
     }
 
     fn proto(&mut self, shorty: &str, return_type: u16, parameters: Vec<u16>) -> u16 {
         let proto = Proto { shorty_idx: self.string(shorty), return_type_idx: return_type as u32, parameters };
 
-        if let Some(idx) = self.protos.iter().position(|p| *p == proto) {
-            return idx as u16;
-        }
-
-        self.protos.push(proto);
-        (self.protos.len() - 1) as u16
+        intern(&mut self.protos, proto) as u16
     }
 
     fn field(&mut self, class_idx: u16, type_idx: u16, name: &str) -> u16 {
         let field = (class_idx, type_idx, self.string(name));
 
-        if let Some(idx) = self.fields.iter().position(|f| *f == field) {
-            return idx as u16;
-        }
-
-        self.fields.push(field);
-        (self.fields.len() - 1) as u16
+        intern(&mut self.fields, field) as u16
     }
 
     fn method(&mut self, class_idx: u16, proto_idx: u16, name: &str) -> u16 {
         let method = (class_idx, proto_idx, self.string(name));
 
-        if let Some(idx) = self.methods.iter().position(|m| *m == method) {
-            return idx as u16;
-        }
-
-        self.methods.push(method);
-        (self.methods.len() - 1) as u16
+        intern(&mut self.methods, method) as u16
     }
+}
+
+fn code_item(registers_size: u16, ins_size: u16, outs_size: u16, insns: Vec<u16>) -> CodeItem {
+    CodeItem { registers_size, ins_size, outs_size, insns }
 }
 
 fn uleb128(value: u32) -> Vec<u8> {
@@ -129,6 +117,11 @@ fn push_u16(out: &mut Vec<u8>, value: u16) {
 
 fn push_u32(out: &mut Vec<u8>, value: u32) {
     out.extend_from_slice(&value.to_le_bytes());
+}
+
+fn push_section(out: &mut Vec<u8>, size: u32, offset: u32) {
+    push_u32(out, size);
+    push_u32(out, offset);
 }
 
 fn align4(out: &mut Vec<u8>) {
@@ -204,49 +197,27 @@ pub fn build_example_dex() -> Vec<u8> {
     // main: sget-object v0, System.out; const-string v1, GREETING;
     //       invoke-virtual {v0, v1}, PrintStream.println; return-void
     // v2 is the String[] argument register (ins_size = 1) and stays unused.
-    let code_main = CodeItem {
-        registers_size: 3,
-        ins_size: 1,
-        outs_size: 2,
-        insns: [
-            insn21c(0x62, 0, field_out).as_slice(),
-            insn21c(0x1a, 1, greeting_idx).as_slice(),
-            insn35c(0x6e, &[0, 1], method_println).as_slice(),
-            &[insn11x(0x0e, 0)],
-        ]
-        .concat(),
-    };
+    let code_main = code_item(
+        3,
+        1,
+        2,
+        [insn21c(0x62, 0, field_out).as_slice(), insn21c(0x1a, 1, greeting_idx).as_slice(), insn35c(0x6e, &[0, 1], method_println).as_slice(), &[insn11x(0x0e, 0)]].concat(),
+    );
 
     // add: add-int v0, v0, v1; return v0 (v0 and v1 are the two int arguments)
-    let code_add = CodeItem {
-        registers_size: 2,
-        ins_size: 2,
-        outs_size: 0,
-        insns: [insn23x(0x90, 0, 0, 1).as_slice(), &[insn11x(0x0f, 0)]].concat(),
-    };
+    let code_add = code_item(2, 2, 0, [insn23x(0x90, 0, 0, 1).as_slice(), &[insn11x(0x0f, 0)]].concat());
 
     // boom: new-instance v0, RuntimeException; const-string v1, BOOM_MESSAGE;
     //       invoke-direct {v0, v1}, RuntimeException.<init>(String); throw v0
-    let code_boom = CodeItem {
-        registers_size: 2,
-        ins_size: 0,
-        outs_size: 2,
-        insns: [
-            insn21c(0x22, 0, runtime_exception).as_slice(),
-            insn21c(0x1a, 1, boom_idx).as_slice(),
-            insn35c(0x70, &[0, 1], method_exception_init).as_slice(),
-            &[insn11x(0x27, 0)],
-        ]
-        .concat(),
-    };
+    let code_boom = code_item(
+        2,
+        0,
+        2,
+        [insn21c(0x22, 0, runtime_exception).as_slice(), insn21c(0x1a, 1, boom_idx).as_slice(), insn35c(0x70, &[0, 1], method_exception_init).as_slice(), &[insn11x(0x27, 0)]].concat(),
+    );
 
     // greet: const-string v0, GREETING; return-object v0
-    let code_greet = CodeItem {
-        registers_size: 1,
-        ins_size: 0,
-        outs_size: 0,
-        insns: [insn21c(0x1a, 0, greeting_idx).as_slice(), &[insn11x(0x11, 0)]].concat(),
-    };
+    let code_greet = code_item(1, 0, 0, [insn21c(0x1a, 0, greeting_idx).as_slice(), &[insn11x(0x11, 0)]].concat());
 
     let codes: [(u16, &CodeItem); 4] = [(method_main, &code_main), (method_add, &code_add), (method_boom, &code_boom), (method_greet, &code_greet)];
 
@@ -384,20 +355,13 @@ fn assemble(tables: &mut Tables, class_idx: u16, superclass_idx: u16, codes: &[(
     push_u32(&mut out, 0);
     push_u32(&mut out, 0);
     push_u32(&mut out, map_off);
-    push_u32(&mut out, tables.strings.len() as u32);
-    push_u32(&mut out, string_ids_off);
-    push_u32(&mut out, tables.types.len() as u32);
-    push_u32(&mut out, type_ids_off);
-    push_u32(&mut out, tables.protos.len() as u32);
-    push_u32(&mut out, proto_ids_off);
-    push_u32(&mut out, tables.fields.len() as u32);
-    push_u32(&mut out, field_ids_off);
-    push_u32(&mut out, tables.methods.len() as u32);
-    push_u32(&mut out, method_ids_off);
-    push_u32(&mut out, 1);
-    push_u32(&mut out, class_defs_off);
-    push_u32(&mut out, file_size - data_off);
-    push_u32(&mut out, data_off);
+    push_section(&mut out, tables.strings.len() as u32, string_ids_off);
+    push_section(&mut out, tables.types.len() as u32, type_ids_off);
+    push_section(&mut out, tables.protos.len() as u32, proto_ids_off);
+    push_section(&mut out, tables.fields.len() as u32, field_ids_off);
+    push_section(&mut out, tables.methods.len() as u32, method_ids_off);
+    push_section(&mut out, 1, class_defs_off);
+    push_section(&mut out, file_size - data_off, data_off);
 
     for off in &string_data_offs {
         push_u32(&mut out, *off);
