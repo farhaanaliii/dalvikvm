@@ -4045,3 +4045,162 @@ fn test_io_write_errors_throw_and_print_trouble() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// MessageDigest vectors: every supported algorithm at padding and block
+// boundaries, fed in split updates, plus clone/reset/auto-reset. Expected
+// values are the standard digests of the pattern byte i = i*31+7 (mod 256).
+
+fn sec_digest_update(vm: &mut Vm, digest: u32, data: &[u8]) {
+    let arr = sec_bytes(vm, data);
+    invoke_native(vm, "java/security/MessageDigest", "update", "VL", None, false, &[digest, arr]).unwrap();
+}
+
+fn sec_digest_finish(vm: &mut Vm, digest: u32) -> Vec<u8> {
+    let out = invoke_native(vm, "java/security/MessageDigest", "digest", "L", None, false, &[digest]).unwrap().unwrap() as u32;
+    sec_read_bytes(vm, out)
+}
+
+#[test]
+fn sec_digest_vectors_boundaries_split_updates() {
+    let cases: &[(&str, &[(usize, &str)])] = &[
+        ("MD5", &[
+            (0, "d41d8cd98f00b204e9800998ecf8427e"),
+            (1, "89e74e640b8c46257a29de0616794d5d"),
+            (55, "c9e512626618c9980ef21a96597af94c"),
+            (56, "ecde7caa08e9f5657c863df107cac60a"),
+            (63, "2f0301069e1c40af7f6c8f843b1b13f2"),
+            (64, "b6bf87c24b1bc334e2541387a92b981b"),
+            (65, "f168246f08b6134d66bd2a10343fa9f1"),
+            (119, "d5dc3d8264de3aa24dee105910ee27fe"),
+            (120, "bcc139b3848923904860d1eefd6e5923"),
+            (127, "27670172396247fa5f68637f13f8933d"),
+            (128, "3e85b70ffc8df5c735ecf2a8f14f1bee"),
+            (1000, "2b1e78d5765de9e10495a01412a1cf22"),
+        ]),
+        ("SHA-1", &[
+            (0, "da39a3ee5e6b4b0d3255bfef95601890afd80709"),
+            (1, "5d1be7e9dda1ee8896be5b7e34a85ee16452a7b4"),
+            (55, "749bbefb28edc4638b28b2b9a9e03ab9a4032b90"),
+            (56, "a5b6e9c29d201c774753ff8e7fb64931656f5e63"),
+            (63, "d1a454409359fc372b4d22b3cea6488d6ba1be00"),
+            (64, "39a0d8b645ad85f1f976731ed112ac9455e28b78"),
+            (65, "d0c96e18890114a14716e9686528d2e3fdba8d9e"),
+            (119, "562ecf8a430f8e1056e3619bae33628e9a1d0a4e"),
+            (120, "353f6d2bf0e91aa91b74a2e0b3f297510f7d825f"),
+            (127, "bebc42d2d3d1e5fb8ad8895c2dcef2d68a6c279a"),
+            (128, "0060f2a7e34b6e4d459f560197ef93243732a400"),
+            (1000, "414475341017ec91703435a6f290324818f983e9"),
+        ]),
+        ("SHA-224", &[
+            (0, "d14a028c2a3a2bc9476102bb288234c415a2b01f828ea62ac5b3e42f"),
+            (1, "00ecd5f138422b8ad74c9799fd826c531bad2fcabc7450bee2aa8c2a"),
+            (55, "c0c292e161a463ae5b77f08438f45cc0b34c0fa8e2fe0c6a8ddce7f5"),
+            (56, "ad0e4dae43e8b3bbcb2755e9bb1ef283a363a8155ff2531ef38c83d7"),
+            (63, "c6ba0426bcdb6fc8de3db3147ae140e48c003ddae8898acc1af67e81"),
+            (64, "0d8dc940d62a2c2926eb2602fec283d0e12a9cf9fac0db61a466a550"),
+            (65, "136e6cc78e857fdd1fa55c9e2fd6dec806e80ee988cccf7d80631b1d"),
+            (119, "e41b7ee02edc3d63ddc6c1ac516c63dcce10848609324f0726139a94"),
+            (120, "255bce819431c9f94932fc9f3e45bf92f1f0a33b5eaab71d443b1a83"),
+            (127, "99962c7ff8b4bd587556cd580ed2ed51549ed3300c9c36ab980682df"),
+            (128, "65d5a809d2ab2fde48a321060b4eb97d28fc6700df36dcf5c5db18b2"),
+            (1000, "2dc7f66b50af36588ccf95cf6374a6c0722d9ea1b03cb637b1f40488"),
+        ]),
+        ("SHA-256", &[
+            (0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+            (1, "ca358758f6d27e6cf45272937977a748fd88391db679ceda7dc7bf1f005ee879"),
+            (55, "8aa994584139d128848eeebc4e815639ba5ab6e6e39574195a63ac4f14f7c43b"),
+            (56, "ad574708f75c044c9b85de64cb568ee7711ff4f36448c6242f053ba8f6cc2b63"),
+            (63, "280ed3e8ff1df845b2e7dfe6ac6cee817bef20e783cc65abc41b818b4d2fe076"),
+            (64, "c6ab9724ade5b6a7a1edfffb12f3aa9181351355af8fd08c919952ad211339dd"),
+            (65, "788367c73c7ddf4c53f65e68cc0d943e6227ab55b0e78ba63ace822b1c6301c0"),
+            (119, "3d610547d68216dedf7435a4fb6260353911f6b3fd3f18805ddb8be285d726fe"),
+            (120, "1f80156a804cb7862ad113e8200e9d74499723e7c7854d5f48776d3148e09656"),
+            (127, "192409cd280e14b743642ad1343fbd3e82d9305de72c078117745a679210cc3d"),
+            (128, "cc548ca2dec1f6fe4f58b2e27aa9c7521607df1130d140b55a4dad0665302356"),
+            (1000, "5097e7d587352f5097062ae679f37bda5802d9f875aba14c8cb4d1a188ada179"),
+        ]),
+        ("SHA-384", &[
+            (0, "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b"),
+            (1, "f12be95011fa37de81bf76bee4e73a992f431a7c69b60d2495c7383ae0545569842a0c019d89c208ae48f843562b56ff"),
+            (55, "c3fc2efb3f7f03957fed594638fc1a9e5b790844913e7fd43ad29a26bd5e5aaf494a137cc3f282d73e778d77d3c1c036"),
+            (56, "29d62ede666ed78653a8f02f92eb8a02b4b627d15f0e6d61291f63b0ec159586316fbe3f2450d01c82d86e52ae754483"),
+            (63, "cd8621421f3eca8f41d9d35b21009846018e276278195798fb84e46700baddd94dd0ae8e8230d1f3bac66997fb62a369"),
+            (64, "5a7c058de8f3c7e5eb66aca0f99b51860f936baca131c77d90de19fa1bbf7c208408b6dbe4354a9b279ef4eab09acd6e"),
+            (65, "d4209320edae695766368cc942300d25931a7695a9af8885e950e1757d66da8ae1eb51a4ffb13b49745204ca84a1b217"),
+            (119, "1a2bd69d2b680db1d83eb9b0c9ecf947c3fe4792965833e3de4785dabcddd726d997be6cc0abedb7b6d3455ccb936596"),
+            (120, "7f33a13dc302aa532d01170692b78535d5c846eb9543de7a8d13a97054ddb7357abc5edf28eb6d0321634b81253df229"),
+            (127, "e0cc0da38b3a32572851d199e9e485afe1e62f5c24ac1c7f0b6680a1ea9febbe49d02923617d02074dd2ad70b5671389"),
+            (128, "95ab88109cbf117548a8ad35909ffefa175d06a9c42614b9d359548cff5d550b30affb36ff638cd32aa5f5409066c68a"),
+            (1000, "4f33e6bdc22d2129245d832f3b149770b799aa9e63b4c79bd3073aca7e5afc8332c83cace1f5d81c22a256f09dcb3f98"),
+        ]),
+        ("SHA-512", &[
+            (0, "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"),
+            (1, "365d11a1dfe610b60efa996136d37ab8afd2715b8c6bc2850dc5e6005b702bb9f59b0f306ecb2c43ee44c429967d45843524eb2f7c16aab9bde142ee268b51c6"),
+            (55, "330eb5e81b4d722cae1e0efbf883efb180c3e346d2b3b797dafc90409583ed35af65dc2d7974a353f0c21663e196b60d3ee5a2c70c50b7b3bccdb93a5dbce6bf"),
+            (56, "1b5b63bfd5420b2dc480abce3dbdb3e19e5f9d4fabffba7764883937eaae878a55362c938c141712c44c3076c3fabb2c60814c2994c311c33049a8d6de2a8898"),
+            (63, "b16f76c30db64b5ee1ef166d2d37e13ff6cee9fd88bae9ba283cd58e0a2133b220a76db56279406461f84ce2cffd1d116d38fd9f38fc5df18770a987ff695499"),
+            (64, "4c7aba3659929c4fd87604c532a3b5f174d0626b2d661dbbbfac76c97a49a5a7789d2c68324c754f66bf629fa72054f334feaad8b1cf4c885ae03a1e634afc18"),
+            (65, "31ad8ce60482e91ec7f83455c280f2dbb4940a400795ae90815bc86891210ebe07b51995eb2d123d6a55a79a998e20cc07716aea7848f6c955b4a4bf14ad0b0a"),
+            (119, "c6203c98db894a187e332570d8b0c317766be115afc7afa530e00ef42f2aa7492a7a4bba9b81762cf2a635c9bd22bde8fd85868d1214e48ae057cd7b69fdd7ff"),
+            (120, "f138c42e1f58da8b1e7a14810a424cbe8b1baa4976b7853f4c9a856609fea684a6e9ee070abe81b88f3289b6711687eb751da453942e4eb6e5609212e8b08739"),
+            (127, "a7a75593826fd37d4e60f6101eabb9f8ab1cf4d5319ebc805266d5da8deb5097de1a235fc5d9d3d73c50ac100ffc75089fb454674ab61232091bd19cbdc67396"),
+            (128, "df007a08f3aaae47e0c92ef840ecd43645ae6098c819f2a4a66174ef1cd49e5c6dfccf0616895e570b7564af641de5863dff9f89c752913d30cf0ecf678e1635"),
+            (1000, "b41d42e106eca6bf57123566b7ed1550c37d33af23afbfa8e302dfd44c988b3003a26b4140ef42f535e66ea424e7c4a31616307269e6d520a6508f726da23d0a"),
+        ]),
+    ];
+
+    for (algo, vectors) in cases {
+        for (len, expected) in *vectors {
+            let mut vm = Vm::new();
+            let digest = sec_get_instance(&mut vm, "java/security/MessageDigest", algo).unwrap().unwrap() as u32;
+            let data: Vec<u8> = (0..*len).map(|i| (i * 31 + 7) as u8).collect();
+            // Split so partial blocks, block boundaries and the padding
+            // edge are crossed mid-update, including 1-byte drips.
+            let mut off = 0;
+            for chunk in [1usize, 63, 2, 64, 3, 127, 5, 128].into_iter().cycle() {
+                if off >= data.len() { break; }
+                let end = (off + chunk).min(data.len());
+                sec_digest_update(&mut vm, digest, &data[off..end]);
+                off = end;
+            }
+            assert_eq!(sec_digest_finish(&mut vm, digest), sec_hex(expected), "{algo} len {len}");
+            // digest() auto-resets: digesting again gives the empty digest.
+            assert_eq!(sec_digest_finish(&mut vm, digest), sec_hex(vectors[0].1), "{algo} auto-reset");
+        }
+    }
+}
+
+#[test]
+fn sec_digest_clone_and_reset_mid_stream() {
+    // (algo, clone-at-55 original, clone-at-55 clone, clone-at-128 original, clone-at-128 clone, empty, abc)
+    let cases: &[(&str, &str, &str, &str, &str, &str, &str)] = &[
+        ("MD5", "c2c88944787b8a585ba61d7865a6237d", "0622fb488e8956feaba37f50575237a2", "34b7fab9e5ef042f78d98d1fdf8a52b6", "6581b2e0fbc61d3a1e998a4458263c3a", "d41d8cd98f00b204e9800998ecf8427e", "900150983cd24fb0d6963f7d28e17f72"),
+        ("SHA-1", "9184c849bae4c7d2dadb1f94679dee4c53cc7a8b", "6daf57e173cea96a9e324e09057eba3ba3ca16b9", "5e18a08b60e817735dbe17ee508bf458893f3a9e", "5886591d506e08b4320ac94a03a0f91ad68f81a2", "da39a3ee5e6b4b0d3255bfef95601890afd80709", "a9993e364706816aba3e25717850c26c9cd0d89d"),
+        ("SHA-224", "d2f7f30c158f58eabbf6af0e92de968d4e592fc8c9eb6334ddd6a232", "c09f4dfdecf7e21d59198eff0543a9264749cb1a1e13c7bc02507ebf", "d5ea747eec6496283947a8369b85287f57e9be5bf5fc4e84af3f3955", "b662a57c6f06e4e377553d399d690c3a199074d66327f7a2bc94da4b", "d14a028c2a3a2bc9476102bb288234c415a2b01f828ea62ac5b3e42f", "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7"),
+        ("SHA-256", "94665021a23934733a3c721dc0e72419a71d054e6305f6aa8602d7b3128d6ce2", "ca8499ef012e268fe6c23865c8d3298210835b10422d46dba2b5848ba1bbe287", "047db2130ed4dee01f8519e371ce10128e61a82e485c7858f5b50a3442ac7af7", "9391329009be3ca170c8c51cc795f93a4ff8af61817577ad4665b0e8566ecc21", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+        ("SHA-384", "da8f2a0c931c813718058adca6f0758bb6848c4a2b8b3ee63bbd39b86d8ea72195e16ab02ce719d7d20e6571cdd5979c", "1c31045c6b74b461a4071a4076d783418516c593f8373ddb5aebaff638c09ba3e01ba5bebe40e572ef8d0f29d293b40c", "f86373758c3581568da998bcc91a8984bc084c3c7a14ef4ada874fcf6ec92ec563cffd3e21d925578b01571e1b8147f1", "80d26943014e4b97512c2ff3f61ce524c91d2ba8aa34cb0b1ae74dab377af727cb23c941408c1693c79db0de7bd28179", "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b", "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"),
+        ("SHA-512", "39519b42d8d65ec9226dd0913721bc8f6035f8dd9776fe689a94ee3e4254244946cafb9d445ca1e227d7b88b8c785e746a96a2efb8617fddffde3ce4cc129eb8", "740f5677799dee2b588a50fedb6802ce3d72a512fae7343790d53249406e4e843aebeb96cf9130a05125ad18f2de974b8296965d2f5109e9bf3ee4c18b95a26f", "5203b3146fe59c3f65d4999b48bd372e1a2275b803e28640d2b30aa8041cb0be22a26362af50cfe54d07212e1a595aa4542668e9e886ea81f11fd38e4eb8050c", "ec0af0b90d1c876814d47c9b7dd62f15f835e72a3bc59ca3f5dc0dd5dda7fe8245001e46297c7db24cae9f585ce1266a71b0ed9a1fbc8e0c539f445ea5302b67", "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e", "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"),
+    ];
+
+    for (algo, orig55, clone55, orig128, clone128, empty, abc) in cases {
+        for (base, orig_expected, clone_expected) in [(55usize, orig55, clone55), (128, orig128, clone128)] {
+            let mut vm = Vm::new();
+            let digest = sec_get_instance(&mut vm, "java/security/MessageDigest", algo).unwrap().unwrap() as u32;
+            let data: Vec<u8> = (0..base).map(|i| (i * 31 + 7) as u8).collect();
+            sec_digest_update(&mut vm, digest, &data);
+            let cloned = invoke_native(&mut vm, "java/security/MessageDigest", "clone", "L", None, false, &[digest]).unwrap().unwrap() as u32;
+            sec_digest_update(&mut vm, digest, b"XXXXXXXXXX");
+            sec_digest_update(&mut vm, cloned, b"YYYYYYYYYY");
+            assert_eq!(sec_digest_finish(&mut vm, digest), sec_hex(orig_expected), "{algo} clone base {base} original");
+            assert_eq!(sec_digest_finish(&mut vm, cloned), sec_hex(clone_expected), "{algo} clone base {base} clone");
+        }
+
+        let mut vm = Vm::new();
+        let digest = sec_get_instance(&mut vm, "java/security/MessageDigest", algo).unwrap().unwrap() as u32;
+        sec_digest_update(&mut vm, digest, b"partial data that must be discarded");
+        invoke_native(&mut vm, "java/security/MessageDigest", "reset", "V", None, false, &[digest]).unwrap();
+        assert_eq!(sec_digest_finish(&mut vm, digest), sec_hex(empty), "{algo} reset");
+        sec_digest_update(&mut vm, digest, b"abc");
+        assert_eq!(sec_digest_finish(&mut vm, digest), sec_hex(abc), "{algo} reuse after reset");
+    }
+}
