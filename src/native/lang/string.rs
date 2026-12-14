@@ -715,7 +715,14 @@ fn builder_string(ctx: &NativeContext, this_id: u32) -> String {
 }
 
 fn set_builder_string(ctx: &mut NativeContext, this_id: u32, s: &str) {
-    let str_id = ctx.vm.heap.alloc_string(s);
+    set_builder_string_owned(ctx, this_id, s.to_string());
+}
+
+// The one place builder state is stored: attach the layout first so
+// insert lands in the declared slot when one exists, and drop any
+// stale extra entry so the declared value cannot be shadowed.
+fn set_builder_string_owned(ctx: &mut NativeContext, this_id: u32, s: String) {
+    let str_id = ctx.vm.heap.alloc_string_owned(s);
     ctx.vm.attach_layout(this_id);
 
     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -730,7 +737,62 @@ fn builder_units(ctx: &NativeContext, this_id: u32) -> Vec<u16> {
 
 fn set_builder_units(ctx: &mut NativeContext, this_id: u32, units: &[u16]) {
     let s = String::from_utf16_lossy(units);
-    set_builder_string(ctx, this_id, &s);
+    set_builder_string_owned(ctx, this_id, s);
+}
+
+fn char_array_text(data: &ArrayData) -> Option<String> {
+    match data {
+        ArrayData::Char(c) => Some(c.iter().map(|&ch| char::from_u32(ch as u32).unwrap_or('\u{FFFD}')).collect()),
+        ArrayData::Short(s) => Some(s.iter().map(|&ch| char::from_u32((ch as u16) as u32).unwrap_or('\u{FFFD}')).collect()),
+        _ => None,
+    }
+}
+
+// Object-to-text conversion shared by append and insert. The native
+// toString fallback is append-only, matching the previous arms.
+fn builder_object_text(ctx: &mut NativeContext, obj_id: u32, fallback_shorty: &str, rest_args: &[u32], native_fallback: bool) -> String {
+    if obj_id == 0 {
+        return "null".to_string();
+    }
+
+    if let Some(s) = ctx.vm.heap.get_string(obj_id) {
+        return s.to_string();
+    }
+
+    if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get(obj_id) {
+        if let Some(text) = char_array_text(data) {
+            return text;
+        }
+
+        return format_arg(ctx.vm, fallback_shorty, rest_args);
+    }
+
+    if let Ok(s_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, "toString", &[]) {
+        return ctx.vm.heap.get_string(s_id as u32).unwrap_or("").to_string();
+    }
+
+    if native_fallback {
+        let obj_class = match ctx.vm.heap.get(obj_id) {
+            Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+            _ => "",
+        };
+
+        let clean_class = clean_class_name(&obj_class).to_string();
+        if let Ok(Some(s_id)) = crate::native::invoke_native(ctx.vm, &clean_class, "toString", "L", None, false, &[obj_id]) {
+            return ctx.vm.heap.get_string(s_id as u32).unwrap_or("").to_string();
+        }
+    }
+
+    format_arg(ctx.vm, fallback_shorty, rest_args)
+}
+
+fn builder_subrange_text(ctx: &mut NativeContext, rest_args: &[u32]) -> Result<String, String> {
+    let obj_id = rest_args.first().copied().unwrap_or(0);
+    let start = rest_args.get(1).copied().unwrap_or(0) as i32;
+    let end = rest_args.get(2).copied().unwrap_or(0) as i32;
+    let units = subrange_units(ctx, obj_id, start, end)?;
+
+    Ok(String::from_utf16_lossy(&units))
 }
 
 fn char_sequence_units(ctx: &mut NativeContext, obj_id: u32) -> Vec<u16> {
@@ -855,9 +917,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 16 + init_str.encode_utf16().count() as u32
             };
 
-            let str_id = ctx.vm.heap.alloc_string_owned(init_str);
+            set_builder_string_owned(ctx, this_id, init_str);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("value".to_string(), str_id);
                 fields.insert("_capacity".to_string(), capacity);
             }
 
@@ -871,12 +932,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let append_str = if ctx.sig == Some("([C)Ljava/lang/StringBuilder;") || ctx.sig == Some("([C)Ljava/lang/StringBuffer;") {
                 let arr_id = rest_args.first().copied().unwrap_or(0);
                 match ctx.vm.heap.get(arr_id) {
-                    Some(DalvikObject::Array { data, .. }) => match data {
-                        ArrayData::Char(c) => c.iter().map(|&ch| char::from_u32(ch as u32).unwrap_or('\u{FFFD}')).collect(),
-                        ArrayData::Short(s) => s.iter().map(|&ch| char::from_u32((ch as u16) as u32).unwrap_or('\u{FFFD}')).collect(),
-                        _ => String::new(),
-                    },
-
+                    Some(DalvikObject::Array { data, .. }) => char_array_text(data).unwrap_or_default(),
                     _ => "null".to_string(),
                 }
             } else if ctx.sig == Some("([CII)Ljava/lang/StringBuilder;") || ctx.sig == Some("([CII)Ljava/lang/StringBuffer;") {
@@ -894,40 +950,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     _ => String::new(),
                 }
             } else if ctx.sig == Some("(Ljava/lang/CharSequence;II)Ljava/lang/StringBuilder;") || ctx.sig == Some("(Ljava/lang/CharSequence;II)Ljava/lang/StringBuffer;") {
-                let obj_id = rest_args.first().copied().unwrap_or(0);
-                let start = rest_args.get(1).copied().unwrap_or(0) as i32;
-                let end = rest_args.get(2).copied().unwrap_or(0) as i32;
-
-                match subrange_units(ctx, obj_id, start, end) {
-                    Ok(units) => String::from_utf16_lossy(&units),
+                match builder_subrange_text(ctx, rest_args) {
+                    Ok(text) => text,
                     Err(e) => return Some(Err(e)),
                 }
             } else if ctx.shorty == "LL" || ctx.shorty.starts_with("LL") {
                 let obj_id = rest_args.first().copied().unwrap_or(0);
-                if obj_id == 0 {
-                    "null".to_string()
-                } else if let Some(s) = ctx.vm.heap.get_string(obj_id) {
-                    s.to_string()
-                } else if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get(obj_id) {
-                    match data {
-                        ArrayData::Char(c) => c.iter().map(|&ch| char::from_u32(ch as u32).unwrap_or('\u{FFFD}')).collect(),
-                        ArrayData::Short(s) => s.iter().map(|&ch| char::from_u32((ch as u16) as u32).unwrap_or('\u{FFFD}')).collect(),
-                        _ => format_arg(ctx.vm, ctx.shorty, rest_args),
-                    }
-                } else if let Ok(s_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, "toString", &[]) {
-                    ctx.vm.heap.get_string(s_id as u32).unwrap_or("").to_string()
-                } else {
-                    let obj_class = match ctx.vm.heap.get(obj_id) {
-                        Some(DalvikObject::Instance { class_name, .. }) => *class_name,
-                        _ => "",
-                    };
-
-                    let clean_class = clean_class_name(&obj_class).to_string();
-                    match crate::native::invoke_native(ctx.vm, &clean_class, "toString", "L", None, false, &[obj_id]) {
-                        Ok(Some(s_id)) => ctx.vm.heap.get_string(s_id as u32).unwrap_or("").to_string(),
-                        _ => format_arg(ctx.vm, ctx.shorty, rest_args),
-                    }
-                }
+                builder_object_text(ctx, obj_id, ctx.shorty, rest_args, true)
             } else {
                 format_arg(ctx.vm, ctx.shorty, rest_args)
             };
@@ -946,10 +975,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             if !done {
-                let new_str_id = ctx.vm.heap.alloc_string(&append_str);
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("value".to_string(), new_str_id);
-                }
+                set_builder_string(ctx, this_id, &append_str);
             }
 
             Some(ctx.ok_val(this_id as u64))
@@ -958,11 +984,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/lang/StringBuilder", "insert") | ("java/lang/StringBuffer", "insert") => {
             let this_id = ctx.arg(0);
             let offset = ctx.arg(1) as i32;
-            let cur_len = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("value").and_then(|&sid| ctx.vm.heap.get_string(sid)).map(|s| s.encode_utf16().count() as i32).unwrap_or(0)
-            } else {
-                0
-            };
+            let cur_len = builder_units(ctx, this_id).len() as i32;
 
             if offset < 0 || offset > cur_len {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", offset)));
@@ -972,82 +994,30 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let param_char = ctx.shorty.chars().nth(2).unwrap_or('L');
 
             let insert_str = if ctx.sig == Some("(ILjava/lang/CharSequence;II)Ljava/lang/StringBuilder;") || ctx.sig == Some("(ILjava/lang/CharSequence;II)Ljava/lang/StringBuffer;") {
-                let obj_id = rest_args.first().copied().unwrap_or(0);
-                let start = rest_args.get(1).copied().unwrap_or(0) as i32;
-                let end = rest_args.get(2).copied().unwrap_or(0) as i32;
-
-                match subrange_units(ctx, obj_id, start, end) {
-                    Ok(units) => String::from_utf16_lossy(&units),
+                match builder_subrange_text(ctx, rest_args) {
+                    Ok(text) => text,
                     Err(e) => return Some(Err(e)),
                 }
             } else if param_char == 'L' {
                 let obj_id = rest_args.first().copied().unwrap_or(0);
-                if obj_id == 0 {
-                    "null".to_string()
-                } else if let Some(s) = ctx.vm.heap.get_string(obj_id) {
-                    s.to_string()
-                } else if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get(obj_id) {
-                    match data {
-                        ArrayData::Char(c) => c.iter().map(|&ch| char::from_u32(ch as u32).unwrap_or('\u{FFFD}')).collect(),
-                        ArrayData::Short(s) => s.iter().map(|&ch| char::from_u32((ch as u16) as u32).unwrap_or('\u{FFFD}')).collect(),
-                        _ => format_arg(ctx.vm, &format!("L{}", param_char), rest_args),
-                    }
-                } else if let Ok(s_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, "toString", &[]) {
-                    ctx.vm.heap.get_string(s_id as u32).unwrap_or("").to_string()
-                } else {
-                    format_arg(ctx.vm, &format!("L{}", param_char), rest_args)
-                }
+                builder_object_text(ctx, obj_id, &format!("L{}", param_char), rest_args, false)
             } else {
                 format_arg(ctx.vm, &format!("L{}", param_char), rest_args)
             };
 
-            let mut current = String::new();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&str_id) = fields.get("value") {
-                    if let Some(s) = ctx.vm.heap.get_string(str_id) {
-                        current = s.to_string();
-                    }
-                }
-            }
-
-            let mut chars: Vec<u16> = current.encode_utf16().collect();
+            let mut chars = builder_units(ctx, this_id);
             let ins_chars: Vec<u16> = insert_str.encode_utf16().collect();
             let off = offset.min(chars.len());
 
             chars.splice(off..off, ins_chars);
-            let new_str = String::from_utf16_lossy(&chars);
-            let new_str_id = ctx.vm.heap.alloc_string_owned(new_str);
-            let class_name = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { class_name, .. }) => Some(*class_name),
-                _ => None,
-            };
-
-            if let Some(cname) = &class_name {
-                if let Some(slot) = ctx.vm.get_or_compute_field_slot(cname, "value") {
-                    ctx.vm.heap.set_slot(this_id, slot as usize, new_str_id);
-                }
-            }
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                if !fields.layout.as_ref().map_or(false, |l| l.name_slots.contains_key("value")) {
-                    fields.insert("value".to_string(), new_str_id);
-                }
-            }
+            set_builder_units(ctx, this_id, &chars);
 
             Some(ctx.ok_val(this_id as u64))
         }
 
         ("java/lang/StringBuilder", "length") | ("java/lang/StringBuffer", "length") => {
             let this_id = ctx.arg(0);
-            let len = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&str_id) = fields.get("value") {
-                    ctx.vm.heap.get_string(str_id).map(|s| s.encode_utf16().count()).unwrap_or(0)
-                } else {
-                    0
-                }
-            } else {
-                0
-            };
+            let len = builder_units(ctx, this_id).len();
 
             Some(ctx.ok_val(len as u64))
         }
@@ -1058,17 +1028,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let src_end = ctx.arg(2) as usize;
             let dst_id = ctx.arg(3);
             let dst_begin = ctx.arg(4) as usize;
-            let s = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&str_id) = fields.get("value") {
-                    ctx.vm.heap.get_string(str_id).unwrap_or("").to_string()
-                } else {
-                    String::new()
-                }
-            } else {
-                String::new()
-            };
-
-            let chars: Vec<u16> = s.encode_utf16().collect();
+            let chars = builder_units(ctx, this_id);
             if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get_mut(dst_id) {
                 let count = if src_end >= src_begin { src_end - src_begin } else { 0 };
                 match data {
@@ -1102,29 +1062,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: Negative length: {}", new_len_raw)));
             }
             let new_len = new_len_raw as usize;
-            let mut s = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&str_id) = fields.get("value") {
-                    ctx.vm.heap.get_string(str_id).unwrap_or("").to_string()
-                } else {
-                    String::new()
-                }
-            } else {
-                String::new()
-            };
-
-            let chars: Vec<u16> = s.encode_utf16().collect();
-            if new_len < chars.len() {
-                s = String::from_utf16_lossy(&chars[..new_len]);
-            } else if new_len > chars.len() {
-                let mut extended = chars;
-                extended.resize(new_len, 0);
-                s = String::from_utf16_lossy(&extended);
-            }
-
-            let str_id = ctx.vm.heap.alloc_string_owned(s);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("value".to_string(), str_id);
-            }
+            let mut units = builder_units(ctx, this_id);
+            units.resize(new_len, 0);
+            set_builder_units(ctx, this_id, &units);
 
             Some(ctx.ok_void())
         }
@@ -1132,15 +1072,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/lang/StringBuilder", "charAt") | ("java/lang/StringBuffer", "charAt") => {
             let this_id = ctx.arg(0);
             let index = ctx.arg(1) as i32;
-            let units: Vec<u16> = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&str_id) = fields.get("value") {
-                    ctx.vm.heap.get_string(str_id).map(|s| s.encode_utf16().collect()).unwrap_or_default()
-                } else {
-                    Vec::new()
-                }
-            } else {
-                Vec::new()
-            };
+            let units = builder_units(ctx, this_id);
 
             if index < 0 || index as usize >= units.len() {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", index)));
@@ -1153,15 +1085,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.arg(0);
             let start = ctx.arg(1) as i32;
             let end = ctx.arg(2) as i32;
-            let mut units: Vec<u16> = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&str_id) = fields.get("value") {
-                    ctx.vm.heap.get_string(str_id).map(|s| s.encode_utf16().collect()).unwrap_or_default()
-                } else {
-                    Vec::new()
-                }
-            } else {
-                Vec::new()
-            };
+            let mut units = builder_units(ctx, this_id);
 
             if start < 0 {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", start)));
@@ -1171,12 +1095,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", start)));
             }
             units.drain(start as usize..end_clamped as usize);
-            let s = String::from_utf16_lossy(&units);
-            let str_id = ctx.vm.heap.alloc_string_owned(s);
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("value".to_string(), str_id);
-            }
+            set_builder_units(ctx, this_id, &units);
 
             Some(ctx.ok_val(this_id as u64))
         }
@@ -1184,26 +1103,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/lang/StringBuilder", "deleteCharAt") | ("java/lang/StringBuffer", "deleteCharAt") => {
             let this_id = ctx.arg(0);
             let index = ctx.arg(1) as i32;
-            let mut units: Vec<u16> = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&str_id) = fields.get("value") {
-                    ctx.vm.heap.get_string(str_id).map(|s| s.encode_utf16().collect()).unwrap_or_default()
-                } else {
-                    Vec::new()
-                }
-            } else {
-                Vec::new()
-            };
+            let mut units = builder_units(ctx, this_id);
 
             if index < 0 || index as usize >= units.len() {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", index)));
             }
             units.remove(index as usize);
-            let s = String::from_utf16_lossy(&units);
-            let str_id = ctx.vm.heap.alloc_string_owned(s);
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("value".to_string(), str_id);
-            }
+            set_builder_units(ctx, this_id, &units);
 
             Some(ctx.ok_val(this_id as u64))
         }
@@ -1212,63 +1118,32 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.arg(0);
             let index = ctx.arg(1) as i32;
             let ch = ctx.arg(2) as u16;
-            let mut units: Vec<u16> = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&str_id) = fields.get("value") {
-                    ctx.vm.heap.get_string(str_id).map(|s| s.encode_utf16().collect()).unwrap_or_default()
-                } else {
-                    Vec::new()
-                }
-            } else {
-                Vec::new()
-            };
+            let mut units = builder_units(ctx, this_id);
 
             if index < 0 || index as usize >= units.len() {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", index)));
             }
             units[index as usize] = ch;
-            let s = String::from_utf16_lossy(&units);
-            let str_id = ctx.vm.heap.alloc_string_owned(s);
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("value".to_string(), str_id);
-            }
+            set_builder_units(ctx, this_id, &units);
 
             Some(ctx.ok_void())
         }
 
         ("java/lang/StringBuilder", "reverse") | ("java/lang/StringBuffer", "reverse") => {
             let this_id = ctx.arg(0);
-            let cur = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&str_id) = fields.get("value") {
-                    ctx.vm.heap.get_string(str_id).unwrap_or("").to_string()
-                } else {
-                    String::new()
-                }
-            } else {
-                String::new()
-            };
-
+            let cur = builder_string(ctx, this_id);
             let reversed: String = cur.chars().rev().collect();
-            let str_id = ctx.vm.heap.alloc_string_owned(reversed);
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("value".to_string(), str_id);
-            }
+            set_builder_string_owned(ctx, this_id, reversed);
 
             Some(ctx.ok_val(this_id as u64))
         }
 
         ("java/lang/StringBuilder", "capacity") | ("java/lang/StringBuffer", "capacity") => {
             let this_id = ctx.arg(0);
-            let (len, stored) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let len = if let Some(&str_id) = fields.get("value") {
-                    ctx.vm.heap.get_string(str_id).map(|s| s.encode_utf16().count()).unwrap_or(0)
-                } else {
-                    0
-                };
-                (len, fields.get("_capacity").copied())
-            } else {
-                (0, None)
+            let len = builder_units(ctx, this_id).len();
+            let stored = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("_capacity").copied(),
+                _ => None,
             };
             let capacity = stored.map(|c| c as usize).unwrap_or(16).max(len);
 
@@ -1277,18 +1152,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/StringBuilder", "toString") | ("java/lang/StringBuffer", "toString") => {
             let this_id = ctx.arg(0);
-            let value_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            let text = if value_id != 0 {
-                ctx.vm.heap.get_string(value_id).unwrap_or("").to_string()
-            } else {
-                String::new()
-            };
-
+            let text = builder_string(ctx, this_id);
             let result_id = ctx.vm.heap.alloc_string_owned(text);
+
             Some(ctx.ok_val(result_id as u64))
         }
 
