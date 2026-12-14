@@ -140,7 +140,11 @@ FastNative shortcut for hot calls.
   string data.
 - All table indices (string, type, proto, field, method) are untrusted
   input. Bounds-check before indexing; a malformed dex must produce an
-  error, never a panic or an out-of-bounds read.
+  error, never a panic or an out-of-bounds read. The type, proto,
+  field, and method tables are validated strictly at parse time.
+  Annotation indices stay lenient (empty/Null defaults): annotations
+  are optional metadata, and a bad annotation index must not stop an
+  otherwise valid dex from loading.
 - `CodeItem` carries registers size, ins/outs, try/catch tables, and the
   raw `u16` instruction stream. Payload pseudo-instructions (packed
   switch, sparse switch, fill-array-data) live inside that stream; see

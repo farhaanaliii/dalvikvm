@@ -202,6 +202,45 @@ fn dexsec_bad_class_idx_rejected() {
 }
 
 #[test]
+fn dexsec_bad_table_indices_rejected() {
+    fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
+        bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+
+    let mut bytes = dexsec_minimal_dex();
+    dexsec_put_u32(&mut bytes, 116, 999);
+    dexsec_fix_checksum(&mut bytes);
+    assert!(dalvikvm::dex::DexFile::parse(&bytes).is_err(), "type string_idx");
+
+    for (shorty, ret, params_off) in [(999, 0, 0), (0, 999, 0), (0, 0, 220)] {
+        let mut bytes = dexsec_minimal_dex();
+        dexsec_put_u32(&mut bytes, 72, 1);
+        dexsec_put_u32(&mut bytes, 76, 200);
+        dexsec_put_u32(&mut bytes, 200, shorty);
+        dexsec_put_u32(&mut bytes, 204, ret);
+        dexsec_put_u32(&mut bytes, 208, params_off);
+        dexsec_put_u32(&mut bytes, 220, 1);
+        put_u16(&mut bytes, 224, 999);
+        dexsec_fix_checksum(&mut bytes);
+        assert!(dalvikvm::dex::DexFile::parse(&bytes).is_err(), "proto {shorty} {ret} {params_off}");
+    }
+
+    let mut bytes = dexsec_minimal_dex();
+    dexsec_put_u32(&mut bytes, 80, 1);
+    dexsec_put_u32(&mut bytes, 84, 240);
+    put_u16(&mut bytes, 240, 999);
+    dexsec_fix_checksum(&mut bytes);
+    assert!(dalvikvm::dex::DexFile::parse(&bytes).is_err(), "field class_idx");
+
+    let mut bytes = dexsec_minimal_dex();
+    dexsec_put_u32(&mut bytes, 88, 1);
+    dexsec_put_u32(&mut bytes, 92, 260);
+    put_u16(&mut bytes, 262, 999);
+    dexsec_fix_checksum(&mut bytes);
+    assert!(dalvikvm::dex::DexFile::parse(&bytes).is_err(), "method proto_idx");
+}
+
+#[test]
 fn dexsec_duplicate_class_def_rejected() {
     let mut bytes = dexsec_minimal_dex();
     dexsec_put_u32(&mut bytes, 96, 2);

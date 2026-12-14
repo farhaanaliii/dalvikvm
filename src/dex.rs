@@ -49,6 +49,73 @@ fn charge_amplification(total: &mut usize, amount: usize, budget: usize, name: &
     Ok(())
 }
 
+fn read_type_list(bytes: &[u8], offset: usize, types_len: usize, name: &str) -> Result<Vec<u16>, String> {
+    let mut reader = BinaryReader::at(bytes, offset);
+    let count = reader.read_u32()? as usize;
+    check_count(count, reader.remaining(), 2, name)?;
+
+    let mut list = Vec::with_capacity(count);
+    for _ in 0..count {
+        let type_idx = reader.read_u16()?;
+        if type_idx as usize >= types_len {
+            return Err(format!("DEX {} type_idx {} out of bounds ({} types)", name, type_idx, types_len));
+        }
+
+        list.push(type_idx);
+    }
+
+    Ok(list)
+}
+
+fn read_encoded_fields(reader: &mut BinaryReader, count: u32, fields_len: usize) -> Result<Vec<EncodedField>, String> {
+    let mut fields = Vec::new();
+    let mut last_idx: u32 = 0;
+    for _ in 0..count {
+        let diff = reader.read_uleb128()?;
+        last_idx = last_idx.checked_add(diff).ok_or_else(|| "DEX field index overflow".to_string())?;
+        if last_idx as usize >= fields_len {
+            return Err(format!("DEX encoded field_idx {} out of bounds ({} fields)", last_idx, fields_len));
+        }
+
+        let flags = reader.read_uleb128()?;
+        fields.push(EncodedField { field_idx: last_idx, access_flags: flags });
+    }
+
+    Ok(fields)
+}
+
+fn read_encoded_methods(bytes: &[u8], reader: &mut BinaryReader, count: u32, methods_len: usize) -> Result<Vec<EncodedMethod>, String> {
+    let mut methods = Vec::new();
+    let mut last_idx: u32 = 0;
+    for _ in 0..count {
+        let diff = reader.read_uleb128()?;
+        last_idx = last_idx.checked_add(diff).ok_or_else(|| "DEX method index overflow".to_string())?;
+        if last_idx as usize >= methods_len {
+            return Err(format!("DEX encoded method_idx {} out of bounds ({} methods)", last_idx, methods_len));
+        }
+
+        let flags = reader.read_uleb128()?;
+        let code_off = reader.read_uleb128()?;
+        let code = if code_off != 0 {
+            Some(Arc::new(DexFile::parse_code_item(bytes, code_off as usize)?))
+        } else {
+            None
+        };
+
+        methods.push(EncodedMethod { method_idx: last_idx, access_flags: flags, code_off, code });
+    }
+
+    Ok(methods)
+}
+
+fn check_index(idx: usize, len: usize, what: &str, table: &str) -> Result<(), String> {
+    if idx >= len {
+        return Err(format!("DEX {} {} out of bounds ({} {})", what, idx, len, table));
+    }
+
+    Ok(())
+}
+
 pub struct BinaryReader<'a> {
     data: &'a [u8],
     pos: usize,
@@ -589,7 +656,9 @@ impl DexFile {
         for i in 0..type_ids_size {
             let offset_pos = type_ids_off as usize + i as usize * 4;
             let mut type_reader = BinaryReader::at(bytes, offset_pos);
-            types.push(type_reader.read_u32()?);
+            let string_idx = type_reader.read_u32()?;
+            check_index(string_idx as usize, strings.len(), "type_id string_idx", "strings")?;
+            types.push(string_idx);
         }
 
         let mut protos = Vec::with_capacity(proto_ids_size as usize);
@@ -600,16 +669,14 @@ impl DexFile {
             let return_type_idx = proto_reader.read_u32()?;
             let parameters_off = proto_reader.read_u32()? as usize;
 
-            let mut parameters = Vec::new();
-            if parameters_off != 0 {
-                let mut params_reader = BinaryReader::at(bytes, parameters_off);
-                let count = params_reader.read_u32()? as usize;
-                check_count(count, params_reader.remaining(), 2, "proto parameters")?;
-                parameters.reserve(count);
-                for _ in 0..count {
-                    parameters.push(params_reader.read_u16()?);
-                }
-            }
+            check_index(shorty_idx as usize, strings.len(), "proto_id shorty_idx", "strings")?;
+            check_index(return_type_idx as usize, types.len(), "proto_id return_type_idx", "types")?;
+
+            let parameters = if parameters_off != 0 {
+                read_type_list(bytes, parameters_off, types.len(), "proto parameter")?
+            } else {
+                Vec::new()
+            };
 
             let get_type = |idx: u32| -> &str {
                 types.get(idx as usize)
@@ -646,22 +713,30 @@ impl DexFile {
         for i in 0..field_ids_size {
             let offset_pos = field_ids_off as usize + i as usize * 8;
             let mut field_reader = BinaryReader::at(bytes, offset_pos);
-            fields.push(FieldId {
+            let field = FieldId {
                 class_idx: field_reader.read_u16()?,
                 type_idx: field_reader.read_u16()?,
                 name_idx: field_reader.read_u32()?,
-            });
+            };
+            check_index(field.class_idx as usize, types.len(), "field_id class_idx", "types")?;
+            check_index(field.type_idx as usize, types.len(), "field_id type_idx", "types")?;
+            check_index(field.name_idx as usize, strings.len(), "field_id name_idx", "strings")?;
+            fields.push(field);
         }
 
         let mut methods = Vec::with_capacity(method_ids_size as usize);
         for i in 0..method_ids_size {
             let offset_pos = method_ids_off as usize + i as usize * 8;
             let mut meth_reader = BinaryReader::at(bytes, offset_pos);
-            methods.push(MethodId {
+            let method = MethodId {
                 class_idx: meth_reader.read_u16()?,
                 proto_idx: meth_reader.read_u16()?,
                 name_idx: meth_reader.read_u32()?,
-            });
+            };
+            check_index(method.class_idx as usize, types.len(), "method_id class_idx", "types")?;
+            check_index(method.proto_idx as usize, protos.len(), "method_id proto_idx", "protos")?;
+            check_index(method.name_idx as usize, strings.len(), "method_id name_idx", "strings")?;
+            methods.push(method);
         }
 
         let mut class_defs = Vec::with_capacity(class_defs_size as usize);
@@ -689,21 +764,11 @@ impl DexFile {
                 return Err(format!("DEX class_def source_file_idx {} out of bounds ({} strings)", source_file_idx, strings.len()));
             }
 
-            let mut interfaces = Vec::new();
-            if interfaces_off != 0 {
-                let mut iface_reader = BinaryReader::at(bytes, interfaces_off);
-                let count = iface_reader.read_u32()? as usize;
-                check_count(count, iface_reader.remaining(), 2, "interfaces")?;
-                interfaces.reserve(count);
-                for _ in 0..count {
-                    let iface_idx = iface_reader.read_u16()?;
-                    if iface_idx as usize >= types.len() {
-                        return Err(format!("DEX interface type_idx {} out of bounds ({} types)", iface_idx, types.len()));
-                    }
-
-                    interfaces.push(iface_idx);
-                }
-            }
+            let interfaces = if interfaces_off != 0 {
+                read_type_list(bytes, interfaces_off, types.len(), "interface")?
+            } else {
+                Vec::new()
+            };
 
             let mut static_fields = Vec::new();
             let mut instance_fields = Vec::new();
@@ -723,83 +788,10 @@ impl DexFile {
                 check_count(direct_methods_size as usize, remaining, 3, "direct methods")?;
                 check_count(virtual_methods_size as usize, remaining, 3, "virtual methods")?;
 
-                let mut last_idx: u32 = 0;
-                for _ in 0..static_fields_size {
-                    let diff = data_reader.read_uleb128()?;
-                    last_idx = last_idx.checked_add(diff).ok_or_else(|| "DEX field index overflow".to_string())?;
-                    if last_idx as usize >= fields.len() {
-                        return Err(format!("DEX encoded field_idx {} out of bounds ({} fields)", last_idx, fields.len()));
-                    }
-
-                    let flags = data_reader.read_uleb128()?;
-                    static_fields.push(EncodedField {
-                        field_idx: last_idx,
-                        access_flags: flags,
-                    });
-                }
-
-                last_idx = 0;
-                for _ in 0..instance_fields_size {
-                    let diff = data_reader.read_uleb128()?;
-                    last_idx = last_idx.checked_add(diff).ok_or_else(|| "DEX field index overflow".to_string())?;
-                    if last_idx as usize >= fields.len() {
-                        return Err(format!("DEX encoded field_idx {} out of bounds ({} fields)", last_idx, fields.len()));
-                    }
-
-                    let flags = data_reader.read_uleb128()?;
-                    instance_fields.push(EncodedField {
-                        field_idx: last_idx,
-                        access_flags: flags,
-                    });
-                }
-
-                last_idx = 0;
-                for _ in 0..direct_methods_size {
-                    let diff = data_reader.read_uleb128()?;
-                    last_idx = last_idx.checked_add(diff).ok_or_else(|| "DEX method index overflow".to_string())?;
-                    if last_idx as usize >= methods.len() {
-                        return Err(format!("DEX encoded method_idx {} out of bounds ({} methods)", last_idx, methods.len()));
-                    }
-
-                    let flags = data_reader.read_uleb128()?;
-                    let code_off = data_reader.read_uleb128()?;
-                    let code = if code_off != 0 {
-                        Some(Arc::new(Self::parse_code_item(bytes, code_off as usize)?))
-                    } else {
-                        None
-                    };
-
-                    direct_methods.push(EncodedMethod {
-                        method_idx: last_idx,
-                        access_flags: flags,
-                        code_off,
-                        code,
-                    });
-                }
-
-                last_idx = 0;
-                for _ in 0..virtual_methods_size {
-                    let diff = data_reader.read_uleb128()?;
-                    last_idx = last_idx.checked_add(diff).ok_or_else(|| "DEX method index overflow".to_string())?;
-                    if last_idx as usize >= methods.len() {
-                        return Err(format!("DEX encoded method_idx {} out of bounds ({} methods)", last_idx, methods.len()));
-                    }
-
-                    let flags = data_reader.read_uleb128()?;
-                    let code_off = data_reader.read_uleb128()?;
-                    let code = if code_off != 0 {
-                        Some(Arc::new(Self::parse_code_item(bytes, code_off as usize)?))
-                    } else {
-                        None
-                    };
-
-                    virtual_methods.push(EncodedMethod {
-                        method_idx: last_idx,
-                        access_flags: flags,
-                        code_off,
-                        code,
-                    });
-                }
+                static_fields = read_encoded_fields(&mut data_reader, static_fields_size, fields.len())?;
+                instance_fields = read_encoded_fields(&mut data_reader, instance_fields_size, fields.len())?;
+                direct_methods = read_encoded_methods(bytes, &mut data_reader, direct_methods_size, methods.len())?;
+                virtual_methods = read_encoded_methods(bytes, &mut data_reader, virtual_methods_size, methods.len())?;
             }
 
             let (annotations, field_annotations, method_annotations) = if annotations_off != 0 {
