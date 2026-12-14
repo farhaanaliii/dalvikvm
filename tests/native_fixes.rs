@@ -4241,3 +4241,19 @@ fn random_uuid_uses_os_entropy_shape_and_uniqueness() {
     }
     assert_eq!(vm.get_static_field("java/util/UUID", "__uuidSeed"), 0);
 }
+
+#[test]
+fn string_hash_code_folds_utf16_units_for_supplementary_characters() {
+    // U+1F600 is the surrogate pair D83D DE00 in UTF-16; Java folds both
+    // units: ((0 * 31 + 0xD83D) * 31 + 0xDE00) = 1772899. Folding the
+    // scalar value instead would give 128512.
+    let mut vm = Vm::new();
+    let id = vm.heap.alloc_string("\u{1F600}");
+    let hash = invoke_native(&mut vm, "java/lang/String", "hashCode", "I", Some("()I"), false, &[id]).unwrap().unwrap() as u32 as i32;
+    assert_eq!(hash, 1772899);
+
+    let mixed = vm.heap.alloc_string("a\u{1F600}b");
+    let expected = "a\u{1F600}b".encode_utf16().fold(0i32, |acc, unit| acc.wrapping_mul(31).wrapping_add(unit as i32));
+    let hash = invoke_native(&mut vm, "java/lang/String", "hashCode", "I", Some("()I"), false, &[mixed]).unwrap().unwrap() as u32 as i32;
+    assert_eq!(hash, expected);
+}

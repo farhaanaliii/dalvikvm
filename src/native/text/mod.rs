@@ -1,4 +1,5 @@
 use super::common::format_java_double;
+use crate::vm::java_string_hash;
 use super::context::NativeContext;
 use super::util::{civil_from_days, days_from_civil, iana_offsets_at};
 use crate::interp::invoke_instance_method;
@@ -795,14 +796,6 @@ fn alloc_with_pattern(ctx: &mut NativeContext, class_name: &str, pattern: &str) 
 
 fn iae(msg: &str) -> String {
     format!("java.lang.IllegalArgumentException: {}", msg)
-}
-
-fn java_string_hash(s: &str) -> i32 {
-    let mut h: i32 = 0;
-    for u in s.encode_utf16() {
-        h = h.wrapping_mul(31).wrapping_add(u as i32);
-    }
-    h
 }
 
 fn next_up_f64(d: f64) -> f64 {

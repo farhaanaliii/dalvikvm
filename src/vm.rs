@@ -99,17 +99,30 @@ pub struct FieldLayout {
     pub(crate) name_slot: Option<u32>,
 }
 
-fn field_name_hash(name: &str) -> i32 {
-    if name.is_ascii() {
-        name.bytes().fold(0i32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as i32))
+// The one definition of Java String.hashCode: the 31-fold over UTF-16
+// code units, so supplementary characters contribute both surrogates.
+// The ASCII chunked path is the same fold with the powers of 31
+// precomputed; every other hash site in the tree calls this.
+#[inline]
+pub(crate) fn java_string_hash(s: &str) -> i32 {
+    if s.is_ascii() {
+        let bytes = s.as_bytes();
+        let mut acc = 0i32;
+        let mut chunks = bytes.chunks_exact(4);
+
+        for chunk in &mut chunks {
+            acc = acc.wrapping_mul(923521).wrapping_add((chunk[0] as i32).wrapping_mul(29791)).wrapping_add((chunk[1] as i32).wrapping_mul(961)).wrapping_add((chunk[2] as i32).wrapping_mul(31)).wrapping_add(chunk[3] as i32);
+        }
+
+        chunks.remainder().iter().fold(acc, |acc, &b| acc.wrapping_mul(31).wrapping_add(b as i32))
     } else {
-        name.chars().fold(0i32, |acc, c| acc.wrapping_mul(31).wrapping_add(c as i32))
+        s.encode_utf16().fold(0i32, |acc, unit| acc.wrapping_mul(31).wrapping_add(unit as i32))
     }
 }
 
 impl FieldLayout {
     pub(crate) fn new(name_slots: FastHashMap<Box<str>, u32>, class_id: u32, num_slots: usize) -> Self {
-        let mut sorted_slots: Vec<(Box<str>, u32, i32)> = name_slots.iter().map(|(name, slot)| (name.clone(), *slot, field_name_hash(name))).collect();
+        let mut sorted_slots: Vec<(Box<str>, u32, i32)> = name_slots.iter().map(|(name, slot)| (name.clone(), *slot, java_string_hash(name))).collect();
         sorted_slots.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let has_coll_names = name_slots.keys().any(|name| coll_index(name).is_some());
         let value_slot = name_slots.get("value").copied();
@@ -2166,20 +2179,8 @@ impl Heap {
 
     fn string_meta_value(s: &str) -> (u32, i32, bool, bool) {
         let ascii = s.is_ascii();
-        let mut hash: i32 = 0;
-        if ascii {
-            for &b in s.as_bytes() {
-                hash = hash.wrapping_mul(31).wrapping_add(b as i32);
-            }
-            (s.len() as u32, hash, true, true)
-        } else {
-            let mut len = 0u32;
-            for unit in s.encode_utf16() {
-                hash = hash.wrapping_mul(31).wrapping_add(unit as i32);
-                len += 1;
-            }
-            (len, hash, false, true)
-        }
+        let len = if ascii { s.len() as u32 } else { s.encode_utf16().count() as u32 };
+        (len, java_string_hash(s), ascii, true)
     }
 
     #[inline(always)]
@@ -2388,16 +2389,7 @@ impl Heap {
 
         let (len, ascii) = self.string_len_ascii(id)?;
         let s = self.get_string(id)?;
-        let mut hash: i32 = 0;
-        if ascii {
-            for &b in s.as_bytes() {
-                hash = hash.wrapping_mul(31).wrapping_add(b as i32);
-            }
-        } else {
-            for unit in s.encode_utf16() {
-                hash = hash.wrapping_mul(31).wrapping_add(unit as i32);
-            }
-        }
+        let hash = java_string_hash(s);
 
         if let Some(slot) = self.string_meta.get_mut(id as usize) {
             *slot = Some((len, hash, ascii, true));
