@@ -2042,18 +2042,26 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 None => return Some(Err(no_such_algorithm(&algo))),
             };
 
-            let (password_id, salt_id, iterations, key_length) = match ctx.vm.heap.get(spec_id) {
+            let (password_id, salt_id, iterations, key_length, cleared) = match ctx.vm.heap.get(spec_id) {
                 Some(DalvikObject::Instance { fields, .. }) => (
                     fields.get("password").copied().unwrap_or(0),
                     fields.get("salt").copied().unwrap_or(0),
                     fields.get("iterationCount").copied().unwrap_or(0),
                     fields.get("keyLength").copied().unwrap_or(0),
+                    fields.get("cleared").copied().unwrap_or(0),
                 ),
-                _ => (0, 0, 0, 0),
+                _ => (0, 0, 0, 0, 0),
             };
+            if cleared != 0 {
+                return Some(Err("java.security.spec.InvalidKeySpecException: password has been cleared".to_string()));
+            }
 
+            // Password chars are UTF-8 encoded, verified against the
+            // JDK for non-ASCII and surrogate-pair passwords; the old
+            // low-byte truncation derived a different key for any
+            // password outside ASCII.
             let password: Vec<u8> = match ctx.vm.heap.get(password_id) {
-                Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => c.iter().map(|&ch| ch as u8).collect(),
+                Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => password_utf8(c),
                 _ => return Some(Err("java.security.spec.InvalidKeySpecException: not a PBEKeySpec".to_string())),
             };
 
@@ -2062,7 +2070,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.security.spec.InvalidKeySpecException: salt and iteration count required".to_string()));
             }
 
-            let key_bits = if key_length == 0 { 256 } else { key_length };
+            if key_length == 0 {
+                return Some(Err("java.security.spec.InvalidKeySpecException: Key length not found".to_string()));
+            }
+            let key_bits = key_length;
             if key_bits % 8 != 0 || key_bits > 16384 {
                 return Some(Err("java.security.spec.InvalidKeySpecException: invalid key length".to_string()));
             }
@@ -2088,16 +2099,45 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("javax/crypto/spec/PBEKeySpec", "<init>") => {
             let this_id = ctx.this();
+
+            // The spec copies password and salt: later guest mutation
+            // of the original arrays, or clearPassword, must not alias
+            // them, matching the JDK.
+            let password_chars: Vec<u16> = match ctx.vm.heap.get(ctx.arg(1)) {
+                Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => c.clone(),
+                _ => return Some(Err("java.lang.NullPointerException: password is null".to_string())),
+            };
+            let password_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("C"),
+                data: ArrayData::Char(password_chars),
+            });
+
             let mut fields = crate::fast_hash::FastHashMap::default();
-            if ctx.args.len() >= 2 {
-                fields.insert("password".to_string(), ctx.arg(1));
+            fields.insert("password".to_string(), password_id);
+            fields.insert("cleared".to_string(), 0);
+
+            if ctx.args.len() >= 4 {
+                let salt = get_array_slice(ctx.vm, ctx.arg(2), 0, None);
+                if salt.is_empty() {
+                    return Some(Err("java.lang.IllegalArgumentException: the salt parameter must not be empty".to_string()));
+                }
+                let iterations = ctx.arg_i32(3);
+                if iterations <= 0 {
+                    return Some(Err("java.lang.IllegalArgumentException: iterationCount must be a positive number".to_string()));
+                }
+
+                let salt_id = alloc_byte_array(ctx.vm, &salt);
+                fields.insert("salt".to_string(), salt_id);
+                fields.insert("iterationCount".to_string(), iterations as u32);
+            }
+            if ctx.args.len() >= 5 {
+                let key_length = ctx.arg_i32(4);
+                if key_length <= 0 {
+                    return Some(Err("java.lang.IllegalArgumentException: keyLength must be a positive number".to_string()));
+                }
+                fields.insert("keyLength".to_string(), key_length as u32);
             }
 
-            if ctx.args.len() >= 5 {
-                fields.insert("salt".to_string(), ctx.arg(2));
-                fields.insert("iterationCount".to_string(), ctx.arg(3));
-                fields.insert("keyLength".to_string(), ctx.arg(4));
-            }
             if let Some(DalvikObject::Instance { fields: f, .. }) = ctx.vm.heap.get_mut(this_id) {
                 *f = fields.into();
             }
@@ -2107,53 +2147,59 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("javax/crypto/spec/PBEKeySpec", "getPassword") => {
             let this_id = ctx.this();
-            let p_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("password").copied().unwrap_or(0),
-                _ => 0,
-            };
+            if instance_field(ctx.vm, this_id, "cleared") != 0 {
+                return Some(Err("java.lang.IllegalStateException: password has been cleared".to_string()));
+            }
 
-            Some(Ok(Some(p_id as u64)))
+            let p_id = instance_field(ctx.vm, this_id, "password");
+            let chars: Vec<u16> = match ctx.vm.heap.get(p_id) {
+                Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => c.clone(),
+                _ => Vec::new(),
+            };
+            let copy_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("C"),
+                data: ArrayData::Char(chars),
+            });
+
+            Some(Ok(Some(copy_id as u64)))
         }
 
         ("javax/crypto/spec/PBEKeySpec", "getSalt") => {
             let this_id = ctx.this();
-            let s_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("salt").copied().unwrap_or(0),
-                _ => 0,
-            };
+            let s_id = instance_field(ctx.vm, this_id, "salt");
+            if s_id == 0 {
+                return Some(Ok(Some(0)));
+            }
 
-            Some(Ok(Some(s_id as u64)))
+            let salt = read_byte_array(ctx.vm, s_id);
+            let copy_id = alloc_byte_array(ctx.vm, &salt);
+            Some(Ok(Some(copy_id as u64)))
         }
 
         ("javax/crypto/spec/PBEKeySpec", "getIterationCount") => {
             let this_id = ctx.this();
-            let count = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("iterationCount").copied().unwrap_or(0),
-                _ => 0,
-            };
+            let count = instance_field(ctx.vm, this_id, "iterationCount");
 
             Some(Ok(Some(count as u64)))
         }
 
         ("javax/crypto/spec/PBEKeySpec", "getKeyLength") => {
             let this_id = ctx.this();
-            let len = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("keyLength").copied().unwrap_or(0),
-                _ => 0,
-            };
+            let len = instance_field(ctx.vm, this_id, "keyLength");
 
             Some(Ok(Some(len as u64)))
         }
 
         ("javax/crypto/spec/PBEKeySpec", "clearPassword") => {
             let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let p_id = fields.get("password").copied().unwrap_or(0);
-                if let Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) = ctx.vm.heap.get_mut(p_id) {
-                    for ch in c.iter_mut() {
-                        *ch = 0;
-                    }
+            let p_id = instance_field(ctx.vm, this_id, "password");
+            if let Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) = ctx.vm.heap.get_mut(p_id) {
+                for ch in c.iter_mut() {
+                    *ch = 0;
                 }
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("cleared".to_string(), 1);
             }
 
             Some(Ok(None))
@@ -2765,18 +2811,64 @@ fn pbkdf2_hmac_algo(algo: &str) -> Option<&'static str> {
     }
 }
 
+fn password_utf8(chars: &[u16]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(chars.len());
+    let mut i = 0;
+
+    while i < chars.len() {
+        let unit = chars[i];
+        if (0xd800..0xdc00).contains(&unit) && i + 1 < chars.len() && (0xdc00..0xe000).contains(&chars[i + 1]) {
+            let code = 0x10000 + (((unit as u32 - 0xd800) << 10) | (chars[i + 1] as u32 - 0xdc00));
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(char::from_u32(code).unwrap().encode_utf8(&mut buf).as_bytes());
+            i += 2;
+        } else if (0xd800..0xe000).contains(&unit) {
+            // Unpaired surrogate: Java UTF-8 encoding substitutes '?'.
+            out.push(b'?');
+            i += 1;
+        } else {
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(char::from_u32(unit as u32).unwrap().encode_utf8(&mut buf).as_bytes());
+            i += 1;
+        }
+    }
+
+    out
+}
+
 fn pbkdf2(hmac_algo: &str, password: &[u8], salt: &[u8], iterations: u32, dk_len: usize) -> Result<Vec<u8>, String> {
+    let digest_algo = mac_digest_algo(hmac_algo).ok_or_else(|| no_such_algorithm(hmac_algo))?;
+
+    // Precompute the HMAC pad states once: at modern iteration counts
+    // re-keying HMAC from scratch every iteration, including hashing
+    // a long password again, is the dominant cost.
+    let (ipad, opad) = hmac_pads(digest_algo, password)?;
+    let mut inner_base = digest_state::DigestState::fresh(digest_algo)?;
+    inner_base.update(&ipad);
+    let mut outer_base = digest_state::DigestState::fresh(digest_algo)?;
+    outer_base.update(&opad);
+
+    let hmac = |data: &[u8]| {
+        let mut inner = inner_base.clone();
+        inner.update(data);
+        let inner_digest = inner.finalize();
+
+        let mut outer = outer_base.clone();
+        outer.update(&inner_digest);
+        outer.finalize()
+    };
+
     let mut derived = Vec::with_capacity(dk_len);
     let mut block_index = 1u32;
 
     while derived.len() < dk_len {
         let mut first_input = salt.to_vec();
         first_input.extend_from_slice(&block_index.to_be_bytes());
-        let mut u = compute_hmac(hmac_algo, password, &first_input)?;
+        let mut u = hmac(&first_input);
         let mut block = u.clone();
 
         for _ in 1..iterations {
-            u = compute_hmac(hmac_algo, password, &u)?;
+            u = hmac(&u);
 
             for (dst, src) in block.iter_mut().zip(u.iter()) {
                 *dst ^= src;
@@ -2922,31 +3014,6 @@ fn mac_fresh_state(algo: &str, key: &[u8]) -> Result<Vec<u8>, String> {
     let mut serialized = Vec::new();
     state.store(&mut serialized);
     Ok(serialized)
-}
-
-fn compute_hmac(algo: &str, key: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
-    use hmac::{Hmac, Mac};
-
-    macro_rules! hmac_with {
-        ($digest:ty) => {{
-            let mut mac = Hmac::<$digest>::new_from_slice(key)
-                .map_err(|_| "java.security.InvalidKeyException: invalid HMAC key".to_string())?;
-            mac.update(data);
-            mac.finalize().into_bytes().to_vec()
-        }};
-    }
-
-    let result = match algo.to_ascii_uppercase().replace('-', "").as_str() {
-        "HMACSHA512" => hmac_with!(sha2::Sha512),
-        "HMACSHA384" => hmac_with!(sha2::Sha384),
-        "HMACSHA224" => hmac_with!(sha2::Sha224),
-        "HMACSHA256" => hmac_with!(sha2::Sha256),
-        "HMACSHA1" => hmac_with!(sha1::Sha1),
-        "HMACMD5" => hmac_with!(md5::Md5),
-        _ => return Err(no_such_algorithm(algo)),
-    };
-
-    Ok(result)
 }
 
 struct Transformation {

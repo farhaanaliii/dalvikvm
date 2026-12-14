@@ -81,6 +81,7 @@ impl Kind {
 
 const MAGIC: &[u8; 5] = b"MDST1";
 
+#[derive(Clone)]
 pub struct DigestState {
     kind: Kind,
     total: u64,

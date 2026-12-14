@@ -4727,3 +4727,80 @@ fn sec_keygenerator_generate_then_use_and_des_parity() {
     let err = invoke_native(&mut vm, "javax/crypto/KeyGenerator", "init", "V", Some("(I)V"), false, &[kg, 129]).unwrap_err();
     assert!(err.contains("InvalidParameterException"), "{err}");
 }
+
+#[test]
+fn sec_pbkdf2_utf8_password_and_spec_copies() {
+    // Expected values captured from a JDK: password chars are UTF-8
+    // encoded, including surrogate pairs, with '?' for unpaired
+    // surrogates. Low-byte truncation derives different keys here.
+    let cases: &[(&[u16], &str)] = &[
+        (&[0x00e9], "4080872b14459b4502cd37b532400593bbd50cef"),
+        (&[0x20ac], "88685b0b768514ab2f958dd0da9c94eab4eecab5"),
+        (&[0x0100], "26e62febac9b2790296cb68bc913906f5c900b42"),
+        (&[0x0080], "44de54a53d462ed9eaa0ea9f434753995af66292"),
+        (&[0x00e9, 0x20ac, 0x0078], "913278dd956d9f66c4dc7e1741a4e4a4e8f196fb"),
+        (&[0xd83d, 0xde00], "3b79a17c48e6b7f6554cadcc8089279e5e40a08b"),
+        (&[0xd800], "33efe6ebb151e9922d37986c56bf577fa28e0780"),
+    ];
+
+    for (password, expected) in cases {
+        let mut vm = Vm::new();
+        let factory = sec_get_instance(&mut vm, "javax/crypto/SecretKeyFactory", "PBKDF2WithHmacSHA1").unwrap().unwrap() as u32;
+        let pw_arr = vm.heap.alloc(DalvikObject::Array {
+            element_type: dalvikvm::vm::intern_class_name("C"),
+            data: ArrayData::Char(password.to_vec()),
+        });
+        let salt_arr = sec_bytes(&mut vm, b"salt");
+        let spec = alloc_instance(&mut vm, "Ljavax/crypto/spec/PBEKeySpec;");
+        invoke_native(&mut vm, "javax/crypto/spec/PBEKeySpec", "<init>", "V", Some("([C[BII)V"), false, &[spec, pw_arr, salt_arr, 1, 160]).unwrap();
+
+        // Mutating the guest arrays after construction must not
+        // change the spec, and getPassword returns a copy.
+        if let Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) = vm.heap.get_mut(pw_arr) {
+            c[0] = 'z' as u16;
+        }
+        let got_pw = invoke_native(&mut vm, "javax/crypto/spec/PBEKeySpec", "getPassword", "L", None, false, &[spec]).unwrap().unwrap() as u32;
+        assert_ne!(got_pw, pw_arr);
+        match vm.heap.get(got_pw) {
+            Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => assert_eq!(c, password),
+            _ => panic!("expected password copy"),
+        }
+
+        let key = invoke_native(&mut vm, "javax/crypto/SecretKeyFactory", "generateSecret", "L", None, false, &[factory, spec]).unwrap().unwrap() as u32;
+        let enc_id = invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "getEncoded", "L", None, false, &[key]).unwrap().unwrap() as u32;
+        assert_eq!(sec_read_bytes(&vm, enc_id), sec_hex(expected), "password {password:04x?}");
+    }
+
+    // No key length in the spec is an error, not a silent default;
+    // clearPassword zeroes only the spec copy and blocks reuse.
+    let mut vm = Vm::new();
+    let factory = sec_get_instance(&mut vm, "javax/crypto/SecretKeyFactory", "PBKDF2WithHmacSHA256").unwrap().unwrap() as u32;
+    let pw_arr = vm.heap.alloc(DalvikObject::Array {
+        element_type: dalvikvm::vm::intern_class_name("C"),
+        data: ArrayData::Char("password".chars().map(|c| c as u16).collect()),
+    });
+    let salt_arr = sec_bytes(&mut vm, b"salt");
+    let spec = alloc_instance(&mut vm, "Ljavax/crypto/spec/PBEKeySpec;");
+    invoke_native(&mut vm, "javax/crypto/spec/PBEKeySpec", "<init>", "V", Some("([C[BI)V"), false, &[spec, pw_arr, salt_arr, 1]).unwrap();
+    assert_eq!(invoke_native(&mut vm, "javax/crypto/spec/PBEKeySpec", "getIterationCount", "I", None, false, &[spec]).unwrap(), Some(1));
+    let err = invoke_native(&mut vm, "javax/crypto/SecretKeyFactory", "generateSecret", "L", None, false, &[factory, spec]).unwrap_err();
+    assert!(err.contains("InvalidKeySpecException"), "{err}");
+
+    let spec = alloc_instance(&mut vm, "Ljavax/crypto/spec/PBEKeySpec;");
+    invoke_native(&mut vm, "javax/crypto/spec/PBEKeySpec", "<init>", "V", Some("([C[BII)V"), false, &[spec, pw_arr, salt_arr, 1, 256]).unwrap();
+    invoke_native(&mut vm, "javax/crypto/spec/PBEKeySpec", "clearPassword", "V", None, false, &[spec]).unwrap();
+    match vm.heap.get(pw_arr) {
+        Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => assert_eq!(c[0], 'p' as u16, "guest array must not be cleared"),
+        _ => panic!("expected guest password array"),
+    }
+    let err = invoke_native(&mut vm, "javax/crypto/spec/PBEKeySpec", "getPassword", "L", None, false, &[spec]).unwrap_err();
+    assert!(err.contains("IllegalStateException"), "{err}");
+    let err = invoke_native(&mut vm, "javax/crypto/SecretKeyFactory", "generateSecret", "L", None, false, &[factory, spec]).unwrap_err();
+    assert!(err.contains("InvalidKeySpecException"), "{err}");
+
+    // Empty salt and non-positive iterations throw at construction.
+    let empty_salt = sec_bytes(&mut vm, &[]);
+    let spec = alloc_instance(&mut vm, "Ljavax/crypto/spec/PBEKeySpec;");
+    let err = invoke_native(&mut vm, "javax/crypto/spec/PBEKeySpec", "<init>", "V", Some("([C[BII)V"), false, &[spec, pw_arr, empty_salt, 1, 256]).unwrap_err();
+    assert!(err.contains("IllegalArgumentException"), "{err}");
+}
