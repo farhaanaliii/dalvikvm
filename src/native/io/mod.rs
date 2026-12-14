@@ -110,7 +110,10 @@ pub(crate) fn read_stream_byte(vm: &mut Vm, id: u32) -> Option<i32> {
     }
 }
 
-pub(crate) fn write_stream_bytes(vm: &mut Vm, id: u32, bytes: &[u8]) {
+// Throwing write path shared by streams and writers. PrintStream and
+// PrintWriter callers catch the error and set their trouble flag
+// instead, matching the JDK split.
+pub(crate) fn write_stream_bytes(vm: &mut Vm, id: u32, bytes: &[u8]) -> Result<(), String> {
     let mut cur = id;
     loop {
         let action = match vm.heap.get(cur) {
@@ -132,16 +135,16 @@ pub(crate) fn write_stream_bytes(vm: &mut Vm, id: u32, bytes: &[u8]) {
                     (3, fields.get("out").copied().unwrap_or(0))
                 }
             }
-            _ => return,
+            _ => return Ok(()),
         };
 
         match action {
             (0, handle) => {
                 let arr_id = vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("B"), data: ArrayData::Byte(bytes.iter().map(|&b| b as i8).collect()) });
                 let args = vec![0, arr_id, 0, bytes.len() as u32];
-                let _ = crate::native::net::write_socket_stream(vm, handle, &args);
+                crate::native::net::write_socket_stream(vm, handle, &args)?;
 
-                return;
+                return Ok(());
             }
 
             (1, buf_id) => {
@@ -155,28 +158,28 @@ pub(crate) fn write_stream_bytes(vm: &mut Vm, id: u32, bytes: &[u8]) {
                     fields.insert("count".to_string(), new_len);
                 }
 
-                return;
+                return Ok(());
             }
 
             (2, _) => {
                 let path = get_file_path(vm, cur).unwrap_or_default();
                 use std::io::Write;
 
-                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-                    let _ = f.write_all(bytes);
-                }
+                let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)
+                    .map_err(|e| format!("java.io.IOException: {}: {}", path, e))?;
+                f.write_all(bytes).map_err(|e| format!("java.io.IOException: {}: {}", path, e))?;
 
-                return;
+                return Ok(());
             }
 
             (3, next) => {
                 if next == 0 || next == cur {
-                    return;
+                    return Ok(());
                 }
 
                 cur = next;
             }
-            _ => return,
+            _ => return Ok(()),
         }
     }
 }
@@ -278,7 +281,7 @@ fn char_sequence_text(vm: &mut Vm, id: u32) -> String {
     String::new()
 }
 
-fn deliver_text(vm: &mut Vm, id: u32, text: &str) {
+fn deliver_text(vm: &mut Vm, id: u32, text: &str) -> Result<(), String> {
     let mut cur = id;
     loop {
         let step = match vm.heap.get(cur) {
@@ -323,14 +326,12 @@ fn deliver_text(vm: &mut Vm, id: u32, text: &str) {
                     }
                 }
 
-                return;
+                return Ok(());
             }
 
             (2, out_id, charset_name) => {
                 let bytes = encode_text(text, &charset_name);
-                write_stream_bytes(vm, out_id, &bytes);
-
-                return;
+                return write_stream_bytes(vm, out_id, &bytes);
             }
 
             (3, next, _) => {
@@ -343,9 +344,7 @@ fn deliver_text(vm: &mut Vm, id: u32, text: &str) {
 
             (4, self_id, charset_name) => {
                 let bytes = encode_text(text, &charset_name);
-                write_stream_bytes(vm, self_id, &bytes);
-
-                return;
+                return write_stream_bytes(vm, self_id, &bytes);
             }
 
             (5, is_err, _) => {
@@ -361,7 +360,7 @@ fn deliver_text(vm: &mut Vm, id: u32, text: &str) {
                     let _ = std::io::stdout().flush();
                 }
 
-                return;
+                return Ok(());
             }
             _ => break,
         }
@@ -372,9 +371,17 @@ fn deliver_text(vm: &mut Vm, id: u32, text: &str) {
     } else {
         print!("{}", text);
     }
+
+    Ok(())
 }
 
-fn dos_write(ctx: &mut NativeContext, bytes: &[u8]) {
+fn set_trouble(vm: &mut Vm, id: u32) {
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id) {
+        fields.insert("trouble".to_string(), 1);
+    }
+}
+
+fn dos_write(ctx: &mut NativeContext, bytes: &[u8]) -> Result<(), String> {
     let this_id = ctx.this();
     let out_id = match ctx.vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => fields.get("out").copied().unwrap_or(0),
@@ -382,13 +389,15 @@ fn dos_write(ctx: &mut NativeContext, bytes: &[u8]) {
     };
 
     if out_id != 0 {
-        write_stream_bytes(ctx.vm, out_id, bytes);
+        write_stream_bytes(ctx.vm, out_id, bytes)?;
     }
 
     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
         let size = fields.get("size").copied().unwrap_or(0);
         fields.insert("size".to_string(), size + bytes.len() as u32);
     }
+
+    Ok(())
 }
 
 fn isr_fill(ctx: &mut NativeContext, this_id: u32) -> (u32, usize, usize) {
@@ -503,7 +512,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             if ctx.class == "java/io/PrintWriter" {
                 let has_out = matches!(ctx.vm.heap.get(this_id), Some(DalvikObject::Instance { fields, .. }) if fields.contains_key("out"));
                 if has_out {
-                    deliver_text(ctx.vm, this_id, &format!("{text}\n"));
+                    if deliver_text(ctx.vm, this_id, &format!("{text}\n")).is_err() { set_trouble(ctx.vm, this_id); }
                     return Some(Ok(None));
                 }
             }
@@ -550,7 +559,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             if ctx.class == "java/io/PrintWriter" {
                 let has_out = matches!(ctx.vm.heap.get(this_id), Some(DalvikObject::Instance { fields, .. }) if fields.contains_key("out"));
                 if has_out {
-                    deliver_text(ctx.vm, this_id, &text);
+                    if deliver_text(ctx.vm, this_id, &text).is_err() { set_trouble(ctx.vm, this_id); }
                     return Some(Ok(None));
                 }
             }
@@ -1099,7 +1108,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     _ => Vec::new(),
                 };
 
-                dos_write(ctx, &bytes);
+                if let Err(e) = dos_write(ctx, &bytes) { return Some(Err(e)); }
             } else if ctx.args.len() == 3 {
                 let arr_id = ctx.arg(1);
                 let bytes: Vec<u8> = match ctx.vm.heap.get(arr_id) {
@@ -1107,9 +1116,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     _ => Vec::new(),
                 };
 
-                dos_write(ctx, &bytes);
+                if let Err(e) = dos_write(ctx, &bytes) { return Some(Err(e)); }
             } else {
-                dos_write(ctx, &[ctx.arg(1) as u8]);
+                if let Err(e) = dos_write(ctx, &[ctx.arg(1) as u8]) { return Some(Err(e)); }
             }
 
             let _ = this_id;
@@ -1117,49 +1126,49 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         }
 
         ("java/io/DataOutputStream", "writeInt") => {
-            dos_write(ctx, &(ctx.arg(1) as i32).to_be_bytes());
+            if let Err(e) = dos_write(ctx, &(ctx.arg(1) as i32).to_be_bytes()) { return Some(Err(e)); }
             Some(Ok(None))
         }
 
         ("java/io/DataOutputStream", "writeLong") => {
-            dos_write(ctx, &(ctx.arg_u64(1) as i64).to_be_bytes());
+            if let Err(e) = dos_write(ctx, &(ctx.arg_u64(1) as i64).to_be_bytes()) { return Some(Err(e)); }
             Some(Ok(None))
         }
 
         ("java/io/DataOutputStream", "writeDouble") => {
-            dos_write(ctx, &f64::from_bits(ctx.arg_u64(1)).to_be_bytes());
+            if let Err(e) = dos_write(ctx, &f64::from_bits(ctx.arg_u64(1)).to_be_bytes()) { return Some(Err(e)); }
             Some(Ok(None))
         }
 
         ("java/io/DataOutputStream", "writeFloat") => {
-            dos_write(ctx, &f32::from_bits(ctx.arg(1)).to_be_bytes());
+            if let Err(e) = dos_write(ctx, &f32::from_bits(ctx.arg(1)).to_be_bytes()) { return Some(Err(e)); }
             Some(Ok(None))
         }
 
         ("java/io/DataOutputStream", "writeBoolean") => {
-            dos_write(ctx, &[if ctx.arg(1) != 0 { 1 } else { 0 }]);
+            if let Err(e) = dos_write(ctx, &[if ctx.arg(1) != 0 { 1 } else { 0 }]) { return Some(Err(e)); }
             Some(Ok(None))
         }
 
         ("java/io/DataOutputStream", "writeByte") => {
-            dos_write(ctx, &[ctx.arg(1) as u8]);
+            if let Err(e) = dos_write(ctx, &[ctx.arg(1) as u8]) { return Some(Err(e)); }
             Some(Ok(None))
         }
 
         ("java/io/DataOutputStream", "writeShort") => {
-            dos_write(ctx, &(ctx.arg(1) as i16).to_be_bytes());
+            if let Err(e) = dos_write(ctx, &(ctx.arg(1) as i16).to_be_bytes()) { return Some(Err(e)); }
             Some(Ok(None))
         }
 
         ("java/io/DataOutputStream", "writeChar") => {
-            dos_write(ctx, &(ctx.arg(1) as u16).to_be_bytes());
+            if let Err(e) = dos_write(ctx, &(ctx.arg(1) as u16).to_be_bytes()) { return Some(Err(e)); }
             Some(Ok(None))
         }
 
         ("java/io/DataOutputStream", "writeBytes") => {
             let text = ctx.vm.heap.get_string(ctx.arg(1)).map(|s| s.to_string()).unwrap_or_default();
             let bytes: Vec<u8> = text.chars().map(|c| c as u8).collect();
-            dos_write(ctx, &bytes);
+            if let Err(e) = dos_write(ctx, &bytes) { return Some(Err(e)); }
 
             Some(Ok(None))
         }
@@ -1172,7 +1181,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 bytes.extend_from_slice(&unit.to_be_bytes());
             }
 
-            dos_write(ctx, &bytes);
+            if let Err(e) = dos_write(ctx, &bytes) { return Some(Err(e)); }
             Some(Ok(None))
         }
 
@@ -1183,7 +1192,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             bytes.extend_from_slice(&(encoded.len() as u16).to_be_bytes());
             bytes.extend_from_slice(&encoded);
-            dos_write(ctx, &bytes);
+            if let Err(e) = dos_write(ctx, &bytes) { return Some(Err(e)); }
 
             Some(Ok(None))
         }
@@ -1325,11 +1334,20 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let path_str = get_file_path(ctx.vm, target_id).unwrap_or_default();
             if !path_str.is_empty() {
                 use std::io::Write;
-                if let Ok(mut file) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&path_str)
+                let opened = std::fs::OpenOptions::new().create(true).append(true).open(&path_str);
+                let mut file = match opened {
+                    Ok(f) => f,
+                    Err(e) => {
+                        if c == "java/io/PrintStream" {
+                            set_trouble(ctx.vm, this_id);
+                            return Some(Ok(None));
+                        }
+
+                        return Some(Err(format!("java.io.IOException: {}: {}", path_str, e)));
+                    }
+                };
                 {
+                    let write_result = (|| -> Result<(), String> {
                     if ctx.args.len() >= 4 {
                         let arr_id = ctx.arg(1);
                         let off = ctx.arg(2) as usize;
@@ -1337,13 +1355,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
                         let total = match ctx.vm.heap.get(arr_id) {
                             Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
-                            _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                            _ => return Err("java.lang.NullPointerException".to_string()),
                         };
 
-                        let (off, len) = match check_stream_range(off as u32, len as u32, total) {
-                            Ok(v) => v,
-                            Err(e) => return Some(Err(e)),
-                        };
+                        let (off, len) = check_stream_range(off as u32, len as u32, total)?;
 
                         if let Some(DalvikObject::Array {
                             data: ArrayData::Byte(bytes),
@@ -1353,9 +1368,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                             let slice: Vec<u8> =
                                 bytes[off..off + len].iter().map(|&b| b as u8).collect();
 
-                            if let Err(e) = file.write_all(&slice) {
-                                return Some(Err(format!("java.io.IOException: {}", e)));
-                            }
+                            file.write_all(&slice).map_err(|e| format!("java.io.IOException: {}", e))?;
                         }
                     } else if ctx.args.len() == 2 {
                         let arg1 = ctx.arg(1);
@@ -1365,10 +1378,20 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         }) = ctx.vm.heap.get(arg1)
                         {
                             let slice: Vec<u8> = bytes.iter().map(|&b| b as u8).collect();
-                            let _ = file.write_all(&slice);
+                            file.write_all(&slice).map_err(|e| format!("java.io.IOException: {}", e))?;
                         } else {
                             let b = arg1 as u8;
-                            let _ = file.write_all(&[b]);
+                            file.write_all(&[b]).map_err(|e| format!("java.io.IOException: {}", e))?;
+                        }
+                    }
+
+                    Ok(())
+                    })();
+                    if let Err(e) = write_result {
+                        if c == "java/io/PrintStream" {
+                            set_trouble(ctx.vm, this_id);
+                        } else {
+                            return Some(Err(e));
                         }
                     }
                 }
@@ -1509,7 +1532,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 _ => Vec::new(),
             };
 
-            write_stream_bytes(ctx.vm, out_id, &raw);
+            if let Err(e) = write_stream_bytes(ctx.vm, out_id, &raw) { return Some(Err(e)); }
             Some(Ok(None))
         }
 
@@ -2054,15 +2077,28 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             };
 
             let append = ctx.args.len() > 2 && ctx.arg(2) != 0;
+            if path_str.is_empty() {
+                return Some(Err("java.io.FileNotFoundException: (No such file or directory)".to_string()));
+            }
+
+            if let Some(parent) = std::path::Path::new(&path_str).parent() {
+                if !parent.as_os_str().is_empty() {
+                    if let Err(e) = std::fs::create_dir_all(parent) {
+                        return Some(Err(format!("java.io.IOException: {}: {}", path_str, e)));
+                    }
+                }
+            }
+
+            let opened = if append {
+                std::fs::OpenOptions::new().create(true).append(true).open(&path_str)
+            } else {
+                std::fs::File::create(&path_str)
+            };
+            if let Err(e) = opened {
+                return Some(Err(format!("java.io.FileNotFoundException: {} ({})", path_str, e)));
+            }
+
             let path_id = ctx.vm.heap.alloc_string(&path_str);
-
-            if let Some(p) = std::path::Path::new(&path_str).parent() {
-                let _ = std::fs::create_dir_all(p);
-            }
-
-            if !append {
-                let _ = std::fs::File::create(&path_str);
-            }
 
             let charset_id = ctx.vm.heap.alloc_string("UTF8");
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -2114,7 +2150,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             };
 
             let bytes = encode_text(&text, &charset_name);
-            write_stream_bytes(ctx.vm, out_id, &bytes);
+            if let Err(e) = write_stream_bytes(ctx.vm, out_id, &bytes) { return Some(Err(e)); }
             Some(Ok(None))
         }
 
@@ -2186,7 +2222,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             let has_out = matches!(ctx.vm.heap.get(this_id), Some(DalvikObject::Instance { fields, .. }) if fields.contains_key("out"));
             if has_out {
-                deliver_text(ctx.vm, this_id, &text);
+                if deliver_text(ctx.vm, this_id, &text).is_err() { set_trouble(ctx.vm, this_id); }
                 return Some(Ok(None));
             }
 
@@ -2231,7 +2267,15 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             Some(Ok(None))
         }
-        ("java/io/PrintWriter", "checkError") => Some(Ok(Some(0))),
+        ("java/io/PrintWriter", "checkError") | ("java/io/PrintStream", "checkError") => {
+            let this_id = ctx.this();
+            let trouble = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("trouble").copied().unwrap_or(0),
+                _ => 0,
+            };
+
+            Some(ctx.ok_bool(trouble != 0))
+        }
         ("java/io/StringWriter", "<init>") => {
             let this_id = ctx.this();
             let s_id = ctx.vm.heap.alloc_string("");
@@ -2332,13 +2376,13 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             match ctx.sig {
                 Some("(Ljava/lang/String;)V") => {
                     let text = ctx.vm.heap.get_string(ctx.arg(1)).map(|s| s.to_string()).unwrap_or_default();
-                    deliver_text(ctx.vm, this_id, &text);
+                    if let Err(e) = deliver_text(ctx.vm, this_id, &text) { return Some(Err(e)); }
                     Some(Ok(None))
                 }
 
                 Some("(I)V") => {
                     let text = char::from_u32(ctx.arg(1)).map(|c| c.to_string()).unwrap_or_default();
-                    deliver_text(ctx.vm, this_id, &text);
+                    if let Err(e) = deliver_text(ctx.vm, this_id, &text) { return Some(Err(e)); }
                     Some(Ok(None))
                 }
                 _ => None,
@@ -2360,7 +2404,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 _ => char_sequence_text(ctx.vm, ctx.arg(1)),
             };
 
-            deliver_text(ctx.vm, this_id, &text);
+            if let Err(e) = deliver_text(ctx.vm, this_id, &text) { return Some(Err(e)); }
             Some(Ok(Some(this_id as u64)))
         }
 
@@ -2440,7 +2484,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             };
 
             if out_id != 0 {
-                deliver_text(ctx.vm, out_id, &text);
+                if let Err(e) = deliver_text(ctx.vm, out_id, &text) { return Some(Err(e)); }
             }
 
             Some(Ok(None))
@@ -2454,7 +2498,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             };
 
             if out_id != 0 {
-                deliver_text(ctx.vm, out_id, "\n");
+                if let Err(e) = deliver_text(ctx.vm, out_id, "\n") { return Some(Err(e)); }
             }
 
             Some(Ok(None))

@@ -47,6 +47,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Err(e) => return Some(Err(format!("java.io.FileNotFoundException: {} ({})", path_str, e))),
             }
 
+            if ctx.vm.open_zip_archive(&path_str).is_none() {
+                return Some(Err(format!("java.util.zip.ZipException: error in opening zip file {}", path_str)));
+            }
+
             let path_id = ctx.vm.heap.alloc_string(&path_str);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("path".to_string(), path_id);

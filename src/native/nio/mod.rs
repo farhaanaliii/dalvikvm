@@ -1796,13 +1796,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     data.extend(ints.iter().map(|&i| i as u8));
                 }
 
-                if append {
+                let result = if append {
                     use std::io::Write as _;
-                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
-                        let _ = f.write_all(&data);
-                    }
+                    std::fs::OpenOptions::new().create(true).append(true).open(&p).and_then(|mut f| f.write_all(&data))
                 } else {
-                    let _ = std::fs::write(&p, &data);
+                    std::fs::write(&p, &data)
+                };
+
+                if let Err(e) = result {
+                    return Some(Err(format!("java.io.IOException: {}: {}", p, e)));
                 }
             }
 

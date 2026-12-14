@@ -4006,3 +4006,42 @@ fn test_sort_nan_and_missing_state_defaults() {
     let err = invoke_native(&mut vm, "java/net/Socket", "connect", "VL", None, false, &[socket, endpoint]).unwrap_err();
     assert!(err.starts_with("java.net.UnknownHostException"), "{err}");
 }
+
+#[test]
+fn test_io_write_errors_throw_and_print_trouble() {
+    let mut vm = Vm::new();
+    let dir = std::env::temp_dir().join(format!("dalvikvm-io-err-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let blocker = dir.join("blocker");
+    std::fs::write(&blocker, b"x").unwrap();
+    let bad_path = blocker.join("child.txt");
+    let bad_id = vm.heap.alloc_string(&bad_path.to_string_lossy());
+
+    let writer = alloc_instance(&mut vm, "Ljava/io/FileWriter;");
+    let err = invoke_native(&mut vm, "java/io/FileWriter", "<init>", "VL", None, false, &[writer, bad_id]).unwrap_err();
+    assert!(err.starts_with("java.io."), "{err}");
+
+    let corrupt = dir.join("corrupt.zip");
+    std::fs::write(&corrupt, b"not a zip").unwrap();
+    let corrupt_id = vm.heap.alloc_string(&corrupt.to_string_lossy());
+    let zip = alloc_instance(&mut vm, "Ljava/util/zip/ZipFile;");
+    let err = invoke_native(&mut vm, "java/util/zip/ZipFile", "<init>", "VL", None, false, &[zip, corrupt_id]).unwrap_err();
+    assert!(err.starts_with("java.util.zip.ZipException"), "{err}");
+
+    // PrintWriter over a writer whose path cannot be opened: no throw,
+    // checkError reports the trouble.
+    let file_writer = alloc_instance(&mut vm, "Ljava/io/FileWriter;");
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(file_writer) {
+        fields.insert("path".to_string(), bad_id);
+    }
+    let print_writer = alloc_instance(&mut vm, "Ljava/io/PrintWriter;");
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(print_writer) {
+        fields.insert("out".to_string(), file_writer);
+    }
+    let text = vm.heap.alloc_string("hello");
+    invoke_native(&mut vm, "java/io/PrintWriter", "println", "VL", None, false, &[print_writer, text]).unwrap();
+    assert_eq!(invoke_native(&mut vm, "java/io/PrintWriter", "checkError", "Z", None, false, &[print_writer]), Ok(Some(1)));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
