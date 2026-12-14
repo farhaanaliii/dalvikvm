@@ -4982,7 +4982,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 "noneOf" => {}
                 "allOf" => {
                     let class_id = ctx.arg(0);
-                    elems = enum_constants(ctx.vm, class_id);
+                    elems = match enum_constants(ctx.vm, class_id) {
+                        Ok(v) => v,
+                        Err(e) => return Some(Err(e)),
+                    };
                 }
                 "range" => {
                     let from = ctx.arg(0);
@@ -4999,7 +5002,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(from) {
                         let class_name = *class_name;
                         let class_id = ctx.vm.get_or_create_class_object(&class_name);
-                        for c in enum_constants(ctx.vm, class_id) {
+                        let constants = match enum_constants(ctx.vm, class_id) {
+                            Ok(v) => v,
+                            Err(e) => return Some(Err(e)),
+                        };
+
+                        for c in constants {
                             let o = ord_of(ctx.vm, c);
                             if o >= lo && o <= hi {
                                 elems.push(c);
@@ -5015,7 +5023,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(first) {
                             let class_name = *class_name;
                             let class_id = ctx.vm.get_or_create_class_object(&class_name);
-                            for c in enum_constants(ctx.vm, class_id) {
+                            let constants = match enum_constants(ctx.vm, class_id) {
+                            Ok(v) => v,
+                            Err(e) => return Some(Err(e)),
+                        };
+
+                        for c in constants {
                                 if !members.contains(&c) {
                                     elems.push(c);
                                 }
@@ -10140,19 +10153,19 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
     }
 }
 
-pub fn enum_constants(vm: &mut Vm, class_id: u32) -> Vec<u32> {
+pub fn enum_constants(vm: &mut Vm, class_id: u32) -> Result<Vec<u32>, String> {
     let class_desc = match vm.heap.get(class_id) {
         Some(DalvikObject::Class(c)) => c.clone(),
         Some(DalvikObject::Instance { class_name, .. }) => class_name.to_string(),
-        _ => return Vec::new(),
+        _ => return Ok(Vec::new()),
     };
 
-    let _ = crate::interp::ensure_class_initialized(vm, &class_desc);
+    crate::interp::ensure_class_initialized(vm, &class_desc)?;
     let values_id = vm.get_static_field(&class_desc, "$VALUES") as u32;
     if values_id != 0 {
         if let Some(DalvikObject::Array { data, .. }) = vm.heap.get(values_id) {
             if let crate::vm::ArrayData::Object(items) = data {
-                return items.iter().copied().filter(|&id| id != 0).collect();
+                return Ok(items.iter().copied().filter(|&id| id != 0).collect());
             }
         }
     }
@@ -10185,5 +10198,5 @@ pub fn enum_constants(vm: &mut Vm, class_id: u32) -> Vec<u32> {
         _ => 0,
     });
 
-    constants
+    Ok(constants)
 }

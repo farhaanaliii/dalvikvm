@@ -943,7 +943,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 _ => String::new(),
             };
 
-            let _ = crate::interp::ensure_class_initialized(ctx.vm, &class_desc);
+            // Member lookup does not initialize the class (JLS 12.4.1).
             let declared_only = ctx.method == "getDeclaredField";
             let chain = dex_class_chain(ctx.vm, &class_desc, declared_only);
 
@@ -1024,7 +1024,6 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 _ => String::new(),
             };
 
-            let _ = crate::interp::ensure_class_initialized(ctx.vm, &class_desc);
             let mut field_ids = Vec::new();
 
             for dex in &ctx.vm.dex_files {
@@ -1795,7 +1794,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             let name_str = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
             if !class_desc.is_empty() {
-                let _ = crate::interp::ensure_class_initialized(ctx.vm, &class_desc);
+                if let Err(e) = crate::interp::ensure_class_initialized(ctx.vm, &class_desc) {
+                    return Some(Err(e));
+                }
+
                 let val = ctx.vm.get_static_field(&class_desc, &name_str);
                 if val != 0 {
                     return Some(ctx.ok_val(val));

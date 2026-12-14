@@ -507,8 +507,8 @@ fn run() -> i32 {
         }
     };
 
-    let run_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = dalvikvm::interp::ensure_class_initialized(&mut vm, &target_desc);
+    let run_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<_, String> {
+        dalvikvm::interp::ensure_class_initialized(&mut vm, &target_desc)?;
         execute_method(&mut vm, &dex, &target_desc, "main", &proto, &code, &[args_arr_id])
     }));
     let run_result = match run_result {
