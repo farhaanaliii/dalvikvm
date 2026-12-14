@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      - "v[0-9]*.[0-9]*.[0-9]*"
 
 permissions:
   contents: read
@@ -12,12 +12,13 @@ jobs:
   build:
     name: build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: linux-x64
-            os: ubuntu-latest
+            os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             binary: dalvikvm
             archive: tar.gz
@@ -27,12 +28,14 @@ jobs:
             binary: dalvikvm
             archive: tar.gz
           - name: windows-x64
-            os: windows-latest
+            os: windows-2025
             target: x86_64-pc-windows-msvc
             binary: dalvikvm.exe
             archive: zip
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Pin build date to tagged commit
         shell: bash
         run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
@@ -46,9 +49,6 @@ jobs:
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: release-${{ matrix.name }}
       - name: Test
         run: cargo test --release --locked --tests
       - name: Build
@@ -74,7 +74,7 @@ jobs:
             7z a "$stage.zip" "$stage" >/dev/null
             asset="$stage.zip"
           else
-            tar -czf "$stage.tar.gz" "$stage"
+            tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" -cf - "$stage" | gzip -n > "$stage.tar.gz"
             asset="$stage.tar.gz"
           fi
           if command -v sha256sum >/dev/null; then
@@ -89,7 +89,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
-            gh release create "$GITHUB_REF_NAME" --draft --title "dalvikvm $GITHUB_REF_NAME" --generate-notes
+            gh release create "$GITHUB_REF_NAME" --draft --title "dalvikvm $GITHUB_REF_NAME" --generate-notes || \
+            gh release view "$GITHUB_REF_NAME" >/dev/null
           gh release upload "$GITHUB_REF_NAME" dist/*.${{ matrix.archive }} dist/*.sha256 --clobber
     permissions:
       contents: write

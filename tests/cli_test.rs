@@ -67,6 +67,74 @@ fn cli_help_version_and_errors() {
     assert!(!script_options.status.success());
     assert!(stderr(&script_options).contains("Class name required"));
     assert!(!stderr(&script_options).contains("Unknown argument"));
+    assert!(!stderr(&script_options).contains("dalvikvm: notice:"), "{}", stderr(&script_options));
+}
+
+#[test]
+fn cli_unwired_verbose_and_semantic_flags_are_not_silent() {
+    let dex = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("ArrayInstanceofBehavior.dex");
+    let dex = dex.to_str().expect("fixture path");
+
+    let verbose = run(&["-verbose:gc,jit,jni,heap", "-cp", dex, "ArrayInstanceofBehavior"]);
+    assert!(verbose.status.success(), "{}", stderr(&verbose));
+    let err = stderr(&verbose);
+
+    assert!(err.contains("-verbose:gc accepted"), "{}", err);
+    assert!(err.contains("no JIT"), "{}", err);
+    assert!(err.contains("no JNI"), "{}", err);
+    assert!(err.contains("-verbose:heap accepted"), "{}", err);
+
+    let bare_verbose = run(&["-verbose", "-showversion"]);
+    assert!(bare_verbose.status.success(), "{}", stderr(&bare_verbose));
+    assert!(stderr(&bare_verbose).contains("-verbose:gc accepted"), "{}", stderr(&bare_verbose));
+
+    let class_verbose = run(&["-verbose:class", "-cp", dex, "ArrayInstanceofBehavior"]);
+    assert!(class_verbose.status.success(), "{}", stderr(&class_verbose));
+    assert!(stderr(&class_verbose).contains("[Loaded"), "{}", stderr(&class_verbose));
+    assert!(!stderr(&class_verbose).contains("dalvikvm: notice:"), "{}", stderr(&class_verbose));
+
+    for (flag, needle) in [
+        ("-ea", "assertions are not enabled"),
+        ("-agentlib:jdwp=transport=dt_socket", "agents and plugins are not loaded"),
+        ("-javaagent:agent.jar", "agents and plugins are not loaded"),
+        ("-Xrunjdwp:transport=dt_socket", "no JDWP debugger"),
+        ("-Xverify:all", "bytecode verification is not performed"),
+        ("-Xgc:concurrent", "GC options"),
+        ("-Xusejit:true", "no JIT"),
+        ("-XX:HeapDumpOnOutOfMemoryError", "-XX: options are accepted but not applied"),
+    ] {
+        let out = run(&[flag, "-cp", dex, "ArrayInstanceofBehavior"]);
+        assert!(out.status.success(), "{}: {}", flag, stderr(&out));
+        assert!(stderr(&out).contains(needle), "{}: {}", flag, stderr(&out));
+    }
+
+    let assertions_off = run(&["-da", "-Xverify:none", "-cp", dex, "ArrayInstanceofBehavior"]);
+    assert!(assertions_off.status.success(), "{}", stderr(&assertions_off));
+    assert!(!stderr(&assertions_off).contains("dalvikvm: notice:"), "{}", stderr(&assertions_off));
+}
+
+#[test]
+fn cli_empty_values_and_typos_fail_with_usage() {
+    for (args, needle) in [
+        (vec!["-cp", "", "com.example.Main"], "-cp must be followed by an additional argument"),
+        (vec!["-Xbootclasspath:", "com.example.Main"], "-Xbootclasspath: must be followed by a path"),
+        (vec!["-D", "com.example.Main"], "-D must name a property"),
+        (vec!["-D=value", "com.example.Main"], "-D must name a property"),
+        (vec!["-verbose:", "com.example.Main"], "empty tag"),
+        (vec!["-verbose:class,", "com.example.Main"], "empty tag"),
+        (vec!["", ], "Class name required"),
+        (vec!["--", ""], "Class name required"),
+        (vec!["-agentbogus", "com.example.Main"], "Unknown argument: -agentbogus"),
+        (vec!["-Xssbogus", "com.example.Main"], "not a valid memory value"),
+    ] {
+        let out = run(&args);
+        assert!(!out.status.success(), "{:?}", args);
+        assert!(stderr(&out).contains(needle), "{:?}: {}", args, stderr(&out));
+        assert!(stderr(&out).contains("Usage: dalvikvm"), "{:?}: {}", args, stderr(&out));
+    }
+
+    let bad_stack = run(&["-Xssbogus", "com.example.Main"]);
+    assert!(!stderr(&bad_stack).contains("divisible by 1024"), "{}", stderr(&bad_stack));
 }
 
 #[test]

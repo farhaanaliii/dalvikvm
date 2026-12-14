@@ -23,14 +23,17 @@ deep where those programs needed it and thin elsewhere:
 - `java.text`: date, number, message, and choice formatting.
 - `java.io` and `java.nio`: files, streams, readers and writers,
   buffers, and `java.nio.file` basics.
-- `java.net`: URL, HttpURLConnection, sockets, InetAddress.
+- `java.net`: URL, HttpURLConnection (including chunked and
+  fixed-length streaming modes), sockets, ServerSocket with backlog
+  and accept timeout, InetAddress.
 - `java.util.regex`: Pattern and Matcher, with the limits below.
 - `java.security` and `javax.crypto`: message digests (MD5, SHA-1,
   SHA-224/256/384/512), HMAC, AES in ECB/CBC with PKCS5 or no padding,
   RSA PKCS#1 v1.5 signing and verification, PBKDF2, X.509 parsing,
   SecureRandom, Base64. MessageDigest, Mac, Signature and Cipher all
   stream: update calls process input into bounded state instead of
-  buffering the whole message.
+  buffering the whole message. `java.util.Base64` is covered under
+  `java.util` above.
 - `java.util.concurrent`: atomics, CountDownLatch,
   ConcurrentLinkedQueue, ReentrantLock with Condition.
 - `android.util.Log`: the logging calls, routed to plain output.
@@ -39,7 +42,7 @@ deep where those programs needed it and thin elsewhere:
 
 Behavior fixtures in `tests/fixtures/` are small Java programs run
 both on dalvikvm and on a real JDK, with output diffed byte for byte.
-There are 48 of them, plus unit tests, 138 tests in total. See
+There are 48 of them, 358 tests in total across all suites. See
 `tests/README.md` for how the tiers work.
 
 That testing catches a lot, but it is not proof of full JDK parity.
@@ -50,7 +53,6 @@ Plenty of methods have never been exercised by a real program yet.
 - Regex backreferences and lookarounds do not work. The engine is a
   finite automaton, so patterns using them fail visibly instead of
   matching wrong.
-- `MathContext.hashCode()` is not implemented.
 - Crypto algorithm coverage is narrow and fails visibly outside it:
   Cipher is AES ECB/CBC only (no DES, ChaCha20, GCM or CTR), Mac is
   HMAC only, Signature is RSA PKCS#1 v1.5 only (no ECDSA or PSS).

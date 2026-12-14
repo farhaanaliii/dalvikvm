@@ -1,37 +1,34 @@
-use std::env;
-use std::fs;
-use std::process;
+#[path = "shared/common.rs"]
+#[allow(dead_code)]
+mod common;
 
-use dalvikvm::dex::DexFile;
+use std::env;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
 
     if args.len() != 2 {
-        eprintln!("usage: cargo run --example inspect_dex -- <file.dex>");
-        process::exit(2);
+        common::usage("usage: cargo run --example inspect_dex -- <file.dex>");
     }
 
-    let bytes = fs::read(&args[1]).unwrap_or_else(|err| {
-        eprintln!("inspect_dex: cannot read {}: {}", args[1], err);
-        process::exit(1);
-    });
-
-    let dex = DexFile::parse(&bytes).unwrap_or_else(|err| {
-        eprintln!("inspect_dex: {}: {}", args[1], err);
-        process::exit(1);
-    });
+    let dex = common::read_dex_file("inspect_dex", &args[1]);
 
     let version = String::from_utf8_lossy(&dex.header.magic[4..7]);
     println!("dex version: {}", version);
     println!("file size:   {} bytes", dex.header.file_size);
 
-    println!("strings:     {}", dex.strings.len());
-    println!("types:       {}", dex.type_names.len());
-    println!("protos:      {}", dex.protos.len());
-    println!("fields:      {}", dex.fields.len());
-    println!("methods:     {}", dex.methods.len());
-    println!("classes:     {}", dex.class_defs.len());
+    let counts = [
+        ("strings:", dex.strings.len()),
+        ("types:", dex.type_names.len()),
+        ("protos:", dex.protos.len()),
+        ("fields:", dex.fields.len()),
+        ("methods:", dex.methods.len()),
+        ("classes:", dex.class_defs.len()),
+    ];
+
+    for (label, count) in counts {
+        println!("{label:<13}{count}");
+    }
     println!();
 
     println!("defined classes:");

@@ -1,51 +1,15 @@
 //! Regression tests for security slice A: monitor validation, class-init
-//! locking, and interpreter preemption. Hand-crafted dex (shared builder in
-//! tests/common) because monitor-exit on a non-owner and
-//! similar shapes cannot be produced by a Java compiler.
-
-use std::sync::Arc;
-
-use dalvikvm::dex::DexFile;
-use dalvikvm::vm::Vm;
+//! locking, and interpreter preemption. Hand-crafted dex (shared builder
+//! in tests/common) because monitor-exit on a non-owner and similar
+//! shapes cannot be produced by a Java compiler.
 
 mod common;
 
-use common::{CodeSpec, DexBuilder, MethodSpec};
+use std::sync::Arc;
 
-fn const4(reg: u16, lit: i32) -> u16 {
-    0x12 | (reg << 8) | (((lit & 0xf) as u16) << 12)
-}
-
-fn ret(reg: u16) -> u16 {
-    0x0f | (reg << 8)
-}
-
-fn move_ex(reg: u16) -> u16 {
-    0x0d | (reg << 8)
-}
-
-fn asec_setup(vm: &mut Vm, builder: &mut DexBuilder) -> Arc<DexFile> {
-    let bytes = builder.build();
-    let dex = Arc::new(DexFile::parse(&bytes).expect("crafted dex must parse"));
-    vm.dex_files.push(dex.clone());
-    dex
-}
-
-fn asec_run(vm: &mut Vm, dex: &Arc<DexFile>, class: &str, method: &str, args: &[u32]) -> Result<u64, String> {
-    let def = dex.find_class(class).expect("crafted class");
-    for encoded in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
-        let (_, name, proto) = dex.get_method(encoded.method_idx).expect("crafted method");
-        if name == method {
-            let code = encoded.code.as_ref().expect("crafted code");
-            return dalvikvm::interp::execute_method(vm, dex, class, method, proto, code, args);
-        }
-    }
-    panic!("crafted method {} not found", method);
-}
-
-fn asec_instance(vm: &mut Vm, desc: &str) -> u32 {
-    vm.alloc_instance(desc, dalvikvm::vm::InstanceFields::default())
-}
+use common::*;
+use dalvikvm::dex::DexFile;
+use dalvikvm::vm::Vm;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -102,7 +66,7 @@ fn asec_monitor_vm(op: u16, catch_type: &str) -> (Vm, Arc<DexFile>) {
     builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![MethodSpec { method_idx, code: asec_monitor_op_code(op, catch_type) }]);
 
     let mut vm = Vm::new();
-    let dex = asec_setup(&mut vm, &mut builder);
+    let dex = setup(&mut vm, &mut builder);
     (vm, dex)
 }
 
@@ -111,7 +75,7 @@ fn asec_monitor_enter_null_throws_catchable_npe() {
     let _serial = serial();
     let (mut vm, dex) = asec_monitor_vm(monitor_enter(1), "Ljava/lang/NullPointerException;");
 
-    assert_eq!(asec_run(&mut vm, &dex, "LMain;", "probe", &[0]).unwrap(), 7, "monitor-enter on null must throw NullPointerException");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "probe", &[0]).unwrap(), 7, "monitor-enter on null must throw NullPointerException");
 }
 
 #[test]
@@ -119,7 +83,7 @@ fn asec_monitor_exit_null_throws_catchable_npe() {
     let _serial = serial();
     let (mut vm, dex) = asec_monitor_vm(monitor_exit(1), "Ljava/lang/NullPointerException;");
 
-    assert_eq!(asec_run(&mut vm, &dex, "LMain;", "probe", &[0]).unwrap(), 7, "monitor-exit on null must throw NullPointerException");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "probe", &[0]).unwrap(), 7, "monitor-exit on null must throw NullPointerException");
 }
 
 #[test]
@@ -127,7 +91,7 @@ fn asec_monitor_enter_forged_id_throws_catchable_npe() {
     let _serial = serial();
     let (mut vm, dex) = asec_monitor_vm(monitor_enter(1), "Ljava/lang/NullPointerException;");
 
-    assert_eq!(asec_run(&mut vm, &dex, "LMain;", "probe", &[999_999]).unwrap(), 7, "monitor-enter on a forged id must not create a phantom monitor");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "probe", &[999_999]).unwrap(), 7, "monitor-enter on a forged id must not create a phantom monitor");
     assert_eq!(vm.monitor_hold_count(999_999), 0);
 }
 
@@ -135,18 +99,18 @@ fn asec_monitor_enter_forged_id_throws_catchable_npe() {
 fn asec_monitor_exit_non_owner_throws_catchable_imse() {
     let _serial = serial();
     let (mut vm, dex) = asec_monitor_vm(monitor_exit(1), "Ljava/lang/IllegalMonitorStateException;");
-    let lock = asec_instance(&mut vm, "Ljava/lang/Object;");
+    let lock = instance(&mut vm, "Ljava/lang/Object;");
 
-    assert_eq!(asec_run(&mut vm, &dex, "LMain;", "probe", &[lock]).unwrap(), 7, "monitor-exit without owning must throw IllegalMonitorStateException");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "probe", &[lock]).unwrap(), 7, "monitor-exit without owning must throw IllegalMonitorStateException");
 }
 
 #[test]
 fn asec_monitor_exit_non_owner_catchable_as_runtime_exception() {
     let _serial = serial();
     let (mut vm, dex) = asec_monitor_vm(monitor_exit(1), "Ljava/lang/RuntimeException;");
-    let lock = asec_instance(&mut vm, "Ljava/lang/Object;");
+    let lock = instance(&mut vm, "Ljava/lang/Object;");
 
-    assert_eq!(asec_run(&mut vm, &dex, "LMain;", "probe", &[lock]).unwrap(), 7, "IllegalMonitorStateException must be catchable as RuntimeException");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "probe", &[lock]).unwrap(), 7, "IllegalMonitorStateException must be catchable as RuntimeException");
 }
 
 #[test]
@@ -159,10 +123,10 @@ fn asec_monitor_reentrant_enter_exit_then_extra_exit_throws() {
     builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![MethodSpec { method_idx, code }]);
 
     let mut vm = Vm::new();
-    let dex = asec_setup(&mut vm, &mut builder);
-    let lock = asec_instance(&mut vm, "Ljava/lang/Object;");
+    let dex = setup(&mut vm, &mut builder);
+    let lock = instance(&mut vm, "Ljava/lang/Object;");
 
-    assert_eq!(asec_run(&mut vm, &dex, "LMain;", "probe", &[lock]).unwrap(), 7, "balanced reentrant enter/exit must work and the extra exit must throw");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "probe", &[lock]).unwrap(), 7, "balanced reentrant enter/exit must work and the extra exit must throw");
     assert_eq!(vm.monitor_hold_count(lock), 0, "monitor must be fully released after balanced exits");
 }
 
@@ -170,7 +134,7 @@ fn asec_monitor_reentrant_enter_exit_then_extra_exit_throws() {
 fn asec_monitor_exit_other_threads_monitor_throws_and_keeps_lock() {
     let _serial = serial();
     let (mut vm, dex) = asec_monitor_vm(monitor_exit(1), "Ljava/lang/IllegalMonitorStateException;");
-    let lock = asec_instance(&mut vm, "Ljava/lang/Object;");
+    let lock = instance(&mut vm, "Ljava/lang/Object;");
     let vm_ptr = &mut vm as *mut Vm as usize;
 
     let held = Arc::new(AtomicBool::new(false));
@@ -188,7 +152,7 @@ fn asec_monitor_exit_other_threads_monitor_throws_and_keeps_lock() {
     });
 
     assert!(asec_wait_until(&held, Duration::from_secs(5)), "owner thread must take the monitor");
-    assert_eq!(asec_run(&mut vm, &dex, "LMain;", "probe", &[lock]).unwrap(), 7, "exiting another thread's monitor must throw");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "probe", &[lock]).unwrap(), 7, "exiting another thread's monitor must throw");
 
     release.store(true, Ordering::SeqCst);
     owner.join().unwrap();
@@ -250,9 +214,9 @@ fn asec_clinit_runs_exactly_once_superclass_first() {
     builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![MethodSpec { method_idx: probe_idx, code: CodeSpec::new(2, 0, probe) }]);
 
     let mut vm = Vm::new();
-    let dex = asec_setup(&mut vm, &mut builder);
+    let dex = setup(&mut vm, &mut builder);
 
-    assert_eq!(asec_run(&mut vm, &dex, "LMain;", "probe", &[]).unwrap(), 2, "base and sub <clinit> must each run exactly once across repeated active use");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "probe", &[]).unwrap(), 2, "base and sub <clinit> must each run exactly once across repeated active use");
     assert!(vm.is_class_initialized("LSub;"));
 }
 
@@ -276,13 +240,13 @@ fn asec_clinit_failure_then_no_class_def_found() {
     builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![MethodSpec { method_idx: probe_idx, code: CodeSpec::new(1, 0, probe) }]);
 
     let mut vm = Vm::new();
-    let dex = asec_setup(&mut vm, &mut builder);
+    let dex = setup(&mut vm, &mut builder);
 
-    let first = asec_run(&mut vm, &dex, "LMain;", "probe", &[]).unwrap_err();
+    let first = run(&mut vm, &dex, "LMain;", "probe", &[]).unwrap_err();
     assert!(first.contains("ExceptionInInitializerError"), "first active use must surface ExceptionInInitializerError, got: {first}");
     assert!(!vm.is_class_initialized("LBad;"), "failed class must not be published as initialized");
 
-    let second = asec_run(&mut vm, &dex, "LMain;", "probe", &[]).unwrap_err();
+    let second = run(&mut vm, &dex, "LMain;", "probe", &[]).unwrap_err();
     assert!(second.contains("NoClassDefFoundError"), "later active use of an erroneous class must throw NoClassDefFoundError, got: {second}");
 }
 
@@ -310,9 +274,9 @@ fn asec_clinit_recursive_active_use_returns() {
     builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![MethodSpec { method_idx: probe_idx, code: CodeSpec::new(1, 0, probe) }]);
 
     let mut vm = Vm::new();
-    let dex = asec_setup(&mut vm, &mut builder);
+    let dex = setup(&mut vm, &mut builder);
 
-    assert_eq!(asec_run(&mut vm, &dex, "LMain;", "probe", &[]).unwrap(), 5, "recursive active use from the initializing thread must return, not deadlock");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "probe", &[]).unwrap(), 5, "recursive active use from the initializing thread must return, not deadlock");
 }
 
 #[test]
@@ -345,7 +309,7 @@ fn asec_clinit_concurrent_initializer_waits_and_runs_once() {
     builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![MethodSpec { method_idx: probe_idx, code: CodeSpec::new(1, 0, probe) }]);
 
     let mut vm = Box::new(Vm::new());
-    let dex = asec_setup(&mut vm, &mut builder);
+    let dex = setup(&mut vm, &mut builder);
     let class_object = vm.get_or_create_class_object("LSlow;");
     vm.monitor_enter(class_object);
     let vm_ptr = &mut *vm as *mut Vm as usize;
@@ -356,7 +320,7 @@ fn asec_clinit_concurrent_initializer_waits_and_runs_once() {
     for done in [Arc::clone(&first_done), Arc::clone(&second_done)] {
         let dex = Arc::clone(&dex);
         handles.push(asec_spawn(vm_ptr, move |vm| {
-            let result = asec_run(vm, &dex, "LMain;", "probe", &[]).unwrap();
+            let result = run(vm, &dex, "LMain;", "probe", &[]).unwrap();
             assert_eq!(result, 1, "both threads must observe the single completed initialization");
             done.store(true, Ordering::SeqCst);
         }));
@@ -419,7 +383,7 @@ fn asec_spin_vm() -> (Box<Vm>, Arc<DexFile>) {
     ]);
 
     let mut vm = Box::new(Vm::new());
-    let dex = asec_setup(&mut vm, &mut builder);
+    let dex = setup(&mut vm, &mut builder);
     (vm, dex)
 }
 
@@ -433,7 +397,7 @@ fn asec_preempt_busy_guest_thread_does_not_starve_others() {
     let done = Arc::clone(&spinner_done);
     let spinner_dex = Arc::clone(&dex);
     let spinner = asec_spawn(vm_ptr, move |vm| {
-        let count = asec_run(vm, &spinner_dex, "LMain;", "countA", &[]).unwrap();
+        let count = run(vm, &spinner_dex, "LMain;", "countA", &[]).unwrap();
         assert!(count > 0, "spinner must have made progress");
         done.store(true, Ordering::SeqCst);
     });
@@ -446,7 +410,7 @@ fn asec_preempt_busy_guest_thread_does_not_starve_others() {
     let stopper_done = Arc::new(AtomicBool::new(false));
     let done = Arc::clone(&stopper_done);
     let stopper = asec_spawn(vm_ptr, move |vm| {
-        asec_run(vm, &dex, "LMain;", "requestStop", &[]).unwrap();
+        run(vm, &dex, "LMain;", "requestStop", &[]).unwrap();
         done.store(true, Ordering::SeqCst);
     });
 
@@ -468,13 +432,13 @@ fn asec_preempt_two_busy_threads_both_progress() {
         let dex = Arc::clone(&dex);
         let counts = Arc::clone(&counts);
         handles.push(asec_spawn(vm_ptr, move |vm| {
-            let count = asec_run(vm, &dex, "LMain;", name, &[]).unwrap();
+            let count = run(vm, &dex, "LMain;", name, &[]).unwrap();
             counts.lock().unwrap().push(count);
         }));
     }
 
     std::thread::sleep(Duration::from_millis(400));
-    asec_run(&mut vm, &dex, "LMain;", "requestStop", &[]).unwrap();
+    run(&mut vm, &dex, "LMain;", "requestStop", &[]).unwrap();
     for handle in handles {
         handle.join().unwrap();
     }

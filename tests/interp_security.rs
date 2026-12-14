@@ -1,15 +1,7 @@
-use std::sync::Arc;
-
-use dalvikvm::dex::DexFile;
-use dalvikvm::vm::{ArrayData, DalvikObject, Vm};
-
 mod common;
 
-use common::{CodeSpec, DexBuilder, MethodSpec};
-
-fn const4(reg: u16, lit: i32) -> u16 {
-    0x12 | (reg << 8) | (((lit & 0xf) as u16) << 12)
-}
+use common::*;
+use dalvikvm::vm::{ArrayData, DalvikObject, Vm};
 
 fn const16(reg: u16, lit: i32) -> [u16; 2] {
     [0x13 | (reg << 8), lit as u16]
@@ -17,14 +9,6 @@ fn const16(reg: u16, lit: i32) -> [u16; 2] {
 
 fn const32(reg: u16, lit: i32) -> [u16; 3] {
     [0x14 | (reg << 8), lit as u16, ((lit as u32) >> 16) as u16]
-}
-
-fn ret(reg: u16) -> u16 {
-    0x0f | (reg << 8)
-}
-
-fn move_ex(reg: u16) -> u16 {
-    0x0d | (reg << 8)
 }
 
 fn check_cast(reg: u16, type_idx: u32) -> [u16; 2] {
@@ -63,29 +47,6 @@ fn move_result_object(reg: u16) -> u16 {
     0x0c | (reg << 8)
 }
 
-fn interpsec_setup(vm: &mut Vm, builder: &mut DexBuilder) -> Arc<DexFile> {
-    let bytes = builder.build();
-    let dex = Arc::new(DexFile::parse(&bytes).expect("crafted dex must parse"));
-    vm.dex_files.push(dex.clone());
-    dex
-}
-
-fn interpsec_run(vm: &mut Vm, dex: &Arc<DexFile>, class: &str, method: &str, args: &[u32]) -> Result<u64, String> {
-    let def = dex.find_class(class).expect("crafted class");
-    for encoded in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
-        let (_, name, proto) = dex.get_method(encoded.method_idx).expect("crafted method");
-        if name == method {
-            let code = encoded.code.as_ref().expect("crafted code");
-            return dalvikvm::interp::execute_method(vm, dex, class, method, proto, code, args);
-        }
-    }
-    panic!("crafted method {} not found", method);
-}
-
-fn interpsec_instance(vm: &mut Vm, desc: &str) -> u32 {
-    vm.alloc_instance(desc, dalvikvm::vm::InstanceFields::default())
-}
-
 fn interpsec_array(vm: &mut Vm, element_type: &str, data: ArrayData) -> u32 {
     vm.heap.alloc(DalvikObject::Array {
         element_type: dalvikvm::vm::intern_class_name(element_type),
@@ -110,13 +71,13 @@ fn interpsec_checkcast_mismatch_throws_catchable() {
     builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![MethodSpec { method_idx, code: interpsec_cast_code(integer_idx) }]);
 
     let mut vm = Vm::new();
-    let dex = interpsec_setup(&mut vm, &mut builder);
+    let dex = setup(&mut vm, &mut builder);
     let string_id = vm.heap.alloc_string("not an integer");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "cast", &[string_id]).unwrap(), 7, "String cast to Integer must throw ClassCastException");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "cast", &[string_id]).unwrap(), 7, "String cast to Integer must throw ClassCastException");
 
-    let integer_id = interpsec_instance(&mut vm, "Ljava/lang/Integer;");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "cast", &[integer_id]).unwrap(), 1, "Integer cast to Integer must pass");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "cast", &[0]).unwrap(), 1, "null cast must pass");
+    let integer_id = instance(&mut vm, "Ljava/lang/Integer;");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "cast", &[integer_id]).unwrap(), 1, "Integer cast to Integer must pass");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "cast", &[0]).unwrap(), 1, "null cast must pass");
 }
 
 #[test]
@@ -138,12 +99,12 @@ fn interpsec_checkcast_subclass_interface_and_downcast() {
     ]);
 
     let mut vm = Vm::new();
-    let dex = interpsec_setup(&mut vm, &mut builder);
-    let b_id = interpsec_instance(&mut vm, "LB;");
-    let a_id = interpsec_instance(&mut vm, "LA;");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "castA", &[b_id]).unwrap(), 1, "subclass cast to superclass must pass");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "castIface", &[b_id]).unwrap(), 1, "implementor cast to interface must pass");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "castB", &[a_id]).unwrap(), 7, "superclass cast to subclass must throw");
+    let dex = setup(&mut vm, &mut builder);
+    let b_id = instance(&mut vm, "LB;");
+    let a_id = instance(&mut vm, "LA;");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "castA", &[b_id]).unwrap(), 1, "subclass cast to superclass must pass");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "castIface", &[b_id]).unwrap(), 1, "implementor cast to interface must pass");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "castB", &[a_id]).unwrap(), 7, "superclass cast to subclass must throw");
 }
 
 #[test]
@@ -165,12 +126,12 @@ fn interpsec_checkcast_array_and_forged_id_throw() {
     ]);
 
     let mut vm = Vm::new();
-    let dex = interpsec_setup(&mut vm, &mut builder);
+    let dex = setup(&mut vm, &mut builder);
     let int_array_id = interpsec_array(&mut vm, "I", ArrayData::Int(vec![1, 2]));
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "castStringArray", &[int_array_id]).unwrap(), 7, "int[] cast to String[] must throw");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "castIntArray", &[int_array_id]).unwrap(), 1, "int[] cast to int[] must pass");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "castObject", &[int_array_id]).unwrap(), 1, "array cast to Object must pass");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "castString", &[999_999]).unwrap(), 7, "forged heap id cast to String must throw");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "castStringArray", &[int_array_id]).unwrap(), 7, "int[] cast to String[] must throw");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "castIntArray", &[int_array_id]).unwrap(), 1, "int[] cast to int[] must pass");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "castObject", &[int_array_id]).unwrap(), 1, "array cast to Object must pass");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "castString", &[999_999]).unwrap(), 7, "forged heap id cast to String must throw");
 }
 
 #[test]
@@ -199,11 +160,11 @@ fn interpsec_checkcast_tiny_method_throws_to_caller() {
     ]);
 
     let mut vm = Vm::new();
-    let dex = interpsec_setup(&mut vm, &mut builder);
+    let dex = setup(&mut vm, &mut builder);
     let string_id = vm.heap.alloc_string("tiny cast");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "caller", &[string_id]).unwrap(), 7, "tiny checkcast must throw to caller catch");
-    let integer_id = interpsec_instance(&mut vm, "Ljava/lang/Integer;");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "caller", &[integer_id]).unwrap(), 1, "tiny checkcast of matching type must pass");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "caller", &[string_id]).unwrap(), 7, "tiny checkcast must throw to caller catch");
+    let integer_id = instance(&mut vm, "Ljava/lang/Integer;");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "caller", &[integer_id]).unwrap(), 1, "tiny checkcast of matching type must pass");
 }
 
 #[test]
@@ -219,16 +180,16 @@ fn interpsec_checkcast_known_native_throws_unknown_native_lenient() {
     ]);
 
     let mut vm = Vm::new();
-    let dex = interpsec_setup(&mut vm, &mut builder);
-    let list_id = interpsec_instance(&mut vm, "Ljava/util/ArrayList;");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "castString", &[list_id]).unwrap(), 7, "ArrayList cast to String must throw");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "castSerializable", &[list_id]).unwrap(), 1, "ArrayList cast to Serializable must pass");
+    let dex = setup(&mut vm, &mut builder);
+    let list_id = instance(&mut vm, "Ljava/util/ArrayList;");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "castString", &[list_id]).unwrap(), 7, "ArrayList cast to String must throw");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "castSerializable", &[list_id]).unwrap(), 1, "ArrayList cast to Serializable must pass");
 
     // Partial pin: native classes with no hierarchy table entry cannot be
     // proven incompatible, so the cast stays lenient instead of breaking
     // legitimate casts to interfaces the VM does not model yet.
-    let pattern_id = interpsec_instance(&mut vm, "Ljava/util/regex/Pattern;");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "castSerializable", &[pattern_id]).unwrap(), 1);
+    let pattern_id = instance(&mut vm, "Ljava/util/regex/Pattern;");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "castSerializable", &[pattern_id]).unwrap(), 1);
 }
 
 // switch v3, +7; return 3; return 6; <payload at pc 7>, registers=4, ins=1
@@ -251,13 +212,13 @@ fn interpsec_switch_valid_packed_and_sparse_still_branch() {
     ]);
 
     let mut vm = Vm::new();
-    let dex = interpsec_setup(&mut vm, &mut builder);
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "packed", &[1]).unwrap(), 6);
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "packed", &[0]).unwrap(), 3);
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "packed", &[5]).unwrap(), 3);
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "sparse", &[10]).unwrap(), 6);
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "sparse", &[20]).unwrap(), 3);
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "sparse", &[11]).unwrap(), 3);
+    let dex = setup(&mut vm, &mut builder);
+    assert_eq!(run(&mut vm, &dex, "LMain;", "packed", &[1]).unwrap(), 6);
+    assert_eq!(run(&mut vm, &dex, "LMain;", "packed", &[0]).unwrap(), 3);
+    assert_eq!(run(&mut vm, &dex, "LMain;", "packed", &[5]).unwrap(), 3);
+    assert_eq!(run(&mut vm, &dex, "LMain;", "sparse", &[10]).unwrap(), 6);
+    assert_eq!(run(&mut vm, &dex, "LMain;", "sparse", &[20]).unwrap(), 3);
+    assert_eq!(run(&mut vm, &dex, "LMain;", "sparse", &[11]).unwrap(), 3);
 }
 
 #[test]
@@ -279,10 +240,10 @@ fn interpsec_switch_malformed_payload_no_panic() {
     ]);
 
     let mut vm = Vm::new();
-    let dex = interpsec_setup(&mut vm, &mut builder);
+    let dex = setup(&mut vm, &mut builder);
     for method in ["packedTruncated", "sparseTruncated", "packedBadOffset", "sparseBadOffset", "packedBadTarget", "packedWrongIdent"] {
-        assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", method, &[1]).unwrap(), 3, "{} must fall through, not panic", method);
-        assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", method, &[0]).unwrap(), 3, "{} must fall through, not panic", method);
+        assert_eq!(run(&mut vm, &dex, "LMain;", method, &[1]).unwrap(), 3, "{} must fall through, not panic", method);
+        assert_eq!(run(&mut vm, &dex, "LMain;", method, &[0]).unwrap(), 3, "{} must fall through, not panic", method);
     }
 }
 
@@ -306,9 +267,9 @@ fn interpsec_fill_array_valid_still_fills() {
     ]);
 
     let mut vm = Vm::new();
-    let dex = interpsec_setup(&mut vm, &mut builder);
+    let dex = setup(&mut vm, &mut builder);
     let array_id = interpsec_array(&mut vm, "I", ArrayData::Int(vec![0, 0]));
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "fill", &[array_id]).unwrap(), 42);
+    assert_eq!(run(&mut vm, &dex, "LMain;", "fill", &[array_id]).unwrap(), 42);
     match vm.heap.get(array_id) {
         Some(DalvikObject::Array { data: ArrayData::Int(values), .. }) => assert_eq!(values, &vec![42, 43]),
         _ => panic!("array must stay an int array"),
@@ -330,18 +291,18 @@ fn interpsec_fill_array_malformed_payload_no_panic() {
     ]);
 
     let mut vm = Vm::new();
-    let dex = interpsec_setup(&mut vm, &mut builder);
+    let dex = setup(&mut vm, &mut builder);
     let truncated_id = interpsec_array(&mut vm, "I", ArrayData::Int(vec![5, 6, 7, 8]));
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "fillTruncated", &[truncated_id]).unwrap(), 5, "truncated fill payload must not fill or panic");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "fillTruncated", &[truncated_id]).unwrap(), 5, "truncated fill payload must not fill or panic");
 
     let bad_offset_id = interpsec_array(&mut vm, "I", ArrayData::Int(vec![5]));
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "fillBadOffset", &[bad_offset_id]).unwrap(), 5, "negative fill offset must not wrap or panic");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "fillBadOffset", &[bad_offset_id]).unwrap(), 5, "negative fill offset must not wrap or panic");
 
     let wrong_width_id = interpsec_array(&mut vm, "I", ArrayData::Int(vec![5, 6]));
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "fillWrongWidth", &[wrong_width_id]).unwrap(), 5, "width-mismatched fill payload must not fill");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "fillWrongWidth", &[wrong_width_id]).unwrap(), 5, "width-mismatched fill payload must not fill");
 
     let byte_id = interpsec_array(&mut vm, "B", ArrayData::Byte(vec![0, 0]));
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "fillByteHuge", &[byte_id]).unwrap(), 1, "huge declared fill size is capped to the array");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "fillByteHuge", &[byte_id]).unwrap(), 1, "huge declared fill size is capped to the array");
     match vm.heap.get(byte_id) {
         Some(DalvikObject::Array { data: ArrayData::Byte(values), .. }) => assert_eq!(values, &vec![1, 2]),
         _ => panic!("array must stay a byte array"),
@@ -368,8 +329,8 @@ fn interpsec_new_array_negative_length_throws_catchable() {
     ]);
 
     let mut vm = Vm::new();
-    let dex = interpsec_setup(&mut vm, &mut builder);
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "negative", &[]).unwrap(), 7, "new long[-1] must throw NegativeArraySizeException, not allocate");
+    let dex = setup(&mut vm, &mut builder);
+    assert_eq!(run(&mut vm, &dex, "LMain;", "negative", &[]).unwrap(), 7, "new long[-1] must throw NegativeArraySizeException, not allocate");
 }
 
 #[test]
@@ -394,10 +355,10 @@ fn interpsec_new_array_huge_length_throws_oom_catchable() {
 
     let mut vm = Vm::new();
     vm.max_heap_bytes = 1024 * 1024;
-    let dex = interpsec_setup(&mut vm, &mut builder);
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "hugeByte", &[]).unwrap(), 7, "array larger than the heap limit must throw OutOfMemoryError");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "hugeLong", &[]).unwrap(), 7, "wide-element array larger than the heap limit must throw OutOfMemoryError");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "small", &[]).unwrap(), 3, "small array must still allocate");
+    let dex = setup(&mut vm, &mut builder);
+    assert_eq!(run(&mut vm, &dex, "LMain;", "hugeByte", &[]).unwrap(), 7, "array larger than the heap limit must throw OutOfMemoryError");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "hugeLong", &[]).unwrap(), 7, "wide-element array larger than the heap limit must throw OutOfMemoryError");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "small", &[]).unwrap(), 3, "small array must still allocate");
 }
 
 fn interpsec_retain_over_limit(vm: &mut Vm) {
@@ -426,13 +387,13 @@ fn interpsec_pending_oom_guest_catchable() {
     builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![MethodSpec { method_idx, code }]);
 
     let mut vm = Vm::new();
-    let dex = interpsec_setup(&mut vm, &mut builder);
+    let dex = setup(&mut vm, &mut builder);
     interpsec_retain_over_limit(&mut vm);
     assert!(vm.pending_oom, "heap accounting must raise pending OOM over the limit");
 
     vm.pending_oom = false;
     vm.heap.oom_pending = true;
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "loop", &[]).unwrap(), 7, "pending OOM must surface as a guest-catchable OutOfMemoryError");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "loop", &[]).unwrap(), 7, "pending OOM must surface as a guest-catchable OutOfMemoryError");
     assert!(!vm.pending_oom, "caught OOM must clear the pending flag");
 }
 
@@ -456,13 +417,13 @@ fn interpsec_alloc_failure_throws_oom_not_null() {
     ]);
 
     let mut vm = Vm::new();
-    let dex = interpsec_setup(&mut vm, &mut builder);
+    let dex = setup(&mut vm, &mut builder);
     interpsec_retain_over_limit(&mut vm);
     vm.pending_oom = false;
     vm.heap.oom_pending = false;
 
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "makeInstance", &[]).unwrap(), 7, "failed instance allocation must throw OutOfMemoryError, not yield null");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "makeArray", &[]).unwrap(), 7, "failed array allocation must throw OutOfMemoryError, not yield null");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "makeInstance", &[]).unwrap(), 7, "failed instance allocation must throw OutOfMemoryError, not yield null");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "makeArray", &[]).unwrap(), 7, "failed array allocation must throw OutOfMemoryError, not yield null");
 }
 
 // try { const16 v1, idx; aget<op> v0, v3, v1; return v0; }
@@ -503,22 +464,22 @@ fn interpsec_aget_cross_type_rejected() {
     builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), methods);
 
     let mut vm = Vm::new();
-    let dex = interpsec_setup(&mut vm, &mut builder);
+    let dex = setup(&mut vm, &mut builder);
     let string_id = vm.heap.alloc_string("element");
     let int_array_id = interpsec_array(&mut vm, "I", ArrayData::Int(vec![42]));
     let object_array_id = interpsec_array(&mut vm, "Ljava/lang/Object;", ArrayData::Object(vec![string_id]));
     let byte_array_id = interpsec_array(&mut vm, "B", ArrayData::Byte(vec![1]));
     let boolean_array_id = interpsec_array(&mut vm, "Z", ArrayData::Boolean(vec![1]));
 
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "agetObject", &[int_array_id]).unwrap(), 7, "aget-object on int[] must not forge an object id");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "agetInt", &[object_array_id]).unwrap(), 7, "aget on Object[] must not leak an object id as int");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "agetBoolean", &[byte_array_id]).unwrap(), 7, "aget-boolean on byte[] must throw");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "agetByte", &[boolean_array_id]).unwrap(), 7, "aget-byte on boolean[] must throw");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "agetWide", &[int_array_id]).unwrap(), 7, "aget-wide on int[] must throw");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "agetObject", &[999_999]).unwrap(), 7, "aget-object on forged id must throw");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "agetObject", &[int_array_id]).unwrap(), 7, "aget-object on int[] must not forge an object id");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "agetInt", &[object_array_id]).unwrap(), 7, "aget on Object[] must not leak an object id as int");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "agetBoolean", &[byte_array_id]).unwrap(), 7, "aget-boolean on byte[] must throw");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "agetByte", &[boolean_array_id]).unwrap(), 7, "aget-byte on boolean[] must throw");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "agetWide", &[int_array_id]).unwrap(), 7, "aget-wide on int[] must throw");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "agetObject", &[999_999]).unwrap(), 7, "aget-object on forged id must throw");
 
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "agetInt", &[int_array_id]).unwrap(), 42, "aget on int[] must still work");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "agetObject", &[object_array_id]).unwrap(), string_id as u64, "aget-object on Object[] must still work");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "agetInt", &[int_array_id]).unwrap(), 42, "aget on int[] must still work");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "agetObject", &[object_array_id]).unwrap(), string_id as u64, "aget-object on Object[] must still work");
 }
 
 #[test]
@@ -544,20 +505,20 @@ fn interpsec_aput_cross_type_rejected() {
     ]);
 
     let mut vm = Vm::new();
-    let dex = interpsec_setup(&mut vm, &mut builder);
+    let dex = setup(&mut vm, &mut builder);
     let string_id = vm.heap.alloc_string("value");
-    let integer_id = interpsec_instance(&mut vm, "Ljava/lang/Integer;");
+    let integer_id = instance(&mut vm, "Ljava/lang/Integer;");
     let int_array_id = interpsec_array(&mut vm, "I", ArrayData::Int(vec![42]));
     let object_array_id = interpsec_array(&mut vm, "Ljava/lang/Object;", ArrayData::Object(vec![0]));
     let byte_array_id = interpsec_array(&mut vm, "B", ArrayData::Byte(vec![1]));
     let string_array_id = interpsec_array(&mut vm, "Ljava/lang/String;", ArrayData::Object(vec![0]));
 
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputObject", &[int_array_id, string_id]).unwrap(), 7, "aput-object into int[] must throw ArrayStoreException");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputInt", &[object_array_id, 999_999]).unwrap(), 7, "aput int into Object[] must not forge an object id");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputBoolean", &[byte_array_id, 1]).unwrap(), 7, "aput-boolean into byte[] must throw");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputWide", &[object_array_id, 1, 0]).unwrap(), 7, "aput-wide into Object[] must throw");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputObject", &[string_array_id, integer_id]).unwrap(), 7, "storing Integer into String[] must throw ArrayStoreException");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputObject", &[string_array_id, 999_999]).unwrap(), 7, "storing forged id into String[] must throw");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "aputObject", &[int_array_id, string_id]).unwrap(), 7, "aput-object into int[] must throw ArrayStoreException");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "aputInt", &[object_array_id, 999_999]).unwrap(), 7, "aput int into Object[] must not forge an object id");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "aputBoolean", &[byte_array_id, 1]).unwrap(), 7, "aput-boolean into byte[] must throw");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "aputWide", &[object_array_id, 1, 0]).unwrap(), 7, "aput-wide into Object[] must throw");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "aputObject", &[string_array_id, integer_id]).unwrap(), 7, "storing Integer into String[] must throw ArrayStoreException");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "aputObject", &[string_array_id, 999_999]).unwrap(), 7, "storing forged id into String[] must throw");
 
     match vm.heap.get(int_array_id) {
         Some(DalvikObject::Array { data: ArrayData::Int(values), .. }) => assert_eq!(values, &vec![42], "rejected aput must not write"),
@@ -568,9 +529,9 @@ fn interpsec_aput_cross_type_rejected() {
         _ => panic!("array must stay an object array"),
     }
 
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputObject", &[string_array_id, string_id]).unwrap(), 1, "storing String into String[] must pass");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputObject", &[string_array_id, 0]).unwrap(), 1, "storing null into String[] must pass");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputInt", &[int_array_id, 43]).unwrap(), 1, "aput into int[] must still work");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "aputObject", &[string_array_id, string_id]).unwrap(), 1, "storing String into String[] must pass");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "aputObject", &[string_array_id, 0]).unwrap(), 1, "storing null into String[] must pass");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "aputInt", &[int_array_id, 43]).unwrap(), 1, "aput into int[] must still work");
 }
 
 #[test]
@@ -598,17 +559,17 @@ fn interpsec_aget_aput_null_and_oob_throw() {
     ]);
 
     let mut vm = Vm::new();
-    let dex = interpsec_setup(&mut vm, &mut builder);
+    let dex = setup(&mut vm, &mut builder);
     let int_array_id = interpsec_array(&mut vm, "I", ArrayData::Int(vec![1, 2]));
 
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "agetNull", &[0]).unwrap(), 7, "aget on null must throw NullPointerException");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "agetOob", &[int_array_id]).unwrap(), 7);
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "agetNegative", &[int_array_id]).unwrap(), 7);
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputNull", &[0, 1]).unwrap(), 7, "aput on null must throw NullPointerException");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputOob", &[int_array_id, 1]).unwrap(), 7, "aput out of bounds must throw, not no-op");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "aputNegative", &[int_array_id, 1]).unwrap(), 7);
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "length", &[0]).unwrap(), 7, "array-length on null must throw NullPointerException");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "length", &[int_array_id]).unwrap(), 2);
+    assert_eq!(run(&mut vm, &dex, "LMain;", "agetNull", &[0]).unwrap(), 7, "aget on null must throw NullPointerException");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "agetOob", &[int_array_id]).unwrap(), 7);
+    assert_eq!(run(&mut vm, &dex, "LMain;", "agetNegative", &[int_array_id]).unwrap(), 7);
+    assert_eq!(run(&mut vm, &dex, "LMain;", "aputNull", &[0, 1]).unwrap(), 7, "aput on null must throw NullPointerException");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "aputOob", &[int_array_id, 1]).unwrap(), 7, "aput out of bounds must throw, not no-op");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "aputNegative", &[int_array_id, 1]).unwrap(), 7);
+    assert_eq!(run(&mut vm, &dex, "LMain;", "length", &[0]).unwrap(), 7, "array-length on null must throw NullPointerException");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "length", &[int_array_id]).unwrap(), 2);
 }
 
 #[test]
@@ -638,12 +599,12 @@ fn interpsec_hierarchy_cycle_no_stack_abort() {
     ]);
 
     let mut vm = Vm::new();
-    let dex = interpsec_setup(&mut vm, &mut builder);
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "makeA", &[]).unwrap(), 1, "A extends B extends A must not overflow the host stack");
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "makeC", &[]).unwrap(), 1, "self-extending class must not overflow the host stack");
+    let dex = setup(&mut vm, &mut builder);
+    assert_eq!(run(&mut vm, &dex, "LMain;", "makeA", &[]).unwrap(), 1, "A extends B extends A must not overflow the host stack");
+    assert_eq!(run(&mut vm, &dex, "LMain;", "makeC", &[]).unwrap(), 1, "self-extending class must not overflow the host stack");
     dalvikvm::interp::ensure_class_initialized(&mut vm, "LA;").unwrap();
 
-    let a_id = interpsec_instance(&mut vm, "LA;");
+    let a_id = instance(&mut vm, "LA;");
     let missing = dalvikvm::interp::invoke_instance_method(&mut vm, a_id, "noSuchMethodXyz", &[]);
     assert!(missing.is_err(), "missing method on cyclic hierarchy must error, not hang: {:?}", missing);
     assert_eq!(vm.get_or_compute_field_slot("LA;", "noSuchFieldXyz"), None, "missing field on cyclic hierarchy must terminate");
@@ -671,8 +632,8 @@ fn interpsec_deep_hierarchy_chain_no_stack_abort() {
     ]);
 
     let mut vm = Vm::new();
-    let dex = interpsec_setup(&mut vm, &mut builder);
-    assert_eq!(interpsec_run(&mut vm, &dex, "LMain;", "makeTop", &[]).unwrap(), 1, "deep hierarchy must initialize and lay out iteratively");
+    let dex = setup(&mut vm, &mut builder);
+    assert_eq!(run(&mut vm, &dex, "LMain;", "makeTop", &[]).unwrap(), 1, "deep hierarchy must initialize and lay out iteratively");
 }
 
 #[test]

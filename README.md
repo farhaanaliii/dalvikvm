@@ -10,7 +10,7 @@ A single Rust binary that executes dex bytecode on Windows and Linux, runs real 
 [![Rust](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](https://www.rust-lang.org)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey.svg)](#)
 [![Spec](https://img.shields.io/badge/spec-DEX%20035%20%7C%20037%20%7C%20038%20%7C%20039-brightgreen.svg)](#)
-[![Tests](https://img.shields.io/badge/tests-passing-success.svg)](#)
+[![Tests](https://img.shields.io/badge/tests-358%20passed%20%7C%200%20failed-success.svg)](#)
 [![Version](https://img.shields.io/badge/version-0.1.0-blue.svg)](#)
 
 </div>
@@ -81,7 +81,7 @@ flowchart LR
 ## Engineering Highlights
 
 ### 1. Monomorphic & Polymorphic Inline Caching
-Virtual and interface invocations in object-oriented bytecode are traditionally bottlenecked by virtual method table lookups. dalvikvm embeds static and polymorphic inline caches directly into the predecoded instruction stream, resolving target methods on the first invocation and executing subsequent calls with zero lookup overhead.
+Virtual and interface invocations in object-oriented bytecode are traditionally bottlenecked by virtual method table lookups. dalvikvm embeds static and polymorphic inline caches directly into the predecoded instruction stream, resolving target methods on the first invocation and executing subsequent calls without repeating the name and signature lookup.
 
 ### 2. DirectNative Dispatch & Zero-Copy Arrays
 High-frequency runtime calls (`System.arraycopy`, `Math.*`, `Object.*`, `Enum.*`, and `StringBuilder.append`) bypass standard interpreter call frame construction. Primitives are dispatched directly via native Rust function pointers, and array operations are performed through zero-copy memory slices.
@@ -90,7 +90,7 @@ High-frequency runtime calls (`System.arraycopy`, `Math.*`, `Object.*`, `Enum.*`
 Core `java.util` data structures (`HashMap`, `TreeMap`, `LinkedHashMap`, `HashSet`, `TreeSet`, and `EnumSet`) are backed directly by native Rust collection state rather than simulated Dalvik heap objects. Bucket indices and incremental write-drift healing provide Java-compatible hashing with native hash table execution speeds.
 
 ### 4. Dense Instance Slot Indexing & In-Memory ZIP Cache
-32-bit instance fields utilize dense slot storage to eliminate hash map lookups on field access. ZIP central directories of archives that contain dex (`.apk` files, dex-packaged tool jars) are parsed once and cached in memory, providing stateless, zero-allocation entry reading across all class loading and resource lookups.
+32-bit instance fields utilize dense slot storage to eliminate hash map lookups on field access. ZIP central directories of archives that contain dex (`.apk` files, dex-packaged tool jars) are parsed once and cached in memory, and entry data is shared rather than copied per read across class loading and resource lookups.
 
 ## Quickstart
 
@@ -128,10 +128,10 @@ Pass system properties directly to the runtime:
 dalvikvm -Dcustom.property=value -cp classes.dex com.example.Main
 ```
 
-Enable verbose class loading and JNI tracing:
+Enable verbose class loading:
 
 ```bash
-dalvikvm -verbose:class,jni -cp classes.dex com.example.Main
+dalvikvm -verbose:class -cp classes.dex com.example.Main
 ```
 
 ### Command-Line Interface
@@ -145,7 +145,7 @@ dalvikvm [options] class [argument ...]
 - `class` is a dotted name (`com.example.Main`) or a descriptor (`Lcom/example/Main;`). Its `public static void main(String[] args)` runs.
 - Everything after the class name is passed to `main` unchanged, even if it starts with a dash. `--` stops option parsing explicitly.
 - There is no `-jar` option, same as the original. Put the dex file (or an `.apk` / dex-packaged `.jar` containing `classes.dex`) on `-cp` and name the class.
-- With no class, it prints `Class name required` and exits 1. Unknown options, a missing `-cp` value, a bad heap size, and an unknown `-verbose:` tag are errors too, never silently ignored.
+- With no class, it prints `Class name required` and exits 1. Unknown options, a missing or empty `-cp` value, an empty `-Xbootclasspath:` value, a `-D` with no property name, a bad heap size, and an unknown or empty `-verbose:` tag are errors too, never silently ignored.
 
 #### Options that do something
 
@@ -156,8 +156,8 @@ dalvikvm [options] class [argument ...]
 | `-D<name>=<value>` | Set a system property the program can read. `-D<name>` alone sets it to `true`. |
 | `-Xmx<size>` | Heap limit, for example `-Xmx512m`. |
 | `-Xms<size>` | Initial heap size. Parsed and validated, currently advisory. |
-| `-Xss<size>` | Stack size, mapped to a call-depth limit. |
-| `-verbose:<tags>` | Comma-separated tags. `class` is wired up. The other tags the original accepts (`collector`, `compiler`, `deopt`, `dex`, `gc`, `heap`, `interpreter`, `jdwp`, `jit`, `jni`, `monitor`, `oat`, `profiler`, `signals`, `startup`, `threads`, `verifier`) are accepted and do nothing. An unknown tag is an error. |
+| `-Xss<size>` | Stack size, mapped to a call-depth limit (size in KiB, minimum depth 100). |
+| `-verbose:<tags>` | Comma-separated tags. Only `class` is wired up (dex loading and invoke tracing). The other tags the original accepts (`gc`, `jit`, `jni`, `collector`, `compiler`, `deopt`, `dex`, `heap`, `interpreter`, `jdwp`, `monitor`, `oat`, `profiler`, `signals`, `startup`, `threads`, `verifier`) are accepted, print a notice that they are not implemented here, and produce no output. An unknown or empty tag is an error. |
 | `-verbose` | Same as `-verbose:class,gc,jit,jni`. |
 | `-showversion` | Print the version banner, then run the class. |
 | `-version`, `--version` | Print the version banner and exit. |
@@ -181,7 +181,9 @@ The `DALVIKVM_PROFILE` and `DALVIKVM_REPORT_UNIMPLEMENTED` environment toggles p
 
 #### Accepted and ignored
 
-Android launch scripts pass options for a JIT, oat files, and agents. This VM is an interpreter with none of those, so the following are accepted and change nothing, instead of breaking the script: `-Xint`, `-Xzygote`, `-ea`, `-da`, `-esa`, `-dsa`, `-Xrs`, `-Xnoquithandler`, `-Xcheckdexsum`, `-Xno-dex-file-fallback`, `-Xrelocate`, `-Xnorelocate`, `-Xdex2oat`, `-Xnodex2oat`, `-Xno-dex2oat`, `-Ximage-dex2oat`, `-Xnoimage-dex2oat`, `-Xno-image-dex2oat`, `-Xmethod-trace`, and anything starting with `-XX:`, `-Xgc:`, `-Xcheck:`, `-Xverify:`, `-Xdexopt:`, `-Xjniopts:`, `-Xusejit:`, `-Xjit`, `-Xcompiler:`, `-Xcompiler-option`, `-Ximage:`, `-Ximage-compiler-option`, `-Xpatchoat:`, `-Xplugin:`, `-Xexperimental:`, `-Xprofile:`, `-Xmethod-trace-file:`, `-Xmethod-trace-file-size:`, `-Xps-`, `-Xstacktracefile:`, `-Xjnitrace:`, `-Xbootclasspath-locations:`, `-Xrunjdwp:`, or `-agent` (covering `-agentlib:` and `-agentpath:`).
+Android launch scripts pass options for a JIT, oat files, and agents. This VM is an interpreter with none of those, so the following are accepted instead of breaking the script: `-Xint`, `-Xzygote`, `-ea`, `-da`, `-esa`, `-dsa`, `-Xrs`, `-Xnoquithandler`, `-Xcheckdexsum`, `-Xno-dex-file-fallback`, `-Xrelocate`, `-Xnorelocate`, `-Xdex2oat`, `-Xnodex2oat`, `-Xno-dex2oat`, `-Ximage-dex2oat`, `-Xnoimage-dex2oat`, `-Xno-image-dex2oat`, `-Xmethod-trace`, and anything starting with `-XX:`, `-Xgc:`, `-Xcheck:`, `-Xverify:`, `-Xdexopt:`, `-Xjniopts:`, `-Xusejit:`, `-Xjit`, `-Xcompiler:`, `-Xcompiler-option`, `-Ximage:`, `-Ximage-compiler-option`, `-Xpatchoat:`, `-Xplugin:`, `-Xexperimental:`, `-Xprofile:`, `-Xmethod-trace-file:`, `-Xmethod-trace-file-size:`, `-Xps-`, `-Xstacktracefile:`, `-Xjnitrace:`, `-Xbootclasspath-locations:`, `-Xrunjdwp:`, `-agentlib:`, `-agentpath:`, or `-javaagent:`.
+
+Options that already match this VM (interpreter-only, no oat files, assertions off, dex checksum always verified) are silent. Options that request something this VM does not do (assertions on with `-ea`/`-esa`, agents, JDWP, bytecode verification, JNI tracing, method tracing, GC tuning, `-XX:` tuning) print a one-line `dalvikvm: notice:` message naming what will not happen, and the program still runs. Nothing semantic is dropped silently.
 
 Anything else starting with a dash is `Unknown argument: <option>` and exit 1. That is deliberate: a typo should fail loudly, not run with different settings than asked.
 
@@ -211,15 +213,18 @@ The same engine is exposed as a Rust library crate: DEX parsing (`dalvikvm::dex`
 
 ```rust
 let bytes = dexbuild::build_example_dex();
-let dex = Arc::new(DexFile::parse(&bytes)?);
+let dex = common::parse_dex("embed_dex", &bytes, "the hand-built dex did not parse");
 
-let mut vm = Vm::new();
-vm.add_dex(Arc::clone(&dex));
+let mut vm = common::vm_with_dex(&dex);
 
-let (proto, code) = find_method(&dex, dexbuild::CLASS_DESC, "main");
-ensure_class_initialized(&mut vm, dexbuild::CLASS_DESC)?;
-execute_method(&mut vm, &dex, dexbuild::CLASS_DESC, "main", &proto, code, &[args_array_id])?;
+let (proto, code) =
+    common::find_direct_method_or_exit("embed_dex", &dex, dexbuild::CLASS_DESC, "main");
+let args_array_id = common::alloc_string_array(&mut vm, Vec::new());
+common::initialize_class_or_exit("embed_dex", &mut vm, dexbuild::CLASS_DESC);
+execute_method(&mut vm, &dex, dexbuild::CLASS_DESC, "main", &proto, &code, &[args_array_id])?;
 ```
+
+(`common` and `dexbuild` above are the example helpers in `examples/shared/`; `execute_method` is `dalvikvm::interp::execute_method`.)
 
 The `examples/` directory shows the API end to end:
 
@@ -230,7 +235,7 @@ The `examples/` directory shows the API end to end:
 
 ## JDK Parity & Verification
 
-dalvikvm maintains rigorous behavioral fidelity against the OpenJDK. The test suite includes more than 300 automated tests consisting of unit assertions, integration flows, security regression suites, and 48 end-to-end behavioral test programs that diff dalvikvm standard output directly against reference executions from the OpenJDK:
+dalvikvm maintains rigorous behavioral fidelity against the OpenJDK. The test suite includes 358 automated tests consisting of unit assertions, integration flows, security regression suites, and 48 end-to-end behavioral test programs that diff dalvikvm standard output directly against reference executions from the OpenJDK:
 
 ```bash
 cargo test --release --tests
@@ -267,7 +272,6 @@ The release binary is about 7.1 MB, and `dalvikvm -version` starts in ~6 ms (med
 - Dex only. JVM `.class` bytecode does not run, so a normal Java `.jar` will not work. Convert it to dex first (for example with D8), or use a JVM.
 
 - Regular expression backreferences and lookarounds are not supported; the regex engine is a finite-automaton implementation.
-- `MathContext.hashCode()` is not implemented.
 - `HashMap` iteration order is insertion order, which can differ from OpenJDK's order; the Java specification does not specify an iteration order for `HashMap`.
 
 ## Author

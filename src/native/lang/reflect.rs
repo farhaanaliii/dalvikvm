@@ -131,6 +131,14 @@ fn return_desc_of(vm: &Vm, method_id: u32) -> String {
 }
 
 fn unbox_args(vm: &Vm, param_descs: &[String], args: &[u32]) -> Result<Vec<u32>, String> {
+    if args.len() != param_descs.len() {
+        return Err(format!(
+            "java.lang.IllegalArgumentException: wrong number of arguments: {} expected but {} given",
+            param_descs.len(),
+            args.len()
+        ));
+    }
+
     let mut out = Vec::with_capacity(args.len());
 
     for (i, &a) in args.iter().enumerate() {
@@ -283,6 +291,205 @@ fn prim_widens_to(from: char, to: char) -> bool {
     )
 }
 
+fn prim_of_desc(desc: &str) -> Option<char> {
+    match desc {
+        "Z" | "boolean" => Some('Z'),
+        "B" | "byte" => Some('B'),
+        "C" | "char" => Some('C'),
+        "S" | "short" => Some('S'),
+        "I" | "int" => Some('I'),
+        "J" | "long" => Some('J'),
+        "F" | "float" => Some('F'),
+        "D" | "double" => Some('D'),
+        _ => None,
+    }
+}
+
+fn prim_convert(from: char, to: char, low: u32, high: u32) -> Option<(u32, u32, bool)> {
+    if !prim_widens_to(from, to) {
+        return None;
+    }
+
+    let long_val: i64 = ((high as u64) << 32 | low as u64) as i64;
+    let result = match to {
+        'Z' => (low & 1, 0, false),
+        'B' => (low as i8 as i32 as u32, 0, false),
+        'C' => (low & 0xffff, 0, false),
+        'S' => (low as i16 as i32 as u32, 0, false),
+        'I' => (match from {
+            'B' => low as i8 as i32 as u32,
+            'S' => low as i16 as i32 as u32,
+            'C' => low & 0xffff,
+            _ => low,
+        }, 0, false),
+
+        'J' => {
+            let val: i64 = match from {
+                'B' => low as i8 as i64,
+                'S' => low as i16 as i64,
+                'C' => (low & 0xffff) as i64,
+                'I' => low as i32 as i64,
+                'J' => long_val,
+                _ => return None,
+            };
+
+            (val as u32, (val >> 32) as u32, true)
+        }
+
+        'F' => {
+            let val: f32 = match from {
+                'B' => low as i8 as f32,
+                'S' => low as i16 as f32,
+                'C' => (low & 0xffff) as f32,
+                'I' => low as i32 as f32,
+                'J' => long_val as f32,
+                'F' => f32::from_bits(low),
+                _ => return None,
+            };
+
+            (val.to_bits(), 0, false)
+        }
+
+        'D' => {
+            let val: f64 = match from {
+                'B' => low as i8 as f64,
+                'S' => low as i16 as f64,
+                'C' => (low & 0xffff) as f64,
+                'I' => low as i32 as f64,
+                'J' => long_val as f64,
+                'F' => f32::from_bits(low) as f64,
+                'D' => f64::from_bits(long_val as u64),
+                _ => return None,
+            };
+
+            let bits = val.to_bits();
+            (bits as u32, (bits >> 32) as u32, true)
+        }
+
+        _ => return None,
+    };
+
+    Some(result)
+}
+
+fn is_assignable_desc(vm: &Vm, actual: &str, target: &str) -> bool {
+    if actual == target || target == "Ljava/lang/Object;" {
+        return true;
+    }
+
+    if target.starts_with('[') {
+        if !actual.starts_with('[') {
+            return false;
+        }
+
+        let a_comp = &actual[1..];
+        let t_comp = &target[1..];
+        if prim_of_desc(a_comp).is_some() || prim_of_desc(t_comp).is_some() {
+            return a_comp == t_comp;
+        }
+
+        return is_assignable_desc(vm, a_comp, t_comp);
+    }
+
+    if actual.starts_with('[') {
+        return matches!(target, "Ljava/lang/Cloneable;" | "Ljava/io/Serializable;");
+    }
+
+    if crate::interp::is_type_compatible(vm, actual, target) {
+        return true;
+    }
+
+    let target_clean = clean_class_name(target).to_string();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut frontier: Vec<String> = vec![clean_class_name(actual).to_string()];
+    let mut reached_object = false;
+
+    while let Some(cur) = frontier.pop() {
+        if cur == target_clean {
+            return true;
+        }
+
+        if !seen.insert(cur.clone()) {
+            continue;
+        }
+
+        if cur == "java/lang/Object" {
+            reached_object = true;
+            continue;
+        }
+
+        let desc = format!("L{};", cur);
+        for dex in &vm.dex_files {
+            if let Some(def) = dex.find_class(&desc) {
+                if def.superclass_idx != u32::MAX {
+                    if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                        frontier.push(clean_class_name(super_name).to_string());
+                    }
+                }
+
+                for &iface_idx in &def.interfaces {
+                    if let Some(iface_name) = dex.get_type_name(iface_idx as u32) {
+                        frontier.push(clean_class_name(iface_name).to_string());
+                    }
+                }
+
+                break;
+            }
+        }
+
+        for parent in crate::native::common::native_parents(&cur) {
+            frontier.push(parent.to_string());
+        }
+    }
+
+    !reached_object
+}
+
+fn check_field_receiver(vm: &Vm, dclass: &str, mods: u32, obj_id: u32) -> Option<String> {
+    if (mods & 0x0008) != 0 {
+        return None;
+    }
+
+    if obj_id == 0 {
+        return Some("java.lang.NullPointerException".to_string());
+    }
+
+    let actual = value_class_desc(vm, obj_id);
+    if actual.is_empty() || dclass.is_empty() {
+        return Some(format!(
+            "java.lang.IllegalArgumentException: Can not set {} field on {}",
+            dclass, actual
+        ));
+    }
+
+    if is_assignable_desc(vm, &actual, dclass) {
+        None
+    } else {
+        Some(format!(
+            "java.lang.IllegalArgumentException: Can not set {} field on {}",
+            dclass, actual
+        ))
+    }
+}
+
+fn set_accessible_flag(ctx: &mut NativeContext) {
+    let this_id = ctx.this();
+    let flag = ctx.arg(1);
+
+    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+        fields.insert("accessible".to_string(), flag & 1);
+    }
+}
+
+fn accessible_flag(ctx: &NativeContext) -> u64 {
+    let this_id = ctx.this();
+
+    match ctx.vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("accessible").copied().unwrap_or(0) as u64 & 1,
+        _ => 0,
+    }
+}
+
 fn value_class_desc(vm: &Vm, val_id: u32) -> String {
     match vm.heap.get(val_id) {
         Some(DalvikObject::Instance { class_name, .. }) => class_name.to_string(),
@@ -294,8 +501,7 @@ fn value_class_desc(vm: &Vm, val_id: u32) -> String {
 }
 
 fn validate_field_set(vm: &Vm, ftype: &str, val_id: u32) -> Option<String> {
-    if ftype.len() == 1 {
-        let target = ftype.chars().next().unwrap_or(' ');
+    if let Some(target) = prim_of_desc(ftype) {
         if val_id == 0 {
             return Some(format!("java.lang.IllegalArgumentException: Can not set {} field to null", ftype));
         }
@@ -307,41 +513,9 @@ fn validate_field_set(vm: &Vm, ftype: &str, val_id: u32) -> Option<String> {
     }
 
     if (ftype.starts_with('L') || ftype.starts_with('[')) && val_id != 0 {
-        if ftype == "Ljava/lang/Object;" {
-            return None;
-        }
-        let mut cur = value_class_desc(vm, val_id);
-        if cur == ftype {
-            return None;
-        }
-        if cur == "Ljava/lang/String;" || wrapper_prim(vm, val_id).is_some() {
-            let iface_ok = matches!(ftype, "Ljava/lang/CharSequence;" | "Ljava/lang/Comparable;" | "Ljava/io/Serializable;")
-                || (ftype == "Ljava/lang/Number;" && matches!(wrapper_prim(vm, val_id), Some('B') | Some('S') | Some('I') | Some('J') | Some('F') | Some('D')));
-            if iface_ok {
-                return None;
-            }
-
+        let cur = value_class_desc(vm, val_id);
+        if cur.is_empty() || !is_assignable_desc(vm, &cur, ftype) {
             return Some(format!("java.lang.IllegalArgumentException: Can not set {} field to {}", ftype, cur));
-        }
-
-        for _ in 0..32 {
-            let mut next = None;
-
-            for dex in &vm.dex_files {
-                if let Some(def) = dex.find_class(&cur) {
-                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
-                        next = dex.get_type_name(def.superclass_idx).map(|s| s.to_string());
-                    }
-
-                    break;
-                }
-            }
-
-            match next {
-                Some(s) if s == ftype => return None,
-                Some(s) => cur = s,
-                None => return None,
-            }
         }
     }
 
@@ -420,6 +594,10 @@ fn field_access(ctx: &NativeContext, obj_id: u32) -> Result<(String, String, Str
         return Err(format!("java.lang.IllegalAccessException: field {} is native state", fname));
     }
 
+    if let Some(err) = check_field_receiver(ctx.vm, &dclass, mods, obj_id) {
+        return Err(err);
+    }
+
     Ok((fname, dclass, type_desc, mods))
 }
 
@@ -472,13 +650,26 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     match (clean, ctx.method) {
         ("java/lang/reflect/Array", "newInstance") => {
             let comp_type_id = ctx.arg(0);
-            let length = ctx.arg(1) as usize;
+            let length = ctx.arg(1) as i32;
+            if comp_type_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
             let comp_type_name = match ctx.vm.heap.get(comp_type_id) {
                 Some(DalvikObject::Class(name)) => name.clone(),
-                _ => "Ljava/lang/Object;".to_string(),
+                _ => return Some(Err("java.lang.IllegalArgumentException: component type is not a class".to_string())),
             };
 
-            let elem_type = if comp_type_name.starts_with('[') || comp_type_name.starts_with('L') {
+            if comp_type_name == "V" || comp_type_name == "void" {
+                return Some(Err("java.lang.IllegalArgumentException: component type is void".to_string()));
+            }
+
+            if length < 0 {
+                return Some(Err(format!("java.lang.NegativeArraySizeException: {}", length)));
+            }
+
+            let length = length as usize;
+            let elem_type = if comp_type_name.starts_with('[') || comp_type_name.starts_with('L') || prim_of_desc(&comp_type_name).is_some() {
                 comp_type_name
             } else {
                 format!("L{};", comp_type_name)
@@ -506,43 +697,117 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/reflect/Array", "getLength") => {
             let arr_id = ctx.arg(0);
-            let len = match ctx.vm.heap.get(arr_id) {
-                Some(DalvikObject::Array { data, .. }) => data.len(),
-                _ => 0,
-            };
+            if arr_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
 
-            Some(ctx.ok_val(len as u64))
+            match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data, .. }) => Some(ctx.ok_val(data.len() as u64)),
+                _ => Some(Err("java.lang.IllegalArgumentException: argument is not an array".to_string())),
+            }
         }
 
         ("java/lang/reflect/Array", "get") => {
             let arr_id = ctx.arg(0);
-            let idx = ctx.arg(1) as usize;
+            let idx = ctx.arg(1) as i32;
+            if arr_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
 
-            match ctx.vm.heap.get(arr_id) {
-                Some(DalvikObject::Array {
-                    data: ArrayData::Object(objs),
-                    ..
-                }) => {
-                    let val = objs.get(idx).copied().unwrap_or(0);
-                    Some(ctx.ok_val(val as u64))
+            let (desc, raw) = match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data, .. }) => {
+                    if idx < 0 || idx as usize >= data.len() {
+                        return Some(Err(format!("java.lang.ArrayIndexOutOfBoundsException: Index {} out of bounds for length {}", idx, data.len())));
+                    }
+
+                    let idx = idx as usize;
+                    match data {
+                        ArrayData::Boolean(v) => ("Z", v[idx] as u64),
+                        ArrayData::Byte(v) => ("B", v[idx] as u8 as u64),
+                        ArrayData::Char(v) => ("C", v[idx] as u64),
+                        ArrayData::Short(v) => ("S", v[idx] as u16 as u64),
+                        ArrayData::Int(v) => ("I", v[idx] as u32 as u64),
+                        ArrayData::Long(v) => ("J", v[idx] as u64),
+                        ArrayData::Float(v) => ("F", v[idx].to_bits() as u64),
+                        ArrayData::Double(v) => ("D", v[idx].to_bits()),
+                        ArrayData::Object(v) => ("L", v[idx] as u64),
+                    }
                 }
 
-                _ => Some(ctx.ok_val(0)),
+                _ => return Some(Err("java.lang.IllegalArgumentException: argument is not an array".to_string())),
+            };
+
+            if desc == "L" {
+                Some(ctx.ok_val(raw))
+            } else {
+                let boxed = box_result(ctx.vm, desc, raw);
+                Some(ctx.ok_val(boxed))
             }
         }
 
         ("java/lang/reflect/Array", "set") => {
             let arr_id = ctx.arg(0);
-            let idx = ctx.arg(1) as usize;
+            let idx = ctx.arg(1) as i32;
             let val = ctx.arg(2);
+            if arr_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
 
-            if let Some(DalvikObject::Array {
-                data: ArrayData::Object(objs),
-                ..
-            }) = ctx.vm.heap.get_mut(arr_id)
-            {
-                if idx < objs.len() {
-                    objs[idx] = val;
+            let (elem_type, len) = match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { element_type, data }) => {
+                    let raw = element_type.to_string();
+                    let normalized = if raw.starts_with('L') || raw.starts_with('[') || prim_of_desc(&raw).is_some() {
+                        raw
+                    } else {
+                        format!("L{};", raw)
+                    };
+
+                    (normalized, data.len())
+                }
+                _ => return Some(Err("java.lang.IllegalArgumentException: argument is not an array".to_string())),
+            };
+
+            if idx < 0 || idx as usize >= len {
+                return Some(Err(format!("java.lang.ArrayIndexOutOfBoundsException: Index {} out of bounds for length {}", idx, len)));
+            }
+
+            if let Some(err) = validate_field_set(ctx.vm, &elem_type, val) {
+                return Some(Err(err));
+            }
+
+            let idx = idx as usize;
+            let prim_val = match prim_of_desc(&elem_type) {
+                Some(target) => {
+                    let from = wrapper_prim(ctx.vm, val).unwrap_or(target);
+                    let (low, high) = match ctx.vm.heap.get(val) {
+                        Some(DalvikObject::Instance { fields, .. }) => (
+                            fields.get("value").copied().unwrap_or(0),
+                            fields.get("value_high").copied().unwrap_or(0),
+                        ),
+
+                        _ => (0, 0),
+                    };
+
+                    match prim_convert(from, target, low, high) {
+                        Some((l, h, _)) => (l as u64) | ((h as u64) << 32),
+                        None => return Some(Err("java.lang.IllegalArgumentException: argument type mismatch".to_string())),
+                    }
+                }
+
+                None => val as u64,
+            };
+
+            if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get_mut(arr_id) {
+                match data {
+                    ArrayData::Boolean(v) => v[idx] = (prim_val as u32 & 1) as u8,
+                    ArrayData::Byte(v) => v[idx] = prim_val as u32 as i8,
+                    ArrayData::Char(v) => v[idx] = prim_val as u16,
+                    ArrayData::Short(v) => v[idx] = prim_val as u32 as i16,
+                    ArrayData::Int(v) => v[idx] = prim_val as u32 as i32,
+                    ArrayData::Long(v) => v[idx] = prim_val as i64,
+                    ArrayData::Float(v) => v[idx] = f32::from_bits(prim_val as u32),
+                    ArrayData::Double(v) => v[idx] = f64::from_bits(prim_val),
+                    ArrayData::Object(v) => v[idx] = val,
                 }
             }
 
@@ -601,8 +866,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(m as u64))
         }
 
-        ("java/lang/reflect/Field", "setAccessible") => Some(ctx.ok_void()),
-        ("java/lang/reflect/Field", "isAccessible") => Some(ctx.ok_val(1)),
+        ("java/lang/reflect/Field", "setAccessible") => {
+            set_accessible_flag(ctx);
+            Some(ctx.ok_void())
+        }
+
+        ("java/lang/reflect/Field", "isAccessible") => Some(ctx.ok_val(accessible_flag(ctx))),
 
         ("java/lang/reflect/Field", "getAnnotation")
         | ("java/lang/reflect/Field", "getDeclaredAnnotation") => {
@@ -640,31 +909,54 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(boxed))
         }
 
-        ("java/lang/reflect/Field", "getInt")
-        | ("java/lang/reflect/Field", "getBoolean")
-        | ("java/lang/reflect/Field", "getLong")
+        ("java/lang/reflect/Field", "getBoolean")
         | ("java/lang/reflect/Field", "getByte")
         | ("java/lang/reflect/Field", "getChar")
         | ("java/lang/reflect/Field", "getShort")
+        | ("java/lang/reflect/Field", "getInt")
+        | ("java/lang/reflect/Field", "getLong")
         | ("java/lang/reflect/Field", "getFloat")
         | ("java/lang/reflect/Field", "getDouble") => {
             let obj_id = ctx.arg(1);
-            let (_, low, high) = match field_read(ctx, obj_id) {
+            let (type_desc, low, high) = match field_read(ctx, obj_id) {
                 Ok(v) => v,
                 Err(e) => return Some(Err(e)),
             };
 
-            let val = match ctx.method {
-                "getBoolean" => return Some(ctx.ok_bool(low != 0)),
-                "getLong" | "getDouble" => (low as u64) | ((high as u64) << 32),
-                "getByte" => (low as i8 as u8) as u64,
-                "getChar" => low as u16 as u64,
-                "getShort" => (low as i16 as u16) as u64,
-                "getFloat" => low as u64,
-                _ => low as i32 as u32 as u64,
+            let target = match ctx.method {
+                "getBoolean" => 'Z',
+                "getByte" => 'B',
+                "getChar" => 'C',
+                "getShort" => 'S',
+                "getInt" => 'I',
+                "getLong" => 'J',
+                "getFloat" => 'F',
+                _ => 'D',
             };
 
-            Some(ctx.ok_val(val))
+            let from = match prim_of_desc(&type_desc) {
+                Some(f) => f,
+                None => return Some(Err(format!(
+                    "java.lang.IllegalArgumentException: Can not get {} field as {}",
+                    type_desc, target
+                ))),
+            };
+
+            match prim_convert(from, target, low, high) {
+                Some((l, h, _)) => {
+                    let l = match target {
+                        'B' => l & 0xff,
+                        'S' => l & 0xffff,
+                        _ => l,
+                    };
+
+                    Some(ctx.ok_val((l as u64) | ((h as u64) << 32)))
+                }
+                None => Some(Err(format!(
+                    "java.lang.IllegalArgumentException: Can not get {} field as {}",
+                    type_desc, target
+                ))),
+            }
         }
 
         ("java/lang/reflect/Field", "set") => {
@@ -702,47 +994,68 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => (val_id, 0, false),
             };
 
+            let (low, high, is_wide) = match (prim_of_desc(&ftype), wrapper_prim(ctx.vm, val_id)) {
+                (Some(target), Some(from)) => match prim_convert(from, target, low, high) {
+                    Some(converted) => converted,
+                    None => return Some(Err(format!(
+                        "java.lang.IllegalArgumentException: Can not set {} field to {}",
+                        ftype,
+                        value_class_desc(ctx.vm, val_id)
+                    ))),
+                },
+
+                _ => (low, high, is_wide),
+            };
+
             write_field_val(ctx.vm, obj_id, &fname, &dclass, mods, low, high, is_wide);
             Some(ctx.ok_void())
         }
 
-        ("java/lang/reflect/Field", "setInt")
-        | ("java/lang/reflect/Field", "setBoolean")
+        ("java/lang/reflect/Field", "setBoolean")
         | ("java/lang/reflect/Field", "setByte")
         | ("java/lang/reflect/Field", "setChar")
         | ("java/lang/reflect/Field", "setShort")
-        | ("java/lang/reflect/Field", "setFloat") => {
+        | ("java/lang/reflect/Field", "setInt")
+        | ("java/lang/reflect/Field", "setLong")
+        | ("java/lang/reflect/Field", "setFloat")
+        | ("java/lang/reflect/Field", "setDouble") => {
             let obj_id = ctx.arg(1);
-            let val = ctx.arg(2);
-            let (fname, dclass, _, mods) = match field_access(ctx, obj_id) {
+            let (fname, dclass, type_desc, mods) = match field_access(ctx, obj_id) {
                 Ok(v) => v,
                 Err(e) => return Some(Err(e)),
             };
 
-            write_field_val(ctx.vm, obj_id, &fname, &dclass, mods, val, 0, false);
-            Some(ctx.ok_void())
-        }
-
-        ("java/lang/reflect/Field", "setLong") | ("java/lang/reflect/Field", "setDouble") => {
-            let obj_id = ctx.arg(1);
-            let val = ctx.arg_u64(2);
-            let (fname, dclass, _, mods) = match field_access(ctx, obj_id) {
-                Ok(v) => v,
-                Err(e) => return Some(Err(e)),
+            let from = match ctx.method {
+                "setBoolean" => 'Z',
+                "setByte" => 'B',
+                "setChar" => 'C',
+                "setShort" => 'S',
+                "setInt" => 'I',
+                "setLong" => 'J',
+                "setFloat" => 'F',
+                _ => 'D',
             };
 
-            write_field_val(
-                ctx.vm,
-                obj_id,
-                &fname,
-                &dclass,
-                mods,
-                val as u32,
-                (val >> 32) as u32,
-                true,
-            );
+            let target = match prim_of_desc(&type_desc) {
+                Some(t) => t,
+                None => return Some(Err(format!(
+                    "java.lang.IllegalArgumentException: Can not set {} field to {}",
+                    type_desc, from
+                ))),
+            };
 
-            Some(ctx.ok_void())
+            let raw = ctx.arg_u64(2);
+            match prim_convert(from, target, raw as u32, (raw >> 32) as u32) {
+                Some((low, high, is_wide)) => {
+                    write_field_val(ctx.vm, obj_id, &fname, &dclass, mods, low, high, is_wide);
+                    Some(ctx.ok_void())
+                }
+
+                None => Some(Err(format!(
+                    "java.lang.IllegalArgumentException: Can not set {} field to {}",
+                    type_desc, from
+                ))),
+            }
         }
 
         ("java/lang/reflect/Constructor", "getName") => {
@@ -756,7 +1069,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let name = match ctx.vm.heap.get(dclass_id) {
                 Some(DalvikObject::Class(desc)) => clean_class_name(desc).replace('/', "."),
-                _ => "java.lang.Object".to_string(),
+                _ => return Some(Err("java.lang.NoSuchMethodError: constructor has no declaring class".to_string())),
             };
 
             let id = ctx.vm.heap.alloc_string(&name);
@@ -806,8 +1119,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(count as u64))
         }
 
-        ("java/lang/reflect/Constructor", "setAccessible") => Some(ctx.ok_void()),
-        ("java/lang/reflect/Constructor", "isAccessible") => Some(ctx.ok_val(1)),
+        ("java/lang/reflect/Constructor", "setAccessible") => {
+            set_accessible_flag(ctx);
+            Some(ctx.ok_void())
+        }
+
+        ("java/lang/reflect/Constructor", "isAccessible") => Some(ctx.ok_val(accessible_flag(ctx))),
 
         ("java/lang/reflect/Constructor", "newInstance") => {
             let this_id = ctx.this();
@@ -821,8 +1138,21 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let class_desc = match ctx.vm.heap.get(declaring_class_id) {
                 Some(DalvikObject::Class(desc)) => desc.clone(),
-                _ => "Ljava/lang/Object;".to_string(),
+                _ => return Some(Err("java.lang.NoSuchMethodError: constructor has no declaring class".to_string())),
             };
+
+            for dex in &ctx.vm.dex_files {
+                if let Some(def) = dex.find_class(&class_desc) {
+                    if (def.access_flags & 0x0600) != 0 {
+                        return Some(Err(format!(
+                            "java.lang.InstantiationException: {}",
+                            clean_class_name(&class_desc).replace('/', ".")
+                        )));
+                    }
+
+                    break;
+                }
+            }
 
             let raw_args: Vec<u32> = match ctx.vm.heap.get(args_arr_id) {
                 Some(DalvikObject::Array {
@@ -842,12 +1172,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let sig = format!("({})V", param_descs.concat());
             let new_id = ctx.vm.alloc_instance(&class_desc, crate::vm::InstanceFields::default());
 
-            if crate::interp::invoke_instance_method_sig(ctx.vm, new_id, "<init>", &call_args, Some(&sig)).is_err() {
+            if let Err(dex_err) = crate::interp::invoke_instance_method_sig(ctx.vm, new_id, "<init>", &call_args, Some(&sig)) {
                 let mut native_args = Vec::with_capacity(call_args.len() + 1);
                 native_args.push(new_id);
                 native_args.extend_from_slice(&call_args);
 
-                let _ = crate::native::invoke_native(
+                match crate::native::invoke_native(
                     ctx.vm,
                     &class_desc,
                     "<init>",
@@ -855,7 +1185,23 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     Some(&sig),
                     false,
                     &native_args,
-                );
+                ) {
+                    Ok(Some(_)) => {}
+                    Err(native_err) => return Some(Err(native_err)),
+                    Ok(None) => {
+                        let not_found = dex_err.contains("NoSuchMethod")
+                            || dex_err.contains("not found")
+                            || dex_err.contains("No method");
+                        let implicit_default = param_descs.is_empty()
+                            && ctx.vm.find_method(&class_desc, "<init>", Some(&sig)).is_none();
+
+                        if super::class_defined_in_dex(ctx.vm, &class_desc)
+                            && !(not_found && implicit_default)
+                        {
+                            return Some(Err(dex_err));
+                        }
+                    }
+                }
             }
 
             Some(ctx.ok_val(new_id as u64))
@@ -934,8 +1280,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(m as u64))
         }
 
-        ("java/lang/reflect/Method", "isAccessible") => Some(ctx.ok_val(1)),
-        ("java/lang/reflect/Method", "setAccessible") => Some(ctx.ok_void()),
+        ("java/lang/reflect/Method", "isAccessible") => Some(ctx.ok_val(accessible_flag(ctx))),
+
+        ("java/lang/reflect/Method", "setAccessible") => {
+            set_accessible_flag(ctx);
+            Some(ctx.ok_void())
+        }
 
         ("java/lang/reflect/Method", "getAnnotation")
         | ("java/lang/reflect/Method", "getDeclaredAnnotation") => {
@@ -967,7 +1317,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let target_obj = ctx.arg(1);
             let args_arr_id = ctx.arg(2);
 
-            let (method_name, declaring_class_id) = match ctx.vm.heap.get(this_id) {
+            let (method_name, declaring_class_id, method_mods) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     let mname = fields
                         .get("name")
@@ -975,15 +1325,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         .unwrap_or("")
                         .to_string();
                     let dclass = fields.get("declaringClass").copied().unwrap_or(0);
+                    let mods = fields.get("modifiers").copied().unwrap_or(0);
 
-                    (mname, dclass)
+                    (mname, dclass, mods)
                 }
 
-                _ => (String::new(), 0),
+                _ => (String::new(), 0, 0),
             };
 
             if method_name.is_empty() {
-                return Some(ctx.ok_val(0));
+                return Some(Err("java.lang.NoSuchMethodError: method has no name".to_string()));
             }
             let raw_args: Vec<u32> = match ctx.vm.heap.get(args_arr_id) {
                 Some(DalvikObject::Array {
@@ -1010,45 +1361,83 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
                 let boxed = box_result(ctx.vm, &ret_desc, res);
                 Some(ctx.ok_val(boxed))
-            } else if declaring_class_id != 0 {
+            } else {
                 let class_desc = match ctx.vm.heap.get(declaring_class_id) {
                     Some(DalvikObject::Class(desc)) => desc.clone(),
                     _ => String::new(),
                 };
 
-                if !class_desc.is_empty() {
-                    if let Some((target_dex, enc_method, proto)) =
-                        ctx.vm.find_method(&class_desc, &method_name, Some(&sig))
-                    {
-                        if let Some(code) = enc_method.code.clone() {
-                            if let Err(e) = crate::interp::ensure_class_initialized(ctx.vm, &class_desc) {
-                                return Some(Err(e));
-                            }
+                if class_desc.is_empty() {
+                    return Some(Err("java.lang.NoSuchMethodError: method has no declaring class".to_string()));
+                }
 
-                            let res = match execute_method(
-                                ctx.vm,
-                                &target_dex,
-                                &class_desc,
-                                &method_name,
-                                &proto,
-                                &code,
-                                &call_args,
-                            ) {
-                                Ok(v) => v,
-                                Err(e) => return Some(Err(e)),
-                            };
+                if let Some((target_dex, enc_method, proto)) =
+                    ctx.vm.find_method(&class_desc, &method_name, Some(&sig))
+                {
+                    if (enc_method.access_flags & 0x0008) == 0 {
+                        return Some(Err("java.lang.NullPointerException".to_string()));
+                    }
 
-                            let proto_ret = target_dex.get_type_name(proto.return_type_idx).map(|s| s.to_string()).unwrap_or_else(|| "V".to_string());
-                            let boxed = box_result(ctx.vm, &proto_ret, res);
-
-                            return Some(ctx.ok_val(boxed));
+                    if let Some(code) = enc_method.code.clone() {
+                        if let Err(e) = crate::interp::ensure_class_initialized(ctx.vm, &class_desc) {
+                            return Some(Err(e));
                         }
+
+                        let res = match execute_method(
+                            ctx.vm,
+                            &target_dex,
+                            &class_desc,
+                            &method_name,
+                            &proto,
+                            &code,
+                            &call_args,
+                        ) {
+                            Ok(v) => v,
+                            Err(e) => return Some(Err(e)),
+                        };
+
+                        let proto_ret = target_dex.get_type_name(proto.return_type_idx).map(|s| s.to_string()).unwrap_or_else(|| "V".to_string());
+                        let boxed = box_result(ctx.vm, &proto_ret, res);
+
+                        return Some(ctx.ok_val(boxed));
                     }
                 }
 
-                Some(ctx.ok_val(0))
-            } else {
-                Some(ctx.ok_val(0))
+                let shorty: String = std::iter::once(ret_desc.chars().next().unwrap_or('V'))
+                    .chain(param_descs.iter().map(|d| d.chars().next().unwrap_or('L')))
+                    .collect();
+
+                match crate::native::invoke_native(
+                    ctx.vm,
+                    &class_desc,
+                    &method_name,
+                    &shorty,
+                    Some(&sig),
+                    true,
+                    &call_args,
+                ) {
+                    Ok(Some(res)) => {
+                        let boxed = box_result(ctx.vm, &ret_desc, res);
+                        Some(ctx.ok_val(boxed))
+                    }
+
+                    Err(e) => Some(Err(e)),
+
+                    Ok(None) => {
+                        if ret_desc == "V" {
+                            Some(ctx.ok_val(0))
+                        } else if (method_mods & 0x0008) != 0 {
+                            Some(Err(format!(
+                                "java.lang.NoSuchMethodError: {}.{}{}",
+                                clean_class_name(&class_desc).replace('/', "."),
+                                method_name,
+                                sig
+                            )))
+                        } else {
+                            Some(Err("java.lang.NullPointerException".to_string()))
+                        }
+                    }
+                }
             }
         }
 
@@ -1095,5 +1484,40 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prim_convert_widens_and_rejects_narrowing() {
+        assert_eq!(prim_convert('B', 'J', (-5i32) as u32, 0), Some(((-5i64) as u32, u32::MAX, true)));
+        assert_eq!(prim_convert('I', 'D', 3, 0).map(|(l, h, w)| (((h as u64) << 32 | l as u64), w)), Some((3.0f64.to_bits(), true)));
+        assert_eq!(prim_convert('J', 'I', 1, 0), None);
+        assert_eq!(prim_convert('D', 'F', 0, 0), None);
+        assert_eq!(prim_convert('Z', 'I', 1, 0), None);
+        assert_eq!(prim_of_desc("boolean"), Some('Z'));
+        assert_eq!(prim_of_desc("Ljava/lang/String;"), None);
+    }
+
+    #[test]
+    fn assignable_desc_rejects_unrelated_native_types() {
+        let vm = Vm::new();
+        assert!(is_assignable_desc(&vm, "Ljava/lang/String;", "Ljava/lang/CharSequence;"));
+        assert!(is_assignable_desc(&vm, "Ljava/lang/Integer;", "Ljava/lang/Number;"));
+        assert!(!is_assignable_desc(&vm, "Ljava/lang/String;", "Ljava/lang/Integer;"));
+        assert!(!is_assignable_desc(&vm, "[Ljava/lang/String;", "[Ljava/lang/Integer;"));
+        assert!(is_assignable_desc(&vm, "[Ljava/lang/String;", "[Ljava/lang/Object;"));
+        assert!(!is_assignable_desc(&vm, "[I", "[J"));
+    }
+
+    #[test]
+    fn unbox_args_rejects_wrong_count() {
+        let vm = Vm::new();
+        let params = vec!["I".to_string()];
+        assert!(unbox_args(&vm, &params, &[]).is_err());
+        assert!(unbox_args(&vm, &params, &[0, 0]).is_err());
     }
 }

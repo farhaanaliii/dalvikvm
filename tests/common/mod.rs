@@ -1,15 +1,15 @@
 #![allow(dead_code)]
 
-// Shared hand-crafted dex builder for the security regression suites.
-// Malformed payloads and cross-type bytecode cannot be produced by a
-// Java compiler, so those tests build dex bytes directly and run them
-// through execute_method.
+//! Shared hand-crafted dex helpers for the security regression suites.
+//! Malformed payloads and cross-type bytecode cannot be produced by a
+//! Java compiler, so these tests build dex bytes directly and run them
+//! through execute_method.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
-// Hand-crafted dex builder: malformed payloads and cross-type bytecode
-// cannot be produced by a Java compiler, so these regressions build dex
-// bytes directly and run them through execute_method.
+use dalvikvm::dex::DexFile;
+use dalvikvm::vm::Vm;
 
 #[derive(Clone)]
 pub struct TrySpec {
@@ -455,4 +455,40 @@ impl DexBuilder {
         put_u32(&mut bytes, 8, checksum);
         bytes
     }
+}
+
+
+pub fn const4(reg: u16, lit: i32) -> u16 {
+    0x12 | (reg << 8) | (((lit & 0xf) as u16) << 12)
+}
+
+pub fn ret(reg: u16) -> u16 {
+    0x0f | (reg << 8)
+}
+
+pub fn move_ex(reg: u16) -> u16 {
+    0x0d | (reg << 8)
+}
+
+pub fn setup(vm: &mut Vm, builder: &mut DexBuilder) -> Arc<DexFile> {
+    let bytes = builder.build();
+    let dex = Arc::new(DexFile::parse(&bytes).expect("crafted dex must parse"));
+    vm.dex_files.push(dex.clone());
+    dex
+}
+
+pub fn run(vm: &mut Vm, dex: &Arc<DexFile>, class: &str, method: &str, args: &[u32]) -> Result<u64, String> {
+    let def = dex.find_class(class).expect("crafted class");
+    for encoded in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
+        let (_, name, proto) = dex.get_method(encoded.method_idx).expect("crafted method");
+        if name == method {
+            let code = encoded.code.as_ref().expect("crafted code");
+            return dalvikvm::interp::execute_method(vm, dex, class, method, proto, code, args);
+        }
+    }
+    panic!("crafted method {} not found", method);
+}
+
+pub fn instance(vm: &mut Vm, desc: &str) -> u32 {
+    vm.alloc_instance(desc, dalvikvm::vm::InstanceFields::default())
 }

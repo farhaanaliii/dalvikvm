@@ -46,12 +46,16 @@ Options that do something here:
   -Xms<size>              initial heap size (parsed, currently advisory)
   -Xmx<size>              heap limit, e.g. -Xmx512m
   -Xss<size>              stack size, mapped to a call-depth limit
-  -verbose:<tags>         comma-separated: class is wired up; the other
-                          tags the original accepts (collector, compiler,
-                          deopt, dex, gc, heap, interpreter, jdwp, jit,
-                          jni, monitor, oat, profiler, signals, startup,
-                          threads, verifier) are accepted and do nothing.
-                          Unknown tags error.
+                          (size in KiB, minimum depth 100)
+  -verbose:<tags>         comma-separated. Only class is wired up
+                          (dex loading and invoke tracing). The other
+                          tags the original accepts (gc, jit, jni,
+                          collector, compiler, deopt, dex, heap,
+                          interpreter, jdwp, monitor, oat, profiler,
+                          signals, startup, threads, verifier) are
+                          accepted, print a notice that they are not
+                          implemented here, and produce no output.
+                          Unknown or empty tags error.
   -verbose                same as -verbose:class,gc,jit,jni
   -showversion            print version, then run the class
   -version, --version     print version and exit
@@ -60,8 +64,9 @@ Options that do something here:
 
 Sizes are a number with an optional k, m, or g suffix. -Xms and -Xmx
 values must be a multiple of 1024; anything else is an error, not
-silently ignored. A missing -cp value and an unknown option are errors
-too.
+silently ignored. A missing or empty -cp value, an empty
+-Xbootclasspath: value, a -D with no property name, and an unknown
+option are errors too.
 
 dalvikvm's own options (long form, so they never collide with the
 original single-dash options):
@@ -78,8 +83,13 @@ original single-dash options):
                           loop forever.
 
 Accepted and ignored, so Android launch scripts keep working. This VM
-is an interpreter with no JIT, no oat files, and no agents, so these
-change nothing here:
+is an interpreter with no JIT, no oat files, and no agents. Options
+that already match this VM (interpreter-only, no oat, assertions off,
+dex checksum always verified) are silent. Options that request
+something this VM does not do (assertions on, agents, JDWP, bytecode
+verification, JNI tracing, method tracing, GC tuning) are accepted,
+print a one-line notice naming what will not happen, and the program
+still runs:
   -Xint, -Xzygote, -ea, -da, -esa, -dsa, -Xrs, -Xnoquithandler,
   -Xcheckdexsum, -Xno-dex-file-fallback, -Xrelocate, -Xnorelocate,
   -Xdex2oat, -Xnodex2oat, -Xno-dex2oat, -Ximage-dex2oat,
@@ -89,7 +99,8 @@ change nothing here:
   -Xcompiler-option, -Ximage:, -Ximage-compiler-option, -Xpatchoat:,
   -Xplugin:, -Xexperimental:, -Xprofile:, -Xmethod-trace-file:,
   -Xmethod-trace-file-size:, -Xps-, -Xstacktracefile:, -Xjnitrace:,
-  -Xbootclasspath-locations:, -Xrunjdwp:, -agent
+  -Xbootclasspath-locations:, -Xrunjdwp:, -agentlib:, -agentpath:,
+  -javaagent:
 
 Examples:
   dalvikvm -cp classes.dex com.example.Main arg1 arg2
@@ -118,7 +129,7 @@ const IGNORED_PREFIXES: &[&str] = &[
     "-Xplugin:", "-Xexperimental:", "-Xprofile:", "-Xmethod-trace-file:",
     "-Xmethod-trace-file-size:", "-Xps-", "-Xstacktracefile:", "-Xjnitrace:",
     "-Xbootclasspath-locations:", "-Xrunjdwp:", "-agentlib:", "-agentpath:",
-    "-agent",
+    "-javaagent:",
 ];
 
 const VERBOSE_TAGS: &[&str] = &[
@@ -126,6 +137,44 @@ const VERBOSE_TAGS: &[&str] = &[
     "heap", "interpreter", "jdwp", "monitor", "oat", "profiler", "signals",
     "startup", "threads", "verifier",
 ];
+
+fn print_notice(shown: &mut std::collections::HashSet<String>, message: String) {
+    if shown.insert(message.clone()) {
+        eprintln!("dalvikvm: notice: {}", message);
+    }
+}
+
+fn verbose_notice(tag: &str) -> String {
+    match tag {
+        "jit" => "-verbose:jit accepted, but this VM is an interpreter with no JIT; no jit output will be produced".to_string(),
+        "jni" => "-verbose:jni accepted, but this VM has no JNI; no jni output will be produced".to_string(),
+        _ => format!("-verbose:{} accepted, but {} logging is not implemented in this VM; no {} output will be produced", tag, tag, tag),
+    }
+}
+
+fn semantic_notice(arg: &str) -> Option<String> {
+    let notice = match arg {
+        "-ea" | "-esa" => "assertions are not enabled in this VM; -ea/-esa accepted with no effect",
+        "-Xmethod-trace" => "method tracing is not implemented in this VM; no trace will be produced",
+        "-Xno-dex-file-fallback" => "-Xno-dex-file-fallback accepted with no effect in this VM",
+        _ if arg.starts_with("-agentlib:") || arg.starts_with("-agentpath:") || arg.starts_with("-javaagent:") || arg.starts_with("-Xplugin:") => "agents and plugins are not loaded in this VM; the requested agent will not run",
+        _ if arg.starts_with("-Xrunjdwp:") => "there is no JDWP debugger in this VM; the program will run without one",
+        _ if arg.starts_with("-Xverify:") && arg != "-Xverify:none" => "bytecode verification is not performed in this VM (the dex checksum is always verified)",
+        _ if arg.starts_with("-Xcheck:") => "runtime checks requested by -Xcheck: are not performed in this VM",
+        _ if arg.starts_with("-Xgc:") => "GC options requested by -Xgc: are not applied in this VM",
+        _ if arg.starts_with("-Xjniopts:") || arg.starts_with("-Xjnitrace:") => "this VM has no JNI; JNI options and tracing have no effect",
+        _ if arg.starts_with("-Xmethod-trace-file:") || arg.starts_with("-Xmethod-trace-file-size:") => "method tracing is not implemented in this VM; no trace file will be produced",
+        _ if arg.starts_with("-Xprofile:") => "no profile file will be produced; use --profile for runtime counters on exit",
+        _ if arg.starts_with("-Xstacktracefile:") => "no stack trace file will be produced in this VM",
+        _ if arg.starts_with("-Xbootclasspath-locations:") => "-Xbootclasspath-locations: accepted with no effect in this VM",
+        _ if arg.starts_with("-Xexperimental:") => "experimental options requested by -Xexperimental: are not applied in this VM",
+        _ if arg.starts_with("-XX:") => "-XX: options are accepted but not applied in this VM",
+        _ if arg.starts_with("-Xusejit:") && !matches!(arg, "-Xusejit:false" | "-Xusejit:no" | "-Xusejit:0") => "a JIT was requested, but this VM is an interpreter with no JIT",
+        _ => return None,
+    };
+
+    Some(notice.to_string())
+}
 
 fn parse_size(s: &str) -> Option<usize> {
     let s = s.trim();
@@ -310,6 +359,7 @@ fn run() -> i32 {
     let mut main_class = None;
     let mut program_args = Vec::new();
     let mut show_version = false;
+    let mut notices_shown = std::collections::HashSet::new();
     let mut vm = Vm::new();
 
     let mut i = 1;
@@ -318,7 +368,9 @@ fn run() -> i32 {
 
         if arg == "--" {
             i += 1;
-            if i < args.len() {
+            if i < args.len() && args[i].is_empty() {
+                cli_error("Class name required");
+            } else if i < args.len() {
                 main_class = Some(args[i].clone());
                 for rem in &args[i + 1..] {
                     program_args.push(rem.clone());
@@ -345,16 +397,26 @@ fn run() -> i32 {
             show_version = true;
         } else if arg == "-cp" || arg == "-classpath" {
             i += 1;
-            if i >= args.len() {
+            if i >= args.len() || args[i].is_empty() {
                 cli_error(&format!("{} must be followed by an additional argument", arg));
             }
 
             classpath = args[i].clone();
         } else if let Some(bcp) = arg.strip_prefix("-Xbootclasspath:") {
+            if bcp.is_empty() {
+                cli_error("-Xbootclasspath: must be followed by a path");
+            }
+
             bootclasspath = bcp.to_string();
         } else if let Some(prop) = arg.strip_prefix("-D") {
             if let Some((k, v)) = prop.split_once('=') {
+                if k.is_empty() {
+                    cli_error("-D must name a property, e.g. -Dname=value");
+                }
+
                 vm.properties.insert(k.to_string(), v.to_string());
+            } else if prop.is_empty() {
+                cli_error("-D must name a property, e.g. -Dname=value");
             } else {
                 vm.properties.insert(prop.to_string(), "true".to_string());
             }
@@ -362,12 +424,26 @@ fn run() -> i32 {
             for tag in tags.split(',') {
                 match tag {
                     "class" => vm.verbose.class = true,
-                    _ if VERBOSE_TAGS.contains(&tag) => {}
+                    "jni" => {
+                        print_notice(&mut notices_shown, verbose_notice(tag));
+                    }
+                    "gc" => {
+                        print_notice(&mut notices_shown, verbose_notice(tag));
+                    }
+                    "jit" => {
+                        print_notice(&mut notices_shown, verbose_notice(tag));
+                    }
+                    "" => cli_error("Unknown -verbose option: empty tag"),
+                    _ if VERBOSE_TAGS.contains(&tag) => print_notice(&mut notices_shown, verbose_notice(tag)),
                     _ => cli_error(&format!("Unknown -verbose option {}", tag)),
                 }
             }
         } else if arg == "-verbose" {
             vm.verbose.class = true;
+
+            for tag in ["gc", "jit", "jni"] {
+                print_notice(&mut notices_shown, verbose_notice(tag));
+            }
         } else if let Some(mx) = arg.strip_prefix("-Xmx") {
             match parse_size(mx) {
                 Some(bytes) if bytes > 0 && bytes % 1024 == 0 => vm.max_heap_bytes = bytes,
@@ -391,7 +467,11 @@ fn run() -> i32 {
         } else if IGNORED_EXACT.contains(&arg.as_str())
             || IGNORED_PREFIXES.iter().any(|prefix| arg.starts_with(prefix))
         {
-            // Accepted for launch-script compatibility, no effect here.
+            if let Some(notice) = semantic_notice(arg) {
+                print_notice(&mut notices_shown, notice);
+            }
+        } else if arg.is_empty() {
+            cli_error("Class name required");
         } else if !arg.starts_with('-') {
             main_class = Some(arg.clone());
             for rem in &args[i + 1..] {

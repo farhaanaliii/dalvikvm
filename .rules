@@ -47,17 +47,20 @@ Run the binary the way the Android `dalvikvm` command is invoked:
 ```sh
 target/release/dalvikvm -cp classes.dex com.example.Main arg1 arg2
 target/release/dalvikvm -cp app.apk com.example.Main  # dex inside the apk runs; a normal .class jar does not
-target/release/dalvikvm -cp app.apk com.example.Main
 target/release/dalvikvm -Dcustom.property=value -cp classes.dex com.example.Main
-target/release/dalvikvm -verbose:class,jni -cp classes.dex com.example.Main
+target/release/dalvikvm -verbose:class -cp classes.dex com.example.Main
 ```
 
 CLI surface (`src/main.rs`): `-classpath` / `-cp`, `-Dproperty=value`,
 `-verbose:<tags>`, `-showversion`, `-version`, `-help`,
 `-Xbootclasspath:<path>`, `-XmsN`, `-XmxN`, `-XssN`, plus the
-accepted-and-ignored Android launch-script options (`-Xusejit:`,
+accepted Android launch-script options (`-Xusejit:`,
 `-Xnoimage-dex2oat`, `-XX:*`, agents, and friends; full list in the
-README CLI section and in `--help`). Do not remove an accepted flag
+README CLI section and in `--help`). Options that already match this
+VM stay silent; options requesting something this VM does not do
+print a one-line `dalvikvm: notice:` and the program still runs.
+Only `-verbose:class` is wired up; other accepted `-verbose:` tags
+print that notice. Do not remove an accepted flag
 just because it does nothing; scripts in the wild pass them. Own
 options use long form only (`--about`, `--profile`,
 `--report-unimplemented`, `--max-steps=<n>`) so they never collide with the original
@@ -117,9 +120,11 @@ tests/native_fixes.rs        direct-call regression pins
 tests/vm_test.rs             VM-level pins
 tests/cli_test.rs            CLI help, version, and argument-error pins
 tests/unimplemented_native_test.rs  unimplemented-native bookkeeping
-tests/*_security.rs, tests/*sec_*.rs, tests/esec_locks.rs
-                     hostile-input regression suites (forged references,
-                     spoofed receivers/overloads, malformed inputs)
+tests/*_security.rs, tests/esec_*, tests/remsec_*, tests/riosec_*,
+                     tests/thrsec2_* hostile-input regression suites
+                     (forged references, spoofed receivers/overloads,
+                     malformed inputs)
+tests/common/mod.rs          shared helpers for the security suites
 scripts/regenerate_fixtures.py      fixture regeneration, authors only
 scripts/bump-version.py             version bump, syncs all repeats
 scripts/check-version.py            version consistency check, CI
@@ -355,7 +360,6 @@ DirectNative shortcut for hot calls.
   - Regex backreferences and lookarounds are unimplemented (the engine
     is finite-automaton based). Programs using them must fail visibly,
     not match wrongly.
-  - `MathContext.hashCode()` is unimplemented.
   - `HashMap` iteration order is insertion order; the Java spec does not
     specify an order, but tests must not depend on JDK bucket order.
 - Numeric behavior matches the JDK where observable: float/double
@@ -486,7 +490,7 @@ report names it. The full path, using the existing `Math.min` arm in
 
 ## Testing
 
-Three tiers, described fully in `tests/README.md`:
+The tiers, described fully in `tests/README.md`:
 
 1. `tests/behavior.rs` (gold standard): each fixture runs the real
    binary on a checked-in `.dex` and diffs stdout byte-for-byte against
@@ -502,6 +506,9 @@ Three tiers, described fully in `tests/README.md`:
    duplicates a behavior fixture should be deleted, not kept.
 3. `tests/vm_test.rs` / `tests/unimplemented_native_test.rs`: pins for
    VM-level decisions and unimplemented-native bookkeeping.
+4. The security/audit suites (`tests/*_security.rs`, `esec_*`,
+   `remsec_*`, `riosec_*`, `thrsec2_*`): regression pins from audit
+   rounds, sharing helpers via `tests/common/mod.rs`.
 
 Rules that apply to all tiers:
 

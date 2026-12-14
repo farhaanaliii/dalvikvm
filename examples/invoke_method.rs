@@ -9,6 +9,9 @@
 //! cargo run --release --example invoke_method
 //! ```
 
+#[path = "shared/common.rs"]
+#[allow(dead_code)]
+mod common;
 #[path = "shared/dexbuild.rs"]
 #[allow(dead_code)]
 mod dexbuild;
@@ -16,72 +19,50 @@ mod dexbuild;
 use std::process;
 use std::sync::Arc;
 
-use dalvikvm::dex::{CodeItem, DexFile, ProtoId};
-use dalvikvm::interp::{ensure_class_initialized, execute_method};
+use dalvikvm::dex::DexFile;
+use dalvikvm::interp::execute_method;
 use dalvikvm::vm::{DalvikObject, Vm};
 
-fn find_method(dex: &DexFile, class_desc: &str, name: &str) -> (ProtoId, Arc<CodeItem>) {
-    let def = dex.find_class(class_desc).unwrap_or_else(|| {
-        eprintln!("invoke_method: class {class_desc} not found in the built dex");
-        process::exit(1);
-    });
+fn call(vm: &mut Vm, dex: &Arc<DexFile>, name: &str, args: &[u32]) -> u64 {
+    let (proto, code) =
+        common::find_direct_method_or_exit("invoke_method", dex, dexbuild::CLASS_DESC, name);
 
-    for method in &def.direct_methods {
-        if let Some((_, method_name, proto)) = dex.get_method(method.method_idx) {
-            if method_name == name {
-                if let Some(code) = &method.code {
-                    return (proto.clone(), Arc::clone(code));
-                }
-            }
-        }
-    }
-
-    eprintln!("invoke_method: method {name} not found in {class_desc}");
-    process::exit(1);
+    execute_method(vm, dex, dexbuild::CLASS_DESC, name, &proto, &code, args)
+        .unwrap_or_else(|err| common::fail("invoke_method", format!("{name} threw: {err}")))
 }
 
 fn main() {
     let bytes = dexbuild::build_example_dex();
 
-    let dex = Arc::new(DexFile::parse(&bytes).unwrap_or_else(|err| {
-        eprintln!("invoke_method: the hand-built dex did not parse: {err}");
-        process::exit(1);
-    }));
+    let dex = common::parse_dex("invoke_method", &bytes, "the hand-built dex did not parse");
 
-    let mut vm = Vm::new();
-    vm.add_dex(Arc::clone(&dex));
+    let mut vm = common::vm_with_dex(&dex);
 
-    if let Err(err) = ensure_class_initialized(&mut vm, dexbuild::CLASS_DESC) {
-        eprintln!("invoke_method: class initialization failed: {err}");
-        process::exit(1);
+    common::initialize_class_or_exit("invoke_method", &mut vm, dexbuild::CLASS_DESC);
+
+    let value = call(&mut vm, &dex, "add", &[19, 23]);
+    println!("add(19, 23) = {}", value as i32);
+
+    let object_id = call(&mut vm, &dex, "greet", &[]);
+    match vm.heap.get(object_id as u32) {
+        Some(DalvikObject::String(value)) => println!("greet() = \"{value}\""),
+        other => common::fail(
+            "invoke_method",
+            format!("greet returned an unexpected heap object: {other:?}"),
+        ),
     }
 
-    let (proto, code) = find_method(&dex, dexbuild::CLASS_DESC, "add");
-    match execute_method(&mut vm, &dex, dexbuild::CLASS_DESC, "add", &proto, &code, &[19, 23]) {
-        Ok(value) => println!("add(19, 23) = {}", value as i32),
-        Err(err) => {
-            eprintln!("invoke_method: add threw: {err}");
-            process::exit(1);
-        }
-    }
-
-    let (proto, code) = find_method(&dex, dexbuild::CLASS_DESC, "greet");
-    match execute_method(&mut vm, &dex, dexbuild::CLASS_DESC, "greet", &proto, &code, &[]) {
-        Ok(object_id) => match vm.heap.get(object_id as u32) {
-            Some(DalvikObject::String(value)) => println!("greet() = \"{value}\""),
-            other => {
-                eprintln!("invoke_method: greet returned an unexpected heap object: {other:?}");
-                process::exit(1);
-            }
-        },
-        Err(err) => {
-            eprintln!("invoke_method: greet threw: {err}");
-            process::exit(1);
-        }
-    }
-
-    let (proto, code) = find_method(&dex, dexbuild::CLASS_DESC, "boom");
-    match execute_method(&mut vm, &dex, dexbuild::CLASS_DESC, "boom", &proto, &code, &[]) {
+    let (proto, code) =
+        common::find_direct_method_or_exit("invoke_method", &dex, dexbuild::CLASS_DESC, "boom");
+    match execute_method(
+        &mut vm,
+        &dex,
+        dexbuild::CLASS_DESC,
+        "boom",
+        &proto,
+        &code,
+        &[],
+    ) {
         Ok(_) => {
             eprintln!("invoke_method: boom returned normally, expected a throw");
             process::exit(1);
