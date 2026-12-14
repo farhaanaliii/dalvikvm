@@ -172,7 +172,6 @@ These use the long `--` form so they can never collide with an original single-d
 
 | Option | What it does |
 | :--- | :--- |
-| `--about` | Alias for `--version`, same rich info, then exit. |
 | `--profile` | Print runtime profile counters on exit: instructions, invocations, inline-cache hits, native calls, top opcodes. Same as `DALVIKVM_PROFILE=1`. |
 | `--report-unimplemented` | Report each unimplemented native method as it is first hit, plus a counted summary on exit. Same as `DALVIKVM_REPORT_UNIMPLEMENTED=1`. |
 | `--max-steps=<n>` | Abort guest execution after roughly `n` interpreter steps (checked every 1024 backward branches or invokes). Default is unlimited. For untrusted dex that might loop forever. |
@@ -189,7 +188,7 @@ Anything else starting with a dash is `Unknown argument: <option>` and exit 1. T
 
 #### Version output
 
-`--version` prints this project's own rich identity, clang-style, merging what `--about` used to own. `-version`, `--about` (alias), and `-showversion` print the same banner. The version comes from `Cargo.toml`, the single source the release scripts check:
+`--version` prints this project's own rich identity, clang-style. `-version` and `-showversion` print the same banner. The version comes from `Cargo.toml`, the single source the release scripts check:
 
 ```text
 dalvikvm 0.1.0 (independent Dalvik VM in Rust)

@@ -60,7 +60,7 @@ Options that do something here:
   -showversion            print version, then run the class
   -version, --version     print rich version info and exit:
                           version, target, build, author, license,
-                          source (same info --about used to own)
+                          source
   -help, --help, -h       print this help and exit
   --                      stop option parsing; next argument is the class
 
@@ -72,7 +72,6 @@ option are errors too.
 
 dalvikvm's own options (long form, so they never collide with the
 original single-dash options):
-  --about                 alias for --version, same rich info
   --profile               print runtime profile counters on exit
                           (same as DALVIKVM_PROFILE=1)
   --report-unimplemented  report unimplemented native methods as they
@@ -383,7 +382,7 @@ fn run() -> i32 {
         } else if arg == "-help" || arg == "--help" || arg == "-h" {
             println!("{}", HELP_TEXT);
             return 0;
-        } else if arg == "-version" || arg == "--version" || arg == "--about" {
+        } else if arg == "-version" || arg == "--version" {
             println!("{}", version_banner());
             return 0;
         } else if arg == "--profile" {
