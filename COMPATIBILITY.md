@@ -18,7 +18,8 @@ deep where those programs needed it and thin elsewhere:
   Thread, Enum, Math, reflection basics.
 - `java.util`: collections (lists, maps, sets, queues, views and
   wrappers), Arrays, Collections, Objects, Properties, Random, UUID,
-  BitSet, Calendar and TimeZone, streams and Optionals.
+  BitSet, Calendar and TimeZone, streams and Optionals, Base64
+  (including MIME encoding), and zip entries.
 - `java.math`: BigInteger, BigDecimal, MathContext.
 - `java.text`: date, number, message, and choice formatting.
 - `java.io` and `java.nio`: files, streams, readers and writers,
@@ -38,7 +39,7 @@ deep where those programs needed it and thin elsewhere:
 
 Behavior fixtures in `tests/fixtures/` are small Java programs run
 both on dalvikvm and on a real JDK, with output diffed byte for byte.
-There are 48 of them, 326 tests in total across all suites. See
+There are 48 of them, 361 tests in total across all suites. See
 `tests/README.md` for how the tiers work.
 
 That testing catches a lot, but it is not proof of full JDK parity.
