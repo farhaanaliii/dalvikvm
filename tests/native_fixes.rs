@@ -4225,3 +4225,19 @@ fn provider_put_all_is_routed_to_map_implementation() {
     assert_eq!(vm.heap.get_string(got), Some("one"));
     assert!(vm.unimplemented_natives.is_empty());
 }
+
+#[test]
+fn random_uuid_uses_os_entropy_shape_and_uniqueness() {
+    let mut vm = Vm::new();
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..256 {
+        let id = invoke_native(&mut vm, "java/util/UUID", "randomUUID", "L", Some("()Ljava/util/UUID;"), true, &[]).unwrap().unwrap() as u32;
+        let text_id = invoke_native(&mut vm, "java/util/UUID", "toString", "L", Some("()Ljava/lang/String;"), false, &[id]).unwrap().unwrap() as u32;
+        let text = vm.heap.get_string(text_id).unwrap().to_string();
+        assert_eq!(text.len(), 36);
+        assert_eq!(text.as_bytes()[14], b'4', "version nibble in {text}");
+        assert!(matches!(text.as_bytes()[19], b'8' | b'9' | b'a' | b'b'), "variant nibble in {text}");
+        assert!(seen.insert(text));
+    }
+    assert_eq!(vm.get_static_field("java/util/UUID", "__uuidSeed"), 0);
+}

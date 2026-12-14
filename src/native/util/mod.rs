@@ -867,28 +867,14 @@ fn set_random_seed(vm: &mut Vm, this_id: u32, seed: u64) {
     }
 }
 
-fn generate_random_uuid(vm: &mut Vm) -> (u64, u64) {
-    let mut seed = vm.get_static_field("java/util/UUID", "__uuidSeed");
-    if seed == 0 {
-        seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0xCAFEBABEDEADBEEF);
-    }
-
-    seed ^= seed << 13;
-    seed ^= seed >> 7;
-    seed ^= seed << 17;
-    let mut msb = seed;
-    seed ^= seed << 13;
-    seed ^= seed >> 7;
-    seed ^= seed << 17;
-    let mut lsb = seed;
-    vm.set_static_field("java/util/UUID", "__uuidSeed", seed);
+fn generate_random_uuid() -> Result<(u64, u64), String> {
+    let bytes = crate::crypto::os_random_bytes(16)?;
+    let mut msb = u64::from_be_bytes(bytes[0..8].try_into().unwrap());
+    let mut lsb = u64::from_be_bytes(bytes[8..16].try_into().unwrap());
 
     msb = (msb & 0xFFFFFFFFFFFF0FFFu64) | 0x0000000000004000u64;
     lsb = (lsb & 0x3FFFFFFFFFFFFFFFu64) | 0x8000000000000000u64;
-    (msb, lsb)
+    Ok((msb, lsb))
 }
 
 fn parse_uuid_string(s: &str) -> Result<(u64, u64), String> {
@@ -2365,7 +2351,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         }
 
         ("java/util/UUID", "randomUUID") => {
-            let (msb, lsb) = generate_random_uuid(ctx.vm);
+            let (msb, lsb) = match generate_random_uuid() {
+                Ok(pair) => pair,
+                Err(e) => return Some(Err(e)),
+            };
             let mut fields = crate::fast_hash::FastHashMap::default();
             fields.insert("mostSigBits_low".to_string(), msb as u32);
             fields.insert("mostSigBits_high".to_string(), (msb >> 32) as u32);
