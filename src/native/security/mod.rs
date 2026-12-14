@@ -2756,14 +2756,6 @@ fn keygenerator_canonical_algo(algo: &str) -> Option<&'static str> {
     }
 }
 
-fn is_supported_keygenerator_algo(algo: &str) -> bool {
-    is_supported_mac_algo(algo)
-        || matches!(
-            algo.to_ascii_uppercase().as_str(),
-            "AES" | "DES" | "DESEDE" | "ARCFOUR" | "CHACHA20" | "BLOWFISH"
-        )
-}
-
 fn keygenerator_byte_count(algo: &str, keysize: u32) -> Result<usize, String> {
     let upper = algo.to_ascii_uppercase();
     let default_bits = match upper.as_str() {
