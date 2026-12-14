@@ -315,7 +315,7 @@ FastNative shortcut for hot calls.
   visibly or document the gap.
 - Collections (`HashMap`, `TreeMap`, `LinkedHashMap`, sets, `EnumMap`,
   `IdentityHashMap`, lists, deques) keep native state in `CollState`
-  with bucket indices and write-drift healing (`HEAL_SCAN_LIMIT`).
+  with bucket indices maintained on every write.
   Java-visible semantics (hashing via `object_hash`, equality, iterator
   invalidation, view write-through for `keySet`/`entrySet`/`subList`,
   unmodifiable/synchronized wrappers) must hold even though storage is

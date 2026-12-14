@@ -46,12 +46,12 @@ Options that do something here:
   -Xms<size>              initial heap size (parsed, currently advisory)
   -Xmx<size>              heap limit, e.g. -Xmx512m
   -Xss<size>              stack size, mapped to a call-depth limit
-  -verbose:<tags>         comma-separated: class, gc, jit, jni are wired
-                          up; the other tags the original accepts
-                          (collector, compiler, deopt, dex, heap,
-                          interpreter, jdwp, monitor, oat, profiler,
-                          signals, startup, threads, verifier) are
-                          accepted and do nothing. Unknown tags error.
+  -verbose:<tags>         comma-separated: class is wired up; the other
+                          tags the original accepts (collector, compiler,
+                          deopt, dex, gc, heap, interpreter, jdwp, jit,
+                          jni, monitor, oat, profiler, signals, startup,
+                          threads, verifier) are accepted and do nothing.
+                          Unknown tags error.
   -verbose                same as -verbose:class,gc,jit,jni
   -showversion            print version, then run the class
   -version, --version     print version and exit
@@ -361,18 +361,12 @@ fn run() -> i32 {
             for tag in tags.split(',') {
                 match tag {
                     "class" => vm.verbose.class = true,
-                    "jni" => vm.verbose.jni = true,
-                    "gc" => vm.verbose.gc = true,
-                    "jit" => vm.verbose.jit = true,
                     _ if VERBOSE_TAGS.contains(&tag) => {}
                     _ => cli_error(&format!("Unknown -verbose option {}", tag)),
                 }
             }
         } else if arg == "-verbose" {
             vm.verbose.class = true;
-            vm.verbose.jni = true;
-            vm.verbose.gc = true;
-            vm.verbose.jit = true;
         } else if let Some(mx) = arg.strip_prefix("-Xmx") {
             match parse_size(mx) {
                 Some(bytes) if bytes > 0 && bytes % 1024 == 0 => vm.max_heap_bytes = bytes,

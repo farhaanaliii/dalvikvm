@@ -410,8 +410,6 @@ pub struct CollState {
     pub(crate) comparator: u32,
     pub(crate) buckets: FastHashMap<u32, Bucket>,
     pub(crate) entry_hashes: Vec<u32>,
-    pub(crate) repair_cursor: usize,
-    pub(crate) drift_prone: bool,
     pub(crate) weak_keys: bool,
     pub(crate) ensured: bool,
 }
@@ -423,10 +421,6 @@ impl CollState {
 
     pub fn comparator(&self) -> u32 {
         self.comparator
-    }
-
-    pub fn drift_prone(&self) -> bool {
-        self.drift_prone
     }
 
     pub fn len(&self) -> usize {
@@ -442,7 +436,6 @@ impl CollState {
         self.vals.clear();
         self.buckets.clear();
         self.entry_hashes.clear();
-        self.repair_cursor = 0;
     }
 
     pub fn rebuild_buckets(&mut self) {
@@ -2512,9 +2505,6 @@ self.registers.set_wide(reg.into() as usize, val);
 #[derive(Debug, Clone, Default)]
 pub struct VerboseFlags {
     pub class: bool,
-    pub jni: bool,
-    pub gc: bool,
-    pub jit: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -2600,8 +2590,6 @@ pub struct StackFrameInfo {
     pub pc: usize,
     pub debug_info_off: u32,
 }
-
-pub const HEAL_SCAN_LIMIT: usize = 1024;
 
 impl CollState {
     #[inline(always)]
@@ -2841,7 +2829,6 @@ impl CollState {
         self.vals.clear();
         self.buckets.clear();
         self.entry_hashes.clear();
-        self.repair_cursor = 0;
     }
 }
 
@@ -3042,7 +3029,6 @@ impl CollState {
         self.elems.clear();
         self.buckets.clear();
         self.entry_hashes.clear();
-        self.repair_cursor = 0;
     }
 }
 

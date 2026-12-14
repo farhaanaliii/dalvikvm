@@ -48,7 +48,6 @@ pub mod interp;
 #[doc(hidden)]
 pub mod native;
 
-#[allow(dead_code)]
 pub(crate) mod crypto;
 #[doc(hidden)]
 pub mod fast_hash;

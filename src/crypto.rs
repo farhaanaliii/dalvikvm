@@ -88,10 +88,6 @@ pub fn verify_rsa_pkcs1v15(pubkey_der: &[u8], data: &[u8], signature: &[u8], alg
     Ok(verified)
 }
 
-pub fn sign_rsa_pkcs1v15_sha256(key_der: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
-    sign_rsa_pkcs1v15(key_der, data, "SHA256withRSA")
-}
-
 pub struct X509CertInfo {
     pub raw_der: Vec<u8>,
     pub serial_number: Vec<u8>,
@@ -229,13 +225,6 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
         class_name: crate::vm::intern_class_name("Ljava/security/cert/X509Certificate;"),
         fields: fields.into(),
     })
-}
-
-pub fn alloc_x509_from_stream(vm: &mut Vm, stream_id: u32) -> u32 {
-    let raw = read_all_stream_bytes(vm, stream_id);
-    let info = parse_x509_cert(&raw);
-
-    alloc_x509_certificate(vm, info.as_ref())
 }
 
 fn der_element(bytes: &[u8], off: usize, limit: usize) -> Option<(u8, usize, usize)> {

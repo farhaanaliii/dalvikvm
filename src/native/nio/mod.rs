@@ -1746,55 +1746,22 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.nio.file.NoSuchFileException: ".to_string()));
             }
 
-            if true {
+            let append = ctx.args.iter().skip(2).any(|&a| options_append(ctx.vm, a));
+            if ctx.sig_has_param("Ljava/lang/Iterable;") {
+                let elems = iterable_elements(ctx.vm, ctx.arg(1));
+                let charset_name = if ctx.sig_has_param("Ljava/nio/Charset;") { charset_name_of(ctx.vm, ctx.arg(2)) } else { String::new() };
+                let mut text = String::new();
 
-                let append = ctx.args.iter().skip(2).any(|&a| options_append(ctx.vm, a));
-                if ctx.sig_has_param("Ljava/lang/Iterable;") {
-                    let elems = iterable_elements(ctx.vm, ctx.arg(1));
-                    let charset_name = if ctx.sig_has_param("Ljava/nio/Charset;") { charset_name_of(ctx.vm, ctx.arg(2)) } else { String::new() };
-                    let mut text = String::new();
-
-                    for &eid in &elems {
-                        text.push_str(&element_text(ctx.vm, eid));
-                        text.push('\n');
-                    }
-
-                    let data = if charset_name.to_ascii_uppercase().replace('-', "") == "ISO88591" {
-                        text.chars().map(|c| c as u32 as u8).collect::<Vec<u8>>()
-                    } else {
-                        text.into_bytes()
-                    };
-
-                    let result = if append {
-                        use std::io::Write as _;
-                        std::fs::OpenOptions::new().create(true).append(true).open(&p).and_then(|mut f| f.write_all(&data))
-                    } else {
-                        std::fs::write(&p, &data)
-                    };
-
-                    if let Err(e) = result {
-                        return Some(Err(format!("java.io.IOException: {}: {}", p, e)));
-                    }
-
-                    return Some(Ok(Some(path_id as u64)));
+                for &eid in &elems {
+                    text.push_str(&element_text(ctx.vm, eid));
+                    text.push('\n');
                 }
 
-                let bytes_id = ctx.arg(1);
-                let mut data: Vec<u8> = Vec::new();
-
-                if let Some(DalvikObject::Array {
-                    data: ArrayData::Byte(bytes),
-                    ..
-                }) = ctx.vm.heap.get(bytes_id)
-                {
-                    data.extend(bytes.iter().map(|&b| b as u8));
-                } else if let Some(DalvikObject::Array {
-                    data: ArrayData::Int(ints),
-                    ..
-                }) = ctx.vm.heap.get(bytes_id)
-                {
-                    data.extend(ints.iter().map(|&i| i as u8));
-                }
+                let data = if charset_name.to_ascii_uppercase().replace('-', "") == "ISO88591" {
+                    text.chars().map(|c| c as u32 as u8).collect::<Vec<u8>>()
+                } else {
+                    text.into_bytes()
+                };
 
                 let result = if append {
                     use std::io::Write as _;
@@ -1806,6 +1773,36 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 if let Err(e) = result {
                     return Some(Err(format!("java.io.IOException: {}: {}", p, e)));
                 }
+
+                return Some(Ok(Some(path_id as u64)));
+            }
+
+            let bytes_id = ctx.arg(1);
+            let mut data: Vec<u8> = Vec::new();
+
+            if let Some(DalvikObject::Array {
+                data: ArrayData::Byte(bytes),
+                ..
+            }) = ctx.vm.heap.get(bytes_id)
+            {
+                data.extend(bytes.iter().map(|&b| b as u8));
+            } else if let Some(DalvikObject::Array {
+                data: ArrayData::Int(ints),
+                ..
+            }) = ctx.vm.heap.get(bytes_id)
+            {
+                data.extend(ints.iter().map(|&i| i as u8));
+            }
+
+            let result = if append {
+                use std::io::Write as _;
+                std::fs::OpenOptions::new().create(true).append(true).open(&p).and_then(|mut f| f.write_all(&data))
+            } else {
+                std::fs::write(&p, &data)
+            };
+
+            if let Err(e) = result {
+                return Some(Err(format!("java.io.IOException: {}: {}", p, e)));
             }
 
             Some(Ok(Some(path_id as u64)))

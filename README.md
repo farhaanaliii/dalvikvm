@@ -157,7 +157,7 @@ dalvikvm [options] class [argument ...]
 | `-Xmx<size>` | Heap limit, for example `-Xmx512m`. |
 | `-Xms<size>` | Initial heap size. Parsed and validated, currently advisory. |
 | `-Xss<size>` | Stack size, mapped to a call-depth limit. |
-| `-verbose:<tags>` | Comma-separated tags. `class`, `gc`, `jit`, and `jni` are wired up. The other tags the original accepts (`collector`, `compiler`, `deopt`, `dex`, `heap`, `interpreter`, `jdwp`, `monitor`, `oat`, `profiler`, `signals`, `startup`, `threads`, `verifier`) are accepted and do nothing. An unknown tag is an error. |
+| `-verbose:<tags>` | Comma-separated tags. `class` is wired up. The other tags the original accepts (`collector`, `compiler`, `deopt`, `dex`, `gc`, `heap`, `interpreter`, `jdwp`, `jit`, `jni`, `monitor`, `oat`, `profiler`, `signals`, `startup`, `threads`, `verifier`) are accepted and do nothing. An unknown tag is an error. |
 | `-verbose` | Same as `-verbose:class,gc,jit,jni`. |
 | `-showversion` | Print the version banner, then run the class. |
 | `-version`, `--version` | Print the version banner and exit. |

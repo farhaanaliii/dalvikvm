@@ -85,26 +85,6 @@ pub fn get_file_path_id(vm: &Vm, this_id: u32) -> Option<u32> {
     None
 }
 
-pub fn map_key_index(vm: &Vm, this_id: u32, key_id: u32) -> Option<u32> {
-    let coll = vm.heap.coll(this_id)?;
-    let is_identity = coll.is_identity || match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { class_name, .. }) => class_name.contains("IdentityHashMap"),
-        _ => false,
-    };
-
-    for (idx, &k) in coll.keys.iter().enumerate() {
-        if is_identity {
-            if k == key_id {
-                return Some(idx as u32);
-            }
-        } else if objects_equal(vm, k, key_id) {
-            return Some(idx as u32);
-        }
-    }
-
-    None
-}
-
 fn insignificant_digits_for_pow2(p2: i32) -> i32 {
     const TABLE: [i32; 64] = [
         0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3,
@@ -1353,16 +1333,6 @@ pub fn java_quote_replacement(s: &str) -> String {
     }
 
     out
-}
-
-pub fn char_array_arg(vm: &Vm, id: u32) -> Vec<u16> {
-    match vm.heap.get(id) {
-        Some(DalvikObject::Array {
-            data: ArrayData::Char(chars),
-            ..
-        }) => chars.clone(),
-        _ => Vec::new(),
-    }
 }
 
 pub fn object_hash(vm: &Vm, id: u32) -> u32 {
