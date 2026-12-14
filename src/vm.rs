@@ -3768,6 +3768,16 @@ pub fn validate_native_dispatch(clean_class: &str, method_name: &str, signature:
     Ok(())
 }
 
+// Boolean environment toggles: unset is off, a bare or empty value is
+// on for compatibility with presence-style use, and explicit false
+// spellings (0, false, no, off) are off. Anything else is on.
+pub(crate) fn env_flag(name: &str) -> bool {
+    match std::env::var(name) {
+        Err(_) => false,
+        Ok(value) => !matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"),
+    }
+}
+
 impl Vm {
     pub fn new() -> Self {
         let mut props = HashMap::new();
@@ -3775,7 +3785,6 @@ impl Vm {
         props.insert("java.vm.version".to_string(), "2.1.0".to_string());
         props.insert("java.vm.vendor".to_string(), "Farhan Ali".to_string());
         props.insert("java.specification.name".to_string(), "Dalvik Virtual Machine Specification".to_string());
-        props.insert("java.specification.version".to_string(), "0.9".to_string());
         props.insert("java.specification.vendor".to_string(), "Farhan Ali".to_string());
         props.insert("os.name".to_string(), std::env::consts::OS.to_string());
         props.insert("os.arch".to_string(), std::env::consts::ARCH.to_string());
@@ -4091,8 +4100,8 @@ impl Vm {
             key_override_by_id: Vec::new(),
             zip_cache: FastHashMap::default(),
             zip_dirs: FastHashMap::default(),
-            profiling: std::env::var("DALVIKVM_PROFILE").is_ok(),
-            report_unimplemented: std::env::var("DALVIKVM_REPORT_UNIMPLEMENTED").is_ok(),
+            profiling: env_flag("DALVIKVM_PROFILE"),
+            report_unimplemented: env_flag("DALVIKVM_REPORT_UNIMPLEMENTED"),
             profiler: VmProfiler::default(),
             monitors: FastHashMap::default(),
             monitor_waiters: FastHashMap::default(),

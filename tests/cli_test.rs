@@ -68,3 +68,29 @@ fn cli_help_version_and_errors() {
     assert!(stderr(&script_options).contains("Class name required"));
     assert!(!stderr(&script_options).contains("Unknown argument"));
 }
+
+#[test]
+fn env_toggles_parse_boolean_values() {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures");
+    let run_with = |value: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dalvikvm"));
+        command.arg("-cp").arg(dir.join("NumbersBehavior.dex")).arg("NumbersBehavior");
+        match value {
+            Some(value) => command.env("DALVIKVM_PROFILE", value),
+            None => command.env_remove("DALVIKVM_PROFILE"),
+        };
+        command.output().expect("run dalvikvm")
+    };
+
+    for off in [None, Some("0"), Some("false"), Some("FALSE"), Some("no"), Some("off")] {
+        let out = run_with(off);
+        assert!(out.status.success(), "{off:?}");
+        assert!(!stderr(&out).contains("DALVIKVM RUNTIME PROFILE"), "{off:?} must not enable profiling");
+    }
+
+    for on in [Some("1"), Some("true"), Some("")] {
+        let out = run_with(on);
+        assert!(out.status.success(), "{on:?}");
+        assert!(stderr(&out).contains("DALVIKVM RUNTIME PROFILE"), "{on:?} must enable profiling");
+    }
+}

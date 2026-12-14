@@ -8,13 +8,13 @@ use crate::native::common::clean_class_name;
 fn print_exception_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
-    *ENABLED.get_or_init(|| std::env::var("DALVIKVM_PRINT_EX").is_ok())
+    *ENABLED.get_or_init(|| crate::vm::env_flag("DALVIKVM_PRINT_EX"))
 }
 
 fn debug_npe_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
-    *ENABLED.get_or_init(|| std::env::var("DALVIKVM_DEBUG_NPE").is_ok())
+    *ENABLED.get_or_init(|| crate::vm::env_flag("DALVIKVM_DEBUG_NPE"))
 }
 
 #[inline]
