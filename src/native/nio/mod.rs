@@ -2043,9 +2043,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/nio/charset/Charset", "forName") => {
             let name_id = ctx.this();
-            let name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_ascii_uppercase().replace('-', "");
+            if name_id == 0 {
+                return Some(Err("java.lang.IllegalArgumentException".to_string()));
+            }
+
+            let raw_name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
+            let name = raw_name.to_ascii_uppercase().replace('-', "");
+            if raw_name.is_empty() || !raw_name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'+')) {
+                return Some(Err(format!("java.nio.charset.IllegalCharsetNameException: {}", raw_name)));
+            }
+
             if !matches!(name.as_str(), "UTF8" | "UTF16" | "UTF16BE" | "UTF16LE" | "UTF32" | "UTF32BE" | "UTF32LE" | "USASCII" | "ISO88591") {
-                return Some(Err("java.nio.charset.UnsupportedCharsetException".to_string()));
+                return Some(Err(format!("java.nio.charset.UnsupportedCharsetException: {}", raw_name)));
             }
 
             let mut f = crate::fast_hash::FastHashMap::default();

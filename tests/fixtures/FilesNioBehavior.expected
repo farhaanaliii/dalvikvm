@@ -20,4 +20,6 @@ file-list: [data.txt, notes.txt]
 single-before: false
 single: true len=3
 cleaned: false
+charset null: IllegalArgumentException
+charset unknown: IllegalArgumentException
 done
