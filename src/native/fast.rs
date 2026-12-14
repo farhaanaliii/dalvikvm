@@ -269,7 +269,7 @@ fn iterator_state(vm: &Vm, this_id: u32) -> Option<(Option<u32>, u32, u32)> {
     }
 }
 
-fn fast_iterator_has_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn fast_iterator_has_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let Some((delegate, target_id, cursor)) = iterator_state(vm, this_id) else {
         return Ok(Some(0));
@@ -284,30 +284,33 @@ fn fast_iterator_has_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Stri
     Ok(Some(if cursor < size { 1 } else { 0 }))
 }
 
-fn fast_iterator_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn fast_iterator_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let Some((delegate, target_id, cursor)) = iterator_state(vm, this_id) else {
-        return Ok(Some(0));
+        return Err("java.util.NoSuchElementException".to_string());
     };
 
-    if target_id != 0 {
+    if let Some(delegate) = delegate {
+        let val = crate::interp::invoke_instance_method(vm, delegate, "next", &[])?;
         if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
             fields.set_iterator_cursor(cursor + 1, cursor);
         }
+
+        return Ok(Some(val));
     }
 
-    if let Some(delegate) = delegate {
-        return Ok(Some(crate::interp::invoke_instance_method(vm, delegate, "next", &[])?));
+    let Some(val) = vm.heap.coll_get(target_id, cursor as usize) else {
+        return Err("java.util.NoSuchElementException".to_string());
+    };
+
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        fields.set_iterator_cursor(cursor + 1, cursor);
     }
 
-    if let Some(val) = vm.heap.coll_get(target_id, cursor as usize) {
-        return Ok(Some(val as u64));
-    }
-
-    Ok(Some(0))
+    Ok(Some(val as u64))
 }
 
-fn fast_iterator_has_previous(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn fast_iterator_has_previous(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
 
     let cursor = match vm.heap.get(this_id) {
@@ -318,32 +321,32 @@ fn fast_iterator_has_previous(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, 
     Ok(Some(if cursor > 0 { 1 } else { 0 }))
 }
 
-fn fast_iterator_previous(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn fast_iterator_previous(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
 
     let (_, target_id, cursor) = match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => fields.iterator_state(),
-        _ => return Ok(Some(0)),
+        _ => return Err("java.util.NoSuchElementException".to_string()),
     };
 
     if cursor == 0 {
-        return Ok(Some(0));
+        return Err("java.util.NoSuchElementException".to_string());
     }
 
     let prev_idx = cursor - 1;
 
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-        fields.set_iterator_cursor(prev_idx, prev_idx);
-    }
-
     if let Some(val) = vm.heap.coll_get(target_id, prev_idx as usize) {
+        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+            fields.set_iterator_cursor(prev_idx, prev_idx);
+        }
+
         return Ok(Some(val as u64));
     }
 
-    Ok(Some(0))
+    Err("java.util.NoSuchElementException".to_string())
 }
 
-fn fast_iterator_previous_index(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn fast_iterator_previous_index(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
 
     match vm.heap.get(this_id) {
@@ -356,7 +359,7 @@ fn fast_iterator_previous_index(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>
     }
 }
 
-fn fast_iterator_next_index(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn fast_iterator_next_index(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
 
     match vm.heap.get(this_id) {
@@ -494,7 +497,7 @@ fn fast_wrapper_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> 
     }
 }
 
-fn fast_wrapper_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn fast_wrapper_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let a_id = args.first().copied().unwrap_or(0);
     let b_id = args.get(1).copied().unwrap_or(0);
     if a_id == b_id {
@@ -557,6 +560,10 @@ fn fast_character_char_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, S
 
 fn fast_bit_set_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    if (args.get(1).copied().unwrap_or(0) as i32) < 0 {
+        return Err("java.lang.IndexOutOfBoundsException".to_string());
+    }
+
     let bit_idx = args.get(1).copied().unwrap_or(0) as usize;
     let word_idx = bit_idx / 32;
     let bit_off = bit_idx % 32;
@@ -606,6 +613,10 @@ fn fast_unmodifiable_list_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>,
         return fast_array_list_size(vm, args);
     }
 
+    if backing_id == this_id {
+        return Ok(Some(0));
+    }
+
     Ok(Some(crate::interp::invoke_instance_method(vm, backing_id, "size", &[])?))
 }
 
@@ -618,6 +629,10 @@ fn fast_unmodifiable_list_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, 
     let backing_id = resolve_view_id(vm, this_id);
     if backing_is_native_list(vm, backing_id) {
         return fast_array_list_get(vm, args);
+    }
+
+    if backing_id == this_id {
+        return Err("java.lang.IndexOutOfBoundsException".to_string());
     }
 
     let idx = args.get(1).copied().unwrap_or(0);
@@ -839,7 +854,7 @@ fn fast_new_set_from_map(vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, Stri
     Ok(Some(id as u64))
 }
 
-fn fast_object_hash_code(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn fast_object_hash_code(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     Ok(Some(args.first().copied().unwrap_or(0) as u64))
 }
 
@@ -1001,7 +1016,7 @@ fn fast_string_code_point_at(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, S
     Ok(Some(first as u64))
 }
 
-fn fast_string_starts_with(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn fast_string_starts_with(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let prefix_id = args.get(1).copied().unwrap_or(0);
     let offset = args.get(2).copied().unwrap_or(0) as i32;
@@ -1291,7 +1306,7 @@ fn fast_object_init(_vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> 
     Ok(None)
 }
 
-fn fast_object_get_class(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn fast_object_get_class(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     if this_id == 0 {
         return Err("java.lang.NullPointerException".to_string());
@@ -1301,7 +1316,15 @@ fn fast_object_get_class(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Strin
         return Ok(Some(id as u64));
     }
 
-    let id = vm.get_or_create_class_object("Ljava/lang/Object;");
+    let class_str = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+        Some(DalvikObject::String(_)) => crate::vm::intern_class_name("Ljava/lang/String;"),
+        Some(DalvikObject::Class(_)) => crate::vm::intern_class_name("Ljava/lang/Class;"),
+        Some(DalvikObject::Array { element_type, .. }) => crate::vm::intern_class_name(&format!("[{}", element_type)),
+        _ => crate::vm::intern_class_name("Ljava/lang/Object;"),
+    };
+
+    let id = vm.get_or_create_class_object(&class_str);
 
     Ok(Some(id as u64))
 }
@@ -1457,7 +1480,7 @@ fn fast_objects_non_null(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Stri
     Ok(Some(if args.first().copied().unwrap_or(0) != 0 { 1 } else { 0 }))
 }
 
-fn fast_objects_require_non_null(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn fast_objects_require_non_null(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let obj = args.first().copied().unwrap_or(0);
     if obj == 0 {
         return Err("java.lang.NullPointerException: ".to_string());
@@ -1529,7 +1552,7 @@ fn fast_atomic_reference_get_and_set(vm: &mut Vm, args: &[u32]) -> Result<Option
     Ok(Some(old as u64))
 }
 
-fn fast_atomic_reference_compare_and_set(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn fast_atomic_reference_compare_and_set(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     check_fast_receiver(vm, this_id, &["java/util/concurrent/atomic/AtomicReference"])?;
     let expect = args.get(1).copied().unwrap_or(0);
@@ -1546,7 +1569,7 @@ fn fast_atomic_reference_compare_and_set(vm: &mut Vm, args: &[u32]) -> Result<Op
     Ok(Some(if swapped { 1 } else { 0 }))
 }
 
-fn fast_arrays_hash_code(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn fast_arrays_hash_code(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let arr_id = args.first().copied().unwrap_or(0);
     if arr_id == 0 {
         return Ok(Some(0));
@@ -1556,7 +1579,7 @@ fn fast_arrays_hash_code(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Strin
         Some(DalvikObject::Array { data, .. }) => match data {
             ArrayData::Byte(b) => b.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v as i32)),
             ArrayData::Char(c) => c.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v as i32)),
-            ArrayData::Short(s) => s.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add((v as u16) as i32)),
+            ArrayData::Short(s) => s.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v as i32)),
             ArrayData::Int(ints) => ints.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v)),
             ArrayData::Long(l) => l.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add((v ^ ((v as u64 >> 32) as i64)) as i32)),
             ArrayData::Boolean(bools) => bools.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(if v != 0 { 1231 } else { 1237 })),
@@ -1589,7 +1612,7 @@ fn fast_system_arraycopy(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Strin
     Ok(None)
 }
 
-fn fast_enum_compare_to(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn fast_enum_compare_to(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let a_id = args.first().copied().unwrap_or(0);
     let b_id = args.get(1).copied().unwrap_or(0);
     let a_ord = match vm.heap.get(a_id) {
@@ -1605,7 +1628,7 @@ fn fast_enum_compare_to(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String
     Ok(Some((a_ord - b_ord) as u32 as u64))
 }
 
-fn fast_enum_name(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn fast_enum_name(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let name = match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => fields.get("name").copied().unwrap_or(0),
@@ -1615,7 +1638,7 @@ fn fast_enum_name(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     Ok(Some(name as u64))
 }
 
-fn fast_enum_ordinal(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn fast_enum_ordinal(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let ord = match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(0),

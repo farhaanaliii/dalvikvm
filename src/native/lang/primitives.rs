@@ -259,6 +259,10 @@ fn number_format_error(s: &str) -> String {
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     let clean = clean_class_name(ctx.class);
     match (clean, ctx.method) {
+        ("java/lang/Boolean", "equals") | ("java/lang/Byte", "equals") | ("java/lang/Character", "equals") | ("java/lang/Short", "equals") | ("java/lang/Integer", "equals") | ("java/lang/Long", "equals") | ("java/lang/Float", "equals") | ("java/lang/Double", "equals") => {
+            Some(super::super::fast::fast_wrapper_equals(ctx.vm, ctx.args))
+        }
+
         ("java/lang/Double", "isNaN") => {
             let val = f64::from_bits(ctx.arg_u64(0));
             Some(ctx.ok_bool(val.is_nan()))

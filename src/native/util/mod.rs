@@ -6487,106 +6487,27 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         }
 
         ("java/util/Iterator", "hasNext") | ("java/util/ListIterator", "hasNext") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(delegate) = fields.iterator_state().0 {
-                    return Some(match invoke_instance_method(ctx.vm, delegate, "hasNext", &[]) {
-                        Ok(v) => Ok(Some(v)),
-                        Err(e) => Err(e),
-                    });
-                }
-            }
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let target_id = fields.get("target").copied().unwrap_or(0);
-                let cursor = fields.get("cursor").copied().unwrap_or(0);
-                let size = ctx.vm.heap.coll_len(target_id).unwrap_or(0) as u32;
-                return Some(Ok(Some(if cursor < size { 1 } else { 0 })));
-            }
-
-            Some(Ok(Some(0)))
+            Some(super::fast::fast_iterator_has_next(ctx.vm, &[ctx.this()]))
         }
 
         ("java/util/Iterator", "next") | ("java/util/ListIterator", "next") => {
-            let this_id = ctx.this();
-            let delegate = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.iterator_state().0,
-                _ => None,
-            };
-
-            if let Some(delegate) = delegate {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    let cursor = fields.get("cursor").copied().unwrap_or(0);
-                    match fields.get_mut("cursor") { Some(v) => *v = cursor + 1, None => { fields.insert("cursor".to_string(), cursor + 1); } }
-                    match fields.get_mut("lastret") { Some(v) => *v = cursor, None => { fields.insert("lastret".to_string(), cursor); } }
-                }
-
-                return Some(match invoke_instance_method(ctx.vm, delegate, "next", &[]) {
-                    Ok(v) => Ok(Some(v)),
-                    Err(e) => Err(e),
-                });
-            }
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let target_id = fields.get("target").copied().unwrap_or(0);
-                let cursor = fields.get("cursor").copied().unwrap_or(0);
-                match fields.get_mut("cursor") { Some(v) => *v = cursor + 1, None => { fields.insert("cursor".to_string(), cursor + 1); } }
-                match fields.get_mut("lastret") { Some(v) => *v = cursor, None => { fields.insert("lastret".to_string(), cursor); } }
-                let val = ctx.vm.heap.coll_get(target_id, cursor as usize).unwrap_or(0);
-
-                return Some(Ok(Some(val as u64)));
-            }
-
-            Some(Ok(Some(0)))
+            Some(super::fast::fast_iterator_next(ctx.vm, &[ctx.this()]))
         }
 
         ("java/util/Iterator", "hasPrevious") | ("java/util/ListIterator", "hasPrevious") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let cursor = fields.get("cursor").copied().unwrap_or(0);
-                return Some(Ok(Some(if cursor > 0 { 1 } else { 0 })));
-            }
-
-            Some(Ok(Some(0)))
+            Some(super::fast::fast_iterator_has_previous(ctx.vm, &[ctx.this()]))
         }
 
         ("java/util/Iterator", "previous") | ("java/util/ListIterator", "previous") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let target_id = fields.get("target").copied().unwrap_or(0);
-                let cursor = fields.get("cursor").copied().unwrap_or(0);
-                if cursor > 0 {
-                    let prev_idx = cursor - 1;
-                    match fields.get_mut("cursor") { Some(v) => *v = prev_idx, None => { fields.insert("cursor".to_string(), prev_idx); } }
-                    match fields.get_mut("lastret") { Some(v) => *v = prev_idx, None => { fields.insert("lastret".to_string(), prev_idx); } }
-                    if let Some(DalvikObject::Instance { fields: target_fields, .. }) = ctx.vm.heap.get(target_id) {
-                        let val = target_fields.elem_ref((prev_idx) as usize).copied().unwrap_or(0);
-                        return Some(Ok(Some(val as u64)));
-                    }
-                }
-            }
-
-            Some(Ok(Some(0)))
+            Some(super::fast::fast_iterator_previous(ctx.vm, &[ctx.this()]))
         }
 
         ("java/util/Iterator", "previousIndex") | ("java/util/ListIterator", "previousIndex") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let cursor = fields.get("cursor").copied().unwrap_or(0) as i32;
-                return Some(Ok(Some((cursor - 1) as u32 as u64)));
-            }
-
-            Some(Ok(Some((-1i32) as u32 as u64)))
+            Some(super::fast::fast_iterator_previous_index(ctx.vm, &[ctx.this()]))
         }
 
         ("java/util/Iterator", "nextIndex") | ("java/util/ListIterator", "nextIndex") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let cursor = fields.get("cursor").copied().unwrap_or(0);
-                return Some(Ok(Some(cursor as u64)));
-            }
-
-            Some(Ok(Some(0)))
+            Some(super::fast::fast_iterator_next_index(ctx.vm, &[ctx.this()]))
         }
 
         ("java/util/Iterator", "set") | ("java/util/ListIterator", "set") => {
@@ -9561,6 +9482,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/Objects", "nonNull") => Some(ctx.ok_bool(ctx.arg(0) != 0)),
 
         ("java/util/Objects", "requireNonNull") => {
+            if ctx.sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") || (ctx.sig.is_none() && ctx.args.len() == 1) {
+                return Some(super::fast::fast_objects_require_non_null(ctx.vm, ctx.args));
+            }
+
             let obj_id = ctx.arg(0);
             if obj_id == 0 {
                 if ctx.sig.map_or(false, |s| s.contains("Supplier")) {
@@ -9641,6 +9566,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         }
 
         ("java/util/Arrays", "hashCode") | ("java/util/Arrays", "deepHashCode") => {
+            if ctx.method == "hashCode" && matches!(ctx.sig, None | Some("([Ljava/lang/Object;)I") | Some("([Z)I") | Some("([B)I") | Some("([C)I") | Some("([S)I") | Some("([I)I") | Some("([J)I") | Some("([F)I") | Some("([D)I")) {
+                return Some(super::fast::fast_arrays_hash_code(ctx.vm, ctx.args));
+            }
+
             let arr_id = ctx.this();
             if arr_id == 0 {
                 return Some(Ok(Some(0)));
@@ -9667,7 +9596,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     ArrayData::Short(s) => {
                         let mut res: i32 = 1;
                         for &v in s {
-                            res = res.wrapping_mul(31).wrapping_add((v as u16) as i32);
+                            res = res.wrapping_mul(31).wrapping_add(v as i32);
                         }
 
                         res as u32

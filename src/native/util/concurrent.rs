@@ -542,21 +542,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(old_val as u64)))
         }
 
-        ("java/util/concurrent/atomic/AtomicReference", "compareAndSet") => {
-            let this_id = ctx.this();
-            let expect_id = ctx.arg(1);
-            let update_id = ctx.arg(2);
-            let mut swapped = false;
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let cur = fields.get("value").copied().unwrap_or(0);
-                if cur == expect_id {
-                    fields.insert("value".to_string(), update_id);
-                    swapped = true;
-                }
-            }
-
-            Some(Ok(Some(if swapped { 1 } else { 0 })))
+        ("java/util/concurrent/atomic/AtomicReference", "compareAndSet")
+        | ("java/util/concurrent/atomic/AtomicReference", "weakCompareAndSet") => {
+            Some(super::super::fast::fast_atomic_reference_compare_and_set(ctx.vm, ctx.args))
         }
 
         ("java/util/concurrent/Executors", "newWorkStealingPool")

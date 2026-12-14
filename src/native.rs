@@ -427,17 +427,9 @@ pub fn invoke_native_handled(
     match method_name {
         "<init>" => Ok(None),
 
-        "hashCode" => {
-            let this_id = args.first().copied().unwrap_or(0);
-            Ok(Some(this_id as u64))
-        }
+        "hashCode" => fast::fast_object_hash_code(vm, args),
 
-        "equals" => {
-            let a = args.first().copied().unwrap_or(0);
-            let b = args.get(1).copied().unwrap_or(0);
-
-            Ok(Some(if a == b { 1 } else { 0 }))
-        }
+        "equals" => fast::fast_object_equals(vm, args),
 
         "wait" => {
             let this_id = args.first().copied().unwrap_or(0);
@@ -501,23 +493,7 @@ pub fn invoke_native_handled(
             Ok(Some(id as u64))
         }
 
-        "getClass" => {
-            let this_id = args.first().copied().unwrap_or(0);
-            if let Some(id) = vm.heap.class_object_for(this_id) {
-                return Ok(Some(id as u64));
-            }
-
-            let class_str = match vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { class_name, .. }) => *class_name,
-                Some(DalvikObject::String(_)) => crate::vm::intern_class_name("Ljava/lang/String;"),
-                Some(DalvikObject::Array { element_type, .. }) => crate::vm::intern_class_name(&format!("[{}", element_type)),
-                _ => crate::vm::intern_class_name(&format!("L{};", clean_class)),
-            };
-
-            let id = vm.get_or_create_class_object(&class_str);
-
-            Ok(Some(id as u64))
-        }
+        "getClass" => fast::fast_object_get_class(vm, args),
 
         "ordinal" => {
             let this_id = args.first().copied().unwrap_or(0);

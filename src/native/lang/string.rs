@@ -1810,19 +1810,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(empty))
         }
 
-        ("java/lang/String", "startsWith") => {
-            let this_id = ctx.arg(0);
-            let prefix_id = ctx.arg(1);
-            let matches = match (
-                ctx.vm.heap.get_string(this_id),
-                ctx.vm.heap.get_string(prefix_id),
-            ) {
-                (Some(s), Some(pre)) => s.starts_with(pre),
-                _ => false,
-            };
-
-            Some(ctx.ok_bool(matches))
-        }
+        ("java/lang/String", "startsWith") => Some(super::super::fast::fast_string_starts_with(ctx.vm, ctx.args)),
 
         ("java/lang/String", "regionMatches") => {
             let this_id = ctx.arg(0);

@@ -262,18 +262,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_bool(a == b))
         }
 
-        ("java/lang/Object", "getClass") => {
-            let this_id = ctx.arg(0);
-            let class_str = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { class_name, .. }) => *class_name,
-                Some(DalvikObject::String(_)) => crate::vm::intern_class_name("Ljava/lang/String;"),
-                Some(DalvikObject::Array { element_type, .. }) => crate::vm::intern_class_name(&format!("[{}", element_type)),
-                _ => crate::vm::intern_class_name("Ljava/lang/Object;"),
-            };
-
-            let id = ctx.vm.get_or_create_class_object(&class_str);
-            Some(ctx.ok_val(id as u64))
-        }
+        ("java/lang/Object", "getClass") => Some(super::fast::fast_object_get_class(ctx.vm, ctx.args)),
 
         ("java/lang/Object", "toString") => {
             let this_id = ctx.arg(0);
@@ -1735,50 +1724,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_void())
         }
 
-        ("java/lang/Enum", "ordinal") => {
-            let this_id = ctx.arg(0);
-            let ord = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("ordinal").copied().unwrap_or(0)
-            } else {
-                0
-            };
+        ("java/lang/Enum", "ordinal") => Some(super::fast::fast_enum_ordinal(ctx.vm, ctx.args)),
 
-            Some(ctx.ok_val(ord as u64))
-        }
+        ("java/lang/Enum", "name") | ("java/lang/Enum", "toString") => Some(super::fast::fast_enum_name(ctx.vm, ctx.args)),
 
-        ("java/lang/Enum", "name") | ("java/lang/Enum", "toString") => {
-            let this_id = ctx.arg(0);
-            let name_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("name").copied().unwrap_or(0)
-            } else {
-                0
-            };
-
-            if name_id != 0 {
-                Some(ctx.ok_val(name_id as u64))
-            } else {
-                let id = ctx.vm.heap.alloc_string("ENUM");
-                Some(ctx.ok_val(id as u64))
-            }
-        }
-
-        ("java/lang/Enum", "compareTo") => {
-            let a_id = ctx.arg(0);
-            let b_id = ctx.arg(1);
-            let a_ord = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(a_id) {
-                fields.get("ordinal").copied().unwrap_or(0) as i32
-            } else {
-                0
-            };
-
-            let b_ord = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(b_id) {
-                fields.get("ordinal").copied().unwrap_or(0) as i32
-            } else {
-                0
-            };
-
-            Some(ctx.ok_val((a_ord - b_ord) as u32 as u64))
-        }
+        ("java/lang/Enum", "compareTo") => Some(super::fast::fast_enum_compare_to(ctx.vm, ctx.args)),
 
         ("java/lang/Enum", "valueOf") => {
             let class_id = ctx.arg(0);
