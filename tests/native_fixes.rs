@@ -4343,3 +4343,121 @@ fn thread_context_class_loader_is_stable_and_settable() {
     invoke_native(&mut vm, "java/lang/Thread", "setContextClassLoader", "VL", Some("(Ljava/lang/ClassLoader;)V"), false, &[thread, 0]).unwrap();
     assert_eq!(invoke_native(&mut vm, "java/lang/Thread", "getContextClassLoader", "L", Some("()Ljava/lang/ClassLoader;"), false, &[thread]).unwrap(), Some(0));
 }
+
+// Mac streaming: bounded inner-hash state instead of buffering all input.
+
+fn sec_key_spec(vm: &mut Vm, key: &[u8], algo: &str) -> u32 {
+    let key_arr = sec_bytes(vm, key);
+    let algo_id = vm.heap.alloc_string(algo);
+    let spec = alloc_instance(vm, "Ljavax/crypto/spec/SecretKeySpec;");
+    invoke_native(vm, "javax/crypto/spec/SecretKeySpec", "<init>", "V", None, false, &[spec, key_arr, algo_id]).unwrap();
+    spec
+}
+
+fn sec_mac_init(vm: &mut Vm, algo: &str, key: &[u8]) -> u32 {
+    let mac = sec_get_instance(vm, "javax/crypto/Mac", algo).unwrap().unwrap() as u32;
+    let spec = sec_key_spec(vm, key, algo);
+    invoke_native(vm, "javax/crypto/Mac", "init", "V", None, false, &[mac, spec]).unwrap();
+    mac
+}
+
+fn sec_mac_update(vm: &mut Vm, mac: u32, data: &[u8]) {
+    let arr = sec_bytes(vm, data);
+    invoke_native(vm, "javax/crypto/Mac", "update", "VL", None, false, &[mac, arr]).unwrap();
+}
+
+fn sec_mac_finish(vm: &mut Vm, mac: u32) -> Vec<u8> {
+    let out = invoke_native(vm, "javax/crypto/Mac", "doFinal", "L", None, false, &[mac]).unwrap().unwrap() as u32;
+    sec_read_bytes(vm, out)
+}
+
+fn sec_field_bytes_len(vm: &Vm, id: u32, field: &str) -> usize {
+    let buf_id = match vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get(field).copied().unwrap_or(0),
+        _ => panic!("expected instance"),
+    };
+    match vm.heap.get(buf_id) {
+        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+        _ => panic!("expected byte array field"),
+    }
+}
+
+#[test]
+fn sec_mac_streaming_vectors_clone_reset_bounded() {
+    // RFC 4231 case 1 (RFC 2202 for MD5/SHA-1), fed in split updates.
+    let cases = [
+        ("HmacMD5", "5ccec34ea9656392457fa1ac27f08fbc"),
+        ("HmacSHA1", "b617318655057264e28bc0b6fb378c8ef146be00"),
+        ("HmacSHA224", "896fb1128abbdf196832107cd49df33f47b4b1169912ba4f53684b22"),
+        ("HmacSHA256", "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"),
+        ("HmacSHA384", "afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6"),
+        ("HmacSHA512", "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854"),
+    ];
+    for (algo, expected) in cases {
+        let mut vm = Vm::new();
+        let mac = sec_mac_init(&mut vm, algo, &[0x0b; 20]);
+        sec_mac_update(&mut vm, mac, b"Hi ");
+        sec_mac_update(&mut vm, mac, b"There");
+        assert_eq!(sec_mac_finish(&mut vm, mac), sec_hex(expected), "{algo} split");
+        // doFinal resets to the initialized state: same input, same MAC.
+        sec_mac_update(&mut vm, mac, b"Hi There");
+        assert_eq!(sec_mac_finish(&mut vm, mac), sec_hex(expected), "{algo} reuse after doFinal");
+    }
+
+    // Key longer than the block size is hashed first (RFC 4231 case 6).
+    let mut vm = Vm::new();
+    let mac = sec_mac_init(&mut vm, "HmacSHA256", &[0xaa; 131]);
+    sec_mac_update(&mut vm, mac, b"Test Using Larger Than Block-Size Key - Hash Key First");
+    assert_eq!(sec_mac_finish(&mut vm, mac), sec_hex("60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"));
+
+    // Clone mid-stream, then diverge; reset discards partial input.
+    let mut vm = Vm::new();
+    let mac = sec_mac_init(&mut vm, "HmacSHA256", b"Jefe");
+    sec_mac_update(&mut vm, mac, b"what do ya ");
+    let cloned = invoke_native(&mut vm, "javax/crypto/Mac", "clone", "L", None, false, &[mac]).unwrap().unwrap() as u32;
+    sec_mac_update(&mut vm, mac, b"want for nothing?");
+    sec_mac_update(&mut vm, cloned, b"want for something?");
+    assert_eq!(sec_mac_finish(&mut vm, mac), sec_hex("5bdcc146bf60754e6a042426089575c75a003f0896d2739839dec58b964ec3843"));
+    assert_ne!(sec_mac_finish(&mut vm, cloned), sec_hex("5bdcc146bf60754e6a042426089575c75a003f0896d2739839dec58b964ec3843"));
+
+    sec_mac_update(&mut vm, mac, b"garbage");
+    invoke_native(&mut vm, "javax/crypto/Mac", "reset", "V", None, false, &[mac]).unwrap();
+    sec_mac_update(&mut vm, mac, b"what do ya want for nothing?");
+    assert_eq!(sec_mac_finish(&mut vm, mac), sec_hex("5bdcc146bf60754e6a042426089575c75a003f0896d2739839dec58b964ec3843"));
+
+    // One million bytes in chunks: state stays bounded, result is exact.
+    let chunk = vec![b'a'; 65_536];
+    let mut fed = 0usize;
+    while fed < 1_000_000 {
+        let take = chunk.len().min(1_000_000 - fed);
+        sec_mac_update(&mut vm, mac, &chunk[..take]);
+        fed += take;
+    }
+    assert!(sec_field_bytes_len(&vm, mac, "buffer") <= 256, "Mac state must stay bounded");
+    assert_eq!(sec_mac_finish(&mut vm, mac), sec_hex("abce68067d665c96b6f4491fdc3de999dc09731b2d50a1f5e758d9ed583319d6"));
+
+    // Uninitialized use throws; ByteBuffer update advances position;
+    // a too-small doFinal output keeps the state for a retry.
+    let mut vm = Vm::new();
+    let mac = sec_get_instance(&mut vm, "javax/crypto/Mac", "HmacSHA256").unwrap().unwrap() as u32;
+    let arr = sec_bytes(&mut vm, b"abc");
+    let err = invoke_native(&mut vm, "javax/crypto/Mac", "update", "VL", None, false, &[mac, arr]).unwrap_err();
+    assert!(err.contains("IllegalStateException"), "{err}");
+    let err = invoke_native(&mut vm, "javax/crypto/Mac", "doFinal", "L", None, false, &[mac]).unwrap_err();
+    assert!(err.contains("IllegalStateException"), "{err}");
+    invoke_native(&mut vm, "javax/crypto/Mac", "reset", "V", None, false, &[mac]).unwrap();
+
+    let mac = sec_mac_init(&mut vm, "HmacSHA256", b"Jefe");
+    let buffer = create_byte_buffer(&mut vm, b"what do ya want for nothing?", false);
+    invoke_native(&mut vm, "javax/crypto/Mac", "update", "VL", None, false, &[mac, buffer]).unwrap();
+    let position = match vm.heap.get(buffer) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("_position").copied().unwrap_or(0),
+        _ => panic!("expected ByteBuffer"),
+    };
+    assert_eq!(position, 28);
+
+    let small = sec_bytes(&mut vm, &[0u8; 4]);
+    let err = invoke_native(&mut vm, "javax/crypto/Mac", "doFinal", "VLI", None, false, &[mac, small, 0]).unwrap_err();
+    assert!(err.contains("ShortBufferException"), "{err}");
+    assert_eq!(sec_mac_finish(&mut vm, mac), sec_hex("5bdcc146bf60754e6a042426089575c75a003f0896d2739839dec58b964ec3843"));
+}

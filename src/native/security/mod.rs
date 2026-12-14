@@ -1627,23 +1627,31 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("javax/crypto/Mac", "init") => {
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
-            if extract_key_bytes(&ctx.vm.heap, key_id).is_empty() {
+            let key_bytes = extract_key_bytes(&ctx.vm.heap, key_id);
+            if key_bytes.is_empty() {
                 return Some(Err("java.security.InvalidKeyException: Empty key".to_string()));
             }
 
+            let algo = instance_string_field(ctx.vm, this_id, "algorithm");
+            let state = match mac_fresh_state(&algo, &key_bytes) {
+                Ok(state) => state,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let buf_id = instance_field(ctx.vm, this_id, "buffer");
+            write_byte_array(ctx.vm, buf_id, &state);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("key".to_string(), key_id);
-                let buf_id = fields.get("buffer").copied().unwrap_or(0);
-
-                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(buf_id) {
-                    b.clear();
-                }
             }
             Some(Ok(None))
         }
 
         ("javax/crypto/Mac", "update") => {
             let this_id = ctx.this();
+            if instance_field(ctx.vm, this_id, "key") == 0 {
+                return Some(Err("java.lang.IllegalStateException: Mac not initialized".to_string()));
+            }
+
             let new_bytes: Vec<u8> = if ctx.args.len() >= 4 {
                 let arr_id = ctx.arg(1);
                 let off = ctx.arg_i32(2).max(0) as usize;
@@ -1652,74 +1660,113 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else if ctx.args.len() == 2 {
                 let arg1 = ctx.arg(1);
 
-                if let Some(DalvikObject::Array { .. }) = ctx.vm.heap.get(arg1) {
+                if let Some(bytes) = take_byte_buffer_bytes(ctx.vm, arg1) {
+                    bytes
+                } else if let Some(DalvikObject::Array { .. }) = ctx.vm.heap.get(arg1) {
                     get_array_slice(ctx.vm, arg1, 0, None)
-                } else {
+                } else if ctx.shorty == "VB" {
                     vec![arg1 as u8]
+                } else {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
                 }
             } else {
                 Vec::new()
             };
 
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let buf_id = fields.get("buffer").copied().unwrap_or(0);
-                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(buf_id) {
-                    b.extend(to_i8_vec(&new_bytes));
-                }
-            }
+            let algo = instance_string_field(ctx.vm, this_id, "algorithm");
+            let digest_algo = match mac_digest_algo(&algo) {
+                Some(algo) => algo,
+                None => return Some(Err(no_such_algorithm(&algo))),
+            };
+            let buf_id = instance_field(ctx.vm, this_id, "buffer");
+            let stored = read_byte_array(ctx.vm, buf_id);
+            let mut state = match digest_state::DigestState::load(digest_algo, &stored) {
+                Ok(state) => state,
+                Err(e) => return Some(Err(e)),
+            };
+            state.update(&new_bytes);
+            let mut serialized = Vec::new();
+            state.store(&mut serialized);
+            write_byte_array(ctx.vm, buf_id, &serialized);
 
             Some(Ok(None))
         }
 
         ("javax/crypto/Mac", "doFinal") => {
             let this_id = ctx.this();
-            let (algo, key_id, buf_id) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let a = fields.get("algorithm").and_then(|&id| ctx.vm.heap.get_string(id)).unwrap_or("").to_string();
-                    let k = fields.get("key").copied().unwrap_or(0);
-                    let b = fields.get("buffer").copied().unwrap_or(0);
-                    (a, k, b)
-                }
-                _ => (String::new(), 0, 0),
-            };
+            let key_id = instance_field(ctx.vm, this_id, "key");
+            if key_id == 0 {
+                return Some(Err("java.lang.IllegalStateException: Mac not initialized".to_string()));
+            }
 
-            let mut full_input = match ctx.vm.heap.get_mut(buf_id) {
-                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
-                    let res = to_u8_vec(b);
-                    b.clear();
-                    res
-                }
-                _ => Vec::new(),
+            let algo = instance_string_field(ctx.vm, this_id, "algorithm");
+            let digest_algo = match mac_digest_algo(&algo) {
+                Some(algo) => algo,
+                None => return Some(Err(no_such_algorithm(&algo))),
             };
+            let buf_id = instance_field(ctx.vm, this_id, "buffer");
 
             let (extra_bytes, out_spec) = if ctx.args.len() == 2 {
                 let arg1 = ctx.arg(1);
                 (get_array_slice(ctx.vm, arg1, 0, None), None)
             } else if ctx.args.len() >= 3 {
                 let out_id = ctx.arg(1);
-                let out_off = ctx.arg_i32(2).max(0) as usize;
+                let out_off = ctx.arg_i32(2);
                 (Vec::new(), Some((out_id, out_off)))
             } else {
                 (Vec::new(), None)
             };
 
-            full_input.extend_from_slice(&extra_bytes);
+            // A too-small output buffer is a ShortBufferException and
+            // must not consume the MAC state; validate before finalizing.
+            if let Some((out_id, out_off)) = out_spec {
+                if out_off < 0 {
+                    return Some(Err("java.lang.IllegalArgumentException: negative output offset".to_string()));
+                }
+                let dst_len = match ctx.vm.heap.get(out_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                };
+                if out_off as usize > dst_len || digest_length(digest_algo) > dst_len - out_off as usize {
+                    return Some(Err("javax.crypto.ShortBufferException: output buffer too small".to_string()));
+                }
+            }
+
             let key_bytes = extract_key_bytes(&ctx.vm.heap, key_id);
             if key_bytes.is_empty() {
                 return Some(Err("java.security.InvalidKeyException: Empty key".to_string()));
             }
 
-            let mac_result = match compute_hmac(&algo, &key_bytes, &full_input) {
-                Ok(r) => r,
+            let stored = read_byte_array(ctx.vm, buf_id);
+            let mut state = match digest_state::DigestState::load(digest_algo, &stored) {
+                Ok(state) => state,
                 Err(e) => return Some(Err(e)),
             };
+            state.update(&extra_bytes);
+            let inner = state.finalize();
+
+            let (_, opad) = match hmac_pads(digest_algo, &key_bytes) {
+                Ok(pads) => pads,
+                Err(e) => return Some(Err(e)),
+            };
+            let mut outer = match digest_state::DigestState::fresh(digest_algo) {
+                Ok(state) => state,
+                Err(e) => return Some(Err(e)),
+            };
+            outer.update(&opad);
+            outer.update(&inner);
+            let mac_result = outer.finalize();
+
+            // doFinal resets the Mac to its just-initialized state.
+            match mac_fresh_state(&algo, &key_bytes) {
+                Ok(fresh) => write_byte_array(ctx.vm, buf_id, &fresh),
+                Err(e) => return Some(Err(e)),
+            }
 
             if let Some((out_id, out_off)) = out_spec {
                 if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(out_id) {
                     for (i, &byte) in mac_result.iter().enumerate() {
-                        if out_off + i < b.len() {
-                            b[out_off + i] = byte as i8;
-                        }
+                        b[out_off as usize + i] = byte as i8;
                     }
                 }
 
@@ -1735,46 +1782,63 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("javax/crypto/Mac", "getMacLength") => {
             let this_id = ctx.this();
-            let algo = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("algorithm").and_then(|&id| ctx.vm.heap.get_string(id)).unwrap_or("").to_string()
-                }
-                _ => String::new(),
-            };
-
-            let len = match algo.to_ascii_uppercase().replace('-', "").as_str() {
-                "HMACSHA512" => 64,
-                "HMACSHA384" => 48,
-                "HMACSHA224" => 28,
-                "HMACSHA256" => 32,
-                "HMACSHA1" => 20,
-                "HMACMD5" => 16,
-                _ => return Some(Err(no_such_algorithm(&algo))),
-            };
-
-            Some(Ok(Some(len)))
+            let algo = instance_string_field(ctx.vm, this_id, "algorithm");
+            match mac_digest_algo(&algo) {
+                Some(digest_algo) => Some(Ok(Some(digest_length(digest_algo) as u64))),
+                None => Some(Err(no_such_algorithm(&algo))),
+            }
         }
 
         ("javax/crypto/Mac", "getAlgorithm") => {
             let this_id = ctx.this();
-            let algo_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("algorithm").copied().unwrap_or(0),
-                _ => 0,
-            };
+            let algo_id = instance_field(ctx.vm, this_id, "algorithm");
 
             Some(Ok(Some(algo_id as u64)))
         }
 
         ("javax/crypto/Mac", "reset") => {
             let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let buf_id = fields.get("buffer").copied().unwrap_or(0);
-                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(buf_id) {
-                    b.clear();
-                }
+            let key_id = instance_field(ctx.vm, this_id, "key");
+            let buf_id = instance_field(ctx.vm, this_id, "buffer");
+
+            if key_id == 0 {
+                write_byte_array(ctx.vm, buf_id, &[]);
+                return Some(Ok(None));
             }
 
-            Some(Ok(None))
+            let algo = instance_string_field(ctx.vm, this_id, "algorithm");
+            let key_bytes = extract_key_bytes(&ctx.vm.heap, key_id);
+            match mac_fresh_state(&algo, &key_bytes) {
+                Ok(fresh) => {
+                    write_byte_array(ctx.vm, buf_id, &fresh);
+                    Some(Ok(None))
+                }
+                Err(e) => Some(Err(e)),
+            }
+        }
+
+        ("javax/crypto/Mac", "clone") => {
+            let this_id = ctx.this();
+            let algo_id = instance_field(ctx.vm, this_id, "algorithm");
+            let key_id = instance_field(ctx.vm, this_id, "key");
+            let buf_id = instance_field(ctx.vm, this_id, "buffer");
+            let stored = read_byte_array(ctx.vm, buf_id);
+
+            let cloned_buf = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("B"),
+                data: ArrayData::Byte(to_i8_vec(&stored)),
+            });
+            let mut fields = crate::fast_hash::FastHashMap::default();
+            fields.insert("algorithm".to_string(), algo_id);
+            fields.insert("buffer".to_string(), cloned_buf);
+            if key_id != 0 {
+                fields.insert("key".to_string(), key_id);
+            }
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljavax/crypto/Mac;"),
+                fields: fields.into(),
+            });
+            Some(Ok(Some(id as u64)))
         }
 
         ("javax/crypto/spec/SecretKeySpec", "<init>") => {
@@ -2618,6 +2682,117 @@ fn cert_info_from_object(vm: &crate::vm::Vm, cert_id: u32) -> Option<crate::cryp
     };
 
     crate::crypto::parse_x509_cert(&der)
+}
+
+fn instance_field(vm: &crate::vm::Vm, id: u32, name: &str) -> u32 {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get(name).copied().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn instance_string_field(vm: &crate::vm::Vm, id: u32, name: &str) -> String {
+    let value_id = instance_field(vm, id, name);
+    vm.heap.get_string(value_id).unwrap_or("").to_string()
+}
+
+fn read_byte_array(vm: &crate::vm::Vm, id: u32) -> Vec<u8> {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => to_u8_vec(b),
+        _ => Vec::new(),
+    }
+}
+
+fn write_byte_array(vm: &mut crate::vm::Vm, id: u32, bytes: &[u8]) {
+    if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get_mut(id) {
+        *b = to_i8_vec(bytes);
+    }
+}
+
+fn alloc_byte_array(vm: &mut crate::vm::Vm, bytes: &[u8]) -> u32 {
+    vm.heap.alloc(DalvikObject::Array {
+        element_type: crate::vm::intern_class_name("B"),
+        data: ArrayData::Byte(to_i8_vec(bytes)),
+    })
+}
+
+// ByteBuffer argument: remaining bytes, position advanced to limit, the
+// same contract MessageDigest.update(ByteBuffer) already implements.
+fn take_byte_buffer_bytes(vm: &mut crate::vm::Vm, id: u32) -> Option<Vec<u8>> {
+    let (arr_id, offset, position, limit) = match vm.heap.get(id) {
+        Some(DalvikObject::Instance { class_name, fields }) if &**class_name == "Ljava/nio/ByteBuffer;" => (
+            fields.get("_array").copied().unwrap_or(0),
+            fields.get("_offset").copied().unwrap_or(0) as usize,
+            fields.get("_position").copied().unwrap_or(0) as usize,
+            fields.get("_limit").copied().unwrap_or(0) as usize,
+        ),
+        _ => return None,
+    };
+
+    let bytes = match vm.heap.get(arr_id) {
+        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+            let start = offset + position;
+            let end = (start + limit.saturating_sub(position)).min(b.len());
+
+            if start < b.len() {
+                b[start..end].iter().map(|&x| x as u8).collect()
+            } else {
+                Vec::new()
+            }
+        }
+        _ => Vec::new(),
+    };
+
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id) {
+        fields.insert("_position".to_string(), limit as u32);
+    }
+
+    Some(bytes)
+}
+
+fn mac_digest_algo(algo: &str) -> Option<&'static str> {
+    match algo.to_ascii_uppercase().replace('-', "").as_str() {
+        "HMACMD5" => Some("MD5"),
+        "HMACSHA1" => Some("SHA-1"),
+        "HMACSHA224" => Some("SHA-224"),
+        "HMACSHA256" => Some("SHA-256"),
+        "HMACSHA384" => Some("SHA-384"),
+        "HMACSHA512" => Some("SHA-512"),
+        _ => None,
+    }
+}
+
+// HMAC pads for a digest algorithm. A key longer than the block size is
+// hashed first, per RFC 2104; the hmac crate one-shot path used by
+// PBKDF2 does the same, and the two must agree.
+fn hmac_pads(digest_algo: &str, key: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let block_size = digest_state::DigestState::fresh(digest_algo)?.block_size();
+    let mut key_block = if key.len() > block_size {
+        let mut state = digest_state::DigestState::fresh(digest_algo)?;
+        state.update(key);
+        state.finalize()
+    } else {
+        key.to_vec()
+    };
+    key_block.resize(block_size, 0);
+
+    let ipad = key_block.iter().map(|&b| b ^ 0x36).collect();
+    let opad = key_block.iter().map(|&b| b ^ 0x5c).collect();
+    Ok((ipad, opad))
+}
+
+// Serialized inner-hash state of a just-initialized Mac: the bounded
+// DigestState after absorbing the ipad block. Storing this in the Mac
+// buffer field replaces buffering every update() byte until doFinal.
+fn mac_fresh_state(algo: &str, key: &[u8]) -> Result<Vec<u8>, String> {
+    let digest_algo = mac_digest_algo(algo).ok_or_else(|| no_such_algorithm(algo))?;
+    let (ipad, _) = hmac_pads(digest_algo, key)?;
+    let mut state = digest_state::DigestState::fresh(digest_algo)?;
+    state.update(&ipad);
+
+    let mut serialized = Vec::new();
+    state.store(&mut serialized);
+    Ok(serialized)
 }
 
 fn compute_hmac(algo: &str, key: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
