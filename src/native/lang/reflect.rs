@@ -396,8 +396,79 @@ fn write_field_val(
     }
 }
 
+// Modifier bits in Modifier.toString order, with the isX method that
+// tests each bit. One table drives both, so masks cannot drift
+// between the predicate arms and toString.
+const MODIFIERS: &[(&str, u32, &str)] = &[
+    ("isPublic", 0x0001, "public"),
+    ("isProtected", 0x0004, "protected"),
+    ("isPrivate", 0x0002, "private"),
+    ("isAbstract", 0x0400, "abstract"),
+    ("isStatic", 0x0008, "static"),
+    ("isFinal", 0x0010, "final"),
+    ("isTransient", 0x0080, "transient"),
+    ("isVolatile", 0x0040, "volatile"),
+    ("isSynchronized", 0x0020, "synchronized"),
+    ("isNative", 0x0100, "native"),
+    ("isStrict", 0x0800, "strictfp"),
+    ("isInterface", 0x0200, "interface"),
+];
+
+fn field_access(ctx: &NativeContext, obj_id: u32) -> Result<(String, String, String, u32), String> {
+    let (fname, dclass, type_desc, mods) = field_info(ctx.vm, ctx.this());
+    if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
+        return Err(format!("java.lang.IllegalAccessException: field {} is native state", fname));
+    }
+
+    Ok((fname, dclass, type_desc, mods))
+}
+
+fn field_read(ctx: &mut NativeContext, obj_id: u32) -> Result<(String, u32, u32), String> {
+    let (fname, dclass, type_desc, mods) = field_access(ctx, obj_id)?;
+    let (low, high) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
+
+    Ok((type_desc, low, high))
+}
+
+// Box a primitive field value for Field.get. Unlike box_result this
+// keeps the stored boolean word as-is, matching the previous arms.
+fn box_field_value(vm: &mut Vm, type_desc: &str, low: u32, high: u32) -> u64 {
+    let (class_name, value, wide) = match type_desc {
+        "Z" | "boolean" => ("Ljava/lang/Boolean;", low, false),
+        "B" | "byte" => ("Ljava/lang/Byte;", (low as i8 as u8) as u32, false),
+        "S" | "short" => ("Ljava/lang/Short;", (low as i16 as u16) as u32, false),
+        "C" | "char" => ("Ljava/lang/Character;", (low as u16) as u32, false),
+        "I" | "int" => ("Ljava/lang/Integer;", low, false),
+        "J" | "long" => ("Ljava/lang/Long;", low, true),
+        "F" | "float" => ("Ljava/lang/Float;", low, false),
+        "D" | "double" => ("Ljava/lang/Double;", low, true),
+        _ => return low as u64,
+    };
+
+    let mut f = crate::fast_hash::FastHashMap::default();
+    f.insert("value".to_string(), value);
+    if wide {
+        f.insert("value_high".to_string(), high);
+    }
+
+    vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name(class_name), fields: f.into() }) as u64
+}
+
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     let clean = clean_class_name(ctx.class);
+    if clean == "java/lang/reflect/Modifier" {
+        let m = ctx.arg(0);
+        if ctx.method == "toString" {
+            let parts: Vec<&str> = MODIFIERS.iter().filter(|(_, mask, _)| m & mask != 0).map(|(_, _, name)| *name).collect();
+            let id = ctx.vm.heap.alloc_string(&parts.join(" "));
+            return Some(ctx.ok_val(id as u64));
+        }
+
+        if let Some((_, mask, _)) = MODIFIERS.iter().find(|(method, _, _)| *method == ctx.method) {
+            return Some(ctx.ok_bool(m & mask != 0));
+        }
+    }
+
     match (clean, ctx.method) {
         ("java/lang/reflect/Array", "newInstance") => {
             let comp_type_id = ctx.arg(0);
@@ -476,87 +547,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             Some(ctx.ok_void())
-        }
-
-        ("java/lang/reflect/Modifier", "isPublic") => {
-            let m = ctx.arg(0);
-            Some(ctx.ok_bool((m & 0x0001) != 0))
-        }
-
-        ("java/lang/reflect/Modifier", "isPrivate") => {
-            let m = ctx.arg(0);
-            Some(ctx.ok_bool((m & 0x0002) != 0))
-        }
-
-        ("java/lang/reflect/Modifier", "isProtected") => {
-            let m = ctx.arg(0);
-            Some(ctx.ok_bool((m & 0x0004) != 0))
-        }
-
-        ("java/lang/reflect/Modifier", "isStatic") => {
-            let m = ctx.arg(0);
-            Some(ctx.ok_bool((m & 0x0008) != 0))
-        }
-
-        ("java/lang/reflect/Modifier", "isFinal") => {
-            let m = ctx.arg(0);
-            Some(ctx.ok_bool((m & 0x0010) != 0))
-        }
-
-        ("java/lang/reflect/Modifier", "isSynchronized") => {
-            let m = ctx.arg(0);
-            Some(ctx.ok_bool((m & 0x0020) != 0))
-        }
-
-        ("java/lang/reflect/Modifier", "isVolatile") => {
-            let m = ctx.arg(0);
-            Some(ctx.ok_bool((m & 0x0040) != 0))
-        }
-
-        ("java/lang/reflect/Modifier", "isTransient") => {
-            let m = ctx.arg(0);
-            Some(ctx.ok_bool((m & 0x0080) != 0))
-        }
-
-        ("java/lang/reflect/Modifier", "isNative") => {
-            let m = ctx.arg(0);
-            Some(ctx.ok_bool((m & 0x0100) != 0))
-        }
-
-        ("java/lang/reflect/Modifier", "isInterface") => {
-            let m = ctx.arg(0);
-            Some(ctx.ok_bool((m & 0x0200) != 0))
-        }
-
-        ("java/lang/reflect/Modifier", "isAbstract") => {
-            let m = ctx.arg(0);
-            Some(ctx.ok_bool((m & 0x0400) != 0))
-        }
-
-        ("java/lang/reflect/Modifier", "isStrict") => {
-            let m = ctx.arg(0);
-            Some(ctx.ok_bool((m & 0x0800) != 0))
-        }
-
-        ("java/lang/reflect/Modifier", "toString") => {
-            let m = ctx.arg(0);
-            let mut parts = Vec::new();
-            if (m & 0x0001) != 0 { parts.push("public"); }
-            if (m & 0x0004) != 0 { parts.push("protected"); }
-            if (m & 0x0002) != 0 { parts.push("private"); }
-            if (m & 0x0400) != 0 { parts.push("abstract"); }
-            if (m & 0x0008) != 0 { parts.push("static"); }
-            if (m & 0x0010) != 0 { parts.push("final"); }
-            if (m & 0x0080) != 0 { parts.push("transient"); }
-            if (m & 0x0040) != 0 { parts.push("volatile"); }
-            if (m & 0x0020) != 0 { parts.push("synchronized"); }
-            if (m & 0x0100) != 0 { parts.push("native"); }
-            if (m & 0x0800) != 0 { parts.push("strictfp"); }
-            if (m & 0x0200) != 0 { parts.push("interface"); }
-            let s = parts.join(" ");
-
-            let id = ctx.vm.heap.alloc_string(&s);
-            Some(ctx.ok_val(id as u64))
         }
 
         ("java/lang/reflect/Field", "getName") => {
@@ -640,199 +630,50 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/lang/reflect/Field", "get") => {
-            let this_id = ctx.this();
             let obj_id = ctx.arg(1);
-            let (fname, dclass, type_desc, mods) = field_info(ctx.vm, this_id);
-            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
-                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
-            }
-            let (low, high) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
-
-            let res_id = match type_desc.as_str() {
-                "Z" | "boolean" => {
-                    let mut f = crate::fast_hash::FastHashMap::default();
-                    f.insert("value".to_string(), low);
-                    ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: crate::vm::intern_class_name("Ljava/lang/Boolean;"),
-                        fields: f.into(),
-                    }) as u64
-                }
-
-                "B" | "byte" => {
-                    let mut f = crate::fast_hash::FastHashMap::default();
-                    f.insert("value".to_string(), (low as i8 as u8) as u32);
-                    ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: crate::vm::intern_class_name("Ljava/lang/Byte;"),
-                        fields: f.into(),
-                    }) as u64
-                }
-
-                "S" | "short" => {
-                    let mut f = crate::fast_hash::FastHashMap::default();
-                    f.insert("value".to_string(), (low as i16 as u16) as u32);
-                    ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: crate::vm::intern_class_name("Ljava/lang/Short;"),
-                        fields: f.into(),
-                    }) as u64
-                }
-
-                "C" | "char" => {
-                    let mut f = crate::fast_hash::FastHashMap::default();
-                    f.insert("value".to_string(), (low as u16) as u32);
-                    ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: crate::vm::intern_class_name("Ljava/lang/Character;"),
-                        fields: f.into(),
-                    }) as u64
-                }
-
-                "I" | "int" => {
-                    let mut f = crate::fast_hash::FastHashMap::default();
-                    f.insert("value".to_string(), low);
-                    ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: crate::vm::intern_class_name("Ljava/lang/Integer;"),
-                        fields: f.into(),
-                    }) as u64
-                }
-
-                "J" | "long" => {
-                    let mut f = crate::fast_hash::FastHashMap::default();
-                    f.insert("value".to_string(), low);
-                    f.insert("value_high".to_string(), high);
-                    ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: crate::vm::intern_class_name("Ljava/lang/Long;"),
-                        fields: f.into(),
-                    }) as u64
-                }
-
-                "F" | "float" => {
-                    let mut f = crate::fast_hash::FastHashMap::default();
-                    f.insert("value".to_string(), low);
-                    ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: crate::vm::intern_class_name("Ljava/lang/Float;"),
-                        fields: f.into(),
-                    }) as u64
-                }
-
-                "D" | "double" => {
-                    let mut f = crate::fast_hash::FastHashMap::default();
-                    f.insert("value".to_string(), low);
-                    f.insert("value_high".to_string(), high);
-                    ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: crate::vm::intern_class_name("Ljava/lang/Double;"),
-                        fields: f.into(),
-                    }) as u64
-                }
-
-                _ => low as u64,
+            let (type_desc, low, high) = match field_read(ctx, obj_id) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
             };
 
-            Some(ctx.ok_val(res_id))
+            let boxed = box_field_value(ctx.vm, &type_desc, low, high);
+            Some(ctx.ok_val(boxed))
         }
 
-        ("java/lang/reflect/Field", "getInt") => {
-            let this_id = ctx.this();
+        ("java/lang/reflect/Field", "getInt")
+        | ("java/lang/reflect/Field", "getBoolean")
+        | ("java/lang/reflect/Field", "getLong")
+        | ("java/lang/reflect/Field", "getByte")
+        | ("java/lang/reflect/Field", "getChar")
+        | ("java/lang/reflect/Field", "getShort")
+        | ("java/lang/reflect/Field", "getFloat")
+        | ("java/lang/reflect/Field", "getDouble") => {
             let obj_id = ctx.arg(1);
-            let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
-            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
-                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
-            }
-            let (low, _) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
+            let (_, low, high) = match field_read(ctx, obj_id) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
 
-            Some(ctx.ok_val(low as i32 as u32 as u64))
-        }
+            let val = match ctx.method {
+                "getBoolean" => return Some(ctx.ok_bool(low != 0)),
+                "getLong" | "getDouble" => (low as u64) | ((high as u64) << 32),
+                "getByte" => (low as i8 as u8) as u64,
+                "getChar" => low as u16 as u64,
+                "getShort" => (low as i16 as u16) as u64,
+                "getFloat" => low as u64,
+                _ => low as i32 as u32 as u64,
+            };
 
-        ("java/lang/reflect/Field", "getBoolean") => {
-            let this_id = ctx.this();
-            let obj_id = ctx.arg(1);
-            let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
-            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
-                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
-            }
-            let (low, _) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
-
-            Some(ctx.ok_bool(low != 0))
-        }
-
-        ("java/lang/reflect/Field", "getLong") => {
-            let this_id = ctx.this();
-            let obj_id = ctx.arg(1);
-            let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
-            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
-                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
-            }
-            let (low, high) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
-
-            Some(ctx.ok_val((low as u64) | ((high as u64) << 32)))
-        }
-
-        ("java/lang/reflect/Field", "getByte") => {
-            let this_id = ctx.this();
-            let obj_id = ctx.arg(1);
-            let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
-            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
-                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
-            }
-            let (low, _) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
-
-            Some(ctx.ok_val((low as i8 as u8) as u64))
-        }
-
-        ("java/lang/reflect/Field", "getChar") => {
-            let this_id = ctx.this();
-            let obj_id = ctx.arg(1);
-            let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
-            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
-                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
-            }
-            let (low, _) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
-
-            Some(ctx.ok_val(low as u16 as u64))
-        }
-
-        ("java/lang/reflect/Field", "getShort") => {
-            let this_id = ctx.this();
-            let obj_id = ctx.arg(1);
-            let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
-            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
-                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
-            }
-            let (low, _) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
-
-            Some(ctx.ok_val(low as i16 as u16 as u64))
-        }
-
-        ("java/lang/reflect/Field", "getFloat") => {
-            let this_id = ctx.this();
-            let obj_id = ctx.arg(1);
-            let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
-            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
-                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
-            }
-            let (low, _) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
-
-            Some(ctx.ok_val(low as u64))
-        }
-
-        ("java/lang/reflect/Field", "getDouble") => {
-            let this_id = ctx.this();
-            let obj_id = ctx.arg(1);
-            let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
-            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
-                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
-            }
-            let (low, high) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
-
-            Some(ctx.ok_val((low as u64) | ((high as u64) << 32)))
+            Some(ctx.ok_val(val))
         }
 
         ("java/lang/reflect/Field", "set") => {
-            let this_id = ctx.this();
             let obj_id = ctx.arg(1);
             let val_id = ctx.arg(2);
-            let (fname, dclass, ftype, mods) = field_info(ctx.vm, this_id);
-            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
-                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
-            }
+            let (fname, dclass, ftype, mods) = match field_access(ctx, obj_id) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
 
             if let Some(err) = validate_field_set(ctx.vm, &ftype, val_id) {
                 return Some(Err(err));
@@ -871,26 +712,24 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/lang/reflect/Field", "setChar")
         | ("java/lang/reflect/Field", "setShort")
         | ("java/lang/reflect/Field", "setFloat") => {
-            let this_id = ctx.this();
             let obj_id = ctx.arg(1);
             let val = ctx.arg(2);
-            let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
-            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
-                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
-            }
+            let (fname, dclass, _, mods) = match field_access(ctx, obj_id) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
 
             write_field_val(ctx.vm, obj_id, &fname, &dclass, mods, val, 0, false);
             Some(ctx.ok_void())
         }
 
         ("java/lang/reflect/Field", "setLong") | ("java/lang/reflect/Field", "setDouble") => {
-            let this_id = ctx.this();
             let obj_id = ctx.arg(1);
             let val = ctx.arg_u64(2);
-            let (fname, dclass, _, mods) = field_info(ctx.vm, this_id);
-            if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
-                return Some(Err(format!("java.lang.IllegalAccessException: field {} is native state", fname)));
-            }
+            let (fname, dclass, _, mods) = match field_access(ctx, obj_id) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
 
             write_field_val(
                 ctx.vm,

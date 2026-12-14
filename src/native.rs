@@ -121,7 +121,7 @@ pub fn native_route(clean_class: &str) -> u8 {
 
     let sub = match top {
         1 => {
-            if clean_class.starts_with("java/lang/reflect") {
+            if clean_class.starts_with("java/lang/reflect/") {
                 1
             } else if matches!(clean_class, "java/lang/String" | "java/lang/StringBuilder" | "java/lang/StringBuffer" | "java/lang/AbstractStringBuilder") {
                 2
