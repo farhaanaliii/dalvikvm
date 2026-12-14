@@ -128,6 +128,7 @@ tests/common/mod.rs          shared helpers for the security suites
 scripts/regenerate_fixtures.py      fixture regeneration, authors only
 scripts/bump-version.py             version bump, syncs all repeats
 scripts/check-version.py            version consistency check, CI
+scripts/bench_stages.py             ECJ/D8/sign stage bench, separate medians
 examples/            library-API examples; keep them compiling
 COMPATIBILITY.md     implemented class-library surface, by package
 ```
