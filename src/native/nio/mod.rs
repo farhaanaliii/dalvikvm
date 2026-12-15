@@ -2621,7 +2621,8 @@ mod tests {
         assert_eq!(listed, "probe_nio_dir/data.txt");
         assert_eq!(file_name_str(&listed), Some("data.txt".to_string()));
         assert_eq!(join_guest_path("/", "data.txt"), "/data.txt");
-        assert_eq!(join_guest_path("probe_nio_dir/", "data.txt"), "probe_nio_dir/data.txt");
+        let dir = "probe_nio_dir/";
+        assert_eq!(join_guest_path(dir, "data.txt"), "probe_nio_dir/data.txt");
         assert_eq!(guest_host_path(r"C:\work\data.txt"), "C:/work/data.txt");
         assert_eq!(guest_host_path(r"\\?\C:\work\data.txt"), "C:/work/data.txt");
         assert_eq!(guest_host_path(r"\\server\share\data.txt"), "//server/share/data.txt");
