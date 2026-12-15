@@ -655,3 +655,47 @@ fn interpsec_andthen_self_cycle_no_stack_abort() {
     let err = result.expect_err("self-referential andThen must error, not overflow the host stack");
     assert!(err.contains("StackOverflowError"), "got: {}", err);
 }
+
+#[test]
+fn interpsec_consumer_andthen_self_cycle_no_stack_abort() {
+    let mut vm = Vm::new();
+    let mut fields = dalvikvm::fast_hash::FastHashMap::default();
+    let id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name("Ljava/util/function/Consumer$AndThen;"),
+        fields: fields.clone().into(),
+    });
+    fields.insert("first".to_string(), id);
+    fields.insert("after".to_string(), id);
+    if let Some(DalvikObject::Instance { fields: stored, .. }) = vm.heap.get_mut(id) {
+        *stored = fields.into();
+    }
+
+    let arg_id = vm.heap.alloc_string("x");
+    let result = dalvikvm::interp::invoke_instance_method(&mut vm, id, "accept", &[arg_id]);
+    let err = result.expect_err("self-referential consumer andThen must error, not overflow the host stack");
+    assert!(err.contains("StackOverflowError"), "got: {}", err);
+}
+
+#[test]
+fn interpsec_andthen_deep_chain_applies_without_host_recursion() {
+    let mut vm = Vm::new();
+    let identity = vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name("Ljava/util/function/Function$Identity;"),
+        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+    });
+
+    let mut chain = identity;
+    for _ in 0..1000 {
+        let mut fields = dalvikvm::fast_hash::FastHashMap::default();
+        fields.insert("first".to_string(), identity);
+        fields.insert("after".to_string(), chain);
+        chain = vm.heap.alloc(DalvikObject::Instance {
+            class_name: dalvikvm::vm::intern_class_name("Ljava/util/function/Function$AndThen;"),
+            fields: fields.into(),
+        });
+    }
+
+    let arg_id = vm.heap.alloc_string("x");
+    let result = dalvikvm::interp::invoke_instance_method(&mut vm, chain, "apply", &[arg_id]).expect("deep andThen chain must apply");
+    assert_eq!(result, arg_id as u64);
+}

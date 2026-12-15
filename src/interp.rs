@@ -306,6 +306,74 @@ fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::CallbackTarg
     }
 }
 
+// Composite andThen nodes (Function, Consumer, BiConsumer) are evaluated
+// iteratively with an explicit pending stack: a guest-built chain or cycle
+// must not consume host stack per node, because debug interpreter frames
+// are large enough that a few hundred nested invokes overflow a small
+// thread stack before any depth cap fires. The expansion cap turns a
+// cycle into a catchable StackOverflowError; the re-entry cap covers a
+// leaf callback that applies a composite again from inside itself.
+fn invoke_and_then_chain(vm: &mut Vm, this_id: u32, class_desc: &str, method_name: &str, label: &str, args: &[u32], flow_result: bool) -> Result<u64, String> {
+    thread_local! {
+        static AND_THEN_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    let depth = AND_THEN_DEPTH.with(|cell| cell.get());
+    if depth >= 256 {
+        let ex_id = new_exception_id(vm, "Ljava/lang/StackOverflowError;", &format!("{}.andThen chain too deep", label));
+        vm.caught_exception = Some(ex_id);
+        return Err(format!("java.lang.StackOverflowError: {}.andThen chain too deep", label));
+    }
+
+    AND_THEN_DEPTH.with(|cell| cell.set(depth + 1));
+    let result = invoke_and_then_chain_inner(vm, this_id, class_desc, method_name, label, args, flow_result);
+    AND_THEN_DEPTH.with(|cell| cell.set(depth));
+    result
+}
+
+fn invoke_and_then_chain_inner(vm: &mut Vm, this_id: u32, class_desc: &str, method_name: &str, label: &str, args: &[u32], flow_result: bool) -> Result<u64, String> {
+    let mut pending_after: Vec<u32> = Vec::new();
+    let mut current_id = this_id;
+    let mut current_args = [0u32; 2];
+    current_args[..args.len()].copy_from_slice(args);
+    let mut expansions = 0usize;
+
+    loop {
+        let node = match vm.heap.get(current_id) {
+            Some(crate::vm::DalvikObject::Instance { class_name, fields, .. }) if &**class_name == class_desc && !vm.heap.has_object_flag(current_id, 1) => {
+                Some((fields.get("first").copied().unwrap_or(0), fields.get("after").copied().unwrap_or(0)))
+            }
+            _ => None,
+        };
+
+        if let Some((first_id, after_id)) = node {
+            expansions += 1;
+            if expansions > 10_000 {
+                let ex_id = new_exception_id(vm, "Ljava/lang/StackOverflowError;", &format!("{}.andThen chain too deep", label));
+                vm.caught_exception = Some(ex_id);
+                return Err(format!("java.lang.StackOverflowError: {}.andThen chain too deep", label));
+            }
+
+            pending_after.push(after_id);
+            current_id = first_id;
+            continue;
+        }
+
+        let value = invoke_instance_method(vm, current_id, method_name, &current_args[..args.len()])?;
+
+        match pending_after.pop() {
+            Some(after_id) => {
+                if flow_result {
+                    current_args[0] = value as u32;
+                }
+
+                current_id = after_id;
+            }
+            None => return Ok(if flow_result { value } else { 0 }),
+        }
+    }
+}
+
 pub fn invoke_instance_method_sig(
     vm: &mut Vm,
     this_id: u32,
@@ -391,29 +459,19 @@ pub fn invoke_instance_method_sig(
         return Ok(args.first().copied().unwrap_or(0) as u64);
     }
     if &*class_name == "Ljava/util/function/Function$AndThen;" && method_name == "apply" {
-        // A guest-built andThen cycle or very deep chain recurses on the
-        // host stack; cap it with a catchable StackOverflowError.
-        thread_local! {
-            static AND_THEN_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-        }
-        let depth = AND_THEN_DEPTH.with(|cell| cell.get());
-        if depth >= 256 {
-            let ex_id = new_exception_id(vm, "Ljava/lang/StackOverflowError;", "Function.andThen chain too deep");
-            vm.caught_exception = Some(ex_id);
-            return Err("java.lang.StackOverflowError: Function.andThen chain too deep".to_string());
-        }
-
-        let (first_id, after_id) = if let Some(crate::vm::DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-            (fields.get("first").copied().unwrap_or(0), fields.get("after").copied().unwrap_or(0))
-        } else {
-            (0, 0)
-        };
         let arg0 = args.first().copied().unwrap_or(0);
-        AND_THEN_DEPTH.with(|cell| cell.set(depth + 1));
-        let result = invoke_instance_method(vm, first_id, "apply", &[arg0])
-            .and_then(|mid| invoke_instance_method(vm, after_id, "apply", &[mid as u32]));
-        AND_THEN_DEPTH.with(|cell| cell.set(depth));
-        return result;
+        return invoke_and_then_chain(vm, this_id, "Ljava/util/function/Function$AndThen;", "apply", "Function", &[arg0], true);
+    }
+
+    if &*class_name == "Ljava/util/function/Consumer$AndThen;" && method_name == "accept" {
+        let arg0 = args.first().copied().unwrap_or(0);
+        return invoke_and_then_chain(vm, this_id, "Ljava/util/function/Consumer$AndThen;", "accept", "Consumer", &[arg0], false);
+    }
+
+    if &*class_name == "Ljava/util/function/BiConsumer$AndThen;" && method_name == "accept" {
+        let arg0 = args.first().copied().unwrap_or(0);
+        let arg1 = args.get(1).copied().unwrap_or(0);
+        return invoke_and_then_chain(vm, this_id, "Ljava/util/function/BiConsumer$AndThen;", "accept", "BiConsumer", &[arg0, arg1], false);
     }
 
     let mut full_args_buf = [0u32; 16];
