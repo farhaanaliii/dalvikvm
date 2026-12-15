@@ -14,6 +14,25 @@ fn alloc_path(vm: &mut crate::vm::Vm, path_str: &str) -> u32 {
     })
 }
 
+fn guest_host_path(path_str: &str) -> String {
+    let stripped = path_str.strip_prefix(r"\\?\").unwrap_or(path_str);
+    let bytes = stripped.as_bytes();
+    let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    if cfg!(windows) || drive || stripped.starts_with("\\\\") {
+        stripped.replace('\\', "/")
+    } else {
+        stripped.to_string()
+    }
+}
+
+fn join_guest_path(parent: &str, name: &str) -> String {
+    if parent.ends_with('/') {
+        format!("{}{}", parent, name)
+    } else {
+        format!("{}/{}", parent, name)
+    }
+}
+
 fn path_elements(path_str: &str) -> Vec<String> {
     if path_str.is_empty() {
         return vec![String::new()];
@@ -413,7 +432,7 @@ fn absolutize_path_str(path_str: &str) -> Result<String, String> {
     }
 
     let cwd = std::env::current_dir().map_err(|e| format!("java.io.IOError: {}", e))?;
-    let cwd = cwd.to_string_lossy().into_owned();
+    let cwd = guest_host_path(&cwd.to_string_lossy());
     if path_str.is_empty() {
         return Ok(cwd);
     }
@@ -1725,7 +1744,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let real = match parent_path_str(&absolute) {
                     Some(parent) => match std::fs::canonicalize(&parent) {
                         Ok(parent) => {
-                            let parent = parent.to_string_lossy().into_owned();
+                            let parent = guest_host_path(&parent.to_string_lossy());
                             match file_name_str(&absolute) {
                                 Some(name) if !name.is_empty() => {
                                     if parent.ends_with('/') { format!("{}{}", parent, name) } else { format!("{}/{}", parent, name) }
@@ -1744,7 +1763,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             match std::fs::canonicalize(effective_path(&absolute)) {
                 Ok(real) => {
-                    let id = alloc_path(ctx.vm, &real.to_string_lossy());
+                    let id = alloc_path(ctx.vm, &guest_host_path(&real.to_string_lossy()));
                     Some(Ok(Some(id as u64)))
                 }
                 Err(e) => Some(Err(map_fs_error(&p, &e))),
@@ -2101,7 +2120,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut entry_paths = Vec::new();
             for entry in entries {
                 match entry {
-                    Ok(entry) => entry_paths.push(entry.path()),
+                    Ok(entry) => entry_paths.push(join_guest_path(&p, &entry.file_name().to_string_lossy())),
                     Err(e) => return Some(Err(format!("java.io.IOException: {}: {}", p, e))),
                 }
             }
@@ -2110,18 +2129,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut paths = Vec::new();
 
             for ep in entry_paths {
-                if let Some(s) = ep.to_str() {
-                    let str_id = ctx.vm.heap.alloc_string(s);
-                    let mut fields = crate::fast_hash::FastHashMap::default();
-                    fields.insert("path".to_string(), str_id);
+                let str_id = ctx.vm.heap.alloc_string(&ep);
+                let mut fields = crate::fast_hash::FastHashMap::default();
+                fields.insert("path".to_string(), str_id);
 
-                    let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                        class_name: crate::vm::intern_class_name("Ljava/nio/file/Path;"),
-                        fields: fields.into(),
-                    });
+                let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: crate::vm::intern_class_name("Ljava/nio/file/Path;"),
+                    fields: fields.into(),
+                });
 
-                    paths.push(id);
-                }
+                paths.push(id);
             }
 
             let stream_id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Stream(paths)));
@@ -2596,6 +2613,18 @@ mod tests {
         assert_eq!(parent_path_str("/a"), Some("/".to_string()));
         assert_eq!(parent_path_str("a/b/"), Some("a".to_string()));
         assert_eq!(file_name_str("a/b/"), Some("b".to_string()));
+    }
+
+    #[test]
+    fn listed_paths_keep_forward_slashes() {
+        let listed = join_guest_path("probe_nio_dir", "data.txt");
+        assert_eq!(listed, "probe_nio_dir/data.txt");
+        assert_eq!(file_name_str(&listed), Some("data.txt".to_string()));
+        assert_eq!(join_guest_path("/", "data.txt"), "/data.txt");
+        assert_eq!(join_guest_path("probe_nio_dir/", "data.txt"), "probe_nio_dir/data.txt");
+        assert_eq!(guest_host_path(r"C:\work\data.txt"), "C:/work/data.txt");
+        assert_eq!(guest_host_path(r"\\?\C:\work\data.txt"), "C:/work/data.txt");
+        assert_eq!(guest_host_path(r"\\server\share\data.txt"), "//server/share/data.txt");
     }
 
     #[test]

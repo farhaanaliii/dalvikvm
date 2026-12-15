@@ -944,7 +944,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if let Ok(entries) = std::fs::read_dir(&path) {
                 let mut file_ids = Vec::new();
                 for entry in entries.flatten() {
-                    let p = entry.path().to_string_lossy().to_string();
+                    let p = join_parent_child(&path, &entry.file_name().to_string_lossy());
                     let pid = ctx.vm.heap.alloc_string(&p);
                     let mut f = crate::fast_hash::FastHashMap::default();
 
@@ -1055,11 +1055,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.lang.IllegalArgumentException: Invalid prefix or suffix".to_string()));
             }
 
-            let mut full_path = std::path::PathBuf::new();
+            let mut created_name = String::new();
             let mut created = false;
             for attempt in 0..100u32 {
                 let filename = format!("{}{:x}-{}-{}{}", prefix, now, std::process::id(), attempt, suffix);
-                full_path = std::path::Path::new(&dir).join(filename);
+                let full_path = std::path::Path::new(&dir).join(&filename);
+                created_name = filename;
 
                 if std::fs::OpenOptions::new().write(true).create_new(true).open(&full_path).is_ok() {
                     created = true;
@@ -1071,7 +1072,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.io.IOException: Unable to create temporary file".to_string()));
             }
 
-            let path_str = full_path.to_string_lossy().to_string();
+            let path_str = join_parent_child(&slash_separators(&dir), &created_name);
             let path_str_id = ctx.vm.heap.alloc_string(&path_str);
             let mut fields = crate::fast_hash::FastHashMap::default();
 
