@@ -3884,9 +3884,28 @@ impl<'a> CallArgs<'a> {
     }
 }
 
-fn bake_native(nat_class: &str, method: &str, shorty: &str, sig: Option<&str>, is_static: bool) -> crate::vm::NativeBaked {
+fn bake_native(vm: &Vm, nat_class: &str, method: &str, shorty: &str, sig: Option<&str>, is_static: bool, pinned_receiver: Option<(&str, u32)>) -> crate::vm::NativeBaked {
     let clean = crate::native::common::clean_class_name(nat_class);
     let route = crate::native::native_route(clean);
+    let (direct, mut expected_args, allow_short_args) = crate::native::baked_native_dispatch(clean, method, sig, is_static);
+    let mut receiver_class_id = 0;
+    let mut direct_exact = is_static;
+    if let Some((actual_class, receiver_id)) = pinned_receiver {
+        if !is_static {
+            // The polymorphic callsite guard pins this receiver class
+            // id, so proving this receiver once proves every hit. A
+            // receiver that fails, or carries no class id, bakes no
+            // proof and keeps the full validation path.
+            if crate::native::receiver_proven_at_bake(vm, clean, receiver_id) {
+                receiver_class_id = vm.heap.class_id(receiver_id);
+                direct_exact = crate::native::common::clean_class_name(actual_class) == clean;
+            }
+            if receiver_class_id == 0 {
+                expected_args = u32::MAX;
+            }
+        }
+    }
+
     crate::vm::NativeBaked {
         class: crate::vm::intern_class_name(clean),
         method: crate::vm::intern_string(method),
@@ -3895,6 +3914,13 @@ fn bake_native(nat_class: &str, method: &str, shorty: &str, sig: Option<&str>, i
         handler: crate::native::native_handler(route),
         sub: route >> 4,
         is_static,
+        direct,
+        expected_args,
+        allow_short_args,
+        generation: vm.cache_tag,
+        receiver_class_id,
+        direct_exact,
+        receiver_ok: std::sync::atomic::AtomicU64::new(0),
     }
 }
 
@@ -3982,7 +4008,7 @@ fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, Strin
             }
             vm.update_top_pc(call.frame.pc);
             let mut args_buf = [0u32; 5];
-            match crate::native::invoke_native_handled(vm, &baked.class, &baked.method, &baked.shorty, baked.sig.as_deref(), baked.is_static, call.args.as_slice(&mut args_buf), baked.handler, baked.sub) {
+            match crate::native::invoke_native_baked(vm, baked, call.args.as_slice(&mut args_buf)) {
                 Ok(res) => {
                     if let Some(val) = res {
                         vm.return_val = val;
@@ -4115,7 +4141,7 @@ fn dispatch_hit(vm: &mut Vm, dex: &DexFile, caller_pre: &crate::opcode::Predecod
             vm.update_top_pc(frame.pc);
 
             let mut args_buf = [0u32; 5];
-            match crate::native::invoke_native_handled(vm, &baked.class, &baked.method, &baked.shorty, baked.sig.as_deref(), baked.is_static, args.as_slice(&mut args_buf), baked.handler, baked.sub) {
+            match crate::native::invoke_native_baked(vm, baked, args.as_slice(&mut args_buf)) {
                 Ok(res) => {
                     if let Some(val) = res {
                         vm.return_val = val;
@@ -4352,7 +4378,7 @@ fn dispatch_invoke_miss(
                 Some(InlineTarget::DirectNative(func))
             }
             crate::vm::ResolvedMethodTarget::Native(nat_class) => {
-                Some(InlineTarget::Native(Box::leak(Box::new(bake_native(&nat_class, target_method, shorty, target_sig, is_static)))))
+                Some(InlineTarget::Native(Box::leak(Box::new(bake_native(vm, &nat_class, target_method, shorty, target_sig, is_static, None)))))
             }
             crate::vm::ResolvedMethodTarget::NotFound => None,
         };
@@ -4407,7 +4433,7 @@ fn dispatch_invoke_miss(
             Some(InlineTarget::DirectNative(func))
         }
         crate::vm::ResolvedMethodTarget::Native(nat_class) => {
-            Some(InlineTarget::Native(Box::leak(Box::new(bake_native(&nat_class, target_method, shorty, target_sig, is_static)))))
+            Some(InlineTarget::Native(Box::leak(Box::new(bake_native(vm, &nat_class, target_method, shorty, target_sig, is_static, Some((actual_class, call_args.get(0).unwrap_or(0))))))))
         }
         crate::vm::ResolvedMethodTarget::NotFound => None,
     };

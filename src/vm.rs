@@ -3569,7 +3569,6 @@ impl InlineTarget {
     }
 }
 
-#[derive(Clone)]
 pub struct NativeBaked {
     pub(crate) class: &'static str,
     pub(crate) method: &'static str,
@@ -3578,6 +3577,23 @@ pub struct NativeBaked {
     pub(crate) handler: Option<crate::native::NativeHandlerFn>,
     pub(crate) sub: u8,
     pub(crate) is_static: bool,
+    // Bake-time dispatch proof. expected_args is u32::MAX when the
+    // reference did not prevalidate, and such calls always take the
+    // full validation path with its exact errors. generation is the
+    // baking Vm cache_tag (unique per Vm, advanced by add_dex), so a
+    // proof is never reused under a different dex set.
+    pub(crate) direct: Option<crate::native::DirectNativeFn>,
+    pub(crate) expected_args: u32,
+    pub(crate) allow_short_args: bool,
+    pub(crate) generation: u64,
+    // Polymorphic sites pin the receiver class id proven at bake
+    // time; the callsite guard already matches that id. Zero means
+    // unpinned (static or invokespecial), where receiver_ok caches
+    // the last class id that passed the full receiver check, packed
+    // as (class_id << 1) | direct_exact.
+    pub(crate) receiver_class_id: u32,
+    pub(crate) direct_exact: bool,
+    pub(crate) receiver_ok: std::sync::atomic::AtomicU64,
 }
 
 impl std::fmt::Debug for InlineTarget {

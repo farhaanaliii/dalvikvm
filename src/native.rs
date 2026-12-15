@@ -348,6 +348,15 @@ pub(crate) fn receiver_matches_native_class(vm: &Vm, clean_class: &str, this_id:
     this_id == 0 || vm.heap.has_object_flag(this_id, 1) || receiver_belongs_to(vm, this_id, clean_class)
 }
 
+// Direct-call embedders omit a trailing varargs array; guest dex
+// always passes it. Extra or missing non-array args still fail.
+fn varargs_omitted(sig: &str) -> bool {
+    sig.rsplit('(').next().map_or(false, |params| {
+        let params = params.split(')').next().unwrap_or("");
+        params.rfind('[').map_or(false, |i| params[i..].ends_with(';') || params.len() - i == 2)
+    })
+}
+
 fn validate_dispatch(
     vm: &Vm,
     clean_class: &str,
@@ -363,13 +372,7 @@ fn validate_dispatch(
     let slots = sig_param_slots(sig)
         .ok_or_else(|| format!("java.lang.NoSuchMethodError: {}.{}{}", clean_class.replace('/', "."), method_name, sig))?;
     let expected = slots + usize::from(!is_static);
-    // Direct-call embedders omit a trailing varargs array; guest dex
-    // always passes it. Extra or missing non-array args still fail.
-    let varargs_omitted = sig.rsplit('(').next().map_or(false, |params| {
-        let params = params.split(')').next().unwrap_or("");
-        params.rfind('[').map_or(false, |i| params[i..].ends_with(';') || params.len() - i == 2)
-    });
-    if args.len() != expected && !((varargs_omitted || slots == 0) && args.len() + 1 == expected) {
+    if args.len() != expected && !((varargs_omitted(sig) || slots == 0) && args.len() + 1 == expected) {
         return Err(format!("java.lang.NoSuchMethodError: {}.{}{}", clean_class.replace('/', "."), method_name, sig));
     }
 
@@ -443,6 +446,98 @@ fn direct_receiver_matches(vm: &Vm, clean_class: &str, is_static: bool, args: &[
     }
 }
 
+// Static half of generic native validation, resolved once at bake
+// time: signature slots, overload table, sensitive-overload table,
+// and the direct body for an exact receiver. Everything here depends
+// only on class, method, signature and static-ness. A reference that
+// fails any of it bakes expected_args as u32::MAX and keeps taking
+// the full path, so forged references keep their exact errors.
+pub(crate) fn baked_native_dispatch(clean_class: &str, method_name: &str, sig: Option<&str>, is_static: bool) -> (Option<DirectNativeFn>, u32, bool) {
+    let Some(sig) = sig else {
+        return (None, u32::MAX, false);
+    };
+
+    let Some(slots) = sig_param_slots(sig) else {
+        return (None, u32::MAX, false);
+    };
+
+    if crate::vm::validate_native_dispatch(clean_class, method_name, Some(sig), is_static).is_err() {
+        return (None, u32::MAX, false);
+    }
+
+    if let Some((want_static, overloads)) = sensitive_overload(clean_class, method_name) {
+        if is_static != want_static || !overloads.contains(&sig) {
+            return (None, u32::MAX, false);
+        }
+    }
+
+    // Collection iterator creation stays on the generic arm, matching
+    // invoke_native_handled: its direct body falls back to generic
+    // dispatch for non-backed receivers.
+    let direct = if method_name != "iterator" && method_name != "listIterator" {
+        direct::find_direct_native(clean_class, method_name, Some(sig), Some(is_static))
+    } else {
+        None
+    };
+
+    (direct, (slots + usize::from(!is_static)) as u32, varargs_omitted(sig) || slots == 0)
+}
+
+pub(crate) fn receiver_proven_at_bake(vm: &Vm, clean_class: &str, receiver_id: u32) -> bool {
+    receiver_id != 0 && receiver_belongs_to(vm, receiver_id, clean_class)
+}
+
+pub fn invoke_native_baked(vm: &mut Vm, baked: &crate::vm::NativeBaked, args: &[u32]) -> Result<Option<u64>, String> {
+    let expected = baked.expected_args as usize;
+    let count_ok = args.len() == expected || (baked.allow_short_args && args.len() + 1 == expected);
+    if baked.expected_args == u32::MAX || baked.generation != vm.cache_tag || !count_ok {
+        return invoke_native_handled(vm, baked.class, baked.method, baked.shorty, baked.sig, baked.is_static, args, baked.handler, baked.sub);
+    }
+
+    let clean_class = common::clean_class_name(baked.class);
+    let mut direct_exact = baked.direct_exact;
+    if !baked.is_static {
+        let receiver_id = args.first().copied().unwrap_or(0);
+        if receiver_id == 0 {
+            // Parity with validate_dispatch and direct_receiver_matches,
+            // which both let a null receiver reach the handler body.
+            direct_exact = true;
+        } else if baked.receiver_class_id != 0 {
+            if vm.heap.class_id(receiver_id) != baked.receiver_class_id {
+                return invoke_native_handled(vm, baked.class, baked.method, baked.shorty, baked.sig, baked.is_static, args, baked.handler, baked.sub);
+            }
+        } else {
+            let class_id = vm.heap.class_id(receiver_id);
+            let cached = baked.receiver_ok.load(std::sync::atomic::Ordering::Relaxed);
+            if class_id != 0 && cached >> 1 == class_id as u64 {
+                direct_exact = cached & 1 != 0;
+            } else {
+                if !receiver_belongs_to(vm, receiver_id, clean_class) {
+                    return Err(format!(
+                        "java.lang.IncompatibleClassChangeError: {}.{} receiver is not a {}",
+                        clean_class.replace('/', "."),
+                        baked.method,
+                        clean_class.replace('/', ".")
+                    ));
+                }
+
+                direct_exact = direct_receiver_matches(vm, clean_class, false, args);
+                if class_id != 0 {
+                    baked.receiver_ok.store(((class_id as u64) << 1) | direct_exact as u64, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    if direct_exact {
+        if let Some(func) = baked.direct {
+            return func(vm, args);
+        }
+    }
+
+    invoke_native_validated(vm, clean_class, baked.method, baked.shorty, baked.sig, baked.is_static, args, baked.handler, baked.sub)
+}
+
 pub fn invoke_native_handled(
     vm: &mut Vm,
     class_name: &str,
@@ -483,6 +578,20 @@ pub fn invoke_native_handled(
         }
     }
 
+    invoke_native_validated(vm, clean_class, method_name, shorty, sig, is_static, args, handler, sub)
+}
+
+fn invoke_native_validated(
+    vm: &mut Vm,
+    clean_class: &str,
+    method_name: &str,
+    shorty: &str,
+    sig: Option<&str>,
+    is_static: bool,
+    args: &[u32],
+    handler: Option<NativeHandlerFn>,
+    sub: u8,
+) -> Result<Option<u64>, String> {
     if vm.profiling {
         vm.profiler.native_invocations += 1;
         *vm.profiler.native_counts.entry((clean_class.to_string(), method_name.to_string())).or_default() += 1;
