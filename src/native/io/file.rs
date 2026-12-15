@@ -27,45 +27,122 @@ fn check_range(off: i32, len: i32, total: usize) -> Result<(usize, usize), Strin
     Ok((off as usize, len as usize))
 }
 
-fn normalize_lexical(path: &str) -> String {
-    let p = Path::new(path);
-    let absolute = p.is_absolute();
-    let mut parts: Vec<String> = Vec::new();
+fn drive_prefix(path: &str) -> Option<&str> {
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        Some(&path[..2])
+    } else {
+        None
+    }
+}
 
-    for component in p.components() {
-        match component {
-            std::path::Component::RootDir | std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                if parts.last().map(|s| s != "..").unwrap_or(false) {
+fn slash_separators(path: &str) -> String {
+    if cfg!(windows) || drive_prefix(path).is_some() || path.starts_with("\\\\") {
+        path.replace('\\', "/")
+    } else {
+        path.to_string()
+    }
+}
+
+fn normalize_lexical(path: &str) -> String {
+    let unified = slash_separators(path);
+    let mut rest = unified.as_str();
+    let mut prefix = String::new();
+    let mut rooted = false;
+
+    if let Some(drive) = drive_prefix(rest) {
+        prefix = drive.to_string();
+        rest = &rest[2..];
+        rooted = rest.starts_with('/');
+    } else if let Some(unc) = rest.strip_prefix("//") {
+        let mut split = unc.splitn(3, '/');
+        let server = split.next().unwrap_or("");
+        let share = split.next().unwrap_or("");
+        prefix = format!("//{}/{}", server, share);
+        rest = split.next().unwrap_or("");
+        rooted = true;
+    } else if rest.starts_with('/') {
+        rooted = true;
+        let trimmed = rest.trim_start_matches('/');
+        if let Some(drive) = drive_prefix(trimmed) {
+            prefix = drive.to_string();
+            rest = &trimmed[2..];
+        }
+    }
+
+    let mut parts: Vec<&str> = Vec::new();
+
+    for part in rest.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.last().map(|s| *s != "..").unwrap_or(false) {
                     parts.pop();
-                } else if !absolute {
-                    parts.push("..".to_string());
+                } else if !rooted {
+                    parts.push("..");
                 }
             }
-            std::path::Component::Normal(part) => parts.push(part.to_string_lossy().to_string()),
-            std::path::Component::Prefix(prefix) => parts.push(prefix.as_os_str().to_string_lossy().to_string()),
+            _ => parts.push(part),
         }
     }
 
     let joined = parts.join("/");
-    let has_prefix = p.components().any(|c| matches!(c, std::path::Component::Prefix(_)));
-    if absolute && !has_prefix {
-        format!("/{}", joined)
-    } else {
+    if rooted {
+        if prefix.is_empty() {
+            format!("/{}", joined)
+        } else if joined.is_empty() {
+            format!("{}/", prefix)
+        } else {
+            format!("{}/{}", prefix, joined)
+        }
+    } else if prefix.is_empty() {
         joined
+    } else {
+        format!("{}{}", prefix, joined)
     }
 }
 
 fn absolutize_path(path: &str, cwd: &Path) -> String {
+    let cwd = slash_separators(&cwd.to_string_lossy());
+
     if path.is_empty() {
-        return cwd.to_string_lossy().to_string();
+        return cwd;
     }
 
-    let p = Path::new(path);
-    if p.is_absolute() {
-        path.to_string()
+    let path = slash_separators(path);
+    let drive = drive_prefix(&path);
+    let rooted = path.starts_with('/');
+
+    if drive.is_some() && path[2..].starts_with('/') {
+        return path;
+    }
+
+    if path.starts_with("//") {
+        return path;
+    }
+
+    if rooted {
+        let trimmed = path.trim_start_matches('/');
+        if drive_prefix(trimmed).is_some() {
+            return trimmed.to_string();
+        }
+
+        if let Some(cwd_drive) = drive_prefix(&cwd) {
+            return format!("{}{}", cwd_drive, path);
+        }
+
+        return path;
+    }
+
+    if drive.is_some() {
+        return path;
+    }
+
+    let base = cwd.trim_end_matches('/');
+    if base.is_empty() {
+        format!("/{}", path)
     } else {
-        cwd.join(p).to_string_lossy().to_string()
+        format!("{}/{}", base, path)
     }
 }
 
@@ -1020,6 +1097,11 @@ mod tests {
         assert_eq!(normalize_lexical("/a/../../b"), "/b");
         assert_eq!(normalize_lexical("a/../b"), "b");
         assert_eq!(normalize_lexical("../a"), "../a");
+        assert_eq!(normalize_lexical("/"), "/");
+        assert_eq!(normalize_lexical("G:/a/b/../c"), "G:/a/c");
+        assert_eq!(normalize_lexical("G:\\a\\..\\b"), "G:/b");
+        assert_eq!(normalize_lexical("/G:/a/b"), "G:/a/b");
+        assert_eq!(normalize_lexical("//server/share/a/../b"), "//server/share/b");
     }
 
     #[test]
@@ -1027,6 +1109,10 @@ mod tests {
         assert_eq!(absolutize_path("x/y", Path::new("/work")), "/work/x/y");
         assert_eq!(absolutize_path("/x/y", Path::new("/work")), "/x/y");
         assert_eq!(absolutize_path("", Path::new("/work")), "/work");
+        assert_eq!(absolutize_path("x/y", Path::new("G:/work")), "G:/work/x/y");
+        assert_eq!(absolutize_path("/x/y", Path::new("G:/work")), "G:/x/y");
+        assert_eq!(absolutize_path("G:/x/y", Path::new("/work")), "G:/x/y");
+        assert_eq!(absolutize_path("x", Path::new("/")), "/x");
     }
 
     #[test]
