@@ -455,6 +455,7 @@ pub(crate) fn native_parents(clean: &str) -> &'static [&'static str] {
         "java/util/PriorityQueue" => &["java/util/AbstractQueue"],
         "java/util/AbstractQueue" => &["java/util/AbstractCollection", "java/util/Queue"],
         "java/util/concurrent/ConcurrentHashMap" => &["java/util/AbstractMap"],
+        "java/util/concurrent/ConcurrentHashMap$KeySetView" => &["java/util/AbstractSet"],
         "java/util/concurrent/ConcurrentLinkedQueue" => &["java/util/AbstractQueue"],
 
         _ => &[],

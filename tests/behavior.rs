@@ -252,3 +252,8 @@ fn delegate_invoke_behavior() {
 fn new_throw_behavior() {
     check("NewThrowBehavior");
 }
+
+#[test]
+fn concurrent_key_set_behavior() {
+    check("ConcurrentKeySetBehavior");
+}

@@ -1394,8 +1394,69 @@ fn write_manifest_line(out: &mut Vec<u8>, line: &str) {
     }
 }
 
+fn keyset_backing_map(vm: &Vm, this_id: u32) -> Option<u32> {
+    match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { class_name, fields, .. }) if *class_name == "Ljava/util/concurrent/ConcurrentHashMap$KeySetView;" => fields.get("map_id").copied().filter(|&id| id != 0),
+        _ => None,
+    }
+}
+
+fn keyset_sync_add(vm: &mut Vm, this_id: u32, elem_id: u32) {
+    if let Some(map_id) = keyset_backing_map(vm, this_id) {
+        let true_id = vm.get_static_field_resolved("Ljava/lang/Boolean;", "TRUE") as u32;
+        vm.map_put(map_id, elem_id, true_id);
+    }
+}
+
+fn keyset_sync_remove(vm: &mut Vm, this_id: u32, elem_id: u32) {
+    if let Some(map_id) = keyset_backing_map(vm, this_id) {
+        vm.map_remove(map_id, elem_id);
+    }
+}
+
+fn keyset_sync_rebuild(vm: &mut Vm, this_id: u32) {
+    if let Some(map_id) = keyset_backing_map(vm, this_id) {
+        let elems = vm.heap.coll(this_id).map(|coll| coll.elems.clone()).unwrap_or_default();
+        let true_id = vm.get_static_field_resolved("Ljava/lang/Boolean;", "TRUE") as u32;
+        vm.map_clear(map_id);
+
+        for elem_id in elems {
+            vm.map_put(map_id, elem_id, true_id);
+        }
+    }
+}
+
+fn keyset_sync_from_map(vm: &mut Vm, this_id: u32) {
+    let Some(map_id) = keyset_backing_map(vm, this_id) else {
+        return;
+    };
+
+    let keys = vm.heap.coll(map_id).map(|coll| coll.keys.clone()).unwrap_or_default();
+    let elems = vm.heap.coll(this_id).map(|coll| coll.elems.clone()).unwrap_or_default();
+    if keys.len() == elems.len() && keys.iter().all(|key| elems.contains(key)) {
+        return;
+    }
+
+    vm.set_clear(this_id);
+
+    for key in keys {
+        vm.set_add(this_id, key);
+    }
+}
+
 pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
+    if ctx.class == "java/util/concurrent/ConcurrentHashMap$KeySetView" && ctx.method == "getMap" {
+        let this_id = ctx.raw_this();
+        return Some(Ok(keyset_backing_map(ctx.vm, this_id).map(|id| id as u64)));
+    }
+
+    if ctx.class == "java/util/concurrent/ConcurrentHashMap$KeySetView" && matches!(ctx.method, "contains" | "size" | "isEmpty" | "iterator" | "toArray" | "containsAll" | "forEach" | "stream" | "spliterator" | "equals" | "hashCode" | "toString") {
+        let this_id = ctx.raw_this();
+        keyset_sync_from_map(ctx.vm, this_id);
+    }
+
     let (class, may_view) = match ctx.class {
+        "java/util/concurrent/ConcurrentHashMap$KeySetView" => ("java/util/Set", false),
         "java/util/Collections$UnmodifiableList" | "java/util/Collections$SynchronizedList" => ("java/util/List", true),
         "java/util/Collections$UnmodifiableSet" | "java/util/Collections$SynchronizedSet" => ("java/util/Set", true),
         "java/util/Collections$UnmodifiableMap" | "java/util/Collections$SynchronizedMap" => ("java/util/Map", true),
@@ -3645,6 +3706,27 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(set_id as u64)))
         }
 
+        ("java/util/concurrent/ConcurrentHashMap", "newKeySet") => {
+            if ctx.sig == Some("(I)Ljava/util/concurrent/ConcurrentHashMap$KeySetView;") && (ctx.arg(0) as i32) < 0 {
+                return Some(Err("java.lang.IllegalArgumentException: Initial capacity cannot be negative".to_string()));
+            }
+
+            let map_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/concurrent/ConcurrentHashMap;"),
+                fields: crate::vm::InstanceFields::default(),
+            });
+            ctx.vm.ensure_map(map_id);
+
+            let mut set_fields = crate::hash::InternalMap::default();
+            set_fields.insert("map_id".to_string(), map_id);
+            let set_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/concurrent/ConcurrentHashMap$KeySetView;"),
+                fields: set_fields.into(),
+            });
+            ctx.vm.ensure_set(set_id);
+            Some(Ok(Some(set_id as u64)))
+        }
+
         ("java/util/concurrent/ConcurrentHashMap", "computeIfAbsent")
         | ("java/util/HashMap", "computeIfAbsent")
         | ("java/util/IdentityHashMap", "computeIfAbsent")
@@ -5099,6 +5181,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     sort_list(ctx.vm, this_id, comp_id);
                 }
 
+                if added {
+                    keyset_sync_add(ctx.vm, this_id, item_id);
+                }
+
                 return Some(Ok(Some(if added { 1 } else { 0 })));
             }
 
@@ -5550,6 +5636,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     };
 
                     sort_list(ctx.vm, this_id, comp_id);
+                }
+
+                if changed {
+                    keyset_sync_rebuild(ctx.vm, this_id);
                 }
 
                 return Some(Ok(Some(if changed { 1 } else { 0 })));
@@ -6018,6 +6108,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             if !is_index && (ctx.class.contains("Set") || ctx.vm.heap.coll_is_set(this_id)) {
                 let removed = ctx.vm.set_remove(this_id, arg1);
+                if removed {
+                    keyset_sync_remove(ctx.vm, this_id, arg1);
+                }
+
                 return Some(Ok(Some(if removed { 1 } else { 0 })));
             }
 
@@ -6138,6 +6232,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
             }
 
+            if changed {
+                keyset_sync_rebuild(ctx.vm, this_id);
+            }
+
             Some(Ok(Some(if changed { 1 } else { 0 })))
         }
 
@@ -6222,6 +6320,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
             }
 
+            if changed {
+                keyset_sync_rebuild(ctx.vm, this_id);
+            }
+
             Some(Ok(Some(if changed { 1 } else { 0 })))
         }
 
@@ -6287,6 +6389,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             if ctx.class.contains("Set") || ctx.vm.heap.coll_is_set(this_id) {
                 ctx.vm.set_clear(this_id);
+                keyset_sync_rebuild(ctx.vm, this_id);
                 return Some(Ok(None));
             }
 

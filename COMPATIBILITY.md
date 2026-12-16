@@ -36,7 +36,8 @@ deep where those programs needed it and thin elsewhere:
   buffering the whole message. `java.util.Base64` is covered under
   `java.util` above.
 - `java.util.concurrent`: atomics, CountDownLatch,
-  ConcurrentLinkedQueue, ReentrantLock with Condition.
+  ConcurrentHashMap (including newKeySet views), ConcurrentLinkedQueue,
+  ReentrantLock with Condition.
 - `android.util.Log`: the logging calls, routed to plain output.
 
 ## How it is tested

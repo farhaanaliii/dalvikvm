@@ -396,6 +396,7 @@ static KNOWN_NATIVE_CLASSES: &[&str] = &[
     "java/util/concurrent/CancellationException",
     "java/util/concurrent/CompletionService",
     "java/util/concurrent/ConcurrentHashMap",
+    "java/util/concurrent/ConcurrentHashMap$KeySetView",
     "java/util/concurrent/ConcurrentLinkedQueue",
     "java/util/concurrent/CountDownLatch",
     "java/util/concurrent/Delayed",
