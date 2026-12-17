@@ -4,13 +4,13 @@
 
 Run Dalvik dex anywhere. No Android, no JDK, no emulator.
 
-A single Rust binary that executes dex bytecode on Windows and Linux, runs real tools like D8 and ECJ as plain dex programs, and embeds into Rust programs that need to execute dex.
+A single Rust binary that executes dex bytecode on Windows and Linux, runs dex-packaged tools such as patched D8 and ECJ builds as plain dex programs, and embeds into Rust programs that need to execute dex. This is a beta: expect rough edges, and read the known gaps below before relying on it.
 
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](https://www.rust-lang.org)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey.svg)](#)
 [![Spec](https://img.shields.io/badge/spec-DEX%20035%20%7C%20037%20%7C%20038%20%7C%20039-brightgreen.svg)](#)
-[![Tests](https://img.shields.io/badge/tests-358%20passed%20%7C%200%20failed-success.svg)](#)
+[![Tests](https://img.shields.io/badge/tests-396%20passed%20%7C%200%20failed-success.svg)](#)
 [![Version](https://img.shields.io/badge/version-0.1.0-blue.svg)](#)
 
 </div>
@@ -42,10 +42,10 @@ dalvikvm is an independent Dalvik execution engine written from scratch in Rust.
 
 ## Real-World Showcases
 
-dalvikvm is built to power real production toolchains out of the box, executing official Android developer tools without Java installed:
+The large workloads dalvikvm is tested against are dex-packaged developer tools. The ECJ and D8 dex used in the benchmark below come from a toolchain patched for classes dalvikvm does not implement yet, so they are not stock upstream builds. Stock tool dex may hit unimplemented natives and fail by name; that is a known beta gap, not a supported promise yet.
 
-### 1. Google D8 (`d8.dex`)
-Compile Java bytecode directly to Dalvik DEX format on bare metal:
+### 1. D8, dex form (`d8.dex`)
+Compile Java bytecode to Dalvik DEX format with a dex-packaged D8 build:
 
 ```bash
 dalvikvm -cp d8.dex com.android.tools.r8.D8 --output ./build/ build/classes/
@@ -94,7 +94,27 @@ Core `java.util` data structures (`HashMap`, `TreeMap`, `LinkedHashMap`, `HashSe
 
 ## Quickstart
 
-### Building
+### Download (beta)
+
+Prebuilt beta archives are attached to the prerelease on the
+[GitHub releases page](https://github.com/farhaanaliii/dalvikvm/releases):
+`dalvikvm-v0.1.0-beta.1-linux-x64.tar.gz`,
+`dalvikvm-v0.1.0-beta.1-linux-arm64.tar.gz`, and
+`dalvikvm-v0.1.0-beta.1-windows-x64.zip`, each with a matching
+`.sha256` file. Verify the checksum before running the binary:
+
+```bash
+sha256sum -c dalvikvm-v0.1.0-beta.1-linux-x64.tar.gz.sha256
+tar -xzf dalvikvm-v0.1.0-beta.1-linux-x64.tar.gz
+./dalvikvm-v0.1.0-beta.1-linux-x64/dalvikvm --version
+```
+
+On Windows, compare `(Get-FileHash .\dalvikvm-v0.1.0-beta.1-windows-x64.zip).Hash`
+against the contents of the `.sha256` file, then extract the zip and run
+`dalvikvm.exe --version` from the extracted folder. A beta is a prerelease:
+it is not marked as the latest stable release, and the known gaps below apply.
+
+### Building from source
 
 Ensure a modern Rust toolchain (1.89+) is installed:
 
@@ -234,7 +254,7 @@ The `examples/` directory shows the API end to end:
 
 ## JDK Parity & Verification
 
-dalvikvm maintains rigorous behavioral fidelity against the OpenJDK. The test suite includes 358 automated tests consisting of unit assertions, integration flows, security regression suites, and 48 end-to-end behavioral test programs that diff dalvikvm standard output directly against reference executions from the OpenJDK:
+dalvikvm maintains rigorous behavioral fidelity against the OpenJDK. The test suite includes 396 automated tests consisting of unit assertions, integration flows, security regression suites, and 48 end-to-end behavioral test programs that diff dalvikvm standard output directly against reference executions from the OpenJDK:
 
 ```bash
 cargo test --release --tests
@@ -272,6 +292,9 @@ The release binary is about 7.1 MB, and `dalvikvm -version` starts in ~6 ms (med
 
 - Regular expression backreferences and lookarounds are not supported; the regex engine is a finite-automaton implementation.
 - `HashMap` iteration order is insertion order, which can differ from OpenJDK's order; the Java specification does not specify an iteration order for `HashMap`.
+- JDK breadth is thin outside the tested programs. Unimplemented native methods fail by name (see `--report-unimplemented`); stock ECJ, D8, and apksigner dex are not proven, the benchmarked tool dex are patched builds.
+- Single-threaded interpreter, no JIT, headless only. Cryptography coverage is narrower than a full JDK.
+- Performance is not fixed yet. In the latest Windows retest of this code, D8 takes 36.281s against 31.422s for the earlier pre-safety build in the table above, with ECJ at 6.711s and apksigner sign at 0.172s, each step timed separately. Closing that D8 gap is the main blocker for a stable release.
 
 ## Author
 
