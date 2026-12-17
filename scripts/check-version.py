@@ -31,11 +31,11 @@ def main() -> None:
     lock_version = find(r'(?ms)^name = "dalvikvm"\nversion = "([^"]+)"', lock, "Cargo.lock")
 
     readme = (ROOT / "README.md").read_text()
-    badge_version = find(r"badge/version-([0-9.]+)-", readme, "README.md badge")
-    example_version = find(r"(?m)^dalvikvm ([0-9]+\.[0-9]+\.[0-9]+) \(independent Dalvik VM in Rust\)$", readme, "README.md version example")
+    badge_version = find(r"badge/version-(.+?)-blue", readme, "README.md badge").replace("--", "-")
+    example_version = find(r"(?m)^dalvikvm ([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?) \(independent Dalvik VM in Rust\)$", readme, "README.md version example")
 
     changelog = (ROOT / "CHANGELOG.md").read_text()
-    changelog_version = find(r"(?m)^## \[(\d+\.\d+\.\d+)\]", changelog, "CHANGELOG.md")
+    changelog_version = find(r"(?m)^## \[(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)\]", changelog, "CHANGELOG.md")
 
     places = {
         "Cargo.lock": lock_version,

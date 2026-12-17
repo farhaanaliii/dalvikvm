@@ -2,6 +2,7 @@
 """Single source of truth for the version is Cargo.toml [package] version.
 
 Usage: python3 scripts/bump-version.py 0.2.0
+       python3 scripts/bump-version.py 0.1.0-beta.1
 
 Syncs every other place that repeats the version:
 - Cargo.lock (the dalvikvm package entry, via cargo update -p dalvikvm)
@@ -32,8 +33,8 @@ def replace_once(pattern: str, replacement: str, text: str, place: str) -> str:
 
 
 def main() -> None:
-    if len(sys.argv) != 2 or not re.fullmatch(r"\d+\.\d+\.\d+", sys.argv[1]):
-        sys.exit("usage: bump-version.py X.Y.Z")
+    if len(sys.argv) != 2 or not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?", sys.argv[1]):
+        sys.exit("usage: bump-version.py X.Y.Z[-prerelease]")
 
     version = sys.argv[1]
 
@@ -44,8 +45,9 @@ def main() -> None:
     readme = ROOT / "README.md"
     changelog = ROOT / "CHANGELOG.md"
     cargo_text = replace_once(r'(?m)^version = "[^"]+"', f'version = "{version}"', cargo.read_text(), "Cargo.toml package version")
-    readme_text = replace_once(r"badge/version-[0-9.]+-", f"badge/version-{version}-", readme.read_text(), "README.md version badge")
-    readme_text = replace_once(r"(?m)^dalvikvm [0-9]+\.[0-9]+\.[0-9]+ \(independent Dalvik VM in Rust\)$", f"dalvikvm {version} (independent Dalvik VM in Rust)", readme_text, "README.md version-output example")
+    badge_version = version.replace("-", "--")
+    readme_text = replace_once(r"badge/version-.+?-blue", f"badge/version-{badge_version}-blue", readme.read_text(), "README.md version badge")
+    readme_text = replace_once(r"(?m)^dalvikvm [0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)? \(independent Dalvik VM in Rust\)$", f"dalvikvm {version} (independent Dalvik VM in Rust)", readme_text, "README.md version-output example")
     changelog_text = changelog.read_text()
 
     if "## [Unreleased]" in changelog_text:
