@@ -11,7 +11,7 @@ A single Rust binary that executes dex bytecode on Windows and Linux, runs dex-p
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey.svg)](#)
 [![Spec](https://img.shields.io/badge/spec-DEX%20035%20%7C%20037%20%7C%20038%20%7C%20039-brightgreen.svg)](#)
 [![Tests](https://img.shields.io/badge/tests-396%20passed%20%7C%200%20failed-success.svg)](#)
-[![Version](https://img.shields.io/badge/version-0.1.0-blue.svg)](#)
+[![Version](https://img.shields.io/badge/version-0.1.0--beta.1-blue.svg)](#)
 
 </div>
 
@@ -211,7 +211,7 @@ Anything else starting with a dash is `Unknown argument: <option>` and exit 1. T
 `--version` prints this project's own rich identity, clang-style. `-version` and `-showversion` print the same banner. The version comes from `Cargo.toml`, the single source the release scripts check:
 
 ```text
-dalvikvm 0.1.0 (independent Dalvik VM in Rust)
+dalvikvm 0.1.0-beta.1 (independent Dalvik VM in Rust)
 Target: x86_64-unknown-linux-gnu
 Built: 2026-12-13, rustc 1.98.1 (48a229cea 2026-09-01), release
 Author: Farhan Ali

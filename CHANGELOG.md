@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.0-beta.1] - 2026-12-17
+
 First beta. This is a prerelease, not a stable release: performance is
 not fixed yet and known gaps below apply.
 
