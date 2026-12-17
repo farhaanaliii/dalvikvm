@@ -88,9 +88,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
-            gh release create "$GITHUB_REF_NAME" --draft --title "dalvikvm $GITHUB_REF_NAME" --generate-notes || \
-            gh release view "$GITHUB_REF_NAME" >/dev/null
+          prerelease=""
+          case "$GITHUB_REF_NAME" in
+            *-*) prerelease="--prerelease" ;;
+          esac
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            if [ -n "$prerelease" ]; then
+              gh release edit "$GITHUB_REF_NAME" --prerelease
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" --draft $prerelease --title "dalvikvm $GITHUB_REF_NAME" --generate-notes || \
+              gh release view "$GITHUB_REF_NAME" >/dev/null
+            if [ -n "$prerelease" ]; then
+              gh release edit "$GITHUB_REF_NAME" --prerelease
+            fi
+          fi
           gh release upload "$GITHUB_REF_NAME" dist/*.${{ matrix.archive }} dist/*.sha256 --clobber
     permissions:
       contents: write
