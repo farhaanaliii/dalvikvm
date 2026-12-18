@@ -443,6 +443,7 @@ pub struct CollState {
     pub(crate) synced_version: u64,
     pub(crate) cached_hash: std::cell::Cell<Option<(u64, u32)>>,
     pub(crate) prefix_version: u64,
+    pub(crate) prefix_valid_len: std::cell::Cell<usize>,
     pub(crate) cached_list_hash: std::cell::RefCell<Option<(u64, Vec<u32>)>>,
 }
 
@@ -469,6 +470,7 @@ impl Default for CollState {
             synced_version: 0,
             cached_hash: std::cell::Cell::new(None),
             prefix_version: NEXT_COLL_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32,
+            prefix_valid_len: std::cell::Cell::new(usize::MAX),
             cached_list_hash: std::cell::RefCell::new(None),
         }
     }
@@ -493,6 +495,14 @@ impl CollState {
     pub(crate) fn bump_version(&mut self) {
         self.version = self.version.wrapping_add(1);
         self.prefix_version = self.prefix_version.wrapping_add(1);
+        self.prefix_valid_len.set(0);
+    }
+
+    pub(crate) fn bump_version_at(&mut self, idx: usize) {
+        self.version = self.version.wrapping_add(1);
+        if idx < self.prefix_valid_len.get() {
+            self.prefix_valid_len.set(idx);
+        }
     }
 
     pub(crate) fn bump_version_append(&mut self) {
@@ -1189,7 +1199,7 @@ impl InstanceFields {
             return old;
         }
 
-        coll.bump_version();
+        if kind == 0 && !kind_change { coll.bump_version_at(idx); } else { coll.bump_version(); }
         if kind_change {
             coll.kind = CollKind::Map;
             coll.entry_hashes.clear();
@@ -1221,7 +1231,7 @@ impl InstanceFields {
             return Some(old);
         }
 
-        coll.bump_version();
+        if kind == 0 { coll.bump_version_at(idx); } else { coll.bump_version(); }
         let hashed = kind == 1 || (kind == 0 && coll.kind != CollKind::Map);
         let vec = match kind { 0 => &mut coll.elems, 1 => &mut coll.keys, _ => &mut coll.vals };
         if idx + 1 == vec_len {
@@ -1273,7 +1283,7 @@ impl InstanceFields {
                     return None;
                 }
 
-                c.bump_version();
+                if kind == 0 { c.bump_version_at(idx); } else { c.bump_version(); }
                 if kind == 1 || (kind == 0 && c.kind != CollKind::Map) {
                     c.invalidate_hashes_from(idx, vec_len);
                 }
@@ -1364,7 +1374,7 @@ impl InstanceFields {
             return None;
         }
 
-        if idx + 1 == old_len { coll.bump_version_truncate(); } else { coll.bump_version(); }
+        if idx + 1 == old_len { coll.bump_version_truncate(); } else { coll.bump_version_at(idx); }
         let old = coll.elems.remove(idx);
         if coll.kind != CollKind::Map {
             if !coll.hashes_dirty && coll.entry_hashes.len() == old_len {
@@ -1400,7 +1410,7 @@ impl InstanceFields {
     pub fn insert_elem(&mut self, idx: usize, val: u32) {
         let coll = self.coll.get_or_insert_with(|| Box::new(CollState::default()));
         let old_len = coll.elems.len();
-        if idx == old_len { coll.bump_version_append(); } else { coll.bump_version(); }
+        if idx == old_len { coll.bump_version_append(); } else { coll.bump_version_at(idx); }
         coll.elems.insert(idx, val);
         if coll.kind != CollKind::Map {
             coll.invalidate_hashes_from(idx, old_len);

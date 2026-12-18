@@ -970,8 +970,9 @@ fn list_hash(heap: &Heap, coll: &CollState, depth: usize) -> i32 {
         }
     };
 
-    if hashes.len() > coll.elems.len() {
-        hashes.truncate(coll.elems.len());
+    let valid_len = coll.prefix_valid_len.get().min(coll.elems.len());
+    if hashes.len() > valid_len {
+        hashes.truncate(valid_len);
     }
 
     let mut hash = hashes.last().map(|&hash| hash as i32).unwrap_or(1);
@@ -980,6 +981,7 @@ fn list_hash(heap: &Heap, coll: &CollState, depth: usize) -> i32 {
         hashes.push(hash as u32);
     }
 
+    coll.prefix_valid_len.set(coll.elems.len());
     hash
 }
 
