@@ -573,6 +573,32 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             let val = ctx.arg_i32(0);
+            if ctx.args.len() > 1 {
+                let radix = ctx.arg_i32(1);
+                if !(2..=36).contains(&radix) {
+                    return Some(ctx.ok_string(&val.to_string()));
+                }
+
+                let mut magnitude = (val as i64).unsigned_abs();
+                let mut digits = Vec::new();
+                if magnitude == 0 {
+                    digits.push(b'0');
+                }
+
+                while magnitude > 0 {
+                    let digit = (magnitude % radix as u64) as u8;
+                    digits.push(if digit < 10 { b'0' + digit } else { b'a' + digit - 10 });
+                    magnitude /= radix as u64;
+                }
+
+                if val < 0 {
+                    digits.push(b'-');
+                }
+
+                digits.reverse();
+                return Some(ctx.ok_string(std::str::from_utf8(&digits).unwrap_or("0")));
+            }
+
             Some(ctx.ok_string(&val.to_string()))
         }
 
@@ -837,6 +863,32 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             let val = ctx.arg_u64(0) as i64;
+            if ctx.args.len() > 2 {
+                let radix = ctx.arg_i32(2);
+                if !(2..=36).contains(&radix) {
+                    return Some(ctx.ok_string(&val.to_string()));
+                }
+
+                let mut magnitude = val.unsigned_abs();
+                let mut digits = Vec::new();
+                if magnitude == 0 {
+                    digits.push(b'0');
+                }
+
+                while magnitude > 0 {
+                    let digit = (magnitude % radix as u64) as u8;
+                    digits.push(if digit < 10 { b'0' + digit } else { b'a' + digit - 10 });
+                    magnitude /= radix as u64;
+                }
+
+                if val < 0 {
+                    digits.push(b'-');
+                }
+
+                digits.reverse();
+                return Some(ctx.ok_string(std::str::from_utf8(&digits).unwrap_or("0")));
+            }
+
             Some(ctx.ok_string(&val.to_string()))
         }
 
@@ -1259,6 +1311,199 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let id = ctx.vm.heap.alloc_string(&float_to_hex_string(v));
 
             Some(ctx.ok_val(id as u64))
+        }
+
+        ("java/lang/Character", "codePointAt")
+        | ("java/lang/Character", "codePointBefore")
+        | ("java/lang/Character", "codePointCount")
+        | ("java/lang/Character", "offsetByCodePoints") => {
+            let units: Vec<u16> = if ctx.sig.map_or(false, |sig| sig.contains("[C")) {
+                match ctx.vm.heap.get(ctx.arg(0)) {
+                    Some(DalvikObject::Array { data: crate::vm::ArrayData::Char(chars), .. }) => chars.clone(),
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                }
+            } else {
+                match ctx.vm.heap.get_string(ctx.arg(0)) {
+                    Some(text) => text.encode_utf16().collect(),
+                    None => {
+                        if ctx.arg(0) == 0 {
+                            return Some(Err("java.lang.NullPointerException".to_string()));
+                        }
+
+                        match crate::interp::invoke_instance_method(ctx.vm, ctx.arg(0), "toString", &[]) {
+                            Ok(text_id) => ctx.vm.heap.get_string(text_id as u32).map(|text| text.encode_utf16().collect()).unwrap_or_default(),
+                            Err(e) => return Some(Err(e)),
+                        }
+                    }
+                }
+            };
+
+            let code_point_at = |index: usize| -> u32 {
+                let high = units[index] as u32;
+                if (0xD800..0xDC00).contains(&high) && index + 1 < units.len() {
+                    let low = units[index + 1] as u32;
+                    if (0xDC00..0xE000).contains(&low) {
+                        return ((high - 0xD800) << 10) + (low - 0xDC00) + 0x10000;
+                    }
+                }
+
+                high
+            };
+
+            let result = match ctx.method {
+                "codePointAt" => {
+                    let index = ctx.arg_i32(1);
+                    if index < 0 || index as usize >= units.len() {
+                        return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+                    }
+
+                    code_point_at(index as usize) as i32
+                }
+                "codePointBefore" => {
+                    let index = ctx.arg_i32(1);
+                    if index <= 0 || index as usize > units.len() {
+                        return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+                    }
+
+                    let mut start = index as usize - 1;
+                    if start > 0 {
+                        let low = units[start] as u32;
+                        let high = units[start - 1] as u32;
+                        if (0xDC00..0xE000).contains(&low) && (0xD800..0xDC00).contains(&high) {
+                            start -= 1;
+                        }
+                    }
+
+                    code_point_at(start) as i32
+                }
+                "codePointCount" => {
+                    let begin = ctx.arg_i32(1);
+                    let end = ctx.arg_i32(2);
+                    if begin < 0 || end > units.len() as i32 || begin > end {
+                        return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+                    }
+
+                    let mut count = 0i32;
+                    let mut index = begin as usize;
+                    while index < end as usize {
+                        let high = units[index] as u32;
+                        index += if (0xD800..0xDC00).contains(&high)
+                            && index + 1 < end as usize
+                            && (0xDC00..0xE000).contains(&(units[index + 1] as u32))
+                        {
+                            2
+                        } else {
+                            1
+                        };
+                        count += 1;
+                    }
+
+                    count
+                }
+                _ => {
+                    let index = ctx.arg_i32(1);
+                    let offset = ctx.arg_i32(2);
+                    if index < 0 || index as usize > units.len() {
+                        return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+                    }
+
+                    let mut position = index as usize;
+                    let mut remaining = offset;
+                    while remaining > 0 {
+                        if position >= units.len() {
+                            return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+                        }
+
+                        let high = units[position] as u32;
+                        position += if (0xD800..0xDC00).contains(&high)
+                            && position + 1 < units.len()
+                            && (0xDC00..0xE000).contains(&(units[position + 1] as u32))
+                        {
+                            2
+                        } else {
+                            1
+                        };
+                        remaining -= 1;
+                    }
+
+                    while remaining < 0 {
+                        if position == 0 {
+                            return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+                        }
+
+                        position -= 1;
+                        if position > 0 {
+                            let low = units[position] as u32;
+                            let high = units[position - 1] as u32;
+                            if (0xDC00..0xE000).contains(&low) && (0xD800..0xDC00).contains(&high) {
+                                position -= 1;
+                            }
+                        }
+
+                        remaining += 1;
+                    }
+
+                    position as i32
+                }
+            };
+
+            Some(ctx.ok_val(result as u32 as u64))
+        }
+
+        ("java/lang/Character", "toChars") => {
+            let code_point = ctx.arg(0);
+            let chars: Vec<u16> = match char::from_u32(code_point) {
+                Some(c) => {
+                    let mut buffer = [0u16; 2];
+                    c.encode_utf16(&mut buffer).to_vec()
+                }
+                None => return Some(Err("java.lang.IllegalArgumentException".to_string())),
+            };
+
+            if ctx.args.len() > 1 {
+                let array_id = ctx.arg(1);
+                let offset = ctx.arg_i32(2);
+                if offset < 0 {
+                    return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+                }
+
+                match ctx.vm.heap.get_mut(array_id) {
+                    Some(DalvikObject::Array { data: crate::vm::ArrayData::Char(target), .. }) => {
+                        if offset as usize + chars.len() > target.len() {
+                            return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+                        }
+
+                        target[offset as usize..offset as usize + chars.len()].copy_from_slice(&chars);
+                    }
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                }
+
+                return Some(ctx.ok_val(chars.len() as u64));
+            }
+
+            let id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("[C"),
+                data: crate::vm::ArrayData::Char(chars),
+            });
+
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/lang/Character", "isHighSurrogate")
+        | ("java/lang/Character", "isLowSurrogate")
+        | ("java/lang/Character", "isSurrogate")
+        | ("java/lang/Character", "isSupplementaryCodePoint")
+        | ("java/lang/Character", "isValidCodePoint") => {
+            let value = ctx.arg(0);
+            let result = match ctx.method {
+                "isHighSurrogate" => (0xD800..0xDC00).contains(&value),
+                "isLowSurrogate" => (0xDC00..0xE000).contains(&value),
+                "isSurrogate" => (0xD800..0xE000).contains(&value),
+                "isSupplementaryCodePoint" => (0x10000..=0x10FFFF).contains(&value),
+                _ => value <= 0x10FFFF,
+            };
+
+            Some(ctx.ok_bool(result))
         }
 
         ("java/lang/Character", "valueOf") => {

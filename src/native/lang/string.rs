@@ -1,7 +1,7 @@
 use crate::native::common::{clean_class_name, format_arg, to_i8_vec};
 use crate::native::context::NativeContext;
 use crate::native::direct::{check_receiver, BUILDER_RECEIVERS};
-use crate::vm::{ArrayData, DalvikObject, Vm};
+use crate::vm::{ArrayData, DalvikObject, NativeResource, Vm};
 
 #[derive(Clone)]
 enum FmtArg {
@@ -1021,6 +1021,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let len = builder_units(ctx, this_id).len();
 
             Some(ctx.ok_val(len as u64))
+        }
+
+        ("java/lang/StringBuilder", "isEmpty") | ("java/lang/StringBuffer", "isEmpty") | ("java/lang/CharSequence", "isEmpty") => {
+            let this_id = ctx.arg(0);
+            let empty = builder_units(ctx, this_id).is_empty();
+
+            Some(ctx.ok_val(empty as u64))
         }
 
         ("java/lang/StringBuilder", "getChars") | ("java/lang/StringBuffer", "getChars") => {
@@ -2188,15 +2195,60 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(eq))
         }
 
-        ("java/lang/String", "compareTo") => {
+        ("java/lang/String", "compareTo") | ("java/lang/String", "compareToIgnoreCase") => {
             let a_id = ctx.arg(0);
             let b_id = ctx.arg(1);
+            if b_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
             let cmp = match (ctx.vm.heap.get_string(a_id), ctx.vm.heap.get_string(b_id)) {
-                (Some(a), Some(b)) => a.cmp(b) as i32,
+                (Some(a), Some(b)) => {
+                    let ignore_case = ctx.method == "compareToIgnoreCase";
+                    let a_units: Vec<u16> = a.encode_utf16().collect();
+                    let b_units: Vec<u16> = b.encode_utf16().collect();
+                    let mut result = 0i32;
+                    for i in 0..a_units.len().min(b_units.len()) {
+                        let mut x = a_units[i];
+                        let mut y = b_units[i];
+                        if x != y && ignore_case {
+                            x = char::from_u32(x as u32).map(|c| c.to_uppercase().next().unwrap_or(c) as u16).unwrap_or(x);
+                            y = char::from_u32(y as u32).map(|c| c.to_uppercase().next().unwrap_or(c) as u16).unwrap_or(y);
+                            if x != y {
+                                x = char::from_u32(x as u32).map(|c| c.to_lowercase().next().unwrap_or(c) as u16).unwrap_or(x);
+                                y = char::from_u32(y as u32).map(|c| c.to_lowercase().next().unwrap_or(c) as u16).unwrap_or(y);
+                            }
+                        }
+
+                        if x != y {
+                            result = x as i32 - y as i32;
+                            break;
+                        }
+                    }
+
+                    if result == 0 {
+                        result = a_units.len() as i32 - b_units.len() as i32;
+                    }
+
+                    result
+                }
                 _ => 0,
             };
 
             Some(ctx.ok_val(cmp as u32 as u64))
+        }
+
+        ("java/lang/String", "chars") | ("java/lang/String", "codePoints") => {
+            let this_id = ctx.arg(0);
+            let text = ctx.vm.heap.get_string(this_id).unwrap_or("").to_string();
+            let vals: Vec<u32> = if ctx.method == "chars" {
+                text.encode_utf16().map(|unit| unit as u32).collect()
+            } else {
+                text.chars().map(|c| c as u32).collect()
+            };
+
+            let id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::IntStream(vals)));
+            Some(Ok(Some(id as u64)))
         }
 
         ("java/lang/String", "matches") => {

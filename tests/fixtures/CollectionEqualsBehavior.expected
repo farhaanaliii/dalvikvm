@@ -1,0 +1,8 @@
+listEq=true true true
+listHash=true true
+unmodifiableEq=true
+setEq=true
+mapEq=true
+deepHash=159
+deepEq=true
+objectsDeepEq=true

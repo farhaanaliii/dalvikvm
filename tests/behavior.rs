@@ -297,3 +297,53 @@ fn collectors_to_collection_behavior() {
 fn concurrent_skip_list_set_behavior() {
     check("ConcurrentSkipListSetBehavior");
 }
+
+#[test]
+fn buffer_and_stream_behavior() {
+    check("BufferAndStreamBehavior");
+}
+
+#[test]
+fn collection_equals_behavior() {
+    check("CollectionEqualsBehavior");
+}
+
+#[test]
+fn concurrent_future_behavior() {
+    check("ConcurrentFutureBehavior");
+}
+
+#[test]
+fn descending_iterator_behavior() {
+    check("DescendingIteratorBehavior");
+}
+
+#[test]
+fn files_path_behavior() {
+    check("FilesPathBehavior");
+}
+
+#[test]
+fn identity_set_from_map_behavior() {
+    check("IdentitySetFromMapBehavior");
+}
+
+#[test]
+fn interface_default_behavior() {
+    check("InterfaceDefaultBehavior");
+}
+
+#[test]
+fn navigable_collections_behavior() {
+    check("NavigableCollectionsBehavior");
+}
+
+#[test]
+fn string_character_behavior() {
+    check("StringCharacterBehavior");
+}
+
+#[test]
+fn iterable_for_each_behavior() {
+    check("IterableForEachBehavior");
+}

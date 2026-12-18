@@ -3,6 +3,10 @@ public class ExceptionsBehavior {
         MyError(String msg) { super(msg); }
         MyError(String msg, Throwable cause) { super(msg, cause); }
     }
+    static class Zq extends RuntimeException {
+        final int code;
+        Zq(int code, Throwable cause) { super("zq", cause); this.code = code; }
+    }
     static class Res implements AutoCloseable {
         String name;
         Res(String n) { name = n; System.out.println("open " + name); }
@@ -50,6 +54,18 @@ public class ExceptionsBehavior {
         catch (ArrayIndexOutOfBoundsException e) { System.out.println("aget-oob: " + e.getClass().getSimpleName()); }
         try { int[] arr = { 10, 20 }; System.out.println("aget-neg: " + arr[-1]); }
         catch (ArrayIndexOutOfBoundsException e) { System.out.println("aget-neg-oob: " + e.getClass().getSimpleName()); }
+        try { throw new MyError("runtime-catch"); }
+        catch (RuntimeException e) { System.out.println("runtime-catch: " + e.getMessage()); }
+        try { throw new Zq(7, new Zq(3, null)); }
+        catch (RuntimeException e) {
+            Zq z = (Zq) e;
+            System.out.println("zq code=" + z.code + " causeCode=" + ((Zq) z.getCause()).code);
+        }
+        try {
+            java.util.Arrays.asList(1, 2, 3).forEach(x -> { throw new Zq(9, null); });
+        } catch (Zq e) { System.out.println("callback-preserve code=" + e.code); }
+        try { RuntimeException nothing = null; throw nothing; }
+        catch (NullPointerException e) { System.out.println("throw-null npe"); }
         System.out.println("done");
     }
 }

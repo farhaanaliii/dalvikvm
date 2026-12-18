@@ -1518,6 +1518,60 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(id as u64)))
         }
 
+        (c, "readNBytes") if c.ends_with("InputStream") => {
+            let this_id = ctx.this();
+            if is_unsupported_stream_class(c) || is_unsupported_stream_class(&clean_class_name(ctx.vm, this_id)) {
+                return Some(Err(unsupported_stream_error(c)));
+            }
+
+            if ctx.sig_has_param("[B") || (ctx.sig.is_none() && ctx.args.len() >= 4) {
+                let dst_id = ctx.arg(1);
+                let dst_total = match ctx.vm.heap.get(dst_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                };
+
+                let (off, len) = match check_stream_range(ctx.arg(2), ctx.arg(3), dst_total) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+
+                let mut count = 0usize;
+                while count < len {
+                    match read_stream_byte(ctx.vm, this_id) {
+                        Ok(Some(b)) if b >= 0 => {
+                            if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = ctx.vm.heap.get_mut(dst_id) {
+                                dst[off + count] = b as i8;
+                            }
+
+                            count += 1;
+                        }
+                        Ok(_) => break,
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+
+                return Some(Ok(Some(count as u64)));
+            }
+
+            let len = ctx.arg_i32(1);
+            if len < 0 {
+                return Some(Err("java.lang.IllegalArgumentException: len < 0".to_string()));
+            }
+
+            let mut bytes: Vec<i8> = Vec::new();
+            while bytes.len() < len as usize {
+                match read_stream_byte(ctx.vm, this_id) {
+                    Ok(Some(b)) if b >= 0 => bytes.push(b as i8),
+                    Ok(_) => break,
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+
+            let id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("B"), data: ArrayData::Byte(bytes) });
+            Some(Ok(Some(id as u64)))
+        }
+
         (c, "available") if c.ends_with("InputStream") => {
             let this_id = ctx.this();
             Some(available_stream(ctx.vm, this_id).map(Some))

@@ -1,0 +1,5 @@
+identitySize=2 backing=2
+identityContains=true true
+afterRemove=1 backing=1
+afterBackingPut=2 true
+bits={0, 2, 5}

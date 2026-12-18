@@ -927,13 +927,29 @@ impl InstanceFields {
             name_slots.insert(Box::from("lastret"), 2);
             name_slots.insert(Box::from("_delegate_iter"), 3);
             name_slots.insert(Box::from("_unmodifiable"), 4);
+            name_slots.insert(Box::from("_descending"), 5);
 
-            FieldLayout::new(name_slots, 0, 5)
+            FieldLayout::new(name_slots, 0, 6)
         })
     }
 
     pub fn iterator(target: u32, cursor: u32, delegate: u32, unmodifiable: bool) -> Self {
-        Self { declared: DeclaredSlots::Inline { buf: [target, cursor, u32::MAX, delegate, unmodifiable as u32, 0, 0], len: 5 }, extra: ExtraFields::Empty, layout: Some(Self::iterator_layout()), coll: None }
+        Self { declared: DeclaredSlots::Inline { buf: [target, cursor, u32::MAX, delegate, unmodifiable as u32, 0, 0], len: 6 }, extra: ExtraFields::Empty, layout: Some(Self::iterator_layout()), coll: None }
+    }
+
+    pub fn iterator_descending(target: u32, cursor: u32, unmodifiable: bool) -> Self {
+        Self { declared: DeclaredSlots::Inline { buf: [target, cursor, u32::MAX, 0, unmodifiable as u32, 1, 0], len: 6 }, extra: ExtraFields::Empty, layout: Some(Self::iterator_layout()), coll: None }
+    }
+
+    #[inline(always)]
+    pub fn iterator_is_descending(&self) -> bool {
+        if let Some(layout) = self.layout {
+            if std::ptr::eq(layout, Self::iterator_layout()) {
+                return self.declared.get_slot(5).unwrap_or(0) != 0;
+            }
+        }
+
+        self.get("_descending").copied().unwrap_or(0) != 0
     }
 
     #[inline(always)]
@@ -2827,12 +2843,20 @@ impl CollState {
 impl CollState {
     #[inline(always)]
     fn set_hash_elem(&self, vm: &mut Vm, elem: u32) -> u32 {
-        vm.key_hash(elem)
+        if self.is_identity {
+            (elem as u64).wrapping_mul(0x9E3779B9) as u32
+        } else {
+            vm.key_hash(elem)
+        }
     }
 
     #[inline(always)]
     fn set_elems_equal(&self, vm: &mut Vm, a: u32, b: u32) -> bool {
-        vm.key_equals(a, b)
+        if self.is_identity {
+            a == b
+        } else {
+            vm.key_equals(a, b)
+        }
     }
 
     fn set_compare_elems(&self, vm: &mut Vm, a: u32, b: u32) -> i32 {
@@ -3416,6 +3440,7 @@ pub struct Vm {
     pub requested_exit_code: Option<i32>,
     pub pending_oom: bool,
     pub(crate) gc_suppress: usize,
+    pub(crate) callback_gc_counter: u32,
     pub(crate) gc_mark_buf: Vec<bool>,
     pub(crate) gc_stack_buf: Vec<ObjectId>,
 }
@@ -3836,6 +3861,7 @@ impl Vm {
                 let mut f = InstanceFields::default();
                 f.coll = Some(Box::new(CollState { kind: CollKind::List, ..CollState::default() }));
                 f.insert("_unmodifiable".to_string(), 1);
+                f.insert("_empty".to_string(), 1);
 
                 f
             },
@@ -3849,6 +3875,7 @@ impl Vm {
                 let mut f = InstanceFields::default();
                 f.coll = Some(Box::new(CollState { kind: CollKind::Set, ..CollState::default() }));
                 f.insert("_unmodifiable".to_string(), 1);
+                f.insert("_empty".to_string(), 1);
 
                 f
             },
@@ -3862,6 +3889,7 @@ impl Vm {
                 let mut f = InstanceFields::default();
                 f.coll = Some(Box::new(CollState { kind: CollKind::Map, ..CollState::default() }));
                 f.insert("_unmodifiable".to_string(), 1);
+                f.insert("_empty".to_string(), 1);
 
                 f
             },
@@ -4136,6 +4164,7 @@ impl Vm {
             requested_exit_code: None,
             pending_oom: false,
             gc_suppress: 0,
+            callback_gc_counter: 1024,
             gc_mark_buf: Vec::new(),
             gc_stack_buf: Vec::new(),
         }
@@ -5107,17 +5136,16 @@ impl Vm {
                             push!(child, &mut stack, &mut marked);
                         }
 
-                        if weak_referent != 0 {
-                            let referent_slot = fields.layout.as_ref().and_then(|layout| layout.name_slots.get("java/lang/ref/referent").copied()).map(|slot| slot as usize);
-                            for (slot, &child) in fields.declared.iter().enumerate() {
-                                if Some(slot) != referent_slot {
-                                    push!(child, &mut stack, &mut marked);
-                                }
-                            }
+                        let referent_slot = if weak_referent != 0 {
+                            fields.layout.as_ref().and_then(|layout| layout.name_slots.get("java/lang/ref/referent").copied()).map(|slot| slot as usize)
                         } else {
-                            for &child in &*fields.declared {
-                                push!(child, &mut stack, &mut marked);
+                            None
+                        };
+                        for (slot, &child) in fields.declared.iter().enumerate() {
+                            if Some(slot) == referent_slot {
+                                continue;
                             }
+                            push!(child, &mut stack, &mut marked);
                         }
 
                         if let Some(coll) = &fields.coll {
@@ -5361,7 +5389,7 @@ impl Vm {
             found
         };
 
-        if class_name.contains("TreeMap") {
+        if class_name.contains("TreeMap") || class_name.contains("ConcurrentSkipListMap") {
             coll.sorted = true;
             if comparator != 0 {
                 coll.comparator = comparator;
@@ -5416,14 +5444,23 @@ impl Vm {
             }
         }
 
-        let (class_name, comparator) = match self.heap.get(id) {
-            Some(DalvikObject::Instance { class_name, fields }) => (*class_name, fields.get("comparator").copied().unwrap_or(0)),
+        let (class_name, comparator, identity_set, sorted_set) = match self.heap.get(id) {
+            Some(DalvikObject::Instance { class_name, fields }) => (
+                *class_name,
+                fields.get("comparator").copied().unwrap_or(0),
+                fields.get("_identity_set").copied().unwrap_or(0) != 0,
+                fields.get("_sorted_set").copied().unwrap_or(0) != 0,
+            ),
             _ => return,
         };
 
         let needs_hashes = self.heap.coll(id).map_or(true, |c| c.entry_hashes.len() != c.elems.len());
         let mut coll = self.take_coll(id, CollKind::Set);
-        if class_name.contains("TreeSet") || class_name.contains("ConcurrentSkipListSet") {
+        if identity_set {
+            coll.is_identity = true;
+        }
+
+        if sorted_set || class_name.contains("TreeSet") || class_name.contains("ConcurrentSkipListSet") {
             coll.sorted = true;
             if comparator != 0 {
                 coll.comparator = comparator;
@@ -5580,7 +5617,7 @@ impl Vm {
             };
         }
 
-        crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u32 as i32).unwrap_or(0)
+crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u32 as i32).unwrap_or(0)
     }
 
     pub fn key_hash(&mut self, key: ObjectId) -> u32 {
@@ -6857,11 +6894,82 @@ impl Vm {
             Cow::Owned(format!("L{};", class_name.replace('.', "/")))
         };
 
-        let mut queue = vec![curr_desc];
-        let mut queue_idx = 0;
+        // Java method resolution: a concrete method anywhere in the
+        // class hierarchy wins over an interface default method, so
+        // walk the superclass chain first and only then search
+        // interfaces. A breadth-first mix of both finds an interface
+        // default declared on a subclass before a concrete superclass
+        // method, which can dispatch in a cycle when the default
+        // delegates to the superclass method.
         let mut visited: Vec<Cow<str>> = Vec::new();
         let mut fallback = None;
+        let mut interfaces: Vec<Cow<str>> = Vec::new();
+        let mut start_is_interface = false;
+        let mut curr = Some(curr_desc);
 
+        while let Some(desc) = curr.take() {
+            if visited.iter().any(|seen| seen.as_ref() == desc.as_ref()) {
+                break;
+            }
+
+            let is_start = visited.is_empty();
+            visited.push(desc.clone());
+            for dex in &self.dex_files {
+                if let Some(def) = dex.find_class(desc.as_ref()) {
+                    if is_start {
+                        start_is_interface = def.access_flags & 0x0200 != 0;
+                    }
+
+                    for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
+                        if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
+                            if name == method_name {
+                                if let Some(target_sig) = signature {
+                                    if let Some(cand_sig) = dex.get_proto_signature(proto) {
+                                        if cand_sig != target_sig {
+                                            continue;
+                                        }
+                                    }
+                                }
+
+                                if m.code.is_some() {
+                                    return Some((Arc::clone(dex), m.clone(), proto.clone()));
+                                } else if fallback.is_none() {
+                                    fallback = Some((Arc::clone(dex), m.clone(), proto.clone()));
+                                }
+                            }
+                        }
+                    }
+
+                    for &iface_idx in &def.interfaces {
+                        if let Some(iface_name) = dex.get_type_name(iface_idx as u32) {
+                            interfaces.push(Cow::Borrowed(iface_name));
+                        }
+                    }
+
+                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
+                        if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                            if super_name != "Ljava/lang/Object;" {
+                                curr = Some(Cow::Borrowed(super_name));
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+
+        if fallback.is_some() && !start_is_interface {
+            return fallback;
+        }
+
+        // Interface defaults resolve to the maximally specific
+        // superinterface declaration: a default in a subinterface
+        // overrides the same default in its superinterface, even when
+        // the superinterface is reached first through a superclass.
+        // Collect every candidate first, then drop overridden ones.
+        let mut candidates: Vec<(String, Arc<DexFile>, crate::dex::EncodedMethod, ProtoId)> = Vec::new();
+        let mut queue = interfaces;
+        let mut queue_idx = 0;
         while queue_idx < queue.len() {
             let desc = queue[queue_idx].clone();
             queue_idx += 1;
@@ -6883,19 +6991,7 @@ impl Vm {
                                     }
                                 }
 
-                                if m.code.is_some() {
-                                    return Some((Arc::clone(dex), m.clone(), proto.clone()));
-                                } else if fallback.is_none() {
-                                    fallback = Some((Arc::clone(dex), m.clone(), proto.clone()));
-                                }
-                            }
-                        }
-                    }
-
-                    if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
-                        if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
-                            if super_name != "Ljava/lang/Object;" {
-                                queue.push(Cow::Borrowed(super_name));
+                                candidates.push((desc.as_ref().to_string(), Arc::clone(dex), m.clone(), proto.clone()));
                             }
                         }
                     }
@@ -6906,6 +7002,58 @@ impl Vm {
                         }
                     }
                     break;
+                }
+            }
+        }
+
+        if !candidates.is_empty() {
+            let is_subinterface = |sub: &str, sup: &str| -> bool {
+                if sub == sup {
+                    return false;
+                }
+
+                let mut seen: Vec<String> = Vec::new();
+                let mut stack: Vec<String> = vec![sub.to_string()];
+                while let Some(desc) = stack.pop() {
+                    if seen.contains(&desc) {
+                        continue;
+                    }
+
+                    seen.push(desc.clone());
+                    for dex in &self.dex_files {
+                        if let Some(def) = dex.find_class(&desc) {
+                            for &iface_idx in &def.interfaces {
+                                if let Some(iface_name) = dex.get_type_name(iface_idx as u32) {
+                                    if iface_name == sup {
+                                        return true;
+                                    }
+
+                                    stack.push(iface_name.to_string());
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+
+                false
+            };
+
+            let maximal: Vec<usize> = candidates.iter().enumerate().filter(|(_, cand)| {
+                !candidates.iter().any(|other| is_subinterface(&other.0, &cand.0))
+            }).map(|(i, _)| i).collect();
+
+            for &i in &maximal {
+                let (_, dex, m, proto) = &candidates[i];
+                if m.code.is_some() {
+                    return Some((Arc::clone(dex), m.clone(), proto.clone()));
+                }
+            }
+
+            if fallback.is_none() {
+                if let Some(&i) = maximal.first() {
+                    let (_, dex, m, proto) = &candidates[i];
+                    fallback = Some((Arc::clone(dex), m.clone(), proto.clone()));
                 }
             }
         }
@@ -7077,6 +7225,94 @@ impl Vm {
             let res = ResolvedMethodTarget::Native(intern_class_name(target_class));
             cache_insert!(res.clone());
             return res;
+        }
+
+        // A dex receiver can inherit a native interface default method
+        // (Iterable.forEach and friends) while the call site names the
+        // receiver class, not the interface. Without this scan the
+        // superclass walk below resolves such calls to Object, which
+        // has no such method. Only defaults with a native arm are
+        // listed, each with its exact signature.
+        if is_static != Some(true) {
+            const NATIVE_INTERFACE_DEFAULTS: &[(&str, &str, &str)] = &[
+                ("java/lang/Iterable", "forEach", "(Ljava/util/function/Consumer;)V"),
+                ("java/util/Collection", "forEach", "(Ljava/util/function/Consumer;)V"),
+                ("java/util/Collection", "removeIf", "(Ljava/util/function/Predicate;)Z"),
+                ("java/util/Collection", "stream", "()Ljava/util/stream/Stream;"),
+                ("java/util/Collection", "parallelStream", "()Ljava/util/stream/Stream;"),
+                ("java/util/List", "forEach", "(Ljava/util/function/Consumer;)V"),
+                ("java/util/List", "sort", "(Ljava/util/Comparator;)V"),
+                ("java/util/Map", "forEach", "(Ljava/util/function/BiConsumer;)V"),
+                ("java/util/Map", "getOrDefault", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
+                ("java/util/Map", "putIfAbsent", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
+                ("java/util/Map", "computeIfAbsent", "(Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;"),
+                ("java/util/Map", "computeIfPresent", "(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;"),
+                ("java/util/Map", "merge", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;"),
+                ("java/util/Map", "replaceAll", "(Ljava/util/function/BiFunction;)V"),
+                ("java/util/Iterator", "forEachRemaining", "(Ljava/util/function/Consumer;)V"),
+                ("java/util/Comparator", "thenComparing", "(Ljava/util/Comparator;)Ljava/util/Comparator;"),
+            ];
+
+            let mut iface_queue: Vec<String> = Vec::new();
+            let mut class_queue: Vec<String> = vec![class_name.to_string()];
+            let mut seen_classes: Vec<String> = Vec::new();
+
+            while let Some(desc) = class_queue.pop() {
+                if seen_classes.contains(&desc) {
+                    continue;
+                }
+
+                seen_classes.push(desc.clone());
+                for dex in &self.dex_files {
+                    if let Some(def) = dex.find_class(&desc) {
+                        for &iface_idx in &def.interfaces {
+                            if let Some(iface_name) = dex.get_type_name(iface_idx as u32) {
+                                iface_queue.push(iface_name.to_string());
+                            }
+                        }
+
+                        if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
+                            if let Some(super_name) = dex.get_type_name(def.superclass_idx) {
+                                class_queue.push(super_name.to_string());
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+
+            let mut seen_ifaces: Vec<String> = Vec::new();
+            let mut iface_idx = 0;
+            while iface_idx < iface_queue.len() {
+                let desc = iface_queue[iface_idx].clone();
+                iface_idx += 1;
+                if seen_ifaces.contains(&desc) {
+                    continue;
+                }
+
+                seen_ifaces.push(desc.clone());
+                let clean = crate::native::common::clean_class_name(&desc).to_string();
+                if NATIVE_INTERFACE_DEFAULTS.iter().any(|(iface, name, sig)| *iface == clean && *name == method_name && signature.map_or(true, |s| s == *sig)) {
+                    let res = ResolvedMethodTarget::Native(intern_class_name(&desc));
+                    cache_insert!(res.clone());
+                    return res;
+                }
+
+                for dex in &self.dex_files {
+                    if let Some(def) = dex.find_class(&desc) {
+                        for &parent_idx in &def.interfaces {
+                            if let Some(parent_name) = dex.get_type_name(parent_idx as u32) {
+                                iface_queue.push(parent_name.to_string());
+                            }
+                        }
+                        break;
+                    }
+                }
+
+                for parent in crate::native::common::native_parents(&clean) {
+                    iface_queue.push(format!("L{};", parent));
+                }
+            }
         }
 
         use std::borrow::Cow;
@@ -7349,7 +7585,8 @@ impl Vm {
                     name_slots.insert(Box::from(slot_name.as_ref()), slot as u32);
                 }
             }
-            self.class_layouts.insert(name.clone(), Box::leak(Box::new(FieldLayout::new(name_slots, intern_class_id(&name), total_slots))));
+            let layout = FieldLayout::new(name_slots, intern_class_id(&name), total_slots);
+            self.class_layouts.insert(name.clone(), Box::leak(Box::new(layout)));
             self.class_field_layouts.insert(name.clone(), slot_map);
             self.class_slot_names.insert(name.clone(), slot_names);
             self.class_instance_field_counts.insert(name, total_slots);

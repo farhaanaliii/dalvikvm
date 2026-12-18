@@ -1,0 +1,8 @@
+radix=ff 11111111 10
+compare=-2 -2 0
+chars=294 3
+codePoint=128512 3
+offset=3
+toChars=2 55357 56832
+surrogate=true true true
+arraysCompare=-1 1

@@ -819,6 +819,62 @@ pub fn arrays_equal(vm: &Vm, a_id: u32, b_id: u32) -> bool {
     }
 }
 
+pub fn arrays_deep_equal(vm: &Vm, a_id: u32, b_id: u32) -> bool {
+    if a_id == b_id {
+        return true;
+    }
+
+    if a_id == 0 || b_id == 0 {
+        return false;
+    }
+
+    match (vm.heap.get(a_id), vm.heap.get(b_id)) {
+        (Some(DalvikObject::Array { data: ArrayData::Object(o1), .. }), Some(DalvikObject::Array { data: ArrayData::Object(o2), .. })) => {
+            o1.len() == o2.len() && o1.iter().zip(o2.iter()).all(|(&x, &y)| objects_deep_equal(vm, x, y))
+        }
+        _ => arrays_equal(vm, a_id, b_id),
+    }
+}
+
+pub fn objects_deep_equal(vm: &Vm, a: u32, b: u32) -> bool {
+    if a == b {
+        return true;
+    }
+
+    if a == 0 || b == 0 {
+        return false;
+    }
+
+    let a_is_array = matches!(vm.heap.get(a), Some(DalvikObject::Array { .. }));
+    let b_is_array = matches!(vm.heap.get(b), Some(DalvikObject::Array { .. }));
+    if a_is_array || b_is_array {
+        return a_is_array && b_is_array && arrays_deep_equal(vm, a, b);
+    }
+
+    objects_equal(vm, a, b)
+}
+
+pub fn object_deep_hash(vm: &Vm, id: u32) -> u32 {
+    if id == 0 {
+        return 0;
+    }
+
+    match vm.heap.get(id) {
+        Some(DalvikObject::Array { data, .. }) => match data {
+            ArrayData::Byte(b) => b.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v as i32)) as u32,
+            ArrayData::Char(c) => c.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v as i32)) as u32,
+            ArrayData::Short(s) => s.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v as i32)) as u32,
+            ArrayData::Int(i) => i.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v)) as u32,
+            ArrayData::Long(l) => l.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add((v ^ ((v as u64 >> 32) as i64)) as i32)) as u32,
+            ArrayData::Boolean(b) => b.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(if v != 0 { 1231 } else { 1237 })) as u32,
+            ArrayData::Float(f) => f.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v.to_bits() as i32)) as u32,
+            ArrayData::Double(d) => d.iter().fold(1i32, |r, &v| { let bits = v.to_bits(); r.wrapping_mul(31).wrapping_add((bits ^ (bits >> 32)) as i32) }) as u32,
+            ArrayData::Object(objs) => objs.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(object_deep_hash(vm, v) as i32)) as u32,
+        },
+        _ => object_hash(vm, id),
+    }
+}
+
 pub fn objects_equal_heap(heap: &Heap, a: u32, b: u32) -> bool {
     objects_equal_depth(heap, a, b, 0)
 }

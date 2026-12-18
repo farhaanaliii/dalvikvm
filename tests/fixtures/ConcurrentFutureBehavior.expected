@@ -1,0 +1,9 @@
+timeUnit=2000 180 2000
+semaphore=1 true 0
+semaphoreRelease=2
+queue=true true false a 1
+future=43 true
+futureError=7
+invokeAll=1 2
+invokeAny=5
+shutdown=true

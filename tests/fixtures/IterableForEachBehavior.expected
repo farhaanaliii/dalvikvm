@@ -1,0 +1,14 @@
+cursor=178,18,182,177,
+setClear=ok
+setRemove=false
+setRemoveAll=false
+setRetainAll=false
+setAdd=UnsupportedOperationException
+mapClear=ok
+mapRemove=null
+mapPut=UnsupportedOperationException
+listClear=ok
+listRemove=false
+listRemoveIndex=UnsupportedOperationException
+listAdd=UnsupportedOperationException
+unmodifiableClear=UnsupportedOperationException

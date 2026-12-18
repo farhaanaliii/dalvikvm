@@ -1,0 +1,8 @@
+shortOrder=[52, 18, 120, 86, 0, 0, 0, 0]
+byteOrder=LITTLE_ENDIAN BIG_ENDIAN
+readN=3 [1, 2, 3]
+readNInt=[4, 5]
+readNNegative=IllegalArgumentException
+charsetDecode=hello 5 e
+charsetEncode=[104, 105]
+decoder=hi

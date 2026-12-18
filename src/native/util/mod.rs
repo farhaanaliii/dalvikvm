@@ -25,6 +25,7 @@ const MAP_CLASSES: &[&str] = &[
     "java/util/HashMap",
     "java/util/LinkedHashMap",
     "java/util/TreeMap",
+    "java/util/concurrent/ConcurrentSkipListMap",
     "java/util/EnumMap",
     "java/util/IdentityHashMap",
     "java/util/WeakHashMap",
@@ -44,6 +45,10 @@ fn map_is_empty(ctx: &mut NativeContext) -> Result<Option<u64>, String> {
 
 fn map_clear(ctx: &mut NativeContext) -> Result<Option<u64>, String> {
     let this_id = ctx.this();
+    if is_empty_collection(ctx.vm, ctx.raw_this()) {
+        return Ok(None);
+    }
+
     if let Some(e) = check_modifiable(ctx) {
         return Err(e);
     }
@@ -244,6 +249,20 @@ fn is_dex_map_receiver(vm: &Vm, map_id: u32) -> bool {
     }
 }
 
+fn dex_map_get(vm: &mut Vm, map_id: u32, key_id: u32) -> Result<u32, String> {
+    Ok(invoke_instance_method(vm, map_id, "get", &[key_id])? as u32)
+}
+
+fn dex_map_put(vm: &mut Vm, map_id: u32, key_id: u32, val_id: u32) -> Result<(), String> {
+    invoke_instance_method(vm, map_id, "put", &[key_id, val_id])?;
+    Ok(())
+}
+
+fn dex_map_remove(vm: &mut Vm, map_id: u32, key_id: u32) -> Result<(), String> {
+    invoke_instance_method(vm, map_id, "remove", &[key_id])?;
+    Ok(())
+}
+
 fn dex_map_entries(vm: &mut Vm, map_id: u32) -> Result<Vec<(u32, u32)>, String> {
     let entry_set = invoke_instance_method(vm, map_id, "entrySet", &[])? as u32;
     if entry_set == 0 {
@@ -273,6 +292,37 @@ fn dex_map_entries(vm: &mut Vm, map_id: u32) -> Result<Vec<(u32, u32)>, String> 
     }
 
     Ok(entries)
+}
+
+fn dex_map_remove_entry(vm: &mut Vm, map_id: u32, key_id: u32) -> Result<u32, String> {
+    let entry_set = invoke_instance_method(vm, map_id, "entrySet", &[])? as u32;
+    if entry_set == 0 {
+        return Ok(0);
+    }
+
+    let iterator = invoke_instance_method(vm, entry_set, "iterator", &[])? as u32;
+    if iterator == 0 {
+        return Ok(0);
+    }
+
+    loop {
+        let has_next = invoke_instance_method(vm, iterator, "hasNext", &[])?;
+        if has_next == 0 {
+            return Ok(0);
+        }
+
+        let entry = invoke_instance_method(vm, iterator, "next", &[])? as u32;
+        if entry == 0 {
+            continue;
+        }
+
+        let key = invoke_instance_method(vm, entry, "getKey", &[])? as u32;
+        if key == key_id || objects_equal(vm, key, key_id) {
+            let value = invoke_instance_method(vm, entry, "getValue", &[])? as u32;
+            invoke_instance_method(vm, iterator, "remove", &[])?;
+            return Ok(value);
+        }
+    }
 }
 
 fn source_map_entries(vm: &mut Vm, source: u32) -> Result<Vec<(u32, u32)>, String> {
@@ -712,6 +762,13 @@ fn is_unmodifiable(vm: &Vm, id: u32) -> bool {
     }
 }
 
+fn is_empty_collection(vm: &Vm, id: u32) -> bool {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("_empty").copied().unwrap_or(0) != 0,
+        _ => false,
+    }
+}
+
 fn check_modifiable(ctx: &NativeContext) -> Option<String> {
     if is_unmodifiable(ctx.vm, ctx.raw_this()) || is_unmodifiable(ctx.vm, ctx.this()) {
         return Some("java.lang.UnsupportedOperationException".to_string());
@@ -734,6 +791,7 @@ fn has_dex_method(vm: &Vm, id: u32, name: &str) -> bool {
 
 fn get_collection_items(vm: &mut Vm, coll_id: u32) -> Vec<u32> {
     let coll_id = resolve_view(vm, coll_id);
+    map_view_sync(vm, coll_id);
     if let Some(elems) = vm.heap.coll_elems(coll_id) {
         return elems;
     }
@@ -1418,7 +1476,11 @@ fn write_manifest_line(out: &mut Vec<u8>, line: &str) {
 
 fn keyset_backing_map(vm: &Vm, this_id: u32) -> Option<u32> {
     match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { class_name, fields, .. }) if *class_name == "Ljava/util/concurrent/ConcurrentHashMap$KeySetView;" => fields.get("map_id").copied().filter(|&id| id != 0),
+        Some(DalvikObject::Instance { class_name, fields, .. })
+            if *class_name == "Ljava/util/concurrent/ConcurrentHashMap$KeySetView;" || fields.get("_set_from_map").copied().unwrap_or(0) != 0 =>
+        {
+            fields.get("map_id").copied().filter(|&id| id != 0)
+        }
         _ => None,
     }
 }
@@ -1466,23 +1528,99 @@ fn keyset_sync_from_map(vm: &mut Vm, this_id: u32) {
     }
 }
 
+fn map_view_sync(vm: &mut Vm, this_id: u32) {
+    let (map_id, kind) = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => {
+            let map_id = fields.get("map_id").copied().unwrap_or(0);
+            if map_id == 0 {
+                return;
+            }
+            if fields.get("_values_view").copied().unwrap_or(0) != 0 {
+                (map_id, 0)
+            } else if fields.get("_keyset_view").copied().unwrap_or(0) != 0 {
+                (map_id, 1)
+            } else if fields.get("_entryset_view").copied().unwrap_or(0) != 0 {
+                (map_id, 2)
+            } else {
+                return;
+            }
+        }
+        _ => return,
+    };
+
+    let pairs: Vec<(u32, u32)> = if is_dex_map_receiver(vm, map_id) {
+        match dex_map_entries(vm, map_id) {
+            Ok(entries) => entries,
+            Err(_) => return,
+        }
+    } else {
+        vm.ensure_map(map_id);
+        vm.heap.map_entries(map_id)
+    };
+
+    if kind == 0 {
+        let vals: Vec<u32> = pairs.iter().map(|&(_, v)| v).collect();
+        let current = vm.heap.coll(this_id).map(|c| c.elems.clone()).unwrap_or_default();
+        if current != vals {
+            vm.heap.coll_replace(this_id, &vals);
+        }
+        return;
+    }
+
+    if kind == 1 {
+        let keys: Vec<u32> = pairs.iter().map(|&(k, _)| k).collect();
+        let elems = vm.heap.coll(this_id).map(|c| c.elems.clone()).unwrap_or_default();
+        if keys.len() == elems.len() && keys.iter().all(|key| elems.contains(key)) {
+            return;
+        }
+        vm.set_clear(this_id);
+        for key in keys {
+            vm.set_add(this_id, key);
+        }
+        return;
+    }
+
+    let current: Vec<(u32, u32)> = vm.heap.coll(this_id).map(|c| c.elems.clone()).unwrap_or_default().iter().map(|&eid| match vm.heap.get(eid) {
+        Some(DalvikObject::Instance { fields, .. }) => {
+            let (k, v, _) = fields.entry_parts();
+            (k, v)
+        }
+        _ => (0, 0),
+    }).collect();
+    if current.len() == pairs.len() && current.iter().all(|pair| pairs.contains(pair)) {
+        return;
+    }
+    let mut entry_ids = Vec::with_capacity(pairs.len());
+    for (k, v) in pairs {
+        entry_ids.push(vm.heap.alloc(DalvikObject::Instance {
+            class_name: crate::vm::intern_class_name("Ljava/util/AbstractMap$SimpleEntry;"),
+            fields: crate::vm::InstanceFields::entry(k, v, map_id),
+        }));
+    }
+    vm.set_clear(this_id);
+    vm.set_extend_exact(this_id, &entry_ids);
+}
+
 pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
     if ctx.class == "java/util/concurrent/ConcurrentHashMap$KeySetView" && ctx.method == "getMap" {
         let this_id = ctx.raw_this();
         return Some(Ok(keyset_backing_map(ctx.vm, this_id).map(|id| id as u64)));
     }
 
-    if ctx.class == "java/util/concurrent/ConcurrentHashMap$KeySetView" && matches!(ctx.method, "contains" | "size" | "isEmpty" | "iterator" | "toArray" | "containsAll" | "forEach" | "stream" | "spliterator" | "equals" | "hashCode" | "toString") {
+    if matches!(ctx.method, "contains" | "size" | "isEmpty" | "iterator" | "toArray" | "containsAll" | "forEach" | "stream" | "spliterator" | "equals" | "hashCode" | "toString" | "remove" | "removeAll" | "retainAll" | "removeIf") {
         let this_id = ctx.raw_this();
-        keyset_sync_from_map(ctx.vm, this_id);
+        if keyset_backing_map(ctx.vm, this_id).is_some() {
+            keyset_sync_from_map(ctx.vm, this_id);
+        }
+        map_view_sync(ctx.vm, this_id);
     }
 
     let (class, may_view) = match ctx.class {
         "java/util/concurrent/ConcurrentHashMap$KeySetView" => ("java/util/Set", false),
-        "java/util/Collections$UnmodifiableList" | "java/util/Collections$SynchronizedList" => ("java/util/List", true),
-        "java/util/Collections$UnmodifiableSet" | "java/util/Collections$SynchronizedSet" => ("java/util/Set", true),
-        "java/util/Collections$UnmodifiableMap" | "java/util/Collections$SynchronizedMap" => ("java/util/Map", true),
-        "java/util/Collections$UnmodifiableCollection" | "java/util/Collections$SynchronizedCollection" => ("java/util/Collection", true),
+        "java/util/Collections$UnmodifiableList" | "java/util/Collections$SynchronizedList" | "java/util/Arrays$ArrayList" | "java/util/Collections$EmptyList" | "java/util/Collections$SingletonList" | "java/util/AbstractList$SubList" | "java/util/AbstractList$RandomAccessSubList" | "java/util/ImmutableCollections$List12" | "java/util/ImmutableCollections$ListN" | "java/util/ImmutableCollections$AbstractImmutableList" => ("java/util/List", true),
+        "java/util/Collections$UnmodifiableSet" | "java/util/Collections$SynchronizedSet" | "java/util/Collections$EmptySet" | "java/util/Collections$SingletonSet" | "java/util/ImmutableCollections$Set12" | "java/util/ImmutableCollections$SetN" | "java/util/ImmutableCollections$AbstractImmutableSet" => ("java/util/Set", true),
+        "java/util/Collections$UnmodifiableMap" | "java/util/Collections$SynchronizedMap" | "java/util/Collections$EmptyMap" | "java/util/Collections$SingletonMap" | "java/util/ImmutableCollections$Map1" | "java/util/ImmutableCollections$MapN" | "java/util/ImmutableCollections$AbstractImmutableMap" => ("java/util/Map", true),
+        "java/util/Collections$UnmodifiableCollection" | "java/util/Collections$SynchronizedCollection" | "java/util/Collections$EmptyCollection" | "java/util/AbstractCollection" => ("java/util/Collection", true),
         "java/util/Collections$UnmodifiableSortedSet" | "java/util/Collections$SynchronizedSortedSet" => ("java/util/SortedSet", true),
         "java/util/Collections$UnmodifiableNavigableSet" | "java/util/Collections$SynchronizedNavigableSet" => ("java/util/NavigableSet", true),
         "java/util/Collections$UnmodifiableSortedMap" | "java/util/Collections$SynchronizedSortedMap" => ("java/util/SortedMap", true),
@@ -3322,7 +3460,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
         }
 
-        ("java/util/TreeMap", "<init>") => {
+        ("java/util/TreeMap", "<init>") | ("java/util/concurrent/ConcurrentSkipListMap", "<init>") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.set_coll_len((0) as usize);
@@ -3373,7 +3511,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(None))
         }
 
-        ("java/util/TreeMap", "firstKey") | ("java/util/TreeMap", "lastKey") => {
+        ("java/util/TreeMap", "firstKey") | ("java/util/TreeMap", "lastKey") | ("java/util/concurrent/ConcurrentSkipListMap", "firstKey") | ("java/util/concurrent/ConcurrentSkipListMap", "lastKey") => {
             let this_id = ctx.this();
             ctx.vm.ensure_map(this_id);
             let key = ctx.vm.heap.coll(this_id).and_then(|c| {
@@ -3387,7 +3525,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(key.map(|k| k as u64)))
         }
 
-        ("java/util/TreeMap", "firstEntry") | ("java/util/TreeMap", "lastEntry") => {
+        ("java/util/TreeMap", "firstEntry") | ("java/util/TreeMap", "lastEntry") | ("java/util/concurrent/ConcurrentSkipListMap", "firstEntry") | ("java/util/concurrent/ConcurrentSkipListMap", "lastEntry") => {
             let this_id = ctx.this();
             ctx.vm.ensure_map(this_id);
             let pairs = ctx.vm.heap.map_entries(this_id);
@@ -3412,6 +3550,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/HashMap", "put")
         | ("java/util/LinkedHashMap", "put")
         | ("java/util/TreeMap", "put")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "put")
         | ("java/util/EnumMap", "put")
         | ("java/util/IdentityHashMap", "put")
         | ("java/util/WeakHashMap", "put")
@@ -3439,6 +3578,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/HashMap", "get")
         | ("java/util/LinkedHashMap", "get")
         | ("java/util/TreeMap", "get")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "get")
         | ("java/util/EnumMap", "get")
         | ("java/util/IdentityHashMap", "get")
         | ("java/util/WeakHashMap", "get")
@@ -3471,6 +3611,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/HashMap", "getOrDefault")
         | ("java/util/LinkedHashMap", "getOrDefault")
         | ("java/util/TreeMap", "getOrDefault")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "getOrDefault")
         | ("java/util/EnumMap", "getOrDefault")
         | ("java/util/IdentityHashMap", "getOrDefault")
         | ("java/util/WeakHashMap", "getOrDefault")
@@ -3579,6 +3720,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/HashMap", "containsKey")
         | ("java/util/LinkedHashMap", "containsKey")
         | ("java/util/TreeMap", "containsKey")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "containsKey")
         | ("java/util/EnumMap", "containsKey")
         | ("java/util/IdentityHashMap", "containsKey")
         | ("java/util/WeakHashMap", "containsKey")
@@ -3601,6 +3743,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         }
 
         ("java/security/Provider", "remove")
+        | ("java/util/AbstractMap", "remove")
         | ("java/util/Properties", "remove")
         | ("java/util/Hashtable", "remove")
         | ("java/util/Map", "remove")
@@ -3609,6 +3752,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/HashMap", "remove")
         | ("java/util/LinkedHashMap", "remove")
         | ("java/util/TreeMap", "remove")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "remove")
         | ("java/util/EnumMap", "remove")
         | ("java/util/IdentityHashMap", "remove")
         | ("java/util/WeakHashMap", "remove")
@@ -3620,6 +3764,13 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
+            if is_dex_map_receiver(ctx.vm, this_id) {
+                return Some(match dex_map_remove_entry(ctx.vm, this_id, key_id) {
+                    Ok(old) => Ok(Some(old as u64)),
+                    Err(e) => Err(e),
+                });
+            }
+
             let old = ctx.vm.map_remove(this_id, key_id).unwrap_or(0);
             Some(Ok(Some(old as u64)))
         }
@@ -3634,6 +3785,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/HashMap", "size")
         | ("java/util/LinkedHashMap", "size")
         | ("java/util/TreeMap", "size")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "size")
         | ("java/util/EnumMap", "size")
         | ("java/util/IdentityHashMap", "size")
         | ("java/util/WeakHashMap", "size")
@@ -3660,14 +3812,22 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/HashMap", "entrySet")
         | ("java/util/LinkedHashMap", "entrySet")
         | ("java/util/TreeMap", "entrySet")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "entrySet")
         | ("java/util/EnumMap", "entrySet")
         | ("java/util/IdentityHashMap", "entrySet")
         | ("java/util/WeakHashMap", "entrySet")
         | ("java/util/concurrent/ConcurrentHashMap", "entrySet")
         | ("java/util/jar/Attributes", "entrySet") => {
             let this_id = ctx.this();
-            ctx.vm.ensure_map(this_id);
-            let pairs: Vec<(u32, u32)> = ctx.vm.heap.map_entries(this_id);
+            let pairs: Vec<(u32, u32)> = if is_dex_map_receiver(ctx.vm, this_id) {
+                match dex_map_entries(ctx.vm, this_id) {
+                    Ok(entries) => entries,
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
+                ctx.vm.ensure_map(this_id);
+                ctx.vm.heap.map_entries(this_id)
+            };
             let mut entry_ids = Vec::with_capacity(pairs.len());
 
             for (k, v) in pairs {
@@ -3681,6 +3841,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             let mut set_fields = crate::hash::InternalMap::default();
             set_fields.insert("map_id".to_string(), this_id);
+            set_fields.insert("_entryset_view".to_string(), 1);
             let set_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/HashSet;"),
                 fields: set_fields.into(),
@@ -3700,6 +3861,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/HashMap", "keySet")
         | ("java/util/LinkedHashMap", "keySet")
         | ("java/util/TreeMap", "keySet")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "keySet")
         | ("java/util/EnumMap", "keySet")
         | ("java/util/IdentityHashMap", "keySet")
         | ("java/util/WeakHashMap", "keySet")
@@ -3719,6 +3881,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             let mut set_fields = crate::hash::InternalMap::default();
             set_fields.insert("map_id".to_string(), this_id);
+            set_fields.insert("_keyset_view".to_string(), 1);
             let set_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/HashSet;"),
                 fields: set_fields.into(),
@@ -3755,9 +3918,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/WeakHashMap", "computeIfAbsent")
         | ("java/util/LinkedHashMap", "computeIfAbsent")
         | ("java/util/TreeMap", "computeIfAbsent")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "computeIfAbsent")
         | ("java/util/EnumMap", "computeIfAbsent")
         | ("java/util/SortedMap", "computeIfAbsent")
         | ("java/util/NavigableMap", "computeIfAbsent")
+        | ("java/util/AbstractMap", "computeIfAbsent")
         | ("java/util/Map", "computeIfAbsent") => {
             if let Some(e) = check_modifiable(ctx) {
                 return Some(Err(e));
@@ -3767,7 +3932,17 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let key_id = ctx.arg(1);
             let func_id = ctx.arg(2);
 
-            if let Some(val) = ctx.vm.map_get(this_id, key_id) {
+            let dex_receiver = is_dex_map_receiver(ctx.vm, this_id);
+            let existing = if dex_receiver {
+                match dex_map_get(ctx.vm, this_id, key_id) {
+                    Ok(v) => (v != 0).then_some(v),
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
+                ctx.vm.map_get(this_id, key_id)
+            };
+
+            if let Some(val) = existing {
                 return Some(Ok(Some(val as u64)));
             }
 
@@ -3777,7 +3952,13 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             };
 
             if new_val != 0 {
-                ctx.vm.map_put(this_id, key_id, new_val);
+                if dex_receiver {
+                    if let Err(e) = dex_map_put(ctx.vm, this_id, key_id, new_val) {
+                        return Some(Err(e));
+                    }
+                } else {
+                    ctx.vm.map_put(this_id, key_id, new_val);
+                }
             }
 
             Some(Ok(Some(new_val as u64)))
@@ -3789,9 +3970,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/WeakHashMap", "computeIfPresent")
         | ("java/util/LinkedHashMap", "computeIfPresent")
         | ("java/util/TreeMap", "computeIfPresent")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "computeIfPresent")
         | ("java/util/EnumMap", "computeIfPresent")
         | ("java/util/SortedMap", "computeIfPresent")
         | ("java/util/NavigableMap", "computeIfPresent")
+        | ("java/util/AbstractMap", "computeIfPresent")
         | ("java/util/Map", "computeIfPresent") => {
             if let Some(e) = check_modifiable(ctx) {
                 return Some(Err(e));
@@ -3801,7 +3984,17 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let key_id = ctx.arg(1);
             let func_id = ctx.arg(2);
 
-            if let Some(old_val) = ctx.vm.map_get(this_id, key_id) {
+            let dex_receiver = is_dex_map_receiver(ctx.vm, this_id);
+            let existing = if dex_receiver {
+                match dex_map_get(ctx.vm, this_id, key_id) {
+                    Ok(v) => (v != 0).then_some(v),
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
+                ctx.vm.map_get(this_id, key_id)
+            };
+
+            if let Some(old_val) = existing {
                 if old_val != 0 {
                     let new_val = match invoke_instance_method(ctx.vm, func_id, "apply", &[key_id, old_val]) {
                         Ok(v) => v as u32,
@@ -3809,10 +4002,24 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     };
 
                     if new_val != 0 {
-                        ctx.vm.map_put(this_id, key_id, new_val);
+                        if dex_receiver {
+                            if let Err(e) = dex_map_put(ctx.vm, this_id, key_id, new_val) {
+                                return Some(Err(e));
+                            }
+                        } else {
+                            ctx.vm.map_put(this_id, key_id, new_val);
+                        }
+
                         return Some(Ok(Some(new_val as u64)));
                     } else {
-                        ctx.vm.map_remove(this_id, key_id);
+                        if dex_receiver {
+                            if let Err(e) = dex_map_remove(ctx.vm, this_id, key_id) {
+                                return Some(Err(e));
+                            }
+                        } else {
+                            ctx.vm.map_remove(this_id, key_id);
+                        }
+
                         return Some(Ok(Some(0)));
                     }
                 }
@@ -3827,9 +4034,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/WeakHashMap", "merge")
         | ("java/util/LinkedHashMap", "merge")
         | ("java/util/TreeMap", "merge")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "merge")
         | ("java/util/EnumMap", "merge")
         | ("java/util/SortedMap", "merge")
         | ("java/util/NavigableMap", "merge")
+        | ("java/util/AbstractMap", "merge")
         | ("java/util/Map", "merge") => {
             if let Some(e) = check_modifiable(ctx) {
                 return Some(Err(e));
@@ -3839,7 +4048,15 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let key_id = ctx.arg(1);
             let val_id = ctx.arg(2);
             let func_id = ctx.arg(3);
-            let old_val = ctx.vm.map_get(this_id, key_id).unwrap_or(0);
+            let dex_receiver = is_dex_map_receiver(ctx.vm, this_id);
+            let old_val = if dex_receiver {
+                match dex_map_get(ctx.vm, this_id, key_id) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
+                ctx.vm.map_get(this_id, key_id).unwrap_or(0)
+            };
             let new_val = if old_val != 0 {
                 match invoke_instance_method(ctx.vm, func_id, "apply", &[old_val, val_id]) {
                     Ok(v) => v as u32,
@@ -3850,10 +4067,24 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             };
 
             if new_val != 0 {
-                ctx.vm.map_put(this_id, key_id, new_val);
+                if dex_receiver {
+                    if let Err(e) = dex_map_put(ctx.vm, this_id, key_id, new_val) {
+                        return Some(Err(e));
+                    }
+                } else {
+                    ctx.vm.map_put(this_id, key_id, new_val);
+                }
+
                 Some(Ok(Some(new_val as u64)))
             } else {
-                ctx.vm.map_remove(this_id, key_id);
+                if dex_receiver {
+                    if let Err(e) = dex_map_remove(ctx.vm, this_id, key_id) {
+                        return Some(Err(e));
+                    }
+                } else {
+                    ctx.vm.map_remove(this_id, key_id);
+                }
+
                 Some(Ok(Some(0)))
             }
         }
@@ -3864,6 +4095,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/WeakHashMap", "forEach")
         | ("java/util/LinkedHashMap", "forEach")
         | ("java/util/TreeMap", "forEach")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "forEach")
         | ("java/util/EnumMap", "forEach")
         | ("java/util/SortedMap", "forEach")
         | ("java/util/NavigableMap", "forEach")
@@ -3903,6 +4135,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/WeakHashMap", "replaceAll")
         | ("java/util/LinkedHashMap", "replaceAll")
         | ("java/util/TreeMap", "replaceAll")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "replaceAll")
         | ("java/util/EnumMap", "replaceAll")
         | ("java/util/SortedMap", "replaceAll")
         | ("java/util/NavigableMap", "replaceAll")
@@ -3954,13 +4187,30 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/WeakHashMap", "putIfAbsent")
         | ("java/util/LinkedHashMap", "putIfAbsent")
         | ("java/util/TreeMap", "putIfAbsent")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "putIfAbsent")
         | ("java/util/EnumMap", "putIfAbsent")
         | ("java/util/SortedMap", "putIfAbsent")
         | ("java/util/NavigableMap", "putIfAbsent")
+        | ("java/util/AbstractMap", "putIfAbsent")
         | ("java/util/Map", "putIfAbsent") => {
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
             let val_id = ctx.arg(2);
+            if is_dex_map_receiver(ctx.vm, this_id) {
+                let old = match invoke_instance_method(ctx.vm, this_id, "get", &[key_id]) {
+                    Ok(v) => v as u32,
+                    Err(e) => return Some(Err(e)),
+                };
+
+                if old == 0 {
+                    if let Err(e) = invoke_instance_method(ctx.vm, this_id, "put", &[key_id, val_id]) {
+                        return Some(Err(e));
+                    }
+                }
+
+                return Some(Ok(Some(old as u64)));
+            }
+
             let old = ctx.vm.map_put_if_absent(this_id, key_id, val_id);
 
             Some(Ok(Some(old.unwrap_or(0) as u64)))
@@ -4615,6 +4865,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/WeakHashMap", "putAll")
         | ("java/util/LinkedHashMap", "putAll")
         | ("java/util/TreeMap", "putAll")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "putAll")
         | ("java/util/EnumMap", "putAll")
         | ("java/util/IdentityHashMap", "putAll")
         | ("java/util/Hashtable", "putAll")
@@ -4654,6 +4905,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/HashMap", "values")
         | ("java/util/LinkedHashMap", "values")
         | ("java/util/TreeMap", "values")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "values")
         | ("java/util/EnumMap", "values")
         | ("java/util/IdentityHashMap", "values")
         | ("java/util/WeakHashMap", "values")
@@ -4677,6 +4929,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             sfields.set_coll_len((vals.len() as u32) as usize);
             sfields.insert("map_id".to_string(), this_id);
+            sfields.insert("_values_view".to_string(), 1);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
                 fields: sfields,
@@ -5296,18 +5549,23 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 fields.set_coll_len((0) as usize);
             }
 
-            if matches!(ctx.class, "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") && ctx.args.len() > 1 {
+            let comparator_ctor = matches!(ctx.class, "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet")
+                && ctx.args.len() > 1
+                && (ctx.sig_has_param("Ljava/util/Comparator;")
+                    || (ctx.sig.is_none()
+                        && match ctx.vm.heap.get(ctx.arg(1)) {
+                            Some(DalvikObject::Instance { class_name, .. }) => class_name.contains("Comparator") || class_name.contains("Lambda"),
+                            _ => false,
+                        }));
+
+            if comparator_ctor {
                 let arg = ctx.arg(1);
-                if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(arg) {
-                    if class_name.contains("Comparator") || class_name.contains("Lambda") {
-                        if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                            fields.insert("comparator".to_string(), arg);
-                        }
-                    }
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    fields.insert("comparator".to_string(), arg);
                 }
             }
 
-            if ctx.shorty.starts_with("VL") && ctx.args.len() > 1 {
+            if !comparator_ctor && ctx.shorty.starts_with("VL") && ctx.args.len() > 1 {
                 let coll_id = ctx.arg(1);
                 if coll_id != 0 {
                     let mut items_to_add = get_collection_items(ctx.vm, coll_id);
@@ -5987,6 +6245,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/HashMap", "equals")
         | ("java/util/LinkedHashMap", "equals")
         | ("java/util/TreeMap", "equals")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "equals")
         | ("java/util/EnumMap", "equals")
         | ("java/util/IdentityHashMap", "equals")
         | ("java/util/WeakHashMap", "equals")
@@ -6005,7 +6264,25 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             ctx.vm.ensure_map(this_id);
-            let equal = coll_equals(&ctx.vm.heap, this_id, other_id).unwrap_or(false);
+            let other_resolved = resolve_view(ctx.vm, other_id);
+            ctx.vm.ensure_map(other_resolved);
+            let equal = match coll_equals(&ctx.vm.heap, this_id, other_resolved) {
+                Some(equal) => equal,
+                None => {
+                    let entries1 = match source_map_entries(ctx.vm, this_id) {
+                        Ok(entries) => entries,
+                        Err(e) => return Some(Err(e)),
+                    };
+
+                    let entries2 = match source_map_entries(ctx.vm, other_id) {
+                        Ok(entries) => entries,
+                        Err(e) => return Some(Err(e)),
+                    };
+
+                    entries1.len() == entries2.len() && entries1.iter().all(|&(k1, v1)| entries2.iter().any(|&(k2, v2)| objects_equal(ctx.vm, k1, k2) && objects_equal(ctx.vm, v1, v2)))
+                }
+            };
+
             Some(Ok(Some(if equal { 1 } else { 0 })))
         }
 
@@ -6025,6 +6302,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/HashMap", "hashCode")
         | ("java/util/LinkedHashMap", "hashCode")
         | ("java/util/TreeMap", "hashCode")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "hashCode")
         | ("java/util/EnumMap", "hashCode")
         | ("java/util/IdentityHashMap", "hashCode")
         | ("java/util/WeakHashMap", "hashCode")
@@ -6039,7 +6317,24 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 ctx.vm.ensure_set(this_id);
             }
 
-            let hash = coll_hash(&ctx.vm.heap, this_id).unwrap_or(0);
+            let hash = match coll_hash(&ctx.vm.heap, this_id) {
+                Some(hash) => hash,
+                None if ctx.class.contains("Map") || ctx.class.contains("Hashtable") || ctx.class.contains("Properties") => {
+                    let entries = match source_map_entries(ctx.vm, ctx.raw_this()) {
+                        Ok(entries) => entries,
+                        Err(e) => return Some(Err(e)),
+                    };
+
+                    entries.iter().fold(0i32, |h, &(k, v)| h.wrapping_add((crate::native::common::object_hash(ctx.vm, k) ^ crate::native::common::object_hash(ctx.vm, v)) as i32)) as u32
+                }
+                None if ctx.class.contains("Set") => {
+                    get_collection_items(ctx.vm, ctx.raw_this()).iter().fold(0i32, |h, &e| h.wrapping_add(crate::native::common::object_hash(ctx.vm, e) as i32)) as u32
+                }
+                None => {
+                    get_collection_items(ctx.vm, ctx.raw_this()).iter().fold(1i32, |h, &e| h.wrapping_mul(31).wrapping_add(crate::native::common::object_hash(ctx.vm, e) as i32)) as u32
+                }
+            };
+
             Some(Ok(Some(hash as u64)))
         }
 
@@ -6059,23 +6354,17 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 return Some(Ok(Some(0)));
             }
 
-            let (f1, f2) = match (ctx.vm.heap.get(this_id), ctx.vm.heap.get(other_id)) {
-                (
-                    Some(DalvikObject::Instance { fields: f1, .. }),
-                    Some(DalvikObject::Instance { fields: f2, .. }),
-                ) => (f1.clone(), f2.clone()),
-                _ => return Some(Ok(Some(0))),
-            };
-
-            let s1 = f1.coll_len() as u32;
-            let s2 = f2.coll_len() as u32;
-            if s1 != s2 {
+            if !matches!(ctx.vm.heap.get(other_id), Some(DalvikObject::Instance { .. })) {
                 return Some(Ok(Some(0)));
             }
 
-            for i in 0..s1 {
-                let v1 = f1.elem_ref((i) as usize).copied().unwrap_or(0);
-                let v2 = f2.elem_ref((i) as usize).copied().unwrap_or(0);
+            let elems1 = get_collection_items(ctx.vm, ctx.raw_this());
+            let elems2 = get_collection_items(ctx.vm, other_id);
+            if elems1.len() != elems2.len() {
+                return Some(Ok(Some(0)));
+            }
+
+            for (&v1, &v2) in elems1.iter().zip(elems2.iter()) {
                 if !objects_equal(ctx.vm, v1, v2) {
                     return Some(Ok(Some(0)));
                 }
@@ -6100,26 +6389,23 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 return Some(Ok(Some(0)));
             }
 
-            let (f1, f2) = match (ctx.vm.heap.get(this_id), ctx.vm.heap.get(other_id)) {
-                (
-                    Some(DalvikObject::Instance { fields: f1, .. }),
-                    Some(DalvikObject::Instance { fields: f2, .. }),
-                ) => (f1.clone(), f2.clone()),
-                _ => return Some(Ok(Some(0))),
-            };
-
-            let s1 = f1.coll_len() as u32;
-            let s2 = f2.coll_len() as u32;
-            if s1 != s2 {
+            if !matches!(ctx.vm.heap.get(other_id), Some(DalvikObject::Instance { .. })) {
                 return Some(Ok(Some(0)));
             }
 
-            for i in 0..s1 {
-                let v1 = f1.elem_ref((i) as usize).copied().unwrap_or(0);
+            ctx.vm.ensure_set(this_id);
+            let elems1 = get_collection_items(ctx.vm, ctx.raw_this());
+            let elems2 = get_collection_items(ctx.vm, other_id);
+            if elems1.len() != elems2.len() {
+                return Some(Ok(Some(0)));
+            }
+
+            let mut used = vec![false; elems2.len()];
+            for &v1 in &elems1 {
                 let mut found = false;
-                for j in 0..s2 {
-                    let v2 = f2.elem_ref((j) as usize).copied().unwrap_or(0);
-                    if objects_equal(ctx.vm, v1, v2) {
+                for (j, &v2) in elems2.iter().enumerate() {
+                    if !used[j] && objects_equal(ctx.vm, v1, v2) {
+                        used[j] = true;
                         found = true;
                         break;
                     }
@@ -6196,6 +6482,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let arg1 = ctx.arg(1);
             let is_index = ctx.sig.map(|s| s.contains("(I)L")).unwrap_or(false);
+
+            if !is_index && is_empty_collection(ctx.vm, ctx.raw_this()) {
+                return Some(Ok(Some(0)));
+            }
 
             if let Some(e) = check_modifiable(ctx) {
                 return Some(Err(e));
@@ -6276,7 +6566,31 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/ArrayDeque", "removeAll")
         | ("java/util/Deque", "removeAll")
         | ("java/util/Queue", "removeAll")
-        | ("java/util/PriorityQueue", "removeAll") => {
+        | ("java/util/PriorityQueue", "removeAll")
+        | ("java/util/Set", "retainAll")
+        | ("java/util/HashSet", "retainAll")
+        | ("java/util/EnumSet", "retainAll")
+        | ("java/util/LinkedHashSet", "retainAll")
+        | ("java/util/TreeSet", "retainAll")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "retainAll")
+        | ("java/util/Collection", "retainAll")
+        | ("java/util/AbstractCollection", "retainAll")
+        | ("java/util/AbstractList", "retainAll")
+        | ("java/util/AbstractSet", "retainAll")
+        | ("java/util/List", "retainAll")
+        | ("java/util/ArrayList", "retainAll")
+        | ("java/util/Vector", "retainAll")
+        | ("java/util/LinkedList", "retainAll")
+        | ("java/util/ArrayDeque", "retainAll")
+        | ("java/util/Deque", "retainAll")
+        | ("java/util/Queue", "retainAll")
+        | ("java/util/PriorityQueue", "retainAll") => {
+            if !is_empty_collection(ctx.vm, ctx.raw_this()) {
+                if let Some(e) = check_modifiable(ctx) {
+                    return Some(Err(e));
+                }
+            }
+
             let this_id = ctx.this();
             let coll_id = ctx.arg(1);
             let mut items_to_remove = Vec::new();
@@ -6303,7 +6617,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 let size = fields.coll_len() as u32;
                 for i in 0..size {
                     if let Some(&val) = fields.elem_ref((i) as usize) {
-                        let remove = items_to_remove.iter().any(|&item| objects_equal(ctx.vm, val, item));
+                        let listed = items_to_remove.iter().any(|&item| objects_equal(ctx.vm, val, item));
+                        let remove = if ctx.method == "retainAll" { !listed } else { listed };
                         if remove {
                             changed = true;
                         } else {
@@ -6353,6 +6668,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/Deque", "removeIf")
         | ("java/util/Queue", "removeIf")
         | ("java/util/PriorityQueue", "removeIf") => {
+            if !is_empty_collection(ctx.vm, ctx.raw_this()) {
+                if let Some(e) = check_modifiable(ctx) {
+                    return Some(Err(e));
+                }
+            }
+
             let this_id = ctx.this();
             let pred_id = ctx.arg(1);
             let mut cur_items = Vec::new();
@@ -6482,6 +6803,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/LinkedList", "clear")
         | ("java/util/PriorityQueue", "clear") => {
             let this_id = ctx.this();
+            if is_empty_collection(ctx.vm, ctx.raw_this()) {
+                return Some(Ok(None));
+            }
+
             if let Some(e) = check_modifiable(ctx) {
                 return Some(Err(e));
             }
@@ -6644,6 +6969,39 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(id as u64)))
         }
 
+        ("java/util/ArrayDeque", "descendingIterator")
+        | ("java/util/LinkedList", "descendingIterator")
+        | ("java/util/Deque", "descendingIterator")
+        | ("java/util/TreeSet", "descendingIterator")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "descendingIterator")
+        | ("java/util/NavigableSet", "descendingIterator") => {
+            let this_id = ctx.this();
+            let (target_id, size) = if collection_is_backed(ctx.vm, this_id) {
+                (this_id, ctx.vm.heap.coll_len(this_id).unwrap_or(0) as u32)
+            } else {
+                let items = get_collection_items(ctx.vm, this_id);
+                let size = items.len() as u32;
+                let mut snap_fields = crate::vm::InstanceFields::default();
+                snap_fields.set_coll_len(items.len());
+                for (i, item) in items.into_iter().enumerate() {
+                    snap_fields.set_elem(i, item);
+                }
+
+                let snap_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
+                    fields: snap_fields,
+                });
+
+                (snap_id, size)
+            };
+
+            let id = ctx.vm.heap.alloc_with_class_id(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/Iterator;"),
+                fields: crate::vm::InstanceFields::iterator_descending(target_id, size, is_unmodifiable(ctx.vm, ctx.raw_this())),
+            }, crate::vm::iterator_class_id());
+            Some(Ok(Some(id as u64)))
+        }
+
         ("java/util/AbstractList", "listIterator") => {
             let this_id = ctx.this();
             let start_cursor = if ctx.args.len() > 1 { ctx.arg(1) } else { 0 };
@@ -6680,9 +7038,75 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/Queue", "forEach") => {
             let this_id = ctx.this();
             let consumer_id = ctx.arg(1);
-            let items = get_collection_items(ctx.vm, this_id);
 
-            for item in items {
+            if consumer_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            let resolved_id = resolve_view(ctx.vm, this_id);
+            map_view_sync(ctx.vm, resolved_id);
+
+            if let Some(items) = ctx.vm.heap.coll_elems(resolved_id) {
+                for item in items {
+                    if let Err(e) = invoke_instance_method(ctx.vm, consumer_id, "accept", &[item]) {
+                        return Some(Err(e));
+                    }
+                }
+
+                return Some(ctx.ok_void());
+            }
+
+            let iter_id = match invoke_instance_method(ctx.vm, this_id, "iterator", &[]) {
+                Ok(id) => id as u32,
+                Err(e) => return Some(Err(e)),
+            };
+
+            loop {
+                let has_next = match invoke_instance_method(ctx.vm, iter_id, "hasNext", &[]) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+
+                if has_next == 0 {
+                    break;
+                }
+
+                let item = match invoke_instance_method(ctx.vm, iter_id, "next", &[]) {
+                    Ok(v) => v as u32,
+                    Err(e) => return Some(Err(e)),
+                };
+
+                if let Err(e) = invoke_instance_method(ctx.vm, consumer_id, "accept", &[item]) {
+                    return Some(Err(e));
+                }
+            }
+
+            Some(ctx.ok_void())
+        }
+
+        ("java/util/Iterator", "forEachRemaining") | ("java/util/ListIterator", "forEachRemaining") => {
+            let iter_id = ctx.this();
+            let consumer_id = ctx.arg(1);
+
+            if consumer_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            loop {
+                let has_next = match invoke_instance_method(ctx.vm, iter_id, "hasNext", &[]) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+
+                if has_next == 0 {
+                    break;
+                }
+
+                let item = match invoke_instance_method(ctx.vm, iter_id, "next", &[]) {
+                    Ok(v) => v as u32,
+                    Err(e) => return Some(Err(e)),
+                };
+
                 if let Err(e) = invoke_instance_method(ctx.vm, consumer_id, "accept", &[item]) {
                     return Some(Err(e));
                 }
@@ -6808,7 +7232,13 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                                 _ => elem,
                             };
 
-                            ctx.vm.map_remove(view_map_id, key);
+                            if is_dex_map_receiver(ctx.vm, view_map_id) {
+                                if let Err(e) = dex_map_remove_entry(ctx.vm, view_map_id, key) {
+                                    return Some(Err(e));
+                                }
+                            } else {
+                                ctx.vm.map_remove(view_map_id, key);
+                            }
                         }
 
                         ctx.vm.set_remove(target_id, elem);
@@ -6825,9 +7255,21 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
                     if remove_idx < size {
                         if view_map_id != 0 {
-                            let found_key = ctx.vm.heap.map_entries(view_map_id).iter().find(|&&(_, v)| v == removed_val).map(|&(k, _)| k);
-                            if let Some(key) = found_key {
-                                ctx.vm.map_remove(view_map_id, key);
+                            if is_dex_map_receiver(ctx.vm, view_map_id) {
+                                let entries = match dex_map_entries(ctx.vm, view_map_id) {
+                                    Ok(entries) => entries,
+                                    Err(e) => return Some(Err(e)),
+                                };
+                                if let Some(key) = entries.iter().find(|&&(_, v)| v == removed_val).map(|&(k, _)| k) {
+                                    if let Err(e) = dex_map_remove_entry(ctx.vm, view_map_id, key) {
+                                        return Some(Err(e));
+                                    }
+                                }
+                            } else {
+                                let found_key = ctx.vm.heap.map_entries(view_map_id).iter().find(|&&(_, v)| v == removed_val).map(|&(k, _)| k);
+                                if let Some(key) = found_key {
+                                    ctx.vm.map_remove(view_map_id, key);
+                                }
                             }
                         }
 
@@ -7504,6 +7946,26 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             Some(ctx.ok_void())
+        }
+
+        ("java/util/BitSet", "toString") => {
+            let this_id = ctx.this();
+            let mut bits: Vec<String> = Vec::new();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let len = fields.get("_words_len").copied().unwrap_or(0) as usize;
+                for i in 0..len {
+                    if let Some(&word) = fields.get(&format!("word_{}", i)) {
+                        for bit in 0..32 {
+                            if word & (1u32 << bit) != 0 {
+                                bits.push((i * 32 + bit).to_string());
+                            }
+                        }
+                    }
+                }
+            }
+
+            let id = ctx.vm.heap.alloc_string(&format!("{{{}}}", bits.join(", ")));
+            Some(Ok(Some(id as u64)))
         }
 
         ("java/util/BitSet", "cardinality") => {
@@ -9025,14 +9487,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/Collections", "newSetFromMap") => {
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/util/HashSet;"),
-                fields: crate::hash::InternalMap::default().into(),
-            });
-
-            Some(Ok(Some(id as u64)))
-        }
+        ("java/util/Collections", "newSetFromMap") => Some(new_set_from_map(ctx.vm, &[ctx.arg(0)])),
 
         ("java/util/List", "sort") | ("java/util/ArrayList", "sort") => {
             let this_id = ctx.this();
@@ -9205,6 +9660,311 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let tail = ctx.vm.set_poll_last(this_id).unwrap_or(0);
             Some(Ok(Some(tail as u64)))
+        }
+
+        ("java/util/TreeSet", "lower")
+        | ("java/util/TreeSet", "higher")
+        | ("java/util/TreeSet", "floor")
+        | ("java/util/TreeSet", "ceiling")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "lower")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "higher")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "floor")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "ceiling")
+        | ("java/util/NavigableSet", "lower")
+        | ("java/util/NavigableSet", "higher")
+        | ("java/util/NavigableSet", "floor")
+        | ("java/util/NavigableSet", "ceiling") => {
+            let this_id = ctx.this();
+            let key = ctx.arg(1);
+            if key == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            ctx.vm.ensure_set(this_id);
+            let (elems, comp_id) = match ctx.vm.heap.coll(this_id) {
+                Some(coll) => (coll.elems.clone(), coll.comparator()),
+                None => (Vec::new(), 0),
+            };
+
+            let mut result = 0;
+            for elem in elems {
+                let ord = ctx.vm.key_compare(comp_id, elem, key);
+                let take = match ctx.method {
+                    "lower" => ord < 0,
+                    "floor" => ord <= 0,
+                    "higher" => ord > 0,
+                    _ => ord >= 0,
+                };
+
+                if take {
+                    result = elem;
+                    if matches!(ctx.method, "higher" | "ceiling") {
+                        break;
+                    }
+                }
+            }
+
+            Some(Ok(Some(result as u64)))
+        }
+
+        ("java/util/TreeSet", "headSet")
+        | ("java/util/TreeSet", "tailSet")
+        | ("java/util/TreeSet", "subSet")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "headSet")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "tailSet")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "subSet")
+        | ("java/util/NavigableSet", "headSet")
+        | ("java/util/NavigableSet", "tailSet")
+        | ("java/util/NavigableSet", "subSet")
+        | ("java/util/SortedSet", "headSet")
+        | ("java/util/SortedSet", "tailSet")
+        | ("java/util/SortedSet", "subSet") => {
+            let this_id = ctx.this();
+            ctx.vm.ensure_set(this_id);
+            let (elems, comp_id, class_name) = match (ctx.vm.heap.coll(this_id), ctx.vm.heap.get(this_id)) {
+                (Some(coll), Some(DalvikObject::Instance { class_name, .. })) => (coll.elems.clone(), coll.comparator(), *class_name),
+                _ => (Vec::new(), 0, "Ljava/util/TreeSet;"),
+            };
+
+            let (from, from_inclusive, to, to_inclusive) = match ctx.method {
+                "headSet" => (0, true, ctx.arg(1), ctx.args.len() > 2 && ctx.arg(2) != 0),
+                "tailSet" => (ctx.arg(1), ctx.args.len() <= 2 || ctx.arg(2) != 0, 0, true),
+                _ if ctx.args.len() > 4 => (ctx.arg(1), ctx.arg(2) != 0, ctx.arg(3), ctx.arg(4) != 0),
+                _ => (ctx.arg(1), true, ctx.arg(2), false),
+            };
+
+            if (ctx.method != "tailSet" && to == 0) || (ctx.method != "headSet" && from == 0) {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            let mut fields = InstanceFields::default();
+            if comp_id != 0 {
+                fields.extra.insert("comparator".to_string(), comp_id);
+            }
+
+            let subset_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name(class_name),
+                fields,
+            });
+
+            for elem in elems {
+                let after_from = if from == 0 {
+                    true
+                } else {
+                    let ord = ctx.vm.key_compare(comp_id, elem, from);
+                    ord > 0 || (ord == 0 && from_inclusive)
+                };
+
+                let before_to = if to == 0 {
+                    true
+                } else {
+                    let ord = ctx.vm.key_compare(comp_id, elem, to);
+                    ord < 0 || (ord == 0 && to_inclusive)
+                };
+
+                if after_from && before_to {
+                    ctx.vm.set_add(subset_id, elem);
+                }
+            }
+
+            Some(Ok(Some(subset_id as u64)))
+        }
+
+        ("java/util/TreeSet", "descendingSet")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "descendingSet")
+        | ("java/util/NavigableSet", "descendingSet") => {
+            let this_id = ctx.this();
+            ctx.vm.ensure_set(this_id);
+            let (mut elems, comp_id, class_name) = match (ctx.vm.heap.coll(this_id), ctx.vm.heap.get(this_id)) {
+                (Some(coll), Some(DalvikObject::Instance { class_name, .. })) => (coll.elems.clone(), coll.comparator(), *class_name),
+                _ => (Vec::new(), 0, "Ljava/util/TreeSet;"),
+            };
+
+            elems.reverse();
+            let mut fields = InstanceFields::default();
+            if comp_id != 0 {
+                fields.extra.insert("comparator".to_string(), comp_id);
+            }
+
+            fields.extra.insert("_descending_set".to_string(), 1);
+            let set_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name(class_name),
+                fields,
+            });
+
+            for elem in elems {
+                ctx.vm.set_add(set_id, elem);
+            }
+
+            Some(Ok(Some(set_id as u64)))
+        }
+
+        ("java/util/TreeMap", "lowerKey")
+        | ("java/util/TreeMap", "higherKey")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "higherKey")
+        | ("java/util/TreeMap", "floorKey")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "floorKey")
+        | ("java/util/TreeMap", "ceilingKey")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "ceilingKey")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "lowerKey")
+        | ("java/util/NavigableMap", "lowerKey")
+        | ("java/util/NavigableMap", "higherKey")
+        | ("java/util/NavigableMap", "floorKey")
+        | ("java/util/NavigableMap", "ceilingKey") => {
+            let this_id = ctx.this();
+            let key = ctx.arg(1);
+            if key == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            ctx.vm.ensure_map(this_id);
+            let (keys, comp_id) = match ctx.vm.heap.coll(this_id) {
+                Some(coll) => (coll.keys.clone(), coll.comparator()),
+                None => (Vec::new(), 0),
+            };
+
+            let mut result = 0;
+            for candidate in keys {
+                let ord = ctx.vm.key_compare(comp_id, candidate, key);
+                let take = match ctx.method {
+                    "lowerKey" => ord < 0,
+                    "floorKey" => ord <= 0,
+                    "higherKey" => ord > 0,
+                    _ => ord >= 0,
+                };
+
+                if take {
+                    result = candidate;
+                    if matches!(ctx.method, "higherKey" | "ceilingKey") {
+                        break;
+                    }
+                }
+            }
+
+            Some(Ok(Some(result as u64)))
+        }
+
+        ("java/util/TreeMap", "headMap")
+        | ("java/util/TreeMap", "tailMap")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "tailMap")
+        | ("java/util/TreeMap", "subMap")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "subMap")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "headMap")
+        | ("java/util/NavigableMap", "headMap")
+        | ("java/util/NavigableMap", "tailMap")
+        | ("java/util/NavigableMap", "subMap")
+        | ("java/util/SortedMap", "headMap")
+        | ("java/util/SortedMap", "tailMap")
+        | ("java/util/SortedMap", "subMap") => {
+            let this_id = ctx.this();
+            ctx.vm.ensure_map(this_id);
+            let (pairs, comp_id, class_name) = match (ctx.vm.heap.coll(this_id), ctx.vm.heap.get(this_id)) {
+                (Some(coll), Some(DalvikObject::Instance { class_name, .. })) => (
+                    coll.keys.iter().copied().zip(coll.vals.iter().copied()).collect::<Vec<_>>(),
+                    coll.comparator(),
+                    *class_name,
+                ),
+                _ => (Vec::new(), 0, "Ljava/util/TreeMap;"),
+            };
+
+            let (from, from_inclusive, to, to_inclusive) = match ctx.method {
+                "headMap" => (0, true, ctx.arg(1), ctx.args.len() > 2 && ctx.arg(2) != 0),
+                "tailMap" => (ctx.arg(1), ctx.args.len() <= 2 || ctx.arg(2) != 0, 0, true),
+                _ if ctx.args.len() > 4 => (ctx.arg(1), ctx.arg(2) != 0, ctx.arg(3), ctx.arg(4) != 0),
+                _ => (ctx.arg(1), true, ctx.arg(2), false),
+            };
+
+            if (ctx.method != "tailMap" && to == 0) || (ctx.method != "headMap" && from == 0) {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            let mut fields = InstanceFields::default();
+            if comp_id != 0 {
+                fields.extra.insert("comparator".to_string(), comp_id);
+            }
+
+            let submap_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name(class_name),
+                fields,
+            });
+
+            for (key, value) in pairs {
+                let after_from = if from == 0 {
+                    true
+                } else {
+                    let ord = ctx.vm.key_compare(comp_id, key, from);
+                    ord > 0 || (ord == 0 && from_inclusive)
+                };
+
+                let before_to = if to == 0 {
+                    true
+                } else {
+                    let ord = ctx.vm.key_compare(comp_id, key, to);
+                    ord < 0 || (ord == 0 && to_inclusive)
+                };
+
+                if after_from && before_to {
+                    ctx.vm.map_put(submap_id, key, value);
+                }
+            }
+
+            Some(Ok(Some(submap_id as u64)))
+        }
+
+        ("java/util/Collections", "disjoint") => {
+            let first = get_collection_items(ctx.vm, ctx.arg(0));
+            let second = get_collection_items(ctx.vm, ctx.arg(1));
+            let mut disjoint = true;
+            for elem in &first {
+                if second.iter().any(|other| ctx.vm.key_equals(*elem, *other)) {
+                    disjoint = false;
+                    break;
+                }
+            }
+
+            Some(ctx.ok_bool(disjoint))
+        }
+
+        ("java/util/Collections", "rotate") => {
+            let list_id = ctx.arg(0);
+            let distance = ctx.arg_i32(1);
+            if let Some(coll) = ctx.vm.heap.coll_mut(list_id) {
+                let len = coll.elems.len();
+                if len > 1 {
+                    let shift = distance.rem_euclid(len as i32) as usize;
+                    coll.elems.rotate_right(shift);
+                }
+            }
+
+            Some(ctx.ok_void())
+        }
+
+        ("java/util/Collections", "indexOfSubList") | ("java/util/Collections", "lastIndexOfSubList") => {
+            let source = get_collection_items(ctx.vm, ctx.arg(0));
+            let target = get_collection_items(ctx.vm, ctx.arg(1));
+            let mut result = -1i32;
+            if target.is_empty() {
+                result = if ctx.method == "indexOfSubList" { 0 } else { source.len() as i32 };
+            } else if target.len() <= source.len() {
+                for start in 0..=source.len() - target.len() {
+                    let mut matched = true;
+                    for offset in 0..target.len() {
+                        if !ctx.vm.key_equals(source[start + offset], target[offset]) {
+                            matched = false;
+                            break;
+                        }
+                    }
+
+                    if matched {
+                        result = start as i32;
+                        if ctx.method == "indexOfSubList" {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            Some(Ok(Some(result as u32 as u64)))
         }
 
         ("java/util/Comparator", "comparing")
@@ -9576,6 +10336,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/HashMap", "toString")
         | ("java/util/LinkedHashMap", "toString")
         | ("java/util/TreeMap", "toString")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "toString")
         | ("java/util/Hashtable", "toString")
         | ("java/util/Properties", "toString")
         | ("java/util/EnumMap", "toString")
@@ -9692,10 +10453,16 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(h as u64)))
         }
 
-        ("java/util/Objects", "equals") | ("java/util/Objects", "deepEquals") => {
+        ("java/util/Objects", "equals") => {
             let a = ctx.arg(0);
             let b = ctx.arg(1);
             Some(ctx.ok_bool(objects_equal(ctx.vm, a, b)))
+        }
+
+        ("java/util/Objects", "deepEquals") => {
+            let a = ctx.arg(0);
+            let b = ctx.arg(1);
+            Some(ctx.ok_bool(crate::native::common::objects_deep_equal(ctx.vm, a, b)))
         }
 
         ("java/util/Objects", "isNull") => Some(ctx.ok_bool(ctx.arg(0) == 0)),
@@ -9785,6 +10552,13 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(if eq { 1 } else { 0 })))
         }
 
+        ("java/util/Arrays", "deepEquals") => {
+            let a_id = ctx.this();
+            let b_id = ctx.arg(1);
+            let eq = crate::native::common::arrays_deep_equal(ctx.vm, a_id, b_id);
+            Some(Ok(Some(if eq { 1 } else { 0 })))
+        }
+
         ("java/util/Arrays", "hashCode") | ("java/util/Arrays", "deepHashCode") => {
             if ctx.method == "hashCode" && matches!(ctx.sig, None | Some("([Ljava/lang/Object;)I") | Some("([Z)I") | Some("([B)I") | Some("([C)I") | Some("([S)I") | Some("([I)I") | Some("([J)I") | Some("([F)I") | Some("([D)I")) {
                 return Some(arrays_hash_code(ctx.vm, ctx.args));
@@ -9869,7 +10643,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     ArrayData::Object(objs) => {
                         let mut res: i32 = 1;
                         for &v in objs {
-                            let h = crate::native::common::object_hash(ctx.vm, v);
+                            let h = if ctx.method == "deepHashCode" {
+                                crate::native::common::object_deep_hash(ctx.vm, v)
+                            } else {
+                                crate::native::common::object_hash(ctx.vm, v)
+                            };
+
                             res = res.wrapping_mul(31).wrapping_add(h as i32);
                         }
 
@@ -10129,6 +10908,262 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             Some(ctx.ok_void())
+        }
+
+        ("java/util/Arrays", "binarySearch") => {
+            let arr_id = ctx.arg(0);
+            if arr_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            let sig = ctx.sig.unwrap_or("");
+            let has_range = sig.matches('I').count() >= 2 && !sig.starts_with("([I");
+            let (from, to, key_index) = if has_range {
+                (ctx.arg_i32(1), ctx.arg_i32(2), 3usize)
+            } else {
+                (0, i32::MAX, 1usize)
+            };
+
+            let comp_id = if ctx.sig_has_param("Ljava/util/Comparator;") {
+                ctx.arg(ctx.args.len() - 1)
+            } else {
+                0
+            };
+
+            macro_rules! search {
+                ($values:expr, $key:expr, $cmp:expr) => {{
+                    let values = $values;
+                    let len = values.len() as i32;
+                    let end = if to == i32::MAX { len } else { to };
+                    if from < 0 || end > len || from > end {
+                        return Some(Err(format!(
+                            "java.lang.ArrayIndexOutOfBoundsException: fromIndex={}, toIndex={}, length={}",
+                            from, end, len
+                        )));
+                    }
+
+                    let mut lo = from;
+                    let mut hi = end - 1;
+                    let mut result = -end - 1;
+                    while lo <= hi {
+                        let mid = ((lo as i64 + hi as i64) / 2) as i32;
+                        let ord: std::cmp::Ordering = $cmp(&values[mid as usize], &$key);
+                        match ord {
+                            std::cmp::Ordering::Less => lo = mid + 1,
+                            std::cmp::Ordering::Greater => hi = mid - 1,
+                            std::cmp::Ordering::Equal => {
+                                result = mid;
+                                break;
+                            }
+                        }
+
+                        result = -lo - 1;
+                    }
+
+                    Some(Ok(Some(result as u32 as u64)))
+                }};
+            }
+
+            let array_data = match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data, .. }) => data.clone(),
+                _ => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
+
+            match array_data {
+                ArrayData::Object(values) => {
+                    let key = ctx.arg(key_index);
+                    let mut lo = from;
+                    let len = values.len() as i32;
+                    let end = if to == i32::MAX { len } else { to };
+                    if from < 0 || end > len || from > end {
+                        return Some(Err(format!(
+                            "java.lang.ArrayIndexOutOfBoundsException: fromIndex={}, toIndex={}, length={}",
+                            from, end, len
+                        )));
+                    }
+
+                    let mut hi = end - 1;
+                    let mut result = -end - 1;
+                    while lo <= hi {
+                        let mid = ((lo as i64 + hi as i64) / 2) as i32;
+                        let ord = ctx.vm.key_compare(comp_id, values[mid as usize], key);
+                        if ord < 0 {
+                            lo = mid + 1;
+                        } else if ord > 0 {
+                            hi = mid - 1;
+                        } else {
+                            result = mid;
+                            break;
+                        }
+
+                        result = -lo - 1;
+                    }
+
+                    Some(Ok(Some(result as u32 as u64)))
+                }
+                ArrayData::Byte(values) => search!(values, ctx.arg(key_index) as u8 as i8, |a: &i8, b: &i8| a.cmp(b)),
+                ArrayData::Char(values) => search!(values, ctx.arg(key_index) as u16, |a: &u16, b: &u16| a.cmp(b)),
+                ArrayData::Short(values) => search!(values, ctx.arg(key_index) as u16 as i16, |a: &i16, b: &i16| a.cmp(b)),
+                ArrayData::Int(values) => search!(values, ctx.arg_i32(key_index), |a: &i32, b: &i32| a.cmp(b)),
+                ArrayData::Long(values) => search!(values, ctx.arg_u64(key_index) as i64, |a: &i64, b: &i64| a.cmp(b)),
+                ArrayData::Float(values) => search!(values, f32::from_bits(ctx.arg(key_index)), |a: &f32, b: &f32| crate::native::common::java_float_cmp(*a, *b)),
+                ArrayData::Double(values) => search!(values, f64::from_bits(ctx.arg_u64(key_index)), |a: &f64, b: &f64| crate::native::common::java_double_cmp(*a, *b)),
+                _ => Some(Err("java.lang.NullPointerException".to_string())),
+            }
+        }
+
+        ("java/util/Arrays", "compare") | ("java/util/Arrays", "compareUnsigned") | ("java/util/Arrays", "mismatch") => {
+            let sig = ctx.sig.unwrap_or("");
+            let unsigned = ctx.method == "compareUnsigned";
+            let mismatch = ctx.method == "mismatch";
+            let comp_id = if ctx.sig_has_param("Ljava/util/Comparator;") {
+                ctx.arg(ctx.args.len() - 1)
+            } else {
+                0
+            };
+
+            let (a_id, a_from, a_to, b_id, b_from, b_to) = if ctx.args.len() >= 6 {
+                (ctx.arg(0), ctx.arg_i32(1), ctx.arg_i32(2), ctx.arg(3), ctx.arg_i32(4), ctx.arg_i32(5))
+            } else {
+                (ctx.arg(0), 0, i32::MAX, ctx.arg(1), 0, i32::MAX)
+            };
+
+            if a_id == 0 || b_id == 0 {
+                if mismatch {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
+
+                return Some(Ok(Some(if a_id == b_id { 0 } else if a_id == 0 { (-1i32) as u32 as u64 } else { 1 })));
+            }
+
+            let a_data = match ctx.vm.heap.get(a_id) {
+                Some(DalvikObject::Array { data, .. }) => data.clone(),
+                _ => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
+
+            let b_data = match ctx.vm.heap.get(b_id) {
+                Some(DalvikObject::Array { data, .. }) => data.clone(),
+                _ => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
+
+            macro_rules! compare_arrays {
+                ($a:expr, $b:expr, $cmp:expr) => {{
+                    let a_values = $a;
+                    let b_values = $b;
+                    let a_end = if a_to == i32::MAX { a_values.len() as i32 } else { a_to };
+                    let b_end = if b_to == i32::MAX { b_values.len() as i32 } else { b_to };
+                    if a_from < 0 || a_end > a_values.len() as i32 || a_from > a_end || b_from < 0 || b_end > b_values.len() as i32 || b_from > b_end {
+                        return Some(Err("java.lang.ArrayIndexOutOfBoundsException".to_string()));
+                    }
+
+                    let a_slice = &a_values[a_from as usize..a_end as usize];
+                    let b_slice = &b_values[b_from as usize..b_end as usize];
+                    let common = a_slice.len().min(b_slice.len());
+                    let mut result = 0i32;
+                    for i in 0..common {
+                        let ord: std::cmp::Ordering = $cmp(&a_slice[i], &b_slice[i]);
+                        if ord != std::cmp::Ordering::Equal {
+                            result = if mismatch {
+                                i as i32
+                            } else if ord == std::cmp::Ordering::Less {
+                                -1
+                            } else {
+                                1
+                            };
+                            break;
+                        }
+                    }
+
+                    if result == 0 && a_slice.len() != b_slice.len() {
+                        result = if mismatch {
+                            common as i32
+                        } else if a_slice.len() < b_slice.len() {
+                            -1
+                        } else {
+                            1
+                        };
+                    } else if mismatch && result == 0 {
+                        result = -1;
+                    }
+
+                    Some(Ok(Some(result as u32 as u64)))
+                }};
+            }
+
+            let _ = sig;
+            match (a_data, b_data) {
+                (ArrayData::Object(a_values), ArrayData::Object(b_values)) => {
+                    let a_end = if a_to == i32::MAX { a_values.len() as i32 } else { a_to };
+                    let b_end = if b_to == i32::MAX { b_values.len() as i32 } else { b_to };
+                    if a_from < 0 || a_end > a_values.len() as i32 || a_from > a_end || b_from < 0 || b_end > b_values.len() as i32 || b_from > b_end {
+                        return Some(Err("java.lang.ArrayIndexOutOfBoundsException".to_string()));
+                    }
+
+                    let a_slice = &a_values[a_from as usize..a_end as usize];
+                    let b_slice = &b_values[b_from as usize..b_end as usize];
+                    let common = a_slice.len().min(b_slice.len());
+                    let mut result = 0i32;
+                    for i in 0..common {
+                        let ord = if mismatch && comp_id == 0 {
+                            if ctx.vm.key_equals(a_slice[i], b_slice[i]) { 0 } else { 1 }
+                        } else {
+                            ctx.vm.key_compare(comp_id, a_slice[i], b_slice[i])
+                        };
+
+                        if ord != 0 {
+                            result = if mismatch { i as i32 } else if ord < 0 { -1 } else { 1 };
+                            break;
+                        }
+                    }
+
+                    if result == 0 && a_slice.len() != b_slice.len() {
+                        result = if mismatch {
+                            common as i32
+                        } else if a_slice.len() < b_slice.len() {
+                            -1
+                        } else {
+                            1
+                        };
+                    } else if mismatch && result == 0 {
+                        result = -1;
+                    }
+
+                    Some(Ok(Some(result as u32 as u64)))
+                }
+                (ArrayData::Boolean(a_values), ArrayData::Boolean(b_values)) => compare_arrays!(a_values, b_values, |a: &u8, b: &u8| a.cmp(b)),
+                (ArrayData::Byte(a_values), ArrayData::Byte(b_values)) => {
+                    if unsigned {
+                        compare_arrays!(a_values, b_values, |a: &i8, b: &i8| (*a as u8).cmp(&(*b as u8)))
+                    } else {
+                        compare_arrays!(a_values, b_values, |a: &i8, b: &i8| a.cmp(b))
+                    }
+                }
+                (ArrayData::Char(a_values), ArrayData::Char(b_values)) => compare_arrays!(a_values, b_values, |a: &u16, b: &u16| a.cmp(b)),
+                (ArrayData::Short(a_values), ArrayData::Short(b_values)) => {
+                    if unsigned {
+                        compare_arrays!(a_values, b_values, |a: &i16, b: &i16| (*a as u16).cmp(&(*b as u16)))
+                    } else {
+                        compare_arrays!(a_values, b_values, |a: &i16, b: &i16| a.cmp(b))
+                    }
+                }
+                (ArrayData::Int(a_values), ArrayData::Int(b_values)) => {
+                    if unsigned {
+                        compare_arrays!(a_values, b_values, |a: &i32, b: &i32| (*a as u32).cmp(&(*b as u32)))
+                    } else {
+                        compare_arrays!(a_values, b_values, |a: &i32, b: &i32| a.cmp(b))
+                    }
+                }
+                (ArrayData::Long(a_values), ArrayData::Long(b_values)) => {
+                    if unsigned {
+                        compare_arrays!(a_values, b_values, |a: &i64, b: &i64| (*a as u64).cmp(&(*b as u64)))
+                    } else {
+                        compare_arrays!(a_values, b_values, |a: &i64, b: &i64| a.cmp(b))
+                    }
+                }
+                (ArrayData::Float(a_values), ArrayData::Float(b_values)) => compare_arrays!(a_values, b_values, |a: &f32, b: &f32| crate::native::common::java_float_cmp(*a, *b)),
+                (ArrayData::Double(a_values), ArrayData::Double(b_values)) => compare_arrays!(a_values, b_values, |a: &f64, b: &f64| crate::native::common::java_double_cmp(*a, *b)),
+                _ => Some(Err("java.lang.IllegalArgumentException".to_string())),
+            }
         }
 
         ("java/util/Locale", "<init>") => {
@@ -10404,6 +11439,15 @@ pub(crate) fn iterator_has_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>
         return Ok(Some(crate::interp::invoke_instance_method(vm, delegate, "hasNext", &[])?));
     }
 
+    let descending = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.iterator_is_descending(),
+        _ => false,
+    };
+
+    if descending {
+        return Ok(Some(if cursor > 0 { 1 } else { 0 }));
+    }
+
     let size = vm.heap.coll_len(target_id).unwrap_or(0) as u32;
 
     Ok(Some(if cursor < size { 1 } else { 0 }))
@@ -10422,6 +11466,26 @@ pub(crate) fn iterator_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, St
         }
 
         return Ok(Some(val));
+    }
+
+    let descending = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.iterator_is_descending(),
+        _ => false,
+    };
+
+    if descending {
+        if cursor == 0 {
+            return Err("java.util.NoSuchElementException".to_string());
+        }
+
+        let idx = cursor - 1;
+        let val = vm.heap.coll_get(target_id, idx as usize).unwrap_or(0);
+
+        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+            fields.set_iterator_cursor(idx, idx);
+        }
+
+        return Ok(Some(val as u64));
     }
 
     if cursor as usize >= vm.heap.coll_len(target_id).unwrap_or(0) {
@@ -10499,6 +11563,10 @@ pub(crate) fn iterator_next_index(vm: &mut Vm, args: &[u32]) -> Result<Option<u6
 pub(crate) fn collection_iterator(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let raw_id = args.first().copied().unwrap_or(0);
     let this_id = resolve_view_id(vm, raw_id);
+    if keyset_backing_map(vm, this_id).is_some() {
+        keyset_sync_from_map(vm, this_id);
+    }
+    map_view_sync(vm, this_id);
     let start_cursor = if args.len() > 1 { args[1] } else { 0 };
 
     let backed = vm.heap.coll_is_backed(this_id) || matches!(vm.heap.get(this_id), Some(DalvikObject::Array { .. }));
@@ -10616,6 +11684,7 @@ pub(crate) fn unmodifiable_list_get(vm: &mut Vm, args: &[u32]) -> Result<Option<
 
 pub(crate) fn array_list_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    map_view_sync(vm, this_id);
     if vm.heap.coll_is_set(this_id) {
         return Ok(Some(vm.set_size(this_id) as u64));
     }
@@ -10666,6 +11735,11 @@ pub(crate) fn hash_map_contains_key(vm: &mut Vm, args: &[u32]) -> Result<Option<
 
 pub(crate) fn hash_set_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    if keyset_backing_map(vm, this_id).is_some() {
+        keyset_sync_from_map(vm, this_id);
+    }
+    map_view_sync(vm, this_id);
+
     Ok(Some(vm.set_size(this_id) as u64))
 }
 
@@ -10675,9 +11749,14 @@ pub(crate) fn hash_set_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>
 
 pub(crate) fn hash_set_contains(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    let elem_id = args.get(1).copied().unwrap_or(0);
+    if keyset_backing_map(vm, this_id).is_some() {
+        keyset_sync_from_map(vm, this_id);
+    }
 
-    Ok(Some(if vm.set_contains(this_id, elem_id) { 1 } else { 0 }))
+    let elem_id = args.get(1).copied().unwrap_or(0);
+    let found = vm.set_contains(this_id, elem_id);
+
+    Ok(Some(if found { 1 } else { 0 }))
 }
 
 pub(crate) fn map_get_raw(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
@@ -10716,19 +11795,32 @@ pub(crate) fn hash_set_add(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Str
     }
 
     let elem_id = args.get(1).copied().unwrap_or(0);
-    Ok(Some(if vm.set_add(this_id, elem_id) { 1 } else { 0 }))
+    let added = vm.set_add(this_id, elem_id);
+    if added {
+        keyset_sync_add(vm, this_id, elem_id);
+    }
+
+    Ok(Some(if added { 1 } else { 0 }))
 }
 
 pub(crate) fn hash_set_remove(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, SET_RECEIVERS)?;
+    if is_empty_collection(vm, this_id) {
+        return Ok(Some(0));
+    }
+
     if is_unmodifiable_receiver(vm, this_id) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
     let elem_id = args.get(1).copied().unwrap_or(0);
+    let removed = vm.set_remove(this_id, elem_id);
+    if removed {
+        keyset_sync_remove(vm, this_id, elem_id);
+    }
 
-    Ok(Some(if vm.set_remove(this_id, elem_id) { 1 } else { 0 }))
+    Ok(Some(if removed { 1 } else { 0 }))
 }
 
 pub(crate) fn list_append(vm: &mut Vm, this_id: u32, item_id: u32) {
@@ -10756,6 +11848,8 @@ pub(crate) fn list_add(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String>
     Ok(Some(1))
 }
 
+
+
 pub(crate) fn list_add_last(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
@@ -10768,7 +11862,8 @@ pub(crate) fn list_remove_last(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>,
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
     if let Some(coll) = vm.heap.coll_mut(this_id) {
-        return Ok(Some(coll.elems.pop().unwrap_or(0) as u64));
+        let v = coll.elems.pop().unwrap_or(0);
+        return Ok(Some(v as u64));
     }
 
     Ok(Some(0))
@@ -10812,10 +11907,39 @@ pub(crate) fn arrays_as_list(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, S
     Ok(Some(id as u64))
 }
 
-pub(crate) fn new_set_from_map(vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn new_set_from_map(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let map_id = args.first().copied().unwrap_or(0);
+    if map_id == 0 {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+
+    vm.ensure_map(map_id);
+    if vm.heap.coll_len(map_id).unwrap_or(0) != 0 {
+        return Err("java.lang.IllegalArgumentException: Map is non-empty".to_string());
+    }
+
+    let (map_class, comparator) = match vm.heap.get(map_id) {
+        Some(DalvikObject::Instance { class_name, fields, .. }) => (*class_name, fields.get("comparator").copied().unwrap_or(0)),
+        _ => return Err("java.lang.NullPointerException".to_string()),
+    };
+
+    let mut fields = InstanceFields::default();
+    fields.extra.insert("map_id".to_string(), map_id);
+    fields.extra.insert("_set_from_map".to_string(), 1);
+    if map_class.contains("IdentityHashMap") {
+        fields.extra.insert("_identity_set".to_string(), 1);
+    }
+
+    if map_class.contains("TreeMap") || map_class.contains("ConcurrentSkipListMap") {
+        fields.extra.insert("_sorted_set".to_string(), 1);
+        if comparator != 0 {
+            fields.extra.insert("comparator".to_string(), comparator);
+        }
+    }
+
     let id = vm.heap.alloc(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name("Ljava/util/HashSet;"),
-        fields: InstanceFields::default(),
+        fields,
     });
 
     Ok(Some(id as u64))
@@ -10840,6 +11964,10 @@ pub(crate) fn entry_get_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, 
 pub(crate) fn map_remove(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, MAP_RECEIVERS)?;
+    if is_empty_collection(vm, this_id) {
+        return Ok(Some(0));
+    }
+
     if is_unmodifiable_receiver(vm, this_id) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
@@ -10877,6 +12005,10 @@ pub(crate) fn bit_set_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Str
 pub(crate) fn list_clear(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, LIST_RECEIVERS)?;
+    if is_empty_collection(vm, this_id) {
+        return Ok(None);
+    }
+
     if is_unmodifiable_receiver(vm, this_id) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }

@@ -138,7 +138,7 @@ pub fn native_route(clean_class: &str) -> u8 {
                 1
             } else if clean_class.starts_with("java/util/zip/") {
                 2
-            } else if clean_class.starts_with("java/util/concurrent/") && !matches!(clean_class, "java/util/concurrent/ConcurrentHashMap" | "java/util/concurrent/ConcurrentHashMap$KeySetView" | "java/util/concurrent/ConcurrentLinkedQueue" | "java/util/concurrent/ConcurrentSkipListSet") {
+            } else if clean_class.starts_with("java/util/concurrent/") && !matches!(clean_class, "java/util/concurrent/ConcurrentHashMap" | "java/util/concurrent/ConcurrentHashMap$KeySetView" | "java/util/concurrent/ConcurrentLinkedQueue" | "java/util/concurrent/ConcurrentSkipListSet" | "java/util/concurrent/ConcurrentSkipListMap") {
                 3
             } else {
                 0
@@ -252,7 +252,7 @@ fn sensitive_overload(clean_class: &str, method_name: &str) -> Option<(bool, &'s
     Some(entry)
 }
 
-fn receiver_belongs_to(vm: &Vm, receiver_id: u32, clean_class: &str) -> bool {
+pub(crate) fn receiver_belongs_to(vm: &Vm, receiver_id: u32, clean_class: &str) -> bool {
     let receiver_class: &str = match vm.heap.get(receiver_id) {
         Some(DalvikObject::Instance { class_name, .. }) => common::clean_class_name(class_name),
         Some(DalvikObject::String(_)) => "java/lang/String",

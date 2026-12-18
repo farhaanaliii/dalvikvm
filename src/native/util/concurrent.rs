@@ -1,6 +1,6 @@
 use crate::interp::invoke_instance_method;
 use crate::native::direct::{check_receiver, ATOMIC_REFERENCE_RECEIVERS};
-use crate::vm::{ConditionOutcome, DalvikObject, Vm};
+use crate::vm::{CollKind, ConditionOutcome, DalvikObject, Vm};
 
 use super::super::context::NativeContext;
 
@@ -85,6 +85,268 @@ fn executor_mark_shutdown(ctx: &mut NativeContext) {
 
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     match (ctx.class, ctx.method) {
+        ("java/util/concurrent/TimeUnit", "toNanos")
+        | ("java/util/concurrent/TimeUnit", "toMicros")
+        | ("java/util/concurrent/TimeUnit", "toMillis")
+        | ("java/util/concurrent/TimeUnit", "toSeconds")
+        | ("java/util/concurrent/TimeUnit", "toMinutes")
+        | ("java/util/concurrent/TimeUnit", "toHours")
+        | ("java/util/concurrent/TimeUnit", "toDays")
+        | ("java/util/concurrent/TimeUnit", "convert") => {
+            let this_id = ctx.this();
+            let ordinal = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(3),
+                _ => 3,
+            };
+
+            let nanos_per = |ord: u32| -> i128 {
+                match ord {
+                    0 => 1,
+                    1 => 1_000,
+                    2 => 1_000_000,
+                    3 => 1_000_000_000,
+                    4 => 60_000_000_000,
+                    5 => 3_600_000_000_000,
+                    _ => 86_400_000_000_000,
+                }
+            };
+
+            let (duration, source_ordinal) = if ctx.method == "convert" {
+                let source_id = ctx.arg(3);
+                if source_id == 0 {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
+
+                let source_ordinal = match ctx.vm.heap.get(source_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(3),
+                    _ => 3,
+                };
+
+                (ctx.arg_u64(1) as i64, source_ordinal)
+            } else {
+                (ctx.arg_u64(1) as i64, ordinal)
+            };
+
+            let target_ordinal = if ctx.method == "convert" {
+                ordinal
+            } else {
+                match ctx.method {
+                    "toNanos" => 0,
+                    "toMicros" => 1,
+                    "toMillis" => 2,
+                    "toSeconds" => 3,
+                    "toMinutes" => 4,
+                    "toHours" => 5,
+                    _ => 6,
+                }
+            };
+
+            let nanos = duration as i128 * nanos_per(source_ordinal);
+            let converted = nanos / nanos_per(target_ordinal);
+            let result = converted.clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+            Some(Ok(Some(result as u64)))
+        }
+
+        ("java/util/concurrent/Semaphore", "<init>") => {
+            let this_id = ctx.this();
+            let permits = if ctx.args.len() > 1 { ctx.arg_i32(1) } else { 0 };
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("_permits".to_string(), permits as u32);
+            }
+
+            Some(Ok(None))
+        }
+
+        ("java/util/concurrent/Semaphore", "acquire")
+        | ("java/util/concurrent/Semaphore", "acquireUninterruptibly")
+        | ("java/util/concurrent/Semaphore", "tryAcquire") => {
+            let this_id = ctx.this();
+            let requested = if ctx.args.len() > 1 && ctx.sig.map_or(false, |sig| sig.starts_with("(I")) {
+                ctx.arg_i32(1)
+            } else {
+                1
+            };
+
+            if requested < 0 {
+                return Some(Err("java.lang.IllegalArgumentException".to_string()));
+            }
+
+            let permits = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("_permits").copied().unwrap_or(0) as i32,
+                _ => 0,
+            };
+
+            if permits < requested {
+                if ctx.method == "tryAcquire" {
+                    return Some(ctx.ok_bool(false));
+                }
+
+                return Some(Err("java.lang.InterruptedException".to_string()));
+            }
+
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("_permits".to_string(), (permits - requested) as u32);
+            }
+
+            if ctx.method == "tryAcquire" {
+                Some(ctx.ok_bool(true))
+            } else {
+                Some(Ok(None))
+            }
+        }
+
+        ("java/util/concurrent/Semaphore", "release") => {
+            let this_id = ctx.this();
+            let released = if ctx.args.len() > 1 { ctx.arg_i32(1) } else { 1 };
+            if released < 0 {
+                return Some(Err("java.lang.IllegalArgumentException".to_string()));
+            }
+
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let permits = fields.get("_permits").copied().unwrap_or(0) as i32;
+                fields.insert("_permits".to_string(), permits.saturating_add(released) as u32);
+            }
+
+            Some(Ok(None))
+        }
+
+        ("java/util/concurrent/Semaphore", "availablePermits") => {
+            let this_id = ctx.this();
+            let permits = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("_permits").copied().unwrap_or(0),
+                _ => 0,
+            };
+
+            Some(Ok(Some(permits as u64)))
+        }
+
+        ("java/util/concurrent/Semaphore", "drainPermits") => {
+            let this_id = ctx.this();
+            let permits = match ctx.vm.heap.get_mut(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let permits = fields.get("_permits").copied().unwrap_or(0) as i32;
+                    fields.insert("_permits".to_string(), 0);
+                    permits
+                }
+                _ => 0,
+            };
+
+            Some(Ok(Some(permits as u32 as u64)))
+        }
+
+        ("java/util/concurrent/ArrayBlockingQueue", "<init>") => {
+            let this_id = ctx.this();
+            let capacity = if ctx.args.len() > 1 { ctx.arg_i32(1) } else { 0 };
+            if capacity <= 0 {
+                return Some(Err("java.lang.IllegalArgumentException".to_string()));
+            }
+
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("_capacity".to_string(), capacity as u32);
+            }
+
+            if ctx.args.len() > 3 {
+                let collection_id = ctx.arg(3);
+                let elems = super::get_collection_items(ctx.vm, collection_id);
+                if elems.len() > capacity as usize {
+                    return Some(Err("java.lang.IllegalStateException: Queue full".to_string()));
+                }
+
+                for elem in elems {
+                    if let Some(coll) = ctx.vm.heap.ensure_coll(this_id, CollKind::List) { coll.elems.push(elem); }
+                }
+            }
+
+            Some(Ok(None))
+        }
+
+        ("java/util/concurrent/ArrayBlockingQueue", "offer")
+        | ("java/util/concurrent/ArrayBlockingQueue", "add")
+        | ("java/util/concurrent/ArrayBlockingQueue", "put") => {
+            let this_id = ctx.this();
+            let elem = ctx.arg(1);
+            if elem == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            let capacity = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("_capacity").copied().unwrap_or(0) as usize,
+                _ => 0,
+            };
+
+            let size = ctx.vm.heap.coll(this_id).map(|coll| coll.elems.len()).unwrap_or(0);
+            if size >= capacity {
+                return match ctx.method {
+                    "offer" => Some(ctx.ok_bool(false)),
+                    "add" => Some(Err("java.lang.IllegalStateException: Queue full".to_string())),
+                    _ => Some(Err("java.lang.InterruptedException".to_string())),
+                };
+            }
+
+            if let Some(coll) = ctx.vm.heap.ensure_coll(this_id, CollKind::List) { coll.elems.push(elem); }
+            if ctx.method == "offer" || ctx.method == "add" {
+                Some(ctx.ok_bool(true))
+            } else {
+                Some(Ok(None))
+            }
+        }
+
+        ("java/util/concurrent/ArrayBlockingQueue", "poll")
+        | ("java/util/concurrent/ArrayBlockingQueue", "take")
+        | ("java/util/concurrent/ArrayBlockingQueue", "remove")
+        | ("java/util/concurrent/ArrayBlockingQueue", "peek")
+        | ("java/util/concurrent/ArrayBlockingQueue", "element") => {
+            let this_id = ctx.this();
+            let head = ctx.vm.heap.coll(this_id).and_then(|coll| coll.elems.first().copied()).unwrap_or(0);
+            if head == 0 {
+                return match ctx.method {
+                    "poll" | "peek" => Some(Ok(Some(0))),
+                    "take" => Some(Err("java.lang.InterruptedException".to_string())),
+                    _ => Some(Err("java.util.NoSuchElementException".to_string())),
+                };
+            }
+
+            if matches!(ctx.method, "poll" | "take" | "remove") {
+                if let Some(coll) = ctx.vm.heap.coll_mut(this_id) {
+                    coll.elems.remove(0);
+                }
+            }
+
+            Some(Ok(Some(head as u64)))
+        }
+
+        ("java/util/concurrent/ArrayBlockingQueue", "size") => {
+            let this_id = ctx.this();
+            let size = ctx.vm.heap.coll(this_id).map(|coll| coll.elems.len()).unwrap_or(0);
+            Some(Ok(Some(size as u64)))
+        }
+
+        ("java/util/concurrent/ArrayBlockingQueue", "remainingCapacity") => {
+            let this_id = ctx.this();
+            let capacity = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("_capacity").copied().unwrap_or(0) as usize,
+                _ => 0,
+            };
+
+            let size = ctx.vm.heap.coll(this_id).map(|coll| coll.elems.len()).unwrap_or(0);
+            Some(Ok(Some(capacity.saturating_sub(size) as u64)))
+        }
+
+        ("java/util/concurrent/ArrayBlockingQueue", "isEmpty") => {
+            let this_id = ctx.this();
+            let size = ctx.vm.heap.coll(this_id).map(|coll| coll.elems.len()).unwrap_or(0);
+            Some(ctx.ok_bool(size == 0))
+        }
+
+        ("java/util/concurrent/ArrayBlockingQueue", "clear") => {
+            let this_id = ctx.this();
+            if let Some(coll) = ctx.vm.heap.coll_mut(this_id) {
+                coll.elems.clear();
+            }
+
+            Some(Ok(None))
+        }
+
         ("java/util/concurrent/atomic/AtomicInteger", "<init>") => {
             let this_id = ctx.this();
             let initial = if ctx.args.len() > 1 { ctx.arg_i32(1) as u32 } else { 0 };
@@ -551,9 +813,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/Executors", "newWorkStealingPool")
         | ("java/util/concurrent/Executors", "newFixedThreadPool")
         | ("java/util/concurrent/Executors", "newCachedThreadPool")
-        | ("java/util/concurrent/Executors", "newSingleThreadExecutor") => {
+        | ("java/util/concurrent/Executors", "newSingleThreadExecutor")
+        | ("java/util/concurrent/Executors", "newScheduledThreadPool")
+        | ("java/util/concurrent/Executors", "newSingleThreadScheduledExecutor") => {
+            let class_name = if ctx.method.contains("Scheduled") {
+                "Ljava/util/concurrent/ScheduledThreadPoolExecutor;"
+            } else {
+                "Ljava/util/concurrent/ExecutorService;"
+            };
+
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/util/concurrent/ExecutorService;"),
+                class_name: crate::vm::intern_class_name(class_name),
                 fields: crate::hash::InternalMap::default().into(),
             });
 
@@ -579,10 +849,327 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
+        ("java/util/concurrent/CompletableFuture", "supplyAsync")
+        | ("java/util/concurrent/CompletableFuture", "runAsync")
+        | ("java/util/concurrent/CompletableFuture", "completedFuture")
+        | ("java/util/concurrent/CompletableFuture", "failedFuture") => {
+            let (result, error) = match ctx.method {
+                "supplyAsync" => {
+                    let supplier = ctx.arg(0);
+                    if supplier == 0 {
+                        return Some(Err("java.lang.NullPointerException".to_string()));
+                    }
+
+                    match invoke_instance_method(ctx.vm, supplier, "get", &[]) {
+                        Ok(val) => (val as u32, 0),
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+                "runAsync" => {
+                    let runnable = ctx.arg(0);
+                    if runnable == 0 {
+                        return Some(Err("java.lang.NullPointerException".to_string()));
+                    }
+
+                    if let Err(e) = invoke_instance_method(ctx.vm, runnable, "run", &[]) {
+                        return Some(Err(e));
+                    }
+
+                    (0, 0)
+                }
+                "failedFuture" => (0, ctx.arg(0)),
+                _ => (ctx.arg(0), 0),
+            };
+
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert("result".to_string(), result);
+            fields.insert("done".to_string(), 1);
+            if error != 0 {
+                fields.insert("error".to_string(), error);
+            }
+
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/concurrent/CompletableFuture;"),
+                fields: fields.into(),
+            });
+
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/util/concurrent/CompletableFuture", "<init>") => Some(Ok(None)),
+
+        ("java/util/concurrent/CompletableFuture", "complete") => {
+            let this_id = ctx.this();
+            let already_done = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("done").copied().unwrap_or(0) != 0,
+                _ => false,
+            };
+
+            if already_done {
+                return Some(ctx.ok_bool(false));
+            }
+
+            let completed = ctx.arg(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("result".to_string(), completed);
+                fields.insert("done".to_string(), 1);
+            }
+
+            Some(ctx.ok_bool(true))
+        }
+
+        ("java/util/concurrent/CompletableFuture", "completeExceptionally") => {
+            let this_id = ctx.this();
+            let already_done = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("done").copied().unwrap_or(0) != 0,
+                _ => false,
+            };
+
+            if already_done {
+                return Some(ctx.ok_bool(false));
+            }
+
+            let failure = ctx.arg(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("error".to_string(), failure);
+                fields.insert("done".to_string(), 1);
+            }
+
+            Some(ctx.ok_bool(true))
+        }
+
+        ("java/util/concurrent/CompletableFuture", "get")
+        | ("java/util/concurrent/CompletableFuture", "join")
+        | ("java/util/concurrent/CompletableFuture", "getNow") => {
+            let this_id = ctx.this();
+            let (result, error, done) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("result").copied().unwrap_or(0),
+                    fields.get("error").copied().unwrap_or(0),
+                    fields.get("done").copied().unwrap_or(0) != 0,
+                ),
+                _ => (0, 0, false),
+            };
+
+            if !done {
+                if ctx.method == "getNow" {
+                    return Some(Ok(Some(ctx.arg(1) as u64)));
+                }
+
+                return Some(Err("java.lang.IllegalStateException: future not completed".to_string()));
+            }
+
+            if error != 0 {
+                let message = ctx.vm.heap.get_string(error).map(|text| text.to_string());
+                return Some(Err(match (ctx.method, message) {
+                    ("join", Some(message)) => format!("java.util.concurrent.CompletionException: {}", message),
+                    ("join", None) => "java.util.concurrent.CompletionException".to_string(),
+                    (_, Some(message)) => format!("java.util.concurrent.ExecutionException: {}", message),
+                    _ => "java.util.concurrent.ExecutionException".to_string(),
+                }));
+            }
+
+            Some(Ok(Some(result as u64)))
+        }
+
+        ("java/util/concurrent/CompletableFuture", "isDone") => {
+            let this_id = ctx.this();
+            let done = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("done").copied().unwrap_or(0) != 0,
+                _ => false,
+            };
+
+            Some(ctx.ok_bool(done))
+        }
+
+        ("java/util/concurrent/CompletableFuture", "isCompletedExceptionally") => {
+            let this_id = ctx.this();
+            let failed = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("error").copied().unwrap_or(0) != 0,
+                _ => false,
+            };
+
+            Some(ctx.ok_bool(failed))
+        }
+
+        ("java/util/concurrent/CompletableFuture", "thenApply")
+        | ("java/util/concurrent/CompletableFuture", "thenApplyAsync")
+        | ("java/util/concurrent/CompletableFuture", "thenAccept")
+        | ("java/util/concurrent/CompletableFuture", "thenAcceptAsync")
+        | ("java/util/concurrent/CompletableFuture", "thenRun")
+        | ("java/util/concurrent/CompletableFuture", "thenRunAsync")
+        | ("java/util/concurrent/CompletableFuture", "thenCompose")
+        | ("java/util/concurrent/CompletableFuture", "thenComposeAsync")
+        | ("java/util/concurrent/CompletableFuture", "exceptionally")
+        | ("java/util/concurrent/CompletableFuture", "whenComplete")
+        | ("java/util/concurrent/CompletableFuture", "whenCompleteAsync")
+        | ("java/util/concurrent/CompletableFuture", "handle")
+        | ("java/util/concurrent/CompletableFuture", "handleAsync") => {
+            let this_id = ctx.this();
+            let function = ctx.arg(1);
+            if function == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            let (result, error) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("result").copied().unwrap_or(0),
+                    fields.get("error").copied().unwrap_or(0),
+                ),
+                _ => (0, 0),
+            };
+
+            let mut next_result = result;
+            let mut next_error = error;
+            match ctx.method {
+                "thenApply" | "thenApplyAsync" => {
+                    if error == 0 {
+                        match invoke_instance_method(ctx.vm, function, "apply", &[result]) {
+                            Ok(val) => next_result = val as u32,
+                            Err(e) => return Some(Err(e)),
+                        }
+                    }
+                }
+                "thenAccept" | "thenAcceptAsync" => {
+                    if error == 0 {
+                        if let Err(e) = invoke_instance_method(ctx.vm, function, "accept", &[result]) {
+                            return Some(Err(e));
+                        }
+                    }
+
+                    next_result = 0;
+                }
+                "thenRun" | "thenRunAsync" => {
+                    if error == 0 {
+                        if let Err(e) = invoke_instance_method(ctx.vm, function, "run", &[]) {
+                            return Some(Err(e));
+                        }
+                    }
+
+                    next_result = 0;
+                }
+                "thenCompose" | "thenComposeAsync" => {
+                    if error == 0 {
+                        match invoke_instance_method(ctx.vm, function, "apply", &[result]) {
+                            Ok(val) => {
+                                let inner = val as u32;
+                                match ctx.vm.heap.get(inner) {
+                                    Some(DalvikObject::Instance { fields, .. }) => {
+                                        next_result = fields.get("result").copied().unwrap_or(0);
+                                        next_error = fields.get("error").copied().unwrap_or(0);
+                                    }
+                                    _ => next_result = inner,
+                                }
+                            }
+                            Err(e) => return Some(Err(e)),
+                        }
+                    }
+                }
+                "exceptionally" => {
+                    if error != 0 {
+                        match invoke_instance_method(ctx.vm, function, "apply", &[error]) {
+                            Ok(val) => {
+                                next_result = val as u32;
+                                next_error = 0;
+                            }
+                            Err(e) => return Some(Err(e)),
+                        }
+                    }
+                }
+                "whenComplete" | "whenCompleteAsync" => {
+                    if let Err(e) = invoke_instance_method(ctx.vm, function, "accept", &[result, error]) {
+                        return Some(Err(e));
+                    }
+                }
+                _ => match invoke_instance_method(ctx.vm, function, "apply", &[result, error]) {
+                    Ok(val) => {
+                        next_result = val as u32;
+                        next_error = 0;
+                    }
+                    Err(e) => return Some(Err(e)),
+                },
+            }
+
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert("result".to_string(), next_result);
+            fields.insert("done".to_string(), 1);
+            if next_error != 0 {
+                fields.insert("error".to_string(), next_error);
+            }
+
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/concurrent/CompletableFuture;"),
+                fields: fields.into(),
+            });
+
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/util/concurrent/ExecutorService", "invokeAll")
+        | ("java/util/concurrent/AbstractExecutorService", "invokeAll")
+        | ("java/util/concurrent/ThreadPoolExecutor", "invokeAll")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "invokeAll") => {
+            if executor_is_shutdown(ctx) {
+                return Some(Err("java.util.concurrent.RejectedExecutionException: executor is shut down".to_string()));
+            }
+
+            let tasks = super::get_collection_items(ctx.vm, ctx.arg(1));
+            let mut future_ids = Vec::new();
+            for task_id in tasks {
+                let result = match invoke_instance_method(ctx.vm, task_id, "call", &[]) {
+                    Ok(val) => val as u32,
+                    Err(e) => return Some(Err(e)),
+                };
+
+                let mut fields = crate::hash::InternalMap::default();
+                fields.insert("result".to_string(), result);
+                fields.insert("done".to_string(), 1);
+                future_ids.push(ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: crate::vm::intern_class_name("Ljava/util/concurrent/FutureTask;"),
+                    fields: fields.into(),
+                }));
+            }
+
+            let mut fields = crate::vm::InstanceFields::default();
+            for (index, future_id) in future_ids.iter().enumerate() {
+                fields.set_elem(index, *future_id);
+            }
+
+            fields.set_coll_len(future_ids.len());
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
+                fields,
+            });
+
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/util/concurrent/ExecutorService", "invokeAny")
+        | ("java/util/concurrent/AbstractExecutorService", "invokeAny")
+        | ("java/util/concurrent/ThreadPoolExecutor", "invokeAny")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "invokeAny") => {
+            if executor_is_shutdown(ctx) {
+                return Some(Err("java.util.concurrent.RejectedExecutionException: executor is shut down".to_string()));
+            }
+
+            let tasks = super::get_collection_items(ctx.vm, ctx.arg(1));
+            if tasks.is_empty() {
+                return Some(Err("java.lang.IllegalArgumentException".to_string()));
+            }
+
+            match invoke_instance_method(ctx.vm, tasks[0], "call", &[]) {
+                Ok(val) => Some(Ok(Some(val as u32 as u64))),
+                Err(e) => Some(Err(e)),
+            }
+        }
+
         ("java/util/concurrent/ExecutorService", "submit")
         | ("java/util/concurrent/AbstractExecutorService", "submit")
         | ("java/util/concurrent/ThreadPoolExecutor", "submit")
-        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "submit") => {
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "submit")
+        | ("java/util/concurrent/ForkJoinPool", "submit")
+        | ("java/util/concurrent/ScheduledExecutorService", "schedule")
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "schedule") => {
             if executor_is_shutdown(ctx) {
                 return Some(Err("java.util.concurrent.RejectedExecutionException: executor is shut down".to_string()));
             }
@@ -619,7 +1206,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/ExecutorService", "shutdown")
         | ("java/util/concurrent/AbstractExecutorService", "shutdown")
         | ("java/util/concurrent/ThreadPoolExecutor", "shutdown")
-        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "shutdown") => {
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "shutdown")
+        | ("java/util/concurrent/ForkJoinPool", "shutdown")
+        | ("java/util/concurrent/ScheduledExecutorService", "shutdown") => {
             executor_mark_shutdown(ctx);
             Some(Ok(None))
         }
@@ -642,7 +1231,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/ExecutorService", "awaitTermination")
         | ("java/util/concurrent/AbstractExecutorService", "awaitTermination")
         | ("java/util/concurrent/ThreadPoolExecutor", "awaitTermination")
-        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "awaitTermination") => {
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "awaitTermination")
+        | ("java/util/concurrent/ForkJoinPool", "awaitTermination")
+        | ("java/util/concurrent/ScheduledExecutorService", "awaitTermination") => {
             // Synchronous execution leaves no pending tasks, so a shut
             // down executor is already terminated; one that was never
             // shut down reports false instead of blocking.

@@ -22,4 +22,8 @@ suppressed: 0
 assert: assert-msg
 aget-oob: ArrayIndexOutOfBoundsException
 aget-neg-oob: ArrayIndexOutOfBoundsException
+runtime-catch: runtime-catch
+zq code=7 causeCode=3
+callback-preserve code=9
+throw-null npe
 done

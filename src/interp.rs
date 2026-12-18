@@ -381,6 +381,11 @@ pub fn invoke_instance_method_sig(
     args: &[u32],
     signature: Option<&str>,
 ) -> Result<u64, String> {
+    vm.callback_gc_counter -= 1;
+    if vm.callback_gc_counter == 0 {
+        vm.callback_gc_counter = 1024;
+        vm.maybe_collect();
+    }
     if vm.profiling {
         vm.profiler.callback_invocations += 1;
     }
@@ -794,7 +799,6 @@ fn execute_method_internal(
     }
     let mut insn_idx = 0usize;
     let result = (|| -> Result<u64, String> {
-        let mut gc_counter = 1024u32;
         let profiling = vm.profiling;
 
         macro_rules! throw_catchable {
@@ -811,17 +815,17 @@ fn execute_method_internal(
 
         macro_rules! gc_poll {
             (always) => {{
-                gc_counter -= 1;
-                if gc_counter == 0 {
-                    gc_counter = 1024;
+                vm.callback_gc_counter -= 1;
+                if vm.callback_gc_counter == 0 {
+                    vm.callback_gc_counter = 1024;
                     vm.maybe_collect();
                 }
             }};
             ($insn:expr) => {{
                 if $insn.result_kind & 32 != 0 {
-                    gc_counter -= 1;
-                    if gc_counter == 0 {
-                        gc_counter = 1024;
+                    vm.callback_gc_counter -= 1;
+                    if vm.callback_gc_counter == 0 {
+                        vm.callback_gc_counter = 1024;
                         vm.maybe_collect();
                     }
                 }
@@ -2484,7 +2488,8 @@ fn fill_array_data_cold(vm: &mut Vm, frame: &CallFrame, pre: &crate::opcode::Pre
 #[cold]
 #[inline(never)]
 fn throw_cold(vm: &mut Vm, dex: &DexFile, frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Result<usize, String> {
-    let ex_id = frame.get_reg(insn.va);
+    let thrown = frame.get_reg(insn.va);
+    let ex_id = if thrown == 0 || !matches!(vm.heap.get(thrown), Some(DalvikObject::Instance { .. })) { new_exception_id(vm, "Ljava/lang/NullPointerException;", "throw with null exception") } else { thrown };
     let pc_before = pre.insn_pcs[insn_idx] as usize;
     vm.update_top_pc(pc_before);
     vm.caught_exception = Some(ex_id);
@@ -2501,7 +2506,7 @@ fn throw_cold(vm: &mut Vm, dex: &DexFile, frame: &CallFrame, pre: &crate::opcode
         _ => (crate::vm::intern_class_name("Ljava/lang/Throwable;"), String::new()),
     };
 
-    if let Some(target_pc) = find_catch_handler(dex, frame.code, pc_before, &ex_class) {
+    if let Some(target_pc) = find_catch_handler(vm, dex, frame.code, pc_before, &ex_class) {
         return Ok(pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize);
     }
 
@@ -2977,7 +2982,8 @@ fn bake_dex_target(vm: &mut Vm, dex: std::sync::Arc<DexFile>, code: std::sync::A
 
 #[cold]
 #[inline(never)]
-fn throw_tiny(vm: &mut Vm, pre: &crate::opcode::PredecodedCode, insn_idx: usize, ex_id: u32, class_name: &str, method_name: &str, code: &CodeItem, reg_ptr: usize, reg_len: usize) -> String {
+fn throw_tiny(vm: &mut Vm, pre: &crate::opcode::PredecodedCode, insn_idx: usize, thrown: u32, class_name: &str, method_name: &str, code: &CodeItem, reg_ptr: usize, reg_len: usize) -> String {
+    let ex_id = if thrown == 0 || !matches!(vm.heap.get(thrown), Some(DalvikObject::Instance { .. })) { new_exception_id(vm, "Ljava/lang/NullPointerException;", "throw with null exception") } else { thrown };
     let pc_before = pre.insn_pcs[insn_idx] as usize;
     let frame_info = crate::vm::FrameInfo::new(class_name, method_name, code.debug_info_off);
     vm.push_frame_info(&frame_info, reg_ptr, reg_len);
@@ -3775,23 +3781,44 @@ fn redirect_idx(pre: &crate::opcode::PredecodedCode, code: &CodeItem, target_pc:
 #[inline(never)]
 fn native_error_target(vm: &mut Vm, call: &TargetCall, err: String, record_before_catch: bool) -> Result<Option<usize>, String> {
     vm.update_top_pc(call.frame.pc);
-    let (class_name, msg) = match err.split_once(':') {
-        Some((c, m)) => (c.trim(), m.trim()),
-        None => (err.as_str(), ""),
+    let first = err.lines().next().unwrap_or("").trim();
+    let (class_name, msg) = match first.split_once(':') {
+        Some((c, m)) if !c.is_empty() && c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '$') && c.contains('.') => (c.trim(), m.trim()),
+        _ if !first.is_empty() && first.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '$') && first.contains('.') => (first, ""),
+        _ => ("java.lang.RuntimeException", first),
     };
 
     let dex_name = format!("L{};", class_name.replace('.', "/"));
-    let msg_id = vm.heap.alloc_string(msg);
-    let mut fields = crate::hash::InternalMap::default();
-    fields.insert("detailMessage".to_string(), msg_id);
-    let ex_id = vm.alloc_instance(&dex_name, fields.into());
+    let live = vm.caught_exception.filter(|id| match vm.heap.get(*id) {
+        Some(DalvikObject::Instance { class_name, .. }) => {
+            *class_name == dex_name.as_str()
+                || first.starts_with(&clean_class_name(class_name).replace('/', "."))
+        }
+        _ => false,
+    });
+    let dex_name = match live {
+        Some(id) => match vm.heap.get(id) {
+            Some(DalvikObject::Instance { class_name, .. }) => class_name.to_string(),
+            _ => dex_name,
+        },
+        None => dex_name,
+    };
+    let ex_id = match live {
+        Some(id) => id,
+        None => {
+            let msg_id = vm.heap.alloc_string(msg);
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert("detailMessage".to_string(), msg_id);
+            vm.alloc_instance(&dex_name, fields.into())
+        }
+    };
     if record_before_catch {
         vm.record_exception_trace(ex_id);
     }
 
     vm.caught_exception = Some(ex_id);
     let invoke_pc = call.frame.pc;
-    if let Some(target_pc) = find_catch_handler(call.dex, call.frame.code, invoke_pc, &dex_name) {
+    if let Some(target_pc) = find_catch_handler(vm, call.dex, call.frame.code, invoke_pc, &dex_name) {
         return Ok(Some(redirect_idx(call.caller_pre, call.frame.code, target_pc)?));
     }
     if !record_before_catch {
@@ -3926,15 +3953,29 @@ fn bake_native(vm: &Vm, nat_class: &str, method: &str, shorty: &str, sig: Option
 
 #[cold]
 fn dex_error_redirect(vm: &mut Vm, call: &TargetCall, err: String) -> Result<Option<usize>, String> {
-    if let Some(ex_id) = vm.caught_exception {
-        let ex_class = match vm.heap.get(ex_id) {
-            Some(DalvikObject::Instance { class_name, .. }) => *class_name,
-            _ => crate::vm::intern_class_name("Ljava/lang/Throwable;"),
-        };
-        let invoke_pc = call.frame.pc;
-        if let Some(target_pc) = find_catch_handler(call.dex, call.frame.code, invoke_pc, &ex_class) {
-            return Ok(Some(redirect_idx(call.caller_pre, call.frame.code, target_pc)?));
+    let live = vm.caught_exception.filter(|id| matches!(vm.heap.get(*id), Some(DalvikObject::Instance { .. })));
+    let ex_id = match live {
+        Some(id) => id,
+        None => {
+            let first = err.lines().next().unwrap_or("").trim();
+            let (class_name, message) = match first.split_once(':') {
+                Some((c, m)) if !c.is_empty() && c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '$') && c.contains('.') => (c.to_string(), m.trim().to_string()),
+                _ if !first.is_empty() && first.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '$') && first.contains('.') => (first.to_string(), String::new()),
+                _ => ("java.lang.RuntimeException".to_string(), first.to_string()),
+            };
+            let desc = format!("L{};", class_name.replace('.', "/"));
+            let id = new_exception_id(vm, &desc, &message);
+            vm.caught_exception = Some(id);
+            id
         }
+    };
+    let ex_class = match vm.heap.get(ex_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+        _ => crate::vm::intern_class_name("Ljava/lang/Throwable;"),
+    };
+    let invoke_pc = call.frame.pc;
+    if let Some(target_pc) = find_catch_handler(vm, call.dex, call.frame.code, invoke_pc, &ex_class) {
+        return Ok(Some(redirect_idx(call.caller_pre, call.frame.code, target_pc)?));
     }
     Err(err)
 }
@@ -4290,7 +4331,7 @@ fn dispatch_invoke_miss(
         });
 
         vm.caught_exception = Some(ex_id);
-        if let Some(target_pc) = find_catch_handler(dex, frame.code, invoke_pc, "Ljava/lang/NullPointerException;") {
+        if let Some(target_pc) = find_catch_handler(vm, dex, frame.code, invoke_pc, "Ljava/lang/NullPointerException;") {
             return Ok(Some(redirect_idx(pre, frame.code, target_pc)?));
         }
 
@@ -4504,7 +4545,7 @@ fn throw_pending_oom(
     vm.caught_exception = Some(ex_id);
     vm.record_exception_trace(ex_id);
 
-    if let Some(target_pc) = find_catch_handler(dex, frame.code, pc_before, "Ljava/lang/OutOfMemoryError;") {
+    if let Some(target_pc) = find_catch_handler(vm, dex, frame.code, pc_before, "Ljava/lang/OutOfMemoryError;") {
         let idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
         frame.pc = pre.insn_pcs.get(idx).copied().unwrap_or(target_pc as u32) as usize;
         return Some(Ok(idx));
@@ -4539,7 +4580,7 @@ fn throw_new_exception(
     vm.caught_exception = Some(ex_id);
     vm.record_exception_trace(ex_id);
 
-    if let Some(target_pc) = find_catch_handler(dex, frame.code, pc_before, ex_desc) {
+    if let Some(target_pc) = find_catch_handler(vm, dex, frame.code, pc_before, ex_desc) {
         let idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
         frame.pc = pre.insn_pcs.get(idx).copied().unwrap_or(target_pc as u32) as usize;
         return Ok(idx);
@@ -4554,6 +4595,7 @@ fn throw_new_exception(
 }
 
 fn find_catch_handler(
+    vm: &Vm,
     dex: &DexFile,
     code: &CodeItem,
     pc: usize,
@@ -4565,7 +4607,7 @@ fn find_catch_handler(
             if let Some(handler) = code.handlers.iter().find(|h| h.offset == try_item.handler_off) {
                 for &(type_idx, addr) in &handler.pairs {
                     if let Some(type_name) = dex.get_type_name(type_idx) {
-                        if is_exception_subclass(ex_class, type_name) {
+                        if is_type_compatible(vm, ex_class, type_name) || is_exception_subclass(ex_class, type_name) {
                             return Some(addr as usize);
                         }
                     }

@@ -834,7 +834,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             let short_cap = state.remaining() / 2;
-            let view = BufState { arr: state.arr, offset: state.offset + state.position, position: 0, limit: short_cap, capacity: short_cap, le: 0, direct: state.direct, readonly: state.readonly, short_backed: 0 };
+            let view = BufState { arr: state.arr, offset: state.offset + state.position, position: 0, limit: short_cap, capacity: short_cap, le: state.le, direct: state.direct, readonly: state.readonly, short_backed: 0 };
             let id = alloc_buffer(ctx.vm, "Ljava/nio/ShortBuffer;", view);
 
             Some(Ok(Some(id as u64)))
@@ -1605,7 +1605,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("java/nio/file/Paths", "get") => {
+        ("java/nio/file/Paths", "get") | ("java/nio/file/Path", "of") => {
             let first_id = ctx.arg(0);
             if first_id == 0 {
                 return Some(Err(npe()));
@@ -1669,6 +1669,21 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             let id = alloc_path(ctx.vm, &path_str);
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/nio/ByteOrder", "toString") => {
+            let this_id = ctx.this();
+            let name = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields
+                    .get("name")
+                    .and_then(|&name_id| ctx.vm.heap.get_string(name_id))
+                    .map(|name| name.to_string())
+                    .unwrap_or_else(|| if fields.get("ordinal").copied().unwrap_or(0) == 1 { "LITTLE_ENDIAN".to_string() } else { "BIG_ENDIAN".to_string() }),
+                _ => "BIG_ENDIAN".to_string(),
+            };
+
+            let id = ctx.vm.heap.alloc_string(&name);
             Some(Ok(Some(id as u64)))
         }
 
@@ -1963,6 +1978,108 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
 
+        ("java/nio/file/Files", "newBufferedWriter") => {
+            let path_id = ctx.arg(0);
+            let p = match get_file_path(ctx.vm, path_id) {
+                Some(p) => p,
+                None => return Some(Err(npe())),
+            };
+
+            let has_charset = ctx.sig_has_param("Ljava/nio/charset/Charset;");
+            if has_charset && ctx.arg(1) == 0 {
+                return Some(Err(npe()));
+            }
+
+            let charset_name = if has_charset { charset_name_of(ctx.vm, ctx.arg(1)) } else { "UTF-8".to_string() };
+            let options = match option_names(ctx, if has_charset { 2 } else { 1 }) {
+                Ok(options) => options,
+                Err(e) => return Some(Err(e)),
+            };
+
+            if has_option(&options, "READ") {
+                return Some(Err("java.lang.IllegalArgumentException: READ not allowed".to_string()));
+            }
+
+            let append = has_option(&options, "APPEND");
+            let create_new = has_option(&options, "CREATE_NEW");
+            let create = options.is_empty() || has_option(&options, "CREATE");
+            let truncate = (options.is_empty() || has_option(&options, "TRUNCATE_EXISTING")) && !append && !create_new;
+            let opened = std::fs::OpenOptions::new()
+                .write(true)
+                .append(append)
+                .create(create && !create_new)
+                .create_new(create_new)
+                .truncate(truncate)
+                .open(effective_path(&p));
+
+            if let Err(e) = opened {
+                return Some(Err(format!("java.io.IOException: {}: {}", p, e)));
+            }
+
+            let path_str_id = ctx.vm.heap.alloc_string(&p);
+            let charset_id = ctx.vm.heap.alloc_string(&charset_name);
+            let mut writer_fields = crate::hash::InternalMap::default();
+            writer_fields.insert("path".to_string(), path_str_id);
+            writer_fields.insert("charset".to_string(), charset_id);
+            let writer_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/io/FileWriter;"),
+                fields: writer_fields.into(),
+            });
+
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert("out".to_string(), writer_id);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/io/BufferedWriter;"),
+                fields: fields.into(),
+            });
+
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/nio/file/Files", "newBufferedReader") => {
+            let path_id = ctx.arg(0);
+            let p = match get_file_path(ctx.vm, path_id) {
+                Some(p) => p,
+                None => return Some(Err(npe())),
+            };
+
+            let has_charset = ctx.sig_has_param("Ljava/nio/charset/Charset;");
+            if has_charset && ctx.arg(1) == 0 {
+                return Some(Err(npe()));
+            }
+
+            let charset_name = if has_charset { charset_name_of(ctx.vm, ctx.arg(1)) } else { "UTF-8".to_string() };
+            let bytes = match read_file_capped(effective_path(&p)) {
+                Ok(b) => b,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let text = match decode_bytes(&bytes, &charset_name) {
+                Ok(text) => text,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let text_id = ctx.vm.heap.alloc_string(&text);
+            let mut reader_fields = crate::hash::InternalMap::default();
+            reader_fields.insert("str".to_string(), text_id);
+            reader_fields.insert("pos".to_string(), 0);
+            reader_fields.insert("closed".to_string(), 0);
+            let reader_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/io/StringReader;"),
+                fields: reader_fields.into(),
+            });
+
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert("in".to_string(), reader_id);
+            fields.insert("pos".to_string(), 0);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/io/BufferedReader;"),
+                fields: fields.into(),
+            });
+
+            Some(Ok(Some(id as u64)))
+        }
+
         ("java/nio/file/Files", "readAllLines") => {
             let path_id = ctx.arg(0);
             let p = match get_file_path(ctx.vm, path_id) {
@@ -2012,6 +2129,138 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields: fields,
             });
 
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/nio/file/Files", "readString") => {
+            let path_id = ctx.arg(0);
+            let p = match get_file_path(ctx.vm, path_id) {
+                Some(p) => p,
+                None => return Some(Err(npe())),
+            };
+
+            let charset_name = if ctx.args.len() > 1 {
+                if ctx.arg(1) == 0 {
+                    return Some(Err(npe()));
+                }
+
+                charset_name_of(ctx.vm, ctx.arg(1))
+            } else {
+                "UTF-8".to_string()
+            };
+
+            let bytes = match read_file_capped(effective_path(&p)) {
+                Ok(b) => b,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let text = match decode_bytes(&bytes, &charset_name) {
+                Ok(text) => text,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let id = ctx.vm.heap.alloc_string(&text);
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/nio/file/Files", "writeString") => {
+            let path_id = ctx.arg(0);
+            let p = match get_file_path(ctx.vm, path_id) {
+                Some(p) => p,
+                None => return Some(Err(npe())),
+            };
+
+            let text = match ctx.vm.heap.get_string(ctx.arg(1)) {
+                Some(text) => text.to_string(),
+                None => return Some(Err(npe())),
+            };
+
+            let has_charset = ctx.sig_has_param("Ljava/nio/charset/Charset;");
+            let charset_name = if has_charset {
+                if ctx.arg(2) == 0 {
+                    return Some(Err(npe()));
+                }
+
+                charset_name_of(ctx.vm, ctx.arg(2))
+            } else {
+                "UTF-8".to_string()
+            };
+
+            let options_index = if has_charset { 3 } else { 2 };
+            let options = match option_names(ctx, options_index) {
+                Ok(options) => options,
+                Err(e) => return Some(Err(e)),
+            };
+
+            if has_option(&options, "READ") {
+                return Some(Err("java.lang.IllegalArgumentException: READ not allowed".to_string()));
+            }
+
+            let bytes = match encode_text(&text, &charset_name) {
+                Ok(bytes) => bytes,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let append = has_option(&options, "APPEND");
+            let create_new = has_option(&options, "CREATE_NEW");
+            let create = options.is_empty() || has_option(&options, "CREATE");
+            let truncate = (options.is_empty() || has_option(&options, "TRUNCATE_EXISTING")) && !append && !create_new;
+            let opened = std::fs::OpenOptions::new()
+                .write(true)
+                .append(append)
+                .create(create && !create_new)
+                .create_new(create_new)
+                .truncate(truncate)
+                .open(effective_path(&p));
+
+            let mut file = match opened {
+                Ok(file) => file,
+                Err(e) => return Some(Err(map_fs_error(&p, &e))),
+            };
+
+            use std::io::Write as _;
+            if let Err(e) = file.write_all(&bytes) {
+                return Some(Err(map_fs_error(&p, &e)));
+            }
+
+            Some(Ok(Some(path_id as u64)))
+        }
+
+        ("java/nio/file/Files", "lines") => {
+            let path_id = ctx.arg(0);
+            let p = match get_file_path(ctx.vm, path_id) {
+                Some(p) => p,
+                None => return Some(Err(npe())),
+            };
+
+            let charset_name = if ctx.args.len() > 1 {
+                if ctx.arg(1) == 0 {
+                    return Some(Err(npe()));
+                }
+
+                charset_name_of(ctx.vm, ctx.arg(1))
+            } else {
+                "UTF-8".to_string()
+            };
+
+            let bytes = match read_file_capped(effective_path(&p)) {
+                Ok(b) => b,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let text = match decode_bytes(&bytes, &charset_name) {
+                Ok(text) => text,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+            let mut lines: Vec<&str> = normalized.split('\n').collect();
+            if normalized.is_empty() || normalized.ends_with('\n') {
+                lines.pop();
+            }
+
+            let elems = lines.iter().map(|line| ctx.vm.heap.alloc_string(line)).collect();
+            let id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Stream(elems)));
             Some(Ok(Some(id as u64)))
         }
 
@@ -2558,6 +2807,205 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             Some(Ok(Some(0)))
+        }
+
+        ("java/nio/charset/Charset", "encode") => {
+            let this_id = ctx.this();
+            let input_id = ctx.arg(1);
+            if input_id == 0 {
+                return Some(Err(npe()));
+            }
+
+            let text = if let Some(text) = ctx.vm.heap.get_string(input_id) {
+                text.to_string()
+            } else if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(input_id) {
+                let hb = fields.get("hb").copied().unwrap_or(0);
+                let position = fields.get("position").copied().unwrap_or(0) as usize;
+                let limit = fields.get("limit").copied().unwrap_or(0) as usize;
+                match ctx.vm.heap.get(hb) {
+                    Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) => {
+                        String::from_utf16_lossy(&chars[position.min(chars.len())..limit.min(chars.len())])
+                    }
+                    _ => return Some(Err(npe())),
+                }
+            } else {
+                return Some(Err(npe()));
+            };
+
+            let charset_name = charset_name_of(ctx.vm, this_id);
+            let bytes = match encode_text(&text, &charset_name) {
+                Ok(bytes) => bytes,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let capacity = bytes.len() as u32;
+            let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("B"),
+                data: ArrayData::Byte(bytes.iter().map(|&byte| byte as i8).collect()),
+            });
+
+            let state = BufState { arr: arr_id, offset: 0, position: 0, limit: capacity, capacity, le: 0, direct: 0, readonly: 0, short_backed: 0 };
+            let id = alloc_buffer(ctx.vm, "Ljava/nio/ByteBuffer;", state);
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/nio/charset/Charset", "newDecoder") | ("java/nio/charset/Charset", "newEncoder") => {
+            let this_id = ctx.this();
+            let charset_name = charset_name_of(ctx.vm, this_id);
+            let name_id = ctx.vm.heap.alloc_string(&charset_name);
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert("name".to_string(), name_id);
+            fields.insert("charset".to_string(), this_id);
+            let class_name = if ctx.method == "newDecoder" {
+                "Ljava/nio/charset/CharsetDecoder;"
+            } else {
+                "Ljava/nio/charset/CharsetEncoder;"
+            };
+
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name(class_name),
+                fields: fields.into(),
+            });
+
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/nio/charset/CharsetDecoder", "decode") => {
+            let this_id = ctx.this();
+            let buf_id = ctx.arg(1);
+            if buf_id == 0 {
+                return Some(Err(npe()));
+            }
+
+            let charset_name = charset_name_of(ctx.vm, this_id);
+            let state = match buf_state(ctx, buf_id) {
+                Some(state) => state,
+                None => return Some(Err(npe())),
+            };
+
+            let bytes: Vec<u8> = match ctx.vm.heap.get(state.arr) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+                    let start = (state.offset + state.position) as usize;
+                    let end = (state.offset + state.limit) as usize;
+                    b.get(start..end.min(b.len())).unwrap_or(&[]).iter().map(|&x| x as u8).collect()
+                }
+                _ => Vec::new(),
+            };
+
+            let text = match decode_bytes(&bytes, &charset_name) {
+                Ok(text) => text,
+                Err(e) => return Some(Err(e)),
+            };
+
+            set_buf_position(ctx, buf_id, state.limit);
+            let chars: Vec<u16> = text.encode_utf16().collect();
+            let char_arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("C"),
+                data: ArrayData::Char(chars.clone()),
+            });
+
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert("hb".to_string(), char_arr_id);
+            fields.insert("offset".to_string(), 0);
+            fields.insert("position".to_string(), 0);
+            fields.insert("limit".to_string(), chars.len() as u32);
+            fields.insert("capacity".to_string(), chars.len() as u32);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/nio/CharBuffer;"),
+                fields: fields.into(),
+            });
+
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/nio/charset/CharsetEncoder", "encode") => {
+            let this_id = ctx.this();
+            let input_id = ctx.arg(1);
+            if input_id == 0 {
+                return Some(Err(npe()));
+            }
+
+            let text = if let Some(text) = ctx.vm.heap.get_string(input_id) {
+                text.to_string()
+            } else if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(input_id) {
+                let hb = fields.get("hb").copied().unwrap_or(0);
+                let position = fields.get("position").copied().unwrap_or(0) as usize;
+                let limit = fields.get("limit").copied().unwrap_or(0) as usize;
+                match ctx.vm.heap.get(hb) {
+                    Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) => {
+                        String::from_utf16_lossy(&chars[position.min(chars.len())..limit.min(chars.len())])
+                    }
+                    _ => return Some(Err(npe())),
+                }
+            } else {
+                return Some(Err(npe()));
+            };
+
+            let charset_name = charset_name_of(ctx.vm, this_id);
+            let bytes = match encode_text(&text, &charset_name) {
+                Ok(bytes) => bytes,
+                Err(e) => return Some(Err(e)),
+            };
+
+            let capacity = bytes.len() as u32;
+            let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("B"),
+                data: ArrayData::Byte(bytes.iter().map(|&byte| byte as i8).collect()),
+            });
+
+            let state = BufState { arr: arr_id, offset: 0, position: 0, limit: capacity, capacity, le: 0, direct: 0, readonly: 0, short_backed: 0 };
+            let id = alloc_buffer(ctx.vm, "Ljava/nio/ByteBuffer;", state);
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/nio/CharBuffer", "toString") => {
+            let this_id = ctx.this();
+            let text = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let hb = fields.get("hb").copied().unwrap_or(0);
+                let position = fields.get("position").copied().unwrap_or(0) as usize;
+                let limit = fields.get("limit").copied().unwrap_or(0) as usize;
+                match ctx.vm.heap.get(hb) {
+                    Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) => {
+                        String::from_utf16_lossy(&chars[position.min(chars.len())..limit.min(chars.len())])
+                    }
+                    _ => String::new(),
+                }
+            } else {
+                String::new()
+            };
+
+            let id = ctx.vm.heap.alloc_string(&text);
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/nio/CharBuffer", "length") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let lim = fields.get("limit").copied().unwrap_or(0);
+                let pos = fields.get("position").copied().unwrap_or(0);
+                return Some(Ok(Some(lim.saturating_sub(pos) as u64)));
+            }
+
+            Some(Ok(Some(0)))
+        }
+
+        ("java/nio/CharBuffer", "charAt") => {
+            let this_id = ctx.this();
+            let index = ctx.arg_i32(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let hb = fields.get("hb").copied().unwrap_or(0);
+                let position = fields.get("position").copied().unwrap_or(0) as usize;
+                let limit = fields.get("limit").copied().unwrap_or(0) as usize;
+                if index < 0 || position + index as usize >= limit {
+                    return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+                }
+
+                if let Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) = ctx.vm.heap.get(hb) {
+                    return Some(Ok(Some(chars[position + index as usize] as u64)));
+                }
+            }
+
+            Some(Err("java.lang.IndexOutOfBoundsException".to_string()))
         }
 
         ("java/nio/CharBuffer", "remaining") => {

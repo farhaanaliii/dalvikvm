@@ -1,0 +1,4 @@
+deque=c,b,a
+removeFirst=c
+afterRemove=[a, b] b,a
+set=c,b,a

@@ -1,0 +1,11 @@
+reverse=[c, b, a] 3 true
+skipReverse=[c, b, a]
+navigable=3 5 5 7
+ranges=[1, 3] [5, 7] [3, 5]
+mapNav=3 3 5 5
+mapRanges={1=a, 3=c} {3=c, 5=e} {1=a, 3=c}
+skipMap={1=a, 2=b, 3=c, 5=e} 1 5
+rotate=[d, a, b, c]
+disjoint=true
+subListIndex=1
+binarySearch=1 -3

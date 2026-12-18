@@ -2,3 +2,11 @@ custom size=31 forEach=31 get=30 contains=true missing=false orDefault=-1
 sorted size=31 forEach=31
 objectsHash=1271442996 equals=true isNull=true
 parallel=2 streamParallel=2
+putIfAbsent=null null again=0 size=2 getA=0
+byIndex=2 a b
+compute=2 2 present=12 merge=13 size=3 getC=13
+remove=13 size=2 getC=null removeMissing=null
+valuesRemove size=1 getA=null getB=1
+liveView before values=2 keys=2 entries=2 empty=false
+liveView after values=2 keys=2 entries=2 hasZ=true hasX=false
+liveView cleared values=0 empty=true keysEmpty=true entriesEmpty=true

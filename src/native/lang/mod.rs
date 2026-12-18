@@ -1444,13 +1444,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                         fields.insert("detailMessage".to_string(), arg1);
                     }
-                } else if let Some(DalvikObject::Instance { class_name, .. }) =
-                    ctx.vm.heap.get(arg1)
-                {
-                    if class_name.contains("Throwable")
-                        || class_name.contains("Exception")
-                        || class_name.contains("Error")
-                    {
+                } else if matches!(ctx.vm.heap.get(arg1), Some(DalvikObject::Instance { .. })) {
+                    if crate::native::receiver_belongs_to(ctx.vm, arg1, "java/lang/Throwable") {
                         if let Some(DalvikObject::Instance { fields, .. }) =
                             ctx.vm.heap.get_mut(this_id)
                         {
@@ -1463,11 +1458,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             if ctx.args.len() > 2 {
                 let arg2 = ctx.arg(2);
-                if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(arg2) {
-                    if class_name.contains("Throwable")
-                        || class_name.contains("Exception")
-                        || class_name.contains("Error")
-                    {
+                if matches!(ctx.vm.heap.get(arg2), Some(DalvikObject::Instance { .. })) {
+                    if crate::native::receiver_belongs_to(ctx.vm, arg2, "java/lang/Throwable") {
                         if let Some(DalvikObject::Instance { fields, .. }) =
                             ctx.vm.heap.get_mut(this_id)
                         {
