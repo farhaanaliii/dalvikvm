@@ -2872,36 +2872,3 @@ pub(crate) fn string_substring(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>,
     let id = vm.heap.alloc_string_owned(String::from_utf16_lossy(&units[start as usize..end as usize]));
     Ok(Some(id as u64))
 }
-
-pub(crate) fn string_builder_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    let init_str = if args.len() > 1 {
-        vm.heap.get_string(args[1]).map(|s| s.to_string())
-    } else {
-        None
-    };
-
-    let (text, capacity) = match init_str {
-        Some(text) => {
-            let capacity = 16 + text.encode_utf16().count() as u32;
-            (text, capacity)
-        }
-        None if args.len() > 1 => {
-            let cap = args[1] as i32;
-            if cap < 0 {
-                return Err(format!("java.lang.NegativeArraySizeException: {}", cap));
-            }
-
-            (String::new(), cap as u32)
-        }
-        None => (String::new(), 16),
-    };
-
-    let str_id = vm.heap.alloc_string_owned(text);
-    set_builder_value(vm, this_id, str_id);
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-        fields.insert("_capacity".to_string(), capacity);
-    }
-
-    Ok(None)
-}

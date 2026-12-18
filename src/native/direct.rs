@@ -261,7 +261,6 @@ pub fn find_direct_native(clean_class: &str, method_name: &str, sig: Option<&str
         ("java/lang/Double", "compare") if sig == Some("(DD)I") => Some((true, super::lang::primitives::double_compare_static)),
 
         ("java/lang/String", "substring") if matches!(sig, Some("(I)Ljava/lang/String;") | Some("(II)Ljava/lang/String;")) => Some((false, super::lang::string::string_substring)),
-        ("java/lang/StringBuilder", "<init>") | ("java/lang/StringBuffer", "<init>") if matches!(sig, Some("()V") | Some("(I)V") | Some("(Ljava/lang/String;)V")) => Some((false, super::lang::string::string_builder_init)),
 
         ("java/util/BitSet", "set") if matches!(sig, Some("(I)V") | Some("(IZ)V")) => Some((false, super::util::bit_set_set)),
         ("java/util/BitSet", "set") if sig == Some("(II)V") => Some((false, super::util::bit_set_set_range)),
