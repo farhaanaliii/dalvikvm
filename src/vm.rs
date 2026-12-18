@@ -2271,8 +2271,8 @@ impl Heap {
         match self.get_mut(id) {
             Some(DalvikObject::Instance { fields, .. }) => {
                 let coll = fields.coll.get_or_insert_with(|| Box::new(CollState::default()));
-                coll.bump_version();
                 if coll.kind != kind {
+                    coll.bump_version();
                     coll.kind = kind;
                     coll.ensured = false;
                     coll.entry_hashes.clear();
@@ -2320,6 +2320,7 @@ impl Heap {
     pub fn coll_replace(&mut self, id: ObjectId, elems: &[u32]) {
         if let Some(coll) = self.ensure_coll(id, CollKind::List) {
             if coll.elems.as_slice() != elems {
+                coll.bump_version();
                 coll.elems.clear();
                 coll.elems.extend_from_slice(elems);
                 coll.entry_hashes.clear();

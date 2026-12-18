@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Ensuring a collection state no longer invalidates its hash cache
+  when the kind is unchanged; only real mutations do.
 - Set and map lookups with a large collection key first try an
   identity scan, avoiding a full collection hash when the same
   object is already present.
