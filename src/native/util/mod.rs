@@ -12014,8 +12014,18 @@ pub(crate) fn hash_set_add(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Str
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
-    keyset_sync_from_map(vm, this_id);
     let elem_id = args.get(1).copied().unwrap_or(0);
+    if elem_id == 0 {
+        let class_name = match vm.heap.get(this_id) {
+            Some(DalvikObject::Instance { class_name, .. }) => vm.class_name_str(*class_name).to_string(),
+            _ => String::new(),
+        };
+        if matches!(class_name.as_str(), "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet" | "java/util/EnumSet") {
+            return Err("java.lang.NullPointerException".to_string());
+        }
+    }
+
+    keyset_sync_from_map(vm, this_id);
     let added = vm.set_add(this_id, elem_id);
     if added {
         keyset_sync_add(vm, this_id, elem_id);

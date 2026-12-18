@@ -2898,10 +2898,8 @@ pub(crate) fn string_builder_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u6
     };
 
     let str_id = vm.heap.alloc_string_owned(text);
-    vm.attach_layout(this_id);
+    set_builder_value(vm, this_id, str_id);
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-        fields.remove_extra("value");
-        fields.insert("value".to_string(), str_id);
         fields.insert("_capacity".to_string(), capacity);
     }
 
