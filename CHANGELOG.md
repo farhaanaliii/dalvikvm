@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+- Direct dispatch now covers more hot general JDK calls: `Object`
+  identity methods on subclass receivers, collection and iterator
+  interface queries, primitive `compare`/`rotate`/`isNaN` helpers,
+  `String.substring`, `BitSet.set`, deque `poll`/`peek`, sorted set
+  `add`, and buffer `remaining`/`capacity`/`position`/`limit`.
+  Sorted sets reject `null` with `NullPointerException` on this path,
+  matching `TreeSet` and `ConcurrentSkipListSet`.
+
 - Fixed `java.util.jar.Manifest` and `Attributes` map views recursing
   until the stack overflowed. Dex-defined Map delegation now applies
   only when `entrySet` itself resolves to dex code, so native-backed
