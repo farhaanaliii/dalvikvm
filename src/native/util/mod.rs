@@ -12057,7 +12057,7 @@ pub(crate) fn hash_set_remove(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, 
 
 pub(crate) fn list_append(vm: &mut Vm, this_id: u32, item_id: u32) {
     if let Some(coll) = vm.heap.ensure_coll(this_id, crate::vm::CollKind::List) {
-        coll.bump_version();
+        coll.bump_version_append();
         coll.elems.push(item_id);
     }
 }

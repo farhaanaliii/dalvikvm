@@ -442,7 +442,8 @@ pub struct CollState {
     pub(crate) synced_map: u32,
     pub(crate) synced_version: u64,
     pub(crate) cached_hash: std::cell::Cell<Option<(u64, u32)>>,
-    pub(crate) cached_list_hash: std::cell::RefCell<Option<(Vec<u32>, u32)>>,
+    pub(crate) prefix_version: u64,
+    pub(crate) cached_list_hash: std::cell::Cell<Option<(u64, usize, u32)>>,
 }
 
 static NEXT_COLL_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -467,7 +468,8 @@ impl Default for CollState {
             synced_map: 0,
             synced_version: 0,
             cached_hash: std::cell::Cell::new(None),
-            cached_list_hash: std::cell::RefCell::new(None),
+            prefix_version: NEXT_COLL_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32,
+            cached_list_hash: std::cell::Cell::new(None),
         }
     }
 }
@@ -489,6 +491,11 @@ impl CollState {
     }
 
     pub(crate) fn bump_version(&mut self) {
+        self.version = self.version.wrapping_add(1);
+        self.prefix_version = self.prefix_version.wrapping_add(1);
+    }
+
+    pub(crate) fn bump_version_append(&mut self) {
         self.version = self.version.wrapping_add(1);
     }
 
@@ -1372,7 +1379,7 @@ impl InstanceFields {
     pub fn push_elem(&mut self, val: u32) {
         let coll = self.coll.get_or_insert_with(|| Box::new(CollState::default()));
         let old_len = coll.elems.len();
-        coll.bump_version();
+        coll.bump_version_append();
         coll.elems.push(val);
         if coll.kind != CollKind::Map {
             coll.invalidate_hashes_from(old_len, old_len);
@@ -1389,7 +1396,7 @@ impl InstanceFields {
     pub fn insert_elem(&mut self, idx: usize, val: u32) {
         let coll = self.coll.get_or_insert_with(|| Box::new(CollState::default()));
         let old_len = coll.elems.len();
-        coll.bump_version();
+        if idx == old_len { coll.bump_version_append(); } else { coll.bump_version(); }
         coll.elems.insert(idx, val);
         if coll.kind != CollKind::Map {
             coll.invalidate_hashes_from(idx, old_len);

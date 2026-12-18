@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- List hash caching no longer snapshots and compares the whole prefix
+  on every miss. A prefix version tracks append-only growth, so hashing
+  a growing list only folds the appended tail.
 - Direct dispatch now covers more hot general JDK calls: collection and iterator
   interface queries on native-backed receivers, primitive `compare`/`rotate`/`isNaN` helpers,
   `String.substring`, `BitSet.set`, deque `poll`/`peek`, sorted set

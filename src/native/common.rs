@@ -961,8 +961,8 @@ fn coll_equals_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> Option<bool> 
 }
 
 fn list_hash(heap: &Heap, coll: &CollState, depth: usize) -> i32 {
-    let (mut hash, start) = match &*coll.cached_list_hash.borrow() {
-        Some((snapshot, hash)) if snapshot.len() <= coll.elems.len() && coll.elems[..snapshot.len()] == snapshot[..] => (*hash as i32, snapshot.len()),
+    let (mut hash, start) = match coll.cached_list_hash.get() {
+        Some((prefix_version, len, hash)) if prefix_version == coll.prefix_version && len <= coll.elems.len() => (hash as i32, len),
         _ => (1i32, 0),
     };
 
@@ -970,7 +970,7 @@ fn list_hash(heap: &Heap, coll: &CollState, depth: usize) -> i32 {
         hash = hash.wrapping_mul(31).wrapping_add(object_hash_depth(heap, elem, depth + 1) as i32);
     }
 
-    *coll.cached_list_hash.borrow_mut() = Some((coll.elems.clone(), hash as u32));
+    coll.cached_list_hash.set(Some((coll.prefix_version, coll.elems.len(), hash as u32)));
     hash
 }
 
