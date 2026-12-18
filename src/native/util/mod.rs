@@ -11970,6 +11970,7 @@ pub(crate) fn hash_set_remove(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, 
 
 pub(crate) fn list_append(vm: &mut Vm, this_id: u32, item_id: u32) {
     if let Some(coll) = vm.heap.ensure_coll(this_id, crate::vm::CollKind::List) {
+        coll.bump_version();
         coll.elems.push(item_id);
     }
 }
@@ -12022,6 +12023,7 @@ pub(crate) fn list_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
     if let Some(coll) = vm.heap.ensure_coll(this_id, crate::vm::CollKind::List) {
+        coll.bump_version();
         coll.elems.clear();
     }
 
@@ -12192,6 +12194,7 @@ pub(crate) fn set_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String>
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
     if let Some(coll) = vm.heap.ensure_coll(this_id, crate::vm::CollKind::List) {
+        coll.bump_version();
         coll.elems.clear();
     }
     Ok(None)
