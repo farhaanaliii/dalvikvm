@@ -16,14 +16,19 @@ deep where those programs needed it and thin elsewhere:
 
 - `java.lang`: Object, Class, String, StringBuilder, wrappers,
   Thread, Enum, Math, reflection basics.
-- `java.util`: collections (lists, maps, sets, queues, views and
-  wrappers), Arrays, Collections, Objects, Properties, Random, UUID,
-  BitSet, Calendar and TimeZone, streams and Optionals, Base64
-  (including MIME encoding), and zip entries.
+- `java.util`: collections (lists, maps, sets, queues, navigable
+  sets and maps, views and wrappers, `Collections.newSetFromMap`,
+  empty and singleton collections), Arrays, Collections, Objects,
+  Properties, Random, UUID, BitSet, Calendar and TimeZone, streams
+  and Optionals, Base64 (including MIME encoding), and zip entries.
+  `Iterable.forEach` interleaves iterator and consumer calls like
+  the JDK, including self-returning cursor iterators.
 - `java.math`: BigInteger, BigDecimal, MathContext.
 - `java.text`: date, number, message, and choice formatting.
 - `java.io` and `java.nio`: files, streams, readers and writers,
-  buffers, and `java.nio.file` basics.
+  buffers with correct byte order on views, charset encode/decode,
+  and `java.nio.file` basics including `Path.of` and
+  `Files.readString`/`writeString`/`lines`.
 - `java.net`: URL, HttpURLConnection (including chunked and
   fixed-length streaming modes), sockets, ServerSocket with backlog
   and accept timeout, InetAddress.
@@ -37,8 +42,11 @@ deep where those programs needed it and thin elsewhere:
   `java.util` above.
 - `java.util.concurrent`: atomics, CountDownLatch,
   ConcurrentHashMap (including newKeySet views), ConcurrentLinkedQueue,
-  ConcurrentSkipListSet,
-  ReentrantLock with Condition.
+  ConcurrentSkipListSet and ConcurrentSkipListMap, TimeUnit
+  conversions, basic Semaphore and ArrayBlockingQueue (blocking
+  acquire/put/take throw instead of blocking), synchronous
+  CompletableFuture and executor helpers, ReentrantLock with
+  Condition.
 - `javax.lang.model`: SourceVersion constants and valueOf.
 - `android.util.Log`: the logging calls, routed to plain output.
 
@@ -46,7 +54,7 @@ deep where those programs needed it and thin elsewhere:
 
 Behavior fixtures in `tests/fixtures/` are small Java programs run
 both on dalvikvm and on a real JDK, with output diffed byte for byte.
-There are 57 of them, 406 tests in total across all suites. See
+There are 67 of them, 416 tests in total across all suites. See
 `tests/README.md` for how the tiers work.
 
 That testing catches a lot, but it is not proof of full JDK parity.

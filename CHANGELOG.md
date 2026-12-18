@@ -2,6 +2,57 @@
 
 ## [Unreleased]
 
+- Removed the embedded apksigner help texts from the VM. Resources now
+  load only from the classpath package, like every other tool: a
+  packaged apksigner jar prints its own help, a bare dex without the
+  help resources fails honestly instead of being masked by
+  tool-specific content inside a general dex VM.
+- Renamed the internal hash and slot helpers to plain names
+  (`src/hash.rs`, `InternalMap`, `InternalSet`, `get_slot` and
+  friends). No behavior change. The Cargo `fast-release` profile name
+  is unchanged.
+- Stock unpatched ECJ 3.27.0 now compiles Java successfully, stock
+  unpatched D8 8.2.47 now dexes successfully and the output runs, and
+  stock unpatched R8 8.2.47 with optimization and a keep rule now
+  produces a dex whose kept `main` runs. Fixes on that path include
+  `ConcurrentHashMap.newKeySet`,
+  `InputStream.readAllBytes` and `readNBytes`,
+  `System.lineSeparator`, `String.join`, `ResourceBundle` key
+  enumeration, `SourceVersion`, `Integer.min`/`max`,
+  `Map.replaceAll`, `Collectors.toCollection`,
+  `ConcurrentSkipListSet`, and a `ByteBuffer.asShortBuffer` byte-order
+  bug that byte-swapped D8 instruction words and produced invalid dex.
+- Interface default resolution now picks the concrete superclass
+  method and the maximally specific superinterface default, matching
+  the JVM. This fixed R8 shaking out a kept `main` method.
+- `Map.putIfAbsent`, `computeIfAbsent`, `computeIfPresent`, and
+  `merge` on dex-defined Map implementations now delegate to the
+  receiver's own `get`/`put`/`remove` instead of a native shadow map.
+  Identity-keyed custom maps, like the one inside R8, keep their
+  semantics.
+- `Iterable.forEach` and `Iterator.forEachRemaining` now interleave
+  `next()` and `accept()` instead of collecting first, so an iterator
+  that returns itself as a mutable cursor is observed at each step,
+  matching the JDK. Native interface defaults such as
+  `Iterable.forEach` also resolve when the call site names the dex
+  receiver class instead of the interface.
+- `Collections.emptySet`/`emptyMap`/`emptyList` no-op mutators now
+  match the JDK: `clear`, `remove(Object)`, `removeAll`, and
+  `retainAll` succeed without effect, while `add`/`put` still throw
+  `UnsupportedOperationException`. Wrapping an empty collection in
+  `unmodifiableSet` still throws on `clear`. `Collection.retainAll`
+  is implemented.
+- Wider JDK surface, all general semantics with behavior fixtures:
+  collection `equals`/`hashCode` across wrappers and views,
+  `Collections.newSetFromMap` honoring its backing map, navigable
+  set/map operations, descending iterators, `Path.of` and
+  `Files.readString`/`writeString`/`lines`, charset encode/decode,
+  radix `Integer.toString`/`Long.toString`, `String.compareTo`
+  UTF-16 ordering, `Character` code point helpers, `TimeUnit`
+  conversions, basic `Semaphore` and `ArrayBlockingQueue`, and
+  synchronous `CompletableFuture` and executor helpers. Blocking
+  acquire/put/take still throw instead of blocking.
+
 ## [0.1.0-beta.1] - 2026-12-17
 
 First beta. This is a prerelease, not a stable release: performance is
