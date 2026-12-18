@@ -2,9 +2,8 @@
 
 ## [Unreleased]
 
-- Direct dispatch now covers more hot general JDK calls: `Object`
-  identity methods on subclass receivers, collection and iterator
-  interface queries, primitive `compare`/`rotate`/`isNaN` helpers,
+- Direct dispatch now covers more hot general JDK calls: collection and iterator
+  interface queries on native-backed receivers, primitive `compare`/`rotate`/`isNaN` helpers,
   `String.substring`, `BitSet.set`, deque `poll`/`peek`, sorted set
   `add`, and buffer `remaining`/`capacity`/`position`/`limit`.
   Sorted sets reject `null` with `NullPointerException` on this path,
