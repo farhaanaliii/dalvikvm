@@ -6,7 +6,7 @@ use crate::interp::invoke_instance_method;
 use crate::native::invoke_native;
 use super::direct::{check_receiver, is_unmodifiable_receiver, resolve_view_id, ARRAY_LIST_RECEIVERS, BIT_SET_RECEIVERS, DEQUE_RECEIVERS, LIST_RECEIVERS, MAP_RECEIVERS, SET_RECEIVERS};
 use crate::vm::{ArrayData, CollState, DalvikObject, InstanceFields, NativeResource, Vm};
-use super::common::{coll_equals, coll_hash, get_file_path, objects_equal};
+use super::common::{coll_equals, coll_hash, get_file_path, object_hash, objects_equal};
 use super::context::NativeContext;
 use crate::native::common::clean_class_name;
 
@@ -1691,10 +1691,7 @@ fn keyset_sync_from_backing(vm: &mut Vm, this_id: u32, map_id: u32) {
     }
 
     vm.set_clear(this_id);
-
-    for key in keys {
-        vm.set_add(this_id, key);
-    }
+    vm.set_extend_exact(this_id, &keys);
 
     stamp_view(vm, this_id, map_id);
 }
@@ -1762,9 +1759,7 @@ fn map_view_sync(vm: &mut Vm, this_id: u32) {
         let keys: Vec<u32> = pairs.iter().map(|&(k, _)| k).collect();
         if !vm.heap.coll(this_id).map_or(false, |coll| same_id_set(&coll.elems, &keys)) {
             vm.set_clear(this_id);
-            for key in keys {
-                vm.set_add(this_id, key);
-            }
+            vm.set_extend_exact(this_id, &keys);
         }
     } else {
         let current: Vec<(u32, u32)> = vm.heap.coll(this_id).map(|c| c.elems.clone()).unwrap_or_default().iter().map(|&eid| match vm.heap.get(eid) {
@@ -6618,6 +6613,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             ctx.vm.ensure_set(this_id);
+            ctx.vm.ensure_set(other_id);
+            if let Some(equal) = coll_equals(&ctx.vm.heap, this_id, other_id) {
+                return Some(Ok(Some(if equal { 1 } else { 0 })));
+            }
+
             let elems1 = get_collection_items(ctx.vm, ctx.raw_this());
             let elems2 = get_collection_items(ctx.vm, other_id);
             if elems1.len() != elems2.len() {
@@ -6835,13 +6835,18 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 items_to_remove.extend(obj_ids.iter().copied());
             }
 
+            let mut listed_by_hash: crate::hash::InternalMap<u32, Vec<u32>> = crate::hash::InternalMap::default();
+            for &item in &items_to_remove {
+                listed_by_hash.entry(object_hash(ctx.vm, item)).or_default().push(item);
+            }
+
             let mut kept = Vec::new();
             let mut changed = false;
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 let size = fields.coll_len() as u32;
                 for i in 0..size {
                     if let Some(&val) = fields.elem_ref((i) as usize) {
-                        let listed = items_to_remove.iter().any(|&item| objects_equal(ctx.vm, val, item));
+                        let listed = listed_by_hash.get(&object_hash(ctx.vm, val)).map_or(false, |items| items.iter().any(|&item| val == item || objects_equal(ctx.vm, val, item)));
                         let remove = if ctx.method == "retainAll" { !listed } else { listed };
                         if remove {
                             changed = true;
