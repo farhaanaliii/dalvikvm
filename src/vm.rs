@@ -3476,6 +3476,7 @@ pub struct Vm {
     pub(crate) class_instance_field_counts: InternalMap<String, usize>,
     pub(crate) key_override_cache: InternalMap<String, (bool, bool)>,
     pub(crate) key_override_by_id: Vec<Option<(bool, bool, u8)>>,
+    pub(crate) dex_receiver_cache: std::cell::RefCell<InternalMap<(&'static str, &'static str), bool>>,
     pub zip_cache: InternalMap<String, SharedBytes>,
     pub(crate) zip_dirs: InternalMap<String, Option<Arc<ZipDir>>>,
     pub profiling: bool,
@@ -4200,6 +4201,7 @@ impl Vm {
             class_instance_field_counts: InternalMap::default(),
             key_override_cache: InternalMap::default(),
             key_override_by_id: Vec::new(),
+            dex_receiver_cache: std::cell::RefCell::new(InternalMap::default()),
             zip_cache: InternalMap::default(),
             zip_dirs: InternalMap::default(),
             profiling: env_flag("DALVIKVM_PROFILE"),
@@ -6811,6 +6813,10 @@ crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u
         for slot in self.callback_direct.iter_mut() { *slot = None; }
         self.key_override_cache.clear();
         self.key_override_by_id.clear();
+
+        if let Ok(mut cache) = self.dex_receiver_cache.try_borrow_mut() {
+            cache.clear();
+        }
 
         if let Ok(mut cache) = self.type_compat_cache.try_borrow_mut() {
             cache.clear();

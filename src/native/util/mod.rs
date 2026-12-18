@@ -36,8 +36,18 @@ const MAP_CLASSES: &[&str] = &[
 fn map_is_empty(ctx: &mut NativeContext) -> Result<Option<u64>, String> {
     let this_id = ctx.this();
     if is_dex_map_receiver(ctx.vm, this_id) {
-        let entries = dex_map_entries(ctx.vm, this_id)?;
-        return Ok(Some(if entries.is_empty() { 1 } else { 0 }));
+        let entry_set = invoke_instance_method(ctx.vm, this_id, "entrySet", &[])? as u32;
+        if entry_set == 0 {
+            return Ok(Some(1));
+        }
+
+        let iterator = invoke_instance_method(ctx.vm, entry_set, "iterator", &[])? as u32;
+        if iterator == 0 {
+            return Ok(Some(1));
+        }
+
+        let has_next = invoke_instance_method(ctx.vm, iterator, "hasNext", &[])?;
+        return Ok(Some(if has_next == 0 { 1 } else { 0 }));
     }
 
     Ok(Some(if ctx.vm.map_size(this_id) == 0 { 1 } else { 0 }))
@@ -261,11 +271,20 @@ fn is_dex_map_receiver(vm: &Vm, map_id: u32) -> bool {
         std::borrow::Cow::Owned(format!("L{};", class_name.replace('.', "/")))
     };
 
-    if !vm.dex_files.iter().any(|dex| dex.find_class(descriptor.as_ref()).is_some()) {
-        return false;
+    if let Ok(cache) = vm.dex_receiver_cache.try_borrow() {
+        if let Some(&hit) = cache.get(&(class_name, "\0entrySet")) {
+            return hit;
+        }
     }
 
-    matches!(vm.find_method(class_name, "entrySet", Some("()Ljava/util/Set;")), Some((_, method, _)) if method.code.is_some())
+    let hit = vm.dex_files.iter().any(|dex| dex.find_class(descriptor.as_ref()).is_some())
+        && matches!(vm.find_method(class_name, "entrySet", Some("()Ljava/util/Set;")), Some((_, method, _)) if method.code.is_some());
+
+    if let Ok(mut cache) = vm.dex_receiver_cache.try_borrow_mut() {
+        cache.insert((class_name, "\0entrySet"), hit);
+    }
+
+    hit
 }
 
 fn is_attributes_receiver(vm: &Vm, map_id: u32) -> bool {
@@ -344,6 +363,34 @@ fn dex_map_entries(vm: &mut Vm, map_id: u32) -> Result<Vec<(u32, u32)>, String> 
     }
 
     Ok(entries)
+}
+
+fn dex_map_find(vm: &mut Vm, map_id: u32, key_id: u32) -> Result<Option<u32>, String> {
+    let entry_set = invoke_instance_method(vm, map_id, "entrySet", &[])? as u32;
+    if entry_set == 0 {
+        return Ok(None);
+    }
+
+    let iterator = invoke_instance_method(vm, entry_set, "iterator", &[])? as u32;
+    if iterator == 0 {
+        return Ok(None);
+    }
+
+    loop {
+        if invoke_instance_method(vm, iterator, "hasNext", &[])? == 0 {
+            return Ok(None);
+        }
+
+        let entry = invoke_instance_method(vm, iterator, "next", &[])? as u32;
+        if entry == 0 {
+            continue;
+        }
+
+        let key = invoke_instance_method(vm, entry, "getKey", &[])? as u32;
+        if objects_equal(vm, key, key_id) {
+            return Ok(Some(invoke_instance_method(vm, entry, "getValue", &[])? as u32));
+        }
+    }
 }
 
 fn dex_map_remove_entry(vm: &mut Vm, map_id: u32, key_id: u32) -> Result<u32, String> {
@@ -834,11 +881,25 @@ fn collection_is_backed(vm: &Vm, coll_id: u32) -> bool {
     vm.heap.coll_is_backed(coll_id) || matches!(vm.heap.get(coll_id), Some(DalvikObject::Array { .. }))
 }
 
-fn has_dex_method(vm: &Vm, id: u32, name: &str) -> bool {
-    match vm.heap.get(id) {
-        Some(DalvikObject::Instance { class_name, .. }) => vm.find_method(class_name, name, None).is_some(),
-        _ => false,
+fn has_dex_method(vm: &Vm, id: u32, name: &'static str) -> bool {
+    let class_name = match vm.heap.get(id) {
+        Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+        _ => return false,
+    };
+
+    if let Ok(cache) = vm.dex_receiver_cache.try_borrow() {
+        if let Some(&hit) = cache.get(&(class_name, name)) {
+            return hit;
+        }
     }
+
+    let hit = vm.find_method(class_name, name, None).is_some();
+
+    if let Ok(mut cache) = vm.dex_receiver_cache.try_borrow_mut() {
+        cache.insert((class_name, name), hit);
+    }
+
+    hit
 }
 
 fn get_collection_items(vm: &mut Vm, coll_id: u32) -> Vec<u32> {
@@ -3722,12 +3783,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let key_id = map_key_for_receiver(ctx.vm, this_id, ctx.arg(1));
             if is_dex_map_receiver(ctx.vm, this_id) {
-                let entries = match dex_map_entries(ctx.vm, this_id) {
-                    Ok(entries) => entries,
+                let val = match dex_map_find(ctx.vm, this_id, key_id) {
+                    Ok(found) => found.unwrap_or(0),
                     Err(e) => return Some(Err(e)),
                 };
-
-                let val = entries.iter().find(|&&(k, _)| objects_equal(ctx.vm, k, key_id)).map(|&(_, v)| v).unwrap_or(0);
                 return Some(Ok(Some(val as u64)));
             }
 
@@ -3755,12 +3814,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let default_val = ctx.arg(2);
 
             if is_dex_map_receiver(ctx.vm, this_id) {
-                let entries = match dex_map_entries(ctx.vm, this_id) {
-                    Ok(entries) => entries,
+                let val = match dex_map_find(ctx.vm, this_id, key_id) {
+                    Ok(found) => found.unwrap_or(default_val),
                     Err(e) => return Some(Err(e)),
                 };
-
-                let val = entries.iter().find(|&&(k, _)| objects_equal(ctx.vm, k, key_id)).map(|&(_, v)| v).unwrap_or(default_val);
                 return Some(Ok(Some(val as u64)));
             }
 
@@ -3863,12 +3920,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let key_id = map_key_for_receiver(ctx.vm, this_id, ctx.arg(1));
             if is_dex_map_receiver(ctx.vm, this_id) {
-                let entries = match dex_map_entries(ctx.vm, this_id) {
-                    Ok(entries) => entries,
+                let contains = match dex_map_find(ctx.vm, this_id, key_id) {
+                    Ok(found) => found.is_some(),
                     Err(e) => return Some(Err(e)),
                 };
-
-                let contains = entries.iter().any(|&(k, _)| objects_equal(ctx.vm, k, key_id));
                 return Some(Ok(Some(if contains { 1 } else { 0 })));
             }
 
