@@ -38,7 +38,6 @@
 
 #![warn(clippy::undocumented_unsafe_blocks)]
 
-pub(crate) mod embedded_texts;
 pub mod dex;
 #[doc(hidden)]
 pub mod opcode;

@@ -198,37 +198,40 @@ fn test_list_iterator_and_remove() {
 }
 
 #[test]
-fn test_embedded_resource_help_txt() {
+fn test_classpath_resource_stream() {
     use dalvikvm::native::invoke_native;
-    let mut vm = Vm::new();
-    let cls_id = vm.heap.alloc(DalvikObject::Class("Lcom/android/apksigner/ApkSignerTool;".to_string()));
-    let name_id = vm.heap.alloc_string("help.txt");
 
-    let res = invoke_native(
-        &mut vm,
-        "java/lang/Class",
-        "getResourceAsStream",
-        "LL",
-        None,
-        false,
-        &[cls_id, name_id],
-    );
-    assert!(res.is_ok());
+    let root = std::env::temp_dir().join(format!("dalvikvm-resource-{}", std::process::id()));
+    let package = root.join("com/example");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(package.join("help.txt"), "USAGE: example").unwrap();
+
+    let mut vm = Vm::new();
+    vm.properties.insert("java.class.path".to_string(), root.to_string_lossy().to_string());
+
+    let cls_id = vm.heap.alloc(DalvikObject::Class("Lcom/example/Tool;".to_string()));
+    let name_id = vm.heap.alloc_string("help.txt");
+    let res = invoke_native(&mut vm, "java/lang/Class", "getResourceAsStream", "LL", None, false, &[cls_id, name_id]);
     let stream_id = res.unwrap().unwrap() as u32;
     assert_ne!(stream_id, 0);
 
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(stream_id) {
         let buf_id = fields.get("buf").copied().unwrap();
         if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get(buf_id) {
-            let u8_bytes: Vec<u8> = b.iter().map(|&x| x as u8).collect();
-            let text = String::from_utf8_lossy(&u8_bytes);
-            assert!(text.contains("USAGE: apksigner"));
+            let bytes: Vec<u8> = b.iter().map(|&x| x as u8).collect();
+            assert_eq!(String::from_utf8_lossy(&bytes), "USAGE: example");
         } else {
             panic!("Expected byte array in stream");
         }
     } else {
         panic!("Expected stream object");
     }
+
+    let missing_id = vm.heap.alloc_string("missing.txt");
+    let missing = invoke_native(&mut vm, "java/lang/Class", "getResourceAsStream", "LL", None, false, &[cls_id, missing_id]);
+    assert_eq!(missing.unwrap(), Some(0));
+
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

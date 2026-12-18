@@ -828,10 +828,6 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
             }
 
-            if found_bytes.is_none() {
-                found_bytes = get_embedded_resource(&res_path).map(|b| b.to_vec());
-            }
-
             if let Some(bytes) = found_bytes {
                 let len = bytes.len();
                 let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
@@ -2798,17 +2794,6 @@ fn java_ieee_remainder(x: f64, y: f64) -> f64 {
     }
 
     r
-}
-
-fn get_embedded_resource(path: &str) -> Option<&'static [u8]> {
-    match path.trim_start_matches('/') {
-        "com/android/apksigner/help.txt" => Some(crate::embedded_texts::APKSIGNER_HELP.as_bytes()),
-        "com/android/apksigner/help_lineage.txt" => Some(crate::embedded_texts::APKSIGNER_HELP_LINEAGE.as_bytes()),
-        "com/android/apksigner/help_rotate.txt" => Some(crate::embedded_texts::APKSIGNER_HELP_ROTATE.as_bytes()),
-        "com/android/apksigner/help_sign.txt" => Some(crate::embedded_texts::APKSIGNER_HELP_SIGN.as_bytes()),
-        "com/android/apksigner/help_verify.txt" => Some(crate::embedded_texts::APKSIGNER_HELP_VERIFY.as_bytes()),
-        _ => None,
-    }
 }
 
 fn is_primitive_desc(desc: &str) -> bool {
