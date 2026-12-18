@@ -592,6 +592,7 @@ fn run() -> i32 {
         Err(payload) => match payload.downcast::<dalvikvm::vm::ExecutionBudgetExceeded>() {
             Ok(exceeded) => {
                 eprintln!("dalvikvm: {}", exceeded);
+                vm.print_profile();
                 process::exit(1);
             }
             Err(payload) => std::panic::resume_unwind(payload),
