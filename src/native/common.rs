@@ -1444,6 +1444,10 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
         return 0;
     }
 
+    if let Some(hash) = heap.string_hash_cached(id) {
+        return hash as u32;
+    }
+
     if let Some(s) = heap.get_string(id) {
         return java_string_hash(s) as u32;
     }
@@ -1459,17 +1463,17 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
         }
 
         Some(DalvikObject::Array { data, .. }) => match data {
-            ArrayData::Byte(b) => b.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(x as i32)) as u32,
-            ArrayData::Char(c) => c.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(x as i32)) as u32,
-            ArrayData::Short(s) => s.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(x as i32)) as u32,
-            ArrayData::Int(i) => i.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(x)) as u32,
-            ArrayData::Long(l) => l.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add((x ^ (x >> 32)) as i32)) as u32,
-            ArrayData::Float(f) => f.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(x.to_bits() as i32)) as u32,
-            ArrayData::Double(d) => d.iter().fold(0i32, |acc, &x| {
+            ArrayData::Byte(b) => b.iter().take(64).fold(b.len() as i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(x as i32)) as u32,
+            ArrayData::Char(c) => c.iter().take(64).fold(c.len() as i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(x as i32)) as u32,
+            ArrayData::Short(s) => s.iter().take(64).fold(s.len() as i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(x as i32)) as u32,
+            ArrayData::Int(i) => i.iter().take(64).fold(i.len() as i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(x)) as u32,
+            ArrayData::Long(l) => l.iter().take(64).fold(l.len() as i32, |acc, &x| acc.wrapping_mul(31).wrapping_add((x ^ (x >> 32)) as i32)) as u32,
+            ArrayData::Float(f) => f.iter().take(64).fold(f.len() as i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(x.to_bits() as i32)) as u32,
+            ArrayData::Double(d) => d.iter().take(64).fold(d.len() as i32, |acc, &x| {
                 let bits = x.to_bits();
                 acc.wrapping_mul(31).wrapping_add((bits ^ (bits >> 32)) as i32)
             }) as u32,
-            ArrayData::Boolean(b) => b.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(if x != 0 { 1231 } else { 1237 })) as u32,
+            ArrayData::Boolean(b) => b.iter().take(64).fold(b.len() as i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(if x != 0 { 1231 } else { 1237 })) as u32,
 
             ArrayData::Object(o) => {
                 if depth == 0 {
@@ -1615,6 +1619,10 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
 fn field_value_hash(heap: &Heap, v: u32, depth: usize) -> u32 {
     if v == 0 {
         return 0;
+    }
+
+    if let Some(hash) = heap.string_hash_cached(v) {
+        return hash as u32;
     }
 
     if let Some(s) = heap.get_string(v) {

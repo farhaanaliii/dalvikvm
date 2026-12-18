@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Heuristic object hashing caps primitive array folds at 64 elements
+  plus length, matching the existing object array cap, and reuses
+  cached string hashes instead of recomputing them.
 - List hash caching no longer snapshots and compares the whole prefix
   on every miss. A prefix version tracks append-only growth, so hashing
   a growing list only folds the appended tail.
