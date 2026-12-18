@@ -1584,10 +1584,6 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
                 }
             }
 
-            if depth > 0 {
-                return (id as u64).wrapping_mul(0x9E3779B9) as u32;
-            }
-
             let clean = clean_class_name(class_name);
 
             if let Some(layout) = fields.sorted_layout() {
