@@ -974,10 +974,22 @@ fn coll_hash_depth(heap: &Heap, id: u32, depth: usize) -> Option<u32> {
     }
     let hash = match coll.kind {
         CollKind::List => coll.elems.iter().fold(1i32, |h, &e| h.wrapping_mul(31).wrapping_add(object_hash_depth(heap, e, depth + 1) as i32)),
-        CollKind::Set => coll.elems.iter().fold(0i32, |h, &e| h.wrapping_add(object_hash_depth(heap, e, depth + 1) as i32)),
-        CollKind::Map => coll.keys.iter().zip(coll.vals.iter()).fold(0i32, |h, (&k, &v)| {
-            h.wrapping_add((object_hash_depth(heap, k, depth + 1) ^ object_hash_depth(heap, v, depth + 1)) as i32)
-        }),
+        CollKind::Set => {
+            if coll.hashes_synced(coll.elems.len()) {
+                coll.entry_hashes.iter().fold(0i32, |h, &e| h.wrapping_add(e as i32))
+            } else {
+                coll.elems.iter().fold(0i32, |h, &e| h.wrapping_add(object_hash_depth(heap, e, depth + 1) as i32))
+            }
+        }
+        CollKind::Map => {
+            if coll.hashes_synced(coll.keys.len()) {
+                coll.entry_hashes.iter().zip(coll.vals.iter()).fold(0i32, |h, (&k, &v)| h.wrapping_add((k ^ object_hash_depth(heap, v, depth + 1)) as i32))
+            } else {
+                coll.keys.iter().zip(coll.vals.iter()).fold(0i32, |h, (&k, &v)| {
+                    h.wrapping_add((object_hash_depth(heap, k, depth + 1) ^ object_hash_depth(heap, v, depth + 1)) as i32)
+                })
+            }
+        }
     };
 
     coll.cached_hash.set(Some((coll.version, hash as u32)));
@@ -1485,8 +1497,20 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
 
                 let hash = match coll.kind {
                     CollKind::List => coll.elems.iter().fold(1i32, |h, &e| h.wrapping_mul(31).wrapping_add(object_hash_depth(heap, e, depth + 1) as i32)),
-                    CollKind::Set => coll.elems.iter().fold(0i32, |h, &e| h.wrapping_add(object_hash_depth(heap, e, depth + 1) as i32)),
-                    CollKind::Map => coll.keys.iter().zip(coll.vals.iter()).fold(0i32, |h, (&k, &v)| h.wrapping_add((object_hash_depth(heap, k, depth + 1) ^ object_hash_depth(heap, v, depth + 1)) as i32)),
+                    CollKind::Set => {
+                        if coll.hashes_synced(coll.elems.len()) {
+                            coll.entry_hashes.iter().fold(0i32, |h, &e| h.wrapping_add(e as i32))
+                        } else {
+                            coll.elems.iter().fold(0i32, |h, &e| h.wrapping_add(object_hash_depth(heap, e, depth + 1) as i32))
+                        }
+                    }
+                    CollKind::Map => {
+                        if coll.hashes_synced(coll.keys.len()) {
+                            coll.entry_hashes.iter().zip(coll.vals.iter()).fold(0i32, |h, (&k, &v)| h.wrapping_add((k ^ object_hash_depth(heap, v, depth + 1)) as i32))
+                        } else {
+                            coll.keys.iter().zip(coll.vals.iter()).fold(0i32, |h, (&k, &v)| h.wrapping_add((object_hash_depth(heap, k, depth + 1) ^ object_hash_depth(heap, v, depth + 1)) as i32))
+                        }
+                    }
                 } as u32;
 
                 coll.cached_hash.set(Some((coll.version, hash)));
