@@ -1,0 +1,6 @@
+main size=2 version=1.0 by=fixture missing=null
+main entries=[Created-By=fixture, Signature-Version=1.0] keys=2 values=2
+clone size=2 version=1.0 class=java.util.jar.Attributes
+parsed main=2 version=1.0 entries=1 digest=abc sectionSize=1 sectionEntries=1
+submap size=2 x=1 entries=2 keys=2 values=2 contains=true
+submap compute=3 remove=1 size=2 x=null

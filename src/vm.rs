@@ -5524,7 +5524,7 @@ impl Vm {
         let clean = crate::native::common::clean_class_name(&class_name);
         let kind = if matches!(clean, "java/util/AbstractMap$SimpleEntry" | "java/util/AbstractMap$SimpleImmutableEntry") {
             1
-        } else if matches!(clean, "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Short" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Float" | "java/lang/Double") {
+        } else if matches!(clean, "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Short" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Float" | "java/lang/Double" | "java/util/jar/Attributes$Name") {
             2
         } else {
             0

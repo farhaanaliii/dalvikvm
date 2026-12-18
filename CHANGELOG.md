@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+- Fixed `java.util.jar.Manifest` and `Attributes` map views recursing
+  until the stack overflowed. Dex-defined Map delegation now applies
+  only when `entrySet` itself resolves to dex code, so native-backed
+  receivers (including dex subclasses of `HashMap` that inherit the
+  native `entrySet`) use their native collection state, and the jar
+  classes are allocated under their canonical descriptors.
+  `Attributes` keys are stored as `Attributes.Name` objects with
+  case-insensitive equality and hashing, so `putValue(String, ...)`
+  and `getValue(Name)` (and the reverse) find each other.
 - Removed the embedded apksigner help texts from the VM. Resources now
   load only from the classpath package, like every other tool: a
   packaged apksigner jar prints its own help, a bare dex without the

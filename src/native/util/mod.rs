@@ -241,11 +241,63 @@ fn map_entries(vm: &Vm, map_id: u32) -> Vec<(u32, u32)> {
 }
 
 fn is_dex_map_receiver(vm: &Vm, map_id: u32) -> bool {
+    let class_name = match vm.heap.get(map_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+        _ => return false,
+    };
+
+    // Delegation reads entries through the receiver's own entrySet,
+    // so it is only sound when entrySet itself resolves to dex code.
+    // A native-backed receiver (a native map, a jar Attributes, or a
+    // dex subclass of HashMap inheriting the native entrySet) must
+    // use its native collection state instead: delegating entrySet
+    // to it re-enters the native entrySet arm and recurses forever.
+    // The class-name prefix cannot decide this, because a malformed
+    // bare name like "java/util/jar/Attributes" fails every prefix
+    // test while still being a native receiver.
+    let descriptor = if class_name.starts_with('L') && class_name.ends_with(';') {
+        std::borrow::Cow::Borrowed(class_name)
+    } else {
+        std::borrow::Cow::Owned(format!("L{};", class_name.replace('.', "/")))
+    };
+
+    if !vm.dex_files.iter().any(|dex| dex.find_class(descriptor.as_ref()).is_some()) {
+        return false;
+    }
+
+    matches!(vm.find_method(class_name, "entrySet", Some("()Ljava/util/Set;")), Some((_, method, _)) if method.code.is_some())
+}
+
+fn is_attributes_receiver(vm: &Vm, map_id: u32) -> bool {
     match vm.heap.get(map_id) {
-        Some(DalvikObject::Instance { class_name, .. }) => {
-            !class_name.starts_with("Ljava/") && !class_name.starts_with("Ljavax/") && !class_name.starts_with("Landroid/")
-        }
+        Some(DalvikObject::Instance { class_name, .. }) => clean_class_name(class_name) == "java/util/jar/Attributes",
         _ => false,
+    }
+}
+
+// Attributes keys are Attributes.Name objects, never Strings: the
+// Name hash is the lower-case name hash and Name equality is
+// case-insensitive, while a String key hashes case-sensitively, so a
+// String stored by putValue would never be found by getValue(Name)
+// (and the reverse). Wrap String keys on the way in and on lookup.
+fn attributes_name_key(vm: &mut Vm, key_id: u32) -> u32 {
+    if vm.heap.get_string(key_id).is_none() {
+        return key_id;
+    }
+
+    let mut fields = crate::hash::InternalMap::default();
+    fields.insert("name".to_string(), key_id);
+    vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name("Ljava/util/jar/Attributes$Name;"),
+        fields: fields.into(),
+    })
+}
+
+fn map_key_for_receiver(vm: &mut Vm, map_id: u32, key_id: u32) -> u32 {
+    if is_attributes_receiver(vm, map_id) {
+        attributes_name_key(vm, key_id)
+    } else {
+        key_id
     }
 }
 
@@ -3562,7 +3614,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 return Some(Err(e));
             }
 
-            let key_id = ctx.arg(1);
+            let key_id = map_key_for_receiver(ctx.vm, this_id, ctx.arg(1));
             let val_id = ctx.arg(2);
             let old = ctx.vm.map_put(this_id, key_id, val_id);
             Some(Ok(Some(old.unwrap_or(0) as u64)))
@@ -3586,7 +3638,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/jar/Attributes", "get")
         | ("java/util/jar/Attributes", "getValue") => {
             let this_id = ctx.this();
-            let key_id = ctx.arg(1);
+            let key_id = map_key_for_receiver(ctx.vm, this_id, ctx.arg(1));
             if is_dex_map_receiver(ctx.vm, this_id) {
                 let entries = match dex_map_entries(ctx.vm, this_id) {
                     Ok(entries) => entries,
@@ -3617,7 +3669,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/WeakHashMap", "getOrDefault")
         | ("java/util/concurrent/ConcurrentHashMap", "getOrDefault") => {
             let this_id = ctx.this();
-            let key_id = ctx.arg(1);
+            let key_id = map_key_for_receiver(ctx.vm, this_id, ctx.arg(1));
             let default_val = ctx.arg(2);
 
             if is_dex_map_receiver(ctx.vm, this_id) {
@@ -3727,7 +3779,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/concurrent/ConcurrentHashMap", "containsKey")
         | ("java/util/jar/Attributes", "containsKey") => {
             let this_id = ctx.this();
-            let key_id = ctx.arg(1);
+            let key_id = map_key_for_receiver(ctx.vm, this_id, ctx.arg(1));
             if is_dex_map_receiver(ctx.vm, this_id) {
                 let entries = match dex_map_entries(ctx.vm, this_id) {
                     Ok(entries) => entries,
@@ -3763,7 +3815,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             let this_id = ctx.this();
-            let key_id = ctx.arg(1);
+            let key_id = map_key_for_receiver(ctx.vm, this_id, ctx.arg(1));
             if is_dex_map_receiver(ctx.vm, this_id) {
                 return Some(match dex_map_remove_entry(ctx.vm, this_id, key_id) {
                     Ok(old) => Ok(Some(old as u64)),
@@ -4889,6 +4941,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             };
 
             for (k, v) in pairs {
+                let k = map_key_for_receiver(ctx.vm, this_id, k);
                 ctx.vm.map_put(this_id, k, v);
             }
 
@@ -5072,13 +5125,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             if other_id != 0 {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(other_id) {
-                    let fields_clone = fields.clone();
-                    if let Some(DalvikObject::Instance { fields: dst, .. }) = ctx.vm.heap.get_mut(this_id) {
-                        for (k, v) in fields_clone.named_entry_refs() {
-                            dst.insert(k.into_owned(), v);
-                        }
-                    }
+                for (k, v) in ctx.vm.heap.map_entries(other_id) {
+                    let k = attributes_name_key(ctx.vm, k);
+                    ctx.vm.map_put(this_id, k, v);
                 }
             }
 
@@ -5094,7 +5143,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             };
 
             let new_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("java/util/jar/Attributes"),
+                class_name: crate::vm::intern_class_name("Ljava/util/jar/Attributes;"),
                 fields: new_fields.into(),
             });
 
@@ -5111,11 +5160,34 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(None))
         }
 
+        ("java/util/jar/Attributes$Name", "equals") => {
+            let this_id = ctx.this();
+            let other_id = ctx.arg(1);
+            let name_of = |vm: &Vm, id: u32| match vm.heap.get(id) {
+                Some(DalvikObject::Instance { class_name, fields }) if clean_class_name(class_name) == "java/util/jar/Attributes$Name" => {
+                    fields.get("name").and_then(|&name_id| vm.heap.get_string(name_id)).map(|name| name.to_string())
+                }
+                _ => None,
+            };
+
+            let equal = match (name_of(ctx.vm, this_id), name_of(ctx.vm, other_id)) {
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(&b),
+                _ => false,
+            };
+
+            Some(ctx.ok_bool(equal))
+        }
+
+        ("java/util/jar/Attributes$Name", "hashCode") => {
+            let this_id = ctx.this();
+            Some(ctx.ok_val(crate::native::common::object_hash(ctx.vm, this_id) as u64))
+        }
+
         ("java/util/jar/Manifest", "<init>") => {
             let this_id = ctx.this();
             let in_stream = ctx.arg(1);
             let attr_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("java/util/jar/Attributes"),
+                class_name: crate::vm::intern_class_name("Ljava/util/jar/Attributes;"),
                 fields: {
                     let mut f = crate::vm::InstanceFields::default();
                     f.set_coll_len(0);
@@ -5124,7 +5196,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             });
 
             let entries_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("java/util/HashMap"),
+                class_name: crate::vm::intern_class_name("Ljava/util/HashMap;"),
                 fields: {
                     let mut f = crate::vm::InstanceFields::default();
                     f.set_coll_len(0);
@@ -5144,6 +5216,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     let mut main_ids = Vec::new();
                     for (k, v) in main_attrs {
                         let kid = ctx.vm.heap.alloc_string(&k);
+                        let kid = attributes_name_key(ctx.vm, kid);
                         let vid = ctx.vm.heap.alloc_string(&v);
                         main_ids.push((kid, vid));
                     }
@@ -5164,6 +5237,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         let mut sub_ids = Vec::new();
                         for (k, v) in entry_attrs {
                             let kid = ctx.vm.heap.alloc_string(&k);
+                            let kid = attributes_name_key(ctx.vm, kid);
                             let vid = ctx.vm.heap.alloc_string(&v);
                             sub_ids.push((kid, vid));
                         }
@@ -5176,7 +5250,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         }
 
                         let sub_attr_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                            class_name: crate::vm::intern_class_name("java/util/jar/Attributes"),
+                            class_name: crate::vm::intern_class_name("Ljava/util/jar/Attributes;"),
                             fields: f,
                         });
 
@@ -5252,7 +5326,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             let new_main = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(main_attrs) {
                 ctx.vm.heap.alloc(DalvikObject::Instance {
-                    class_name: crate::vm::intern_class_name("java/util/jar/Attributes"),
+                    class_name: crate::vm::intern_class_name("Ljava/util/jar/Attributes;"),
                     fields: fields.clone(),
                 })
             } else {
@@ -5261,7 +5335,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             let new_entries = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(entries) {
                 ctx.vm.heap.alloc(DalvikObject::Instance {
-                    class_name: crate::vm::intern_class_name("java/util/HashMap"),
+                    class_name: crate::vm::intern_class_name("Ljava/util/HashMap;"),
                     fields: fields.clone(),
                 })
             } else {
@@ -5269,7 +5343,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             };
 
             let new_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("java/util/jar/Manifest"),
+                class_name: crate::vm::intern_class_name("Ljava/util/jar/Manifest;"),
                 fields: {
                     let mut f = crate::hash::InternalMap::default();
                     f.insert("mainAttributes".to_string(), new_main);

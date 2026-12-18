@@ -347,3 +347,8 @@ fn string_character_behavior() {
 fn iterable_for_each_behavior() {
     check("IterableForEachBehavior");
 }
+
+#[test]
+fn manifest_attributes_behavior() {
+    check("ManifestAttributesBehavior");
+}
