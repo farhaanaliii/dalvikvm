@@ -441,6 +441,7 @@ pub struct CollState {
     pub(crate) version: u64,
     pub(crate) synced_map: u32,
     pub(crate) synced_version: u64,
+    pub(crate) cached_hash: std::cell::Cell<Option<(u64, u32)>>,
 }
 
 static NEXT_COLL_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -464,6 +465,7 @@ impl Default for CollState {
             version: NEXT_COLL_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32,
             synced_map: 0,
             synced_version: 0,
+            cached_hash: std::cell::Cell::new(None),
         }
     }
 }

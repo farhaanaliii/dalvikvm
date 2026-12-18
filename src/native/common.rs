@@ -966,6 +966,11 @@ pub fn coll_hash(heap: &Heap, id: u32) -> Option<u32> {
 
 fn coll_hash_depth(heap: &Heap, id: u32, depth: usize) -> Option<u32> {
     let coll = coll_state(heap, id)?;
+    if let Some((version, hash)) = coll.cached_hash.get() {
+        if version == coll.version {
+            return Some(hash);
+        }
+    }
     let hash = match coll.kind {
         CollKind::List => coll.elems.iter().fold(1i32, |h, &e| h.wrapping_mul(31).wrapping_add(object_hash_depth(heap, e, depth + 1) as i32)),
         CollKind::Set => coll.elems.iter().fold(0i32, |h, &e| h.wrapping_add(object_hash_depth(heap, e, depth + 1) as i32)),
@@ -974,6 +979,7 @@ fn coll_hash_depth(heap: &Heap, id: u32, depth: usize) -> Option<u32> {
         }),
     };
 
+    coll.cached_hash.set(Some((coll.version, hash as u32)));
     Some(hash as u32)
 }
 
@@ -1464,13 +1470,20 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
 
         Some(DalvikObject::Instance { class_name, fields }) => {
             if let Some(coll) = fields.coll.as_deref() {
+                if let Some((version, hash)) = coll.cached_hash.get() {
+                    if version == coll.version {
+                        return hash;
+                    }
+                }
+
                 let hash = match coll.kind {
                     CollKind::List => coll.elems.iter().fold(1i32, |h, &e| h.wrapping_mul(31).wrapping_add(object_hash_depth(heap, e, depth + 1) as i32)),
                     CollKind::Set => coll.elems.iter().fold(0i32, |h, &e| h.wrapping_add(object_hash_depth(heap, e, depth + 1) as i32)),
                     CollKind::Map => coll.keys.iter().zip(coll.vals.iter()).fold(0i32, |h, (&k, &v)| h.wrapping_add((object_hash_depth(heap, k, depth + 1) ^ object_hash_depth(heap, v, depth + 1)) as i32)),
-                };
+                } as u32;
 
-                return hash as u32;
+                coll.cached_hash.set(Some((coll.version, hash)));
+                return hash;
             }
 
             let layout = fields.layout;
