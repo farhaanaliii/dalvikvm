@@ -267,3 +267,33 @@ fn input_stream_read_all_bytes_behavior() {
 fn system_line_separator_behavior() {
     check("SystemLineSeparatorBehavior");
 }
+
+#[test]
+fn string_join_behavior() {
+    check("StringJoinBehavior");
+}
+
+#[test]
+fn integer_min_max_behavior() {
+    check("IntegerMinMaxBehavior");
+}
+
+#[test]
+fn source_version_behavior() {
+    check("SourceVersionBehavior");
+}
+
+#[test]
+fn map_replace_all_behavior() {
+    check("MapReplaceAllBehavior");
+}
+
+#[test]
+fn collectors_to_collection_behavior() {
+    check("CollectorsToCollectionBehavior");
+}
+
+#[test]
+fn concurrent_skip_list_set_behavior() {
+    check("ConcurrentSkipListSetBehavior");
+}

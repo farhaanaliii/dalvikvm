@@ -1,0 +1,7 @@
+RELEASE_8
+12
+true
+RELEASE_8
+true
+illegal:No enum constant javax.lang.model.SourceVersion.RELEASE_99
+npe

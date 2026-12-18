@@ -4807,3 +4807,29 @@ fn sec_pbkdf2_utf8_password_and_spec_copies() {
     let err = invoke_native(&mut vm, "javax/crypto/spec/PBEKeySpec", "<init>", "V", Some("([C[BII)V"), false, &[spec, pw_arr, empty_salt, 1, 256]).unwrap_err();
     assert!(err.contains("IllegalArgumentException"), "{err}");
 }
+
+#[test]
+fn test_resource_bundle_key_enumeration() {
+    let mut vm = Vm::new();
+    let first = vm.heap.alloc_string("alpha");
+    let second = vm.heap.alloc_string("beta");
+    let elements = vm.heap.alloc(DalvikObject::Array {
+        element_type: dalvikvm::vm::intern_class_name("Ljava/lang/String;"),
+        data: ArrayData::Object(vec![first, second]),
+    });
+    let mut fields = dalvikvm::hash::InternalMap::default();
+    fields.insert("elements".to_string(), elements);
+    fields.insert("cursor".to_string(), 0);
+    let enumeration = vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name("Ljava/util/ResourceBundle$KeyEnumeration;"),
+        fields: fields.into(),
+    });
+
+    let class = "java/util/ResourceBundle$KeyEnumeration";
+    assert_eq!(invoke_native(&mut vm, class, "hasMoreElements", "Z", None, false, &[enumeration]).unwrap(), Some(1));
+    assert_eq!(invoke_native(&mut vm, class, "nextElement", "L", None, false, &[enumeration]).unwrap(), Some(first as u64));
+    assert_eq!(invoke_native(&mut vm, class, "nextElement", "L", None, false, &[enumeration]).unwrap(), Some(second as u64));
+    assert_eq!(invoke_native(&mut vm, class, "hasMoreElements", "Z", None, false, &[enumeration]).unwrap(), Some(0));
+    let err = invoke_native(&mut vm, class, "nextElement", "L", None, false, &[enumeration]).unwrap_err();
+    assert!(err.contains("NoSuchElementException"), "{err}");
+}

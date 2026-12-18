@@ -3928,6 +3928,7 @@ impl Vm {
             ("Ljava/security/cert/PKIXRevocationChecker$Option;", &["ONLY_END_ENTITY", "PREFER_CRLS", "NO_FALLBACK", "SOFT_FAIL"]),
             ("Ljava/util/concurrent/TimeUnit;", &["NANOSECONDS", "MICROSECONDS", "MILLISECONDS", "SECONDS", "MINUTES", "HOURS", "DAYS"]),
             ("Ljava/util/logging/Level;", &["OFF", "SEVERE", "WARNING", "INFO", "CONFIG", "FINE", "FINER", "FINEST", "ALL"]),
+            ("Ljavax/lang/model/SourceVersion;", &["RELEASE_0", "RELEASE_1", "RELEASE_2", "RELEASE_3", "RELEASE_4", "RELEASE_5", "RELEASE_6", "RELEASE_7", "RELEASE_8", "RELEASE_9", "RELEASE_10", "RELEASE_11", "RELEASE_12", "RELEASE_13", "RELEASE_14", "RELEASE_15", "RELEASE_16", "RELEASE_17"]),
         ];
 
         for (class, names) in jdk_enums {
@@ -5422,7 +5423,7 @@ impl Vm {
 
         let needs_hashes = self.heap.coll(id).map_or(true, |c| c.entry_hashes.len() != c.elems.len());
         let mut coll = self.take_coll(id, CollKind::Set);
-        if class_name.contains("TreeSet") {
+        if class_name.contains("TreeSet") || class_name.contains("ConcurrentSkipListSet") {
             coll.sorted = true;
             if comparator != 0 {
                 coll.comparator = comparator;

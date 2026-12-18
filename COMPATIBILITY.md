@@ -37,14 +37,16 @@ deep where those programs needed it and thin elsewhere:
   `java.util` above.
 - `java.util.concurrent`: atomics, CountDownLatch,
   ConcurrentHashMap (including newKeySet views), ConcurrentLinkedQueue,
+  ConcurrentSkipListSet,
   ReentrantLock with Condition.
+- `javax.lang.model`: SourceVersion constants and valueOf.
 - `android.util.Log`: the logging calls, routed to plain output.
 
 ## How it is tested
 
 Behavior fixtures in `tests/fixtures/` are small Java programs run
 both on dalvikvm and on a real JDK, with output diffed byte for byte.
-There are 48 of them, 396 tests in total across all suites. See
+There are 57 of them, 406 tests in total across all suites. See
 `tests/README.md` for how the tiers work.
 
 That testing catches a lot, but it is not proof of full JDK parity.

@@ -113,6 +113,7 @@ pub fn native_route(clean_class: &str) -> u8 {
     } else {
         match clean_class.as_bytes().first() {
             Some(b'a') if clean_class.starts_with("android/") => 2,
+            Some(b'j') if clean_class.starts_with("javax/lang/model/") => 1,
             Some(b'j') if clean_class.starts_with("javax/") => 5,
             Some(b's') if clean_class.starts_with("sun/net/") => 6,
             _ => 0,
@@ -137,7 +138,7 @@ pub fn native_route(clean_class: &str) -> u8 {
                 1
             } else if clean_class.starts_with("java/util/zip/") {
                 2
-            } else if clean_class.starts_with("java/util/concurrent/") && !matches!(clean_class, "java/util/concurrent/ConcurrentHashMap" | "java/util/concurrent/ConcurrentHashMap$KeySetView" | "java/util/concurrent/ConcurrentLinkedQueue") {
+            } else if clean_class.starts_with("java/util/concurrent/") && !matches!(clean_class, "java/util/concurrent/ConcurrentHashMap" | "java/util/concurrent/ConcurrentHashMap$KeySetView" | "java/util/concurrent/ConcurrentLinkedQueue" | "java/util/concurrent/ConcurrentSkipListSet") {
                 3
             } else {
                 0

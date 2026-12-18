@@ -398,6 +398,7 @@ static KNOWN_NATIVE_CLASSES: &[&str] = &[
     "java/util/concurrent/ConcurrentHashMap",
     "java/util/concurrent/ConcurrentHashMap$KeySetView",
     "java/util/concurrent/ConcurrentLinkedQueue",
+    "java/util/concurrent/ConcurrentSkipListSet",
     "java/util/concurrent/CountDownLatch",
     "java/util/concurrent/Delayed",
     "java/util/concurrent/ExecutionException",
@@ -480,6 +481,7 @@ static KNOWN_NATIVE_CLASSES: &[&str] = &[
     "java/util/stream/Collectors$Counting",
     "java/util/stream/Collectors$GroupingBy",
     "java/util/stream/Collectors$Joining",
+    "java/util/stream/Collectors$ToCollection",
     "java/util/stream/Collectors$ToList",
     "java/util/stream/Collectors$ToMap",
     "java/util/stream/Collectors$ToSet",
@@ -516,6 +518,7 @@ static KNOWN_NATIVE_CLASSES: &[&str] = &[
     "javax/crypto/spec/PBEKeySpec",
     "javax/crypto/spec/PBEParameterSpec",
     "javax/crypto/spec/SecretKeySpec",
+    "javax/lang/model/SourceVersion",
     "javax/security/auth/x500/X500Principal",
     "sun/net/www/protocol/http/HttpURLConnection",
 ];

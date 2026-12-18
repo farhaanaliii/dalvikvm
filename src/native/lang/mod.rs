@@ -1760,6 +1760,42 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Err(format!("java.lang.IllegalArgumentException: No enum constant {}.{}", pretty, name_str)))
         }
 
+        ("javax/lang/model/SourceVersion", "valueOf") => {
+            let name_id = ctx.arg(0);
+            if name_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            let name = ctx.vm.heap.get_string(name_id).unwrap_or("").to_string();
+            let val = ctx.vm.get_static_field("Ljavax/lang/model/SourceVersion;", &name);
+            if val != 0 {
+                return Some(ctx.ok_val(val));
+            }
+
+            Some(Err(format!("java.lang.IllegalArgumentException: No enum constant javax.lang.model.SourceVersion.{}", name)))
+        }
+
+        ("javax/lang/model/SourceVersion", "values") => {
+            let ids = ctx.vm.enum_values.get("Ljavax/lang/model/SourceVersion;").cloned().unwrap_or_default();
+            let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("Ljavax/lang/model/SourceVersion;"),
+                data: ArrayData::Object(ids),
+            });
+
+            Some(ctx.ok_val(arr_id as u64))
+        }
+
+        ("javax/lang/model/SourceVersion", "latest") | ("javax/lang/model/SourceVersion", "latestSupported") => {
+            let val = ctx.vm.get_static_field("Ljavax/lang/model/SourceVersion;", "RELEASE_17");
+            Some(ctx.ok_val(val))
+        }
+
+        ("javax/lang/model/SourceVersion", "name") | ("javax/lang/model/SourceVersion", "toString") => Some(enum_name(ctx.vm, ctx.args)),
+
+        ("javax/lang/model/SourceVersion", "ordinal") => Some(enum_ordinal(ctx.vm, ctx.args)),
+
+        ("javax/lang/model/SourceVersion", "compareTo") => Some(enum_compare_to(ctx.vm, ctx.args)),
+
         ("java/lang/System", "currentTimeMillis") => {
             let ms = SystemTime::now()
                 .duration_since(UNIX_EPOCH)

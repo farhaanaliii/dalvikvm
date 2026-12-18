@@ -1540,6 +1540,56 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_void())
         }
 
+        ("java/lang/String", "join") => {
+            let delimiter_id = ctx.arg(0);
+            let elements_id = ctx.arg(1);
+            if delimiter_id == 0 || elements_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            let delimiter = String::from_utf16_lossy(&char_sequence_units(ctx, delimiter_id));
+            let mut parts: Vec<String> = Vec::new();
+            if ctx.sig_is(&["(Ljava/lang/CharSequence;[Ljava/lang/CharSequence;)Ljava/lang/String;"]) {
+                let items = match ctx.vm.heap.get(elements_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Object(items), .. }) => items.clone(),
+                    _ => return Some(Err("java.lang.ClassCastException".to_string())),
+                };
+
+                for item in items {
+                    parts.push(String::from_utf16_lossy(&char_sequence_units(ctx, item)));
+                }
+            } else {
+                let iterator_id = match crate::interp::invoke_instance_method(ctx.vm, elements_id, "iterator", &[]) {
+                    Ok(id) => id as u32,
+                    Err(e) => return Some(Err(e)),
+                };
+
+                if iterator_id == 0 {
+                    return Some(Err("java.lang.NullPointerException".to_string()));
+                }
+
+                loop {
+                    let has_next = match crate::interp::invoke_instance_method(ctx.vm, iterator_id, "hasNext", &[]) {
+                        Ok(v) => v,
+                        Err(e) => return Some(Err(e)),
+                    };
+
+                    if has_next == 0 {
+                        break;
+                    }
+
+                    let item = match crate::interp::invoke_instance_method(ctx.vm, iterator_id, "next", &[]) {
+                        Ok(v) => v as u32,
+                        Err(e) => return Some(Err(e)),
+                    };
+
+                    parts.push(String::from_utf16_lossy(&char_sequence_units(ctx, item)));
+                }
+            }
+
+            Some(ctx.ok_string(&parts.join(&delimiter)))
+        }
+
         ("java/lang/String", "valueOf") => {
             if ctx.sig_is(&["([C)Ljava/lang/String;"]) || (ctx.shorty == "LL" && ctx.args.len() == 1) {
                 let arr_id = ctx.arg(0);

@@ -465,6 +465,28 @@ fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> Result<u32,
         }));
     }
 
+    if &*collector_class == "Ljava/util/stream/Collectors$ToCollection;" {
+        let supplier_id = match vm.heap.get(collector_id) {
+            Some(DalvikObject::Instance { fields, .. }) => fields.get("supplierFn").copied().unwrap_or(0),
+            _ => 0,
+        };
+
+        if supplier_id == 0 {
+            return Err("java.lang.NullPointerException".to_string());
+        }
+
+        let collection_id = invoke_instance_method(vm, supplier_id, "get", &[])? as u32;
+        if collection_id == 0 {
+            return Err("java.lang.NullPointerException".to_string());
+        }
+
+        for &eid in elems {
+            invoke_instance_method(vm, collection_id, "add", &[eid])?;
+        }
+
+        return Ok(collection_id);
+    }
+
     if &*collector_class == "Ljava/util/stream/Collectors$ToMap;" {
         let (key_fn, val_fn) = match vm.heap.get(collector_id) {
             Some(DalvikObject::Instance { fields, .. }) => (
@@ -3875,6 +3897,57 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(None))
         }
 
+        ("java/util/concurrent/ConcurrentHashMap", "replaceAll")
+        | ("java/util/HashMap", "replaceAll")
+        | ("java/util/IdentityHashMap", "replaceAll")
+        | ("java/util/WeakHashMap", "replaceAll")
+        | ("java/util/LinkedHashMap", "replaceAll")
+        | ("java/util/TreeMap", "replaceAll")
+        | ("java/util/EnumMap", "replaceAll")
+        | ("java/util/SortedMap", "replaceAll")
+        | ("java/util/NavigableMap", "replaceAll")
+        | ("java/util/AbstractMap", "replaceAll")
+        | ("java/util/Map", "replaceAll") => {
+            let this_id = ctx.this();
+            let function_id = ctx.arg(1);
+            if function_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            if is_dex_map_receiver(ctx.vm, this_id) {
+                let pairs = match dex_map_entries(ctx.vm, this_id) {
+                    Ok(entries) => entries,
+                    Err(e) => return Some(Err(e)),
+                };
+
+                for (k, v) in pairs {
+                    let new_val = match invoke_instance_method(ctx.vm, function_id, "apply", &[k, v]) {
+                        Ok(val) => val as u32,
+                        Err(e) => return Some(Err(e)),
+                    };
+
+                    if let Err(e) = invoke_instance_method(ctx.vm, this_id, "put", &[k, new_val]) {
+                        return Some(Err(e));
+                    }
+                }
+
+                return Some(Ok(None));
+            }
+
+            ctx.vm.ensure_map(this_id);
+            let pairs: Vec<(u32, u32)> = ctx.vm.heap.map_entries(this_id);
+            for (k, v) in pairs {
+                let new_val = match invoke_instance_method(ctx.vm, function_id, "apply", &[k, v]) {
+                    Ok(val) => val as u32,
+                    Err(e) => return Some(Err(e)),
+                };
+
+                ctx.vm.map_put(this_id, k, new_val);
+            }
+
+            Some(Ok(None))
+        }
+
         ("java/util/concurrent/ConcurrentHashMap", "putIfAbsent")
         | ("java/util/HashMap", "putIfAbsent")
         | ("java/util/IdentityHashMap", "putIfAbsent")
@@ -4491,6 +4564,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/util/HashSet", "forEach")
         | ("java/util/TreeSet", "forEach")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "forEach")
         | ("java/util/LinkedHashSet", "forEach") => {
             let this_id = ctx.this();
             let consumer_id = ctx.arg(1);
@@ -5132,6 +5206,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/EnumSet", "add")
         | ("java/util/LinkedHashSet", "add")
         | ("java/util/TreeSet", "add")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "add")
         | ("java/util/Collection", "add")
         | ("java/util/AbstractCollection", "add")
         | ("java/util/AbstractList", "add")
@@ -5168,10 +5243,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             let item_id = ctx.arg(1);
+            if item_id == 0 && matches!(ctx.class, "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet" | "java/util/EnumSet") {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
             let is_set = ctx.class.contains("Set") || ctx.vm.heap.coll_is_set(this_id);
             if is_set {
                 let added = ctx.vm.set_add(this_id, item_id);
-                if ctx.class == "java/util/TreeSet" && !ctx.vm.heap.coll(this_id).map_or(false, |coll| coll.sorted) {
+                if matches!(ctx.class, "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") && !ctx.vm.heap.coll(this_id).map_or(false, |coll| coll.sorted) {
                     let comp_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                         fields.get("comparator").copied().unwrap_or(0)
                     } else {
@@ -5192,7 +5271,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 fields.push_elem(item_id);
             }
 
-            if ctx.class == "java/util/TreeSet" {
+            if matches!(ctx.class, "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") {
                 let comp_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                     fields.get("comparator").copied().unwrap_or(0)
                 } else {
@@ -5210,13 +5289,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/HashSet", "<init>")
         | ("java/util/LinkedHashSet", "<init>")
         | ("java/util/TreeSet", "<init>")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "<init>")
         | ("java/util/LinkedList", "<init>") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.set_coll_len((0) as usize);
             }
 
-            if ctx.class == "java/util/TreeSet" && ctx.args.len() > 1 {
+            if matches!(ctx.class, "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") && ctx.args.len() > 1 {
                 let arg = ctx.arg(1);
                 if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(arg) {
                     if class_name.contains("Comparator") || class_name.contains("Lambda") {
@@ -5302,7 +5382,15 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         }
                     }
 
-                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    if matches!(ctx.class, "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") {
+                        for val in items_to_add {
+                            if val == 0 {
+                                return Some(Err("java.lang.NullPointerException".to_string()));
+                            }
+
+                            ctx.vm.set_add(this_id, val);
+                        }
+                    } else if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                         let mut size = fields.coll_len() as u32;
                         for val in items_to_add {
                             fields.set_elem((size) as usize, val);
@@ -5505,6 +5593,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/EnumSet", "addAll")
         | ("java/util/LinkedHashSet", "addAll")
         | ("java/util/TreeSet", "addAll")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "addAll")
         | ("java/util/Collection", "addAll")
         | ("java/util/AbstractCollection", "addAll")
         | ("java/util/AbstractList", "addAll")
@@ -5628,7 +5717,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     }
                 }
 
-                if ctx.class == "java/util/TreeSet" && !ctx.vm.heap.coll(this_id).map_or(false, |coll| coll.sorted) {
+                if matches!(ctx.class, "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") && !ctx.vm.heap.coll(this_id).map_or(false, |coll| coll.sorted) {
                     let comp_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                         fields.get("comparator").copied().unwrap_or(0)
                     } else {
@@ -5672,7 +5761,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
             }
 
-            if ctx.class == "java/util/PriorityQueue" || ctx.class == "java/util/TreeSet" {
+            if matches!(ctx.class, "java/util/PriorityQueue" | "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") {
                 let comp_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                     fields.get("comparator").copied().unwrap_or(0)
                 } else {
@@ -5788,6 +5877,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/EnumSet", "contains")
         | ("java/util/LinkedHashSet", "contains")
         | ("java/util/TreeSet", "contains")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "contains")
         | ("java/util/Collection", "contains")
         | ("java/util/AbstractCollection", "contains")
         | ("java/util/AbstractList", "contains")
@@ -5819,6 +5909,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/EnumSet", "containsAll")
         | ("java/util/LinkedHashSet", "containsAll")
         | ("java/util/TreeSet", "containsAll")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "containsAll")
         | ("java/util/Collection", "containsAll")
         | ("java/util/AbstractCollection", "containsAll")
         | ("java/util/AbstractList", "containsAll")
@@ -5928,6 +6019,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/EnumSet", "hashCode")
         | ("java/util/LinkedHashSet", "hashCode")
         | ("java/util/TreeSet", "hashCode")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "hashCode")
         | ("java/util/AbstractSet", "hashCode")
         | ("java/util/Map", "hashCode")
         | ("java/util/HashMap", "hashCode")
@@ -5996,7 +6088,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/HashSet", "equals")
         | ("java/util/EnumSet", "equals")
         | ("java/util/LinkedHashSet", "equals")
-        | ("java/util/TreeSet", "equals") => {
+        | ("java/util/TreeSet", "equals")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "equals") => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
             if this_id == other_id {
@@ -6048,6 +6141,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/EnumSet", "size")
         | ("java/util/LinkedHashSet", "size")
         | ("java/util/TreeSet", "size")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "size")
         | ("java/util/Collection", "size")
         | ("java/util/AbstractCollection", "size")
         | ("java/util/AbstractList", "size")
@@ -6085,6 +6179,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/EnumSet", "remove")
         | ("java/util/LinkedHashSet", "remove")
         | ("java/util/TreeSet", "remove")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "remove")
         | ("java/util/Collection", "remove")
         | ("java/util/AbstractCollection", "remove")
         | ("java/util/AbstractList", "remove")
@@ -6169,6 +6264,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/EnumSet", "removeAll")
         | ("java/util/LinkedHashSet", "removeAll")
         | ("java/util/TreeSet", "removeAll")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "removeAll")
         | ("java/util/Collection", "removeAll")
         | ("java/util/AbstractCollection", "removeAll")
         | ("java/util/AbstractList", "removeAll")
@@ -6244,6 +6340,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/EnumSet", "removeIf")
         | ("java/util/LinkedHashSet", "removeIf")
         | ("java/util/TreeSet", "removeIf")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "removeIf")
         | ("java/util/Collection", "removeIf")
         | ("java/util/AbstractCollection", "removeIf")
         | ("java/util/AbstractList", "removeIf")
@@ -6335,6 +6432,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/EnumSet", "isEmpty")
         | ("java/util/LinkedHashSet", "isEmpty")
         | ("java/util/TreeSet", "isEmpty")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "isEmpty")
         | ("java/util/Collection", "isEmpty")
         | ("java/util/AbstractCollection", "isEmpty")
         | ("java/util/AbstractList", "isEmpty")
@@ -6375,6 +6473,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/EnumSet", "clear")
         | ("java/util/LinkedHashSet", "clear")
         | ("java/util/TreeSet", "clear")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "clear")
         | ("java/util/Collection", "clear")
         | ("java/util/AbstractCollection", "clear")
         | ("java/util/AbstractList", "clear")
@@ -6407,6 +6506,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/HashSet", "toArray")
         | ("java/util/EnumSet", "toArray")
         | ("java/util/TreeSet", "toArray")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "toArray")
         | ("java/util/LinkedHashSet", "toArray")
         | ("java/util/AbstractCollection", "toArray")
         | ("java/util/AbstractList", "toArray")
@@ -6478,6 +6578,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/EnumSet", "iterator")
         | ("java/util/LinkedHashSet", "iterator")
         | ("java/util/TreeSet", "iterator")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "iterator")
         | ("java/util/Collection", "iterator")
         | ("java/util/AbstractCollection", "iterator")
         | ("java/util/AbstractList", "iterator")
@@ -6761,7 +6862,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/LinkedHashSet", "stream")
         | ("java/util/LinkedHashSet", "parallelStream")
         | ("java/util/TreeSet", "stream")
-        | ("java/util/TreeSet", "parallelStream") => {
+        | ("java/util/concurrent/ConcurrentSkipListSet", "stream")
+        | ("java/util/TreeSet", "parallelStream")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "parallelStream") => {
             let this_id = ctx.this();
             let elems = get_collection_items(ctx.vm, this_id);
             let id = ctx
@@ -7253,6 +7356,18 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/stream/Collectors$ToSet;"),
                 fields: crate::hash::InternalMap::default().into(),
+            });
+
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/util/stream/Collectors", "toCollection") => {
+            let supplier_id = ctx.arg(0);
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert("supplierFn".to_string(), supplier_id);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/stream/Collectors$ToCollection;"),
+                fields: fields.into(),
             });
 
             Some(Ok(Some(id as u64)))
@@ -9064,7 +9179,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(0)))
         }
 
-        ("java/util/TreeSet", "first") => {
+        ("java/util/TreeSet", "first") | ("java/util/concurrent/ConcurrentSkipListSet", "first") => {
             let this_id = ctx.this();
             match ctx.vm.set_first(this_id) {
                 Some(first) => Some(Ok(Some(first as u64))),
@@ -9072,7 +9187,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
         }
 
-        ("java/util/TreeSet", "last") => {
+        ("java/util/TreeSet", "last") | ("java/util/concurrent/ConcurrentSkipListSet", "last") => {
             let this_id = ctx.this();
             match ctx.vm.set_last(this_id) {
                 Some(last) => Some(Ok(Some(last as u64))),
@@ -9080,13 +9195,13 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
         }
 
-        ("java/util/TreeSet", "pollFirst") => {
+        ("java/util/TreeSet", "pollFirst") | ("java/util/concurrent/ConcurrentSkipListSet", "pollFirst") => {
             let this_id = ctx.this();
             let head = ctx.vm.set_poll_first(this_id).unwrap_or(0);
             Some(Ok(Some(head as u64)))
         }
 
-        ("java/util/TreeSet", "pollLast") => {
+        ("java/util/TreeSet", "pollLast") | ("java/util/concurrent/ConcurrentSkipListSet", "pollLast") => {
             let this_id = ctx.this();
             let tail = ctx.vm.set_poll_last(this_id).unwrap_or(0);
             Some(Ok(Some(tail as u64)))
@@ -9425,6 +9540,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/HashSet", "toString")
         | ("java/util/LinkedHashSet", "toString")
         | ("java/util/TreeSet", "toString")
+        | ("java/util/concurrent/ConcurrentSkipListSet", "toString")
         | ("java/util/PriorityQueue", "toString")
         | ("java/util/AbstractCollection", "toString")
         | ("java/util/AbstractList", "toString")
@@ -10169,6 +10285,51 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             });
 
             Some(Ok(Some(enum_id as u64)))
+        }
+
+        ("java/util/ResourceBundle$KeyEnumeration", "hasMoreElements") => {
+            let this_id = ctx.this();
+            let (elements_id, cursor) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("elements").copied().unwrap_or(0),
+                    fields.get("cursor").copied().unwrap_or(0) as usize,
+                ),
+                _ => (0, 0),
+            };
+
+            let len = match ctx.vm.heap.get(elements_id) {
+                Some(DalvikObject::Array { data: ArrayData::Object(items), .. }) => items.len(),
+                _ => 0,
+            };
+
+            Some(Ok(Some(if cursor < len { 1 } else { 0 })))
+        }
+
+        ("java/util/ResourceBundle$KeyEnumeration", "nextElement") => {
+            let this_id = ctx.this();
+            let (elements_id, cursor) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("elements").copied().unwrap_or(0),
+                    fields.get("cursor").copied().unwrap_or(0) as usize,
+                ),
+                _ => (0, 0),
+            };
+
+            let item = match ctx.vm.heap.get(elements_id) {
+                Some(DalvikObject::Array { data: ArrayData::Object(items), .. }) => items.get(cursor).copied(),
+                _ => None,
+            };
+
+            match item {
+                Some(item_id) => {
+                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                        fields.insert("cursor".to_string(), (cursor + 1) as u32);
+                    }
+
+                    Some(Ok(Some(item_id as u64)))
+                }
+                None => Some(Err("java.util.NoSuchElementException".to_string())),
+            }
         }
 
         _ => None,

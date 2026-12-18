@@ -470,6 +470,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
         }
 
+        ("java/lang/Integer", "min") => {
+            Some(ctx.ok_val(ctx.arg_i32(0).min(ctx.arg_i32(1)) as u32 as u64))
+        }
+
+        ("java/lang/Integer", "max") => {
+            Some(ctx.ok_val(ctx.arg_i32(0).max(ctx.arg_i32(1)) as u32 as u64))
+        }
+
         ("java/lang/Integer", "signum") => {
             let val = ctx.arg_i32(0);
             Some(ctx.ok_val(val.signum() as u32 as u64))

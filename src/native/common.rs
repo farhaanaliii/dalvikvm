@@ -369,6 +369,8 @@ pub(crate) fn native_parents(clean: &str) -> &'static [&'static str] {
         "java/util/HashSet" => &["java/util/AbstractSet", "java/lang/Cloneable", "java/io/Serializable"],
         "java/util/LinkedHashSet" => &["java/util/HashSet"],
         "java/util/TreeSet" => &["java/util/AbstractSet", "java/util/NavigableSet", "java/lang/Cloneable", "java/io/Serializable"],
+        "java/util/concurrent/ConcurrentSkipListSet" => &["java/util/AbstractSet", "java/util/NavigableSet", "java/lang/Cloneable", "java/io/Serializable"],
+        "javax/lang/model/SourceVersion" => &["java/lang/Enum", "java/lang/Comparable", "java/io/Serializable"],
         "java/util/AbstractCollection" => &["java/lang/Object", "java/util/Collection"],
         "java/util/AbstractList" => &["java/util/AbstractCollection", "java/util/List"],
         "java/util/AbstractSequentialList" => &["java/util/AbstractList"],
