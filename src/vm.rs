@@ -4986,6 +4986,13 @@ impl Vm {
         // that are about to unwind, and monitors held by this
         // thread would never be released.
         self.budget_exceeded = true;
+        if self.profiling {
+            eprintln!("budget abort stack (top last):");
+            for frame in self.call_stack.iter().rev().take(25) {
+                let info = unsafe { &*frame.info };
+                eprintln!("  {}.{} pc={}", info.class_name(), info.method_name(), frame.pc);
+            }
+        }
         self.call_stack.clear();
         self.release_monitors();
         self.release_reentrant_locks();
