@@ -960,6 +960,20 @@ fn coll_equals_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> Option<bool> 
     Some(equal)
 }
 
+fn list_hash(heap: &Heap, coll: &CollState, depth: usize) -> i32 {
+    let (mut hash, start) = match &*coll.cached_list_hash.borrow() {
+        Some((snapshot, hash)) if snapshot.len() <= coll.elems.len() && coll.elems[..snapshot.len()] == snapshot[..] => (*hash as i32, snapshot.len()),
+        _ => (1i32, 0),
+    };
+
+    for &elem in &coll.elems[start..] {
+        hash = hash.wrapping_mul(31).wrapping_add(object_hash_depth(heap, elem, depth + 1) as i32);
+    }
+
+    *coll.cached_list_hash.borrow_mut() = Some((coll.elems.clone(), hash as u32));
+    hash
+}
+
 pub fn coll_hash(heap: &Heap, id: u32) -> Option<u32> {
     coll_hash_depth(heap, id, 0)
 }
@@ -973,7 +987,7 @@ fn coll_hash_depth(heap: &Heap, id: u32, depth: usize) -> Option<u32> {
         }
     }
     let hash = match coll.kind {
-        CollKind::List => coll.elems.iter().fold(1i32, |h, &e| h.wrapping_mul(31).wrapping_add(object_hash_depth(heap, e, depth + 1) as i32)),
+        CollKind::List => list_hash(heap, coll, depth),
         CollKind::Set => {
             if coll.hashes_synced(coll.elems.len()) {
                 coll.entry_hashes.iter().fold(0i32, |h, &e| h.wrapping_add(e as i32))
@@ -1498,7 +1512,7 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
                 crate::vm::diag_inc(crate::vm::DIAG_HASH_MISS_ELEMS, coll.len() as u64);
 
                 let hash = match coll.kind {
-                    CollKind::List => coll.elems.iter().fold(1i32, |h, &e| h.wrapping_mul(31).wrapping_add(object_hash_depth(heap, e, depth + 1) as i32)),
+                    CollKind::List => list_hash(heap, coll, depth),
                     CollKind::Set => {
                         if coll.hashes_synced(coll.elems.len()) {
                             coll.entry_hashes.iter().fold(0i32, |h, &e| h.wrapping_add(e as i32))

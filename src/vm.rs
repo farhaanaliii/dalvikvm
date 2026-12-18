@@ -442,6 +442,7 @@ pub struct CollState {
     pub(crate) synced_map: u32,
     pub(crate) synced_version: u64,
     pub(crate) cached_hash: std::cell::Cell<Option<(u64, u32)>>,
+    pub(crate) cached_list_hash: std::cell::RefCell<Option<(Vec<u32>, u32)>>,
 }
 
 static NEXT_COLL_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -466,6 +467,7 @@ impl Default for CollState {
             synced_map: 0,
             synced_version: 0,
             cached_hash: std::cell::Cell::new(None),
+            cached_list_hash: std::cell::RefCell::new(None),
         }
     }
 }
