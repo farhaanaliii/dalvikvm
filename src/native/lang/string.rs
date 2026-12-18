@@ -2843,3 +2843,67 @@ pub(crate) fn string_last_index_of_char(vm: &mut Vm, args: &[u32]) -> Result<Opt
 
     Ok(Some(idx as u32 as u64))
 }
+
+pub(crate) fn string_substring(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    if this_id == 0 {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+
+    let start = args.get(1).copied().unwrap_or(0) as i32;
+    let src = vm.heap.get_string(this_id).unwrap_or("").to_string();
+    if src.is_ascii() {
+        let len = src.len() as i32;
+        let end = if args.len() > 2 { args[2] as i32 } else { len };
+        if start < 0 || end > len || start > end {
+            return Err(format!("java.lang.StringIndexOutOfBoundsException: begin {}, end {}, length {}", start, end, len));
+        }
+
+        let id = vm.heap.alloc_string_owned(src[start as usize..end as usize].to_string());
+        return Ok(Some(id as u64));
+    }
+
+    let units: Vec<u16> = src.encode_utf16().collect();
+    let end = if args.len() > 2 { args[2] as i32 } else { units.len() as i32 };
+    if start < 0 || end > units.len() as i32 || start > end {
+        return Err(format!("java.lang.StringIndexOutOfBoundsException: begin {}, end {}, length {}", start, end, units.len()));
+    }
+
+    let id = vm.heap.alloc_string_owned(String::from_utf16_lossy(&units[start as usize..end as usize]));
+    Ok(Some(id as u64))
+}
+
+pub(crate) fn string_builder_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let init_str = if args.len() > 1 {
+        vm.heap.get_string(args[1]).map(|s| s.to_string())
+    } else {
+        None
+    };
+
+    let (text, capacity) = match init_str {
+        Some(text) => {
+            let capacity = 16 + text.encode_utf16().count() as u32;
+            (text, capacity)
+        }
+        None if args.len() > 1 => {
+            let cap = args[1] as i32;
+            if cap < 0 {
+                return Err(format!("java.lang.NegativeArraySizeException: {}", cap));
+            }
+
+            (String::new(), cap as u32)
+        }
+        None => (String::new(), 16),
+    };
+
+    let str_id = vm.heap.alloc_string_owned(text);
+    vm.attach_layout(this_id);
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        fields.remove_extra("value");
+        fields.insert("value".to_string(), str_id);
+        fields.insert("_capacity".to_string(), capacity);
+    }
+
+    Ok(None)
+}

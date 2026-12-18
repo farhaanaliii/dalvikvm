@@ -2,7 +2,7 @@ use crate::vm::{DalvikObject, Vm};
 
 
 pub(crate) const MAP_RECEIVERS: &[&str] = &["java/util/HashMap", "java/util/LinkedHashMap", "java/util/WeakHashMap", "java/util/Hashtable", "java/util/TreeMap", "java/util/IdentityHashMap", "java/util/concurrent/ConcurrentHashMap"];
-pub(crate) const SET_RECEIVERS: &[&str] = &["java/util/HashSet", "java/util/LinkedHashSet", "java/util/TreeSet"];
+pub(crate) const SET_RECEIVERS: &[&str] = &["java/util/HashSet", "java/util/LinkedHashSet", "java/util/TreeSet", "java/util/concurrent/ConcurrentSkipListSet"];
 pub(crate) const LIST_RECEIVERS: &[&str] = &["java/util/ArrayList", "java/util/LinkedList", "java/util/ArrayDeque", "java/util/Vector", "java/util/Stack"];
 pub(crate) const DEQUE_RECEIVERS: &[&str] = &["java/util/LinkedList", "java/util/ArrayDeque"];
 pub(crate) const BUILDER_RECEIVERS: &[&str] = &["java/lang/StringBuilder", "java/lang/StringBuffer"];
@@ -245,6 +245,44 @@ pub fn find_direct_native(clean_class: &str, method_name: &str, sig: Option<&str
         ("java/util/Collections$UnmodifiableList", "size") if sig == Some("()I") => Some((false, super::util::unmodifiable_list_size)),
         ("java/util/Collections$UnmodifiableList", "isEmpty") if sig == Some("()Z") => Some((false, super::util::unmodifiable_list_is_empty)),
         ("java/util/Collections$UnmodifiableList", "get") if sig == Some("(I)Ljava/lang/Object;") => Some((false, super::util::unmodifiable_list_get)),
+        ("java/lang/Double", "isNaN") if sig == Some("(D)Z") => Some((true, super::lang::primitives::double_is_nan)),
+        ("java/lang/Double", "isInfinite") if sig == Some("(D)Z") => Some((true, super::lang::primitives::double_is_infinite)),
+        ("java/lang/Float", "isNaN") if sig == Some("(F)Z") => Some((true, super::lang::primitives::float_is_nan)),
+        ("java/lang/Float", "isInfinite") if sig == Some("(F)Z") => Some((true, super::lang::primitives::float_is_infinite)),
+        ("java/lang/Integer", "rotateLeft") if sig == Some("(II)I") => Some((true, super::lang::primitives::integer_rotate_left)),
+        ("java/lang/Integer", "rotateRight") if sig == Some("(II)I") => Some((true, super::lang::primitives::integer_rotate_right)),
+        ("java/lang/Long", "rotateLeft") if sig == Some("(JI)J") => Some((true, super::lang::primitives::long_rotate_left)),
+        ("java/lang/Long", "rotateRight") if sig == Some("(JI)J") => Some((true, super::lang::primitives::long_rotate_right)),
+        ("java/lang/Integer", "compare") if sig == Some("(II)I") => Some((true, super::lang::primitives::integer_compare)),
+        ("java/lang/Long", "compare") if sig == Some("(JJ)I") => Some((true, super::lang::primitives::long_compare)),
+        ("java/lang/Boolean", "compare") if sig == Some("(ZZ)I") => Some((true, super::lang::primitives::boolean_compare)),
+        ("java/lang/Character", "compare") if sig == Some("(CC)I") => Some((true, super::lang::primitives::character_compare)),
+        ("java/lang/Float", "compare") if sig == Some("(FF)I") => Some((true, super::lang::primitives::float_compare_static)),
+        ("java/lang/Double", "compare") if sig == Some("(DD)I") => Some((true, super::lang::primitives::double_compare_static)),
+
+        ("java/lang/String", "substring") if matches!(sig, Some("(I)Ljava/lang/String;") | Some("(II)Ljava/lang/String;")) => Some((false, super::lang::string::string_substring)),
+        ("java/lang/StringBuilder", "<init>") | ("java/lang/StringBuffer", "<init>") if matches!(sig, Some("()V") | Some("(I)V") | Some("(Ljava/lang/String;)V") | Some("(Ljava/lang/CharSequence;)V")) => Some((false, super::lang::string::string_builder_init)),
+
+        ("java/util/BitSet", "set") if matches!(sig, Some("(I)V") | Some("(IZ)V")) => Some((false, super::util::bit_set_set)),
+        ("java/util/BitSet", "set") if sig == Some("(II)V") => Some((false, super::util::bit_set_set_range)),
+
+        ("java/util/Collection", "size") | ("java/util/Set", "size") | ("java/util/List", "size") | ("java/util/Map", "size") | ("java/util/Queue", "size") | ("java/util/Deque", "size") if sig == Some("()I") => Some((false, super::util::collection_size)),
+        ("java/util/Collection", "isEmpty") | ("java/util/Set", "isEmpty") | ("java/util/List", "isEmpty") | ("java/util/Map", "isEmpty") | ("java/util/Queue", "isEmpty") | ("java/util/Deque", "isEmpty") if sig == Some("()Z") => Some((false, super::util::collection_is_empty)),
+
+        ("java/util/ArrayDeque", "poll") | ("java/util/ArrayDeque", "pollFirst") | ("java/util/LinkedList", "poll") | ("java/util/LinkedList", "pollFirst") if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::deque_poll_first)),
+        ("java/util/ArrayDeque", "pollLast") | ("java/util/LinkedList", "pollLast") if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::deque_poll_last)),
+        ("java/util/ArrayDeque", "peek") | ("java/util/ArrayDeque", "peekFirst") | ("java/util/ArrayDeque", "getFirst") | ("java/util/LinkedList", "peek") | ("java/util/LinkedList", "peekFirst") | ("java/util/LinkedList", "getFirst") if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::deque_peek_first)),
+        ("java/util/ArrayDeque", "peekLast") | ("java/util/ArrayDeque", "getLast") | ("java/util/LinkedList", "peekLast") | ("java/util/LinkedList", "getLast") if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::deque_peek_last)),
+
+        ("java/util/TreeSet", "add") | ("java/util/concurrent/ConcurrentSkipListSet", "add") if sig == Some("(Ljava/lang/Object;)Z") => Some((false, super::util::hash_set_add)),
+        ("java/util/IdentityHashMap", "getOrDefault") if sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_get_or_default)),
+
+        ("java/nio/Buffer", "remaining") | ("java/nio/ByteBuffer", "remaining") | ("java/nio/ShortBuffer", "remaining") | ("java/nio/IntBuffer", "remaining") | ("java/nio/LongBuffer", "remaining") | ("java/nio/CharBuffer", "remaining") | ("java/nio/FloatBuffer", "remaining") | ("java/nio/DoubleBuffer", "remaining") if sig == Some("()I") => Some((false, super::nio::buffer_remaining)),
+        ("java/nio/Buffer", "hasRemaining") | ("java/nio/ByteBuffer", "hasRemaining") | ("java/nio/ShortBuffer", "hasRemaining") | ("java/nio/IntBuffer", "hasRemaining") | ("java/nio/LongBuffer", "hasRemaining") | ("java/nio/CharBuffer", "hasRemaining") | ("java/nio/FloatBuffer", "hasRemaining") | ("java/nio/DoubleBuffer", "hasRemaining") if sig == Some("()Z") => Some((false, super::nio::buffer_has_remaining)),
+        ("java/nio/Buffer", "capacity") | ("java/nio/ByteBuffer", "capacity") | ("java/nio/ShortBuffer", "capacity") | ("java/nio/IntBuffer", "capacity") | ("java/nio/LongBuffer", "capacity") | ("java/nio/CharBuffer", "capacity") | ("java/nio/FloatBuffer", "capacity") | ("java/nio/DoubleBuffer", "capacity") if sig == Some("()I") => Some((false, super::nio::buffer_capacity)),
+        ("java/nio/Buffer", "position") | ("java/nio/ByteBuffer", "position") | ("java/nio/ShortBuffer", "position") | ("java/nio/IntBuffer", "position") | ("java/nio/LongBuffer", "position") | ("java/nio/CharBuffer", "position") | ("java/nio/FloatBuffer", "position") | ("java/nio/DoubleBuffer", "position") if sig == Some("()I") => Some((false, super::nio::buffer_position)),
+        ("java/nio/Buffer", "limit") | ("java/nio/ByteBuffer", "limit") | ("java/nio/ShortBuffer", "limit") | ("java/nio/IntBuffer", "limit") | ("java/nio/LongBuffer", "limit") | ("java/nio/CharBuffer", "limit") | ("java/nio/FloatBuffer", "limit") | ("java/nio/DoubleBuffer", "limit") if sig == Some("()I") => Some((false, super::nio::buffer_limit)),
+
         (c, "getClass") if sig == Some("()Ljava/lang/Class;") && !c.starts_with("java/util/stream/") && !c.starts_with("java/security/") && !c.starts_with("java/util/zip/") => Some((false, super::lang::object_get_class)),
 
         _ => None,

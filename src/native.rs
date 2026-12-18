@@ -436,6 +436,21 @@ fn direct_receiver_matches(vm: &Vm, clean_class: &str, is_static: bool, args: &[
         return true;
     }
 
+    // Object identity methods and collection interface size queries
+    // have one general body for every receiver; virtual resolution
+    // already routed overriding dex/native methods elsewhere.
+    if clean_class == "java/lang/Object" {
+        return true;
+    }
+
+    if matches!(clean_class, "java/util/Iterator" | "java/util/ListIterator") {
+        return matches!(vm.heap.get(receiver_id), Some(DalvikObject::Instance { fields, .. }) if fields.iterator_state().0.is_some() || fields.iterator_state().1 != 0);
+    }
+
+    if matches!(clean_class, "java/util/Collection" | "java/util/Set" | "java/util/List" | "java/util/Queue" | "java/util/Deque" | "java/util/Map" | "java/lang/Iterable") {
+        return matches!(vm.heap.get(receiver_id), Some(DalvikObject::Instance { fields, .. }) if fields.coll.is_some() || fields.view_target().is_some());
+    }
+
     match vm.heap.get(receiver_id) {
         Some(DalvikObject::Instance { class_name, .. }) => common::clean_class_name(class_name) == clean_class,
         Some(DalvikObject::String(_)) => clean_class == "java/lang/String",

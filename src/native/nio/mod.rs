@@ -3023,6 +3023,48 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     }
 }
 
+pub(crate) fn buffer_remaining(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+        let pos = fields.get("_position").copied().unwrap_or(0);
+        let lim = fields.get("_limit").copied().unwrap_or(0);
+        return Ok(Some(lim.saturating_sub(pos) as u64));
+    }
+
+    Ok(Some(0))
+}
+
+pub(crate) fn buffer_has_remaining(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(if buffer_remaining(vm, args)? == Some(0) { 0 } else { 1 }))
+}
+
+pub(crate) fn buffer_capacity(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+        return Ok(Some(fields.get("_capacity").copied().unwrap_or(0) as u64));
+    }
+
+    Ok(Some(0))
+}
+
+pub(crate) fn buffer_position(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+        return Ok(Some(fields.get("_position").copied().unwrap_or(0) as u64));
+    }
+
+    Ok(Some(0))
+}
+
+pub(crate) fn buffer_limit(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+        return Ok(Some(fields.get("_limit").copied().unwrap_or(0) as u64));
+    }
+
+    Ok(Some(0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

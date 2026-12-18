@@ -1579,6 +1579,78 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 // Direct-dispatch bodies: the generic arm and the direct table
 // both call these, so there is one implementation per method.
 
+pub(crate) fn double_is_nan(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let bits = (args.first().copied().unwrap_or(0) as u64) | ((args.get(1).copied().unwrap_or(0) as u64) << 32);
+    Ok(Some(if f64::from_bits(bits).is_nan() { 1 } else { 0 }))
+}
+
+pub(crate) fn double_is_infinite(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let bits = (args.first().copied().unwrap_or(0) as u64) | ((args.get(1).copied().unwrap_or(0) as u64) << 32);
+    Ok(Some(if f64::from_bits(bits).is_infinite() { 1 } else { 0 }))
+}
+
+pub(crate) fn float_is_nan(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(if f32::from_bits(args.first().copied().unwrap_or(0)).is_nan() { 1 } else { 0 }))
+}
+
+pub(crate) fn float_is_infinite(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(if f32::from_bits(args.first().copied().unwrap_or(0)).is_infinite() { 1 } else { 0 }))
+}
+
+pub(crate) fn integer_rotate_left(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(args.first().copied().unwrap_or(0).rotate_left(args.get(1).copied().unwrap_or(0)) as u64))
+}
+
+pub(crate) fn integer_rotate_right(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(args.first().copied().unwrap_or(0).rotate_right(args.get(1).copied().unwrap_or(0)) as u64))
+}
+
+pub(crate) fn long_rotate_left(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let bits = (args.first().copied().unwrap_or(0) as u64) | ((args.get(1).copied().unwrap_or(0) as u64) << 32);
+    Ok(Some(bits.rotate_left(args.get(2).copied().unwrap_or(0))))
+}
+
+pub(crate) fn long_rotate_right(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let bits = (args.first().copied().unwrap_or(0) as u64) | ((args.get(1).copied().unwrap_or(0) as u64) << 32);
+    Ok(Some(bits.rotate_right(args.get(2).copied().unwrap_or(0))))
+}
+
+pub(crate) fn integer_compare(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = args.first().copied().unwrap_or(0) as i32;
+    let b = args.get(1).copied().unwrap_or(0) as i32;
+    Ok(Some((a.cmp(&b) as i32) as u32 as u64))
+}
+
+pub(crate) fn long_compare(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = ((args.first().copied().unwrap_or(0) as u64) | ((args.get(1).copied().unwrap_or(0) as u64) << 32)) as i64;
+    let b = ((args.get(2).copied().unwrap_or(0) as u64) | ((args.get(3).copied().unwrap_or(0) as u64) << 32)) as i64;
+    Ok(Some((a.cmp(&b) as i32) as u32 as u64))
+}
+
+pub(crate) fn boolean_compare(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = args.first().copied().unwrap_or(0) != 0;
+    let b = args.get(1).copied().unwrap_or(0) != 0;
+    Ok(Some((a.cmp(&b) as i32) as u32 as u64))
+}
+
+pub(crate) fn character_compare(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = args.first().copied().unwrap_or(0) as u16;
+    let b = args.get(1).copied().unwrap_or(0) as u16;
+    Ok(Some((a.cmp(&b) as i32) as u32 as u64))
+}
+
+pub(crate) fn float_compare_static(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = f32::from_bits(args.first().copied().unwrap_or(0));
+    let b = f32::from_bits(args.get(1).copied().unwrap_or(0));
+    Ok(Some(float_compare(a, b) as u32 as u64))
+}
+
+pub(crate) fn double_compare_static(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let a = f64::from_bits((args.first().copied().unwrap_or(0) as u64) | ((args.get(1).copied().unwrap_or(0) as u64) << 32));
+    let b = f64::from_bits((args.get(2).copied().unwrap_or(0) as u64) | ((args.get(3).copied().unwrap_or(0) as u64) << 32));
+    Ok(Some(double_compare(a, b) as u32 as u64))
+}
+
 pub(crate) fn integer_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let val = args.first().copied().unwrap_or(0);
     Ok(Some(vm.heap.integer_value_of(val) as u64))

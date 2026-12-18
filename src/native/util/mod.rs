@@ -12339,3 +12339,103 @@ pub(crate) fn arrays_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, St
 
     Ok(Some(if eq { 1 } else { 0 }))
 }
+
+pub(crate) fn collection_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    if keyset_backing_map(vm, this_id).is_some() {
+        keyset_sync_from_map(vm, this_id);
+    }
+
+    map_view_sync(vm, this_id);
+    if vm.heap.coll_is_set(this_id) {
+        return Ok(Some(vm.set_size(this_id) as u64));
+    }
+
+    if let Some(len) = vm.heap.coll_len(this_id) {
+        return Ok(Some(len as u64));
+    }
+
+    Ok(Some(vm.map_size(this_id) as u64))
+}
+
+pub(crate) fn collection_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(if collection_size(vm, args)? == Some(0) { 1 } else { 0 }))
+}
+
+pub(crate) fn deque_poll_first(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    list_remove_first(vm, args)
+}
+
+pub(crate) fn deque_poll_last(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    list_remove_last(vm, args)
+}
+
+pub(crate) fn deque_peek_first(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
+    Ok(Some(vm.heap.coll_get(this_id, 0).unwrap_or(0) as u64))
+}
+
+pub(crate) fn deque_peek_last(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
+    let len = vm.heap.coll_len(this_id).unwrap_or(0);
+    if len == 0 {
+        return Ok(Some(0));
+    }
+
+    Ok(Some(vm.heap.coll_get(this_id, len - 1).unwrap_or(0) as u64))
+}
+
+pub(crate) fn bit_set_set(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    check_receiver(vm, this_id, BIT_SET_RECEIVERS)?;
+    let from = args.get(1).copied().unwrap_or(0) as i32;
+    if from < 0 {
+        return Err("java.lang.IndexOutOfBoundsException".to_string());
+    }
+
+    if args.len() == 2 {
+        bit_set_write(vm, this_id, from as usize, true);
+        return Ok(None);
+    }
+
+    bit_set_write(vm, this_id, from as usize, args.get(2).copied().unwrap_or(0) != 0);
+    Ok(None)
+}
+
+pub(crate) fn bit_set_set_range(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    check_receiver(vm, this_id, BIT_SET_RECEIVERS)?;
+    let from = args.get(1).copied().unwrap_or(0) as i32;
+    let to = args.get(2).copied().unwrap_or(0) as i32;
+    if from < 0 || to < from {
+        return Err("java.lang.IndexOutOfBoundsException".to_string());
+    }
+
+    if to as i64 - from as i64 > 16 * 1024 * 1024 {
+        return Err("java.lang.OutOfMemoryError: BitSet range too large".to_string());
+    }
+
+    for bit_idx in from as usize..to as usize {
+        bit_set_write(vm, this_id, bit_idx, true);
+    }
+
+    Ok(None)
+}
+
+fn bit_set_write(vm: &mut Vm, this_id: u32, bit_idx: usize, value: bool) {
+    let word_idx = bit_idx / 32;
+    let bit_off = bit_idx % 32;
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+        let key = format!("word_{}", word_idx);
+        let word = fields.get(&key).copied().unwrap_or(0);
+        if value {
+            fields.insert(key, word | (1 << bit_off));
+            let cur_len = fields.get("_words_len").copied().unwrap_or(0) as usize;
+            fields.insert("_words_len".to_string(), cur_len.max(word_idx + 1) as u32);
+        } else {
+            fields.insert(key, word & !(1 << bit_off));
+        }
+    }
+}
