@@ -963,9 +963,9 @@ fn coll_equals_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> Option<bool> 
 fn list_hash(heap: &Heap, coll: &CollState, depth: usize) -> i32 {
     let mut cache = coll.cached_list_hash.borrow_mut();
     let hashes = match &mut *cache {
-        Some((prefix_version, hashes)) if *prefix_version == coll.prefix_version => hashes,
+        Some(boxed) if boxed.0 == coll.prefix_version => &mut boxed.1,
         slot => {
-            *slot = Some((coll.prefix_version, Vec::new()));
+            *slot = Some(Box::new((coll.prefix_version, Vec::new())));
             &mut slot.as_mut().unwrap().1
         }
     };
@@ -992,10 +992,8 @@ pub fn coll_hash(heap: &Heap, id: u32) -> Option<u32> {
 fn coll_hash_depth(heap: &Heap, id: u32, depth: usize) -> Option<u32> {
     crate::vm::diag_inc(crate::vm::DIAG_COLL_HASH_CALLS, 1);
     let coll = coll_state(heap, id)?;
-    if let Some((version, hash)) = coll.cached_hash.get() {
-        if version == coll.version {
-            return Some(hash);
-        }
+    if coll.cached_hash_version.get() == coll.version {
+        return Some(coll.cached_hash_value.get());
     }
     let hash = match coll.kind {
         CollKind::List => list_hash(heap, coll, depth),
@@ -1017,7 +1015,8 @@ fn coll_hash_depth(heap: &Heap, id: u32, depth: usize) -> Option<u32> {
         }
     };
 
-    coll.cached_hash.set(Some((coll.version, hash as u32)));
+    coll.cached_hash_version.set(coll.version);
+    coll.cached_hash_value.set(hash as u32);
     Some(hash as u32)
 }
 
@@ -1515,11 +1514,9 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
 
         Some(DalvikObject::Instance { class_name, fields }) => {
             if let Some(coll) = fields.coll.as_deref() {
-                if let Some((version, hash)) = coll.cached_hash.get() {
-                    if version == coll.version {
-                        crate::vm::diag_inc(crate::vm::DIAG_HASH_CACHE_HIT, 1);
-                        return hash;
-                    }
+                if coll.cached_hash_version.get() == coll.version {
+                    crate::vm::diag_inc(crate::vm::DIAG_HASH_CACHE_HIT, 1);
+                    return coll.cached_hash_value.get();
                 }
 
                 crate::vm::diag_inc(crate::vm::DIAG_HASH_CACHE_MISS, 1);
@@ -1544,7 +1541,8 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
                     }
                 } as u32;
 
-                coll.cached_hash.set(Some((coll.version, hash)));
+                coll.cached_hash_version.set(coll.version);
+                coll.cached_hash_value.set(hash);
                 return hash;
             }
 

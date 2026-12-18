@@ -317,7 +317,7 @@ pub(crate) fn resolve_view_id(vm: &Vm, mut id: u32) -> u32 {
 
 pub(crate) fn is_unmodifiable_receiver(vm: &Vm, id: u32) -> bool {
     match vm.heap.get(id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get("_unmodifiable").copied().unwrap_or(0) != 0,
+        Some(DalvikObject::Instance { fields, .. }) => fields.get("_unmodifiable").copied().unwrap_or(0) & 1 != 0,
         _ => false,
     }
 }

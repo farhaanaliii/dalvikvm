@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Object representation is smaller: iterator flags pack into one
+  slot, collection hash caches box their cold payload, and cached
+  string metadata packs into one word per heap slot. A collection
+  state drops from 240 to 208 bytes and per-slot string metadata
+  from 16 to 8 bytes, so large programs use less host memory.
 - Heap accounting now models Java object sizes instead of Rust
   representation overhead, and interned strings, class objects and
   the valueOf cache are weak caches pruned by GC instead of roots.

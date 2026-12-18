@@ -855,7 +855,7 @@ fn resolve_view(vm: &Vm, id: u32) -> u32 {
 fn is_unmodifiable(vm: &Vm, id: u32) -> bool {
     match vm.heap.get(id) {
         Some(DalvikObject::Instance { class_name, fields, .. }) => {
-            class_name.contains("$Unmodifiable") || fields.get("_unmodifiable").copied().unwrap_or(0) != 0
+            class_name.contains("$Unmodifiable") || fields.get("_unmodifiable").copied().unwrap_or(0) & 1 != 0
         }
         _ => false,
     }

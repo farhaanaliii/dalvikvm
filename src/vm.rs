@@ -441,10 +441,11 @@ pub struct CollState {
     pub(crate) version: u64,
     pub(crate) synced_map: u32,
     pub(crate) synced_version: u64,
-    pub(crate) cached_hash: std::cell::Cell<Option<(u64, u32)>>,
+    pub(crate) cached_hash_version: std::cell::Cell<u64>,
+    pub(crate) cached_hash_value: std::cell::Cell<u32>,
     pub(crate) prefix_version: u64,
     pub(crate) prefix_valid_len: std::cell::Cell<usize>,
-    pub(crate) cached_list_hash: std::cell::RefCell<Option<(u64, Vec<u32>)>>,
+    pub(crate) cached_list_hash: std::cell::RefCell<Option<Box<(u64, Vec<u32>)>>>,
 }
 
 static NEXT_COLL_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -468,7 +469,8 @@ impl Default for CollState {
             version: NEXT_COLL_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32,
             synced_map: 0,
             synced_version: 0,
-            cached_hash: std::cell::Cell::new(None),
+            cached_hash_version: std::cell::Cell::new(u64::MAX),
+            cached_hash_value: std::cell::Cell::new(0),
             prefix_version: NEXT_COLL_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32,
             prefix_valid_len: std::cell::Cell::new(usize::MAX),
             cached_list_hash: std::cell::RefCell::new(None),
@@ -1032,18 +1034,17 @@ impl InstanceFields {
             name_slots.insert(Box::from("lastret"), 2);
             name_slots.insert(Box::from("_delegate_iter"), 3);
             name_slots.insert(Box::from("_unmodifiable"), 4);
-            name_slots.insert(Box::from("_descending"), 5);
 
-            FieldLayout::new(name_slots, 0, 6)
+            FieldLayout::new(name_slots, 0, 5)
         })
     }
 
     pub fn iterator(target: u32, cursor: u32, delegate: u32, unmodifiable: bool) -> Self {
-        Self { declared: DeclaredSlots::Inline { buf: [target, cursor, u32::MAX, delegate, unmodifiable as u32, 0, 0], len: 6 }, extra: ExtraFields::Empty, layout: Some(Self::iterator_layout()), coll: None }
+        Self { declared: DeclaredSlots::Inline { buf: [target, cursor, u32::MAX, delegate, unmodifiable as u32, 0, 0], len: 5 }, extra: ExtraFields::Empty, layout: Some(Self::iterator_layout()), coll: None }
     }
 
     pub fn iterator_descending(target: u32, cursor: u32, unmodifiable: bool) -> Self {
-        Self { declared: DeclaredSlots::Inline { buf: [target, cursor, u32::MAX, 0, unmodifiable as u32, 1, 0], len: 6 }, extra: ExtraFields::Empty, layout: Some(Self::iterator_layout()), coll: None }
+        Self { declared: DeclaredSlots::Inline { buf: [target, cursor, u32::MAX, 0, (unmodifiable as u32) | 2, 0, 0], len: 5 }, extra: ExtraFields::Empty, layout: Some(Self::iterator_layout()), coll: None }
     }
 
     #[inline(always)]
@@ -1065,7 +1066,7 @@ impl InstanceFields {
             }
         }
 
-        self.get("_unmodifiable").copied().unwrap_or(0) != 0
+        self.get("_unmodifiable").copied().unwrap_or(0) & 1 != 0
     }
 
     #[inline(always)]
@@ -1073,7 +1074,7 @@ impl InstanceFields {
         if let Some(layout) = self.layout {
             if std::ptr::eq(layout, Self::iterator_layout()) {
                 let delegate = self.declared.get_slot(3).unwrap_or(0);
-                return (if delegate == 0 { None } else { Some(delegate) }, self.declared.get_slot(0).unwrap_or(0), self.declared.get_slot(1).unwrap_or(0), self.declared.get_slot(5).unwrap_or(0) != 0);
+                return (if delegate == 0 { None } else { Some(delegate) }, self.declared.get_slot(0).unwrap_or(0), self.declared.get_slot(1).unwrap_or(0), self.declared.get_slot(4).unwrap_or(0) & 2 != 0);
             }
         }
 
@@ -1651,6 +1652,8 @@ pub enum DalvikObject {
     Native(NativeResource),
 }
 
+const _: () = assert!(std::mem::size_of::<CollState>() == 208);
+
 pub const DEFAULT_MAX_HEAP_BYTES: usize = 256 * 1024 * 1024;
 pub const WEAK_REF_FLAG: u8 = 8;
 pub const SOFT_REF_FLAG: u8 = 16;
@@ -1699,7 +1702,7 @@ pub struct Heap {
     objects: Vec<Option<DalvikObject>>,
     receiver_words: Vec<u64>,
     pub(crate) class_objects: InternalMap<String, ObjectId>,
-    pub(crate) string_meta: Vec<Option<(u32, i32, bool, bool)>>,
+    pub(crate) string_meta: Vec<u64>,
     pub(crate) class_object_by_id: Vec<ObjectId>,
     pub(crate) valueof_cache: InternalMap<(&'static str, u64), ObjectId>,
     pub(crate) integer_cache: Vec<ObjectId>,
@@ -1743,7 +1746,7 @@ impl Heap {
             objects: vec![None],
             receiver_words: vec![0],
             class_objects: InternalMap::default(),
-            string_meta: vec![None],
+            string_meta: vec![0],
             class_object_by_id: vec![0],
             valueof_cache: InternalMap::default(),
             integer_cache: vec![0; 8321],
@@ -1933,7 +1936,7 @@ impl Heap {
                 let id = self.objects.len() as u32;
                 self.objects.push(Some(obj));
                 self.receiver_words.push(class_id as u64);
-                self.string_meta.push(None);
+                self.string_meta.push(0);
 
                 id
             }
@@ -2363,7 +2366,7 @@ impl Heap {
         let meta = Self::string_meta_value(s);
         let id = self.alloc_with_class_id(DalvikObject::String(s.to_string()), string_class_id());
         if id != 0 {
-            self.string_meta[id as usize] = Some(meta);
+            self.string_meta[id as usize] = Self::pack_string_meta(meta);
         }
 
         id
@@ -2373,7 +2376,7 @@ impl Heap {
         let meta = Self::string_meta_value(&s);
         let id = self.alloc_with_class_id(DalvikObject::String(s), string_class_id());
         if id != 0 {
-            self.string_meta[id as usize] = Some(meta);
+            self.string_meta[id as usize] = Self::pack_string_meta(meta);
         }
 
         id
@@ -2385,16 +2388,38 @@ impl Heap {
         (len, java_string_hash(s), ascii, true)
     }
 
+    // Packed per heap slot: hash in the high word, then length in
+    // 30 bits, ascii and hash-valid bits. Zero means no cached meta;
+    // a length that does not fit simply stays uncached and every
+    // reader recomputes, so packing never changes observable values.
+    #[inline(always)]
+    fn pack_string_meta(meta: (u32, i32, bool, bool)) -> u64 {
+        if meta.0 >= (1 << 30) {
+            return 0;
+        }
+
+        ((meta.1 as u32 as u64) << 32) | ((meta.0 as u64) << 2) | ((meta.2 as u64) << 1) | (meta.3 as u64)
+    }
+
+    #[inline(always)]
+    fn unpack_string_meta(packed: u64) -> Option<(u32, i32, bool, bool)> {
+        if packed == 0 {
+            return None;
+        }
+
+        Some((((packed >> 2) & ((1 << 30) - 1)) as u32, (packed >> 32) as u32 as i32, packed & 2 != 0, packed & 1 != 0))
+    }
+
     #[inline(always)]
     fn string_meta_slot(&self, id: ObjectId) -> Option<(u32, i32, bool, bool)> {
-        self.string_meta.get(id as usize).copied().flatten()
+        self.string_meta.get(id as usize).copied().and_then(Self::unpack_string_meta)
     }
 
     #[inline(always)]
     fn restore_builder_meta(&mut self, id: ObjectId, meta: Option<(u32, i32, bool, bool)>, add_len: u32, add_ascii: bool) {
         if let Some(meta) = meta {
             if let Some(slot) = self.string_meta.get_mut(id as usize) {
-                *slot = Some((meta.0 + add_len, 0, meta.2 && add_ascii, false));
+                *slot = Self::pack_string_meta((meta.0 + add_len, 0, meta.2 && add_ascii, false));
             }
         }
     }
@@ -2519,7 +2544,7 @@ impl Heap {
         let obj = self.objects.get_mut(id as usize).and_then(|o| o.as_mut())?;
         if matches!(obj, DalvikObject::String(_)) {
             if let Some(meta) = self.string_meta.get_mut(id as usize) {
-                *meta = None;
+                *meta = 0;
             }
         }
         Some(obj)
@@ -2547,20 +2572,20 @@ impl Heap {
 
     #[inline(always)]
     pub fn string_len_cached(&self, id: ObjectId) -> Option<u32> {
-        self.string_meta.get(id as usize).copied().flatten().map(|meta| meta.0)
+        self.string_meta_slot(id).map(|meta| meta.0)
     }
 
     pub fn string_ascii_cached(&self, id: ObjectId) -> Option<bool> {
-        self.string_meta.get(id as usize).copied().flatten().map(|meta| meta.2)
+        self.string_meta_slot(id).map(|meta| meta.2)
     }
 
     #[inline(always)]
     pub fn string_hash_cached(&self, id: ObjectId) -> Option<i32> {
-        self.string_meta.get(id as usize).copied().flatten().filter(|meta| meta.3).map(|meta| meta.1)
+        self.string_meta_slot(id).filter(|meta| meta.3).map(|meta| meta.1)
     }
 
     pub fn string_len_ascii(&mut self, id: ObjectId) -> Option<(u32, bool)> {
-        if let Some(meta) = self.string_meta.get(id as usize).copied().flatten() {
+        if let Some(meta) = self.string_meta_slot(id) {
             return Some((meta.0, meta.2));
         }
 
@@ -2577,13 +2602,13 @@ impl Heap {
         };
 
         if let Some(slot) = self.string_meta.get_mut(id as usize) {
-            *slot = Some((len, 0, ascii, false));
+            *slot = Self::pack_string_meta((len, 0, ascii, false));
         }
         Some((len, ascii))
     }
 
     pub fn string_meta(&mut self, id: ObjectId) -> Option<(u32, i32, bool)> {
-        if let Some(meta) = self.string_meta.get(id as usize).copied().flatten() {
+        if let Some(meta) = self.string_meta_slot(id) {
             if meta.3 {
                 return Some((meta.0, meta.1, meta.2));
             }
@@ -2594,7 +2619,7 @@ impl Heap {
         let hash = java_string_hash(s);
 
         if let Some(slot) = self.string_meta.get_mut(id as usize) {
-            *slot = Some((len, hash, ascii, true));
+            *slot = Self::pack_string_meta((len, hash, ascii, true));
         }
         Some((len, hash, ascii))
     }
@@ -5640,7 +5665,7 @@ impl Vm {
                 } else {
                     dead += 1;
                     self.heap.objects[id] = None;
-                    self.heap.string_meta[id] = None;
+                    self.heap.string_meta[id] = 0;
                     self.heap.free_list.push(id as u32);
                 }
             }
