@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Nested plain objects use identity hashing inside collection hash
+  folds instead of recursively folding every field. Direct object
+  hashing keeps the existing field heuristic.
 - Heuristic object hashing caps primitive array folds at 64 elements
   plus length, matching the existing object array cap, and reuses
   cached string hashes instead of recomputing them.
