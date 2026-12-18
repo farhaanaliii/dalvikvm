@@ -3681,6 +3681,24 @@ pub struct Vm {
     pub(crate) gc_stack_buf: Vec<ObjectId>,
 }
 
+thread_local! { pub static DIAG_COUNTERS: std::cell::Cell<[u64; 12]> = std::cell::Cell::new([0; 12]); }
+pub const DIAG_OBJECTS_EQUAL: usize = 0;
+pub const DIAG_OBJECT_HASH: usize = 1;
+pub const DIAG_KEY_HASH: usize = 2;
+pub const DIAG_KEY_EQUALS: usize = 3;
+pub const DIAG_KEY_COMPARE: usize = 4;
+pub const DIAG_ENSURE_REHASH_ELEMS: usize = 5;
+pub const DIAG_VIEW_REBUILD_ELEMS: usize = 6;
+pub const DIAG_SET_CONTAINS: usize = 7;
+pub const DIAG_MAP_GET: usize = 8;
+pub const DIAG_COLL_FIND_FALLBACK: usize = 9;
+pub const DIAG_DEX_MAP_ENTRIES: usize = 10;
+pub const DIAG_GC_COLLECTIONS: usize = 11;
+
+pub fn diag_inc(idx: usize, n: u64) {
+    DIAG_COUNTERS.with(|c| { let mut v = c.get(); v[idx] += n; c.set(v); });
+}
+
 #[derive(Debug, Clone)]
 pub struct VmProfiler {
     pub instruction_count: u64,
@@ -5208,6 +5226,7 @@ impl Vm {
     }
 
     pub fn collect_garbage(&mut self) {
+        diag_inc(DIAG_GC_COLLECTIONS, 1);
         let n = self.heap.objects.len();
         let mut marked = std::mem::take(&mut self.gc_mark_buf);
         marked.clear();
@@ -5871,6 +5890,7 @@ impl Vm {
     }
 
     pub fn key_compare(&mut self, comparator: u32, a: u32, b: u32) -> i32 {
+        diag_inc(DIAG_KEY_COMPARE, 1);
         if a == b {
             return 0;
         }
@@ -5950,6 +5970,7 @@ crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u
     }
 
     pub fn key_hash(&mut self, key: ObjectId) -> u32 {
+        diag_inc(DIAG_KEY_HASH, 1);
         if key == 0 {
             return 0;
         }
@@ -5981,6 +6002,7 @@ crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u
     }
 
     pub fn key_equals(&mut self, a: ObjectId, b: ObjectId) -> bool {
+        diag_inc(DIAG_KEY_EQUALS, 1);
         if a == b {
             return true;
         }
@@ -7046,6 +7068,11 @@ crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u
         eprintln!("      Callback Native:   {}", self.profiler.callback_native_calls);
         eprintln!("      Callback Dex:      {}", self.profiler.callback_dex_calls);
         eprintln!("    resolve_method Calls:{}", self.profiler.resolve_method_calls);
+        let diag_labels = ["objects_equal", "object_hash", "key_hash", "key_equals", "key_compare", "ensure_rehash_elems", "view_rebuild_elems", "set_contains", "map_get", "coll_find_fallback", "dex_map_entries", "gc_collections"];
+        let diag_values = DIAG_COUNTERS.with(|c| c.get());
+        for (label, value) in diag_labels.iter().zip(diag_values.iter()) {
+            eprintln!("    diag {:24}: {}", label, value);
+        }
         eprintln!("    Class Init Checks:   {}", self.profiler.class_init_checks);
         eprintln!("  Top Opcodes:");
 

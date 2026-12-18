@@ -978,6 +978,7 @@ fn coll_hash_depth(heap: &Heap, id: u32, depth: usize) -> Option<u32> {
 }
 
 fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
+    crate::vm::diag_inc(crate::vm::DIAG_OBJECTS_EQUAL, 1);
     if a == b {
         return true;
     }
@@ -1402,6 +1403,7 @@ fn wrapper_class_ids() -> &'static [u32; 7] {
 }
 
 fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
+    crate::vm::diag_inc(crate::vm::DIAG_OBJECT_HASH, 1);
     if id == 0 || depth > 8 {
         return 0;
     }
