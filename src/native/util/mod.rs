@@ -1529,7 +1529,8 @@ fn write_manifest_line(out: &mut Vec<u8>, line: &str) {
 fn keyset_backing_map(vm: &Vm, this_id: u32) -> Option<u32> {
     match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { class_name, fields, .. })
-            if *class_name == "Ljava/util/concurrent/ConcurrentHashMap$KeySetView;" || fields.get("_set_from_map").copied().unwrap_or(0) != 0 =>
+            if !fields.extra.is_empty()
+                && (*class_name == "Ljava/util/concurrent/ConcurrentHashMap$KeySetView;" || fields.get("_set_from_map").copied().unwrap_or(0) != 0) =>
         {
             fields.get("map_id").copied().filter(|&id| id != 0)
         }
@@ -1537,16 +1538,61 @@ fn keyset_backing_map(vm: &Vm, this_id: u32) -> Option<u32> {
     }
 }
 
+// A backed view records the backing map version it last synced
+// from; while that version is unchanged the view contents are
+// already the map contents and a read needs no rescan. The stamp
+// is only written after the view and map are known to agree.
+fn view_stamp_matches(vm: &Vm, this_id: u32, map_id: u32) -> bool {
+    let Some(map_coll) = vm.heap.coll(map_id) else {
+        return false;
+    };
+
+    vm.heap.coll(this_id).map_or(false, |coll| coll.synced_map == map_id && coll.synced_version == map_coll.version)
+}
+
+fn same_id_set(a: &[u32], b: &[u32]) -> bool {
+    if a == b {
+        return true;
+    }
+
+    if a.len() != b.len() {
+        return false;
+    }
+
+    let mut a_sorted = a.to_vec();
+    let mut b_sorted = b.to_vec();
+    a_sorted.sort_unstable();
+    b_sorted.sort_unstable();
+    a_sorted == b_sorted
+}
+
+fn stamp_view(vm: &mut Vm, this_id: u32, map_id: u32) {
+    let Some(version) = vm.heap.coll(map_id).map(|coll| coll.version) else {
+        return;
+    };
+
+    if let Some(coll) = vm.heap.coll_mut(this_id) {
+        coll.synced_map = map_id;
+        coll.synced_version = version;
+    }
+}
+
+// Callers of the three sync-to-map helpers have already brought
+// the set contents up to date (a sync from the map, then the set
+// mutation), so after the map catches up both sides agree and the
+// view can be stamped with the new map version.
 fn keyset_sync_add(vm: &mut Vm, this_id: u32, elem_id: u32) {
     if let Some(map_id) = keyset_backing_map(vm, this_id) {
         let true_id = vm.get_static_field_resolved("Ljava/lang/Boolean;", "TRUE") as u32;
         vm.map_put(map_id, elem_id, true_id);
+        stamp_view(vm, this_id, map_id);
     }
 }
 
 fn keyset_sync_remove(vm: &mut Vm, this_id: u32, elem_id: u32) {
     if let Some(map_id) = keyset_backing_map(vm, this_id) {
         vm.map_remove(map_id, elem_id);
+        stamp_view(vm, this_id, map_id);
     }
 }
 
@@ -1559,6 +1605,8 @@ fn keyset_sync_rebuild(vm: &mut Vm, this_id: u32) {
         for elem_id in elems {
             vm.map_put(map_id, elem_id, true_id);
         }
+
+        stamp_view(vm, this_id, map_id);
     }
 }
 
@@ -1567,9 +1615,14 @@ fn keyset_sync_from_map(vm: &mut Vm, this_id: u32) {
         return;
     };
 
+    vm.ensure_map(map_id);
+    if view_stamp_matches(vm, this_id, map_id) {
+        return;
+    }
+
     let keys = vm.heap.coll(map_id).map(|coll| coll.keys.clone()).unwrap_or_default();
-    let elems = vm.heap.coll(this_id).map(|coll| coll.elems.clone()).unwrap_or_default();
-    if keys.len() == elems.len() && keys.iter().all(|key| elems.contains(key)) {
+    if vm.heap.coll(this_id).map_or(false, |coll| same_id_set(&coll.elems, &keys)) {
+        stamp_view(vm, this_id, map_id);
         return;
     }
 
@@ -1578,11 +1631,13 @@ fn keyset_sync_from_map(vm: &mut Vm, this_id: u32) {
     for key in keys {
         vm.set_add(this_id, key);
     }
+
+    stamp_view(vm, this_id, map_id);
 }
 
 fn map_view_sync(vm: &mut Vm, this_id: u32) {
     let (map_id, kind) = match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { fields, .. }) => {
+        Some(DalvikObject::Instance { fields, .. }) if !fields.extra.is_empty() => {
             let map_id = fields.get("map_id").copied().unwrap_or(0);
             if map_id == 0 {
                 return;
@@ -1600,57 +1655,67 @@ fn map_view_sync(vm: &mut Vm, this_id: u32) {
         _ => return,
     };
 
-    let pairs: Vec<(u32, u32)> = if is_dex_map_receiver(vm, map_id) {
+    // A dex-defined backing map has no native version to stamp
+    // against; its entries are read through guest code each time
+    // and compared as slices below.
+    let native_map = !is_dex_map_receiver(vm, map_id);
+    if native_map {
+        vm.ensure_map(map_id);
+        if view_stamp_matches(vm, this_id, map_id) {
+            return;
+        }
+    }
+
+    let pairs: Vec<(u32, u32)> = if native_map {
+        vm.heap.map_entries(map_id)
+    } else {
         match dex_map_entries(vm, map_id) {
             Ok(entries) => entries,
             Err(_) => return,
         }
-    } else {
-        vm.ensure_map(map_id);
-        vm.heap.map_entries(map_id)
     };
 
     if kind == 0 {
         let vals: Vec<u32> = pairs.iter().map(|&(_, v)| v).collect();
-        let current = vm.heap.coll(this_id).map(|c| c.elems.clone()).unwrap_or_default();
-        if current != vals {
+        if !vm.heap.coll(this_id).map_or(false, |c| c.elems == vals) {
             vm.heap.coll_replace(this_id, &vals);
         }
-        return;
-    }
-
-    if kind == 1 {
+    } else if kind == 1 {
         let keys: Vec<u32> = pairs.iter().map(|&(k, _)| k).collect();
-        let elems = vm.heap.coll(this_id).map(|c| c.elems.clone()).unwrap_or_default();
-        if keys.len() == elems.len() && keys.iter().all(|key| elems.contains(key)) {
-            return;
+        if !vm.heap.coll(this_id).map_or(false, |coll| same_id_set(&coll.elems, &keys)) {
+            vm.set_clear(this_id);
+            for key in keys {
+                vm.set_add(this_id, key);
+            }
         }
-        vm.set_clear(this_id);
-        for key in keys {
-            vm.set_add(this_id, key);
+    } else {
+        let current: Vec<(u32, u32)> = vm.heap.coll(this_id).map(|c| c.elems.clone()).unwrap_or_default().iter().map(|&eid| match vm.heap.get(eid) {
+            Some(DalvikObject::Instance { fields, .. }) => {
+                let (k, v, _) = fields.entry_parts();
+                (k, v)
+            }
+            _ => (0, 0),
+        }).collect();
+        let mut current_sorted = current.clone();
+        let mut pairs_sorted = pairs.clone();
+        current_sorted.sort_unstable();
+        pairs_sorted.sort_unstable();
+        if current_sorted != pairs_sorted {
+            let mut entry_ids = Vec::with_capacity(pairs.len());
+            for (k, v) in pairs {
+                entry_ids.push(vm.heap.alloc(DalvikObject::Instance {
+                    class_name: crate::vm::intern_class_name("Ljava/util/AbstractMap$SimpleEntry;"),
+                    fields: crate::vm::InstanceFields::entry(k, v, map_id),
+                }));
+            }
+            vm.set_clear(this_id);
+            vm.set_extend_exact(this_id, &entry_ids);
         }
-        return;
     }
 
-    let current: Vec<(u32, u32)> = vm.heap.coll(this_id).map(|c| c.elems.clone()).unwrap_or_default().iter().map(|&eid| match vm.heap.get(eid) {
-        Some(DalvikObject::Instance { fields, .. }) => {
-            let (k, v, _) = fields.entry_parts();
-            (k, v)
-        }
-        _ => (0, 0),
-    }).collect();
-    if current.len() == pairs.len() && current.iter().all(|pair| pairs.contains(pair)) {
-        return;
+    if native_map {
+        stamp_view(vm, this_id, map_id);
     }
-    let mut entry_ids = Vec::with_capacity(pairs.len());
-    for (k, v) in pairs {
-        entry_ids.push(vm.heap.alloc(DalvikObject::Instance {
-            class_name: crate::vm::intern_class_name("Ljava/util/AbstractMap$SimpleEntry;"),
-            fields: crate::vm::InstanceFields::entry(k, v, map_id),
-        }));
-    }
-    vm.set_clear(this_id);
-    vm.set_extend_exact(this_id, &entry_ids);
 }
 
 pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
@@ -1659,7 +1724,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         return Some(Ok(keyset_backing_map(ctx.vm, this_id).map(|id| id as u64)));
     }
 
-    if matches!(ctx.method, "contains" | "size" | "isEmpty" | "iterator" | "toArray" | "containsAll" | "forEach" | "stream" | "spliterator" | "equals" | "hashCode" | "toString" | "remove" | "removeAll" | "retainAll" | "removeIf") {
+    if matches!(ctx.method, "contains" | "size" | "isEmpty" | "iterator" | "toArray" | "containsAll" | "forEach" | "stream" | "spliterator" | "equals" | "hashCode" | "toString" | "add" | "addAll" | "clear" | "remove" | "removeAll" | "retainAll" | "removeIf") {
         let this_id = ctx.raw_this();
         if keyset_backing_map(ctx.vm, this_id).is_some() {
             keyset_sync_from_map(ctx.vm, this_id);
@@ -3871,7 +3936,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/concurrent/ConcurrentHashMap", "entrySet")
         | ("java/util/jar/Attributes", "entrySet") => {
             let this_id = ctx.this();
-            let pairs: Vec<(u32, u32)> = if is_dex_map_receiver(ctx.vm, this_id) {
+            let dex_receiver = is_dex_map_receiver(ctx.vm, this_id);
+            let pairs: Vec<(u32, u32)> = if dex_receiver {
                 match dex_map_entries(ctx.vm, this_id) {
                     Ok(entries) => entries,
                     Err(e) => return Some(Err(e)),
@@ -3900,6 +3966,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             });
 
             ctx.vm.set_extend_exact(set_id, &entry_ids);
+            if !dex_receiver {
+                stamp_view(ctx.vm, set_id, this_id);
+            }
             Some(Ok(Some(set_id as u64)))
         }
 
@@ -3921,7 +3990,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/jar/Attributes", "keySet")
         | ("java/util/Properties", "stringPropertyNames") => {
             let this_id = ctx.this();
-            let keys: Vec<u32> = if is_dex_map_receiver(ctx.vm, this_id) {
+            let dex_receiver = is_dex_map_receiver(ctx.vm, this_id);
+            let keys: Vec<u32> = if dex_receiver {
                 match dex_map_entries(ctx.vm, this_id) {
                     Ok(entries) => entries.iter().map(|&(k, _)| k).collect(),
                     Err(e) => return Some(Err(e)),
@@ -3940,6 +4010,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             });
 
             ctx.vm.set_extend_exact(set_id, &keys);
+            if !dex_receiver {
+                stamp_view(ctx.vm, set_id, this_id);
+            }
             Some(Ok(Some(set_id as u64)))
         }
 
@@ -3961,6 +4034,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 fields: set_fields.into(),
             });
             ctx.vm.ensure_set(set_id);
+            stamp_view(ctx.vm, set_id, map_id);
             Some(Ok(Some(set_id as u64)))
         }
 
@@ -4965,7 +5039,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/concurrent/ConcurrentHashMap", "values")
         | ("java/util/jar/Attributes", "values") => {
             let this_id = ctx.this();
-            let vals: Vec<u32> = if is_dex_map_receiver(ctx.vm, this_id) {
+            let dex_receiver = is_dex_map_receiver(ctx.vm, this_id);
+            let vals: Vec<u32> = if dex_receiver {
                 match dex_map_entries(ctx.vm, this_id) {
                     Ok(entries) => entries.iter().map(|&(_, v)| v).collect(),
                     Err(e) => return Some(Err(e)),
@@ -4988,6 +5063,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 fields: sfields,
             });
 
+            if !dex_receiver {
+                stamp_view(ctx.vm, id, this_id);
+            }
             Some(Ok(Some(id as u64)))
         }
 
@@ -10003,6 +10081,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let list_id = ctx.arg(0);
             let distance = ctx.arg_i32(1);
             if let Some(coll) = ctx.vm.heap.coll_mut(list_id) {
+                coll.bump_version();
                 let len = coll.elems.len();
                 if len > 1 {
                     let shift = distance.rem_euclid(len as i32) as usize;
@@ -11496,7 +11575,7 @@ pub fn enum_constants(vm: &mut Vm, class_id: u32) -> Result<Vec<u32>, String> {
 // Direct-dispatch bodies: the generic arm and the direct table
 // both call these, so there is one implementation per method.
 
-pub(crate) fn iterator_state(vm: &Vm, this_id: u32) -> Option<(Option<u32>, u32, u32)> {
+pub(crate) fn iterator_state(vm: &Vm, this_id: u32) -> Option<(Option<u32>, u32, u32, bool)> {
     match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => Some(fields.iterator_state()),
         _ => None,
@@ -11505,18 +11584,13 @@ pub(crate) fn iterator_state(vm: &Vm, this_id: u32) -> Option<(Option<u32>, u32,
 
 pub(crate) fn iterator_has_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
-    let Some((delegate, target_id, cursor)) = iterator_state(vm, this_id) else {
+    let Some((delegate, target_id, cursor, descending)) = iterator_state(vm, this_id) else {
         return Ok(Some(0));
     };
 
     if let Some(delegate) = delegate {
         return Ok(Some(crate::interp::invoke_instance_method(vm, delegate, "hasNext", &[])?));
     }
-
-    let descending = match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.iterator_is_descending(),
-        _ => false,
-    };
 
     if descending {
         return Ok(Some(if cursor > 0 { 1 } else { 0 }));
@@ -11529,7 +11603,7 @@ pub(crate) fn iterator_has_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>
 
 pub(crate) fn iterator_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
-    let Some((delegate, target_id, cursor)) = iterator_state(vm, this_id) else {
+    let Some((delegate, target_id, cursor, descending)) = iterator_state(vm, this_id) else {
         return Err("java.util.NoSuchElementException".to_string());
     };
 
@@ -11541,11 +11615,6 @@ pub(crate) fn iterator_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, St
 
         return Ok(Some(val));
     }
-
-    let descending = match vm.heap.get(this_id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.iterator_is_descending(),
-        _ => false,
-    };
 
     if descending {
         if cursor == 0 {
@@ -11589,7 +11658,7 @@ pub(crate) fn iterator_has_previous(vm: &mut Vm, args: &[u32]) -> Result<Option<
 pub(crate) fn iterator_previous(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
 
-    let (_, target_id, cursor) = match vm.heap.get(this_id) {
+    let (_, target_id, cursor, _) = match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => fields.iterator_state(),
         _ => return Err("java.util.NoSuchElementException".to_string()),
     };
@@ -11868,6 +11937,7 @@ pub(crate) fn hash_set_add(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Str
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
+    keyset_sync_from_map(vm, this_id);
     let elem_id = args.get(1).copied().unwrap_or(0);
     let added = vm.set_add(this_id, elem_id);
     if added {
@@ -11888,6 +11958,7 @@ pub(crate) fn hash_set_remove(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, 
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
+    keyset_sync_from_map(vm, this_id);
     let elem_id = args.get(1).copied().unwrap_or(0);
     let removed = vm.set_remove(this_id, elem_id);
     if removed {
@@ -11936,6 +12007,7 @@ pub(crate) fn list_remove_last(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>,
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
     if let Some(coll) = vm.heap.coll_mut(this_id) {
+        coll.bump_version();
         let v = coll.elems.pop().unwrap_or(0);
         return Ok(Some(v as u64));
     }
@@ -12016,6 +12088,10 @@ pub(crate) fn new_set_from_map(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>,
         fields,
     });
 
+    vm.ensure_set(id);
+    if !is_dex_map_receiver(vm, map_id) {
+        stamp_view(vm, id, map_id);
+    }
     Ok(Some(id as u64))
 }
 
@@ -12100,6 +12176,7 @@ pub(crate) fn list_remove_first(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
         if let Some(coll) = fields.coll.as_mut() {
             if !coll.elems.is_empty() {
+                coll.bump_version();
                 return Ok(Some(coll.elems.remove(0) as u64));
             }
         }

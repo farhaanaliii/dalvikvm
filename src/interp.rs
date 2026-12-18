@@ -798,6 +798,11 @@ fn execute_method_internal(
         eprintln!("[Invoke {} {}.{}]", vm.call_stack.len(), class_name, method_name);
     }
     let mut insn_idx = 0usize;
+    // Poll counting stays in a frame-local counter on the hot path;
+    // the remainder is folded into the VM-wide counter at frame
+    // exit below, so short frames and native callbacks still
+    // accumulate toward the same collection checkpoint.
+    let mut gc_counter = 1024u32;
     let result = (|| -> Result<u64, String> {
         let profiling = vm.profiling;
 
@@ -815,17 +820,17 @@ fn execute_method_internal(
 
         macro_rules! gc_poll {
             (always) => {{
-                vm.callback_gc_counter -= 1;
-                if vm.callback_gc_counter == 0 {
-                    vm.callback_gc_counter = 1024;
+                gc_counter -= 1;
+                if gc_counter == 0 {
+                    gc_counter = 1024;
                     vm.maybe_collect();
                 }
             }};
             ($insn:expr) => {{
                 if $insn.result_kind & 32 != 0 {
-                    vm.callback_gc_counter -= 1;
-                    if vm.callback_gc_counter == 0 {
-                        vm.callback_gc_counter = 1024;
+                    gc_counter -= 1;
+                    if gc_counter == 0 {
+                        gc_counter = 1024;
                         vm.maybe_collect();
                     }
                 }
@@ -2236,6 +2241,16 @@ fn execute_method_internal(
 
         Ok(vm.return_val)
     })();
+
+    let gc_remainder = 1024 - gc_counter;
+    if gc_remainder > 0 {
+        if vm.callback_gc_counter <= gc_remainder {
+            vm.callback_gc_counter = 1024;
+            vm.maybe_collect();
+        } else {
+            vm.callback_gc_counter -= gc_remainder;
+        }
+    }
 
     let res = match result {
         Err(msg) if !msg.contains(FAULT_REPORT_MARKER) => {

@@ -2205,29 +2205,36 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let cmp = match (ctx.vm.heap.get_string(a_id), ctx.vm.heap.get_string(b_id)) {
                 (Some(a), Some(b)) => {
                     let ignore_case = ctx.method == "compareToIgnoreCase";
-                    let a_units: Vec<u16> = a.encode_utf16().collect();
-                    let b_units: Vec<u16> = b.encode_utf16().collect();
+                    let mut a_units = a.encode_utf16();
+                    let mut b_units = b.encode_utf16();
                     let mut result = 0i32;
-                    for i in 0..a_units.len().min(b_units.len()) {
-                        let mut x = a_units[i];
-                        let mut y = b_units[i];
-                        if x != y && ignore_case {
-                            x = char::from_u32(x as u32).map(|c| c.to_uppercase().next().unwrap_or(c) as u16).unwrap_or(x);
-                            y = char::from_u32(y as u32).map(|c| c.to_uppercase().next().unwrap_or(c) as u16).unwrap_or(y);
-                            if x != y {
-                                x = char::from_u32(x as u32).map(|c| c.to_lowercase().next().unwrap_or(c) as u16).unwrap_or(x);
-                                y = char::from_u32(y as u32).map(|c| c.to_lowercase().next().unwrap_or(c) as u16).unwrap_or(y);
+                    loop {
+                        match (a_units.next(), b_units.next()) {
+                            (Some(mut x), Some(mut y)) => {
+                                if x != y && ignore_case {
+                                    x = char::from_u32(x as u32).map(|c| c.to_uppercase().next().unwrap_or(c) as u16).unwrap_or(x);
+                                    y = char::from_u32(y as u32).map(|c| c.to_uppercase().next().unwrap_or(c) as u16).unwrap_or(y);
+                                    if x != y {
+                                        x = char::from_u32(x as u32).map(|c| c.to_lowercase().next().unwrap_or(c) as u16).unwrap_or(x);
+                                        y = char::from_u32(y as u32).map(|c| c.to_lowercase().next().unwrap_or(c) as u16).unwrap_or(y);
+                                    }
+                                }
+
+                                if x != y {
+                                    result = x as i32 - y as i32;
+                                    break;
+                                }
                             }
+                            (Some(_), None) => {
+                                result = 1 + a_units.count() as i32;
+                                break;
+                            }
+                            (None, Some(_)) => {
+                                result = -1 - b_units.count() as i32;
+                                break;
+                            }
+                            (None, None) => break,
                         }
-
-                        if x != y {
-                            result = x as i32 - y as i32;
-                            break;
-                        }
-                    }
-
-                    if result == 0 {
-                        result = a_units.len() as i32 - b_units.len() as i32;
                     }
 
                     result

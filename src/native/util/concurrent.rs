@@ -308,6 +308,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             if matches!(ctx.method, "poll" | "take" | "remove") {
                 if let Some(coll) = ctx.vm.heap.coll_mut(this_id) {
+                    coll.bump_version();
                     coll.elems.remove(0);
                 }
             }
@@ -341,6 +342,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/ArrayBlockingQueue", "clear") => {
             let this_id = ctx.this();
             if let Some(coll) = ctx.vm.heap.coll_mut(this_id) {
+                coll.bump_version();
                 coll.elems.clear();
             }
 
