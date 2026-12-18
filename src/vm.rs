@@ -1657,12 +1657,17 @@ pub const SOFT_REF_FLAG: u8 = 16;
 pub const MAX_ZIP_CACHE_ENTRIES: usize = 32;
 pub const MAX_ZIP_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
+// Sizes model a Java heap, not the Rust representation: an object
+// header plus one word per field, a backing array header plus one
+// word per slot for collections, and compact-string bytes. Counting
+// Rust struct and hash-map overhead instead inflated the live set
+// several-fold and OOMed programs whose real Java heap fits.
 fn approx_object_bytes(obj: &DalvikObject) -> usize {
     match obj {
         DalvikObject::Instance { fields, .. } => {
-            let mut bytes = 64 + fields.declared.len() * 4 + fields.extra.len() * 32;
+            let mut bytes = 32 + fields.declared.len() * 4 + fields.extra.len() * 16;
             if let Some(coll) = &fields.coll {
-                bytes += 64 + (coll.elems.len() + coll.keys.len() + coll.vals.len() + coll.entry_hashes.len()) * 4 + coll.buckets.len() * 32;
+                bytes += 32 + (coll.elems.len() + coll.keys.len() + coll.vals.len() + coll.entry_hashes.len()) * 4 + coll.buckets.len() * 16;
             }
 
             bytes
@@ -1676,12 +1681,12 @@ fn approx_object_bytes(obj: &DalvikObject) -> usize {
                 ArrayData::Long(_) | ArrayData::Double(_) => 8,
             };
 
-            32 + data.len() * elem_bytes
+            16 + data.len() * elem_bytes
         }
 
-        DalvikObject::String(s) | DalvikObject::Class(s) => 48 + s.len(),
+        DalvikObject::String(s) | DalvikObject::Class(s) => 32 + s.len(),
 
-        DalvikObject::Native(resource) => 64 + match resource {
+        DalvikObject::Native(resource) => 32 + match resource {
             NativeResource::Hasher(_, buf) | NativeResource::Buffer(buf) => buf.len(),
             NativeResource::Stream(ids) | NativeResource::IntStream(ids) => ids.len() * 4,
             NativeResource::LongStream(ids) | NativeResource::DoubleStream(ids) => ids.len() * 8,
@@ -5329,18 +5334,21 @@ impl Vm {
         for &v in &self.static_slots {
             push!(v as u32, &mut stack, &mut marked);
         }
-        for &id in self.interned_strings.values() {
-            push!(id, &mut stack, &mut marked);
-        }
-        for &id in self.interned_overflow.values() {
-            push!(id, &mut stack, &mut marked);
-        }
-
-        for &id in self.heap.class_objects.values() {
-            push!(id, &mut stack, &mut marked);
-        }
-        for &id in self.heap.valueof_cache.values() {
-            push!(id, &mut stack, &mut marked);
+        // Interned strings, class objects and the valueOf cache are
+        // weak caches, not roots: an entry the program still holds is
+        // reachable through that reference and marks normally, and an
+        // entry nobody holds can collect and be recreated on demand
+        // without breaking identity. Rooting them pinned every string
+        // ever interned for the life of the VM; dead entries are
+        // pruned in the sweep below. Baked const-string and
+        // const-class ids in loaded dex tables are roots, like
+        // literals of loaded classes in a real VM: the interpreter
+        // reads those ids directly, so collecting one would hand a
+        // later const-string a reused id for a different object.
+        for dex in &self.dex_files {
+            for cell in dex.interned_string_ids.iter().chain(dex.class_object_ids.iter()) {
+                push!(cell.load(std::sync::atomic::Ordering::Relaxed), &mut stack, &mut marked);
+            }
         }
         for &id in self.heap.integer_cache.iter() {
             if id != 0 {
@@ -5396,8 +5404,11 @@ impl Vm {
         }
         push!(crate::threading::current_thread(), &mut stack, &mut marked);
         for (id, obj) in self.heap.objects.iter().enumerate().skip(1) {
-            if let Some(DalvikObject::Instance { fields, .. }) = obj {
-                if fields.get("alive").copied().unwrap_or(0) != 0 && fields.get("started").copied().unwrap_or(0) != 0 {
+            if let Some(DalvikObject::Instance { class_name, fields }) = obj {
+                // Only guest threads are roots this way. Matching any
+                // instance with alive/started fields pinned unrelated
+                // objects that happen to carry those field names.
+                if *class_name == "Ljava/lang/Thread;" && fields.get("alive").copied().unwrap_or(0) != 0 && fields.get("started").copied().unwrap_or(0) != 0 {
                     push!(id as ObjectId, &mut stack, &mut marked);
                 }
             }
@@ -5641,6 +5652,15 @@ impl Vm {
         self.heap.allocated_bytes = live_bytes;
         self.heap.post_gc_bytes = live_bytes;
         if dead > 0 {
+            self.interned_strings.retain(|_, id| marked.get(*id as usize).copied().unwrap_or(false));
+            self.interned_overflow.retain(|_, id| marked.get(*id as usize).copied().unwrap_or(false));
+            self.heap.class_objects.retain(|_, id| marked.get(*id as usize).copied().unwrap_or(false));
+            self.heap.valueof_cache.retain(|_, id| marked.get(*id as usize).copied().unwrap_or(false));
+            for id in &mut self.heap.class_object_by_id {
+                if *id != 0 && !marked.get(*id as usize).copied().unwrap_or(false) {
+                    *id = 0;
+                }
+            }
             self.exception_traces.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
             self.open_files.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
             self.monitors.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));

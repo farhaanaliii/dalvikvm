@@ -328,17 +328,19 @@ fn vmsec_garbage_arrays_collected_by_bytes_under_xmx() {
 }
 
 #[test]
-fn vmsec_intern_pool_counted_against_heap() {
+fn vmsec_unheld_interned_strings_collect() {
     let mut vm = Vm::new();
     vm.max_heap_bytes = 256 * 1024;
 
+    let held = vm.get_or_create_interned_string("vmsec-held");
+    vm.enum_values.insert("vmsec_held".to_string(), vec![held]);
     for i in 0..512 {
         vm.get_or_create_interned_string(&format!("vmsec-intern-{}-{}", i, "x".repeat(1024)));
         vm.maybe_collect();
     }
 
-    let err = vm.check_heap_limit().unwrap_err();
-    assert!(err.contains("java.lang.OutOfMemoryError"), "got: {}", err);
+    vm.check_heap_limit().expect("unheld interned strings are a weak cache, not roots");
+    assert_eq!(vm.get_or_create_interned_string("vmsec-held"), held, "held interned identity survives GC");
 }
 
 #[test]
@@ -350,8 +352,15 @@ fn vmsec_live_thread_rooted_and_dropped_file_closed() {
     fields.insert("started".to_string(), 1);
     fields.insert("alive".to_string(), 1);
     let thread_id = vm.heap.alloc(DalvikObject::Instance {
-        class_name: dalvikvm::vm::intern_class_name("Lcom/example/Worker;"),
+        class_name: dalvikvm::vm::intern_class_name("Ljava/lang/Thread;"),
         fields: fields.into(),
+    });
+    let mut impostor_fields = dalvikvm::hash::InternalMap::default();
+    impostor_fields.insert("started".to_string(), 1);
+    impostor_fields.insert("alive".to_string(), 1);
+    let impostor = vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name("Lcom/example/Worker;"),
+        fields: impostor_fields.into(),
     });
     let dropped = vm.heap.alloc_string("vmsec-dropped");
     let dropped_path = std::env::temp_dir().join(format!("vmsec-dropped-{}", std::process::id()));
@@ -367,6 +376,7 @@ fn vmsec_live_thread_rooted_and_dropped_file_closed() {
     vm.collect_garbage();
 
     assert!(vm.heap.get(thread_id).is_some(), "live Thread object must be a GC root");
+    assert!(vm.heap.get(impostor).is_none(), "alive/started fields alone must not root a non-Thread");
     assert!(vm.heap.get(target).is_some(), "live Thread target must stay reachable");
     assert!(vm.heap.get(dropped).is_none(), "unrooted object must be swept");
     assert!(!vm.open_files.contains_key(&dropped), "dropped file owner must not root itself; fd closes at sweep");

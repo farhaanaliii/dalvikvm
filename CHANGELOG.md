@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Heap accounting now models Java object sizes instead of Rust
+  representation overhead, and interned strings, class objects and
+  the valueOf cache are weak caches pruned by GC instead of roots.
+  Large programs whose live set fits the heap limit no longer OOM
+  from inflated accounting or ever-growing interned-string roots.
 - Ensuring a collection state no longer invalidates its hash cache
   when the kind is unchanged; only real mutations do.
 - Set and map lookups with a large collection key first try an
