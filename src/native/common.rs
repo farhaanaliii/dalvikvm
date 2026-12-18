@@ -965,6 +965,7 @@ pub fn coll_hash(heap: &Heap, id: u32) -> Option<u32> {
 }
 
 fn coll_hash_depth(heap: &Heap, id: u32, depth: usize) -> Option<u32> {
+    crate::vm::diag_inc(crate::vm::DIAG_COLL_HASH_CALLS, 1);
     let coll = coll_state(heap, id)?;
     if let Some((version, hash)) = coll.cached_hash.get() {
         if version == coll.version {
@@ -1410,6 +1411,9 @@ fn wrapper_class_ids() -> &'static [u32; 7] {
 
 fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
     crate::vm::diag_inc(crate::vm::DIAG_OBJECT_HASH, 1);
+    if depth == 0 {
+        crate::vm::diag_inc(crate::vm::DIAG_OBJECT_HASH_TOP, 1);
+    }
     if id == 0 || depth > 8 {
         return 0;
     }
@@ -1472,9 +1476,12 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
             if let Some(coll) = fields.coll.as_deref() {
                 if let Some((version, hash)) = coll.cached_hash.get() {
                     if version == coll.version {
+                        crate::vm::diag_inc(crate::vm::DIAG_HASH_CACHE_HIT, 1);
                         return hash;
                     }
                 }
+
+                crate::vm::diag_inc(crate::vm::DIAG_HASH_CACHE_MISS, 1);
 
                 let hash = match coll.kind {
                     CollKind::List => coll.elems.iter().fold(1i32, |h, &e| h.wrapping_mul(31).wrapping_add(object_hash_depth(heap, e, depth + 1) as i32)),
