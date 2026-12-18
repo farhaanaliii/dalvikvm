@@ -1499,6 +1499,25 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(bulk_read_stream(ctx, this_id))
         }
 
+        (c, "readAllBytes") if c.ends_with("InputStream") => {
+            let this_id = ctx.this();
+            if is_unsupported_stream_class(c) || is_unsupported_stream_class(&clean_class_name(ctx.vm, this_id)) {
+                return Some(Err(unsupported_stream_error(c)));
+            }
+
+            let mut bytes: Vec<i8> = Vec::new();
+            loop {
+                match read_stream_byte(ctx.vm, this_id) {
+                    Ok(Some(b)) if b >= 0 => bytes.push(b as i8),
+                    Ok(_) => break,
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+
+            let id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("B"), data: ArrayData::Byte(bytes) });
+            Some(Ok(Some(id as u64)))
+        }
+
         (c, "available") if c.ends_with("InputStream") => {
             let this_id = ctx.this();
             Some(available_stream(ctx.vm, this_id).map(Some))

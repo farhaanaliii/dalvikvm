@@ -257,3 +257,8 @@ fn new_throw_behavior() {
 fn concurrent_key_set_behavior() {
     check("ConcurrentKeySetBehavior");
 }
+
+#[test]
+fn input_stream_read_all_bytes_behavior() {
+    check("InputStreamReadAllBytesBehavior");
+}
