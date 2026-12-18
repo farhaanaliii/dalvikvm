@@ -1494,6 +1494,8 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
                 }
 
                 crate::vm::diag_inc(crate::vm::DIAG_HASH_CACHE_MISS, 1);
+                crate::vm::diag_inc(match coll.kind { CollKind::List => crate::vm::DIAG_HASH_MISS_LIST, CollKind::Set => crate::vm::DIAG_HASH_MISS_SET, CollKind::Map => crate::vm::DIAG_HASH_MISS_MAP }, 1);
+                crate::vm::diag_inc(crate::vm::DIAG_HASH_MISS_ELEMS, coll.len() as u64);
 
                 let hash = match coll.kind {
                     CollKind::List => coll.elems.iter().fold(1i32, |h, &e| h.wrapping_mul(31).wrapping_add(object_hash_depth(heap, e, depth + 1) as i32)),

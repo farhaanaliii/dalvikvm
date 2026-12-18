@@ -3683,7 +3683,7 @@ pub struct Vm {
     pub(crate) gc_stack_buf: Vec<ObjectId>,
 }
 
-thread_local! { pub static DIAG_COUNTERS: std::cell::Cell<[u64; 16]> = std::cell::Cell::new([0; 16]); }
+thread_local! { pub static DIAG_COUNTERS: std::cell::Cell<[u64; 20]> = std::cell::Cell::new([0; 20]); }
 pub const DIAG_OBJECTS_EQUAL: usize = 0;
 pub const DIAG_OBJECT_HASH: usize = 1;
 pub const DIAG_KEY_HASH: usize = 2;
@@ -3700,6 +3700,10 @@ pub const DIAG_HASH_CACHE_HIT: usize = 12;
 pub const DIAG_HASH_CACHE_MISS: usize = 13;
 pub const DIAG_COLL_HASH_CALLS: usize = 14;
 pub const DIAG_OBJECT_HASH_TOP: usize = 15;
+pub const DIAG_HASH_MISS_LIST: usize = 16;
+pub const DIAG_HASH_MISS_SET: usize = 17;
+pub const DIAG_HASH_MISS_MAP: usize = 18;
+pub const DIAG_HASH_MISS_ELEMS: usize = 19;
 
 pub fn diag_inc(idx: usize, n: u64) {
     DIAG_COUNTERS.with(|c| { let mut v = c.get(); v[idx] += n; c.set(v); });
@@ -7074,7 +7078,7 @@ crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u
         eprintln!("      Callback Native:   {}", self.profiler.callback_native_calls);
         eprintln!("      Callback Dex:      {}", self.profiler.callback_dex_calls);
         eprintln!("    resolve_method Calls:{}", self.profiler.resolve_method_calls);
-        let diag_labels = ["objects_equal", "object_hash", "key_hash", "key_equals", "key_compare", "ensure_rehash_elems", "view_rebuild_elems", "set_contains", "map_get", "coll_find_fallback", "dex_map_entries", "gc_collections", "hash_cache_hit", "hash_cache_miss", "coll_hash_calls", "object_hash_top"];
+        let diag_labels = ["objects_equal", "object_hash", "key_hash", "key_equals", "key_compare", "ensure_rehash_elems", "view_rebuild_elems", "set_contains", "map_get", "coll_find_fallback", "dex_map_entries", "gc_collections", "hash_cache_hit", "hash_cache_miss", "coll_hash_calls", "object_hash_top", "hash_miss_list", "hash_miss_set", "hash_miss_map", "hash_miss_elems"];
         let diag_values = DIAG_COUNTERS.with(|c| c.get());
         for (label, value) in diag_labels.iter().zip(diag_values.iter()) {
             eprintln!("    diag {:24}: {}", label, value);
