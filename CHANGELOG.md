@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- List hash prefix caching keeps per-length prefix hashes, so
+  append and truncate-last both reuse the cached prefix.
 - Nested plain objects use identity hashing inside collection hash
   folds instead of recursively folding every field. Direct object
   hashing keeps the existing field heuristic.

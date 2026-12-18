@@ -443,7 +443,7 @@ pub struct CollState {
     pub(crate) synced_version: u64,
     pub(crate) cached_hash: std::cell::Cell<Option<(u64, u32)>>,
     pub(crate) prefix_version: u64,
-    pub(crate) cached_list_hash: std::cell::Cell<Option<(u64, usize, u32)>>,
+    pub(crate) cached_list_hash: std::cell::RefCell<Option<(u64, Vec<u32>)>>,
 }
 
 static NEXT_COLL_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -469,7 +469,7 @@ impl Default for CollState {
             synced_version: 0,
             cached_hash: std::cell::Cell::new(None),
             prefix_version: NEXT_COLL_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32,
-            cached_list_hash: std::cell::Cell::new(None),
+            cached_list_hash: std::cell::RefCell::new(None),
         }
     }
 }
@@ -496,6 +496,10 @@ impl CollState {
     }
 
     pub(crate) fn bump_version_append(&mut self) {
+        self.version = self.version.wrapping_add(1);
+    }
+
+    pub(crate) fn bump_version_truncate(&mut self) {
         self.version = self.version.wrapping_add(1);
     }
 
@@ -1360,7 +1364,7 @@ impl InstanceFields {
             return None;
         }
 
-        coll.bump_version();
+        if idx + 1 == old_len { coll.bump_version_truncate(); } else { coll.bump_version(); }
         let old = coll.elems.remove(idx);
         if coll.kind != CollKind::Map {
             if !coll.hashes_dirty && coll.entry_hashes.len() == old_len {

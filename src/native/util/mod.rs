@@ -12095,7 +12095,7 @@ pub(crate) fn list_remove_last(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>,
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
     if let Some(coll) = vm.heap.coll_mut(this_id) {
-        coll.bump_version();
+        coll.bump_version_truncate();
         let v = coll.elems.pop().unwrap_or(0);
         return Ok(Some(v as u64));
     }

@@ -961,16 +961,25 @@ fn coll_equals_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> Option<bool> 
 }
 
 fn list_hash(heap: &Heap, coll: &CollState, depth: usize) -> i32 {
-    let (mut hash, start) = match coll.cached_list_hash.get() {
-        Some((prefix_version, len, hash)) if prefix_version == coll.prefix_version && len <= coll.elems.len() => (hash as i32, len),
-        _ => (1i32, 0),
+    let mut cache = coll.cached_list_hash.borrow_mut();
+    let hashes = match &mut *cache {
+        Some((prefix_version, hashes)) if *prefix_version == coll.prefix_version => hashes,
+        slot => {
+            *slot = Some((coll.prefix_version, Vec::new()));
+            &mut slot.as_mut().unwrap().1
+        }
     };
 
-    for &elem in &coll.elems[start..] {
-        hash = hash.wrapping_mul(31).wrapping_add(object_hash_depth(heap, elem, depth + 1) as i32);
+    if hashes.len() > coll.elems.len() {
+        hashes.truncate(coll.elems.len());
     }
 
-    coll.cached_list_hash.set(Some((coll.prefix_version, coll.elems.len(), hash as u32)));
+    let mut hash = hashes.last().map(|&hash| hash as i32).unwrap_or(1);
+    for &elem in &coll.elems[hashes.len()..] {
+        hash = hash.wrapping_mul(31).wrapping_add(object_hash_depth(heap, elem, depth + 1) as i32);
+        hashes.push(hash as u32);
+    }
+
     hash
 }
 
