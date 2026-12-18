@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Set and map lookups with a large collection key first try an
+  identity scan, avoiding a full collection hash when the same
+  object is already present.
 - List hash prefix caching keeps per-length prefix hashes, so
   append, truncate-last, and edits near the tail reuse the cached
   prefix before the edited index.

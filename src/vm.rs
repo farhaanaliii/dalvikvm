@@ -2841,6 +2841,12 @@ impl CollState {
             return self.map_sorted_index(vm, key);
         }
 
+        if Self::expensive_coll_key(vm, key) {
+            if let Some(idx) = self.keys.iter().position(|&k| k == key) {
+                return Some(idx);
+            }
+        }
+
         let hash = self.map_hash_key(vm, key);
         self.map_get_index_hashed(vm, key, hash)
     }
@@ -2941,6 +2947,17 @@ impl CollState {
 
                 None => (None, self.map_insert_new(vm, key, val)),
             };
+        }
+
+        if Self::expensive_coll_key(vm, key) {
+            if let Some(idx) = self.keys.iter().position(|&k| k == key) {
+                let old = self.vals[idx];
+                if old != val {
+                    self.bump_version();
+                    self.vals[idx] = val;
+                }
+                return (Some(old), idx);
+            }
         }
 
         let hash = self.map_hash_key(vm, key);
@@ -3066,6 +3083,10 @@ impl CollState {
 }
 
 impl CollState {
+    fn expensive_coll_key(vm: &Vm, id: u32) -> bool {
+        vm.heap.coll(id).map_or(false, |coll| coll.len() > 1024)
+    }
+
     #[inline(always)]
     fn set_hash_elem(&self, vm: &mut Vm, elem: u32) -> u32 {
         if self.is_identity {
@@ -3129,6 +3150,12 @@ impl CollState {
     pub fn set_get_index(&self, vm: &mut Vm, elem: u32) -> Option<usize> {
         if self.sorted {
             return self.set_sorted_index(vm, elem);
+        }
+
+        if Self::expensive_coll_key(vm, elem) {
+            if let Some(idx) = self.elems.iter().position(|&item| item == elem) {
+                return Some(idx);
+            }
         }
 
         let hash = self.set_hash_elem(vm, elem);
@@ -3221,6 +3248,12 @@ impl CollState {
                 Some(idx) => (false, idx),
                 None => (true, self.set_insert_new(vm, elem)),
             };
+        }
+
+        if Self::expensive_coll_key(vm, elem) {
+            if let Some(idx) = self.elems.iter().position(|&item| item == elem) {
+                return (false, idx);
+            }
         }
 
         let hash = self.set_hash_elem(vm, elem);
