@@ -112,7 +112,7 @@ src/native/          class-library natives, split by Java package:
 src/threading.rs     guest threads: the GIL, register arenas, spawn/join
 src/crypto.rs        hash/cipher primitives behind java.security/javax.crypto
 src/embedded_texts.rs  embedded resource texts (timezone/locale data)
-src/fast_hash.rs     the hash map type used on hot paths
+src/hash.rs     the hash map type used on hot paths
 tests/behavior.rs    end-to-end fixtures diffed against JDK output
 tests/fixtures/      <Name>Behavior.java + .dex + .expected triples
 tests/native_test.rs         direct-call native tests
@@ -184,7 +184,7 @@ DirectNative shortcut for hot calls.
   ignores the receiver class, the method name, or the signature is a
   correctness bug even if tests pass; that collision class has also
   shipped before.
-- "Tiny" methods get a `TinyPlan`: a straight-line fast path for small
+- "Tiny" methods get a `TinyPlan`: a straight-line direct path for small
   bodies. A tiny plan must be semantically identical to the general
   interpreter path, including exception behavior. If a shape cannot be
   proven identical, reject it from the tiny path instead of approximating.
@@ -298,7 +298,7 @@ DirectNative shortcut for hot calls.
 - Dispatch is routed by class-name prefix (`native_route`,
   `native_handler`) into per-package handlers. `invoke_native` is the
   general entry; `invoke_native_routed` / `invoke_native_handled` are
-  the baked-route fast entries. Adding a native means wiring it into
+  the baked-route direct entries. Adding a native means wiring it into
   the right package handler and making sure the route table actually
   reaches it; an implemented-but-unrouted native looks exactly like an
   unimplemented one.
@@ -612,7 +612,7 @@ before it lands:
   views or iterators; identity and mutation semantics forbid it.
 - Call-stack frames stay small: shared per-method frame info built once
   per activation, no per-push name truncation or string work.
-- String hashing uses the cached hash / ASCII fast path and class-id
+- String hashing uses the cached hash / ASCII direct path and class-id
   checks before string work. Object hashing reads precomputed slots,
   not layout hash-map lookups.
 - GC mark/sweep reuses buffers, clears per-object metadata in sweep
@@ -683,7 +683,7 @@ or slower. Retrying needs a profile showing the bottleneck moved:
   transpiler, or native-code emission as a "performance fix".
 - Guest threads are serialized by the global interpreter lock (see
   Threading). Performance work must not assume parallel guest execution
-  or add lock-free fast paths that break the GIL invariants several
+  or add lock-free direct paths that break the GIL invariants several
   `unsafe` blocks rely on. Removing or narrowing the GIL is a
   maintainer-discussion change.
 - Speed claims compare against the previous version of this VM on the

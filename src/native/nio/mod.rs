@@ -6,7 +6,7 @@ use super::context::NativeContext;
 
 fn alloc_path(vm: &mut crate::vm::Vm, path_str: &str) -> u32 {
     let path_id = vm.heap.alloc_string(path_str);
-    let mut fields = crate::fast_hash::FastHashMap::default();
+    let mut fields = crate::hash::InternalMap::default();
     fields.insert("path".to_string(), path_id);
     vm.heap.alloc(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name("Ljava/nio/file/Path;"),
@@ -305,7 +305,7 @@ fn buf_state(ctx: &NativeContext, id: u32) -> Option<BufState> {
 }
 
 fn alloc_buffer(vm: &mut crate::vm::Vm, class_name: &str, state: BufState) -> u32 {
-    let mut fields = crate::fast_hash::FastHashMap::default();
+    let mut fields = crate::hash::InternalMap::default();
     fields.insert("_array".to_string(), state.arr);
     fields.insert("_offset".to_string(), state.offset);
     fields.insert("_position".to_string(), state.position);
@@ -1017,7 +1017,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
 
                 let name_id = ctx.vm.heap.alloc_string(ord_field);
-                let mut fields = crate::fast_hash::FastHashMap::default();
+                let mut fields = crate::hash::InternalMap::default();
                 fields.insert("name".to_string(), name_id);
                 fields.insert("ordinal".to_string(), if is_le { 1 } else { 0 });
                 let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -1684,7 +1684,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let p = get_file_path(ctx.vm, this_id).unwrap_or_default();
             let path_id = ctx.vm.heap.alloc_string(&p);
-            let mut fields = crate::fast_hash::FastHashMap::default();
+            let mut fields = crate::hash::InternalMap::default();
 
             fields.insert("path".to_string(), path_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -1950,7 +1950,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 data: ArrayData::Byte(to_i8_vec(&bytes)),
             });
 
-            let mut fields = crate::fast_hash::FastHashMap::default();
+            let mut fields = crate::hash::InternalMap::default();
             fields.insert("buf".to_string(), arr_id);
             fields.insert("pos".to_string(), 0);
             fields.insert("count".to_string(), bytes.len() as u32);
@@ -2130,7 +2130,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             for ep in entry_paths {
                 let str_id = ctx.vm.heap.alloc_string(&ep);
-                let mut fields = crate::fast_hash::FastHashMap::default();
+                let mut fields = crate::hash::InternalMap::default();
                 fields.insert("path".to_string(), str_id);
 
                 let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -2190,7 +2190,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             let str_id = ctx.vm.heap.alloc_string(&path_str);
-            let mut fields = crate::fast_hash::FastHashMap::default();
+            let mut fields = crate::hash::InternalMap::default();
             fields.insert("path".to_string(), str_id);
             fields.insert("append".to_string(), if append { 1 } else { 0 });
             fields.insert("closed".to_string(), 0);
@@ -2444,7 +2444,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             let name_id = ctx.vm.heap.alloc_string(&cs_name);
-            let mut f = crate::fast_hash::FastHashMap::default();
+            let mut f = crate::hash::InternalMap::default();
             f.insert("name".to_string(), name_id);
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -2479,7 +2479,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             let canonical_id = ctx.vm.heap.alloc_string(canonical);
-            let mut f = crate::fast_hash::FastHashMap::default();
+            let mut f = crate::hash::InternalMap::default();
             f.insert("name".to_string(), canonical_id);
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -2535,7 +2535,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 data: ArrayData::Char(chars.clone()),
             });
 
-            let mut fields = crate::fast_hash::FastHashMap::default();
+            let mut fields = crate::hash::InternalMap::default();
             fields.insert("hb".to_string(), char_arr_id);
             fields.insert("offset".to_string(), 0);
             fields.insert("position".to_string(), 0);

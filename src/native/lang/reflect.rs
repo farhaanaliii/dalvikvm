@@ -294,7 +294,7 @@ fn box_result(vm: &mut Vm, ret_desc: &str, raw: u64) -> u64 {
         _ => raw as u32,
     };
 
-    let mut f = crate::fast_hash::FastHashMap::default();
+    let mut f = crate::hash::InternalMap::default();
     f.insert("value".to_string(), low);
 
     if ret_desc == "J" || ret_desc == "D" {
@@ -652,7 +652,7 @@ fn box_field_value(vm: &mut Vm, type_desc: &str, low: u32, high: u32) -> u64 {
         _ => return low as u64,
     };
 
-    let mut f = crate::fast_hash::FastHashMap::default();
+    let mut f = crate::hash::InternalMap::default();
     f.insert("value".to_string(), value);
     if wide {
         f.insert("value_high".to_string(), high);

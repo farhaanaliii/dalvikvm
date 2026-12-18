@@ -24,7 +24,7 @@ const LOCK_IFACE: &str = "java/util/concurrent/locks/Lock";
 const CONDITION: &str = "java/util/concurrent/locks/Condition";
 
 fn esec_instance(vm: &mut Vm, class_name: &str, fields: &[(&str, u32)]) -> u32 {
-    let mut map = dalvikvm::fast_hash::FastHashMap::default();
+    let mut map = dalvikvm::hash::InternalMap::default();
     for (name, value) in fields {
         map.insert(name.to_string(), *value);
     }

@@ -13,7 +13,7 @@ fn create_byte_buffer(vm: &mut Vm, bytes: &[u8], little_endian: bool) -> u32 {
         data: ArrayData::Byte(i8_bytes),
     });
 
-    let mut fields = dalvikvm::fast_hash::FastHashMap::default();
+    let mut fields = dalvikvm::hash::InternalMap::default();
     fields.insert("_array".to_string(), arr_id);
     fields.insert("_offset".to_string(), 0);
     fields.insert("_position".to_string(), 0);
@@ -29,7 +29,7 @@ fn create_byte_buffer(vm: &mut Vm, bytes: &[u8], little_endian: bool) -> u32 {
 
 fn create_path(vm: &mut Vm, path: &std::path::Path) -> u32 {
     let str_id = vm.heap.alloc_string(&path.to_string_lossy());
-    let mut fields = dalvikvm::fast_hash::FastHashMap::default();
+    let mut fields = dalvikvm::hash::InternalMap::default();
     fields.insert("path".to_string(), str_id);
 
     vm.heap.alloc(DalvikObject::Instance {
@@ -75,7 +75,7 @@ fn test_string_get_chars_and_alternate_constructor() {
 
     let new_str_inst = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/lang/String;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let res2 = invoke_native(
@@ -97,7 +97,7 @@ fn test_byte_array_output_stream_polymorphic_write() {
     let mut vm = Vm::new();
     let baos_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/io/ByteArrayOutputStream;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
     let _ = invoke_native(&mut vm, "java/io/ByteArrayOutputStream", "<init>", "V", None, false, &[baos_id]);
 
@@ -168,7 +168,7 @@ fn test_list_iterator_and_remove() {
     let mut vm = Vm::new();
     let list_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/ArrayList;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
     let _ = invoke_native(&mut vm, "java/util/ArrayList", "<init>", "V", None, false, &[list_id]);
 
@@ -259,7 +259,7 @@ fn test_string_builder_char_array_ops_and_value_of() {
     let mut vm = Vm::new();
     let sb_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/lang/StringBuilder;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let chars = vec!['H' as u16, 'e' as u16, 'l' as u16, 'l' as u16, 'o' as u16];
@@ -322,7 +322,7 @@ fn test_linked_list_queue_operations() {
     let mut vm = Vm::new();
     let list_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/LinkedList;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let init_res = invoke_native(
@@ -422,12 +422,12 @@ fn test_throwable_get_cause_and_set_stack_trace() {
     let mut vm = Vm::new();
     let cause_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/lang/IllegalArgumentException;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let npe_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/lang/NullPointerException;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let init_res = invoke_native(
@@ -485,12 +485,12 @@ fn test_throwable_suppressed_exceptions() {
     let mut vm = Vm::new();
     let npe_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/lang/NullPointerException;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let supp_ex_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/lang/IllegalStateException;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let add_res = invoke_native(
@@ -581,7 +581,7 @@ fn test_hashmap_get_or_default() {
     let mut vm = Vm::new();
     let map_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/HashMap;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let k = vm.heap.alloc_string("key1");
@@ -627,12 +627,12 @@ fn test_linked_list_add_all() {
     let mut vm = Vm::new();
     let list_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/LinkedList;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let src_list_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/ArrayList;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let e1 = vm.heap.alloc_string("item1");
@@ -685,7 +685,7 @@ fn test_list_iterator_bidirectional() {
     let mut vm = Vm::new();
     let list_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/LinkedList;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let e1 = vm.heap.alloc_string("e1");
@@ -747,7 +747,7 @@ fn test_bitset_operations() {
     let mut vm = Vm::new();
     let bs_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/BitSet;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let _ = invoke_native(&mut vm, "java/util/BitSet", "<init>", "V", None, false, &[bs_id]);
@@ -791,7 +791,7 @@ fn test_linked_hash_set_operations() {
     let mut vm = Vm::new();
     let set_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/LinkedHashSet;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let e1 = vm.heap.alloc_string("apple");
@@ -829,7 +829,7 @@ fn test_array_list_sort() {
     let mut vm = Vm::new();
     let list_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/ArrayList;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let s_cherry = vm.heap.alloc_string("cherry");
@@ -865,7 +865,7 @@ fn test_priority_queue() {
     let mut vm = Vm::new();
     let pq_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/PriorityQueue;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
     let _ = invoke_native(&mut vm, "java/util/PriorityQueue", "<init>", "V", None, false, &[pq_id]);
 
@@ -901,7 +901,7 @@ fn test_tree_set() {
     let mut vm = Vm::new();
     let ts_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/TreeSet;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
     let _ = invoke_native(&mut vm, "java/util/TreeSet", "<init>", "V", None, false, &[ts_id]);
 
@@ -934,11 +934,11 @@ fn test_collection_remove_all() {
     let mut vm = Vm::new();
     let list_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/LinkedList;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
     let to_remove_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/HashSet;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let s1 = vm.heap.alloc_string("alpha");
@@ -977,7 +977,7 @@ fn test_collection_remove_if() {
     let mut vm = Vm::new();
     let set_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/HashSet;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let s1 = vm.heap.alloc_string("cat");
@@ -988,7 +988,7 @@ fn test_collection_remove_if() {
     let _ = invoke_native(&mut vm, "java/util/HashSet", "add", "ZL", None, false, &[set_id, s2]);
     let _ = invoke_native(&mut vm, "java/util/HashSet", "add", "ZL", None, false, &[set_id, s3]);
 
-    let mut pred_fields = dalvikvm::fast_hash::FastHashMap::default();
+    let mut pred_fields = dalvikvm::hash::InternalMap::default();
     pred_fields.insert("test".to_string(), 0);
     let pred_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("LMyPredicate;"),
@@ -1025,7 +1025,7 @@ fn test_structural_equality_array_instance() {
 
     assert!(dalvikvm::native::common::objects_equal(&vm, bytes1, bytes2));
 
-    let mut f1 = dalvikvm::fast_hash::FastHashMap::default();
+    let mut f1 = dalvikvm::hash::InternalMap::default();
     f1.insert("d".to_string(), 4);
     f1.insert("e".to_string(), bytes1);
     let s1 = vm.heap.alloc(DalvikObject::Instance {
@@ -1033,7 +1033,7 @@ fn test_structural_equality_array_instance() {
         fields: f1.into(),
     });
 
-    let mut f2 = dalvikvm::fast_hash::FastHashMap::default();
+    let mut f2 = dalvikvm::hash::InternalMap::default();
     f2.insert("d".to_string(), 4);
     f2.insert("e".to_string(), bytes2);
     let s2 = vm.heap.alloc(DalvikObject::Instance {
@@ -1049,11 +1049,11 @@ fn test_collection_contains_all() {
     let mut vm = Vm::new();
     let set_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/HashSet;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
     let sub_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/ArrayList;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let s1 = vm.heap.alloc_string("x");
@@ -1122,7 +1122,7 @@ fn test_dexstring_equality_with_cached_hash() {
         data: ArrayData::Byte(record_bytes),
     });
 
-    let mut f1 = dalvikvm::fast_hash::FastHashMap::default();
+    let mut f1 = dalvikvm::hash::InternalMap::default();
     f1.insert("d".to_string(), 18);
     f1.insert("e".to_string(), b1);
     f1.insert("a".to_string(), 123456);
@@ -1131,7 +1131,7 @@ fn test_dexstring_equality_with_cached_hash() {
         fields: f1.into(),
     });
 
-    let mut f2 = dalvikvm::fast_hash::FastHashMap::default();
+    let mut f2 = dalvikvm::hash::InternalMap::default();
     f2.insert("d".to_string(), 18);
     f2.insert("e".to_string(), b2);
     f2.insert("a".to_string(), u32::MAX);
@@ -1142,7 +1142,7 @@ fn test_dexstring_equality_with_cached_hash() {
 
     let map_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/concurrent/ConcurrentHashMap;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let val = 42u32;
@@ -1327,7 +1327,7 @@ fn test_abstract_collection_operations() {
     let mut vm = Vm::new();
     let coll_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/ArrayList;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let empty = invoke_native(
@@ -1343,7 +1343,7 @@ fn test_abstract_collection_operations() {
 
     let elem = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/lang/Object;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let _ = invoke_native(
@@ -1380,7 +1380,7 @@ fn test_abstract_collection_operations() {
 
     let map_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/HashMap;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
     let map_empty = invoke_native(
         &mut vm,
@@ -1499,7 +1499,7 @@ fn test_adler32() {
     let mut vm = Vm::new();
     let adler_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/zip/Adler32;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
     let _ = invoke_native(
         &mut vm,
@@ -1653,7 +1653,7 @@ fn test_files_list() {
     std::fs::write(dir.join("entry.txt"), b"entry").unwrap();
 
     let str_id = vm.heap.alloc_string(&dir.to_string_lossy());
-    let mut fields = dalvikvm::fast_hash::FastHashMap::default();
+    let mut fields = dalvikvm::hash::InternalMap::default();
     fields.insert("path".to_string(), str_id);
     let path_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/nio/file/Path;"),
@@ -1743,7 +1743,7 @@ fn test_files_create_directories_and_output_stream() {
     let dir_str = dir.to_string_lossy().into_owned();
 
     let dir_str_id = vm.heap.alloc_string(&dir_str);
-    let mut dir_fields = dalvikvm::fast_hash::FastHashMap::default();
+    let mut dir_fields = dalvikvm::hash::InternalMap::default();
     dir_fields.insert("path".to_string(), dir_str_id);
     let dir_path_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/nio/file/Path;"),
@@ -1764,7 +1764,7 @@ fn test_files_create_directories_and_output_stream() {
 
     let file_str = dir.join("test.txt").to_string_lossy().into_owned();
     let file_str_id = vm.heap.alloc_string(&file_str);
-    let mut file_fields = dalvikvm::fast_hash::FastHashMap::default();
+    let mut file_fields = dalvikvm::hash::InternalMap::default();
     file_fields.insert("path".to_string(), file_str_id);
     let file_path_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/nio/file/Path;"),
@@ -1832,7 +1832,7 @@ fn test_custom_collection_and_abstract_collection_dispatch() {
     let mut vm = Vm::new();
     let coll_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/ArrayList;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let elem1 = vm.heap.alloc_string("item1");
@@ -1939,7 +1939,7 @@ fn test_arraylist_set() {
     let mut vm = Vm::new();
     let list_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/ArrayList;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let s1 = vm.heap.alloc_string("first");
@@ -1996,7 +1996,7 @@ fn test_arraylist_sublist() {
     let mut vm = Vm::new();
     let list_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/ArrayList;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let s0 = vm.heap.alloc_string("zero");
@@ -2066,7 +2066,7 @@ fn test_atomic_operations() {
     let mut vm = Vm::new();
     let int_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/concurrent/atomic/AtomicInteger;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
     invoke_native(
         &mut vm,
@@ -2102,7 +2102,7 @@ fn test_atomic_operations() {
 
     let bool_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/concurrent/atomic/AtomicBoolean;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
     invoke_native(
         &mut vm,
@@ -2144,7 +2144,7 @@ fn test_thread_pool_executor_and_locks() {
     let mut vm = Vm::new();
     let pool_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/concurrent/ThreadPoolExecutor;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let shutdown_res = invoke_native(
@@ -2160,7 +2160,7 @@ fn test_thread_pool_executor_and_locks() {
 
     let rw_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/concurrent/locks/ReentrantReadWriteLock;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
     let lock_id = invoke_native(
         &mut vm,
@@ -2207,14 +2207,14 @@ fn test_field_generic_type_and_type_name() {
 
     let mut vm = Vm::new();
     let tn_id = vm.heap.alloc_string(&formatted);
-    let mut pfields = dalvikvm::fast_hash::FastHashMap::default();
+    let mut pfields = dalvikvm::hash::InternalMap::default();
     pfields.insert("typeName".to_string(), tn_id);
     let pt_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/lang/reflect/ParameterizedType;"),
         fields: pfields.into(),
     });
 
-    let mut ffields = dalvikvm::fast_hash::FastHashMap::default();
+    let mut ffields = dalvikvm::hash::InternalMap::default();
     ffields.insert("genericType".to_string(), pt_id);
     let field_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/lang/reflect/Field;"),
@@ -2257,7 +2257,7 @@ fn test_x500_principal_encoded() {
 
     let p_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljavax/security/auth/x500/X500Principal;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let init_res = invoke_native(
@@ -2299,7 +2299,7 @@ fn test_sortedmap_methods() {
     let mut vm = Vm::new();
     let map_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/SortedMap;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
     let k = vm.heap.alloc_string("k1");
     let v = vm.heap.alloc_string("v1");
@@ -2334,7 +2334,7 @@ fn test_properties_get_set_load() {
     let mut vm = Vm::new();
     let props_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/Properties;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
     let k = vm.heap.alloc_string("foo");
     let v = vm.heap.alloc_string("bar");
@@ -2396,7 +2396,7 @@ fn test_properties_get_set_load() {
         element_type: dalvikvm::vm::intern_class_name("B"),
         data: ArrayData::Byte(i8_bytes),
     });
-    let mut sfields = dalvikvm::fast_hash::FastHashMap::default();
+    let mut sfields = dalvikvm::hash::InternalMap::default();
     sfields.insert("buf".to_string(), arr_id);
     sfields.insert("pos".to_string(), 0);
     sfields.insert("count".to_string(), content.len() as u32);
@@ -2445,7 +2445,7 @@ fn test_properties_get_set_load() {
 fn test_file_get_absolute_file() {
     let mut vm = Vm::new();
     let path_str = vm.heap.alloc_string("sub/file.txt");
-    let mut f = dalvikvm::fast_hash::FastHashMap::default();
+    let mut f = dalvikvm::hash::InternalMap::default();
     f.insert("path".to_string(), path_str);
     let file_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/io/File;"),
@@ -2486,7 +2486,7 @@ fn test_field_get_set_byte_short_char() {
     let byte_class_id = vm.heap.alloc(DalvikObject::Class("B".to_string()));
     let target_class_id = vm.heap.alloc(DalvikObject::Class("Lcom/example/Test;".to_string()));
 
-    let mut field_map = dalvikvm::fast_hash::FastHashMap::default();
+    let mut field_map = dalvikvm::hash::InternalMap::default();
     field_map.insert("name".to_string(), name_id);
     field_map.insert("declaringClass".to_string(), target_class_id);
     field_map.insert("type".to_string(), byte_class_id);
@@ -2497,7 +2497,7 @@ fn test_field_get_set_byte_short_char() {
         fields: field_map.into(),
     });
 
-    let mut target_fields = dalvikvm::fast_hash::FastHashMap::default();
+    let mut target_fields = dalvikvm::hash::InternalMap::default();
     target_fields.insert("byteField".to_string(), 42);
     let target_obj = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Lcom/example/Test;"),
@@ -2524,7 +2524,7 @@ fn test_field_get_set_byte_short_char() {
     }
 
     // 2. Field.set(target_obj, Byte.valueOf(99))
-    let mut bfields = dalvikvm::fast_hash::FastHashMap::default();
+    let mut bfields = dalvikvm::hash::InternalMap::default();
     bfields.insert("value".to_string(), 99);
     let byte_obj = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/lang/Byte;"),
@@ -2652,7 +2652,7 @@ fn test_security_provider_put_get() {
     let mut vm = Vm::new();
     let prov_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/security/Provider;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
     let k = vm.heap.alloc_string("MessageDigest.SHA-256");
     let v = vm.heap.alloc_string("org.conscrypt.OpenSSLMessageDigestJDK$SHA256");
@@ -2728,7 +2728,7 @@ fn test_system_load_and_object_clinit() {
 fn alloc_instance(vm: &mut Vm, class: &str) -> u32 {
     vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name(class),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     })
 }
 
@@ -3057,7 +3057,7 @@ fn test_declared_field_equality_hash_clone() {
     use dalvikvm::native::common::{object_hash, objects_equal};
     let mut vm = Vm::new();
     let make_point = |vm: &mut Vm, x: u32, y: u32| {
-        let mut fields = dalvikvm::fast_hash::FastHashMap::default();
+        let mut fields = dalvikvm::hash::InternalMap::default();
         fields.insert("x".to_string(), x);
         fields.insert("y".to_string(), y);
         vm.heap.alloc(DalvikObject::Instance {
@@ -3102,7 +3102,7 @@ fn test_intern_copy_not_aliased_to_source_string() {
 fn test_builder_append_resolves_string_instance() {
     let mut vm = Vm::new();
     let value = vm.heap.alloc_string("world");
-    let mut fields = dalvikvm::fast_hash::FastHashMap::default();
+    let mut fields = dalvikvm::hash::InternalMap::default();
     fields.insert("value".to_string(), value);
     let string_instance = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/lang/String;"),
@@ -3368,7 +3368,7 @@ fn sec_certificate_verify_and_validity_fail_closed() {
 
 
 fn thrsec_instance(vm: &mut Vm, class_name: &str, fields: &[(&str, u32)]) -> u32 {
-    let mut map = dalvikvm::fast_hash::FastHashMap::default();
+    let mut map = dalvikvm::hash::InternalMap::default();
     for (name, value) in fields {
         map.insert(name.to_string(), *value);
     }
@@ -3518,7 +3518,7 @@ fn thrsec_socket_handles_random_and_scoped() {
 }
 
 fn csec_instance(vm: &mut Vm, class_name: &str, fields: &[(&str, u32)]) -> u32 {
-    let mut map = dalvikvm::fast_hash::FastHashMap::default();
+    let mut map = dalvikvm::hash::InternalMap::default();
     for (name, value) in fields {
         map.insert(name.to_string(), *value);
     }
@@ -3958,7 +3958,7 @@ fn test_zip_file_entries_enumerates_names_and_directories() {
     let mut vm = Vm::new();
     let zip_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/zip/ZipFile;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
     let path_id = vm.heap.alloc_string(&path.to_string_lossy());
     invoke_native(&mut vm, "java/util/zip/ZipFile", "<init>", "VL", None, false, &[zip_id, path_id]).unwrap();
@@ -4239,11 +4239,11 @@ fn provider_put_all_is_routed_to_map_implementation() {
     let mut vm = Vm::new();
     let provider = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/security/Provider;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
     let source = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/HashMap;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
     let key = vm.heap.alloc_string("alpha");
     let value = vm.heap.alloc_string("one");
@@ -4293,7 +4293,7 @@ fn zip_entry_time_round_trips_and_defaults_to_unset() {
     let name = vm.heap.alloc_string("entry.txt");
     let entry = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/zip/ZipEntry;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
     invoke_native(&mut vm, "java/util/zip/ZipEntry", "<init>", "VL", Some("(Ljava/lang/String;)V"), false, &[entry, name]).unwrap();
     let unset = invoke_native(&mut vm, "java/util/zip/ZipEntry", "getTime", "J", Some("()J"), false, &[entry]).unwrap().unwrap() as i64;
@@ -4321,7 +4321,7 @@ fn executor_shutdown_state_is_real() {
 
     let task = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/lang/Object;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
     let rejected = invoke_native(&mut vm, "java/util/concurrent/ExecutorService", "execute", "VL", Some("(Ljava/lang/Runnable;)V"), false, &[executor, task]);
     assert!(rejected.unwrap_err().starts_with("java.util.concurrent.RejectedExecutionException"), "execute after shutdown must reject");
@@ -4336,7 +4336,7 @@ fn thread_context_class_loader_is_stable_and_settable() {
     let mut vm = Vm::new();
     let thread = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/lang/Thread;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
     let first = invoke_native(&mut vm, "java/lang/Thread", "getContextClassLoader", "L", Some("()Ljava/lang/ClassLoader;"), false, &[thread]).unwrap().unwrap();
     let second = invoke_native(&mut vm, "java/lang/Thread", "getContextClassLoader", "L", Some("()Ljava/lang/ClassLoader;"), false, &[thread]).unwrap().unwrap();

@@ -639,7 +639,7 @@ fn interpsec_deep_hierarchy_chain_no_stack_abort() {
 #[test]
 fn interpsec_andthen_self_cycle_no_stack_abort() {
     let mut vm = Vm::new();
-    let mut fields = dalvikvm::fast_hash::FastHashMap::default();
+    let mut fields = dalvikvm::hash::InternalMap::default();
     let id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/function/Function$AndThen;"),
         fields: fields.clone().into(),
@@ -659,7 +659,7 @@ fn interpsec_andthen_self_cycle_no_stack_abort() {
 #[test]
 fn interpsec_consumer_andthen_self_cycle_no_stack_abort() {
     let mut vm = Vm::new();
-    let mut fields = dalvikvm::fast_hash::FastHashMap::default();
+    let mut fields = dalvikvm::hash::InternalMap::default();
     let id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/function/Consumer$AndThen;"),
         fields: fields.clone().into(),
@@ -681,12 +681,12 @@ fn interpsec_andthen_deep_chain_applies_without_host_recursion() {
     let mut vm = Vm::new();
     let identity = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/util/function/Function$Identity;"),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     });
 
     let mut chain = identity;
     for _ in 0..1000 {
-        let mut fields = dalvikvm::fast_hash::FastHashMap::default();
+        let mut fields = dalvikvm::hash::InternalMap::default();
         fields.insert("first".to_string(), identity);
         fields.insert("after".to_string(), chain);
         chain = vm.heap.alloc(DalvikObject::Instance {

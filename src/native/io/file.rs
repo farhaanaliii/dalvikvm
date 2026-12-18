@@ -333,7 +333,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/io/RandomAccessFile", "getChannel") => {
             let this_id = ctx.this();
-            let mut fields = crate::fast_hash::FastHashMap::default();
+            let mut fields = crate::hash::InternalMap::default();
             fields.insert("raf".to_string(), this_id);
 
             let chan_id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -821,7 +821,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let id = ctx.vm.heap.alloc_string(&resolved);
             if ctx.method == "getAbsoluteFile" {
-                let mut f = crate::fast_hash::FastHashMap::default();
+                let mut f = crate::hash::InternalMap::default();
                 f.insert("path".to_string(), id);
                 let f_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: crate::vm::intern_class_name("Ljava/io/File;"),
@@ -841,7 +841,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let id = ctx.vm.heap.alloc_string(&clean);
 
             if ctx.method == "getCanonicalFile" {
-                let mut f = crate::fast_hash::FastHashMap::default();
+                let mut f = crate::hash::InternalMap::default();
                 f.insert("path".to_string(), id);
                 let f_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: crate::vm::intern_class_name("Ljava/io/File;"),
@@ -876,7 +876,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(Ok(Some(0)))
             } else {
                 let id = ctx.vm.heap.alloc_string(parent);
-                let mut f = crate::fast_hash::FastHashMap::default();
+                let mut f = crate::hash::InternalMap::default();
                 f.insert("path".to_string(), id);
 
                 let f_id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -946,7 +946,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 for entry in entries.flatten() {
                     let p = join_parent_child(&path, &entry.file_name().to_string_lossy());
                     let pid = ctx.vm.heap.alloc_string(&p);
-                    let mut f = crate::fast_hash::FastHashMap::default();
+                    let mut f = crate::hash::InternalMap::default();
 
                     f.insert("path".to_string(), pid);
                     let fid = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -992,7 +992,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let path = get_file_path(ctx.vm, this_id).unwrap_or_default();
             let path_id = ctx.vm.heap.alloc_string(&path);
-            let mut f = crate::fast_hash::FastHashMap::default();
+            let mut f = crate::hash::InternalMap::default();
 
             f.insert("path".to_string(), path_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -1010,7 +1010,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let absolute = absolutize_path(&path, &cwd);
             let uri_str = file_uri_string(&absolute, Path::new(&absolute).is_dir());
             let uri_str_id = ctx.vm.heap.alloc_string(&uri_str);
-            let mut f = crate::fast_hash::FastHashMap::default();
+            let mut f = crate::hash::InternalMap::default();
 
             f.insert("string".to_string(), uri_str_id);
             let uri_id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -1074,7 +1074,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let path_str = join_parent_child(&slash_separators(&dir), &created_name);
             let path_str_id = ctx.vm.heap.alloc_string(&path_str);
-            let mut fields = crate::fast_hash::FastHashMap::default();
+            let mut fields = crate::hash::InternalMap::default();
 
             fields.insert("path".to_string(), path_str_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {

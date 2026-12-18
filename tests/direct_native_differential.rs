@@ -8,7 +8,7 @@ use dalvikvm::native::invoke_native;
 use dalvikvm::vm::{intern_class_name, ArrayData, DalvikObject, InstanceFields, ResolvedMethodTarget, Vm};
 
 fn differential_instance(vm: &mut Vm, class_desc: &str, fields: &[(&str, u32)]) -> u32 {
-    let mut map = dalvikvm::fast_hash::FastHashMap::default();
+    let mut map = dalvikvm::hash::InternalMap::default();
     for (name, value) in fields {
         map.insert(name.to_string(), *value);
     }

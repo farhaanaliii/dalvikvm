@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use crate::fast_hash::{FastHashMap, FastHashSet};
+use crate::hash::{InternalMap, InternalSet};
 use crate::dex::{CodeItem, DexFile, ProtoId};
 use crate::opcode::{decode_insn, describe_insn};
 use crate::native::common::clean_class_name;
@@ -89,7 +89,7 @@ pub enum NativeResource {
 
 #[derive(Debug, Clone, Default)]
 pub struct FieldLayout {
-    pub(crate) name_slots: FastHashMap<Box<str>, u32>,
+    pub(crate) name_slots: InternalMap<Box<str>, u32>,
     pub(crate) sorted_slots: Vec<(Box<str>, u32, i32)>,
     pub(crate) has_coll_names: bool,
     pub(crate) class_id: u32,
@@ -121,7 +121,7 @@ pub(crate) fn java_string_hash(s: &str) -> i32 {
 }
 
 impl FieldLayout {
-    pub(crate) fn new(name_slots: FastHashMap<Box<str>, u32>, class_id: u32, num_slots: usize) -> Self {
+    pub(crate) fn new(name_slots: InternalMap<Box<str>, u32>, class_id: u32, num_slots: usize) -> Self {
         let mut sorted_slots: Vec<(Box<str>, u32, i32)> = name_slots.iter().map(|(name, slot)| (name.clone(), *slot, java_string_hash(name))).collect();
         sorted_slots.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let has_coll_names = name_slots.keys().any(|name| coll_index(name).is_some());
@@ -133,9 +133,9 @@ impl FieldLayout {
     }
 }
 
-fn class_name_table() -> &'static std::sync::RwLock<FastHashMap<&'static str, u32>> {
-    static TABLE: std::sync::OnceLock<std::sync::RwLock<FastHashMap<&'static str, u32>>> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| std::sync::RwLock::new(FastHashMap::default()))
+fn class_name_table() -> &'static std::sync::RwLock<InternalMap<&'static str, u32>> {
+    static TABLE: std::sync::OnceLock<std::sync::RwLock<InternalMap<&'static str, u32>>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| std::sync::RwLock::new(InternalMap::default()))
 }
 
 thread_local! {
@@ -254,9 +254,9 @@ pub fn intern_class_name(name: &str) -> &'static str {
     stored
 }
 
-fn string_table() -> &'static std::sync::RwLock<FastHashMap<&'static str, ()>> {
-    static TABLE: std::sync::OnceLock<std::sync::RwLock<FastHashMap<&'static str, ()>>> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| std::sync::RwLock::new(FastHashMap::default()))
+fn string_table() -> &'static std::sync::RwLock<InternalMap<&'static str, ()>> {
+    static TABLE: std::sync::OnceLock<std::sync::RwLock<InternalMap<&'static str, ()>>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| std::sync::RwLock::new(InternalMap::default()))
 }
 
 pub fn intern_string(name: &str) -> &'static str {
@@ -291,9 +291,9 @@ pub fn intern_string(name: &str) -> &'static str {
     stored
 }
 
-fn field_name_table() -> &'static std::sync::RwLock<(FastHashMap<&'static str, u32>, Vec<&'static str>)> {
-    static TABLE: std::sync::OnceLock<std::sync::RwLock<(FastHashMap<&'static str, u32>, Vec<&'static str>)>> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| std::sync::RwLock::new((FastHashMap::default(), vec![""])))
+fn field_name_table() -> &'static std::sync::RwLock<(InternalMap<&'static str, u32>, Vec<&'static str>)> {
+    static TABLE: std::sync::OnceLock<std::sync::RwLock<(InternalMap<&'static str, u32>, Vec<&'static str>)>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| std::sync::RwLock::new((InternalMap::default(), vec![""])))
 }
 
 thread_local! {
@@ -421,7 +421,7 @@ pub struct CollState {
     pub(crate) sorted: bool,
     pub(crate) enum_keys: bool,
     pub(crate) comparator: u32,
-    pub(crate) buckets: FastHashMap<u32, Bucket>,
+    pub(crate) buckets: InternalMap<u32, Bucket>,
     pub(crate) entry_hashes: Vec<u32>,
     pub(crate) weak_keys: bool,
     pub(crate) ensured: bool,
@@ -512,7 +512,7 @@ impl DeclaredSlots {
     }
 
     #[inline(always)]
-    pub fn get_fast(&self, slot: usize) -> Option<u32> {
+    pub fn get_slot(&self, slot: usize) -> Option<u32> {
         match self {
             DeclaredSlots::Inline { buf, len } => {
                 if slot < Self::inline_len(*len) {
@@ -533,7 +533,7 @@ impl DeclaredSlots {
     }
 
     #[inline(always)]
-    pub fn set_fast(&mut self, slot: usize, val: u32) -> bool {
+    pub fn set_slot(&mut self, slot: usize, val: u32) -> bool {
         match self {
             DeclaredSlots::Inline { buf, len } => {
                 if slot < Self::inline_len(*len) {
@@ -556,7 +556,7 @@ impl DeclaredSlots {
     }
 
     #[inline(always)]
-    pub fn get_wide_fast(&self, slot: usize) -> Option<u64> {
+    pub fn get_wide_slot(&self, slot: usize) -> Option<u64> {
         let slice: &[u32] = match self {
             DeclaredSlots::Inline { buf, len } => &buf[..Self::inline_len(*len)],
             DeclaredSlots::Heap(vec) => vec,
@@ -572,7 +572,7 @@ impl DeclaredSlots {
     }
 
     #[inline(always)]
-    pub fn set_wide_fast(&mut self, slot: usize, val: u64) -> bool {
+    pub fn set_wide_slot(&mut self, slot: usize, val: u64) -> bool {
         let slice: &mut [u32] = match self {
             DeclaredSlots::Inline { buf, len } => &mut buf[..Self::inline_len(*len)],
             DeclaredSlots::Heap(vec) => vec,
@@ -632,7 +632,7 @@ pub enum ExtraFields {
     #[default]
     Empty,
     One(u32, u32),
-    Many(Box<FastHashMap<&'static str, u32>>),
+    Many(Box<InternalMap<&'static str, u32>>),
 }
 
 const _: () = assert!(std::mem::size_of::<ExtraFields>() == 16);
@@ -755,7 +755,7 @@ impl ExtraFields {
                     *self = ExtraFields::One(key, val);
                     Some(old)
                 } else {
-                    let mut map = FastHashMap::default();
+                    let mut map = InternalMap::default();
                     map.insert(field_name(key), old);
                     map.insert(field_name(id), val);
                     *self = ExtraFields::Many(Box::new(map));
@@ -873,12 +873,12 @@ impl InstanceFields {
 
     #[inline(always)]
     pub fn get_declared(&self, slot: usize) -> Option<u32> {
-        self.declared.get_fast(slot)
+        self.declared.get_slot(slot)
     }
 
     #[inline(always)]
     pub fn set_declared(&mut self, slot: usize, val: u32) {
-        if !self.declared.set_fast(slot, val) {
+        if !self.declared.set_slot(slot, val) {
             self.declared.resize(slot + 1, 0);
             self.declared[slot] = val;
         }
@@ -905,7 +905,7 @@ impl InstanceFields {
         static WIDE: std::sync::OnceLock<FieldLayout> = std::sync::OnceLock::new();
         let cell = if wide { &WIDE } else { &NARROW };
         cell.get_or_init(|| {
-            let mut name_slots = FastHashMap::default();
+            let mut name_slots = InternalMap::default();
             name_slots.insert(Box::from("value"), 0);
             if wide {
                 name_slots.insert(Box::from("value_high"), 1);
@@ -921,7 +921,7 @@ impl InstanceFields {
     fn iterator_layout() -> &'static FieldLayout {
         static LAYOUT: std::sync::OnceLock<FieldLayout> = std::sync::OnceLock::new();
         LAYOUT.get_or_init(|| {
-            let mut name_slots = FastHashMap::default();
+            let mut name_slots = InternalMap::default();
             name_slots.insert(Box::from("target"), 0);
             name_slots.insert(Box::from("cursor"), 1);
             name_slots.insert(Box::from("lastret"), 2);
@@ -940,7 +940,7 @@ impl InstanceFields {
     pub fn view_target(&self) -> Option<u32> {
         if let Some(layout) = self.layout {
             if std::ptr::eq(layout, Self::view_layout()) {
-                return self.declared.get_fast(0).filter(|&t| t != 0);
+                return self.declared.get_slot(0).filter(|&t| t != 0);
             }
         }
 
@@ -951,7 +951,7 @@ impl InstanceFields {
     pub fn view_unmodifiable(&self) -> bool {
         if let Some(layout) = self.layout {
             if std::ptr::eq(layout, Self::view_layout()) {
-                return self.declared.get_fast(1).unwrap_or(0) != 0;
+                return self.declared.get_slot(1).unwrap_or(0) != 0;
             }
         }
 
@@ -962,8 +962,8 @@ impl InstanceFields {
     pub fn iterator_state(&self) -> (Option<u32>, u32, u32) {
         if let Some(layout) = self.layout {
             if std::ptr::eq(layout, Self::iterator_layout()) {
-                let delegate = self.declared.get_fast(3).unwrap_or(0);
-                return (if delegate == 0 { None } else { Some(delegate) }, self.declared.get_fast(0).unwrap_or(0), self.declared.get_fast(1).unwrap_or(0));
+                let delegate = self.declared.get_slot(3).unwrap_or(0);
+                return (if delegate == 0 { None } else { Some(delegate) }, self.declared.get_slot(0).unwrap_or(0), self.declared.get_slot(1).unwrap_or(0));
             }
         }
 
@@ -988,10 +988,10 @@ impl InstanceFields {
     pub fn value_field(&self) -> u32 {
         if let Some(layout) = self.layout {
             if std::ptr::eq(layout, Self::wrapper_layout(false)) || std::ptr::eq(layout, Self::wrapper_layout(true)) {
-                return self.declared.get_fast(0).unwrap_or(0);
+                return self.declared.get_slot(0).unwrap_or(0);
             }
             if std::ptr::eq(layout, Self::entry_layout()) {
-                return self.declared.get_fast(1).unwrap_or(0);
+                return self.declared.get_slot(1).unwrap_or(0);
             }
         }
 
@@ -1001,7 +1001,7 @@ impl InstanceFields {
     fn entry_layout() -> &'static FieldLayout {
         static LAYOUT: std::sync::OnceLock<FieldLayout> = std::sync::OnceLock::new();
         LAYOUT.get_or_init(|| {
-            let mut name_slots = FastHashMap::default();
+            let mut name_slots = InternalMap::default();
             name_slots.insert(Box::from("key"), 0);
             name_slots.insert(Box::from("value"), 1);
             name_slots.insert(Box::from("map_id"), 2);
@@ -1013,7 +1013,7 @@ impl InstanceFields {
     fn view_layout() -> &'static FieldLayout {
         static LAYOUT: std::sync::OnceLock<FieldLayout> = std::sync::OnceLock::new();
         LAYOUT.get_or_init(|| {
-            let mut name_slots = FastHashMap::default();
+            let mut name_slots = InternalMap::default();
             name_slots.insert(Box::from("_view_of"), 0);
             name_slots.insert(Box::from("_unmodifiable"), 1);
 
@@ -1044,7 +1044,7 @@ impl InstanceFields {
     pub fn entry_parts(&self) -> (u32, u32, u32) {
         if let Some(layout) = self.layout {
             if std::ptr::eq(layout, Self::entry_layout()) {
-                return (self.declared.get_fast(0).unwrap_or(0), self.declared.get_fast(1).unwrap_or(0), self.declared.get_fast(2).unwrap_or(0));
+                return (self.declared.get_slot(0).unwrap_or(0), self.declared.get_slot(1).unwrap_or(0), self.declared.get_slot(2).unwrap_or(0));
             }
         }
 
@@ -1055,8 +1055,8 @@ impl InstanceFields {
     pub fn wrapper_wide(&self) -> u64 {
         if let Some(layout) = self.layout {
             if std::ptr::eq(layout, Self::wrapper_layout(true)) {
-                let low = self.declared.get_fast(0).unwrap_or(0) as u64;
-                let high = self.declared.get_fast(1).unwrap_or(0) as u64;
+                let low = self.declared.get_slot(0).unwrap_or(0) as u64;
+                let high = self.declared.get_slot(1).unwrap_or(0) as u64;
                 return low | (high << 32);
             }
         }
@@ -1432,8 +1432,8 @@ impl std::ops::Index<&String> for InstanceFields {
     }
 }
 
-impl From<FastHashMap<String, u32>> for InstanceFields {
-    fn from(extra: FastHashMap<String, u32>) -> Self {
+impl From<InternalMap<String, u32>> for InstanceFields {
+    fn from(extra: InternalMap<String, u32>) -> Self {
         let mut fields = Self::default();
         for (name, val) in extra {
             fields.insert(name, val);
@@ -1509,10 +1509,10 @@ fn approx_object_bytes(obj: &DalvikObject) -> usize {
 pub struct Heap {
     objects: Vec<Option<DalvikObject>>,
     receiver_words: Vec<u64>,
-    pub(crate) class_objects: FastHashMap<String, ObjectId>,
+    pub(crate) class_objects: InternalMap<String, ObjectId>,
     pub(crate) string_meta: Vec<Option<(u32, i32, bool, bool)>>,
     pub(crate) class_object_by_id: Vec<ObjectId>,
-    pub(crate) valueof_cache: FastHashMap<(&'static str, u64), ObjectId>,
+    pub(crate) valueof_cache: InternalMap<(&'static str, u64), ObjectId>,
     pub(crate) integer_cache: Vec<ObjectId>,
     pub(crate) empty_iterator_id: ObjectId,
     free_list: Vec<ObjectId>,
@@ -1553,10 +1553,10 @@ impl Heap {
         Self {
             objects: vec![None],
             receiver_words: vec![0],
-            class_objects: FastHashMap::default(),
+            class_objects: InternalMap::default(),
             string_meta: vec![None],
             class_object_by_id: vec![0],
-            valueof_cache: FastHashMap::default(),
+            valueof_cache: InternalMap::default(),
             integer_cache: vec![0; 8321],
             empty_iterator_id: 0,
             free_list: Vec::new(),
@@ -1767,7 +1767,7 @@ impl Heap {
 
         // SAFETY: id was bounds-checked against objects.len() immediately above.
         match unsafe { self.objects.get_unchecked(id as usize) } {
-            Some(DalvikObject::Instance { fields, .. }) => fields.declared.get_fast(slot),
+            Some(DalvikObject::Instance { fields, .. }) => fields.declared.get_slot(slot),
             _ => None,
         }
     }
@@ -1780,7 +1780,7 @@ impl Heap {
 
         // SAFETY: id was bounds-checked against objects.len() immediately above.
         match unsafe { self.objects.get_unchecked(id as usize) } {
-            Some(DalvikObject::Instance { fields, .. }) => fields.declared.get_wide_fast(slot),
+            Some(DalvikObject::Instance { fields, .. }) => fields.declared.get_wide_slot(slot),
             _ => None,
         }
     }
@@ -2055,7 +2055,7 @@ impl Heap {
 
         // SAFETY: id was bounds-checked against objects.len() immediately above.
         if let Some(DalvikObject::Instance { fields, .. }) = unsafe { self.objects.get_unchecked_mut(id as usize) } {
-            if !fields.declared.set_wide_fast(slot, val) {
+            if !fields.declared.set_wide_slot(slot, val) {
                 fields.set_declared(slot, val as u32);
                 fields.set_declared(slot + 1, (val >> 32) as u32);
             }
@@ -2290,7 +2290,7 @@ impl Heap {
 
     pub fn alloc_enum(&mut self, class_name: &str, name: &str, ordinal: u32) -> ObjectId {
         let name_id = self.alloc_string(name);
-        let mut fields = crate::fast_hash::FastHashMap::default();
+        let mut fields = crate::hash::InternalMap::default();
         fields.insert("name".to_string(), name_id);
         fields.insert("ordinal".to_string(), ordinal);
         self.alloc(DalvikObject::Instance {
@@ -3036,7 +3036,7 @@ pub struct ZipEntryMeta {
 #[derive(Debug, Clone, Default)]
 pub struct ZipDir {
     pub(crate) order: Vec<String>,
-    pub(crate) entries: FastHashMap<String, ZipEntryMeta>,
+    pub(crate) entries: InternalMap<String, ZipEntryMeta>,
 }
 
 impl ZipEntryMeta {
@@ -3066,7 +3066,7 @@ impl ZipDir {
         &self.order
     }
 
-    pub fn entries(&self) -> &FastHashMap<String, ZipEntryMeta> {
+    pub fn entries(&self) -> &InternalMap<String, ZipEntryMeta> {
         &self.entries
     }
 }
@@ -3358,10 +3358,10 @@ pub struct Vm {
     pub(crate) field_epoch: u32,
     pub dex_files: Vec<Arc<DexFile>>,
     pub heap: Heap,
-    pub static_fields: FastHashMap<String, FastHashMap<String, u64>>,
+    pub static_fields: InternalMap<String, InternalMap<String, u64>>,
     pub(crate) static_slots: Vec<u64>,
-    pub(crate) static_slot_ids: FastHashMap<String, u32>,
-    pub(crate) static_resolved_slots: FastHashMap<u64, u32>,
+    pub(crate) static_slot_ids: InternalMap<String, u32>,
+    pub(crate) static_resolved_slots: InternalMap<u64, u32>,
     pub return_val: u64,
     pub caught_exception: Option<ObjectId>,
     pub stdout_buffer: Option<String>,
@@ -3369,9 +3369,9 @@ pub struct Vm {
     pub max_heap_bytes: usize,
     pub verbose: VerboseFlags,
     pub properties: HashMap<String, String>,
-    pub(crate) initialized_classes: FastHashSet<String>,
-    pub(crate) class_initializing: FastHashMap<String, u64>,
-    pub(crate) class_init_failed: FastHashSet<String>,
+    pub(crate) initialized_classes: InternalSet<String>,
+    pub(crate) class_initializing: InternalMap<String, u64>,
+    pub(crate) class_init_failed: InternalSet<String>,
     pub(crate) initialized_cache: Box<[Option<&'static str>; 512]>,
     pub enum_values: HashMap<String, Vec<ObjectId>>,
     pub call_stack: Vec<CallStackFrame>,
@@ -3379,35 +3379,35 @@ pub struct Vm {
     pub(crate) has_synchronized_methods: bool,
     sync_method_cache: Vec<SyncMethodEntry>,
     pub(crate) exec_owner: u64,
-    pub(crate) exec_states: FastHashMap<u64, ExecState>,
-    pub(crate) exception_traces: FastHashMap<ObjectId, Vec<StackFrameInfo>>,
-    pub(crate) method_cache: FastHashMap<u64, Vec<(&'static str, &'static str, &'static str, Option<&'static str>, Option<bool>, ResolvedMethodTarget)>>,
-    pub(crate) mega_cache: FastHashMap<u64, (u64, &'static crate::opcode::CallsiteEntry)>,
-    pub(crate) callback_cache: FastHashMap<u64, Vec<CallbackEntry>>,
+    pub(crate) exec_states: InternalMap<u64, ExecState>,
+    pub(crate) exception_traces: InternalMap<ObjectId, Vec<StackFrameInfo>>,
+    pub(crate) method_cache: InternalMap<u64, Vec<(&'static str, &'static str, &'static str, Option<&'static str>, Option<bool>, ResolvedMethodTarget)>>,
+    pub(crate) mega_cache: InternalMap<u64, (u64, &'static crate::opcode::CallsiteEntry)>,
+    pub(crate) callback_cache: InternalMap<u64, Vec<CallbackEntry>>,
     pub(crate) callback_direct: Vec<Option<CallbackEntry>>,
-    pub(crate) type_compat_cache: std::cell::RefCell<FastHashMap<u64, Vec<(String, String, bool)>>>,
-    pub(crate) receiver_belongs_cache: std::cell::RefCell<FastHashMap<u64, Vec<(String, String, bool)>>>,
-    pub open_files: FastHashMap<u32, std::fs::File>,
-    pub(crate) interned_strings: FastHashMap<u64, ObjectId>,
-    pub(crate) interned_overflow: FastHashMap<String, ObjectId>,
-    pub unimplemented_natives: FastHashMap<String, UnimplementedNativeInfo>,
-    pub(crate) class_field_layouts: FastHashMap<String, FastHashMap<String, u32>>,
-    pub(crate) class_slot_names: FastHashMap<String, Vec<&'static str>>,
-    pub(crate) class_layouts: FastHashMap<String, &'static FieldLayout>,
-    pub(crate) class_instance_field_counts: FastHashMap<String, usize>,
-    pub(crate) key_override_cache: FastHashMap<String, (bool, bool)>,
+    pub(crate) type_compat_cache: std::cell::RefCell<InternalMap<u64, Vec<(String, String, bool)>>>,
+    pub(crate) receiver_belongs_cache: std::cell::RefCell<InternalMap<u64, Vec<(String, String, bool)>>>,
+    pub open_files: InternalMap<u32, std::fs::File>,
+    pub(crate) interned_strings: InternalMap<u64, ObjectId>,
+    pub(crate) interned_overflow: InternalMap<String, ObjectId>,
+    pub unimplemented_natives: InternalMap<String, UnimplementedNativeInfo>,
+    pub(crate) class_field_layouts: InternalMap<String, InternalMap<String, u32>>,
+    pub(crate) class_slot_names: InternalMap<String, Vec<&'static str>>,
+    pub(crate) class_layouts: InternalMap<String, &'static FieldLayout>,
+    pub(crate) class_instance_field_counts: InternalMap<String, usize>,
+    pub(crate) key_override_cache: InternalMap<String, (bool, bool)>,
     pub(crate) key_override_by_id: Vec<Option<(bool, bool, u8)>>,
-    pub zip_cache: FastHashMap<String, SharedBytes>,
-    pub(crate) zip_dirs: FastHashMap<String, Option<Arc<ZipDir>>>,
+    pub zip_cache: InternalMap<String, SharedBytes>,
+    pub(crate) zip_dirs: InternalMap<String, Option<Arc<ZipDir>>>,
     pub profiling: bool,
     pub report_unimplemented: bool,
     pub(crate) profiler: VmProfiler,
-    pub(crate) monitors: FastHashMap<ObjectId, (u64, u32)>,
-    pub(crate) monitor_waiters: FastHashMap<ObjectId, VecDeque<u64>>,
-    pub(crate) wait_sets: FastHashMap<ObjectId, VecDeque<Arc<crate::threading::Blocker>>>,
-    pub(crate) reentrant_locks: FastHashMap<ObjectId, ReentrantLockState>,
-    pub(crate) condition_states: FastHashMap<ObjectId, ConditionState>,
-    pub(crate) thread_blockers: FastHashMap<ObjectId, Arc<crate::threading::Blocker>>,
+    pub(crate) monitors: InternalMap<ObjectId, (u64, u32)>,
+    pub(crate) monitor_waiters: InternalMap<ObjectId, VecDeque<u64>>,
+    pub(crate) wait_sets: InternalMap<ObjectId, VecDeque<Arc<crate::threading::Blocker>>>,
+    pub(crate) reentrant_locks: InternalMap<ObjectId, ReentrantLockState>,
+    pub(crate) condition_states: InternalMap<ObjectId, ConditionState>,
+    pub(crate) thread_blockers: InternalMap<ObjectId, Arc<crate::threading::Blocker>>,
     pub(crate) weak_refs: Vec<ObjectId>,
     pub execution_budget: Option<u64>,
     pub(crate) budget_steps: u64,
@@ -3823,7 +3823,7 @@ impl Vm {
         }
 
         let mut heap = Heap::new();
-        let mut static_fields: FastHashMap<String, FastHashMap<String, u64>> = FastHashMap::default();
+        let mut static_fields: InternalMap<String, InternalMap<String, u64>> = InternalMap::default();
         let mut enum_values: HashMap<String, Vec<ObjectId>> = HashMap::new();
 
         let mut set_static = |class: &str, field: &str, val: u64| {
@@ -3871,10 +3871,10 @@ impl Vm {
 
         let out_id = heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/io/PrintStream;"),
-            fields: crate::fast_hash::FastHashMap::default().into(),
+            fields: crate::hash::InternalMap::default().into(),
         });
 
-        let mut err_fields = crate::fast_hash::FastHashMap::default();
+        let mut err_fields = crate::hash::InternalMap::default();
         err_fields.insert("is_err".to_string(), 1);
         let err_id = heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/io/PrintStream;"),
@@ -3883,7 +3883,7 @@ impl Vm {
 
         let in_id = heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/io/InputStream;"),
-            fields: crate::fast_hash::FastHashMap::default().into(),
+            fields: crate::hash::InternalMap::default().into(),
         });
 
         for cls in &["Ljava/lang/System;"] {
@@ -3892,14 +3892,14 @@ impl Vm {
             set_static(cls, "in", in_id as u64);
         }
 
-        let mut bool_true_fields = crate::fast_hash::FastHashMap::default();
+        let mut bool_true_fields = crate::hash::InternalMap::default();
         bool_true_fields.insert("value".to_string(), 1);
         let bool_true_id = heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/lang/Boolean;"),
             fields: bool_true_fields.into(),
         });
 
-        let mut bool_false_fields = crate::fast_hash::FastHashMap::default();
+        let mut bool_false_fields = crate::hash::InternalMap::default();
         bool_false_fields.insert("value".to_string(), 0);
         let bool_false_id = heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/lang/Boolean;"),
@@ -3946,7 +3946,7 @@ impl Vm {
                 data: ArrayData::Byte(vec![val]),
             });
 
-            let mut fields = crate::fast_hash::FastHashMap::default();
+            let mut fields = crate::hash::InternalMap::default();
             fields.insert("bytes".to_string(), arr_id);
             let id = heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/math/BigInteger;"),
@@ -3961,7 +3961,7 @@ impl Vm {
                 data: ArrayData::Byte(vec![val]),
             });
 
-            let mut fields = crate::fast_hash::FastHashMap::default();
+            let mut fields = crate::hash::InternalMap::default();
             fields.insert("unscaled_bytes".to_string(), arr_id);
             fields.insert("scale".to_string(), 0);
             let id = heap.alloc(DalvikObject::Instance {
@@ -3978,7 +3978,7 @@ impl Vm {
                 _ => rounding_modes.get(6).copied().unwrap_or(0),
             };
 
-            let mut fields = crate::fast_hash::FastHashMap::default();
+            let mut fields = crate::hash::InternalMap::default();
             fields.insert("precision".to_string(), precision);
             fields.insert("roundingMode".to_string(), mode_id as u32);
             let id = heap.alloc(DalvikObject::Instance {
@@ -3999,7 +3999,7 @@ impl Vm {
 
         for (field, charset) in [("UTF_8", "UTF-8"), ("US_ASCII", "US-ASCII")] {
             let name_id = heap.alloc_string(charset);
-            let mut fields = crate::fast_hash::FastHashMap::default();
+            let mut fields = crate::hash::InternalMap::default();
             fields.insert("name".to_string(), name_id);
             let id = heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/nio/charset/Charset;"),
@@ -4009,7 +4009,7 @@ impl Vm {
         }
 
         for (field, language, country) in [("US", "en", "US"), ("ROOT", "", "")] {
-            let mut fields = crate::fast_hash::FastHashMap::default();
+            let mut fields = crate::hash::InternalMap::default();
             fields.insert("language".to_string(), heap.alloc_string(language));
             fields.insert("country".to_string(), heap.alloc_string(country));
             let id = heap.alloc(DalvikObject::Instance {
@@ -4023,7 +4023,7 @@ impl Vm {
             ("Ljava/util/jar/Attributes$Name;", "MANIFEST_VERSION", "Manifest-Version"),
             ("Ljava/util/jar/Attributes$Name;", "SIGNATURE_VERSION", "Signature-Version"),
         ] {
-            let mut fields = crate::fast_hash::FastHashMap::default();
+            let mut fields = crate::hash::InternalMap::default();
             fields.insert("name".to_string(), heap.alloc_string(name));
             let id = heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name(&class),
@@ -4040,7 +4040,7 @@ impl Vm {
         ] {
             let id = heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name(&class),
-                fields: crate::fast_hash::FastHashMap::default().into(),
+                fields: crate::hash::InternalMap::default().into(),
             });
             set_static(class, field, id as u64);
         }
@@ -4079,8 +4079,8 @@ impl Vm {
             heap,
             static_fields,
             static_slots: Vec::new(),
-            static_slot_ids: FastHashMap::default(),
-            static_resolved_slots: FastHashMap::default(),
+            static_slot_ids: InternalMap::default(),
+            static_resolved_slots: InternalMap::default(),
             return_val: 0,
             caught_exception: None,
             stdout_buffer: None,
@@ -4088,9 +4088,9 @@ impl Vm {
             max_heap_bytes: DEFAULT_MAX_HEAP_BYTES,
             verbose: VerboseFlags::default(),
             properties: props,
-            initialized_classes: FastHashSet::default(),
-            class_initializing: FastHashMap::default(),
-            class_init_failed: FastHashSet::default(),
+            initialized_classes: InternalSet::default(),
+            class_initializing: InternalMap::default(),
+            class_init_failed: InternalSet::default(),
             initialized_cache: Box::new(std::array::from_fn(|_| None)),
             enum_values,
             call_stack: Vec::with_capacity(1024),
@@ -4098,35 +4098,35 @@ impl Vm {
             has_synchronized_methods: false,
             sync_method_cache: vec![SyncMethodEntry::default(); 1024],
             exec_owner: 0,
-            exec_states: FastHashMap::default(),
-            exception_traces: FastHashMap::default(),
-            method_cache: FastHashMap::default(),
-            mega_cache: FastHashMap::default(),
-            callback_cache: FastHashMap::default(),
+            exec_states: InternalMap::default(),
+            exception_traces: InternalMap::default(),
+            method_cache: InternalMap::default(),
+            mega_cache: InternalMap::default(),
+            callback_cache: InternalMap::default(),
             callback_direct: vec![None; 1024],
-            type_compat_cache: std::cell::RefCell::new(FastHashMap::default()),
-            receiver_belongs_cache: std::cell::RefCell::new(FastHashMap::default()),
-            open_files: FastHashMap::default(),
-            interned_strings: FastHashMap::default(),
-            interned_overflow: FastHashMap::default(),
-            unimplemented_natives: crate::fast_hash::FastHashMap::default(),
-            class_field_layouts: FastHashMap::default(),
-            class_slot_names: FastHashMap::default(),
-            class_layouts: FastHashMap::default(),
-            class_instance_field_counts: FastHashMap::default(),
-            key_override_cache: FastHashMap::default(),
+            type_compat_cache: std::cell::RefCell::new(InternalMap::default()),
+            receiver_belongs_cache: std::cell::RefCell::new(InternalMap::default()),
+            open_files: InternalMap::default(),
+            interned_strings: InternalMap::default(),
+            interned_overflow: InternalMap::default(),
+            unimplemented_natives: crate::hash::InternalMap::default(),
+            class_field_layouts: InternalMap::default(),
+            class_slot_names: InternalMap::default(),
+            class_layouts: InternalMap::default(),
+            class_instance_field_counts: InternalMap::default(),
+            key_override_cache: InternalMap::default(),
             key_override_by_id: Vec::new(),
-            zip_cache: FastHashMap::default(),
-            zip_dirs: FastHashMap::default(),
+            zip_cache: InternalMap::default(),
+            zip_dirs: InternalMap::default(),
             profiling: env_flag("DALVIKVM_PROFILE"),
             report_unimplemented: env_flag("DALVIKVM_REPORT_UNIMPLEMENTED"),
             profiler: VmProfiler::default(),
-            monitors: FastHashMap::default(),
-            monitor_waiters: FastHashMap::default(),
-            wait_sets: FastHashMap::default(),
-            reentrant_locks: FastHashMap::default(),
-            condition_states: FastHashMap::default(),
-            thread_blockers: FastHashMap::default(),
+            monitors: InternalMap::default(),
+            monitor_waiters: InternalMap::default(),
+            wait_sets: InternalMap::default(),
+            reentrant_locks: InternalMap::default(),
+            condition_states: InternalMap::default(),
+            thread_blockers: InternalMap::default(),
             weak_refs: Vec::new(),
             execution_budget: None,
             budget_steps: 0,
@@ -4298,7 +4298,7 @@ impl Vm {
         }
 
         let name_id = self.heap.alloc_string("main");
-        let mut fields = FastHashMap::default();
+        let mut fields = InternalMap::default();
         fields.insert("name".to_string(), name_id);
         fields.insert("started".to_string(), 1);
         fields.insert("alive".to_string(), 1);
@@ -4636,7 +4636,7 @@ impl Vm {
     }
 
     pub fn new_lock_condition(&mut self, lock_id: ObjectId) -> ObjectId {
-        let mut fields = FastHashMap::default();
+        let mut fields = InternalMap::default();
         fields.insert("_lock".to_string(), lock_id);
         let condition_id = self.heap.alloc(DalvikObject::Instance {
             class_name: intern_class_name("Ljava/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject;"),
@@ -4798,7 +4798,7 @@ impl Vm {
         let saved_max = self.heap.max_bytes;
         self.heap.max_bytes = usize::MAX / 2;
         let msg_id = self.heap.alloc_string("Java heap space");
-        let mut fields = FastHashMap::default();
+        let mut fields = InternalMap::default();
         fields.insert("detailMessage".to_string(), msg_id);
         let ex_id = self.heap.alloc(DalvikObject::Instance {
             class_name: intern_class_name("Ljava/lang/OutOfMemoryError;"),
@@ -6657,11 +6657,11 @@ impl Vm {
             }
         }
         eprintln!("    Native Calls:        {}", self.profiler.native_invocations);
-        eprintln!("      Fast Native:       {}", self.profiler.direct_native_invocations);
+        eprintln!("      Direct Native:       {}", self.profiler.direct_native_invocations);
         eprintln!("      Generic Native:    {}", self.profiler.generic_native_invocations);
         eprintln!("      Native Fallthrough:{}", self.profiler.native_fallthroughs);
         eprintln!("    Callback Calls:      {}", self.profiler.callback_invocations);
-        eprintln!("      Callback Fast:     {}", self.profiler.callback_direct_hits);
+        eprintln!("      Callback Direct:     {}", self.profiler.callback_direct_hits);
         eprintln!("      Callback Native:   {}", self.profiler.callback_native_calls);
         eprintln!("      Callback Dex:      {}", self.profiler.callback_dex_calls);
         eprintln!("    resolve_method Calls:{}", self.profiler.resolve_method_calls);
@@ -7307,7 +7307,7 @@ impl Vm {
                 continue;
             }
 
-            let mut slot_map = FastHashMap::default();
+            let mut slot_map = InternalMap::default();
             let mut slot_names: Vec<&'static str> = Vec::new();
             let mut current_slot = 0u32;
 
@@ -7342,7 +7342,7 @@ impl Vm {
             }
 
             let total_slots = current_slot as usize;
-            let mut name_slots = FastHashMap::default();
+            let mut name_slots = InternalMap::default();
             for (slot, slot_name) in slot_names.iter().enumerate() {
                 if !slot_name.is_empty() {
                     name_slots.insert(Box::from(slot_name.as_ref()), slot as u32);

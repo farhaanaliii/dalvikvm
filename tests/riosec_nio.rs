@@ -2,7 +2,7 @@ use dalvikvm::native::invoke_native;
 use dalvikvm::vm::{ArrayData, DalvikObject, Vm};
 
 fn instance(vm: &mut Vm, class_name: &str, fields: &[(&str, u32)]) -> u32 {
-    let mut map = dalvikvm::fast_hash::FastHashMap::default();
+    let mut map = dalvikvm::hash::InternalMap::default();
     for (name, value) in fields {
         map.insert(name.to_string(), *value);
     }

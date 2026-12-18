@@ -49,6 +49,6 @@ pub mod native;
 
 pub(crate) mod crypto;
 #[doc(hidden)]
-pub mod fast_hash;
+pub mod hash;
 #[doc(hidden)]
 pub mod threading;

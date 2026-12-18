@@ -9,7 +9,7 @@ use dalvikvm::vm::{intern_class_name, ArrayData, DalvikObject, Vm};
 fn instance(vm: &mut Vm, class: &str) -> u32 {
     vm.heap.alloc(DalvikObject::Instance {
         class_name: intern_class_name(&format!("L{};", class)),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     })
 }
 

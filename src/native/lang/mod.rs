@@ -237,7 +237,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         }
 
         ("java/lang/Package", "getPackage") => {
-            let mut fields = crate::fast_hash::FastHashMap::default();
+            let mut fields = crate::hash::InternalMap::default();
             if let Some(&name_id) = ctx.args.first() {
                 fields.insert("name".to_string(), name_id);
             }
@@ -607,7 +607,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             };
 
             let name_id = ctx.vm.heap.alloc_string(&pkg_name);
-            let mut fields = crate::fast_hash::FastHashMap::default();
+            let mut fields = crate::hash::InternalMap::default();
             fields.insert("name".to_string(), name_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/Package;"),
@@ -705,7 +705,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 data: ArrayData::Object(param_types),
             });
 
-            let mut fields = crate::fast_hash::FastHashMap::default();
+            let mut fields = crate::hash::InternalMap::default();
             fields.insert("name".to_string(), name_id);
             fields.insert("declaringClass".to_string(), class_id);
             fields.insert("returnType".to_string(), ret_id);
@@ -734,7 +734,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/lang/Class", "getClassLoader") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/ClassLoader;"),
-                fields: crate::fast_hash::FastHashMap::default().into(),
+                fields: crate::hash::InternalMap::default().into(),
             });
 
             Some(ctx.ok_val(id as u64))
@@ -835,7 +835,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     data: ArrayData::Byte(to_i8_vec(&bytes)),
                 });
 
-                let mut stream_fields = crate::fast_hash::FastHashMap::default();
+                let mut stream_fields = crate::hash::InternalMap::default();
                 stream_fields.insert("buf".to_string(), arr_id);
                 stream_fields.insert("pos".to_string(), 0);
                 stream_fields.insert("count".to_string(), len as u32);
@@ -980,7 +980,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let generic_type_id = if let Some(ref sig) = field_sig {
                 let formatted = annotation::sig_to_type_name(sig);
                 let tn_id = ctx.vm.heap.alloc_string(&formatted);
-                let mut pfields = crate::fast_hash::FastHashMap::default();
+                let mut pfields = crate::hash::InternalMap::default();
 
                 pfields.insert("typeName".to_string(), tn_id);
                 pfields.insert("rawType".to_string(), type_id);
@@ -992,7 +992,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 type_id
             };
 
-            let mut f_fields = crate::fast_hash::FastHashMap::default();
+            let mut f_fields = crate::hash::InternalMap::default();
             f_fields.insert("name".to_string(), name_id);
             f_fields.insert("declaringClass".to_string(), class_id);
             f_fields.insert("type".to_string(), type_id);
@@ -1032,7 +1032,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                             let generic_type_id = if let Some(ref sig) = field_sig {
                                 let formatted = annotation::sig_to_type_name(sig);
                                 let tn_id = ctx.vm.heap.alloc_string(&formatted);
-                                let mut pfields = crate::fast_hash::FastHashMap::default();
+                                let mut pfields = crate::hash::InternalMap::default();
 
                                 pfields.insert("typeName".to_string(), tn_id);
                                 pfields.insert("rawType".to_string(), type_id);
@@ -1044,7 +1044,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                                 type_id
                             };
 
-                            let mut f_fields = crate::fast_hash::FastHashMap::default();
+                            let mut f_fields = crate::hash::InternalMap::default();
                             f_fields.insert("name".to_string(), name_id);
                             f_fields.insert("declaringClass".to_string(), class_id);
                             f_fields.insert("type".to_string(), type_id);
@@ -1074,7 +1074,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/lang/Class", "getConstructor") | ("java/lang/Class", "getDeclaredConstructor") => {
             let class_id = ctx.this();
-            let mut c_fields = crate::fast_hash::FastHashMap::default();
+            let mut c_fields = crate::hash::InternalMap::default();
             c_fields.insert("declaringClass".to_string(), class_id);
             c_fields.insert("modifiers".to_string(), 0x0001);
 
@@ -1129,7 +1129,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                                     data: ArrayData::Object(param_class_ids),
                                 });
 
-                                let mut c_fields = crate::fast_hash::FastHashMap::default();
+                                let mut c_fields = crate::hash::InternalMap::default();
                                 c_fields.insert("declaringClass".to_string(), class_id);
                                 c_fields.insert("modifiers".to_string(), m.access_flags);
                                 c_fields.insert("parameterTypes".to_string(), param_arr);
@@ -1154,7 +1154,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     data: ArrayData::Object(Vec::new()),
                 });
 
-                let mut c_fields = crate::fast_hash::FastHashMap::default();
+                let mut c_fields = crate::hash::InternalMap::default();
                 c_fields.insert("declaringClass".to_string(), class_id);
                 c_fields.insert("modifiers".to_string(), 0x0001);
                 c_fields.insert("parameterTypes".to_string(), empty_arr);
@@ -1215,7 +1215,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                                 data: ArrayData::Object(param_class_ids),
                             });
 
-                            let mut m_fields = crate::fast_hash::FastHashMap::default();
+                            let mut m_fields = crate::hash::InternalMap::default();
                             m_fields.insert("name".to_string(), name_id);
                             m_fields.insert("declaringClass".to_string(), class_id);
                             m_fields.insert("returnType".to_string(), ret_id);
@@ -1408,7 +1408,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/lang/ClassLoader", "getSystemClassLoader") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/ClassLoader;"),
-                fields: crate::fast_hash::FastHashMap::default().into(),
+                fields: crate::hash::InternalMap::default().into(),
             });
 
             Some(ctx.ok_val(id as u64))
@@ -1605,7 +1605,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 let (source_file, line_num) = ctx.vm.resolve_frame_location(f);
                 let file_str_id = ctx.vm.heap.alloc_string(&source_file);
                 let line_val = line_num.unwrap_or(0);
-                let mut fields = crate::fast_hash::FastHashMap::default();
+                let mut fields = crate::hash::InternalMap::default();
 
                 fields.insert("declaringClass".to_string(), cls_str_id);
                 fields.insert("methodName".to_string(), meth_str_id);
@@ -1893,7 +1893,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/lang/Runtime", "getRuntime") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/Runtime;"),
-                fields: crate::fast_hash::FastHashMap::default().into(),
+                fields: crate::hash::InternalMap::default().into(),
             });
 
             Some(ctx.ok_val(id as u64))
@@ -2058,7 +2058,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/ClassLoader;"),
-                fields: crate::fast_hash::FastHashMap::default().into(),
+                fields: crate::hash::InternalMap::default().into(),
             });
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {

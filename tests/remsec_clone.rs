@@ -8,12 +8,12 @@ use dalvikvm::vm::{intern_class_name, ArrayData, DalvikObject, NativeResource, V
 fn instance(vm: &mut Vm, class_desc: &str) -> u32 {
     vm.heap.alloc(DalvikObject::Instance {
         class_name: intern_class_name(class_desc),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     })
 }
 
 fn instance_with_field(vm: &mut Vm, class_desc: &str, field: &str, value: u32) -> u32 {
-    let mut fields = dalvikvm::fast_hash::FastHashMap::default();
+    let mut fields = dalvikvm::hash::InternalMap::default();
     fields.insert(field.to_string(), value);
     vm.heap.alloc(DalvikObject::Instance {
         class_name: intern_class_name(class_desc),

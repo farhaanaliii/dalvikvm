@@ -554,7 +554,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/Executors", "newSingleThreadExecutor") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/concurrent/ExecutorService;"),
-                fields: crate::fast_hash::FastHashMap::default().into(),
+                fields: crate::hash::InternalMap::default().into(),
             });
 
             Some(Ok(Some(id as u64)))
@@ -604,7 +604,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 0
             };
 
-            let mut fields = crate::fast_hash::FastHashMap::default();
+            let mut fields = crate::hash::InternalMap::default();
             fields.insert("result".to_string(), result);
             fields.insert("done".to_string(), 1);
 
@@ -633,7 +633,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             // queued and the not-commenced list is always empty.
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
-                fields: crate::fast_hash::FastHashMap::default().into(),
+                fields: crate::hash::InternalMap::default().into(),
             });
 
             Some(Ok(Some(id as u64)))
@@ -701,7 +701,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/concurrent/locks/Lock;"),
-                fields: crate::fast_hash::FastHashMap::default().into(),
+                fields: crate::hash::InternalMap::default().into(),
             });
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {

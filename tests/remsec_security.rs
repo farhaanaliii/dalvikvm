@@ -9,7 +9,7 @@ use dalvikvm::vm::{intern_class_name, ArrayData, DalvikObject, Vm};
 fn remsec_instance(vm: &mut Vm, class_desc: &str) -> u32 {
     vm.heap.alloc(DalvikObject::Instance {
         class_name: intern_class_name(class_desc),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     })
 }
 

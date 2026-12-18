@@ -101,10 +101,10 @@ fn remsec_dispatch_forged_declared_slots_len_cannot_panic() {
     let mut slots = dalvikvm::vm::DeclaredSlots::Inline { buf: [1, 2, 3, 4, 5, 6, 7], len: 255 };
 
     assert_eq!(slots.len(), 7);
-    assert_eq!(slots.get_fast(6), Some(7));
-    assert_eq!(slots.get_fast(100), None);
-    assert!(!slots.set_fast(100, 9));
-    assert_eq!(slots.get_wide_fast(0), Some(1 | (2u64 << 32)));
+    assert_eq!(slots.get_slot(6), Some(7));
+    assert_eq!(slots.get_slot(100), None);
+    assert!(!slots.set_slot(100, 9));
+    assert_eq!(slots.get_wide_slot(0), Some(1 | (2u64 << 32)));
 
     slots.resize(3, 0);
     assert_eq!(&slots[..], &[1, 2, 3]);

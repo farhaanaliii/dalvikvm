@@ -137,7 +137,7 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
                         Err(inner) => {
                             vm.class_init_failed.insert(desc.clone());
                             let cause_id = vm.caught_exception.unwrap_or(0);
-                            let mut fields = crate::fast_hash::FastHashMap::default();
+                            let mut fields = crate::hash::InternalMap::default();
                             if cause_id != 0 {
                                 fields.insert("cause".to_string(), cause_id);
                                 fields.insert("exception".to_string(), cause_id);
@@ -171,7 +171,7 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
 fn class_init_failed_error(vm: &mut Vm, desc: &str) -> String {
     let clean = clean_class_name(desc).replace('/', ".");
     let message = format!("Could not initialize class {}", clean);
-    let mut fields = crate::fast_hash::FastHashMap::default();
+    let mut fields = crate::hash::InternalMap::default();
     let msg_id = vm.heap.alloc_string(&message);
     fields.insert("detailMessage".to_string(), msg_id);
     let ex_id = vm.heap.alloc(DalvikObject::Instance {
@@ -187,7 +187,7 @@ fn class_init_failed_error(vm: &mut Vm, desc: &str) -> String {
 fn callback_key(class_id: u32, method_name: &str, signature: Option<&str>) -> u64 {
     use std::hash::Hasher;
 
-    let mut hasher = crate::fast_hash::FxHasher::default();
+    let mut hasher = crate::hash::InternalHasher::default();
     hasher.write_u32(class_id);
     hasher.write_usize(method_name.as_ptr() as usize);
     hasher.write_usize(method_name.len());
@@ -3782,7 +3782,7 @@ fn native_error_target(vm: &mut Vm, call: &TargetCall, err: String, record_befor
 
     let dex_name = format!("L{};", class_name.replace('.', "/"));
     let msg_id = vm.heap.alloc_string(msg);
-    let mut fields = crate::fast_hash::FastHashMap::default();
+    let mut fields = crate::hash::InternalMap::default();
     fields.insert("detailMessage".to_string(), msg_id);
     let ex_id = vm.alloc_instance(&dex_name, fields.into());
     if record_before_catch {
@@ -4282,7 +4282,7 @@ fn dispatch_invoke_miss(
         }
 
         let msg_id = vm.heap.alloc_string(&msg);
-        let mut fields = crate::fast_hash::FastHashMap::default();
+        let mut fields = crate::hash::InternalMap::default();
         fields.insert("detailMessage".to_string(), msg_id);
         let ex_id = vm.heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/lang/NullPointerException;"),
@@ -4364,7 +4364,7 @@ fn dispatch_invoke_miss(
         vm.profiler.method_invocations += 1;
     }
 
-    // Fast path: non-polymorphic calls (Static & Direct)
+    // Direct path: non-polymorphic calls (Static & Direct)
     if !is_polymorphic {
         if vm.profiling {
             vm.profiler.inline_cache_misses += 1;
@@ -4403,7 +4403,7 @@ fn dispatch_invoke_miss(
         return Err(format!("java.lang.NoSuchMethodError: Method not found: {}.{}\n{}", target_class, target_method, trace));
     }
 
-    // Fast path: polymorphic calls (Virtual & Interface)
+    // Hit path: polymorphic calls (Virtual & Interface)
     // SAFETY: actual_ptr points to target_class, a literal, the receiver heap class name, or actual_owned, all alive and unmutated since it was set; no dex code ran in between.
     let actual_class: &str = unsafe { &*actual_ptr };
     let actual_id = if actual_class_id != 0 { actual_class_id } else { crate::vm::intern_class_id(actual_class) };
@@ -4520,7 +4520,7 @@ fn throw_pending_oom(
 
 fn new_exception_id(vm: &mut Vm, ex_desc: &str, message: &str) -> u32 {
     let msg_id = vm.heap.alloc_string(message);
-    let mut fields = crate::fast_hash::FastHashMap::default();
+    let mut fields = crate::hash::InternalMap::default();
     fields.insert("detailMessage".to_string(), msg_id);
     vm.alloc_instance(ex_desc, fields.into())
 }

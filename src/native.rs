@@ -265,7 +265,7 @@ fn receiver_belongs_to(vm: &Vm, receiver_id: u32, clean_class: &str) -> bool {
 
     let key_hash = {
         use std::hash::Hasher;
-        let mut hasher = crate::fast_hash::FxHasher::default();
+        let mut hasher = crate::hash::InternalHasher::default();
         hasher.write(receiver_class.as_bytes());
         hasher.write_u8(0);
         hasher.write(clean_class.as_bytes());

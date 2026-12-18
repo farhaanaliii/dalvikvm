@@ -685,7 +685,7 @@ fn store_url_fields(vm: &mut Vm, this_id: u32, parsed: &ParsedUrl) {
 fn alloc_url(vm: &mut Vm, parsed: &ParsedUrl) -> u32 {
     let id = vm.heap.alloc(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name("Ljava/net/URL;"),
-        fields: crate::fast_hash::FastHashMap::default().into(),
+        fields: crate::hash::InternalMap::default().into(),
     });
     store_url_fields(vm, id, parsed);
     id
@@ -937,7 +937,7 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
             data: ArrayData::Byte(to_i8_vec(&bytes)),
         });
 
-        let mut stream_fields = crate::fast_hash::FastHashMap::default();
+        let mut stream_fields = crate::hash::InternalMap::default();
         stream_fields.insert("buf".to_string(), arr_id);
         stream_fields.insert("pos".to_string(), 0);
         stream_fields.insert("count".to_string(), len as u32);
@@ -1170,7 +1170,7 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
             data: ArrayData::Byte(to_i8_vec(&response.body)),
         });
 
-        let mut strm_fields = crate::fast_hash::FastHashMap::default();
+        let mut strm_fields = crate::hash::InternalMap::default();
         strm_fields.insert("buf".to_string(), body_arr);
         strm_fields.insert("pos".to_string(), 0);
         strm_fields.insert("count".to_string(), body_len as u32);
@@ -1253,7 +1253,7 @@ fn alloc_inet_address(vm: &mut Vm, host: &str, ip: IpAddr) -> u32 {
         data: ArrayData::Byte(raw_bytes),
     });
 
-    let mut fields = crate::fast_hash::FastHashMap::default();
+    let mut fields = crate::hash::InternalMap::default();
     fields.insert("hostName".to_string(), host_str_id);
     fields.insert("ip".to_string(), ip_str_id);
     fields.insert("address".to_string(), addr_arr_id);
@@ -1756,7 +1756,7 @@ fn uri_string_field(vm: &Vm, this_id: u32) -> String {
 
 fn alloc_uri(vm: &mut Vm, raw: &str) -> u32 {
     let str_id = vm.heap.alloc_string(raw);
-    let mut fields = crate::fast_hash::FastHashMap::default();
+    let mut fields = crate::hash::InternalMap::default();
     fields.insert("string".to_string(), str_id);
     vm.heap.alloc(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name("Ljava/net/URI;"),
@@ -1902,7 +1902,7 @@ fn form_decode(text: &str, charset: TextCharset) -> Result<String, String> {
 }
 
 fn alloc_inet_socket_address(vm: &mut Vm, host_id: u32, addr_id: u32, port: i32, unresolved: bool) -> u32 {
-    let mut fields = crate::fast_hash::FastHashMap::default();
+    let mut fields = crate::hash::InternalMap::default();
     fields.insert("host".to_string(), host_id);
     fields.insert("port".to_string(), port as u32);
     fields.insert("addr".to_string(), addr_id);
@@ -2964,7 +2964,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => String::new(),
             };
 
-            let mut conn_fields = crate::fast_hash::FastHashMap::default();
+            let mut conn_fields = crate::hash::InternalMap::default();
             conn_fields.insert("url".to_string(), this_id);
             conn_fields.insert("connected".to_string(), 0);
             conn_fields.insert("doInput".to_string(), 1);
@@ -2993,7 +2993,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/net/URL", "openStream") => {
             let this_id = ctx.this();
-            let mut conn_fields = crate::fast_hash::FastHashMap::default();
+            let mut conn_fields = crate::hash::InternalMap::default();
             conn_fields.insert("url".to_string(), this_id);
             conn_fields.insert("connected".to_string(), 0);
             conn_fields.insert("doInput".to_string(), 1);
@@ -3172,7 +3172,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let out_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/io/ByteArrayOutputStream;"),
-                fields: crate::fast_hash::FastHashMap::default().into(),
+                fields: crate::hash::InternalMap::default().into(),
             });
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -3741,7 +3741,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 map.insert(s_handle, (vm_key(ctx.vm), Arc::new(Mutex::new(stream))));
             }
 
-            let mut sf = crate::fast_hash::FastHashMap::default();
+            let mut sf = crate::hash::InternalMap::default();
             sf.insert("handle".to_string(), s_handle);
             sf.insert("connected".to_string(), 1);
             sf.insert("bound".to_string(), 1);
@@ -3998,7 +3998,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             let handle = field_u32(ctx.vm, this_id, "handle");
-            let mut strm_fields = crate::fast_hash::FastHashMap::default();
+            let mut strm_fields = crate::hash::InternalMap::default();
             strm_fields.insert("socket".to_string(), this_id);
             strm_fields.insert("socket_handle".to_string(), handle);
             strm_fields.insert("closed".to_string(), 0);
@@ -4305,7 +4305,7 @@ mod tests {
     fn instance(vm: &mut Vm, class: &str) -> u32 {
         vm.heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name(class),
-            fields: crate::fast_hash::FastHashMap::default().into(),
+            fields: crate::hash::InternalMap::default().into(),
         })
     }
 

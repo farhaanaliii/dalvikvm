@@ -30,7 +30,7 @@ fn store_bigint(vm: &mut Vm, this_id: u32, bi: &BigInt) {
 
 fn alloc_bigint(vm: &mut Vm, bi: &BigInt) -> u32 {
     let arr_id = alloc_byte_array(vm, &bi.to_signed_bytes_be());
-    let mut fields = crate::fast_hash::FastHashMap::default();
+    let mut fields = crate::hash::InternalMap::default();
     fields.insert("bytes".to_string(), arr_id);
     vm.heap.alloc(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name("Ljava/math/BigInteger;"),
@@ -598,7 +598,7 @@ fn store_bigdecimal(vm: &mut Vm, this_id: u32, unscaled: &BigInt, scale: i32) {
 
 fn alloc_bigdecimal(vm: &mut Vm, unscaled: &BigInt, scale: i32) -> u32 {
     let arr_id = alloc_byte_array(vm, &unscaled.to_signed_bytes_be());
-    let mut fields = crate::fast_hash::FastHashMap::default();
+    let mut fields = crate::hash::InternalMap::default();
     fields.insert("unscaled_bytes".to_string(), arr_id);
     fields.insert("scale".to_string(), scale as u32);
     vm.heap.alloc(DalvikObject::Instance {

@@ -51,7 +51,7 @@ fn test_exception_formatting_with_cause_chain() {
     vm.update_top_pc(12);
 
     let cause_msg = vm.heap.alloc_string("file not found");
-    let mut cause_fields = dalvikvm::fast_hash::FastHashMap::default();
+    let mut cause_fields = dalvikvm::hash::InternalMap::default();
     cause_fields.insert("detailMessage".to_string(), cause_msg);
     let cause_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/io/FileNotFoundException;"),
@@ -66,7 +66,7 @@ fn test_exception_formatting_with_cause_chain() {
     vm.update_top_pc(88);
 
     let outer_msg = vm.heap.alloc_string("failed to sign");
-    let mut outer_fields = dalvikvm::fast_hash::FastHashMap::default();
+    let mut outer_fields = dalvikvm::hash::InternalMap::default();
     outer_fields.insert("detailMessage".to_string(), outer_msg);
     outer_fields.insert("cause".to_string(), cause_id);
     let outer_id = vm.heap.alloc(DalvikObject::Instance {
@@ -345,7 +345,7 @@ fn vmsec_intern_pool_counted_against_heap() {
 fn vmsec_live_thread_rooted_and_dropped_file_closed() {
     let mut vm = Vm::new();
     let target = vm.heap.alloc_string("vmsec-target");
-    let mut fields = dalvikvm::fast_hash::FastHashMap::default();
+    let mut fields = dalvikvm::hash::InternalMap::default();
     fields.insert("target".to_string(), target);
     fields.insert("started".to_string(), 1);
     fields.insert("alive".to_string(), 1);
@@ -403,7 +403,7 @@ fn vmsec_zip_cache_capped() {
 fn vmsec_string_value_cycle_terminates() {
     let mut vm = Vm::new();
     let make = |vm: &mut Vm| {
-        let mut fields = dalvikvm::fast_hash::FastHashMap::default();
+        let mut fields = dalvikvm::hash::InternalMap::default();
         fields.insert("value".to_string(), 0);
         vm.heap.alloc(DalvikObject::Instance {
             class_name: dalvikvm::vm::intern_class_name("Ljava/lang/String;"),

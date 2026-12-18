@@ -1,18 +1,18 @@
 use std::hash::{BuildHasherDefault, Hasher};
 
 #[derive(Default)]
-pub struct FxHasher {
+pub struct InternalHasher {
     hash: usize,
 }
 
-impl FxHasher {
+impl InternalHasher {
     #[inline(always)]
     fn add(&mut self, value: usize) {
         self.hash = (self.hash.rotate_left(5) ^ value).wrapping_mul(0x517cc1b727220a95);
     }
 }
 
-impl Hasher for FxHasher {
+impl Hasher for InternalHasher {
     #[inline(always)]
     fn finish(&self) -> u64 {
         self.hash as u64
@@ -56,7 +56,7 @@ impl Hasher for FxHasher {
     }
 }
 
-pub type FxBuildHasher = BuildHasherDefault<FxHasher>;
+pub type InternalBuildHasher = BuildHasherDefault<InternalHasher>;
 
-pub type FastHashMap<K, V> = std::collections::HashMap<K, V, FxBuildHasher>;
-pub type FastHashSet<T> = std::collections::HashSet<T, FxBuildHasher>;
+pub type InternalMap<K, V> = std::collections::HashMap<K, V, InternalBuildHasher>;
+pub type InternalSet<T> = std::collections::HashSet<T, InternalBuildHasher>;

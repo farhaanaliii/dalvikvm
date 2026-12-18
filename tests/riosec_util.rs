@@ -4,7 +4,7 @@ use dalvikvm::vm::{ArrayData, DalvikObject, Vm};
 fn instance(vm: &mut Vm, class_name: &str) -> u32 {
     vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name(class_name),
-        fields: dalvikvm::fast_hash::FastHashMap::default().into(),
+        fields: dalvikvm::hash::InternalMap::default().into(),
     })
 }
 

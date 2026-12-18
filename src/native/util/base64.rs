@@ -18,7 +18,7 @@ fn codec_flags(ctx: &NativeContext) -> (bool, bool, bool) {
 }
 
 fn make_codec(ctx: &mut NativeContext, class_name: &str, url: u32, pad: u32, mime: u32) -> u32 {
-    let mut fields = crate::fast_hash::FastHashMap::default();
+    let mut fields = crate::hash::InternalMap::default();
     fields.insert("url".to_string(), url);
     fields.insert("pad".to_string(), pad);
     fields.insert("mime".to_string(), mime);
@@ -154,7 +154,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/logging/Logger", "getLogger") => {
-            let mut fields = crate::fast_hash::FastHashMap::default();
+            let mut fields = crate::hash::InternalMap::default();
             fields.insert("name".to_string(), ctx.this());
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/logging/Logger;"),

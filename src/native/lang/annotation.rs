@@ -39,7 +39,7 @@ pub fn instantiate_annotation(vm: &mut Vm, ann: &EncodedAnnotation) -> u32 {
 
     let cls_id = vm.get_or_create_class_object(&cls_desc);
 
-    let mut fields = crate::fast_hash::FastHashMap::default();
+    let mut fields = crate::hash::InternalMap::default();
     fields.insert("_is_annotation".to_string(), 1);
     fields.insert("_ann_class".to_string(), cls_id);
 
