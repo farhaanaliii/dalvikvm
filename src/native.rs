@@ -436,19 +436,57 @@ fn direct_receiver_matches(vm: &Vm, clean_class: &str, is_static: bool, args: &[
         return true;
     }
 
-    // Object identity methods and collection interface size queries
-    // have one general body for every receiver; virtual resolution
-    // already routed overriding dex/native methods elsewhere.
-    if clean_class == "java/lang/Object" {
-        return true;
-    }
-
+    // Interface callsites reach native-backed receivers whose class
+    // is a concrete JDK collection or iterator. Dex subclasses are
+    // excluded by class name, so an overriding dex size, isEmpty,
+    // hasNext or next keeps its own dispatch. Object callsites stay
+    // exact-only: a subclass equals or hashCode override must win.
     if matches!(clean_class, "java/util/Iterator" | "java/util/ListIterator") {
-        return matches!(vm.heap.get(receiver_id), Some(DalvikObject::Instance { fields, .. }) if fields.iterator_state().0.is_some() || fields.iterator_state().1 != 0);
+        return match vm.heap.get(receiver_id) {
+            Some(DalvikObject::Instance { class_name, fields, .. }) => {
+                matches!(common::clean_class_name(class_name), "java/util/Iterator" | "java/util/ListIterator")
+                    && (fields.iterator_state().0.is_some() || fields.iterator_state().1 != 0)
+            }
+            _ => false,
+        };
     }
 
     if matches!(clean_class, "java/util/Collection" | "java/util/Set" | "java/util/List" | "java/util/Queue" | "java/util/Deque" | "java/util/Map" | "java/lang/Iterable") {
-        return matches!(vm.heap.get(receiver_id), Some(DalvikObject::Instance { fields, .. }) if fields.coll.is_some() || fields.view_target().is_some());
+        return match vm.heap.get(receiver_id) {
+            Some(DalvikObject::Instance { class_name, fields, .. }) => {
+                matches!(
+                    common::clean_class_name(class_name),
+                    "java/util/ArrayList"
+                        | "java/util/LinkedList"
+                        | "java/util/HashSet"
+                        | "java/util/LinkedHashSet"
+                        | "java/util/TreeSet"
+                        | "java/util/ArrayDeque"
+                        | "java/util/HashMap"
+                        | "java/util/LinkedHashMap"
+                        | "java/util/TreeMap"
+                        | "java/util/IdentityHashMap"
+                        | "java/util/concurrent/ConcurrentHashMap"
+                        | "java/util/concurrent/ConcurrentSkipListSet"
+                        | "java/util/concurrent/ConcurrentSkipListMap"
+                        | "java/util/Collections$EmptyList"
+                        | "java/util/Collections$EmptySet"
+                        | "java/util/Collections$EmptyMap"
+                        | "java/util/Collections$SingletonList"
+                        | "java/util/Collections$SingletonSet"
+                        | "java/util/Collections$SingletonMap"
+                        | "java/util/Collections$UnmodifiableList"
+                        | "java/util/Collections$UnmodifiableSet"
+                        | "java/util/Collections$UnmodifiableMap"
+                        | "java/util/Collections$UnmodifiableCollection"
+                        | "java/util/Collections$SynchronizedList"
+                        | "java/util/Collections$SynchronizedSet"
+                        | "java/util/Collections$SynchronizedMap"
+                        | "java/util/Collections$SynchronizedCollection"
+                ) && (fields.coll.is_some() || fields.view_target().is_some())
+            }
+            _ => false,
+        };
     }
 
     match vm.heap.get(receiver_id) {
