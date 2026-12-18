@@ -262,3 +262,8 @@ fn concurrent_key_set_behavior() {
 fn input_stream_read_all_bytes_behavior() {
     check("InputStreamReadAllBytesBehavior");
 }
+
+#[test]
+fn system_line_separator_behavior() {
+    check("SystemLineSeparatorBehavior");
+}

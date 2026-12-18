@@ -1781,6 +1781,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_val(obj as u64))
         }
 
+        ("java/lang/System", "lineSeparator") => {
+            let sep = ctx.vm.properties["line.separator"].clone();
+            let id = ctx.vm.heap.alloc_string(&sep);
+            Some(ctx.ok_val(id as u64))
+        }
+
         ("java/lang/System", "getProperty") => {
             let key_id = ctx.arg(0);
             let key = ctx.vm.heap.get_string(key_id).unwrap_or("").to_string();
