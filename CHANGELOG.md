@@ -10,9 +10,8 @@
 - List hash prefix caching keeps per-length prefix hashes, so
   append, truncate-last, and edits near the tail reuse the cached
   prefix before the edited index.
-- Heuristic object hashing caps primitive array folds at 64 elements
-  plus length, matching the existing object array cap, and reuses
-  cached string hashes instead of recomputing them.
+- Heuristic object hashing reuses cached string hashes instead of
+  recomputing them.
 - List hash caching no longer snapshots and compares the whole prefix
   on every miss. A prefix version tracks append-only growth, so hashing
   a growing list only folds the appended tail.
