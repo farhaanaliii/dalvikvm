@@ -1611,14 +1611,17 @@ fn keyset_sync_rebuild(vm: &mut Vm, this_id: u32) {
 }
 
 fn keyset_sync_from_map(vm: &mut Vm, this_id: u32) {
-    let Some(map_id) = keyset_backing_map(vm, this_id) else {
-        return;
-    };
+    if let Some(map_id) = keyset_backing_map(vm, this_id) {
+        keyset_sync_from_backing(vm, this_id, map_id);
+    }
+}
 
-    vm.ensure_map(map_id);
+fn keyset_sync_from_backing(vm: &mut Vm, this_id: u32, map_id: u32) {
     if view_stamp_matches(vm, this_id, map_id) {
         return;
     }
+
+    vm.ensure_map(map_id);
 
     let keys = vm.heap.coll(map_id).map(|coll| coll.keys.clone()).unwrap_or_default();
     if vm.heap.coll(this_id).map_or(false, |coll| same_id_set(&coll.elems, &keys)) {
@@ -1636,18 +1639,32 @@ fn keyset_sync_from_map(vm: &mut Vm, this_id: u32) {
 }
 
 fn map_view_sync(vm: &mut Vm, this_id: u32) {
-    let (map_id, kind) = match vm.heap.get(this_id) {
+    let map_id = match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) if !fields.extra.is_empty() => {
             let map_id = fields.get("map_id").copied().unwrap_or(0);
             if map_id == 0 {
                 return;
             }
+            map_id
+        }
+        _ => return,
+    };
+
+    // A matching stamp already proves a native backing map whose
+    // contents the view agrees with, so the view-kind flags, the
+    // dex-receiver check and ensure_map are only needed on change.
+    if view_stamp_matches(vm, this_id, map_id) {
+        return;
+    }
+
+    let kind = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => {
             if fields.get("_values_view").copied().unwrap_or(0) != 0 {
-                (map_id, 0)
+                0
             } else if fields.get("_keyset_view").copied().unwrap_or(0) != 0 {
-                (map_id, 1)
+                1
             } else if fields.get("_entryset_view").copied().unwrap_or(0) != 0 {
-                (map_id, 2)
+                2
             } else {
                 return;
             }
@@ -1726,10 +1743,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
     if matches!(ctx.method, "contains" | "size" | "isEmpty" | "iterator" | "toArray" | "containsAll" | "forEach" | "stream" | "spliterator" | "equals" | "hashCode" | "toString" | "add" | "addAll" | "clear" | "remove" | "removeAll" | "retainAll" | "removeIf") {
         let this_id = ctx.raw_this();
-        if keyset_backing_map(ctx.vm, this_id).is_some() {
-            keyset_sync_from_map(ctx.vm, this_id);
+        match keyset_backing_map(ctx.vm, this_id) {
+            Some(map_id) => keyset_sync_from_backing(ctx.vm, this_id, map_id),
+            None => map_view_sync(ctx.vm, this_id),
         }
-        map_view_sync(ctx.vm, this_id);
     }
 
     let (class, may_view) = match ctx.class {
