@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `java.util.Locale` and `ResourceBundle` handler arms (10 arms, 114 lines) moved out of the giant `java.util` invoke match into a cold helper (`locale_invoke`). No body changed.
+
 - `java.util.Calendar`, `GregorianCalendar`, `Date`, and `TimeZone` handler arms (26 arms, 544 lines) moved out of the giant `java.util` invoke match into a cold helper (`calendar_invoke`), so the hot match carries one dispatch arm. No body changed; unknown methods still fall through to `None`.
 
 - More general direct-dispatch shortcuts: `Integer`
