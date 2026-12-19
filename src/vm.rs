@@ -43,35 +43,6 @@ impl ArrayData {
         self.len() == 0
     }
 
-    #[inline(always)]
-    pub fn get_u32(&self, idx: usize) -> Option<u32> {
-        match self {
-            ArrayData::Boolean(v) => v.get(idx).map(|&x| x as u32),
-            ArrayData::Byte(v) => v.get(idx).map(|&x| x as i32 as u32),
-            ArrayData::Char(v) => v.get(idx).map(|&x| x as u32),
-            ArrayData::Short(v) => v.get(idx).map(|&x| x as i32 as u32),
-            ArrayData::Int(v) => v.get(idx).map(|&x| x as u32),
-            ArrayData::Float(v) => v.get(idx).map(|&x| x.to_bits()),
-            ArrayData::Object(v) => v.get(idx).copied(),
-            ArrayData::Long(v) => v.get(idx).map(|_| 0),
-            ArrayData::Double(v) => v.get(idx).map(|_| 0),
-        }
-    }
-
-    #[inline(always)]
-    pub fn get_u64(&self, idx: usize) -> Option<u64> {
-        match self {
-            ArrayData::Long(v) => v.get(idx).map(|&x| x as u64),
-            ArrayData::Double(v) => v.get(idx).map(|&x| x.to_bits()),
-            ArrayData::Boolean(v) => v.get(idx).map(|_| 0),
-            ArrayData::Byte(v) => v.get(idx).map(|_| 0),
-            ArrayData::Char(v) => v.get(idx).map(|_| 0),
-            ArrayData::Short(v) => v.get(idx).map(|_| 0),
-            ArrayData::Int(v) => v.get(idx).map(|_| 0),
-            ArrayData::Float(v) => v.get(idx).map(|_| 0),
-            ArrayData::Object(v) => v.get(idx).map(|_| 0),
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -981,14 +952,6 @@ impl InstanceFields {
         self.coll.as_deref()
     }
 
-    pub fn extra_fields(&self) -> &ExtraFields {
-        &self.extra
-    }
-
-    #[inline(always)]
-    pub fn get_declared(&self, slot: usize) -> Option<u32> {
-        self.declared.get_slot(slot)
-    }
 
     #[inline(always)]
     pub fn set_declared(&mut self, slot: usize, val: u32) {
@@ -1496,16 +1459,6 @@ impl InstanceFields {
         self.extra.retain(f);
     }
 
-    pub fn clear_coll_pairs(&mut self) {
-        if let Some(coll) = &mut self.coll {
-            coll.bump_version();
-            coll.keys.clear();
-            coll.vals.clear();
-            coll.buckets.clear();
-            coll.entry_hashes.clear();
-            coll.hashes_dirty = false;
-        }
-    }
 
     #[inline(always)]
     pub fn slot_value(&self, slot: Option<u32>, name: &str) -> Option<u32> {
@@ -2262,11 +2215,6 @@ impl Heap {
     }
 
     #[inline(always)]
-    pub fn init_slots(&mut self, id: ObjectId, num_slots: usize) {
-        if let Some(DalvikObject::Instance { fields, .. }) = self.get_mut(id) {
-            fields.init_declared(num_slots);
-        }
-    }
 
     pub fn coll(&self, id: ObjectId) -> Option<&CollState> {
         match self.get(id) {
@@ -2351,23 +2299,7 @@ impl Heap {
         self.alloc(DalvikObject::Instance { class_name: intern_class_name(class_name), fields })
     }
 
-    pub fn alloc_set(&mut self, class_name: &str, elems: &[u32]) -> ObjectId {
-        let mut fields = InstanceFields::default();
-        fields.coll = Some(Box::new(CollState { kind: CollKind::Set, elems: elems.to_vec(), ..CollState::default() }));
-        self.alloc(DalvikObject::Instance { class_name: intern_class_name(class_name), fields })
-    }
 
-    pub fn alloc_map(&mut self, class_name: &str, pairs: &[(u32, u32)]) -> ObjectId {
-        let mut fields = InstanceFields::default();
-        fields.coll = Some(Box::new(CollState {
-            kind: CollKind::Map,
-            keys: pairs.iter().map(|&(k, _)| k).collect(),
-            vals: pairs.iter().map(|&(_, v)| v).collect(),
-            ..CollState::default()
-        }));
-
-        self.alloc(DalvikObject::Instance { class_name: intern_class_name(class_name), fields })
-    }
 
     pub fn alloc_string(&mut self, s: &str) -> ObjectId {
         let meta = Self::string_meta_value(s);
@@ -2923,9 +2855,6 @@ impl CollState {
         None
     }
 
-    pub fn map_get_state(&self, vm: &mut Vm, key: u32) -> Option<u32> {
-        self.map_get_index(vm, key).map(|idx| self.vals[idx])
-    }
 
     pub fn map_find_index(&mut self, vm: &mut Vm, key: u32) -> Option<usize> {
         if self.sorted {
@@ -3013,33 +2942,6 @@ impl CollState {
         }
     }
 
-    pub fn map_append_exact(&mut self, vm: &mut Vm, key: u32, val: u32) {
-        if self.sorted {
-            if let Some(idx) = self.map_sorted_index(vm, key) {
-                if self.vals[idx] != val {
-                    self.bump_version();
-                    self.vals[idx] = val;
-                }
-                return;
-            }
-
-            self.map_insert_new(vm, key, val);
-            return;
-        }
-
-        self.bump_version();
-        let idx = self.keys.len();
-        let synced = self.hashes_synced(idx);
-        let hash = self.map_hash_key(vm, key);
-        self.keys.push(key);
-        self.vals.push(val);
-        if synced {
-            self.bucket_push(hash, idx);
-            self.entry_hashes.push(hash);
-        } else if !self.hashes_dirty {
-            self.entry_hashes.clear();
-        }
-    }
 
     pub fn map_put_if_absent_state(&mut self, vm: &mut Vm, key: u32, val: u32) -> (Option<u32>, Option<usize>) {
         if self.sorted {
@@ -3234,9 +3136,6 @@ impl CollState {
         None
     }
 
-    pub fn set_contains_state(&self, vm: &mut Vm, elem: u32) -> bool {
-        self.set_get_index(vm, elem).is_some()
-    }
 
     pub fn set_find_index(&mut self, vm: &mut Vm, elem: u32) -> Option<usize> {
         if self.sorted {
@@ -4668,13 +4567,6 @@ impl Vm {
         held
     }
 
-    pub fn reacquire_monitors(&mut self, held: Vec<(ObjectId, u32)>) {
-        for (id, count) in held {
-            for _ in 0..count {
-                self.monitor_enter(id);
-            }
-        }
-    }
 
     pub fn current_thread_object(&mut self) -> ObjectId {
         let id = crate::threading::current_thread();
@@ -8064,24 +7956,6 @@ crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u
     }
 
 
-    pub fn get_class_instance_field_count(&mut self, class_name: &str) -> usize {
-        let desc = if class_name.starts_with('L') && class_name.ends_with(';') {
-            std::borrow::Cow::Borrowed(class_name)
-        } else {
-            let clean = clean_class_name(class_name);
-            std::borrow::Cow::Owned(format!("L{};", clean.replace('.', "/")))
-        };
-
-        if let Some(&count) = self.class_instance_field_counts.get(desc.as_ref()) {
-            return count;
-        }
-
-        self.compute_class_field_layout(desc.as_ref());
-        self.class_instance_field_counts
-            .get(desc.as_ref())
-            .copied()
-            .unwrap_or(0)
-    }
 
     fn compute_class_field_layout(&mut self, class_name: &str) {
         if self.class_field_layouts.contains_key(class_name) {
