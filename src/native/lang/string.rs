@@ -1016,12 +1016,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(this_id as u64))
         }
 
-        ("java/lang/StringBuilder", "length") | ("java/lang/StringBuffer", "length") => {
-            let this_id = ctx.arg(0);
-            let len = builder_units(ctx, this_id).len();
-
-            Some(ctx.ok_val(len as u64))
-        }
+        ("java/lang/StringBuilder", "length") | ("java/lang/StringBuffer", "length") => Some(string_builder_length(ctx.vm, ctx.args)),
 
         ("java/lang/StringBuilder", "isEmpty") | ("java/lang/StringBuffer", "isEmpty") => {
             let this_id = ctx.arg(0);
@@ -1178,13 +1173,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(capacity as u64))
         }
 
-        ("java/lang/StringBuilder", "toString") | ("java/lang/StringBuffer", "toString") => {
-            let this_id = ctx.arg(0);
-            let text = builder_string(ctx, this_id);
-            let result_id = ctx.vm.heap.alloc_string_owned(text);
-
-            Some(ctx.ok_val(result_id as u64))
-        }
+        ("java/lang/StringBuilder", "toString") | ("java/lang/StringBuffer", "toString") => Some(string_builder_to_string(ctx.vm, ctx.args)),
 
         ("java/lang/StringBuilder", "appendCodePoint") | ("java/lang/StringBuffer", "appendCodePoint") => {
             let this_id = ctx.arg(0);
@@ -1699,10 +1688,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/String", "toString") => {
-            let this_id = ctx.this();
-            Some(ctx.ok_val(this_id as u64))
-        }
+        ("java/lang/String", "toString") => Some(string_to_string(ctx.vm, ctx.args)),
 
         ("java/lang/String", "intern") => {
             // Interned strings are GC roots for the life of the Vm, so
@@ -1811,82 +1797,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/lang/String", "length") => {
-            let this_id = ctx.arg(0);
-            let len = ctx.vm.heap.get_string(this_id).map(|s| s.encode_utf16().count()).unwrap_or(0);
+        ("java/lang/String", "length") => Some(string_length(ctx.vm, ctx.args)),
 
-            Some(ctx.ok_val(len as u64))
-        }
+        ("java/lang/String", "charAt") => Some(string_char_at(ctx.vm, ctx.args)),
 
-        ("java/lang/String", "charAt") => {
-            let this_id = ctx.arg(0);
-            let idx = ctx.arg(1) as i32;
-            let units: Vec<u16> = ctx.vm.heap.get_string(this_id).map(|s| s.encode_utf16().collect()).unwrap_or_default();
+        ("java/lang/String", "codePointAt") => Some(string_code_point_at(ctx.vm, ctx.args)),
 
-            if idx < 0 || idx as usize >= units.len() {
-                return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx)));
-            }
+        ("java/lang/String", "equals") => Some(string_equals(ctx.vm, ctx.args)),
 
-            Some(ctx.ok_val(units[idx as usize] as u64))
-        }
+        ("java/lang/String", "hashCode") => Some(string_hash_code(ctx.vm, ctx.args)),
 
-        ("java/lang/String", "codePointAt") => {
-            let this_id = ctx.arg(0);
-            let idx = ctx.arg(1) as i32;
-            let units: Vec<u16> = ctx.vm.heap.get_string(this_id).map(|s| s.encode_utf16().collect()).unwrap_or_default();
-
-            if idx < 0 || idx as usize >= units.len() {
-                return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx)));
-            }
-            let first = units[idx as usize];
-            if (0xD800..0xDC00).contains(&first) && idx as usize + 1 < units.len() && (0xDC00..0xE000).contains(&units[idx as usize + 1]) {
-                let cp = 0x10000 + (((first as u32 - 0xD800) << 10) | (units[idx as usize + 1] as u32 - 0xDC00));
-                return Some(ctx.ok_val(cp as u64));
-            }
-
-            Some(ctx.ok_val(first as u64))
-        }
-
-        ("java/lang/String", "equals") => {
-            let a_id = ctx.arg(0);
-            let b_id = ctx.arg(1);
-            let eq = match (ctx.vm.heap.get_string(a_id), ctx.vm.heap.get_string(b_id)) {
-                (Some(a), Some(b)) => a == b,
-                _ => false,
-            };
-
-            Some(ctx.ok_bool(eq))
-        }
-
-        ("java/lang/String", "hashCode") => {
-            let this_id = ctx.arg(0);
-            let h = match ctx.vm.heap.get_string(this_id) {
-                Some(s) => {
-                    let mut hash: i32 = 0;
-
-                    for ch in s.encode_utf16() {
-                        hash = hash.wrapping_mul(31).wrapping_add(ch as i32);
-                    }
-
-                    hash as u32
-                }
-
-                None => 0,
-            };
-
-            Some(ctx.ok_val(h as u64))
-        }
-
-        ("java/lang/String", "isEmpty") => {
-            let this_id = ctx.arg(0);
-            let empty = ctx
-                .vm
-                .heap
-                .get_string(this_id)
-                .map(|s| s.is_empty())
-                .unwrap_or(true);
-            Some(ctx.ok_bool(empty))
-        }
+        ("java/lang/String", "isEmpty") => Some(string_is_empty(ctx.vm, ctx.args)),
 
         ("java/lang/String", "startsWith") => Some(string_starts_with(ctx.vm, ctx.args)),
 
@@ -1933,47 +1854,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(matches))
         }
 
-        ("java/lang/String", "endsWith") => {
-            let this_id = ctx.arg(0);
-            let suffix_id = ctx.arg(1);
-            let matches = match (
-                ctx.vm.heap.get_string(this_id),
-                ctx.vm.heap.get_string(suffix_id),
-            ) {
-                (Some(s), Some(suf)) => s.ends_with(suf),
-                _ => false,
-            };
+        ("java/lang/String", "endsWith") => Some(string_ends_with(ctx.vm, ctx.args)),
 
-            Some(ctx.ok_bool(matches))
-        }
-
-        ("java/lang/String", "substring") => {
-            let this_id = ctx.arg(0);
-            let start = ctx.arg(1) as i32;
-            let src = ctx.vm.heap.get_string(this_id).unwrap_or("");
-
-            if src.is_ascii() {
-                let len = src.len() as i32;
-                let end = if ctx.args.len() > 2 { ctx.arg(2) as i32 } else { len };
-                if start < 0 || end > len || start > end {
-                    return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: begin {}, end {}, length {}", start, end, len)));
-                }
-                let sub = src[start as usize..end as usize].to_string();
-                let id = ctx.vm.heap.alloc_string_owned(sub);
-
-                return Some(ctx.ok_val(id as u64));
-            }
-
-            let units: Vec<u16> = src.encode_utf16().collect();
-            let end = if ctx.args.len() > 2 { ctx.arg(2) as i32 } else { units.len() as i32 };
-            if start < 0 || end > units.len() as i32 || start > end {
-                return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: begin {}, end {}, length {}", start, end, units.len())));
-            }
-            let sub = String::from_utf16_lossy(&units[start as usize..end as usize]);
-            let id = ctx.vm.heap.alloc_string_owned(sub);
-
-            Some(ctx.ok_val(id as u64))
-        }
+        ("java/lang/String", "substring") => Some(string_substring(ctx.vm, ctx.args)),
 
         ("java/lang/String", "getBytes") => {
             let this_id = ctx.arg(0);
@@ -2204,18 +2087,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(s.contains(target)))
         }
 
-        ("java/lang/String", "equalsIgnoreCase") => {
-            let a_id = ctx.arg(0);
-            let b_id = ctx.arg(1);
-            let eq = match (ctx.vm.heap.get_string(a_id), ctx.vm.heap.get_string(b_id)) {
-                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-                _ => false,
-            };
+        ("java/lang/String", "equalsIgnoreCase") => Some(string_equals_ignore_case(ctx.vm, ctx.args)),
 
-            Some(ctx.ok_bool(eq))
+        ("java/lang/String", "compareTo") => {
+            if ctx.arg(1) == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            Some(string_compare_to(ctx.vm, ctx.args))
         }
 
-        ("java/lang/String", "compareTo") | ("java/lang/String", "compareToIgnoreCase") => {
+        ("java/lang/String", "compareToIgnoreCase") => {
             let a_id = ctx.arg(0);
             let b_id = ctx.arg(1);
             if b_id == 0 {
@@ -2224,14 +2106,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let cmp = match (ctx.vm.heap.get_string(a_id), ctx.vm.heap.get_string(b_id)) {
                 (Some(a), Some(b)) => {
-                    let ignore_case = ctx.method == "compareToIgnoreCase";
                     let mut a_units = a.encode_utf16();
                     let mut b_units = b.encode_utf16();
                     let mut result = 0i32;
                     loop {
                         match (a_units.next(), b_units.next()) {
                             (Some(mut x), Some(mut y)) => {
-                                if x != y && ignore_case {
+                                if x != y {
                                     x = char::from_u32(x as u32).map(|c| c.to_uppercase().next().unwrap_or(c) as u16).unwrap_or(x);
                                     y = char::from_u32(y as u32).map(|c| c.to_uppercase().next().unwrap_or(c) as u16).unwrap_or(y);
                                     if x != y {
@@ -2567,8 +2448,8 @@ pub(crate) fn string_compare_to(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>
                     match (ai.next(), bi.next()) {
                         (Some(x), Some(y)) if x == y => continue,
                         (Some(x), Some(y)) => { result = x as i32 - y as i32; break; }
-                        (Some(_), None) => { result = 1; break; }
-                        (None, Some(_)) => { result = -1; break; }
+                        (Some(_), None) => { result = 1 + ai.count() as i32; break; }
+                        (None, Some(_)) => { result = -1 - bi.count() as i32; break; }
                         (None, None) => break,
                     }
                 }
