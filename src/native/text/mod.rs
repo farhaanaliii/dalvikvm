@@ -1829,7 +1829,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_void())
         }
 
-        ("java/text/SimpleDateFormat", "<init>") | ("java/text/DateFormat", "<init>") => {
+        ("java/text/SimpleDateFormat", "<init>") | ("java/text/DateFormat", "<init>") | ("java/text/DecimalFormat", "<init>") => {
             let this_id = ctx.this();
             if ctx.args.len() > 1 {
                 let p = ctx.arg(1);
@@ -1872,18 +1872,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             set_field(ctx.vm, this_id, "tz_offset", off);
             set_field(ctx.vm, this_id, "tz_id", zsid);
-            Some(ctx.ok_void())
-        }
-
-        ("java/text/DecimalFormat", "<init>") => {
-            let this_id = ctx.this();
-            if ctx.args.len() > 1 {
-                let p = ctx.arg(1);
-                if ctx.vm.heap.get_string(p).is_some() {
-                    set_field(ctx.vm, this_id, "pattern", p);
-                }
-            }
-
             Some(ctx.ok_void())
         }
 

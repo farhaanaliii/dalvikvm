@@ -2313,7 +2313,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/net/InetSocketAddress", "getPort") => {
+        ("java/net/InetSocketAddress", "getPort") | ("java/net/Socket", "getPort") => {
             let this_id = ctx.this();
             let pt = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("port").copied().unwrap_or(0),
@@ -4025,16 +4025,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             Some(ctx.ok_bool(bound))
-        }
-
-        ("java/net/Socket", "getPort") => {
-            let this_id = ctx.this();
-            let pt = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("port").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(pt as u64))
         }
 
         ("java/net/Socket", "getLocalPort") => {

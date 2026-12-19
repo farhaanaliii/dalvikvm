@@ -1718,11 +1718,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_void())
         }
 
-        ("java/lang/Enum", "ordinal") => Some(enum_ordinal(ctx.vm, ctx.args)),
+        ("java/lang/Enum", "ordinal") | ("javax/lang/model/SourceVersion", "ordinal") => Some(enum_ordinal(ctx.vm, ctx.args)),
 
-        ("java/lang/Enum", "name") | ("java/lang/Enum", "toString") => Some(enum_name(ctx.vm, ctx.args)),
+        ("java/lang/Enum", "name") | ("java/lang/Enum", "toString") | ("javax/lang/model/SourceVersion", "name") | ("javax/lang/model/SourceVersion", "toString") => Some(enum_name(ctx.vm, ctx.args)),
 
-        ("java/lang/Enum", "compareTo") => Some(enum_compare_to(ctx.vm, ctx.args)),
+        ("java/lang/Enum", "compareTo") | ("javax/lang/model/SourceVersion", "compareTo") => Some(enum_compare_to(ctx.vm, ctx.args)),
 
         ("java/lang/Enum", "valueOf") => {
             let class_id = ctx.arg(0);
@@ -1781,12 +1781,6 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let val = ctx.vm.get_static_field("Ljavax/lang/model/SourceVersion;", "RELEASE_17");
             Some(ctx.ok_val(val))
         }
-
-        ("javax/lang/model/SourceVersion", "name") | ("javax/lang/model/SourceVersion", "toString") => Some(enum_name(ctx.vm, ctx.args)),
-
-        ("javax/lang/model/SourceVersion", "ordinal") => Some(enum_ordinal(ctx.vm, ctx.args)),
-
-        ("javax/lang/model/SourceVersion", "compareTo") => Some(enum_compare_to(ctx.vm, ctx.args)),
 
         ("java/lang/System", "currentTimeMillis") => {
             let ms = SystemTime::now()

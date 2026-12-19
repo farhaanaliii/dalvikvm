@@ -359,7 +359,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("java/util/concurrent/atomic/AtomicInteger", "get") => {
+        ("java/util/concurrent/atomic/AtomicInteger", "get")
+        | ("java/util/concurrent/atomic/AtomicInteger", "intValue")
+        | ("java/util/concurrent/atomic/AtomicInteger", "longValue") => {
             let this_id = ctx.this();
             let val = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0),
@@ -487,17 +489,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(new_val as i32 as i64 as u64)))
         }
 
-        ("java/util/concurrent/atomic/AtomicInteger", "intValue")
-        | ("java/util/concurrent/atomic/AtomicInteger", "longValue") => {
-            let this_id = ctx.this();
-            let val = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(Ok(Some(val as i32 as i64 as u64)))
-        }
-
         ("java/util/concurrent/atomic/AtomicInteger", "toString") => {
             let this_id = ctx.this();
             let val = match ctx.vm.heap.get(this_id) {
@@ -586,7 +577,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("java/util/concurrent/atomic/AtomicLong", "get") => {
+        ("java/util/concurrent/atomic/AtomicLong", "get") | ("java/util/concurrent/atomic/AtomicLong", "longValue") => {
             let this_id = ctx.this();
             let val = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -746,21 +737,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             Some(Ok(Some(new_val)))
-        }
-
-        ("java/util/concurrent/atomic/AtomicLong", "longValue") => {
-            let this_id = ctx.this();
-            let val = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let lo = fields.get("value").copied().unwrap_or(0) as u64;
-                    let hi = fields.get("value_hi").copied().unwrap_or(0) as u64;
-
-                    lo | (hi << 32)
-                }
-                _ => 0,
-            };
-
-            Some(Ok(Some(val)))
         }
 
         // AtomicReference

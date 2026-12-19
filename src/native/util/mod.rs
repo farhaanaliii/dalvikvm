@@ -2218,7 +2218,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_val(mid as u64))
         }
 
-        ("java/util/regex/Pattern", "pattern") => {
+        ("java/util/regex/Pattern", "pattern") | ("java/util/regex/Matcher", "pattern") => {
             let this_id = ctx.this();
             let pid = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -2824,18 +2824,6 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_val(this_id as u64))
         }
 
-        ("java/util/regex/Matcher", "pattern") => {
-            let this_id = ctx.this();
-            let pid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("pattern").copied().unwrap_or(0)
-                }
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(pid as u64))
-        }
-
         ("java/util/Random", "<init>") => {
             let this_id = ctx.this();
             let seed_val = if ctx.args.len() > 1 {
@@ -3147,7 +3135,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_void())
         }
 
-        ("java/util/Date", "getTime") => {
+        ("java/util/Date", "getTime") | ("java/util/Calendar", "getTimeInMillis") | ("java/util/GregorianCalendar", "getTimeInMillis") => {
             let this_id = ctx.this();
             let ms = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -3161,7 +3149,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_val(ms))
         }
 
-        ("java/util/Date", "setTime") => {
+        ("java/util/Date", "setTime") | ("java/util/Calendar", "setTimeInMillis") | ("java/util/GregorianCalendar", "setTimeInMillis") => {
             let this_id = ctx.this();
             let ms = ctx.arg_u64(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -3351,7 +3339,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/util/TimeZone", "getID") => {
+        ("java/util/TimeZone", "getID") | ("java/util/TimeZone", "getDisplayName") => {
             let this_id = ctx.this();
             let sid = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("tz_id").copied().unwrap_or(0),
@@ -3419,46 +3407,6 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let off = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("raw_offset".to_string(), off);
-            }
-
-            Some(ctx.ok_void())
-        }
-
-        ("java/util/TimeZone", "getDisplayName") => {
-            let this_id = ctx.this();
-            let sid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("tz_id").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            if sid != 0 {
-                return Some(ctx.ok_val(sid as u64));
-            }
-
-            let id = ctx.vm.heap.alloc_string("GMT");
-            Some(ctx.ok_val(id as u64))
-        }
-
-        ("java/util/Calendar", "getTimeInMillis") | ("java/util/GregorianCalendar", "getTimeInMillis") => {
-            let this_id = ctx.this();
-            let ms = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let low = fields.get("time_low").copied().unwrap_or(0) as u64;
-                    let high = fields.get("time_high").copied().unwrap_or(0) as u64;
-                    low | (high << 32)
-                }
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(ms))
-        }
-
-        ("java/util/Calendar", "setTimeInMillis") | ("java/util/GregorianCalendar", "setTimeInMillis") => {
-            let this_id = ctx.this();
-            let ms = ctx.arg_u64(1);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("time_low".to_string(), ms as u32);
-                fields.insert("time_high".to_string(), (ms >> 32) as u32);
             }
 
             Some(ctx.ok_void())
@@ -4618,7 +4566,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/Optional", "isPresent") | ("java/util/Optional", "isEmpty") => {
+        ("java/util/Optional", "isPresent")
+        | ("java/util/Optional", "isEmpty")
+        | ("java/util/OptionalLong", "isPresent")
+        | ("java/util/OptionalLong", "isEmpty")
+        | ("java/util/OptionalDouble", "isPresent")
+        | ("java/util/OptionalDouble", "isEmpty") => {
             let this_id = ctx.this();
             let present = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 fields.get("present").copied().unwrap_or(0)
@@ -4653,7 +4606,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(None))
         }
 
-        ("java/util/Optional", "get") => {
+        ("java/util/Optional", "get") | ("java/util/OptionalInt", "getAsInt") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 return Some(Ok(Some(fields.get("value").copied().unwrap_or(0) as u64)));
@@ -4820,15 +4773,6 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(present as u64)))
         }
 
-        ("java/util/OptionalInt", "getAsInt") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                return Some(Ok(Some(fields.get("value").copied().unwrap_or(0) as u64)));
-            }
-
-            Some(Ok(Some(0)))
-        }
-
         ("java/util/OptionalInt", "orElse") => {
             let this_id = ctx.this();
             let other = ctx.arg(1);
@@ -4849,16 +4793,6 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/OptionalLong", "of") => {
             let id = make_optional_long(ctx.vm, Some(ctx.arg_u64(0) as i64));
             Some(Ok(Some(id as u64)))
-        }
-
-        ("java/util/OptionalLong", "isPresent") | ("java/util/OptionalLong", "isEmpty") => {
-            let this_id = ctx.this();
-            let present = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("present").copied().unwrap_or(0)
-            } else { 0 };
-            let result = if ctx.method == "isPresent" { present } else { 1 - present };
-
-            Some(Ok(Some(result as u64)))
         }
 
         ("java/util/OptionalLong", "getAsLong") => {
@@ -4900,16 +4834,6 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/OptionalDouble", "of") => {
             let id = make_optional_double(ctx.vm, Some(f64::from_bits(ctx.arg_u64(0))));
             Some(Ok(Some(id as u64)))
-        }
-
-        ("java/util/OptionalDouble", "isPresent") | ("java/util/OptionalDouble", "isEmpty") => {
-            let this_id = ctx.this();
-            let present = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("present").copied().unwrap_or(0)
-            } else { 0 };
-            let result = if ctx.method == "isPresent" { present } else { 1 - present };
-
-            Some(Ok(Some(result as u64)))
         }
 
         ("java/util/OptionalDouble", "getAsDouble") => {

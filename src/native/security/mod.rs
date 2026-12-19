@@ -25,7 +25,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/security/spec/PKCS8EncodedKeySpec", "<init>") => {
+        ("java/security/spec/PKCS8EncodedKeySpec", "<init>") | ("javax/crypto/spec/DESKeySpec", "<init>") | ("javax/crypto/spec/DESedeKeySpec", "<init>") => {
             let this_id = ctx.this();
             let key_id = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -423,7 +423,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/security/cert/Certificate", "getEncoded")
-        | ("java/security/cert/X509Certificate", "getEncoded") => {
+        | ("java/security/cert/X509Certificate", "getEncoded")
+        | ("javax/security/auth/x500/X500Principal", "getEncoded")
+        | ("java/security/interfaces/RSAPublicKey", "getEncoded")
+        | ("java/security/PublicKey", "getEncoded") => {
             let this_id = ctx.this();
             let enc_id = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -625,18 +628,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("javax/security/auth/x500/X500Principal", "getEncoded") => {
-            let this_id = ctx.this();
-            let enc_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("encoded").copied().unwrap_or(0)
-                }
-                _ => 0,
-            };
-
-            Some(Ok(Some(enc_id as u64)))
-        }
-
         ("javax/security/auth/x500/X500Principal", "equals") => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
@@ -722,19 +713,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/security/PublicKey", "getFormat") => {
             let s = ctx.vm.heap.alloc_string("X.509");
             Some(Ok(Some(s as u64)))
-        }
-
-        ("java/security/interfaces/RSAPublicKey", "getEncoded")
-        | ("java/security/PublicKey", "getEncoded") => {
-            let this_id = ctx.this();
-            let enc_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("encoded").copied().unwrap_or(0)
-                }
-                _ => 0,
-            };
-
-            Some(Ok(Some(enc_id as u64)))
         }
 
         ("java/security/interfaces/RSAPublicKey", "getModulus")
@@ -1269,7 +1247,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(b))
         }
 
-        ("java/security/SecureRandom", "getAlgorithm") => {
+        ("java/security/SecureRandom", "getAlgorithm") | ("javax/crypto/spec/SecretKeySpec", "getAlgorithm") => {
             let this_id = ctx.this();
             let algo_id = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("algorithm").copied().unwrap_or(0),
@@ -1733,7 +1711,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("javax/crypto/Mac", "getAlgorithm") => {
+        ("javax/crypto/Mac", "getAlgorithm") | ("javax/crypto/KeyGenerator", "getAlgorithm") => {
             let this_id = ctx.this();
             let algo_id = instance_field(ctx.vm, this_id, "algorithm");
 
@@ -1809,16 +1787,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             Some(Ok(None))
-        }
-
-        ("javax/crypto/spec/SecretKeySpec", "getAlgorithm") => {
-            let this_id = ctx.this();
-            let algo_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("algorithm").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(Ok(Some(algo_id as u64)))
         }
 
         ("javax/crypto/spec/SecretKeySpec", "getFormat") => {
@@ -2004,12 +1972,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields: spec_fields.into(),
             });
             Some(Ok(Some(spec_id as u64)))
-        }
-
-        ("javax/crypto/KeyGenerator", "getAlgorithm") => {
-            let this_id = ctx.this();
-            let algo_id = instance_field(ctx.vm, this_id, "algorithm");
-            Some(Ok(Some(algo_id as u64)))
         }
 
         ("javax/crypto/SecretKeyFactory", "getInstance") => {
@@ -2200,16 +2162,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("cleared".to_string(), 1);
-            }
-
-            Some(Ok(None))
-        }
-
-        ("javax/crypto/spec/DESKeySpec", "<init>") | ("javax/crypto/spec/DESedeKeySpec", "<init>") => {
-            let this_id = ctx.this();
-            let key_id = ctx.arg(1);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("keyBytes".to_string(), key_id);
             }
 
             Some(Ok(None))

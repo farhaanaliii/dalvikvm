@@ -644,7 +644,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("java/util/zip/Adler32", "<init>") => {
+        ("java/util/zip/Adler32", "<init>") | ("java/util/zip/Adler32", "reset") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("a".to_string(), 1);
@@ -712,16 +712,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(val)))
         }
 
-        ("java/util/zip/Adler32", "reset") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("a".to_string(), 1);
-                fields.insert("b".to_string(), 0);
-            }
-
-            Some(Ok(None))
-        }
-
         ("java/util/zip/Deflater", "<init>") => {
             let this_id = ctx.this();
             let level = if ctx.args.len() >= 2 { ctx.arg_i32(1) } else { -1 };
@@ -748,7 +738,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("java/util/zip/Deflater", "setInput") => {
+        ("java/util/zip/Deflater", "setInput") | ("java/util/zip/Inflater", "setInput") => {
             let this_id = ctx.this();
             let arr_id = ctx.arg(1);
             let (off, len) = if ctx.args.len() >= 4 {
@@ -790,7 +780,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("java/util/zip/Deflater", "finished") => {
+        ("java/util/zip/Deflater", "finished") | ("java/util/zip/Inflater", "finished") => {
             let this_id = ctx.this();
             let finished = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 fields.get("finished").copied().unwrap_or(0)
@@ -799,7 +789,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(finished as u64)))
         }
 
-        ("java/util/zip/Deflater", "needsInput") => {
+        ("java/util/zip/Deflater", "needsInput") | ("java/util/zip/Inflater", "needsInput") => {
             let this_id = ctx.this();
             let needs = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 let in_off = fields.get("in_off").copied().unwrap_or(0);
@@ -1015,61 +1005,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             Some(Ok(None))
-        }
-
-        ("java/util/zip/Inflater", "setInput") => {
-            let this_id = ctx.this();
-            let arr_id = ctx.arg(1);
-            let (off, len) = if ctx.args.len() >= 4 {
-                (ctx.arg(2), ctx.arg(3))
-            } else {
-                let l = ctx.vm.heap.get(arr_id).map(|o| match o {
-                    DalvikObject::Array { data, .. } => data.len() as u32,
-                    _ => 0,
-                }).unwrap_or(0);
-
-                (0, l)
-            };
-
-            let total = match ctx.vm.heap.get(arr_id) {
-                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
-                _ => return Some(Err("java.lang.NullPointerException".to_string())),
-            };
-
-            let (off_usize, len_usize) = match check_zip_range(off, len, total) {
-                Ok(v) => v,
-                Err(e) => return Some(Err(e)),
-            };
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("input".to_string(), arr_id);
-                fields.insert("in_off".to_string(), off_usize as u32);
-                fields.insert("in_len".to_string(), (off_usize + len_usize) as u32);
-            }
-
-            Some(Ok(None))
-        }
-
-        ("java/util/zip/Inflater", "finished") => {
-            let this_id = ctx.this();
-            let finished = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("finished").copied().unwrap_or(0)
-            } else { 0 };
-
-            Some(Ok(Some(finished as u64)))
-        }
-
-        ("java/util/zip/Inflater", "needsInput") => {
-            let this_id = ctx.this();
-            let needs = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let in_off = fields.get("in_off").copied().unwrap_or(0);
-                let in_len = fields.get("in_len").copied().unwrap_or(0);
-                let finished = fields.get("finished").copied().unwrap_or(0);
-
-                if in_off >= in_len && finished == 0 { 1 } else { 0 }
-            } else { 1 };
-
-            Some(Ok(Some(needs as u64)))
         }
 
         ("java/util/zip/Inflater", "inflate") => {

@@ -2251,7 +2251,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(n as u64)))
         }
 
-        ("java/io/InputStreamReader", "getEncoding") => {
+        ("java/io/InputStreamReader", "getEncoding") | ("java/io/OutputStreamWriter", "getEncoding") => {
             let this_id = ctx.this();
             let cs = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("charset").copied().unwrap_or(0),
@@ -2337,21 +2337,6 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             let bytes = encode_text(&text, &charset_name);
             Some(write_stream_bytes(ctx.vm, out_id, &bytes).map(|_| None))
-        }
-
-        ("java/io/OutputStreamWriter", "getEncoding") => {
-            let this_id = ctx.this();
-            let cs = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("charset").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            if cs != 0 {
-                return Some(Ok(Some(cs as u64)));
-            }
-
-            let id = ctx.vm.heap.alloc_string("UTF8");
-            Some(Ok(Some(id as u64)))
         }
 
         ("java/io/PrintWriter", "<init>") | ("java/io/PrintStream", "<init>") => {
@@ -2497,7 +2482,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(None))
         }
 
-        ("java/io/StringWriter", "write") => {
+        ("java/io/StringWriter", "write") | ("java/io/Writer", "write") => {
             let this_id = ctx.this();
             let text = match writer_text(ctx) {
                 Ok(t) => t,
@@ -2507,30 +2492,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(deliver_text(ctx.vm, this_id, &text).map(|_| None))
         }
 
-        ("java/io/StringWriter", "append") => {
-            let this_id = ctx.this();
-            let text = match append_text(ctx) {
-                Ok(t) => t,
-                Err(e) => return Some(Err(e)),
-            };
-
-            match deliver_text(ctx.vm, this_id, &text) {
-                Ok(()) => Some(Ok(Some(this_id as u64))),
-                Err(e) => Some(Err(e)),
-            }
-        }
-
-        ("java/io/Writer", "write") => {
-            let this_id = ctx.this();
-            let text = match writer_text(ctx) {
-                Ok(t) => t,
-                Err(e) => return Some(Err(e)),
-            };
-
-            Some(deliver_text(ctx.vm, this_id, &text).map(|_| None))
-        }
-
-        ("java/io/Writer", "append") => {
+        ("java/io/StringWriter", "append") | ("java/io/Writer", "append") => {
             let this_id = ctx.this();
             let text = match append_text(ctx) {
                 Ok(t) => t,

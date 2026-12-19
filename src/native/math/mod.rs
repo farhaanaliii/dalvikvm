@@ -1858,17 +1858,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(alloc_bigdecimal(ctx.vm, &u, ns as i32) as u64)))
         }
 
-        ("java/math/BigDecimal", "movePointRight") => {
-            let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
-            let ns = (s as i64) - (ctx.arg_i32(1) as i64);
-            if ns > i32::MAX as i64 || ns < i32::MIN as i64 {
-                return Some(Err("java.lang.ArithmeticException".to_string()));
-            }
-
-            Some(Ok(Some(alloc_bigdecimal(ctx.vm, &u, ns as i32) as u64)))
-        }
-
-        ("java/math/BigDecimal", "scaleByPowerOfTen") => {
+        ("java/math/BigDecimal", "movePointRight") | ("java/math/BigDecimal", "scaleByPowerOfTen") => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             let ns = (s as i64) - (ctx.arg_i32(1) as i64);
             if ns > i32::MAX as i64 || ns < i32::MIN as i64 {

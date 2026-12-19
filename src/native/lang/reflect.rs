@@ -906,12 +906,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(m as u64))
         }
 
-        ("java/lang/reflect/Field", "setAccessible") => {
+        ("java/lang/reflect/Field", "setAccessible") | ("java/lang/reflect/Constructor", "setAccessible") | ("java/lang/reflect/Method", "setAccessible") => {
             set_accessible_flag(ctx);
             Some(ctx.ok_void())
         }
 
-        ("java/lang/reflect/Field", "isAccessible") => Some(ctx.ok_val(accessible_flag(ctx))),
+        ("java/lang/reflect/Field", "isAccessible") | ("java/lang/reflect/Constructor", "isAccessible") | ("java/lang/reflect/Method", "isAccessible") => Some(ctx.ok_val(accessible_flag(ctx))),
 
         ("java/lang/reflect/Field", "getAnnotation")
         | ("java/lang/reflect/Field", "getDeclaredAnnotation") => {
@@ -1116,7 +1116,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/reflect/Constructor", "getDeclaringClass") => {
+        ("java/lang/reflect/Constructor", "getDeclaringClass") | ("java/lang/reflect/Method", "getDeclaringClass") => {
             let this_id = ctx.this();
             let cid = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -1128,7 +1128,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(cid as u64))
         }
 
-        ("java/lang/reflect/Constructor", "getModifiers") => {
+        ("java/lang/reflect/Constructor", "getModifiers") | ("java/lang/reflect/Method", "getModifiers") => {
             let this_id = ctx.this();
             let m = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -1158,13 +1158,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             Some(ctx.ok_val(count as u64))
         }
-
-        ("java/lang/reflect/Constructor", "setAccessible") => {
-            set_accessible_flag(ctx);
-            Some(ctx.ok_void())
-        }
-
-        ("java/lang/reflect/Constructor", "isAccessible") => Some(ctx.ok_val(accessible_flag(ctx))),
 
         ("java/lang/reflect/Constructor", "newInstance") => {
             let this_id = ctx.this();
@@ -1259,18 +1252,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(nid as u64))
         }
 
-        ("java/lang/reflect/Method", "getDeclaringClass") => {
-            let this_id = ctx.this();
-            let cid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("declaringClass").copied().unwrap_or(0)
-                }
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(cid as u64))
-        }
-
         ("java/lang/reflect/Method", "getReturnType") => {
             let this_id = ctx.this();
             let rid = match ctx.vm.heap.get(this_id) {
@@ -1306,25 +1287,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 });
                 Some(ctx.ok_val(empty as u64))
             }
-        }
-
-        ("java/lang/reflect/Method", "getModifiers") => {
-            let this_id = ctx.this();
-            let m = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("modifiers").copied().unwrap_or(0)
-                }
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(m as u64))
-        }
-
-        ("java/lang/reflect/Method", "isAccessible") => Some(ctx.ok_val(accessible_flag(ctx))),
-
-        ("java/lang/reflect/Method", "setAccessible") => {
-            set_accessible_flag(ctx);
-            Some(ctx.ok_void())
         }
 
         ("java/lang/reflect/Method", "getAnnotation")

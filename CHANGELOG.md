@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+- Verbatim handler arms merged into or-patterns: 33 groups across
+  zip (`Deflater`/`Inflater` `setInput`, `needsInput`, `finished`),
+  primitives (`Integer`/`Byte`/`Short.compare`, float and double
+  bit conversions), `Optional` family presence, `Date`/`Calendar`
+  time, security `getEncoded`/`getAlgorithm`, reflect accessors,
+  atomics, `Enum`/`SourceVersion`, and similar pairs now share one
+  body each instead of identical copies. No body changed.
+
 - Native parent table completed for every registered class: the
   remaining 92 classes with real parents and 41 Object-only classes
   now name them explicitly, the 18 parent types they reference

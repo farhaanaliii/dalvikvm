@@ -2890,7 +2890,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/nio/CharBuffer", "length") => {
+        ("java/nio/CharBuffer", "length") | ("java/nio/CharBuffer", "remaining") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 let lim = fields.get("limit").copied().unwrap_or(0);
@@ -2918,18 +2918,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             Some(Err("java.lang.IndexOutOfBoundsException".to_string()))
-        }
-
-        ("java/nio/CharBuffer", "remaining") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let lim = fields.get("limit").copied().unwrap_or(0);
-                let pos = fields.get("position").copied().unwrap_or(0);
-
-                return Some(Ok(Some(lim.saturating_sub(pos) as u64)));
-            }
-
-            Some(Ok(Some(0)))
         }
         _ => None,
     }

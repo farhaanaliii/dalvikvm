@@ -273,10 +273,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(val.is_infinite()))
         }
 
-        ("java/lang/Double", "doubleToRawLongBits") | ("java/lang/Double", "doubleToLongBits") => {
-            Some(ctx.ok_val(ctx.arg_u64(0)))
-        }
-        ("java/lang/Double", "longBitsToDouble") => {
+        ("java/lang/Double", "doubleToRawLongBits") | ("java/lang/Double", "doubleToLongBits") | ("java/lang/Double", "longBitsToDouble") => {
             Some(ctx.ok_val(ctx.arg_u64(0)))
         }
 
@@ -358,12 +355,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(val.is_infinite()))
         }
 
-        ("java/lang/Float", "floatToRawIntBits") | ("java/lang/Float", "floatToIntBits") => {
-            let bits = ctx.arg(0);
-            Some(ctx.ok_val(bits as u64))
-        }
-
-        ("java/lang/Float", "intBitsToFloat") => {
+        ("java/lang/Float", "floatToRawIntBits") | ("java/lang/Float", "floatToIntBits") | ("java/lang/Float", "intBitsToFloat") => {
             let bits = ctx.arg(0);
             Some(ctx.ok_val(bits as u64))
         }
@@ -590,7 +582,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
         }
 
-        ("java/lang/Integer", "compare") => {
+        ("java/lang/Integer", "compare") | ("java/lang/Byte", "compare") | ("java/lang/Short", "compare") => {
             let a = ctx.arg_i32(0);
             let b = ctx.arg_i32(1);
 
@@ -640,13 +632,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
         }
 
-        ("java/lang/Byte", "compare") => {
-            let a = ctx.arg_i32(0);
-            let b = ctx.arg_i32(1);
-
-            Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
-        }
-
         ("java/lang/Short", "compareTo") => {
             let this_id = ctx.arg(0);
             let other_id = ctx.arg(1);
@@ -659,13 +644,6 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as u16 as i16 as i32,
                 _ => 0,
             };
-
-            Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
-        }
-
-        ("java/lang/Short", "compare") => {
-            let a = ctx.arg_i32(0);
-            let b = ctx.arg_i32(1);
 
             Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
         }
