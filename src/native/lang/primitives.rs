@@ -458,17 +458,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(0))
         }
 
-        ("java/lang/Integer", "parseInt") => {
-            let (s, radix) = match parse_int_input(ctx) {
-                Ok(v) => v,
-                Err(e) => return Some(Err(e)),
-            };
-
-            match i32::from_str_radix(&s, radix) {
-                Ok(val) => Some(ctx.ok_val(val as u32 as u64)),
-                Err(_) => Some(Err(number_format_error(&s))),
-            }
-        }
+        ("java/lang/Integer", "parseInt") => Some(integer_parse_int(ctx.vm, ctx.args)),
 
         ("java/lang/Integer", "min") => {
             Some(ctx.ok_val(ctx.arg_i32(0).min(ctx.arg_i32(1)) as u32 as u64))
@@ -504,31 +494,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_string(&s))
         }
 
-        ("java/lang/Integer", "numberOfLeadingZeros") => {
-            let val = ctx.arg(0);
-            Some(ctx.ok_val(val.leading_zeros() as u64))
-        }
+        ("java/lang/Integer", "numberOfLeadingZeros") => Some(integer_number_of_leading_zeros(ctx.vm, ctx.args)),
 
-        ("java/lang/Integer", "numberOfTrailingZeros") => {
-            let val = ctx.arg(0);
-            Some(ctx.ok_val(val.trailing_zeros() as u64))
-        }
+        ("java/lang/Integer", "numberOfTrailingZeros") => Some(integer_number_of_trailing_zeros(ctx.vm, ctx.args)),
 
-        ("java/lang/Integer", "bitCount") => {
-            let val = ctx.arg(0);
-            Some(ctx.ok_val(val.count_ones() as u64))
-        }
+        ("java/lang/Integer", "bitCount") => Some(integer_bit_count(ctx.vm, ctx.args)),
 
-        ("java/lang/Integer", "highestOneBit") => {
-            let val = ctx.arg(0);
-            let res = if val == 0 {
-                0
-            } else {
-                1u32 << (31 - val.leading_zeros())
-            };
-
-            Some(ctx.ok_val(res as u64))
-        }
+        ("java/lang/Integer", "highestOneBit") => Some(integer_highest_one_bit(ctx.vm, ctx.args)),
 
         ("java/lang/Integer", "lowestOneBit") => {
             let val = ctx.arg_i32(0);
@@ -1649,6 +1621,41 @@ pub(crate) fn double_compare_static(_vm: &mut Vm, args: &[u32]) -> Result<Option
     let a = f64::from_bits((args.first().copied().unwrap_or(0) as u64) | ((args.get(1).copied().unwrap_or(0) as u64) << 32));
     let b = f64::from_bits((args.get(2).copied().unwrap_or(0) as u64) | ((args.get(3).copied().unwrap_or(0) as u64) << 32));
     Ok(Some(double_compare(a, b) as u32 as u64))
+}
+
+pub(crate) fn integer_number_of_leading_zeros(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(args.first().copied().unwrap_or(0).leading_zeros() as u64))
+}
+
+pub(crate) fn integer_number_of_trailing_zeros(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(args.first().copied().unwrap_or(0).trailing_zeros() as u64))
+}
+
+pub(crate) fn integer_bit_count(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    Ok(Some(args.first().copied().unwrap_or(0).count_ones() as u64))
+}
+
+pub(crate) fn integer_highest_one_bit(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let val = args.first().copied().unwrap_or(0);
+    Ok(Some(if val == 0 { 0 } else { 1u32 << (31 - val.leading_zeros()) } as u64))
+}
+
+pub(crate) fn integer_parse_int(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let s_id = args.first().copied().unwrap_or(0);
+    if s_id == 0 {
+        return Err("java.lang.NumberFormatException: Cannot parse null string".to_string());
+    }
+
+    let radix = args.get(1).copied().unwrap_or(10);
+    if !(2..=36).contains(&radix) {
+        return Err("java.lang.NumberFormatException: radix out of range".to_string());
+    }
+
+    let s = vm.heap.get_string(s_id).unwrap_or("");
+    match i32::from_str_radix(s, radix) {
+        Ok(val) => Ok(Some(val as u32 as u64)),
+        Err(_) => Err(number_format_error(s)),
+    }
 }
 
 pub(crate) fn integer_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {

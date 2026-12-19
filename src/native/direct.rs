@@ -77,6 +77,14 @@ pub fn find_direct_native(clean_class: &str, method_name: &str, sig: Option<&str
         ("java/util/concurrent/atomic/AtomicReference", "getAndSet") if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::concurrent::atomic_reference_get_and_set)),
         ("java/util/concurrent/atomic/AtomicReference", "compareAndSet") | ("java/util/concurrent/atomic/AtomicReference", "weakCompareAndSet") if sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Z") => Some((false, super::util::concurrent::atomic_reference_compare_and_set)),
 
+        ("java/lang/String", "toCharArray") if matches!(sig, None | Some("()[C")) => Some((false, super::lang::string::string_to_char_array)),
+        ("java/lang/Integer", "parseInt") if matches!(sig, Some("(Ljava/lang/String;)I") | Some("(Ljava/lang/String;I)I")) => Some((true, super::lang::primitives::integer_parse_int)),
+        ("java/util/ResourceBundle", "getString") if sig == Some("(Ljava/lang/String;)Ljava/lang/String;") => Some((false, super::util::resource_bundle_get_object)),
+        ("java/util/ResourceBundle", "getObject") if sig == Some("(Ljava/lang/String;)Ljava/lang/Object;") => Some((false, super::util::resource_bundle_get_object)),
+        ("java/util/ResourceBundle$KeyEnumeration", "hasMoreElements") if sig == Some("()Z") => Some((false, super::util::key_enumeration_has_more)),
+        ("java/util/ResourceBundle$KeyEnumeration", "nextElement") if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::key_enumeration_next)),
+
+
         ("java/lang/String", "length") if matches!(sig, None | Some("()I")) => Some((false, super::lang::string::string_length)),
         ("java/lang/String", "charAt") if matches!(sig, None | Some("(I)C")) => Some((false, super::lang::string::string_char_at)),
         ("java/lang/String", "codePointAt") if matches!(sig, None | Some("(I)I")) => Some((false, super::lang::string::string_code_point_at)),

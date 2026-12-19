@@ -894,6 +894,29 @@ fn offset_by_code_points(units: &[u16], index: i32, offset: i32) -> Result<i32, 
     Ok(pos as i32)
 }
 
+// CharSequence.isEmpty is a default method: length() == 0 on the
+// receiver, whatever implements the interface. Reading builder state
+// here reported every String and CharBuffer as empty, since neither
+// carries a builder value field. Kept out of line: the callback into
+// the interpreter bloats the hot string match around it.
+#[cold]
+#[inline(never)]
+fn char_sequence_is_empty(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+    let this_id = ctx.arg(0);
+    if this_id == 0 {
+        return Some(Err("java.lang.NullPointerException".to_string()));
+    }
+
+    if let Some(s) = ctx.vm.heap.get_string(this_id) {
+        return Some(ctx.ok_bool(s.is_empty()));
+    }
+
+    match crate::interp::invoke_instance_method(ctx.vm, this_id, "length", &[]) {
+        Ok(len) => Some(ctx.ok_bool(len == 0)),
+        Err(e) => Some(Err(e)),
+    }
+}
+
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     let clean = clean_class_name(ctx.class);
     match (clean, ctx.method) {
@@ -1025,25 +1048,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(empty as u64))
         }
 
-        // CharSequence.isEmpty is a default method: length() == 0 on
-        // the receiver, whatever implements the interface. Reading
-        // builder state here reported every String and CharBuffer as
-        // empty, since neither carries a builder value field.
-        ("java/lang/CharSequence", "isEmpty") => {
-            let this_id = ctx.arg(0);
-            if this_id == 0 {
-                return Some(Err("java.lang.NullPointerException".to_string()));
-            }
-
-            if let Some(s) = ctx.vm.heap.get_string(this_id) {
-                return Some(ctx.ok_bool(s.is_empty()));
-            }
-
-            match crate::interp::invoke_instance_method(ctx.vm, this_id, "length", &[]) {
-                Ok(len) => Some(ctx.ok_bool(len == 0)),
-                Err(e) => Some(Err(e)),
-            }
-        }
+        ("java/lang/CharSequence", "isEmpty") => char_sequence_is_empty(ctx),
 
         ("java/lang/StringBuilder", "getChars") | ("java/lang/StringBuffer", "getChars") => {
             let this_id = ctx.arg(0);
@@ -2212,17 +2217,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(arr_id as u64))
         }
 
-        ("java/lang/String", "toCharArray") => {
-            let this_id = ctx.arg(0);
-            let s = ctx.vm.heap.get_string(this_id).unwrap_or("");
-            let chars: Vec<u16> = s.encode_utf16().collect();
-            let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                element_type: crate::vm::intern_class_name("C"),
-                data: ArrayData::Char(chars),
-            });
-
-            Some(ctx.ok_val(arr_id as u64))
-        }
+        ("java/lang/String", "toCharArray") => Some(string_to_char_array(ctx.vm, ctx.args)),
 
         _ => None,
     }
@@ -2230,6 +2225,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
 // Direct-dispatch bodies: the generic arm and the direct table
 // both call these, so there is one implementation per method.
+
+pub(crate) fn string_to_char_array(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let chars: Vec<u16> = vm.heap.get_string(this_id).unwrap_or("").encode_utf16().collect();
+    let arr_id = vm.heap.alloc(DalvikObject::Array {
+        element_type: crate::vm::intern_class_name("C"),
+        data: ArrayData::Char(chars),
+    });
+
+    Ok(Some(arr_id as u64))
+}
 
 pub(crate) fn string_length(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);

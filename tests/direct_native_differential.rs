@@ -263,6 +263,15 @@ fn differential_direct_is_static_bake_validation() {
     assert!(find_direct_native("java/lang/String", "length", Some("()I"), Some(false)).is_some());
     assert!(find_direct_native("java/lang/String", "length", Some("()I"), Some(true)).is_none());
     assert!(find_direct_native("java/lang/Object", "equals", Some("(Ljava/lang/Object;)Z"), Some(true)).is_none());
+    assert!(find_direct_native("java/lang/String", "toCharArray", Some("()[C"), Some(false)).is_some());
+    assert!(find_direct_native("java/lang/String", "toCharArray", Some("()[C"), Some(true)).is_none());
+    assert!(find_direct_native("java/lang/Integer", "parseInt", Some("(Ljava/lang/String;)I"), Some(true)).is_some());
+    assert!(find_direct_native("java/lang/Integer", "parseInt", Some("(Ljava/lang/String;I)I"), Some(true)).is_some());
+    assert!(find_direct_native("java/lang/Integer", "parseInt", Some("(Ljava/lang/String;)I"), Some(false)).is_none());
+    assert!(find_direct_native("java/util/ResourceBundle", "getString", Some("(Ljava/lang/String;)Ljava/lang/String;"), Some(false)).is_some());
+    assert!(find_direct_native("java/util/ResourceBundle", "getObject", Some("(Ljava/lang/String;)Ljava/lang/Object;"), Some(false)).is_some());
+    assert!(find_direct_native("java/util/ResourceBundle$KeyEnumeration", "hasMoreElements", Some("()Z"), Some(false)).is_some());
+    assert!(find_direct_native("java/util/ResourceBundle$KeyEnumeration", "nextElement", Some("()Ljava/lang/Object;"), Some(false)).is_some());
     // Internal sig-none callers keep the unchecked contract.
     assert!(find_direct_native("java/lang/Math", "min", Some("(II)I"), None).is_some());
 

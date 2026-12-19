@@ -11828,25 +11828,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/ResourceBundle", "getString")
-        | ("java/util/ResourceBundle", "getObject") => {
-            let this_id = ctx.this();
-            let key_id = ctx.arg(1);
-            let key = ctx.vm.heap.get_string(key_id).unwrap_or("").to_string();
-            let mut val_id = 0;
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&id) = fields.get(&key) {
-                    val_id = id;
-                }
-            }
-
-            if val_id == 0 {
-                val_id = ctx.vm.heap.alloc_string(&key);
-            }
-
-            Some(Ok(Some(val_id as u64)))
-        }
+        ("java/util/ResourceBundle", "getString") | ("java/util/ResourceBundle", "getObject") => Some(resource_bundle_get_object(ctx.vm, ctx.args)),
 
         ("java/util/ResourceBundle", "getKeys") => {
             let this_id = ctx.this();
@@ -11873,50 +11855,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(enum_id as u64)))
         }
 
-        ("java/util/ResourceBundle$KeyEnumeration", "hasMoreElements") => {
-            let this_id = ctx.this();
-            let (elements_id, cursor) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("elements").copied().unwrap_or(0),
-                    fields.get("cursor").copied().unwrap_or(0) as usize,
-                ),
-                _ => (0, 0),
-            };
+        ("java/util/ResourceBundle$KeyEnumeration", "hasMoreElements") => Some(key_enumeration_has_more(ctx.vm, ctx.args)),
 
-            let len = match ctx.vm.heap.get(elements_id) {
-                Some(DalvikObject::Array { data: ArrayData::Object(items), .. }) => items.len(),
-                _ => 0,
-            };
-
-            Some(Ok(Some(if cursor < len { 1 } else { 0 })))
-        }
-
-        ("java/util/ResourceBundle$KeyEnumeration", "nextElement") => {
-            let this_id = ctx.this();
-            let (elements_id, cursor) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("elements").copied().unwrap_or(0),
-                    fields.get("cursor").copied().unwrap_or(0) as usize,
-                ),
-                _ => (0, 0),
-            };
-
-            let item = match ctx.vm.heap.get(elements_id) {
-                Some(DalvikObject::Array { data: ArrayData::Object(items), .. }) => items.get(cursor).copied(),
-                _ => None,
-            };
-
-            match item {
-                Some(item_id) => {
-                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                        fields.insert("cursor".to_string(), (cursor + 1) as u32);
-                    }
-
-                    Some(Ok(Some(item_id as u64)))
-                }
-                None => Some(Err("java.util.NoSuchElementException".to_string())),
-            }
-        }
+        ("java/util/ResourceBundle$KeyEnumeration", "nextElement") => Some(key_enumeration_next(ctx.vm, ctx.args)),
 
         _ => None,
     }
@@ -12739,6 +12680,66 @@ pub(crate) fn collection_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, 
     }
 
     Ok(Some(vm.map_size(this_id) as u64))
+}
+
+pub(crate) fn resource_bundle_get_object(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let key_id = args.get(1).copied().unwrap_or(0);
+    let key = vm.heap.get_string(key_id).unwrap_or("").to_string();
+    let mut val_id = 0;
+
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
+        if let Some(&id) = fields.get(&key) {
+            val_id = id;
+        }
+    }
+
+    if val_id == 0 {
+        val_id = vm.heap.alloc_string(&key);
+    }
+
+    Ok(Some(val_id as u64))
+}
+
+fn key_enumeration_state(vm: &Vm, args: &[u32]) -> (u32, usize, usize) {
+    let this_id = args.first().copied().unwrap_or(0);
+    let (elements_id, cursor) = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => (fields.get("elements").copied().unwrap_or(0), fields.get("cursor").copied().unwrap_or(0) as usize),
+        _ => (0, 0),
+    };
+
+    let len = match vm.heap.get(elements_id) {
+        Some(DalvikObject::Array { data: ArrayData::Object(items), .. }) => items.len(),
+        _ => 0,
+    };
+
+    (elements_id, cursor, len)
+}
+
+pub(crate) fn key_enumeration_has_more(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let (_, cursor, len) = key_enumeration_state(vm, args);
+
+    Ok(Some(if cursor < len { 1 } else { 0 }))
+}
+
+pub(crate) fn key_enumeration_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let (elements_id, cursor, _) = key_enumeration_state(vm, args);
+    let item = match vm.heap.get(elements_id) {
+        Some(DalvikObject::Array { data: ArrayData::Object(items), .. }) => items.get(cursor).copied(),
+        _ => None,
+    };
+
+    match item {
+        Some(item_id) => {
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                fields.insert("cursor".to_string(), (cursor + 1) as u32);
+            }
+
+            Ok(Some(item_id as u64))
+        }
+        None => Err("java.util.NoSuchElementException".to_string()),
+    }
 }
 
 pub(crate) fn collection_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
