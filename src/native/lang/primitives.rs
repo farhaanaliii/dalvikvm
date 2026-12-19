@@ -516,12 +516,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/Integer", crate::vm::METHOD_COMPARE_TO) => Some(integer_compare_to(ctx.vm, ctx.args)),
 
-        ("java/lang/Integer", "compare") | ("java/lang/Byte", "compare") | ("java/lang/Short", "compare") => {
-            let a = ctx.arg_i32(0);
-            let b = ctx.arg_i32(1);
-
-            Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
-        }
+        ("java/lang/Integer", "compare") | ("java/lang/Byte", "compare") | ("java/lang/Short", "compare") => Some(integer_compare(ctx.vm, ctx.args)),
 
         ("java/lang/Long", crate::vm::METHOD_COMPARE_TO) => {
             let read = |vm: &crate::vm::Vm, id: u32| -> i64 {

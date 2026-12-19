@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- `Integer.compare`, `Byte.compare`, and `Short.compare` handler
+  arms now call the shared `integer_compare` direct-dispatch body
+  instead of repeating it. The bodies were identical (same arg
+  slots, same `i32` comparison).
+
 - `java.util.Optional`, `OptionalInt`, `OptionalLong`, and
   `OptionalDouble` handler arms (328 lines) moved out of the giant
   `java.util` invoke match into a cold helper (`optional_invoke`),
