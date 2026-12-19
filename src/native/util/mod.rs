@@ -2025,6 +2025,415 @@ fn map_view_sync(vm: &mut Vm, this_id: u32) {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn manifest_invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+    match ctx.method {
+    "<init>" => {
+        let this_id = ctx.this();
+        let in_stream = ctx.arg(1);
+        let attr_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+            class_name: crate::vm::intern_class_name("Ljava/util/jar/Attributes;"),
+            fields: {
+                let mut f = crate::vm::InstanceFields::default();
+                f.set_coll_len(0);
+                f
+            },
+        });
+
+        let entries_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+            class_name: crate::vm::intern_class_name("Ljava/util/HashMap;"),
+            fields: {
+                let mut f = crate::vm::InstanceFields::default();
+                f.set_coll_len(0);
+                f
+            },
+        });
+
+        if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+            fields.insert("mainAttributes".to_string(), attr_id);
+            fields.insert("entries".to_string(), entries_id);
+        }
+
+        if in_stream != 0 {
+            let bytes = read_all_stream_bytes(ctx.vm, in_stream);
+            if !bytes.is_empty() {
+                let (main_attrs, entries) = parse_manifest(&bytes);
+                let mut main_ids = Vec::new();
+                for (k, v) in main_attrs {
+                    let kid = ctx.vm.heap.alloc_string(&k);
+                    let kid = attributes_name_key(ctx.vm, kid);
+                    let vid = ctx.vm.heap.alloc_string(&v);
+                    main_ids.push((kid, vid));
+                }
+
+                let main_len = main_ids.len() as u32;
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(attr_id) {
+                    for (i, (kid, vid)) in main_ids.into_iter().enumerate() {
+                        fields.set_key((i) as usize, kid);
+                        fields.set_val((i) as usize, vid);
+                    }
+
+                    fields.set_coll_len((main_len) as usize);
+                }
+
+                let mut entry_objs = Vec::new();
+                for (entry_name, entry_attrs) in entries {
+                    let name_id = ctx.vm.heap.alloc_string(&entry_name);
+                    let mut sub_ids = Vec::new();
+                    for (k, v) in entry_attrs {
+                        let kid = ctx.vm.heap.alloc_string(&k);
+                        let kid = attributes_name_key(ctx.vm, kid);
+                        let vid = ctx.vm.heap.alloc_string(&v);
+                        sub_ids.push((kid, vid));
+                    }
+
+                    let mut f = crate::vm::InstanceFields::default();
+                    f.set_coll_len((sub_ids.len() as u32) as usize);
+                    for (i, (kid, vid)) in sub_ids.into_iter().enumerate() {
+                        f.set_key((i) as usize, kid);
+                        f.set_val((i) as usize, vid);
+                    }
+
+                    let sub_attr_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                        class_name: crate::vm::intern_class_name("Ljava/util/jar/Attributes;"),
+                        fields: f,
+                    });
+
+                    entry_objs.push((name_id, sub_attr_id));
+                }
+
+                let entry_len = entry_objs.len() as u32;
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(entries_id) {
+                    for (i, (name_id, sub_attr_id)) in entry_objs.into_iter().enumerate() {
+                        fields.set_key((i) as usize, name_id);
+                        fields.set_val((i) as usize, sub_attr_id);
+                    }
+
+                    fields.set_coll_len((entry_len) as usize);
+                }
+            }
+        }
+
+        Some(Ok(None))
+    }
+
+    "getMainAttributes" => {
+        let this_id = ctx.this();
+        let attr_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+            fields.get("mainAttributes").copied().unwrap_or(0)
+        } else {
+            0
+        };
+
+        Some(Ok(Some(attr_id as u64)))
+    }
+
+    "getEntries" => {
+        let this_id = ctx.this();
+        let entries_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+            fields.get("entries").copied().unwrap_or(0)
+        } else {
+            0
+        };
+
+        Some(Ok(Some(entries_id as u64)))
+    }
+
+    "clear" => {
+        let this_id = ctx.this();
+        if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+            let main_attrs = fields.get("mainAttributes").copied().unwrap_or(0);
+            let entries = fields.get("entries").copied().unwrap_or(0);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(main_attrs) {
+                fields.clear();
+                fields.set_coll_len((0) as usize);
+            }
+
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(entries) {
+                fields.clear();
+                fields.set_coll_len((0) as usize);
+            }
+        }
+
+        Some(Ok(None))
+    }
+
+    "clone" => {
+        let this_id = ctx.this();
+        let (main_attrs, entries) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+            (
+                fields.get("mainAttributes").copied().unwrap_or(0),
+                fields.get("entries").copied().unwrap_or(0),
+            )
+        } else {
+            (0, 0)
+        };
+
+        let new_main = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(main_attrs) {
+            ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/jar/Attributes;"),
+                fields: fields.clone(),
+            })
+        } else {
+            0
+        };
+
+        let new_entries = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(entries) {
+            ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/HashMap;"),
+                fields: fields.clone(),
+            })
+        } else {
+            0
+        };
+
+        let new_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+            class_name: crate::vm::intern_class_name("Ljava/util/jar/Manifest;"),
+            fields: {
+                let mut f = crate::hash::InternalMap::default();
+                f.insert("mainAttributes".to_string(), new_main);
+                f.insert("entries".to_string(), new_entries);
+                f.into()
+            },
+        });
+
+        Some(Ok(Some(new_id as u64)))
+    }
+
+    "write" => {
+        let this_id = ctx.this();
+        let out_id = ctx.arg(1);
+        let (main_attrs, entries) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+            (
+                fields.get("mainAttributes").copied().unwrap_or(0),
+                fields.get("entries").copied().unwrap_or(0),
+            )
+        } else {
+            (0, 0)
+        };
+
+        let mut out_bytes = Vec::new();
+        if main_attrs != 0 {
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(main_attrs) {
+                let size = fields.coll_len() as u32;
+                let mut main_list = Vec::new();
+                for i in 0..size {
+                    let k_id = fields.key_ref((i) as usize).copied().unwrap_or(0);
+                    let v_id = fields.val_ref((i) as usize).copied().unwrap_or(0);
+                    let k = super::common::string_arg(ctx.vm, k_id);
+                    let v = super::common::string_arg(ctx.vm, v_id);
+
+                    if !k.is_empty() {
+                        main_list.push((k, v));
+                    }
+                }
+
+                if let Some(pos) = main_list.iter().position(|(k, _)| k.eq_ignore_ascii_case("Manifest-Version")) {
+                    let (k, v) = main_list.remove(pos);
+                    write_manifest_line(&mut out_bytes, &format!("{}: {}", k, v));
+                }
+
+                for (k, v) in main_list {
+                    write_manifest_line(&mut out_bytes, &format!("{}: {}", k, v));
+                }
+            }
+        }
+
+        out_bytes.extend_from_slice(b"\r\n");
+        if entries != 0 {
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(entries) {
+                let size = fields.coll_len() as u32;
+                for i in 0..size {
+                    let name_id = fields.key_ref((i) as usize).copied().unwrap_or(0);
+                    let entry_attr_id = fields.val_ref((i) as usize).copied().unwrap_or(0);
+                    let name = super::common::string_arg(ctx.vm, name_id);
+
+                    if !name.is_empty() {
+                        write_manifest_line(&mut out_bytes, &format!("Name: {}", name));
+                        if let Some(DalvikObject::Instance { fields: ef, .. }) = ctx.vm.heap.get(entry_attr_id) {
+                            let esize = ef.coll_len() as u32;
+                            for j in 0..esize {
+                                let ek_id = ef.key_ref((j) as usize).copied().unwrap_or(0);
+                                let ev_id = ef.val_ref((j) as usize).copied().unwrap_or(0);
+                                let ek = super::common::string_arg(ctx.vm, ek_id);
+                                let ev = super::common::string_arg(ctx.vm, ev_id);
+
+                                if !ek.is_empty() {
+                                    write_manifest_line(&mut out_bytes, &format!("{}: {}", ek, ev));
+                                }
+                            }
+                        }
+
+                        out_bytes.extend_from_slice(b"\r\n");
+                    }
+                }
+            }
+        }
+
+        write_to_stream(ctx.vm, out_id, &out_bytes);
+        Some(Ok(None))
+    }
+
+        _ => None,
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn uuid_invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+    match ctx.method {
+    "<init>" => {
+        let this_id = ctx.this();
+        let msb = ctx.arg_u64(1);
+        let lsb = ctx.arg_u64(3);
+
+        if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+            fields.insert("mostSigBits_low".to_string(), msb as u32);
+            fields.insert("mostSigBits_high".to_string(), (msb >> 32) as u32);
+            fields.insert("leastSigBits_low".to_string(), lsb as u32);
+            fields.insert("leastSigBits_high".to_string(), (lsb >> 32) as u32);
+        }
+
+        Some(ctx.ok_void())
+    }
+
+    "randomUUID" => {
+        let (msb, lsb) = match generate_random_uuid() {
+            Ok(pair) => pair,
+            Err(e) => return Some(Err(e)),
+        };
+        let mut fields = crate::hash::InternalMap::default();
+        fields.insert("mostSigBits_low".to_string(), msb as u32);
+        fields.insert("mostSigBits_high".to_string(), (msb >> 32) as u32);
+        fields.insert("leastSigBits_low".to_string(), lsb as u32);
+        fields.insert("leastSigBits_high".to_string(), (lsb >> 32) as u32);
+
+        let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+            class_name: crate::vm::intern_class_name("Ljava/util/UUID;"),
+            fields: fields.into(),
+        });
+
+        Some(ctx.ok_val(id as u64))
+    }
+
+    "fromString" => {
+        let name_id = ctx.arg(0);
+        if name_id == 0 {
+            return Some(Err("java.lang.NullPointerException".to_string()));
+        }
+
+        let s = ctx.string_arg(0);
+        let (msb, lsb) = match parse_uuid_string(&s) {
+            Ok(pair) => pair,
+            Err(e) => return Some(Err(e)),
+        };
+
+        let mut fields = crate::hash::InternalMap::default();
+        fields.insert("mostSigBits_low".to_string(), msb as u32);
+        fields.insert("mostSigBits_high".to_string(), (msb >> 32) as u32);
+        fields.insert("leastSigBits_low".to_string(), lsb as u32);
+        fields.insert("leastSigBits_high".to_string(), (lsb >> 32) as u32);
+
+        let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+            class_name: crate::vm::intern_class_name("Ljava/util/UUID;"),
+            fields: fields.into(),
+        });
+
+        Some(ctx.ok_val(id as u64))
+    }
+
+    crate::vm::METHOD_TO_STRING => {
+        let this_id = ctx.this();
+        let (msb, lsb) = match ctx.vm.heap.get(this_id) {
+            Some(DalvikObject::Instance { fields, .. }) => {
+                let m_low = fields.get("mostSigBits_low").copied().unwrap_or(0) as u64;
+                let m_high = fields.get("mostSigBits_high").copied().unwrap_or(0) as u64;
+                let l_low = fields.get("leastSigBits_low").copied().unwrap_or(0) as u64;
+                let l_high = fields.get("leastSigBits_high").copied().unwrap_or(0) as u64;
+                (m_low | (m_high << 32), l_low | (l_high << 32))
+            }
+            _ => (0, 0),
+        };
+
+        let s = format_uuid(msb, lsb);
+        let id = ctx.vm.heap.alloc_string(&s);
+        Some(ctx.ok_val(id as u64))
+    }
+
+    "getMostSignificantBits" => {
+        let this_id = ctx.this();
+        let msb = match ctx.vm.heap.get(this_id) {
+            Some(DalvikObject::Instance { fields, .. }) => {
+                let low = fields.get("mostSigBits_low").copied().unwrap_or(0) as u64;
+                let high = fields.get("mostSigBits_high").copied().unwrap_or(0) as u64;
+                low | (high << 32)
+            }
+            _ => 0,
+        };
+
+        Some(ctx.ok_val(msb))
+    }
+
+    "getLeastSignificantBits" => {
+        let this_id = ctx.this();
+        let lsb = match ctx.vm.heap.get(this_id) {
+            Some(DalvikObject::Instance { fields, .. }) => {
+                let low = fields.get("leastSigBits_low").copied().unwrap_or(0) as u64;
+                let high = fields.get("leastSigBits_high").copied().unwrap_or(0) as u64;
+                low | (high << 32)
+            }
+            _ => 0,
+        };
+
+        Some(ctx.ok_val(lsb))
+    }
+
+    crate::vm::METHOD_EQUALS => {
+        let this_id = ctx.this();
+        let other_id = ctx.arg(1);
+        if other_id == 0 {
+            return Some(ctx.ok_bool(false));
+        }
+
+        let get_bits = |id: u32| match ctx.vm.heap.get(id) {
+            Some(DalvikObject::Instance { fields, .. }) => {
+                let m_low = fields.get("mostSigBits_low").copied().unwrap_or(0) as u64;
+                let m_high = fields.get("mostSigBits_high").copied().unwrap_or(0) as u64;
+                let l_low = fields.get("leastSigBits_low").copied().unwrap_or(0) as u64;
+                let l_high = fields.get("leastSigBits_high").copied().unwrap_or(0) as u64;
+                (m_low | (m_high << 32), l_low | (l_high << 32))
+            }
+            _ => (0, 0),
+        };
+
+        let (m1, l1) = get_bits(this_id);
+        let (m2, l2) = get_bits(other_id);
+        Some(ctx.ok_bool(m1 == m2 && l1 == l2))
+    }
+
+    crate::vm::METHOD_HASH_CODE => {
+        let this_id = ctx.this();
+        let (msb, lsb) = match ctx.vm.heap.get(this_id) {
+            Some(DalvikObject::Instance { fields, .. }) => {
+                let m_low = fields.get("mostSigBits_low").copied().unwrap_or(0) as u64;
+                let m_high = fields.get("mostSigBits_high").copied().unwrap_or(0) as u64;
+                let l_low = fields.get("leastSigBits_low").copied().unwrap_or(0) as u64;
+                let l_high = fields.get("leastSigBits_high").copied().unwrap_or(0) as u64;
+                (m_low | (m_high << 32), l_low | (l_high << 32))
+            }
+            _ => (0, 0),
+        };
+
+        let hilo = msb ^ lsb;
+        let h = ((hilo >> 32) ^ hilo) as i32;
+        Some(ctx.ok_val(h as u32 as u64))
+    }
+
+        _ => None,
+    }
+}
+
 pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
     if ctx.class == "java/util/concurrent/ConcurrentHashMap$KeySetView" && ctx.method == "getMap" {
         let this_id = ctx.raw_this();
@@ -2969,152 +3378,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_void())
         }
 
-        ("java/util/UUID", "<init>") => {
-            let this_id = ctx.this();
-            let msb = ctx.arg_u64(1);
-            let lsb = ctx.arg_u64(3);
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("mostSigBits_low".to_string(), msb as u32);
-                fields.insert("mostSigBits_high".to_string(), (msb >> 32) as u32);
-                fields.insert("leastSigBits_low".to_string(), lsb as u32);
-                fields.insert("leastSigBits_high".to_string(), (lsb >> 32) as u32);
-            }
-
-            Some(ctx.ok_void())
-        }
-
-        ("java/util/UUID", "randomUUID") => {
-            let (msb, lsb) = match generate_random_uuid() {
-                Ok(pair) => pair,
-                Err(e) => return Some(Err(e)),
-            };
-            let mut fields = crate::hash::InternalMap::default();
-            fields.insert("mostSigBits_low".to_string(), msb as u32);
-            fields.insert("mostSigBits_high".to_string(), (msb >> 32) as u32);
-            fields.insert("leastSigBits_low".to_string(), lsb as u32);
-            fields.insert("leastSigBits_high".to_string(), (lsb >> 32) as u32);
-
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/util/UUID;"),
-                fields: fields.into(),
-            });
-
-            Some(ctx.ok_val(id as u64))
-        }
-
-        ("java/util/UUID", "fromString") => {
-            let name_id = ctx.arg(0);
-            if name_id == 0 {
-                return Some(Err("java.lang.NullPointerException".to_string()));
-            }
-
-            let s = ctx.string_arg(0);
-            let (msb, lsb) = match parse_uuid_string(&s) {
-                Ok(pair) => pair,
-                Err(e) => return Some(Err(e)),
-            };
-
-            let mut fields = crate::hash::InternalMap::default();
-            fields.insert("mostSigBits_low".to_string(), msb as u32);
-            fields.insert("mostSigBits_high".to_string(), (msb >> 32) as u32);
-            fields.insert("leastSigBits_low".to_string(), lsb as u32);
-            fields.insert("leastSigBits_high".to_string(), (lsb >> 32) as u32);
-
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/util/UUID;"),
-                fields: fields.into(),
-            });
-
-            Some(ctx.ok_val(id as u64))
-        }
-
-        ("java/util/UUID", crate::vm::METHOD_TO_STRING) => {
-            let this_id = ctx.this();
-            let (msb, lsb) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let m_low = fields.get("mostSigBits_low").copied().unwrap_or(0) as u64;
-                    let m_high = fields.get("mostSigBits_high").copied().unwrap_or(0) as u64;
-                    let l_low = fields.get("leastSigBits_low").copied().unwrap_or(0) as u64;
-                    let l_high = fields.get("leastSigBits_high").copied().unwrap_or(0) as u64;
-                    (m_low | (m_high << 32), l_low | (l_high << 32))
-                }
-                _ => (0, 0),
-            };
-
-            let s = format_uuid(msb, lsb);
-            let id = ctx.vm.heap.alloc_string(&s);
-            Some(ctx.ok_val(id as u64))
-        }
-
-        ("java/util/UUID", "getMostSignificantBits") => {
-            let this_id = ctx.this();
-            let msb = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let low = fields.get("mostSigBits_low").copied().unwrap_or(0) as u64;
-                    let high = fields.get("mostSigBits_high").copied().unwrap_or(0) as u64;
-                    low | (high << 32)
-                }
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(msb))
-        }
-
-        ("java/util/UUID", "getLeastSignificantBits") => {
-            let this_id = ctx.this();
-            let lsb = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let low = fields.get("leastSigBits_low").copied().unwrap_or(0) as u64;
-                    let high = fields.get("leastSigBits_high").copied().unwrap_or(0) as u64;
-                    low | (high << 32)
-                }
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(lsb))
-        }
-
-        ("java/util/UUID", crate::vm::METHOD_EQUALS) => {
-            let this_id = ctx.this();
-            let other_id = ctx.arg(1);
-            if other_id == 0 {
-                return Some(ctx.ok_bool(false));
-            }
-
-            let get_bits = |id: u32| match ctx.vm.heap.get(id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let m_low = fields.get("mostSigBits_low").copied().unwrap_or(0) as u64;
-                    let m_high = fields.get("mostSigBits_high").copied().unwrap_or(0) as u64;
-                    let l_low = fields.get("leastSigBits_low").copied().unwrap_or(0) as u64;
-                    let l_high = fields.get("leastSigBits_high").copied().unwrap_or(0) as u64;
-                    (m_low | (m_high << 32), l_low | (l_high << 32))
-                }
-                _ => (0, 0),
-            };
-
-            let (m1, l1) = get_bits(this_id);
-            let (m2, l2) = get_bits(other_id);
-            Some(ctx.ok_bool(m1 == m2 && l1 == l2))
-        }
-
-        ("java/util/UUID", crate::vm::METHOD_HASH_CODE) => {
-            let this_id = ctx.this();
-            let (msb, lsb) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    let m_low = fields.get("mostSigBits_low").copied().unwrap_or(0) as u64;
-                    let m_high = fields.get("mostSigBits_high").copied().unwrap_or(0) as u64;
-                    let l_low = fields.get("leastSigBits_low").copied().unwrap_or(0) as u64;
-                    let l_high = fields.get("leastSigBits_high").copied().unwrap_or(0) as u64;
-                    (m_low | (m_high << 32), l_low | (l_high << 32))
-                }
-                _ => (0, 0),
-            };
-
-            let hilo = msb ^ lsb;
-            let h = ((hilo >> 32) ^ hilo) as i32;
-            Some(ctx.ok_val(h as u32 as u64))
-        }
+        ("java/util/UUID", _) => return uuid_invoke(ctx),
 
         ("java/util/Date", "<init>") => {
             let this_id = ctx.this();
@@ -5404,251 +5668,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_val(crate::native::common::object_hash(ctx.vm, this_id) as u64))
         }
 
-        ("java/util/jar/Manifest", "<init>") => {
-            let this_id = ctx.this();
-            let in_stream = ctx.arg(1);
-            let attr_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/util/jar/Attributes;"),
-                fields: {
-                    let mut f = crate::vm::InstanceFields::default();
-                    f.set_coll_len(0);
-                    f
-                },
-            });
-
-            let entries_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/util/HashMap;"),
-                fields: {
-                    let mut f = crate::vm::InstanceFields::default();
-                    f.set_coll_len(0);
-                    f
-                },
-            });
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("mainAttributes".to_string(), attr_id);
-                fields.insert("entries".to_string(), entries_id);
-            }
-
-            if in_stream != 0 {
-                let bytes = read_all_stream_bytes(ctx.vm, in_stream);
-                if !bytes.is_empty() {
-                    let (main_attrs, entries) = parse_manifest(&bytes);
-                    let mut main_ids = Vec::new();
-                    for (k, v) in main_attrs {
-                        let kid = ctx.vm.heap.alloc_string(&k);
-                        let kid = attributes_name_key(ctx.vm, kid);
-                        let vid = ctx.vm.heap.alloc_string(&v);
-                        main_ids.push((kid, vid));
-                    }
-
-                    let main_len = main_ids.len() as u32;
-                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(attr_id) {
-                        for (i, (kid, vid)) in main_ids.into_iter().enumerate() {
-                            fields.set_key((i) as usize, kid);
-                            fields.set_val((i) as usize, vid);
-                        }
-
-                        fields.set_coll_len((main_len) as usize);
-                    }
-
-                    let mut entry_objs = Vec::new();
-                    for (entry_name, entry_attrs) in entries {
-                        let name_id = ctx.vm.heap.alloc_string(&entry_name);
-                        let mut sub_ids = Vec::new();
-                        for (k, v) in entry_attrs {
-                            let kid = ctx.vm.heap.alloc_string(&k);
-                            let kid = attributes_name_key(ctx.vm, kid);
-                            let vid = ctx.vm.heap.alloc_string(&v);
-                            sub_ids.push((kid, vid));
-                        }
-
-                        let mut f = crate::vm::InstanceFields::default();
-                        f.set_coll_len((sub_ids.len() as u32) as usize);
-                        for (i, (kid, vid)) in sub_ids.into_iter().enumerate() {
-                            f.set_key((i) as usize, kid);
-                            f.set_val((i) as usize, vid);
-                        }
-
-                        let sub_attr_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                            class_name: crate::vm::intern_class_name("Ljava/util/jar/Attributes;"),
-                            fields: f,
-                        });
-
-                        entry_objs.push((name_id, sub_attr_id));
-                    }
-
-                    let entry_len = entry_objs.len() as u32;
-                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(entries_id) {
-                        for (i, (name_id, sub_attr_id)) in entry_objs.into_iter().enumerate() {
-                            fields.set_key((i) as usize, name_id);
-                            fields.set_val((i) as usize, sub_attr_id);
-                        }
-
-                        fields.set_coll_len((entry_len) as usize);
-                    }
-                }
-            }
-
-            Some(Ok(None))
-        }
-
-        ("java/util/jar/Manifest", "getMainAttributes") => {
-            let this_id = ctx.this();
-            let attr_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("mainAttributes").copied().unwrap_or(0)
-            } else {
-                0
-            };
-
-            Some(Ok(Some(attr_id as u64)))
-        }
-
-        ("java/util/jar/Manifest", "getEntries") => {
-            let this_id = ctx.this();
-            let entries_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("entries").copied().unwrap_or(0)
-            } else {
-                0
-            };
-
-            Some(Ok(Some(entries_id as u64)))
-        }
-
-        ("java/util/jar/Manifest", "clear") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let main_attrs = fields.get("mainAttributes").copied().unwrap_or(0);
-                let entries = fields.get("entries").copied().unwrap_or(0);
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(main_attrs) {
-                    fields.clear();
-                    fields.set_coll_len((0) as usize);
-                }
-
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(entries) {
-                    fields.clear();
-                    fields.set_coll_len((0) as usize);
-                }
-            }
-
-            Some(Ok(None))
-        }
-
-        ("java/util/jar/Manifest", "clone") => {
-            let this_id = ctx.this();
-            let (main_attrs, entries) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                (
-                    fields.get("mainAttributes").copied().unwrap_or(0),
-                    fields.get("entries").copied().unwrap_or(0),
-                )
-            } else {
-                (0, 0)
-            };
-
-            let new_main = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(main_attrs) {
-                ctx.vm.heap.alloc(DalvikObject::Instance {
-                    class_name: crate::vm::intern_class_name("Ljava/util/jar/Attributes;"),
-                    fields: fields.clone(),
-                })
-            } else {
-                0
-            };
-
-            let new_entries = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(entries) {
-                ctx.vm.heap.alloc(DalvikObject::Instance {
-                    class_name: crate::vm::intern_class_name("Ljava/util/HashMap;"),
-                    fields: fields.clone(),
-                })
-            } else {
-                0
-            };
-
-            let new_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/util/jar/Manifest;"),
-                fields: {
-                    let mut f = crate::hash::InternalMap::default();
-                    f.insert("mainAttributes".to_string(), new_main);
-                    f.insert("entries".to_string(), new_entries);
-                    f.into()
-                },
-            });
-
-            Some(Ok(Some(new_id as u64)))
-        }
-
-        ("java/util/jar/Manifest", "write") => {
-            let this_id = ctx.this();
-            let out_id = ctx.arg(1);
-            let (main_attrs, entries) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                (
-                    fields.get("mainAttributes").copied().unwrap_or(0),
-                    fields.get("entries").copied().unwrap_or(0),
-                )
-            } else {
-                (0, 0)
-            };
-
-            let mut out_bytes = Vec::new();
-            if main_attrs != 0 {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(main_attrs) {
-                    let size = fields.coll_len() as u32;
-                    let mut main_list = Vec::new();
-                    for i in 0..size {
-                        let k_id = fields.key_ref((i) as usize).copied().unwrap_or(0);
-                        let v_id = fields.val_ref((i) as usize).copied().unwrap_or(0);
-                        let k = super::common::string_arg(ctx.vm, k_id);
-                        let v = super::common::string_arg(ctx.vm, v_id);
-
-                        if !k.is_empty() {
-                            main_list.push((k, v));
-                        }
-                    }
-
-                    if let Some(pos) = main_list.iter().position(|(k, _)| k.eq_ignore_ascii_case("Manifest-Version")) {
-                        let (k, v) = main_list.remove(pos);
-                        write_manifest_line(&mut out_bytes, &format!("{}: {}", k, v));
-                    }
-
-                    for (k, v) in main_list {
-                        write_manifest_line(&mut out_bytes, &format!("{}: {}", k, v));
-                    }
-                }
-            }
-
-            out_bytes.extend_from_slice(b"\r\n");
-            if entries != 0 {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(entries) {
-                    let size = fields.coll_len() as u32;
-                    for i in 0..size {
-                        let name_id = fields.key_ref((i) as usize).copied().unwrap_or(0);
-                        let entry_attr_id = fields.val_ref((i) as usize).copied().unwrap_or(0);
-                        let name = super::common::string_arg(ctx.vm, name_id);
-
-                        if !name.is_empty() {
-                            write_manifest_line(&mut out_bytes, &format!("Name: {}", name));
-                            if let Some(DalvikObject::Instance { fields: ef, .. }) = ctx.vm.heap.get(entry_attr_id) {
-                                let esize = ef.coll_len() as u32;
-                                for j in 0..esize {
-                                    let ek_id = ef.key_ref((j) as usize).copied().unwrap_or(0);
-                                    let ev_id = ef.val_ref((j) as usize).copied().unwrap_or(0);
-                                    let ek = super::common::string_arg(ctx.vm, ek_id);
-                                    let ev = super::common::string_arg(ctx.vm, ev_id);
-
-                                    if !ek.is_empty() {
-                                        write_manifest_line(&mut out_bytes, &format!("{}: {}", ek, ev));
-                                    }
-                                }
-                            }
-
-                            out_bytes.extend_from_slice(b"\r\n");
-                        }
-                    }
-                }
-            }
-
-            write_to_stream(ctx.vm, out_id, &out_bytes);
-            Some(Ok(None))
-        }
+        ("java/util/jar/Manifest", _) => return manifest_invoke(ctx),
 
         ("java/util/EnumSet", "of") | ("java/util/EnumSet", "allOf") | ("java/util/EnumSet", "noneOf") | ("java/util/EnumSet", "range") | ("java/util/EnumSet", "complementOf") | ("java/util/EnumSet", "copyOf") => {
             let set_id = ctx.vm.heap.alloc(DalvikObject::Instance {

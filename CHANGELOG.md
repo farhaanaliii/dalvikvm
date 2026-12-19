@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- `java.util.jar.Manifest` and `java.util.UUID` handler arms moved
+  out of the giant `java.util` invoke match into cold helpers
+  (`manifest_invoke`, `uuid_invoke`, 393 lines), so the hot match
+  carries one dispatch arm each. No body changed.
+
 - The ten most repeated method names are named once as `METHOD_*`
   constants beside the `FIELD_*` keys: `toString`, `equals`,
   `hashCode`, `size`, `isEmpty`, `iterator`, `compareTo`, `valueOf`,
