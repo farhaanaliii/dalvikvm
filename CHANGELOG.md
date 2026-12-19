@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+- Handler arms that duplicated a direct-dispatch body now call it:
+  45 arms across primitives (value getters, `compare`/`compareTo`,
+  rotates, `isNaN`/`isInfinite`, `Character` helpers), `Object` and
+  `System` basics, `Objects`, `Collections.emptyList`/`emptySet`/
+  `emptyMap`, map entry `getKey`/`getValue`, and buffer
+  `capacity`/`remaining`/`hasRemaining` plus the `position`/`limit`
+  getter branches. Only arms identical to the direct body moved;
+  multi-overload `valueOf` arms, `Object.equals` (the direct body
+  throws on a null receiver, the handler does not), and
+  `Character.isWhitespace` (the handler also accepts U+001C to
+  U+001F) keep their own bodies.
+
 - Verbatim handler arms merged into or-patterns: 33 groups across
   zip (`Deflater`/`Inflater` `setInput`, `needsInput`, `finished`),
   primitives (`Integer`/`Byte`/`Short.compare`, float and double

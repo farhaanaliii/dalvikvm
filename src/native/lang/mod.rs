@@ -4,8 +4,6 @@ pub mod reflect;
 pub mod registry;
 pub mod string;
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use crate::interp::invoke_instance_method;
 use crate::native::common::to_i8_vec;
 use crate::native::context::NativeContext;
@@ -222,7 +220,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
     }
 
     match (clean, ctx.method) {
-        ("java/lang/Object", "<init>") | ("java/lang/Object", "<clinit>") => Some(ctx.ok_void()),
+        ("java/lang/Object", "<init>") | ("java/lang/Object", "<clinit>") => Some(object_init(ctx.vm, ctx.args)),
 
         ("java/lang/Package", "getName") => {
             let this_id = ctx.arg(0);
@@ -250,10 +248,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/Object", "hashCode") => {
-            let this_id = ctx.arg(0);
-            Some(ctx.ok_val(this_id as u64))
-        }
+        ("java/lang/Object", "hashCode") => Some(object_hash_code(ctx.vm, ctx.args)),
 
         ("java/lang/Object", "equals") | ("java/lang/Class", "equals") => {
             let a = ctx.arg(0);
@@ -1782,26 +1777,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_val(val))
         }
 
-        ("java/lang/System", "currentTimeMillis") => {
-            let ms = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64;
-            Some(ctx.ok_val(ms))
-        }
+        ("java/lang/System", "currentTimeMillis") => Some(system_current_time_millis(ctx.vm, ctx.args)),
 
-        ("java/lang/System", "nanoTime") => {
-            let ns = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos() as u64;
-            Some(ctx.ok_val(ns))
-        }
+        ("java/lang/System", "nanoTime") => Some(system_nano_time(ctx.vm, ctx.args)),
 
-        ("java/lang/System", "identityHashCode") => {
-            let obj = ctx.arg(0);
-            Some(ctx.ok_val(obj as u64))
-        }
+        ("java/lang/System", "identityHashCode") => Some(system_identity_hash_code(ctx.vm, ctx.args)),
 
         ("java/lang/System", "lineSeparator") => {
             let sep = ctx.vm.properties["line.separator"].clone();
@@ -1855,18 +1835,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/lang/Runtime", "exit") | ("java/lang/Runtime", "halt") => guest_exit(ctx, ctx.arg_i32(1)),
 
-        ("java/lang/System", "arraycopy") => {
-            let src_id = ctx.arg(0);
-            let src_pos = ctx.arg(1) as usize;
-            let dst_id = ctx.arg(2);
-            let dst_pos = ctx.arg(3) as usize;
-            let length = ctx.args.get(4).copied().unwrap_or(0) as usize;
-
-            match crate::native::common::arraycopy_checked(ctx.vm, src_id, src_pos, dst_id, dst_pos, length) {
-                Ok(()) => Some(ctx.ok_void()),
-                Err(e) => Some(Err(e)),
-            }
-        }
+        ("java/lang/System", "arraycopy") => Some(system_arraycopy(ctx.vm, ctx.args)),
 
         ("java/lang/System", "getenv") => {
             if ctx.args.len() > 1 {

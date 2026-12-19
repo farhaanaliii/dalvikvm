@@ -263,15 +263,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(wrapper_equals(ctx.vm, ctx.args))
         }
 
-        ("java/lang/Double", "isNaN") => {
-            let val = f64::from_bits(ctx.arg_u64(0));
-            Some(ctx.ok_bool(val.is_nan()))
-        }
+        ("java/lang/Double", "isNaN") => Some(double_is_nan(ctx.vm, ctx.args)),
 
-        ("java/lang/Double", "isInfinite") => {
-            let val = f64::from_bits(ctx.arg_u64(0));
-            Some(ctx.ok_bool(val.is_infinite()))
-        }
+        ("java/lang/Double", "isInfinite") => Some(double_is_infinite(ctx.vm, ctx.args)),
 
         ("java/lang/Double", "doubleToRawLongBits") | ("java/lang/Double", "doubleToLongBits") | ("java/lang/Double", "longBitsToDouble") => {
             Some(ctx.ok_val(ctx.arg_u64(0)))
@@ -329,31 +323,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(val.signum().to_bits()))
         }
 
-        ("java/lang/Double", "doubleValue") => {
-            let this_id = ctx.arg(0);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let low = fields.get("value").copied().unwrap_or(0) as u64;
-                let high = fields.get("value_high").copied().unwrap_or(0) as u64;
+        ("java/lang/Double", "doubleValue") => Some(long_long_value(ctx.vm, ctx.args)),
 
-                return Some(ctx.ok_val(low | (high << 32)));
-            }
+        ("java/lang/Float", "isNaN") => Some(float_is_nan(ctx.vm, ctx.args)),
 
-            Some(ctx.ok_val(0))
-        }
-
-        ("java/lang/Float", "isNaN") => {
-            let bits = ctx.arg(0);
-            let val = f32::from_bits(bits);
-
-            Some(ctx.ok_bool(val.is_nan()))
-        }
-
-        ("java/lang/Float", "isInfinite") => {
-            let bits = ctx.arg(0);
-            let val = f32::from_bits(bits);
-
-            Some(ctx.ok_bool(val.is_infinite()))
-        }
+        ("java/lang/Float", "isInfinite") => Some(float_is_infinite(ctx.vm, ctx.args)),
 
         ("java/lang/Float", "floatToRawIntBits") | ("java/lang/Float", "floatToIntBits") | ("java/lang/Float", "intBitsToFloat") => {
             let bits = ctx.arg(0);
@@ -411,15 +385,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(val.signum().to_bits() as u64))
         }
 
-        ("java/lang/Float", "floatValue") => {
-            let this_id = ctx.arg(0);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let bits = fields.get("value").copied().unwrap_or(0);
-                return Some(ctx.ok_val(bits as u64));
-            }
-
-            Some(ctx.ok_val(0))
-        }
+        ("java/lang/Float", "floatValue") => Some(wrapper_value(ctx.vm, ctx.args)),
 
         ("java/lang/Integer", "valueOf") => {
             let val = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
@@ -440,15 +406,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/Integer", "intValue") => {
-            let this_id = ctx.arg(0);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let val = fields.get("value").copied().unwrap_or(0);
-                return Some(ctx.ok_val(val as u64));
-            }
-
-            Some(ctx.ok_val(0))
-        }
+        ("java/lang/Integer", "intValue") => Some(integer_int_value(ctx.vm, ctx.args)),
 
         ("java/lang/Integer", "parseInt") => Some(integer_parse_int(ctx.vm, ctx.args)),
 
@@ -501,19 +459,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(res as u64))
         }
 
-        ("java/lang/Integer", "rotateLeft") => {
-            let val = ctx.arg(0);
-            let dist = ctx.arg(1);
+        ("java/lang/Integer", "rotateLeft") => Some(integer_rotate_left(ctx.vm, ctx.args)),
 
-            Some(ctx.ok_val(val.rotate_left(dist) as u64))
-        }
-
-        ("java/lang/Integer", "rotateRight") => {
-            let val = ctx.arg(0);
-            let dist = ctx.arg(1);
-
-            Some(ctx.ok_val(val.rotate_right(dist) as u64))
-        }
+        ("java/lang/Integer", "rotateRight") => Some(integer_rotate_right(ctx.vm, ctx.args)),
 
         ("java/lang/Integer", "reverse") => {
             let val = ctx.arg(0);
@@ -566,21 +514,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_string(&val.to_string()))
         }
 
-        ("java/lang/Integer", "compareTo") => {
-            let this_id = ctx.arg(0);
-            let other_id = ctx.arg(1);
-            let a = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as i32,
-                _ => 0,
-            };
-
-            let b = match ctx.vm.heap.get(other_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as i32,
-                _ => 0,
-            };
-
-            Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
-        }
+        ("java/lang/Integer", "compareTo") => Some(integer_compare_to(ctx.vm, ctx.args)),
 
         ("java/lang/Integer", "compare") | ("java/lang/Byte", "compare") | ("java/lang/Short", "compare") => {
             let a = ctx.arg_i32(0);
@@ -609,12 +543,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
         }
 
-        ("java/lang/Long", "compare") => {
-            let a = ctx.arg_u64(0) as i64;
-            let b = ctx.arg_u64(2) as i64;
-
-            Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
-        }
+        ("java/lang/Long", "compare") => Some(long_compare(ctx.vm, ctx.args)),
 
         ("java/lang/Byte", "compareTo") => {
             let this_id = ctx.arg(0);
@@ -664,12 +593,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
         }
 
-        ("java/lang/Character", "compare") => {
-            let a = ctx.arg(0) as u16;
-            let b = ctx.arg(1) as u16;
-
-            Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
-        }
+        ("java/lang/Character", "compare") => Some(character_compare(ctx.vm, ctx.args)),
 
         ("java/lang/Boolean", "compareTo") => {
             let this_id = ctx.arg(0);
@@ -687,12 +611,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
         }
 
-        ("java/lang/Boolean", "compare") => {
-            let a = ctx.arg(0) != 0;
-            let b = ctx.arg(1) != 0;
-
-            Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
-        }
+        ("java/lang/Boolean", "compare") => Some(boolean_compare(ctx.vm, ctx.args)),
 
         ("java/lang/Float", "compareTo") => {
             let read = |vm: &crate::vm::Vm, id: u32| -> f32 {
@@ -708,12 +627,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val((float_compare(a, b)) as u32 as u64))
         }
 
-        ("java/lang/Float", "compare") => {
-            let a = f32::from_bits(ctx.arg(0));
-            let b = f32::from_bits(ctx.arg(1));
-
-            Some(ctx.ok_val((float_compare(a, b)) as u32 as u64))
-        }
+        ("java/lang/Float", "compare") => Some(float_compare_static(ctx.vm, ctx.args)),
 
         ("java/lang/Double", "compareTo") => {
             let read = |vm: &crate::vm::Vm, id: u32| -> f64 {
@@ -735,12 +649,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val((double_compare(a, b)) as u32 as u64))
         }
 
-        ("java/lang/Double", "compare") => {
-            let a = f64::from_bits(ctx.arg_u64(0));
-            let b = f64::from_bits(ctx.arg_u64(2));
-
-            Some(ctx.ok_val((double_compare(a, b)) as u32 as u64))
-        }
+        ("java/lang/Double", "compare") => Some(double_compare_static(ctx.vm, ctx.args)),
 
         ("java/lang/Long", "numberOfLeadingZeros") => {
             let val = ctx.arg_u64(0);
@@ -775,19 +684,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(res))
         }
 
-        ("java/lang/Long", "rotateLeft") => {
-            let val = ctx.arg_u64(0);
-            let dist = ctx.arg(2);
+        ("java/lang/Long", "rotateLeft") => Some(long_rotate_left(ctx.vm, ctx.args)),
 
-            Some(ctx.ok_val(val.rotate_left(dist)))
-        }
-
-        ("java/lang/Long", "rotateRight") => {
-            let val = ctx.arg_u64(0);
-            let dist = ctx.arg(2);
-
-            Some(ctx.ok_val(val.rotate_right(dist)))
-        }
+        ("java/lang/Long", "rotateRight") => Some(long_rotate_right(ctx.vm, ctx.args)),
 
         ("java/lang/Long", "reverse") => {
             let val = ctx.arg_u64(0);
@@ -879,17 +778,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/Long", "longValue") => {
-            let this_id = ctx.arg(0);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let low = fields.get("value").copied().unwrap_or(0) as u64;
-                let high = fields.get("value_high").copied().unwrap_or(0) as u64;
-
-                return Some(ctx.ok_val(low | (high << 32)));
-            }
-
-            Some(ctx.ok_val(0))
-        }
+        ("java/lang/Long", "longValue") => Some(long_long_value(ctx.vm, ctx.args)),
 
         ("java/lang/Long", "parseLong") => {
             let (s, radix) = match parse_int_input(ctx) {
@@ -935,15 +824,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/Boolean", "booleanValue") => {
-            let this_id = ctx.arg(0);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let val = fields.get("value").copied().unwrap_or(0);
-                return Some(ctx.ok_val(val as u64));
-            }
-
-            Some(ctx.ok_val(0))
-        }
+        ("java/lang/Boolean", "booleanValue") => Some(wrapper_value(ctx.vm, ctx.args)),
 
         ("java/lang/Boolean", "parseBoolean") => {
             let s_id = ctx.arg(0);
@@ -993,15 +874,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/Byte", "byteValue") => {
-            let this_id = ctx.arg(0);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let val = fields.get("value").copied().unwrap_or(0);
-                return Some(ctx.ok_val((val as i8 as u8) as u64));
-            }
-
-            Some(ctx.ok_val(0))
-        }
+        ("java/lang/Byte", "byteValue") => Some(byte_byte_value(ctx.vm, ctx.args)),
 
         ("java/lang/Byte", "parseByte") => {
             let (s, radix) = match parse_int_input(ctx) {
@@ -1069,15 +942,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/Short", "shortValue") => {
-            let this_id = ctx.arg(0);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let val = fields.get("value").copied().unwrap_or(0);
-                return Some(ctx.ok_val((val as i16 as u16) as u64));
-            }
-
-            Some(ctx.ok_val(0))
-        }
+        ("java/lang/Short", "shortValue") => Some(short_short_value(ctx.vm, ctx.args)),
 
         ("java/lang/Short", "parseShort") => {
             let (s, radix) = match parse_int_input(ctx) {
@@ -1111,21 +976,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_string(&val.to_string()))
         }
 
-        ("java/lang/Character", "charCount") => {
-            let cp = ctx.arg(0);
-            Some(ctx.ok_val(if cp >= 0x10000 { 2 } else { 1 }))
-        }
+        ("java/lang/Character", "charCount") => Some(character_char_count(ctx.vm, ctx.args)),
 
-        ("java/lang/Character", "isDigit") => {
-            let cp = ctx.arg(0);
-            let b = if cp <= 127 {
-                (cp as u8).is_ascii_digit()
-            } else {
-                char::from_u32(cp).map_or(false, |c| c.is_numeric())
-            };
-
-            Some(ctx.ok_bool(b))
-        }
+        ("java/lang/Character", "isDigit") => Some(character_is_digit(ctx.vm, ctx.args)),
 
         ("java/lang/Character", "isLetter") => {
             let cp = ctx.arg(0);
@@ -1456,38 +1309,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(result))
         }
 
-        ("java/lang/Character", "valueOf") => {
-            let val = ctx.arg(0);
-            let cache_key = ("Ljava/lang/Character;", val as u64);
+        ("java/lang/Character", "valueOf") => Some(character_value_of(ctx.vm, ctx.args)),
 
-            if val <= 127 {
-                if let Some(&cached) = ctx.vm.heap.valueof_cache.get(&cache_key) {
-                    return Some(ctx.ok_val(cached as u64));
-                }
-            }
-
-            let fields = InstanceFields::wrapper(val, None);
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/lang/Character;"),
-                fields,
-            });
-
-            if val <= 127 {
-                ctx.vm.heap.valueof_cache.insert(cache_key, id);
-            }
-
-            Some(ctx.ok_val(id as u64))
-        }
-
-        ("java/lang/Character", "charValue") => {
-            let this_id = ctx.arg(0);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let val = fields.get("value").copied().unwrap_or(0);
-                return Some(ctx.ok_val((val as u16) as u64));
-            }
-
-            Some(ctx.ok_val(0))
-        }
+        ("java/lang/Character", "charValue") => Some(character_char_value(ctx.vm, ctx.args)),
 
         ("java/lang/Character", "toString") => {
             if ctx.shorty == "L" || ctx.shorty.is_empty() {

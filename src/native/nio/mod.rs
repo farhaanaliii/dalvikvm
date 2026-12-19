@@ -1079,12 +1079,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
 
                 Some(Ok(Some(this_id as u64)))
-            } else if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                Some(Ok(Some(
-                    fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0) as u64
-                )))
             } else {
-                Some(Ok(Some(0)))
+                Some(buffer_position(ctx.vm, ctx.args))
             }
         }
 
@@ -1106,45 +1102,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
 
                 Some(Ok(Some(this_id as u64)))
-            } else if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                Some(Ok(Some(fields.get(crate::vm::FIELD_LIMIT).copied().unwrap_or(0) as u64)))
             } else {
-                Some(Ok(Some(0)))
+                Some(buffer_limit(ctx.vm, ctx.args))
             }
         }
 
-        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "capacity") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                Some(Ok(Some(fields.get(crate::vm::FIELD_CAPACITY).copied().unwrap_or(0) as u64)))
-            } else {
-                Some(Ok(Some(0)))
-            }
-        }
+        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "capacity") => Some(buffer_capacity(ctx.vm, ctx.args)),
 
-        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "remaining") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let pos = fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0);
-                let lim = fields.get(crate::vm::FIELD_LIMIT).copied().unwrap_or(0);
+        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "remaining") => Some(buffer_remaining(ctx.vm, ctx.args)),
 
-                Some(Ok(Some(lim.saturating_sub(pos) as u64)))
-            } else {
-                Some(Ok(Some(0)))
-            }
-        }
-
-        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "hasRemaining") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let pos = fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0);
-                let lim = fields.get(crate::vm::FIELD_LIMIT).copied().unwrap_or(0);
-
-                Some(Ok(Some(if pos < lim { 1 } else { 0 })))
-            } else {
-                Some(Ok(Some(0)))
-            }
-        }
+        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "hasRemaining") => Some(buffer_has_remaining(ctx.vm, ctx.args)),
 
         ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "rewind")
         | ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "flip") => {

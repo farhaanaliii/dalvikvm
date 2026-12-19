@@ -4978,26 +4978,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(0)))
         }
 
-        ("java/util/Collections", "emptyList") => {
-            let id = ctx
-                .vm
-                .get_static_field("Ljava/util/Collections;", "EMPTY_LIST");
-            Some(Ok(Some(id)))
-        }
+        ("java/util/Collections", "emptyList") => Some(empty_list(ctx.vm, ctx.args)),
 
-        ("java/util/Collections", "emptySet") => {
-            let id = ctx
-                .vm
-                .get_static_field("Ljava/util/Collections;", "EMPTY_SET");
-            Some(Ok(Some(id)))
-        }
+        ("java/util/Collections", "emptySet") => Some(empty_set(ctx.vm, ctx.args)),
 
-        ("java/util/Collections", "emptyMap") => {
-            let id = ctx
-                .vm
-                .get_static_field("Ljava/util/Collections;", "EMPTY_MAP");
-            Some(Ok(Some(id)))
-        }
+        ("java/util/Collections", "emptyMap") => Some(empty_map(ctx.vm, ctx.args)),
 
         ("java/util/Collections", "unmodifiableList")
         | ("java/util/Collections", "unmodifiableSet")
@@ -5256,25 +5241,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/util/AbstractMap$SimpleImmutableEntry", "getKey")
         | ("java/util/AbstractMap$SimpleEntry", "getKey")
-        | ("java/util/Map$Entry", "getKey") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                return Some(Ok(Some(fields.entry_parts().0 as u64)));
-            }
-
-            Some(Ok(Some(0)))
-        }
+        | ("java/util/Map$Entry", "getKey") => Some(entry_get_key(ctx.vm, ctx.args)),
 
         ("java/util/AbstractMap$SimpleImmutableEntry", "getValue")
         | ("java/util/AbstractMap$SimpleEntry", "getValue")
-        | ("java/util/Map$Entry", "getValue") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                return Some(Ok(Some(fields.entry_parts().1 as u64)));
-            }
-
-            Some(Ok(Some(0)))
-        }
+        | ("java/util/Map$Entry", "getValue") => Some(entry_get_value(ctx.vm, ctx.args)),
 
         ("java/util/AbstractMap$SimpleImmutableEntry", "setValue") => {
             Some(Err("java.lang.UnsupportedOperationException".to_string()))
@@ -10945,22 +10916,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(result as u32 as u64)))
         }
 
-        ("java/util/Objects", "hashCode") => {
-            let obj_id = ctx.arg(0);
-            let h = if obj_id == 0 {
-                0
-            } else {
-                crate::native::common::object_hash(ctx.vm, obj_id)
-            };
+        ("java/util/Objects", "hashCode") => Some(objects_hash_code(ctx.vm, ctx.args)),
 
-            Some(Ok(Some(h as u64)))
-        }
-
-        ("java/util/Objects", "equals") => {
-            let a = ctx.arg(0);
-            let b = ctx.arg(1);
-            Some(ctx.ok_bool(objects_equal(ctx.vm, a, b)))
-        }
+        ("java/util/Objects", "equals") => Some(objects_equals(ctx.vm, ctx.args)),
 
         ("java/util/Objects", "deepEquals") => {
             let a = ctx.arg(0);
@@ -10968,8 +10926,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_bool(crate::native::common::objects_deep_equal(ctx.vm, a, b)))
         }
 
-        ("java/util/Objects", "isNull") => Some(ctx.ok_bool(ctx.arg(0) == 0)),
-        ("java/util/Objects", "nonNull") => Some(ctx.ok_bool(ctx.arg(0) != 0)),
+        ("java/util/Objects", "isNull") => Some(objects_is_null(ctx.vm, ctx.args)),
+        ("java/util/Objects", "nonNull") => Some(objects_non_null(ctx.vm, ctx.args)),
 
         ("java/util/Objects", "requireNonNull") => {
             if ctx.sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") || (ctx.sig.is_none() && ctx.args.len() == 1) {
