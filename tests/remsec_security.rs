@@ -323,7 +323,7 @@ fn remsec_system_exit_throw_behavior_does_not_kill_host() {
     assert_eq!(vm.exit_behavior, dalvikvm::vm::ExitBehavior::Process);
     vm.exit_behavior = dalvikvm::vm::ExitBehavior::Throw;
 
-    let err = remsec_call(&mut vm, "java/lang/System", "exit", "VI", &[42]).unwrap_err();
+    let err = invoke_native(&mut vm, "java/lang/System", "exit", "VI", None, true, &[42]).unwrap_err();
     assert!(err.contains("java.lang.SecurityException"), "got: {}", err);
     assert_eq!(vm.requested_exit_code, Some(42));
 
