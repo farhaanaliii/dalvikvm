@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- `java.util.regex.Pattern` and `Matcher` handler arms (21 arms,
+  659 lines) moved out of the giant `java.util` invoke match into a
+  cold helper (`regex_invoke`), so the hot match carries one
+  dispatch arm at the same position. No body changed; unknown
+  methods still fall through to `None`.
+
 - Four more handler arms share their direct-dispatch body:
   `AtomicReference.get`, `BitSet.get`, `Arrays.asList`, and
   `Arrays.equals`. The remaining direct/handler pairs keep separate

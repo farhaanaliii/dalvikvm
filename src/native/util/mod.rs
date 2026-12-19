@@ -2434,145 +2434,10 @@ fn uuid_invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     }
 }
 
-pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
-    if ctx.class == "java/util/concurrent/ConcurrentHashMap$KeySetView" && ctx.method == "getMap" {
-        let this_id = ctx.raw_this();
-        return Some(Ok(keyset_backing_map(ctx.vm, this_id).map(|id| id as u64)));
-    }
-
-    if matches!(ctx.method, "contains" | crate::vm::METHOD_SIZE | crate::vm::METHOD_IS_EMPTY | crate::vm::METHOD_ITERATOR | "toArray" | "containsAll" | "forEach" | "stream" | "spliterator" | crate::vm::METHOD_EQUALS | crate::vm::METHOD_HASH_CODE | crate::vm::METHOD_TO_STRING | "add" | "addAll" | "clear" | "remove" | "removeAll" | "retainAll" | "removeIf") {
-        let this_id = ctx.raw_this();
-        match keyset_backing_map(ctx.vm, this_id) {
-            Some(map_id) => keyset_sync_from_backing(ctx.vm, this_id, map_id),
-            None => map_view_sync(ctx.vm, this_id),
-        }
-    }
-
-    let (class, may_view) = match ctx.class {
-        "java/util/concurrent/ConcurrentHashMap$KeySetView" => ("java/util/Set", false),
-        "java/util/Collections$UnmodifiableList" | "java/util/Collections$SynchronizedList" | "java/util/Arrays$ArrayList" | "java/util/Collections$EmptyList" | "java/util/Collections$SingletonList" | "java/util/AbstractList$SubList" | "java/util/AbstractList$RandomAccessSubList" | "java/util/ImmutableCollections$List12" | "java/util/ImmutableCollections$ListN" | "java/util/ImmutableCollections$AbstractImmutableList" => ("java/util/List", true),
-        "java/util/Collections$UnmodifiableSet" | "java/util/Collections$SynchronizedSet" | "java/util/Collections$EmptySet" | "java/util/Collections$SingletonSet" | "java/util/ImmutableCollections$Set12" | "java/util/ImmutableCollections$SetN" | "java/util/ImmutableCollections$AbstractImmutableSet" => ("java/util/Set", true),
-        "java/util/Collections$UnmodifiableMap" | "java/util/Collections$SynchronizedMap" | "java/util/Collections$EmptyMap" | "java/util/Collections$SingletonMap" | "java/util/ImmutableCollections$Map1" | "java/util/ImmutableCollections$MapN" | "java/util/ImmutableCollections$AbstractImmutableMap" => ("java/util/Map", true),
-        "java/util/Collections$UnmodifiableCollection" | "java/util/Collections$SynchronizedCollection" | "java/util/Collections$EmptyCollection" | "java/util/AbstractCollection" => ("java/util/Collection", true),
-        "java/util/Collections$UnmodifiableSortedSet" | "java/util/Collections$SynchronizedSortedSet" => ("java/util/SortedSet", true),
-        "java/util/Collections$UnmodifiableNavigableSet" | "java/util/Collections$SynchronizedNavigableSet" => ("java/util/NavigableSet", true),
-        "java/util/Collections$UnmodifiableSortedMap" | "java/util/Collections$SynchronizedSortedMap" => ("java/util/SortedMap", true),
-        "java/util/Collections$UnmodifiableNavigableMap" | "java/util/Collections$SynchronizedNavigableMap" => ("java/util/NavigableMap", true),
-        "java/util/List" | "java/util/Set" | "java/util/Map" | "java/util/Collection" | "java/util/SortedSet" | "java/util/NavigableSet" | "java/util/SortedMap" | "java/util/NavigableMap" | "java/lang/Iterable" => (ctx.class, true),
-        other => (other, false),
-    };
-
-    ctx.class = class;
-    if may_view && !ctx.is_static {
-        let target = resolve_view(ctx.vm, ctx.raw_this());
-        if target != ctx.raw_this() {
-            ctx.view_target = target;
-        }
-    }
-
-    // Sub-routed classes are terminal here: no main-match arms exist for
-    // them, and ConcurrentHashMap/ConcurrentLinkedQueue route to sub 0.
-    if sub != 0 {
-        return match sub {
-            1 => base64::invoke(ctx),
-            2 => zip::invoke(ctx),
-            _ => concurrent::invoke(ctx),
-        };
-    }
-
-    let clean = crate::native::common::clean_class_name(ctx.class);
-    if MAP_CLASSES.contains(&clean) {
-        match ctx.method {
-            crate::vm::METHOD_IS_EMPTY => return Some(map_is_empty(ctx)),
-            "clear" => return Some(map_clear(ctx)),
-            _ => {}
-        }
-    }
-
+#[cold]
+#[inline(never)]
+fn regex_invoke(clean: &str, ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     match (clean, ctx.method) {
-        ("java/util/concurrent/ConcurrentLinkedQueue", "poll") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let size = fields.coll_len() as u32;
-                if size > 0 {
-                    let val = fields.elem_ref(0).copied().unwrap_or(0);
-                    for i in 1..size {
-                        if let Some(&v) = fields.elem_ref((i) as usize) {
-                            fields.set_elem((i - 1) as usize, v);
-                        }
-                    }
-
-                    fields.remove_elem((size - 1) as usize);
-                    fields.set_coll_len((size - 1) as usize);
-                    return Some(Ok(Some(val as u64)));
-                }
-            }
-
-            Some(Ok(Some(0)))
-        }
-
-        ("android/util/Log", "v") => {
-            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
-            let written = log_print(ctx.vm, 'V', ctx.arg(0), ctx.arg(1), tr_id);
-            Some(Ok(Some(written as u64)))
-        }
-
-        ("android/util/Log", "d") => {
-            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
-            let written = log_print(ctx.vm, 'D', ctx.arg(0), ctx.arg(1), tr_id);
-            Some(Ok(Some(written as u64)))
-        }
-
-        ("android/util/Log", "i") => {
-            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
-            let written = log_print(ctx.vm, 'I', ctx.arg(0), ctx.arg(1), tr_id);
-            Some(Ok(Some(written as u64)))
-        }
-
-        ("android/util/Log", "w") => {
-            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
-            let written = log_print(ctx.vm, 'W', ctx.arg(0), ctx.arg(1), tr_id);
-            Some(Ok(Some(written as u64)))
-        }
-
-        ("android/util/Log", "e") => {
-            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
-            let written = log_print(ctx.vm, 'E', ctx.arg(0), ctx.arg(1), tr_id);
-            Some(Ok(Some(written as u64)))
-        }
-
-        ("android/util/Log", "wtf") => {
-            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
-            let written = log_print(ctx.vm, 'A', ctx.arg(0), ctx.arg(1), tr_id);
-            Some(Ok(Some(written as u64)))
-        }
-
-        ("android/util/Log", "println") => {
-            let priority = ctx.arg_i32(0);
-            let level = match priority {
-                2 => 'V',
-                3 => 'D',
-                4 => 'I',
-                5 => 'W',
-                6 => 'E',
-                7 => 'A',
-                _ => 'I',
-            };
-
-            let written = log_print(ctx.vm, level, ctx.arg(1), ctx.arg(2), None);
-            Some(Ok(Some(written as u64)))
-        }
-
-        ("android/util/Log", "isLoggable") => Some(Ok(Some(1))),
-
-        ("android/util/Log", "getStackTraceString") => {
-            let s = format_throwable(ctx.vm, ctx.arg(0));
-            let id = ctx.vm.heap.alloc_string(&s);
-            Some(Ok(Some(id as u64)))
-        }
-
-        ("android/util/Log", "<init>") => Some(Ok(None)),
-
         ("java/util/regex/Pattern", "compile") => {
             let regex_id = ctx.arg(0);
             if regex_id == 0 {
@@ -3232,6 +3097,151 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             Some(ctx.ok_val(this_id as u64))
         }
+
+        _ => None,
+    }
+}
+
+pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
+    if ctx.class == "java/util/concurrent/ConcurrentHashMap$KeySetView" && ctx.method == "getMap" {
+        let this_id = ctx.raw_this();
+        return Some(Ok(keyset_backing_map(ctx.vm, this_id).map(|id| id as u64)));
+    }
+
+    if matches!(ctx.method, "contains" | crate::vm::METHOD_SIZE | crate::vm::METHOD_IS_EMPTY | crate::vm::METHOD_ITERATOR | "toArray" | "containsAll" | "forEach" | "stream" | "spliterator" | crate::vm::METHOD_EQUALS | crate::vm::METHOD_HASH_CODE | crate::vm::METHOD_TO_STRING | "add" | "addAll" | "clear" | "remove" | "removeAll" | "retainAll" | "removeIf") {
+        let this_id = ctx.raw_this();
+        match keyset_backing_map(ctx.vm, this_id) {
+            Some(map_id) => keyset_sync_from_backing(ctx.vm, this_id, map_id),
+            None => map_view_sync(ctx.vm, this_id),
+        }
+    }
+
+    let (class, may_view) = match ctx.class {
+        "java/util/concurrent/ConcurrentHashMap$KeySetView" => ("java/util/Set", false),
+        "java/util/Collections$UnmodifiableList" | "java/util/Collections$SynchronizedList" | "java/util/Arrays$ArrayList" | "java/util/Collections$EmptyList" | "java/util/Collections$SingletonList" | "java/util/AbstractList$SubList" | "java/util/AbstractList$RandomAccessSubList" | "java/util/ImmutableCollections$List12" | "java/util/ImmutableCollections$ListN" | "java/util/ImmutableCollections$AbstractImmutableList" => ("java/util/List", true),
+        "java/util/Collections$UnmodifiableSet" | "java/util/Collections$SynchronizedSet" | "java/util/Collections$EmptySet" | "java/util/Collections$SingletonSet" | "java/util/ImmutableCollections$Set12" | "java/util/ImmutableCollections$SetN" | "java/util/ImmutableCollections$AbstractImmutableSet" => ("java/util/Set", true),
+        "java/util/Collections$UnmodifiableMap" | "java/util/Collections$SynchronizedMap" | "java/util/Collections$EmptyMap" | "java/util/Collections$SingletonMap" | "java/util/ImmutableCollections$Map1" | "java/util/ImmutableCollections$MapN" | "java/util/ImmutableCollections$AbstractImmutableMap" => ("java/util/Map", true),
+        "java/util/Collections$UnmodifiableCollection" | "java/util/Collections$SynchronizedCollection" | "java/util/Collections$EmptyCollection" | "java/util/AbstractCollection" => ("java/util/Collection", true),
+        "java/util/Collections$UnmodifiableSortedSet" | "java/util/Collections$SynchronizedSortedSet" => ("java/util/SortedSet", true),
+        "java/util/Collections$UnmodifiableNavigableSet" | "java/util/Collections$SynchronizedNavigableSet" => ("java/util/NavigableSet", true),
+        "java/util/Collections$UnmodifiableSortedMap" | "java/util/Collections$SynchronizedSortedMap" => ("java/util/SortedMap", true),
+        "java/util/Collections$UnmodifiableNavigableMap" | "java/util/Collections$SynchronizedNavigableMap" => ("java/util/NavigableMap", true),
+        "java/util/List" | "java/util/Set" | "java/util/Map" | "java/util/Collection" | "java/util/SortedSet" | "java/util/NavigableSet" | "java/util/SortedMap" | "java/util/NavigableMap" | "java/lang/Iterable" => (ctx.class, true),
+        other => (other, false),
+    };
+
+    ctx.class = class;
+    if may_view && !ctx.is_static {
+        let target = resolve_view(ctx.vm, ctx.raw_this());
+        if target != ctx.raw_this() {
+            ctx.view_target = target;
+        }
+    }
+
+    // Sub-routed classes are terminal here: no main-match arms exist for
+    // them, and ConcurrentHashMap/ConcurrentLinkedQueue route to sub 0.
+    if sub != 0 {
+        return match sub {
+            1 => base64::invoke(ctx),
+            2 => zip::invoke(ctx),
+            _ => concurrent::invoke(ctx),
+        };
+    }
+
+    let clean = crate::native::common::clean_class_name(ctx.class);
+    if MAP_CLASSES.contains(&clean) {
+        match ctx.method {
+            crate::vm::METHOD_IS_EMPTY => return Some(map_is_empty(ctx)),
+            "clear" => return Some(map_clear(ctx)),
+            _ => {}
+        }
+    }
+
+    match (clean, ctx.method) {
+        ("java/util/concurrent/ConcurrentLinkedQueue", "poll") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let size = fields.coll_len() as u32;
+                if size > 0 {
+                    let val = fields.elem_ref(0).copied().unwrap_or(0);
+                    for i in 1..size {
+                        if let Some(&v) = fields.elem_ref((i) as usize) {
+                            fields.set_elem((i - 1) as usize, v);
+                        }
+                    }
+
+                    fields.remove_elem((size - 1) as usize);
+                    fields.set_coll_len((size - 1) as usize);
+                    return Some(Ok(Some(val as u64)));
+                }
+            }
+
+            Some(Ok(Some(0)))
+        }
+
+        ("android/util/Log", "v") => {
+            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
+            let written = log_print(ctx.vm, 'V', ctx.arg(0), ctx.arg(1), tr_id);
+            Some(Ok(Some(written as u64)))
+        }
+
+        ("android/util/Log", "d") => {
+            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
+            let written = log_print(ctx.vm, 'D', ctx.arg(0), ctx.arg(1), tr_id);
+            Some(Ok(Some(written as u64)))
+        }
+
+        ("android/util/Log", "i") => {
+            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
+            let written = log_print(ctx.vm, 'I', ctx.arg(0), ctx.arg(1), tr_id);
+            Some(Ok(Some(written as u64)))
+        }
+
+        ("android/util/Log", "w") => {
+            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
+            let written = log_print(ctx.vm, 'W', ctx.arg(0), ctx.arg(1), tr_id);
+            Some(Ok(Some(written as u64)))
+        }
+
+        ("android/util/Log", "e") => {
+            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
+            let written = log_print(ctx.vm, 'E', ctx.arg(0), ctx.arg(1), tr_id);
+            Some(Ok(Some(written as u64)))
+        }
+
+        ("android/util/Log", "wtf") => {
+            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
+            let written = log_print(ctx.vm, 'A', ctx.arg(0), ctx.arg(1), tr_id);
+            Some(Ok(Some(written as u64)))
+        }
+
+        ("android/util/Log", "println") => {
+            let priority = ctx.arg_i32(0);
+            let level = match priority {
+                2 => 'V',
+                3 => 'D',
+                4 => 'I',
+                5 => 'W',
+                6 => 'E',
+                7 => 'A',
+                _ => 'I',
+            };
+
+            let written = log_print(ctx.vm, level, ctx.arg(1), ctx.arg(2), None);
+            Some(Ok(Some(written as u64)))
+        }
+
+        ("android/util/Log", "isLoggable") => Some(Ok(Some(1))),
+
+        ("android/util/Log", "getStackTraceString") => {
+            let s = format_throwable(ctx.vm, ctx.arg(0));
+            let id = ctx.vm.heap.alloc_string(&s);
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("android/util/Log", "<init>") => Some(Ok(None)),
+
+        ("java/util/regex/Pattern", _) | ("java/util/regex/Matcher", _) => return regex_invoke(clean, ctx),
 
         ("java/util/Random", "<init>") => {
             let this_id = ctx.this();
