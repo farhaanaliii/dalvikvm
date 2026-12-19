@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- Hot map and iterator calls dispatch directly: `putIfAbsent` and
+  `computeIfAbsent` on the concrete map classes, `IdentityHashMap.put`,
+  and `LinkedHashSet`/`TreeSet` iterators no longer go through the
+  generic native path. GC root unpinning is O(1) for nested native
+  loops instead of scanning and shifting the pin list per element.
+
 - GC now marks declared fields by their reference mask instead of
   treating every declared slot as an object id, and guest field stores
   are verified against the declared field type at bake time. Primitive

@@ -4328,40 +4328,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 return Some(Err(e));
             }
 
-            let this_id = ctx.this();
-            let key_id = ctx.arg(1);
-            let func_id = ctx.arg(2);
-
-            let dex_receiver = is_dex_map_receiver(ctx.vm, this_id);
-            let existing = if dex_receiver {
-                match dex_map_get(ctx.vm, this_id, key_id) {
-                    Ok(v) => (v != 0).then_some(v),
-                    Err(e) => return Some(Err(e)),
-                }
-            } else {
-                ctx.vm.map_get(this_id, key_id)
-            };
-
-            if let Some(val) = existing {
-                return Some(Ok(Some(val as u64)));
-            }
-
-            let new_val = match invoke_instance_method(ctx.vm, func_id, "apply", &[key_id]) {
-                Ok(v) => v as u32,
-                Err(e) => return Some(Err(e)),
-            };
-
-            if new_val != 0 {
-                if dex_receiver {
-                    if let Err(e) = dex_map_put(ctx.vm, this_id, key_id, new_val) {
-                        return Some(Err(e));
-                    }
-                } else {
-                    ctx.vm.map_put(this_id, key_id, new_val);
-                }
-            }
-
-            Some(Ok(Some(new_val as u64)))
+            Some(map_compute_if_absent(ctx.vm, &[ctx.this(), ctx.arg(1), ctx.arg(2)]))
         }
 
         ("java/util/concurrent/ConcurrentHashMap", "computeIfPresent")
@@ -4593,27 +4560,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/NavigableMap", "putIfAbsent")
         | ("java/util/AbstractMap", "putIfAbsent")
         | ("java/util/Map", "putIfAbsent") => {
-            let this_id = ctx.this();
-            let key_id = ctx.arg(1);
-            let val_id = ctx.arg(2);
-            if is_dex_map_receiver(ctx.vm, this_id) {
-                let old = match dex_map_get(ctx.vm, this_id, key_id) {
-                    Ok(v) => v as u32,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                if old == 0 {
-                    if let Err(e) = dex_map_put(ctx.vm, this_id, key_id, val_id) {
-                        return Some(Err(e));
-                    }
-                }
-
-                return Some(Ok(Some(old as u64)));
-            }
-
-            let old = ctx.vm.map_put_if_absent(this_id, key_id, val_id);
-
-            Some(Ok(Some(old.unwrap_or(0) as u64)))
+            Some(map_put_if_absent(ctx.vm, &[ctx.this(), ctx.arg(1), ctx.arg(2)]))
         }
 
         ("java/util/Optional", "empty") => {
@@ -12402,6 +12349,57 @@ pub(crate) fn map_put(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> 
     let val_id = args.get(2).copied().unwrap_or(0);
 
     Ok(Some(vm.map_put(this_id, key_id, val_id).unwrap_or(0) as u64))
+}
+
+pub(crate) fn map_put_if_absent(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let key_id = args.get(1).copied().unwrap_or(0);
+    let val_id = args.get(2).copied().unwrap_or(0);
+
+    if is_dex_map_receiver(vm, this_id) {
+        let old = dex_map_get(vm, this_id, key_id)?;
+
+        if old == 0 {
+            dex_map_put(vm, this_id, key_id, val_id)?;
+        }
+
+        return Ok(Some(old as u64));
+    }
+
+    Ok(Some(vm.map_put_if_absent(this_id, key_id, val_id).unwrap_or(0) as u64))
+}
+
+pub(crate) fn map_compute_if_absent(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    if is_unmodifiable(vm, this_id) {
+        return Err("java.lang.UnsupportedOperationException".to_string());
+    }
+
+    let key_id = args.get(1).copied().unwrap_or(0);
+    let func_id = args.get(2).copied().unwrap_or(0);
+    let dex_receiver = is_dex_map_receiver(vm, this_id);
+    let existing = if dex_receiver {
+        let v = dex_map_get(vm, this_id, key_id)?;
+        (v != 0).then_some(v)
+    } else {
+        vm.map_get(this_id, key_id)
+    };
+
+    if let Some(val) = existing {
+        return Ok(Some(val as u64));
+    }
+
+    let new_val = invoke_instance_method(vm, func_id, "apply", &[key_id])? as u32;
+
+    if new_val != 0 {
+        if dex_receiver {
+            dex_map_put(vm, this_id, key_id, new_val)?;
+        } else {
+            vm.map_put(this_id, key_id, new_val);
+        }
+    }
+
+    Ok(Some(new_val as u64))
 }
 
 pub(crate) fn hash_set_add(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {

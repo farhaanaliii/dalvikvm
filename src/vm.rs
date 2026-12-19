@@ -5316,8 +5316,13 @@ impl Vm {
     }
 
     pub(crate) fn unpin_root(&mut self, id: ObjectId) {
-        if let Some(pos) = self.pinned_roots.iter().rposition(|&pinned| pinned == id) {
-            self.pinned_roots.remove(pos);
+        // Pins nest like a stack in native loops, so the common case
+        // pops the top in O(1). Root order carries no meaning, so the
+        // out-of-order fallback swap-removes instead of shifting.
+        if self.pinned_roots.last() == Some(&id) {
+            self.pinned_roots.pop();
+        } else if let Some(pos) = self.pinned_roots.iter().rposition(|&pinned| pinned == id) {
+            self.pinned_roots.swap_remove(pos);
         }
     }
 

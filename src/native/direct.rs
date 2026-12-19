@@ -206,7 +206,11 @@ pub fn find_direct_native(clean_class: &str, method_name: &str, sig: Option<&str
         ("java/util/Iterator", "previousIndex") | ("java/util/ListIterator", "previousIndex") if sig == Some("()I") => Some((false, super::util::iterator_previous_index)),
         ("java/util/Iterator", "nextIndex") | ("java/util/ListIterator", "nextIndex") if sig == Some("()I") => Some((false, super::util::iterator_next_index)),
 
-        ("java/util/ArrayList", "iterator") | ("java/util/LinkedList", "iterator") | ("java/util/HashSet", "iterator") | ("java/util/Collections$UnmodifiableList", "iterator") if sig == Some("()Ljava/util/Iterator;") => Some((false, super::util::collection_iterator)),
+        ("java/util/ArrayList", "iterator") | ("java/util/LinkedList", "iterator") | ("java/util/HashSet", "iterator") | ("java/util/LinkedHashSet", "iterator") | ("java/util/TreeSet", "iterator") | ("java/util/Collections$UnmodifiableList", "iterator") if sig == Some("()Ljava/util/Iterator;") => Some((false, super::util::collection_iterator)),
+
+        ("java/util/IdentityHashMap", "put") if sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_put)),
+        ("java/util/HashMap", "putIfAbsent") | ("java/util/LinkedHashMap", "putIfAbsent") | ("java/util/WeakHashMap", "putIfAbsent") | ("java/util/TreeMap", "putIfAbsent") | ("java/util/IdentityHashMap", "putIfAbsent") | ("java/util/concurrent/ConcurrentHashMap", "putIfAbsent") if sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_put_if_absent)),
+        ("java/util/HashMap", "computeIfAbsent") | ("java/util/LinkedHashMap", "computeIfAbsent") | ("java/util/WeakHashMap", "computeIfAbsent") | ("java/util/TreeMap", "computeIfAbsent") | ("java/util/IdentityHashMap", "computeIfAbsent") | ("java/util/concurrent/ConcurrentHashMap", "computeIfAbsent") if sig == Some("(Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;") => Some((false, super::util::map_compute_if_absent)),
         ("java/util/ArrayList", "listIterator") | ("java/util/LinkedList", "listIterator") if sig == Some("()Ljava/util/ListIterator;") || sig == Some("(I)Ljava/util/ListIterator;") => Some((false, super::util::collection_iterator)),
 
         ("java/util/LinkedList", "size") | ("java/util/ArrayDeque", "size") if sig == Some("()I") => Some((false, super::util::array_list_size)),
