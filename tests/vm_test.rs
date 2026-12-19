@@ -579,4 +579,5 @@ fn vm_error_fault_report_attaches_once_and_displays_once() {
     assert_eq!(shown.matches("fault at Main.main").count(), 1);
     assert!(!shown.contains("second report"));
     assert_eq!(err.message(), "java.lang.RuntimeException: --- dalvikvm fault report ---");
+    assert_eq!(std::mem::size_of::<dalvikvm::vm::VmError>(), 32);
 }
