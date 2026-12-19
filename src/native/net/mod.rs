@@ -2174,9 +2174,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(result))
         }
 
-        ("java/net/InetAddress", "toString")
-        | ("java/net/Inet4Address", "toString")
-        | ("java/net/Inet6Address", "toString") => {
+        ("java/net/InetAddress", crate::vm::METHOD_TO_STRING)
+        | ("java/net/Inet4Address", crate::vm::METHOD_TO_STRING)
+        | ("java/net/Inet6Address", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
             let h = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -2191,9 +2191,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/net/InetAddress", "equals")
-        | ("java/net/Inet4Address", "equals")
-        | ("java/net/Inet6Address", "equals") => {
+        ("java/net/InetAddress", crate::vm::METHOD_EQUALS)
+        | ("java/net/Inet4Address", crate::vm::METHOD_EQUALS)
+        | ("java/net/Inet6Address", crate::vm::METHOD_EQUALS) => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
             if this_id == other_id {
@@ -2214,9 +2214,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(ip1.is_some() && ip1 == ip2))
         }
 
-        ("java/net/InetAddress", "hashCode")
-        | ("java/net/Inet4Address", "hashCode")
-        | ("java/net/Inet6Address", "hashCode") => {
+        ("java/net/InetAddress", crate::vm::METHOD_HASH_CODE)
+        | ("java/net/Inet4Address", crate::vm::METHOD_HASH_CODE)
+        | ("java/net/Inet6Address", crate::vm::METHOD_HASH_CODE) => {
             let this_id = ctx.this();
             let h = match inet_ip(ctx, this_id) {
                 Some(IpAddr::V4(v4)) => u32::from(v4),
@@ -2368,7 +2368,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(unresolved))
         }
 
-        ("java/net/InetSocketAddress", "toString") => {
+        ("java/net/InetSocketAddress", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
             let port = field_u32(ctx.vm, this_id, "port") as i32;
             let host = string_field(ctx.vm, this_id, "host");
@@ -2391,7 +2391,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(sid as u64))
         }
 
-        ("java/net/InetSocketAddress", "equals") => {
+        ("java/net/InetSocketAddress", crate::vm::METHOD_EQUALS) => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
             if this_id == other_id {
@@ -2417,7 +2417,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(equal))
         }
 
-        ("java/net/InetSocketAddress", "hashCode") => {
+        ("java/net/InetSocketAddress", crate::vm::METHOD_HASH_CODE) => {
             let this_id = ctx.this();
             let port = field_u32(ctx.vm, this_id, "port") as i32;
             let addr_id = field_u32(ctx.vm, this_id, "addr");
@@ -2569,7 +2569,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(uid as u64))
         }
 
-        ("java/net/URI", "toString") => {
+        ("java/net/URI", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 let sid = fields.get("string").copied().unwrap_or(0);
@@ -2922,7 +2922,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/net/URL", "toString") | ("java/net/URL", "toExternalForm") => {
+        ("java/net/URL", crate::vm::METHOD_TO_STRING) | ("java/net/URL", "toExternalForm") => {
             let this_id = ctx.this();
             let sid = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("spec").copied().unwrap_or(0),
@@ -4498,14 +4498,14 @@ mod tests {
         assert_eq!(call(&mut vm, "java/net/InetSocketAddress", "isUnresolved", "Z", None, false, &[wildcard]).unwrap(), Some(0));
         let host = call(&mut vm, "java/net/InetSocketAddress", "getHostString", "L", None, false, &[wildcard]).unwrap().unwrap();
         assert_eq!(string_value(&vm, host).as_deref(), Some("0.0.0.0"));
-        let text = call(&mut vm, "java/net/InetSocketAddress", "toString", "L", None, false, &[wildcard]).unwrap().unwrap();
+        let text = call(&mut vm, "java/net/InetSocketAddress", crate::vm::METHOD_TO_STRING, "L", None, false, &[wildcard]).unwrap().unwrap();
         assert_eq!(string_value(&vm, text).as_deref(), Some("/0.0.0.0:80"));
 
         let literal = instance(&mut vm, "Ljava/net/InetSocketAddress;");
         let host_id = vm.heap.alloc_string("127.0.0.1");
         call(&mut vm, "java/net/InetSocketAddress", "<init>", "VLI", None, false, &[literal, host_id, 8080]).unwrap();
         assert_ne!(call(&mut vm, "java/net/InetSocketAddress", "getAddress", "L", None, false, &[literal]).unwrap().unwrap(), 0);
-        let text = call(&mut vm, "java/net/InetSocketAddress", "toString", "L", None, false, &[literal]).unwrap().unwrap();
+        let text = call(&mut vm, "java/net/InetSocketAddress", crate::vm::METHOD_TO_STRING, "L", None, false, &[literal]).unwrap().unwrap();
         assert_eq!(string_value(&vm, text).as_deref(), Some("127.0.0.1/127.0.0.1:8080"));
 
         let unresolved = instance(&mut vm, "Ljava/net/InetSocketAddress;");
@@ -4513,7 +4513,7 @@ mod tests {
         call(&mut vm, "java/net/InetSocketAddress", "<init>", "VLI", None, false, &[unresolved, host_id, 80]).unwrap();
         assert_eq!(call(&mut vm, "java/net/InetSocketAddress", "isUnresolved", "Z", None, false, &[unresolved]).unwrap(), Some(1));
         assert_eq!(call(&mut vm, "java/net/InetSocketAddress", "getAddress", "L", None, false, &[unresolved]).unwrap(), Some(0));
-        let text = call(&mut vm, "java/net/InetSocketAddress", "toString", "L", None, false, &[unresolved]).unwrap().unwrap();
+        let text = call(&mut vm, "java/net/InetSocketAddress", crate::vm::METHOD_TO_STRING, "L", None, false, &[unresolved]).unwrap().unwrap();
         assert_eq!(string_value(&vm, text).as_deref(), Some("999.999.999.999/<unresolved>:80"));
 
         let null_host = instance(&mut vm, "Ljava/net/InetSocketAddress;");
@@ -4602,14 +4602,14 @@ mod tests {
         let path_id = vm.heap.alloc_string("/a b");
         let query_id = vm.heap.alloc_string("x=1 2");
         call(&mut vm, "java/net/URI", "<init>", "VLLLLL", None, false, &[multi, scheme_id, authority_id, path_id, query_id, 0]).unwrap();
-        let text = call(&mut vm, "java/net/URI", "toString", "L", None, false, &[multi]).unwrap().unwrap();
+        let text = call(&mut vm, "java/net/URI", crate::vm::METHOD_TO_STRING, "L", None, false, &[multi]).unwrap().unwrap();
         assert_eq!(string_value(&vm, text).as_deref(), Some("https://example.com/a%20b?x=1%202"));
 
         let context = make_url(&mut vm, "http://example.com/a/b?old=1#old");
         let resolved = instance(&mut vm, "Ljava/net/URL;");
         let spec_id = vm.heap.alloc_string("../c?x=1#new");
         call(&mut vm, "java/net/URL", "<init>", "VLL", None, false, &[resolved, context, spec_id]).unwrap();
-        let text = call(&mut vm, "java/net/URL", "toString", "L", None, false, &[resolved]).unwrap().unwrap();
+        let text = call(&mut vm, "java/net/URL", crate::vm::METHOD_TO_STRING, "L", None, false, &[resolved]).unwrap().unwrap();
         assert_eq!(string_value(&vm, text).as_deref(), Some("http://example.com/c?x=1#new"));
 
         let mailto = make_url(&mut vm, "MAILTO:someone@example.com#frag");

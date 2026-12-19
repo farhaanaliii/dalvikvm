@@ -1039,7 +1039,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/math/BigInteger", "valueOf") => {
+        ("java/math/BigInteger", crate::vm::METHOD_VALUE_OF) => {
             let val = ctx.arg_u64(0) as i64;
             let id = alloc_bigint(ctx.vm, &BigInt::from(val));
             Some(Ok(Some(id as u64)))
@@ -1410,7 +1410,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(v.to_bits())))
         }
 
-        ("java/math/BigInteger", "compareTo") => {
+        ("java/math/BigInteger", crate::vm::METHOD_COMPARE_TO) => {
             let a = load_bigint(ctx.vm, ctx.this());
             let b = load_bigint(ctx.vm, ctx.arg(1));
             let cmp = match a.cmp(&b) {
@@ -1422,7 +1422,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(cmp as u32 as u64)))
         }
 
-        ("java/math/BigInteger", "equals") => {
+        ("java/math/BigInteger", crate::vm::METHOD_EQUALS) => {
             let other_id = ctx.arg(1);
             if !is_instance_of(ctx.vm, other_id, "Ljava/math/BigInteger;") {
                 return Some(Ok(Some(0)));
@@ -1432,12 +1432,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(if a == b { 1 } else { 0 })))
         }
 
-        ("java/math/BigInteger", "hashCode") => {
+        ("java/math/BigInteger", crate::vm::METHOD_HASH_CODE) => {
             let bi = load_bigint(ctx.vm, ctx.this());
             Some(Ok(Some(bigint_hash(&bi) as u32 as u64)))
         }
 
-        ("java/math/BigInteger", "toString") => {
+        ("java/math/BigInteger", crate::vm::METHOD_TO_STRING) => {
             let bi = load_bigint(ctx.vm, ctx.this());
             let radix = if ctx.args.len() > 1 { ctx.arg_i32(1) } else { 10 };
             let s = if (2..=36).contains(&radix) {
@@ -1507,7 +1507,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/math/BigDecimal", "valueOf") => {
+        ("java/math/BigDecimal", crate::vm::METHOD_VALUE_OF) => {
             let sig = ctx.sig.unwrap_or("");
             if sig.starts_with("(D") {
                 let d = f64::from_bits(ctx.arg_u64(0));
@@ -1802,7 +1802,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(alloc_bigdecimal(ctx.vm, &u, s) as u64)))
         }
 
-        ("java/math/BigDecimal", "compareTo") => {
+        ("java/math/BigDecimal", crate::vm::METHOD_COMPARE_TO) => {
             let (u1, s1) = load_bigdecimal(ctx.vm, ctx.this());
             let (u2, s2) = load_bigdecimal(ctx.vm, ctx.arg(1));
             let cmp = match bd_compare(&u1, s1, &u2, s2) {
@@ -1814,7 +1814,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(cmp as u32 as u64)))
         }
 
-        ("java/math/BigDecimal", "equals") => {
+        ("java/math/BigDecimal", crate::vm::METHOD_EQUALS) => {
             let other_id = ctx.arg(1);
             if !is_instance_of(ctx.vm, other_id, "Ljava/math/BigDecimal;") {
                 return Some(Ok(Some(0)));
@@ -1824,13 +1824,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(if u1 == u2 && s1 == s2 { 1 } else { 0 })))
         }
 
-        ("java/math/BigDecimal", "hashCode") => {
+        ("java/math/BigDecimal", crate::vm::METHOD_HASH_CODE) => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             let h = bigint_hash(&u).wrapping_mul(31).wrapping_add(s);
             Some(Ok(Some(h as u32 as u64)))
         }
 
-        ("java/math/BigDecimal", "toString") => {
+        ("java/math/BigDecimal", crate::vm::METHOD_TO_STRING) => {
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());
             let id = ctx.vm.heap.alloc_string(&bd_to_string(&u, s, false, false));
             Some(Ok(Some(id as u64)))
@@ -1955,7 +1955,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(v.to_bits() as u64)))
         }
 
-        ("java/math/RoundingMode", "toString") | ("java/math/RoundingMode", "name") => {
+        ("java/math/RoundingMode", crate::vm::METHOD_TO_STRING) | ("java/math/RoundingMode", "name") => {
             let name_id = match ctx.vm.heap.get(ctx.this()) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0),
                 _ => 0,
@@ -2023,7 +2023,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/math/MathContext", "toString") => {
+        ("java/math/MathContext", crate::vm::METHOD_TO_STRING) => {
             let (p, mode) = math_context_of(ctx.vm, ctx.this());
             let name = match mode {
                 0 => "UP",
@@ -2040,7 +2040,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/math/MathContext", "equals") => {
+        ("java/math/MathContext", crate::vm::METHOD_EQUALS) => {
             let other_id = ctx.arg(1);
             if !is_instance_of(ctx.vm, other_id, "Ljava/math/MathContext;") {
                 return Some(Ok(Some(0)));
@@ -2050,7 +2050,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(if a == b { 1 } else { 0 })))
         }
 
-        ("java/math/MathContext", "hashCode") => {
+        ("java/math/MathContext", crate::vm::METHOD_HASH_CODE) => {
             let (precision, mode_id) = match ctx.vm.heap.get(ctx.this()) {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     let precision = fields.get("precision").copied().unwrap_or(0) as i32;

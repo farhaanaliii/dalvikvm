@@ -628,7 +628,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("javax/security/auth/x500/X500Principal", "equals") => {
+        ("javax/security/auth/x500/X500Principal", crate::vm::METHOD_EQUALS) => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
             if this_id == other_id {
@@ -670,7 +670,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(if sa == sb { 1 } else { 0 })))
         }
 
-        ("javax/security/auth/x500/X500Principal", "hashCode") => {
+        ("javax/security/auth/x500/X500Principal", crate::vm::METHOD_HASH_CODE) => {
             let this_id = ctx.this();
             let enc_id = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_ENCODED).copied().unwrap_or(0),
@@ -1804,7 +1804,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
 
-        ("javax/crypto/spec/SecretKeySpec", "equals") => {
+        ("javax/crypto/spec/SecretKeySpec", crate::vm::METHOD_EQUALS) => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
             if this_id == other_id {
@@ -1833,7 +1833,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(if eq { 1 } else { 0 })))
         }
 
-        ("javax/crypto/spec/SecretKeySpec", "hashCode") => {
+        ("javax/crypto/spec/SecretKeySpec", crate::vm::METHOD_HASH_CODE) => {
             let this_id = ctx.this();
             let (algo, key) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -2184,10 +2184,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/security/Provider", "getOrDefault")
         | ("java/security/Provider", "containsKey")
         | ("java/security/Provider", "remove")
-        | ("java/security/Provider", "size")
+        | ("java/security/Provider", crate::vm::METHOD_SIZE)
         | ("java/security/Provider", "keySet")
         | ("java/security/Provider", "values")
-        | ("java/security/Provider", "isEmpty")
+        | ("java/security/Provider", crate::vm::METHOD_IS_EMPTY)
         | ("java/security/Provider", "clear") => {
             crate::native::util::invoke(ctx, 0)
         }

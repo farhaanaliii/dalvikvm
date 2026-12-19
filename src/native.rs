@@ -529,7 +529,7 @@ pub(crate) fn baked_native_dispatch(clean_class: &str, method_name: &str, sig: O
     // Collection iterator creation stays on the generic arm, matching
     // invoke_native_handled: its direct body falls back to generic
     // dispatch for non-backed receivers.
-    let direct = if method_name != "iterator" && method_name != "listIterator" {
+    let direct = if method_name != crate::vm::METHOD_ITERATOR && method_name != "listIterator" {
         direct::find_direct_native(clean_class, method_name, Some(sig), Some(is_static))
     } else {
         None
@@ -624,7 +624,7 @@ pub fn invoke_native_handled(
     // dex receivers keep the grouped generic arm, which delegates
     // to the same body where one exists.
     if let Some(sig) = sig {
-        if method_name != "iterator" && method_name != "listIterator" {
+        if method_name != crate::vm::METHOD_ITERATOR && method_name != "listIterator" {
             if let Some(func) = direct::find_direct_native(clean_class, method_name, Some(sig), Some(is_static)) {
                 if direct_receiver_matches(vm, clean_class, is_static, args) {
                     return func(vm, args);
@@ -670,9 +670,9 @@ fn invoke_native_validated(
     match method_name {
         "<init>" => Ok(None),
 
-        "hashCode" => lang::object_hash_code(vm, args),
+        crate::vm::METHOD_HASH_CODE => lang::object_hash_code(vm, args),
 
-        "equals" => lang::object_equals(vm, args),
+        crate::vm::METHOD_EQUALS => lang::object_equals(vm, args),
 
         "wait" => {
             let this_id = args.first().copied().unwrap_or(0);
@@ -716,7 +716,7 @@ fn invoke_native_validated(
             Ok(None)
         }
 
-        "toString" => {
+        crate::vm::METHOD_TO_STRING => {
             let this_id = args.first().copied().unwrap_or(0);
             if let Some(DalvikObject::String(_)) = vm.heap.get(this_id) {
                 return Ok(Some(this_id as u64));

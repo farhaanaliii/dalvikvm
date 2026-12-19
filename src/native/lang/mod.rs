@@ -247,9 +247,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/Object", "hashCode") => Some(object_hash_code(ctx.vm, ctx.args)),
+        ("java/lang/Object", crate::vm::METHOD_HASH_CODE) => Some(object_hash_code(ctx.vm, ctx.args)),
 
-        ("java/lang/Object", "equals") | ("java/lang/Class", "equals") => {
+        ("java/lang/Object", crate::vm::METHOD_EQUALS) | ("java/lang/Class", crate::vm::METHOD_EQUALS) => {
             let a = ctx.arg(0);
             let b = ctx.arg(1);
 
@@ -258,7 +258,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/lang/Object", "getClass") => Some(object_get_class(ctx.vm, ctx.args)),
 
-        ("java/lang/Object", "toString") => {
+        ("java/lang/Object", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.arg(0);
             let class_name = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { class_name, .. }) => {
@@ -278,7 +278,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/Class", "toString") => {
+        ("java/lang/Class", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.arg(0);
             let name = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Class(desc)) if desc.starts_with('[') => {
@@ -681,7 +681,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             if !exact_found && !chain.is_empty() {
-                let object_method = !declared_only && matches!(method_name.as_str(), "toString" | "hashCode" | "equals" | "getClass" | "notify" | "notifyAll" | "wait" | "clone");
+                let object_method = !declared_only && matches!(method_name.as_str(), crate::vm::METHOD_TO_STRING | crate::vm::METHOD_HASH_CODE | crate::vm::METHOD_EQUALS | "getClass" | "notify" | "notifyAll" | "wait" | "clone");
                 if !object_method {
                     return Some(Err(format!("java.lang.NoSuchMethodException: {}.{}", class_desc, method_name)));
                 }
@@ -1500,7 +1500,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_val(msg_id as u64))
         }
 
-        (cls, "toString")
+        (cls, crate::vm::METHOD_TO_STRING)
             if cls.contains("Throwable") || cls.contains("Exception") || cls.contains("Error") => {
             let this_id = ctx.arg(0);
             let (class_name, msg_id) = match ctx.vm.heap.get(this_id) {
@@ -1714,11 +1714,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/lang/Enum", "ordinal") | ("javax/lang/model/SourceVersion", "ordinal") => Some(enum_ordinal(ctx.vm, ctx.args)),
 
-        ("java/lang/Enum", "name") | ("java/lang/Enum", "toString") | ("javax/lang/model/SourceVersion", "name") | ("javax/lang/model/SourceVersion", "toString") => Some(enum_name(ctx.vm, ctx.args)),
+        ("java/lang/Enum", "name") | ("java/lang/Enum", crate::vm::METHOD_TO_STRING) | ("javax/lang/model/SourceVersion", "name") | ("javax/lang/model/SourceVersion", crate::vm::METHOD_TO_STRING) => Some(enum_name(ctx.vm, ctx.args)),
 
-        ("java/lang/Enum", "compareTo") | ("javax/lang/model/SourceVersion", "compareTo") => Some(enum_compare_to(ctx.vm, ctx.args)),
+        ("java/lang/Enum", crate::vm::METHOD_COMPARE_TO) | ("javax/lang/model/SourceVersion", crate::vm::METHOD_COMPARE_TO) => Some(enum_compare_to(ctx.vm, ctx.args)),
 
-        ("java/lang/Enum", "valueOf") => {
+        ("java/lang/Enum", crate::vm::METHOD_VALUE_OF) => {
             let class_id = ctx.arg(0);
             let name_id = ctx.arg(1);
             if class_id == 0 || name_id == 0 {
@@ -1746,7 +1746,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Err(format!("java.lang.IllegalArgumentException: No enum constant {}.{}", pretty, name_str)))
         }
 
-        ("javax/lang/model/SourceVersion", "valueOf") => {
+        ("javax/lang/model/SourceVersion", crate::vm::METHOD_VALUE_OF) => {
             let name_id = ctx.arg(0);
             if name_id == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));

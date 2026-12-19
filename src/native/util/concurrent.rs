@@ -316,7 +316,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(head as u64)))
         }
 
-        ("java/util/concurrent/ArrayBlockingQueue", "size") => {
+        ("java/util/concurrent/ArrayBlockingQueue", crate::vm::METHOD_SIZE) => {
             let this_id = ctx.this();
             let size = ctx.vm.heap.coll(this_id).map(|coll| coll.elems.len()).unwrap_or(0);
             Some(Ok(Some(size as u64)))
@@ -333,7 +333,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(capacity.saturating_sub(size) as u64)))
         }
 
-        ("java/util/concurrent/ArrayBlockingQueue", "isEmpty") => {
+        ("java/util/concurrent/ArrayBlockingQueue", crate::vm::METHOD_IS_EMPTY) => {
             let this_id = ctx.this();
             let size = ctx.vm.heap.coll(this_id).map(|coll| coll.elems.len()).unwrap_or(0);
             Some(ctx.ok_bool(size == 0))
@@ -489,7 +489,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(new_val as i32 as i64 as u64)))
         }
 
-        ("java/util/concurrent/atomic/AtomicInteger", "toString") => {
+        ("java/util/concurrent/atomic/AtomicInteger", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
             let val = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as i32,
@@ -1485,7 +1485,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/util/concurrent/locks/ReentrantLock", "toString") => {
+        ("java/util/concurrent/locks/ReentrantLock", crate::vm::METHOD_TO_STRING) => {
             let this_id = match lock_receiver(ctx) {
                 Ok(id) => id,
                 Err(e) => return Some(Err(e)),

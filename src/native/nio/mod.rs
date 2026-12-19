@@ -1420,7 +1420,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/nio/channels/FileChannel", "size") => {
+        ("java/nio/channels/FileChannel", crate::vm::METHOD_SIZE) => {
             let this_id = ctx.this();
             let raf_id = buffer_field(ctx, this_id, "raf");
 
@@ -1639,7 +1639,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/nio/ByteOrder", "toString") => {
+        ("java/nio/ByteOrder", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
             let name = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields
@@ -1654,7 +1654,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/nio/file/Path", "toString") => {
+        ("java/nio/file/Path", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
             let p = get_file_path(ctx.vm, this_id).unwrap_or_default();
             let id = ctx.vm.heap.alloc_string(&p);
@@ -1883,7 +1883,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(if result { 1 } else { 0 })))
         }
 
-        ("java/nio/file/Files", "size") => {
+        ("java/nio/file/Files", crate::vm::METHOD_SIZE) => {
             let path_id = ctx.arg(0);
             let p = match get_file_path(ctx.vm, path_id) {
                 Some(p) => p,
@@ -2837,7 +2837,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/nio/CharBuffer", "toString") => {
+        ("java/nio/CharBuffer", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
             let text = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 let hb = fields.get("hb").copied().unwrap_or(0);

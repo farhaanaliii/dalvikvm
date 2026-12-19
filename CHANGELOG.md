@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- The ten most repeated method names are named once as `METHOD_*`
+  constants beside the `FIELD_*` keys: `toString`, `equals`,
+  `hashCode`, `size`, `isEmpty`, `iterator`, `compareTo`, `valueOf`,
+  `hasNext`, and `next`, 506 sites in all. The two `size` field
+  sites in `java.io` keep their literal.
+
 - Known native classes and their direct parents now live in one
   typed registry (`src/native/registry.rs`): 542 entries naming each
   class once with its parents, replacing the separate known-class

@@ -768,7 +768,7 @@ fn builder_object_text(ctx: &mut NativeContext, obj_id: u32, fallback_shorty: &s
         return format_arg(ctx.vm, fallback_shorty, rest_args);
     }
 
-    if let Ok(s_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, "toString", &[]) {
+    if let Ok(s_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, crate::vm::METHOD_TO_STRING, &[]) {
         return ctx.vm.heap.get_string(s_id as u32).unwrap_or("").to_string();
     }
 
@@ -779,7 +779,7 @@ fn builder_object_text(ctx: &mut NativeContext, obj_id: u32, fallback_shorty: &s
         };
 
         let clean_class = clean_class_name(&obj_class).to_string();
-        if let Ok(Some(s_id)) = crate::native::invoke_native(ctx.vm, &clean_class, "toString", "L", None, false, &[obj_id]) {
+        if let Ok(Some(s_id)) = crate::native::invoke_native(ctx.vm, &clean_class, crate::vm::METHOD_TO_STRING, "L", None, false, &[obj_id]) {
             return ctx.vm.heap.get_string(s_id as u32).unwrap_or("").to_string();
         }
     }
@@ -817,7 +817,7 @@ fn char_sequence_units(ctx: &mut NativeContext, obj_id: u32) -> Vec<u16> {
         }
     }
 
-    if let Ok(s_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, "toString", &[]) {
+    if let Ok(s_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, crate::vm::METHOD_TO_STRING, &[]) {
         if let Some(s) = ctx.vm.heap.get_string(s_id as u32) {
             return s.encode_utf16().collect();
         }
@@ -1041,14 +1041,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/StringBuilder", "length") | ("java/lang/StringBuffer", "length") => Some(string_builder_length(ctx.vm, ctx.args)),
 
-        ("java/lang/StringBuilder", "isEmpty") | ("java/lang/StringBuffer", "isEmpty") => {
+        ("java/lang/StringBuilder", crate::vm::METHOD_IS_EMPTY) | ("java/lang/StringBuffer", crate::vm::METHOD_IS_EMPTY) => {
             let this_id = ctx.arg(0);
             let empty = builder_units(ctx, this_id).is_empty();
 
             Some(ctx.ok_val(empty as u64))
         }
 
-        ("java/lang/CharSequence", "isEmpty") => char_sequence_is_empty(ctx),
+        ("java/lang/CharSequence", crate::vm::METHOD_IS_EMPTY) => char_sequence_is_empty(ctx),
 
         ("java/lang/StringBuilder", "getChars") | ("java/lang/StringBuffer", "getChars") => {
             let this_id = ctx.arg(0);
@@ -1178,7 +1178,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(capacity as u64))
         }
 
-        ("java/lang/StringBuilder", "toString") | ("java/lang/StringBuffer", "toString") => Some(string_builder_to_string(ctx.vm, ctx.args)),
+        ("java/lang/StringBuilder", crate::vm::METHOD_TO_STRING) | ("java/lang/StringBuffer", crate::vm::METHOD_TO_STRING) => Some(string_builder_to_string(ctx.vm, ctx.args)),
 
         ("java/lang/StringBuilder", "appendCodePoint") | ("java/lang/StringBuffer", "appendCodePoint") => {
             let this_id = ctx.arg(0);
@@ -1402,7 +1402,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_void())
         }
 
-        ("java/lang/StringBuilder", "compareTo") | ("java/lang/StringBuffer", "compareTo") => {
+        ("java/lang/StringBuilder", crate::vm::METHOD_COMPARE_TO) | ("java/lang/StringBuffer", crate::vm::METHOD_COMPARE_TO) => {
             let this_id = ctx.arg(0);
             let other_id = ctx.arg(1);
             if other_id == 0 {
@@ -1580,7 +1580,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     parts.push(String::from_utf16_lossy(&char_sequence_units(ctx, item)));
                 }
             } else {
-                let iterator_id = match crate::interp::invoke_instance_method(ctx.vm, elements_id, "iterator", &[]) {
+                let iterator_id = match crate::interp::invoke_instance_method(ctx.vm, elements_id, crate::vm::METHOD_ITERATOR, &[]) {
                     Ok(id) => id as u32,
                     Err(e) => return Some(Err(e)),
                 };
@@ -1590,7 +1590,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
 
                 loop {
-                    let has_next = match crate::interp::invoke_instance_method(ctx.vm, iterator_id, "hasNext", &[]) {
+                    let has_next = match crate::interp::invoke_instance_method(ctx.vm, iterator_id, crate::vm::METHOD_HAS_NEXT, &[]) {
                         Ok(v) => v,
                         Err(e) => return Some(Err(e)),
                     };
@@ -1599,7 +1599,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         break;
                     }
 
-                    let item = match crate::interp::invoke_instance_method(ctx.vm, iterator_id, "next", &[]) {
+                    let item = match crate::interp::invoke_instance_method(ctx.vm, iterator_id, crate::vm::METHOD_NEXT, &[]) {
                         Ok(v) => v as u32,
                         Err(e) => return Some(Err(e)),
                     };
@@ -1611,7 +1611,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_string(&parts.join(&delimiter)))
         }
 
-        ("java/lang/String", "valueOf") => {
+        ("java/lang/String", crate::vm::METHOD_VALUE_OF) => {
             if ctx.sig_is(&["([C)Ljava/lang/String;"]) || (ctx.shorty == "LL" && ctx.args.len() == 1) {
                 let arr_id = ctx.arg(0);
                 if arr_id == 0 {
@@ -1682,7 +1682,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     }
                 }
 
-                if let Ok(res_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, "toString", &[]) {
+                if let Ok(res_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, crate::vm::METHOD_TO_STRING, &[]) {
                     return Some(ctx.ok_val(res_id));
                 }
             }
@@ -1693,7 +1693,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/String", "toString") => Some(string_to_string(ctx.vm, ctx.args)),
+        ("java/lang/String", crate::vm::METHOD_TO_STRING) => Some(string_to_string(ctx.vm, ctx.args)),
 
         ("java/lang/String", "intern") => {
             // Interned strings are GC roots for the life of the Vm, so
@@ -1808,11 +1808,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/String", "codePointAt") => Some(string_code_point_at(ctx.vm, ctx.args)),
 
-        ("java/lang/String", "equals") => Some(string_equals(ctx.vm, ctx.args)),
+        ("java/lang/String", crate::vm::METHOD_EQUALS) => Some(string_equals(ctx.vm, ctx.args)),
 
-        ("java/lang/String", "hashCode") => Some(string_hash_code(ctx.vm, ctx.args)),
+        ("java/lang/String", crate::vm::METHOD_HASH_CODE) => Some(string_hash_code(ctx.vm, ctx.args)),
 
-        ("java/lang/String", "isEmpty") => Some(string_is_empty(ctx.vm, ctx.args)),
+        ("java/lang/String", crate::vm::METHOD_IS_EMPTY) => Some(string_is_empty(ctx.vm, ctx.args)),
 
         ("java/lang/String", "startsWith") => Some(string_starts_with(ctx.vm, ctx.args)),
 
@@ -2094,7 +2094,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/String", "equalsIgnoreCase") => Some(string_equals_ignore_case(ctx.vm, ctx.args)),
 
-        ("java/lang/String", "compareTo") => {
+        ("java/lang/String", crate::vm::METHOD_COMPARE_TO) => {
             if ctx.arg(1) == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }

@@ -74,6 +74,17 @@ pub(crate) const FIELD_IS_ERR: &str = "is_err";
 pub(crate) const FIELD_ALIVE: &str = "alive";
 pub(crate) const FIELD_URL: &str = "url";
 
+pub(crate) const METHOD_TO_STRING: &str = "toString";
+pub(crate) const METHOD_EQUALS: &str = "equals";
+pub(crate) const METHOD_HASH_CODE: &str = "hashCode";
+pub(crate) const METHOD_SIZE: &str = "size";
+pub(crate) const METHOD_IS_EMPTY: &str = "isEmpty";
+pub(crate) const METHOD_ITERATOR: &str = "iterator";
+pub(crate) const METHOD_COMPARE_TO: &str = "compareTo";
+pub(crate) const METHOD_VALUE_OF: &str = "valueOf";
+pub(crate) const METHOD_HAS_NEXT: &str = "hasNext";
+pub(crate) const METHOD_NEXT: &str = "next";
+
 /// Structured interpreter error. The message is the Java-visible error
 /// identity; the fault report is attached once by the innermost
 /// interpreter frame and carried separately, never embedded in (or
@@ -4047,29 +4058,29 @@ pub struct CallbackEntry {
 pub fn native_method_overloads(clean_class: &str, method_name: &str) -> Option<(bool, &'static [&'static str])> {
     let entry = match (clean_class, method_name) {
         ("java/lang/Object", "getClass") => (false, &["()Ljava/lang/Class;"][..]),
-        ("java/lang/Object", "equals") => (false, &["(Ljava/lang/Object;)Z"][..]),
-        ("java/lang/Object", "hashCode") => (false, &["()I"][..]),
-        ("java/lang/Object", "toString") => (false, &["()Ljava/lang/String;"][..]),
+        ("java/lang/Object", METHOD_EQUALS) => (false, &["(Ljava/lang/Object;)Z"][..]),
+        ("java/lang/Object", METHOD_HASH_CODE) => (false, &["()I"][..]),
+        ("java/lang/Object", METHOD_TO_STRING) => (false, &["()Ljava/lang/String;"][..]),
         ("java/lang/Object", "wait") => (false, &["()V", "(J)V", "(JI)V"][..]),
         ("java/lang/Object", "notify") | ("java/lang/Object", "notifyAll") => (false, &["()V"][..]),
 
         ("java/lang/String", "length") => (false, &["()I"][..]),
         ("java/lang/String", "charAt") => (false, &["(I)C"][..]),
-        ("java/lang/String", "isEmpty") => (false, &["()Z"][..]),
-        ("java/lang/String", "equals") => (false, &["(Ljava/lang/Object;)Z"][..]),
-        ("java/lang/String", "valueOf") => (true, &["(Z)Ljava/lang/String;", "(C)Ljava/lang/String;", "(I)Ljava/lang/String;", "(J)Ljava/lang/String;", "(F)Ljava/lang/String;", "(D)Ljava/lang/String;", "([C)Ljava/lang/String;", "([CII)Ljava/lang/String;", "(Ljava/lang/Object;)Ljava/lang/String;"][..]),
+        ("java/lang/String", METHOD_IS_EMPTY) => (false, &["()Z"][..]),
+        ("java/lang/String", METHOD_EQUALS) => (false, &["(Ljava/lang/Object;)Z"][..]),
+        ("java/lang/String", METHOD_VALUE_OF) => (true, &["(Z)Ljava/lang/String;", "(C)Ljava/lang/String;", "(I)Ljava/lang/String;", "(J)Ljava/lang/String;", "(F)Ljava/lang/String;", "(D)Ljava/lang/String;", "([C)Ljava/lang/String;", "([CII)Ljava/lang/String;", "(Ljava/lang/Object;)Ljava/lang/String;"][..]),
 
         ("java/lang/Integer", "parseInt") => (true, &["(Ljava/lang/String;)I", "(Ljava/lang/String;I)I"][..]),
-        ("java/lang/Integer", "valueOf") => (true, &["(I)Ljava/lang/Integer;", "(Ljava/lang/String;)Ljava/lang/Integer;", "(Ljava/lang/String;I)Ljava/lang/Integer;"][..]),
+        ("java/lang/Integer", METHOD_VALUE_OF) => (true, &["(I)Ljava/lang/Integer;", "(Ljava/lang/String;)Ljava/lang/Integer;", "(Ljava/lang/String;I)Ljava/lang/Integer;"][..]),
         ("java/lang/Long", "parseLong") => (true, &["(Ljava/lang/String;)J", "(Ljava/lang/String;I)J"][..]),
-        ("java/lang/Long", "valueOf") => (true, &["(J)Ljava/lang/Long;", "(Ljava/lang/String;)Ljava/lang/Long;", "(Ljava/lang/String;I)Ljava/lang/Long;"][..]),
+        ("java/lang/Long", METHOD_VALUE_OF) => (true, &["(J)Ljava/lang/Long;", "(Ljava/lang/String;)Ljava/lang/Long;", "(Ljava/lang/String;I)Ljava/lang/Long;"][..]),
 
         ("java/lang/Math", "max") | ("java/lang/Math", "min") => (true, &["(II)I", "(JJ)J", "(FF)F", "(DD)D"][..]),
         ("java/lang/Math", "abs") => (true, &["(I)I", "(J)J", "(F)F", "(D)D"][..]),
 
         ("java/lang/System", "arraycopy") => (true, &["(Ljava/lang/Object;ILjava/lang/Object;II)V"][..]),
 
-        ("java/util/Arrays", "equals") => (true, &["([Z[Z)Z", "([B[B)Z", "([C[C)Z", "([S[S)Z", "([I[I)Z", "([J[J)Z", "([F[F)Z", "([D[D)Z", "([Ljava/lang/Object;[Ljava/lang/Object;)Z"][..]),
+        ("java/util/Arrays", METHOD_EQUALS) => (true, &["([Z[Z)Z", "([B[B)Z", "([C[C)Z", "([S[S)Z", "([I[I)Z", "([J[J)Z", "([F[F)Z", "([D[D)Z", "([Ljava/lang/Object;[Ljava/lang/Object;)Z"][..]),
 
         ("java/io/File", "delete") | ("java/io/File", "exists") | ("java/io/File", "mkdir") | ("java/io/File", "mkdirs") | ("java/io/File", "createNewFile") => (false, &["()Z"][..]),
         ("java/io/File", "renameTo") => (false, &["(Ljava/io/File;)Z"][..]),
@@ -4146,7 +4157,7 @@ pub fn native_method_overloads(clean_class: &str, method_name: &str) -> Option<(
         ("java/util/concurrent/locks/ReentrantLock", "getOwner") => (false, &["()Ljava/lang/Thread;"][..]),
         ("java/util/concurrent/locks/ReentrantLock", "getQueuedThreads") => (false, &["()Ljava/util/Collection;"][..]),
         ("java/util/concurrent/locks/ReentrantLock", "getWaitingThreads") => (false, &["(Ljava/util/concurrent/locks/Condition;)Ljava/util/Collection;"][..]),
-        ("java/util/concurrent/locks/ReentrantLock", "toString") => (false, &["()Ljava/lang/String;"][..]),
+        ("java/util/concurrent/locks/ReentrantLock", METHOD_TO_STRING) => (false, &["()Ljava/lang/String;"][..]),
 
         ("java/util/concurrent/locks/Lock", "lock") | ("java/util/concurrent/locks/Lock", "unlock") | ("java/util/concurrent/locks/Lock", "lockInterruptibly") => (false, &["()V"][..]),
         ("java/util/concurrent/locks/Lock", "tryLock") => (false, &["()Z", "(JLjava/util/concurrent/TimeUnit;)Z"][..]),
@@ -6038,8 +6049,8 @@ impl Vm {
         }
 
         let clean = crate::native::common::clean_class_name(class_name).to_string();
-        let hash = self.find_method(&clean, "hashCode", Some("()I")).is_some();
-        let eq = self.find_method(&clean, "equals", Some("(Ljava/lang/Object;)Z")).is_some();
+        let hash = self.find_method(&clean, METHOD_HASH_CODE, Some("()I")).is_some();
+        let eq = self.find_method(&clean, METHOD_EQUALS, Some("(Ljava/lang/Object;)Z")).is_some();
         let v = (hash, eq);
         self.key_override_cache.insert(class_name.to_string(), v);
 
@@ -6157,7 +6168,7 @@ impl Vm {
             };
         }
 
-crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u32 as i32).unwrap_or(0)
+crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| v as u32 as i32).unwrap_or(0)
     }
 
     pub fn key_hash(&mut self, key: ObjectId) -> u32 {
@@ -6184,7 +6195,7 @@ crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u
             }
 
             2 => crate::native::common::object_hash_heap(&self.heap, key),
-            _ if hash_overridden => match crate::interp::invoke_instance_method(self, key, "hashCode", &[]) {
+            _ if hash_overridden => match crate::interp::invoke_instance_method(self, key, METHOD_HASH_CODE, &[]) {
                 Ok(v) => v as u32,
                 Err(_) => (key as u64).wrapping_mul(0x9E3779B9) as u32,
             },
@@ -6213,7 +6224,7 @@ crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u
                 return crate::native::common::objects_equal_heap(&self.heap, a, b);
             }
             if eq_overridden {
-                return match crate::interp::invoke_instance_method(self, a, "equals", &[b]) {
+                return match crate::interp::invoke_instance_method(self, a, METHOD_EQUALS, &[b]) {
                     Ok(v) => v != 0,
                     Err(_) => false,
                 };
@@ -7753,7 +7764,7 @@ crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u
             }
         }
 
-        if !dex_found && is_static != Some(true) && method_name == "equals" && signature == Some("(Ljava/lang/Object;)Z") {
+        if !dex_found && is_static != Some(true) && method_name == METHOD_EQUALS && signature == Some("(Ljava/lang/Object;)Z") {
             let mut eligible = class_name.starts_with('[');
             let mut curr = class_name;
             for _ in 0..64 {

@@ -665,7 +665,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     let clean = clean_class_name(ctx.class);
     if clean == "java/lang/reflect/Modifier" {
         let m = ctx.arg(0);
-        if ctx.method == "toString" {
+        if ctx.method == crate::vm::METHOD_TO_STRING {
             let parts: Vec<&str> = MODIFIERS.iter().filter(|(_, mask, _)| m & mask != 0).map(|(_, _, name)| *name).collect();
             let id = ctx.vm.heap.alloc_string(&parts.join(" "));
             return Some(ctx.ok_val(id as u64));
@@ -1473,7 +1473,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(raw_id as u64))
         }
 
-        ("java/lang/reflect/ParameterizedType", "toString") => {
+        ("java/lang/reflect/ParameterizedType", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 if let Some(&tn_id) = fields.get("typeName") {

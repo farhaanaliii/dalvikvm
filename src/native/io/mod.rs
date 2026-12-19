@@ -617,7 +617,7 @@ fn char_sequence_text(vm: &mut Vm, id: u32) -> String {
         }
     }
 
-    if let Ok(s_id) = crate::interp::invoke_instance_method(vm, id, "toString", &[]) {
+    if let Ok(s_id) = crate::interp::invoke_instance_method(vm, id, crate::vm::METHOD_TO_STRING, &[]) {
         if let Some(s) = vm.heap.get_string(s_id as u32) {
             return s.to_string();
         }
@@ -1079,7 +1079,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     s.clone()
                 } else if let Some(s) = ctx.vm.heap.get_string(obj_id) {
                     s.to_string()
-                } else if let Ok(s_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, "toString", &[]) {
+                } else if let Ok(s_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, crate::vm::METHOD_TO_STRING, &[]) {
                     ctx.vm.heap.get_string(s_id as u32).unwrap_or("").to_string()
                 } else {
                     format_arg(ctx.vm, ctx.shorty, ctx.rest_args(1))
@@ -1132,7 +1132,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     s.clone()
                 } else if let Some(s) = ctx.vm.heap.get_string(obj_id) {
                     s.to_string()
-                } else if let Ok(s_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, "toString", &[]) {
+                } else if let Ok(s_id) = crate::interp::invoke_instance_method(ctx.vm, obj_id, crate::vm::METHOD_TO_STRING, &[]) {
                     ctx.vm.heap.get_string(s_id as u32).unwrap_or("").to_string()
                 } else {
                     format_arg(ctx.vm, ctx.shorty, ctx.rest_args(1))
@@ -1858,7 +1858,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(None))
         }
 
-        ("java/io/ByteArrayOutputStream", "toString") => {
+        ("java/io/ByteArrayOutputStream", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
             let (buf_id, count) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => (fields.get(crate::vm::FIELD_BUF).copied().unwrap_or(0), fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(0) as usize),
@@ -2505,7 +2505,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
         }
 
-        ("java/io/StringWriter", "toString") => {
+        ("java/io/StringWriter", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
             let mut res_id = 0;
 

@@ -433,13 +433,13 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
                 if method_name == "annotationType" {
                     let ann_cls = fields.get(crate::vm::FIELD_ANN_CLASS).copied().unwrap_or(0);
                     return Ok(ann_cls as u64);
-                } else if method_name == "toString" {
+                } else if method_name == crate::vm::METHOD_TO_STRING {
                     let s = format!("@{}", class_name);
                     let str_id = vm.heap.alloc_string(&s);
                     return Ok(str_id as u64);
-                } else if method_name == "hashCode" {
+                } else if method_name == crate::vm::METHOD_HASH_CODE {
                     return Ok(this_id as u64);
-                } else if method_name == "equals" {
+                } else if method_name == crate::vm::METHOD_EQUALS {
                     let other_id = args.first().copied().unwrap_or(0);
                     return Ok(if this_id == other_id { 1 } else { 0 });
                 } else if let Some(&val) = fields.get(method_name) {
@@ -452,9 +452,9 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
         }
 
         Some(crate::vm::DalvikObject::String(s)) => {
-            if method_name == "toString" {
+            if method_name == crate::vm::METHOD_TO_STRING {
                 return Ok(this_id as u64);
-            } else if method_name == "compareTo" {
+            } else if method_name == crate::vm::METHOD_COMPARE_TO {
                 let other_id = args.first().copied().unwrap_or(0);
                 let other_s = vm.heap.get_string(other_id).unwrap_or("");
                 let cmp = match s.as_str().cmp(other_s) {
@@ -463,7 +463,7 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
                     std::cmp::Ordering::Greater => 1i32,
                 };
                 return Ok(cmp as u32 as u64);
-            } else if method_name == "equals" {
+            } else if method_name == crate::vm::METHOD_EQUALS {
                 let other_id = args.first().copied().unwrap_or(0);
                 let other_s = vm.heap.get_string(other_id).unwrap_or("");
                 return Ok(if s == other_s { 1 } else { 0 });
@@ -4473,20 +4473,20 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
         match vm.heap.get(this_id) {
             Some(DalvikObject::Instance { fields, class_name, .. }) => {
                 actual_ptr = &**class_name as *const str;
-                if (target_class == &**class_name || matches!(target_method, "annotationType" | "toString" | "hashCode" | "equals")) && vm.heap.has_object_flag(this_id, 1) {
+                if (target_class == &**class_name || matches!(target_method, "annotationType" | crate::vm::METHOD_TO_STRING | crate::vm::METHOD_HASH_CODE | crate::vm::METHOD_EQUALS)) && vm.heap.has_object_flag(this_id, 1) {
                     if target_method == "annotationType" {
                         let ann_cls = fields.get(crate::vm::FIELD_ANN_CLASS).copied().unwrap_or(0);
                         vm.return_val = ann_cls as u64;
                         return Ok(None);
-                    } else if target_method == "toString" {
+                    } else if target_method == crate::vm::METHOD_TO_STRING {
                         let s = format!("@{}", class_name);
                         let str_id = vm.heap.alloc_string(&s);
                         vm.return_val = str_id as u64;
                         return Ok(None);
-                    } else if target_method == "hashCode" {
+                    } else if target_method == crate::vm::METHOD_HASH_CODE {
                         vm.return_val = this_id as u64;
                         return Ok(None);
-                    } else if target_method == "equals" {
+                    } else if target_method == crate::vm::METHOD_EQUALS {
                         let other_id = call_args.get(1).unwrap_or(0);
                         vm.return_val = if this_id == other_id { 1 } else { 0 };
                         return Ok(None);
@@ -4499,7 +4499,7 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
             }
 
             Some(DalvikObject::String(_)) => {
-                if target_method == "toString" {
+                if target_method == crate::vm::METHOD_TO_STRING {
                     vm.return_val = this_id as u64;
                     return Ok(None);
                 }

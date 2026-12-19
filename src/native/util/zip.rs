@@ -310,7 +310,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(enum_id as u64)))
         }
 
-        ("java/util/zip/ZipFile", "size") => {
+        ("java/util/zip/ZipFile", crate::vm::METHOD_SIZE) => {
             let this_id = ctx.this();
             if zip_closed(ctx, this_id) {
                 return Some(Err("java.lang.IllegalStateException: zip file closed".to_string()));
@@ -512,7 +512,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("java/util/zip/ZipEntry", "toString") => {
+        ("java/util/zip/ZipEntry", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
             let name_id = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0),

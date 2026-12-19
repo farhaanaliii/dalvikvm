@@ -1287,7 +1287,7 @@ fn arg_to_string(vm: &mut Vm, id: u32) -> String {
         return s.to_string();
     }
 
-    match invoke_instance_method(vm, id, "toString", &[]) {
+    match invoke_instance_method(vm, id, crate::vm::METHOD_TO_STRING, &[]) {
         Ok(v) => vm.heap.get_string(v as u32).map(|s| s.to_string()).unwrap_or_else(|| "null".to_string()),
         Err(_) => "null".to_string(),
     }
@@ -1600,7 +1600,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(arr as u64))
         }
 
-        (c, "equals") if (c == "java/text/MessageFormat" || c == "java/text/Format") && receiver_class(ctx.vm, ctx.this()).contains("MessageFormat") => {
+        (c, crate::vm::METHOD_EQUALS) if (c == "java/text/MessageFormat" || c == "java/text/Format") && receiver_class(ctx.vm, ctx.this()).contains("MessageFormat") => {
             let this_id = ctx.this();
             let other = ctx.arg(1);
             if other == this_id {
@@ -1616,7 +1616,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(same))
         }
 
-        (c, "hashCode") if (c == "java/text/MessageFormat" || c == "java/text/Format") && receiver_class(ctx.vm, ctx.this()).contains("MessageFormat") => {
+        (c, crate::vm::METHOD_HASH_CODE) if (c == "java/text/MessageFormat" || c == "java/text/Format") && receiver_class(ctx.vm, ctx.this()).contains("MessageFormat") => {
             let this_id = ctx.this();
             let pattern = pattern_of(ctx.vm, this_id, "");
             match mf_parse(&pattern) {
@@ -1780,7 +1780,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_void())
         }
 
-        ("java/text/FieldPosition", "equals") => {
+        ("java/text/FieldPosition", crate::vm::METHOD_EQUALS) => {
             let this_id = ctx.this();
             let other = ctx.arg(1);
             if other == this_id {

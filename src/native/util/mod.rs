@@ -41,12 +41,12 @@ fn map_is_empty(ctx: &mut NativeContext) -> Result<Option<u64>, String> {
             return Ok(Some(1));
         }
 
-        let iterator = invoke_instance_method(ctx.vm, entry_set, "iterator", &[])? as u32;
+        let iterator = invoke_instance_method(ctx.vm, entry_set, crate::vm::METHOD_ITERATOR, &[])? as u32;
         if iterator == 0 {
             return Ok(Some(1));
         }
 
-        let has_next = invoke_instance_method(ctx.vm, iterator, "hasNext", &[])?;
+        let has_next = invoke_instance_method(ctx.vm, iterator, crate::vm::METHOD_HAS_NEXT, &[])?;
         return Ok(Some(if has_next == 0 { 1 } else { 0 }));
     }
 
@@ -216,7 +216,7 @@ fn compare_objects(vm: &mut Vm, comp_id: u32, a: u32, b: u32) -> std::cmp::Order
             return sa.cmp(sb);
         }
 
-        if let Ok(res) = invoke_instance_method(vm, a, "compareTo", &[b]) {
+        if let Ok(res) = invoke_instance_method(vm, a, crate::vm::METHOD_COMPARE_TO, &[b]) {
             let res = res as i32;
             return res.cmp(&0);
         }
@@ -286,7 +286,7 @@ fn sort_list(vm: &mut Vm, list_id: u32, comp_id: u32) -> Result<(), String> {
     // the receiver's own get/set, exactly like the List.sort default
     // method does through its list iterator.
     if is_dex_list_receiver(vm, list_id) {
-        let size = invoke_instance_method_sig(vm, list_id, "size", &[], Some("()I"))? as u32;
+        let size = invoke_instance_method_sig(vm, list_id, crate::vm::METHOD_SIZE, &[], Some("()I"))? as u32;
         let mut items = Vec::with_capacity(size as usize);
         for i in 0..size {
             items.push(invoke_instance_method_sig(vm, list_id, "get", &[i], Some("(I)Ljava/lang/Object;"))? as u32);
@@ -317,11 +317,11 @@ fn iterator_for_each(vm: &mut Vm, iter_id: u32, consumer_id: u32) -> Result<(), 
     vm.pin_root(consumer_id);
     let result = (|| {
         loop {
-            let has_next = invoke_instance_method(vm, iter_id, "hasNext", &[])?;
+            let has_next = invoke_instance_method(vm, iter_id, crate::vm::METHOD_HAS_NEXT, &[])?;
             if has_next == 0 {
                 break;
             }
-            let item = invoke_instance_method(vm, iter_id, "next", &[])? as u32;
+            let item = invoke_instance_method(vm, iter_id, crate::vm::METHOD_NEXT, &[])? as u32;
             vm.pin_root(item);
             let accepted = invoke_instance_method(vm, consumer_id, "accept", &[item]);
             vm.unpin_root(item);
@@ -439,19 +439,19 @@ fn dex_map_entries(vm: &mut Vm, map_id: u32) -> Result<Vec<(u32, u32)>, String> 
         return Ok(Vec::new());
     }
 
-    let iterator = invoke_instance_method(vm, entry_set, "iterator", &[])? as u32;
+    let iterator = invoke_instance_method(vm, entry_set, crate::vm::METHOD_ITERATOR, &[])? as u32;
     if iterator == 0 {
         return Ok(Vec::new());
     }
 
     let mut entries = Vec::new();
     loop {
-        let has_next = invoke_instance_method(vm, iterator, "hasNext", &[])?;
+        let has_next = invoke_instance_method(vm, iterator, crate::vm::METHOD_HAS_NEXT, &[])?;
         if has_next == 0 {
             break;
         }
 
-        let entry = invoke_instance_method(vm, iterator, "next", &[])? as u32;
+        let entry = invoke_instance_method(vm, iterator, crate::vm::METHOD_NEXT, &[])? as u32;
         if entry == 0 {
             continue;
         }
@@ -470,17 +470,17 @@ fn dex_map_find(vm: &mut Vm, map_id: u32, key_id: u32) -> Result<Option<u32>, St
         return Ok(None);
     }
 
-    let iterator = invoke_instance_method(vm, entry_set, "iterator", &[])? as u32;
+    let iterator = invoke_instance_method(vm, entry_set, crate::vm::METHOD_ITERATOR, &[])? as u32;
     if iterator == 0 {
         return Ok(None);
     }
 
     loop {
-        if invoke_instance_method(vm, iterator, "hasNext", &[])? == 0 {
+        if invoke_instance_method(vm, iterator, crate::vm::METHOD_HAS_NEXT, &[])? == 0 {
             return Ok(None);
         }
 
-        let entry = invoke_instance_method(vm, iterator, "next", &[])? as u32;
+        let entry = invoke_instance_method(vm, iterator, crate::vm::METHOD_NEXT, &[])? as u32;
         if entry == 0 {
             continue;
         }
@@ -498,18 +498,18 @@ fn dex_map_remove_entry(vm: &mut Vm, map_id: u32, key_id: u32) -> Result<u32, St
         return Ok(0);
     }
 
-    let iterator = invoke_instance_method(vm, entry_set, "iterator", &[])? as u32;
+    let iterator = invoke_instance_method(vm, entry_set, crate::vm::METHOD_ITERATOR, &[])? as u32;
     if iterator == 0 {
         return Ok(0);
     }
 
     loop {
-        let has_next = invoke_instance_method(vm, iterator, "hasNext", &[])?;
+        let has_next = invoke_instance_method(vm, iterator, crate::vm::METHOD_HAS_NEXT, &[])?;
         if has_next == 0 {
             return Ok(0);
         }
 
-        let entry = invoke_instance_method(vm, iterator, "next", &[])? as u32;
+        let entry = invoke_instance_method(vm, iterator, crate::vm::METHOD_NEXT, &[])? as u32;
         if entry == 0 {
             continue;
         }
@@ -764,7 +764,7 @@ fn stream_key_equal(vm: &mut Vm, a: u32, b: u32) -> bool {
 
     let both_instances = matches!(vm.heap.get(a), Some(DalvikObject::Instance { .. })) && matches!(vm.heap.get(b), Some(DalvikObject::Instance { .. }));
     if both_instances {
-        if let Ok(r) = invoke_instance_method(vm, a, "equals", &[b]) {
+        if let Ok(r) = invoke_instance_method(vm, a, crate::vm::METHOD_EQUALS, &[b]) {
             return r != 0;
         }
     }
@@ -950,7 +950,7 @@ pub(crate) fn value_to_string(vm: &mut Vm, id: u32) -> String {
         Some(DalvikObject::String(_)) => vm.heap.get_string(id).unwrap_or("").to_string(),
 
         Some(DalvikObject::Instance { class_name, .. }) => {
-            match invoke_instance_method(vm, id, "toString", &[]) {
+            match invoke_instance_method(vm, id, crate::vm::METHOD_TO_STRING, &[]) {
                 Ok(s_id) if s_id != 0 => vm.heap.get_string(s_id as u32).unwrap_or("").to_string(),
                 _ => format!("{}@{:x}", clean_class_name(&class_name).replace('/', "."), id),
             }
@@ -1095,14 +1095,14 @@ fn get_collection_items(vm: &mut Vm, coll_id: u32) -> Vec<u32> {
         return obj_ids.clone();
     }
 
-    if let Ok(iter_id) = invoke_instance_method(vm, coll_id, "iterator", &[]) {
+    if let Ok(iter_id) = invoke_instance_method(vm, coll_id, crate::vm::METHOD_ITERATOR, &[]) {
         let iter_id = iter_id as u32;
-        while let Ok(has_next) = invoke_instance_method(vm, iter_id, "hasNext", &[]) {
+        while let Ok(has_next) = invoke_instance_method(vm, iter_id, crate::vm::METHOD_HAS_NEXT, &[]) {
             if has_next == 0 {
                 break;
             }
 
-            if let Ok(item) = invoke_instance_method(vm, iter_id, "next", &[]) {
+            if let Ok(item) = invoke_instance_method(vm, iter_id, crate::vm::METHOD_NEXT, &[]) {
                 items.push(item as u32);
             } else {
                 break;
@@ -1174,7 +1174,7 @@ fn collection_contains_value(vm: &mut Vm, needle: u32, item: u32) -> bool {
         return false;
     }
 
-    match invoke_instance_method(vm, needle, "equals", &[item]) {
+    match invoke_instance_method(vm, needle, crate::vm::METHOD_EQUALS, &[item]) {
         Ok(v) => v != 0,
         Err(_) => false,
     }
@@ -2031,7 +2031,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         return Some(Ok(keyset_backing_map(ctx.vm, this_id).map(|id| id as u64)));
     }
 
-    if matches!(ctx.method, "contains" | "size" | "isEmpty" | "iterator" | "toArray" | "containsAll" | "forEach" | "stream" | "spliterator" | "equals" | "hashCode" | "toString" | "add" | "addAll" | "clear" | "remove" | "removeAll" | "retainAll" | "removeIf") {
+    if matches!(ctx.method, "contains" | crate::vm::METHOD_SIZE | crate::vm::METHOD_IS_EMPTY | crate::vm::METHOD_ITERATOR | "toArray" | "containsAll" | "forEach" | "stream" | "spliterator" | crate::vm::METHOD_EQUALS | crate::vm::METHOD_HASH_CODE | crate::vm::METHOD_TO_STRING | "add" | "addAll" | "clear" | "remove" | "removeAll" | "retainAll" | "removeIf") {
         let this_id = ctx.raw_this();
         match keyset_backing_map(ctx.vm, this_id) {
             Some(map_id) => keyset_sync_from_backing(ctx.vm, this_id, map_id),
@@ -2074,7 +2074,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
     let clean = crate::native::common::clean_class_name(ctx.class);
     if MAP_CLASSES.contains(&clean) {
         match ctx.method {
-            "isEmpty" => return Some(map_is_empty(ctx)),
+            crate::vm::METHOD_IS_EMPTY => return Some(map_is_empty(ctx)),
             "clear" => return Some(map_clear(ctx)),
             _ => {}
         }
@@ -3029,7 +3029,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/util/UUID", "toString") => {
+        ("java/util/UUID", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
             let (msb, lsb) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -3075,7 +3075,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_val(lsb))
         }
 
-        ("java/util/UUID", "equals") => {
+        ("java/util/UUID", crate::vm::METHOD_EQUALS) => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
             if other_id == 0 {
@@ -3098,7 +3098,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_bool(m1 == m2 && l1 == l2))
         }
 
-        ("java/util/UUID", "hashCode") => {
+        ("java/util/UUID", crate::vm::METHOD_HASH_CODE) => {
             let this_id = ctx.this();
             let (msb, lsb) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -3190,7 +3190,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_bool(get_ms(this_id) > get_ms(other_id)))
         }
 
-        ("java/util/Date", "compareTo") => {
+        ("java/util/Date", crate::vm::METHOD_COMPARE_TO) => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
             let get_ms = |id: u32| match ctx.vm.heap.get(id) {
@@ -3208,7 +3208,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_val(cmp as u32 as u64))
         }
 
-        ("java/util/Date", "equals") => {
+        ("java/util/Date", crate::vm::METHOD_EQUALS) => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
             let get_ms = |id: u32| match ctx.vm.heap.get(id) {
@@ -3615,7 +3615,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_void())
         }
 
-        ("java/util/Calendar", "compareTo") | ("java/util/GregorianCalendar", "compareTo") => {
+        ("java/util/Calendar", crate::vm::METHOD_COMPARE_TO) | ("java/util/GregorianCalendar", crate::vm::METHOD_COMPARE_TO) => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
             let t1 = cal_get_millis(ctx.vm, this_id);
@@ -3798,7 +3798,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(this_id as u64)))
         }
 
-        ("java/util/StringJoiner", "length") | ("java/util/StringJoiner", "toString") => {
+        ("java/util/StringJoiner", "length") | ("java/util/StringJoiner", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
             let (delim_id, prefix_id, suffix_id, empty_id, part_ids) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -4141,22 +4141,22 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(old as u64)))
         }
 
-        ("java/security/Provider", "size")
-        | ("java/util/Properties", "size")
-        | ("java/util/Hashtable", "size")
-        | ("java/util/Map", "size")
-        | ("java/util/AbstractMap", "size")
-        | ("java/util/SortedMap", "size")
-        | ("java/util/NavigableMap", "size")
-        | ("java/util/HashMap", "size")
-        | ("java/util/LinkedHashMap", "size")
-        | ("java/util/TreeMap", "size")
-        | ("java/util/concurrent/ConcurrentSkipListMap", "size")
-        | ("java/util/EnumMap", "size")
-        | ("java/util/IdentityHashMap", "size")
-        | ("java/util/WeakHashMap", "size")
-        | ("java/util/concurrent/ConcurrentHashMap", "size")
-        | ("java/util/jar/Attributes", "size") => {
+        ("java/security/Provider", crate::vm::METHOD_SIZE)
+        | ("java/util/Properties", crate::vm::METHOD_SIZE)
+        | ("java/util/Hashtable", crate::vm::METHOD_SIZE)
+        | ("java/util/Map", crate::vm::METHOD_SIZE)
+        | ("java/util/AbstractMap", crate::vm::METHOD_SIZE)
+        | ("java/util/SortedMap", crate::vm::METHOD_SIZE)
+        | ("java/util/NavigableMap", crate::vm::METHOD_SIZE)
+        | ("java/util/HashMap", crate::vm::METHOD_SIZE)
+        | ("java/util/LinkedHashMap", crate::vm::METHOD_SIZE)
+        | ("java/util/TreeMap", crate::vm::METHOD_SIZE)
+        | ("java/util/concurrent/ConcurrentSkipListMap", crate::vm::METHOD_SIZE)
+        | ("java/util/EnumMap", crate::vm::METHOD_SIZE)
+        | ("java/util/IdentityHashMap", crate::vm::METHOD_SIZE)
+        | ("java/util/WeakHashMap", crate::vm::METHOD_SIZE)
+        | ("java/util/concurrent/ConcurrentHashMap", crate::vm::METHOD_SIZE)
+        | ("java/util/jar/Attributes", crate::vm::METHOD_SIZE) => {
             let this_id = ctx.this();
             if is_dex_map_receiver(ctx.vm, this_id) {
                 let entries = match dex_map_entries(ctx.vm, this_id) {
@@ -4567,11 +4567,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         }
 
         ("java/util/Optional", "isPresent")
-        | ("java/util/Optional", "isEmpty")
+        | ("java/util/Optional", crate::vm::METHOD_IS_EMPTY)
         | ("java/util/OptionalLong", "isPresent")
-        | ("java/util/OptionalLong", "isEmpty")
+        | ("java/util/OptionalLong", crate::vm::METHOD_IS_EMPTY)
         | ("java/util/OptionalDouble", "isPresent")
-        | ("java/util/OptionalDouble", "isEmpty") => {
+        | ("java/util/OptionalDouble", crate::vm::METHOD_IS_EMPTY) => {
             let this_id = ctx.this();
             let present = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 fields.get("present").copied().unwrap_or(0)
@@ -5275,9 +5275,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(old_val as u64)))
         }
 
-        ("java/util/AbstractMap$SimpleImmutableEntry", "toString")
-        | ("java/util/AbstractMap$SimpleEntry", "toString")
-        | ("java/util/Map$Entry", "toString") => {
+        ("java/util/AbstractMap$SimpleImmutableEntry", crate::vm::METHOD_TO_STRING)
+        | ("java/util/AbstractMap$SimpleEntry", crate::vm::METHOD_TO_STRING)
+        | ("java/util/Map$Entry", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
             let (key, value) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -5291,9 +5291,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(ctx.vm.heap.alloc_string(&text) as u64)))
         }
 
-        ("java/util/AbstractMap$SimpleImmutableEntry", "hashCode")
-        | ("java/util/AbstractMap$SimpleEntry", "hashCode")
-        | ("java/util/Map$Entry", "hashCode") => {
+        ("java/util/AbstractMap$SimpleImmutableEntry", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/AbstractMap$SimpleEntry", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/Map$Entry", crate::vm::METHOD_HASH_CODE) => {
             let this_id = ctx.this();
             let (key, value) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -5307,9 +5307,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(hash as u64)))
         }
 
-        ("java/util/AbstractMap$SimpleImmutableEntry", "equals")
-        | ("java/util/AbstractMap$SimpleEntry", "equals")
-        | ("java/util/Map$Entry", "equals") => {
+        ("java/util/AbstractMap$SimpleImmutableEntry", crate::vm::METHOD_EQUALS)
+        | ("java/util/AbstractMap$SimpleEntry", crate::vm::METHOD_EQUALS)
+        | ("java/util/Map$Entry", crate::vm::METHOD_EQUALS) => {
             let this_id = ctx.this();
             let other = ctx.arg(1);
             if other == 0 {
@@ -5381,7 +5381,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(None))
         }
 
-        ("java/util/jar/Attributes$Name", "equals") => {
+        ("java/util/jar/Attributes$Name", crate::vm::METHOD_EQUALS) => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
             let name_of = |vm: &Vm, id: u32| match vm.heap.get(id) {
@@ -5399,7 +5399,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_bool(equal))
         }
 
-        ("java/util/jar/Attributes$Name", "hashCode") => {
+        ("java/util/jar/Attributes$Name", crate::vm::METHOD_HASH_CODE) => {
             let this_id = ctx.this();
             Some(ctx.ok_val(crate::native::common::object_hash(ctx.vm, this_id) as u64))
         }
@@ -5876,12 +5876,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         };
 
                         let clean_class = clean_class_name(&coll_class).to_string();
-                        let iter_id = match invoke_instance_method(ctx.vm, coll_id, "iterator", &[]) {
+                        let iter_id = match invoke_instance_method(ctx.vm, coll_id, crate::vm::METHOD_ITERATOR, &[]) {
                             Ok(id) => id as u32,
                             Err(_) => match invoke_native(
                                 ctx.vm,
                                 &clean_class,
-                                "iterator",
+                                crate::vm::METHOD_ITERATOR,
                                 "L",
                                 None,
                                 false,
@@ -5899,12 +5899,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
                         let iter_clean = clean_class_name(&iter_class).to_string();
                         loop {
-                            let has_next = match invoke_instance_method(ctx.vm, iter_id, "hasNext", &[]) {
+                            let has_next = match invoke_instance_method(ctx.vm, iter_id, crate::vm::METHOD_HAS_NEXT, &[]) {
                                 Ok(v) => v,
                                 Err(_) => match invoke_native(
                                     ctx.vm,
                                     &iter_clean,
-                                    "hasNext",
+                                    crate::vm::METHOD_HAS_NEXT,
                                     "Z",
                                     None,
                                     false,
@@ -5919,12 +5919,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                                 break;
                             }
 
-                            let next_val = match invoke_instance_method(ctx.vm, iter_id, "next", &[]) {
+                            let next_val = match invoke_instance_method(ctx.vm, iter_id, crate::vm::METHOD_NEXT, &[]) {
                                 Ok(v) => v,
                                 Err(_) => match invoke_native(
                                     ctx.vm,
                                     &iter_clean,
-                                    "next",
+                                    crate::vm::METHOD_NEXT,
                                     "L",
                                     None,
                                     false,
@@ -5973,16 +5973,16 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 if coll_id != 0 {
                     let mut items_to_add = get_collection_items(ctx.vm, coll_id);
                     if items_to_add.is_empty() && !collection_is_backed(ctx.vm, coll_id) {
-                        if let Ok(iter_id) = invoke_instance_method(ctx.vm, coll_id, "iterator", &[]) {
+                        if let Ok(iter_id) = invoke_instance_method(ctx.vm, coll_id, crate::vm::METHOD_ITERATOR, &[]) {
                             let iter_id = iter_id as u32;
                             loop {
-                                match invoke_instance_method(ctx.vm, iter_id, "hasNext", &[]) {
+                                match invoke_instance_method(ctx.vm, iter_id, crate::vm::METHOD_HAS_NEXT, &[]) {
                                     Ok(0) => break,
                                     Ok(_) => {}
                                     Err(_) => break,
                                 }
 
-                                match invoke_instance_method(ctx.vm, iter_id, "next", &[]) {
+                                match invoke_instance_method(ctx.vm, iter_id, crate::vm::METHOD_NEXT, &[]) {
                                     Ok(v) => items_to_add.push(v as u32),
                                     Err(_) => break,
                                 }
@@ -6159,12 +6159,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 };
 
                 let clean_class = clean_class_name(&coll_class).to_string();
-                let iter_id = match invoke_instance_method(ctx.vm, coll_id, "iterator", &[]) {
+                let iter_id = match invoke_instance_method(ctx.vm, coll_id, crate::vm::METHOD_ITERATOR, &[]) {
                     Ok(id) => id as u32,
                     Err(_) => match invoke_native(
                         ctx.vm,
                         &clean_class,
-                        "iterator",
+                        crate::vm::METHOD_ITERATOR,
                         "L",
                         None,
                         false,
@@ -6182,12 +6182,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
                 let iter_clean = clean_class_name(&iter_class).to_string();
                 loop {
-                    let has_next = match invoke_instance_method(ctx.vm, iter_id, "hasNext", &[]) {
+                    let has_next = match invoke_instance_method(ctx.vm, iter_id, crate::vm::METHOD_HAS_NEXT, &[]) {
                         Ok(v) => v,
                         Err(_) => match invoke_native(
                             ctx.vm,
                             &iter_clean,
-                            "hasNext",
+                            crate::vm::METHOD_HAS_NEXT,
                             "Z",
                             None,
                             false,
@@ -6202,12 +6202,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         break;
                     }
 
-                    let next_val = match invoke_instance_method(ctx.vm, iter_id, "next", &[]) {
+                    let next_val = match invoke_instance_method(ctx.vm, iter_id, crate::vm::METHOD_NEXT, &[]) {
                         Ok(v) => v,
                         Err(_) => match invoke_native(
                             ctx.vm,
                             &iter_clean,
-                            "next",
+                            crate::vm::METHOD_NEXT,
                             "L",
                             None,
                             false,
@@ -6523,18 +6523,18 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(found as u32 as u64)))
         }
 
-        ("java/util/Map", "equals")
-        | ("java/util/HashMap", "equals")
-        | ("java/util/LinkedHashMap", "equals")
-        | ("java/util/TreeMap", "equals")
-        | ("java/util/concurrent/ConcurrentSkipListMap", "equals")
-        | ("java/util/EnumMap", "equals")
-        | ("java/util/IdentityHashMap", "equals")
-        | ("java/util/WeakHashMap", "equals")
-        | ("java/util/Hashtable", "equals")
-        | ("java/util/Properties", "equals")
-        | ("java/util/AbstractMap", "equals")
-        | ("java/util/concurrent/ConcurrentHashMap", "equals") => {
+        ("java/util/Map", crate::vm::METHOD_EQUALS)
+        | ("java/util/HashMap", crate::vm::METHOD_EQUALS)
+        | ("java/util/LinkedHashMap", crate::vm::METHOD_EQUALS)
+        | ("java/util/TreeMap", crate::vm::METHOD_EQUALS)
+        | ("java/util/concurrent/ConcurrentSkipListMap", crate::vm::METHOD_EQUALS)
+        | ("java/util/EnumMap", crate::vm::METHOD_EQUALS)
+        | ("java/util/IdentityHashMap", crate::vm::METHOD_EQUALS)
+        | ("java/util/WeakHashMap", crate::vm::METHOD_EQUALS)
+        | ("java/util/Hashtable", crate::vm::METHOD_EQUALS)
+        | ("java/util/Properties", crate::vm::METHOD_EQUALS)
+        | ("java/util/AbstractMap", crate::vm::METHOD_EQUALS)
+        | ("java/util/concurrent/ConcurrentHashMap", crate::vm::METHOD_EQUALS) => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
             if this_id == other_id {
@@ -6568,30 +6568,30 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(if equal { 1 } else { 0 })))
         }
 
-        ("java/util/List", "hashCode")
-        | ("java/util/ArrayList", "hashCode")
-        | ("java/util/Vector", "hashCode")
-        | ("java/util/LinkedList", "hashCode")
-        | ("java/util/AbstractList", "hashCode")
-        | ("java/util/Set", "hashCode")
-        | ("java/util/HashSet", "hashCode")
-        | ("java/util/EnumSet", "hashCode")
-        | ("java/util/LinkedHashSet", "hashCode")
-        | ("java/util/TreeSet", "hashCode")
-        | ("java/util/concurrent/ConcurrentSkipListSet", "hashCode")
-        | ("java/util/AbstractSet", "hashCode")
-        | ("java/util/Map", "hashCode")
-        | ("java/util/HashMap", "hashCode")
-        | ("java/util/LinkedHashMap", "hashCode")
-        | ("java/util/TreeMap", "hashCode")
-        | ("java/util/concurrent/ConcurrentSkipListMap", "hashCode")
-        | ("java/util/EnumMap", "hashCode")
-        | ("java/util/IdentityHashMap", "hashCode")
-        | ("java/util/WeakHashMap", "hashCode")
-        | ("java/util/Hashtable", "hashCode")
-        | ("java/util/Properties", "hashCode")
-        | ("java/util/AbstractMap", "hashCode")
-        | ("java/util/concurrent/ConcurrentHashMap", "hashCode") => {
+        ("java/util/List", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/ArrayList", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/Vector", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/LinkedList", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/AbstractList", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/Set", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/HashSet", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/EnumSet", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/LinkedHashSet", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/TreeSet", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/concurrent/ConcurrentSkipListSet", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/AbstractSet", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/Map", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/HashMap", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/LinkedHashMap", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/TreeMap", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/concurrent/ConcurrentSkipListMap", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/EnumMap", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/IdentityHashMap", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/WeakHashMap", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/Hashtable", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/Properties", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/AbstractMap", crate::vm::METHOD_HASH_CODE)
+        | ("java/util/concurrent/ConcurrentHashMap", crate::vm::METHOD_HASH_CODE) => {
             let this_id = ctx.this();
             if ctx.class.contains("Map") || ctx.class.contains("Hashtable") || ctx.class.contains("Properties") {
                 ctx.vm.ensure_map(this_id);
@@ -6620,12 +6620,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(hash as u64)))
         }
 
-        ("java/util/List", "equals")
-        | ("java/util/ArrayList", "equals")
-        | ("java/util/Vector", "equals")
-        | ("java/util/LinkedList", "equals")
-        | ("java/util/AbstractList", "equals")
-        | ("java/util/Collection", "equals") => {
+        ("java/util/List", crate::vm::METHOD_EQUALS)
+        | ("java/util/ArrayList", crate::vm::METHOD_EQUALS)
+        | ("java/util/Vector", crate::vm::METHOD_EQUALS)
+        | ("java/util/LinkedList", crate::vm::METHOD_EQUALS)
+        | ("java/util/AbstractList", crate::vm::METHOD_EQUALS)
+        | ("java/util/Collection", crate::vm::METHOD_EQUALS) => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
             if this_id == other_id {
@@ -6655,12 +6655,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(1)))
         }
 
-        ("java/util/Set", "equals")
-        | ("java/util/HashSet", "equals")
-        | ("java/util/EnumSet", "equals")
-        | ("java/util/LinkedHashSet", "equals")
-        | ("java/util/TreeSet", "equals")
-        | ("java/util/concurrent/ConcurrentSkipListSet", "equals") => {
+        ("java/util/Set", crate::vm::METHOD_EQUALS)
+        | ("java/util/HashSet", crate::vm::METHOD_EQUALS)
+        | ("java/util/EnumSet", crate::vm::METHOD_EQUALS)
+        | ("java/util/LinkedHashSet", crate::vm::METHOD_EQUALS)
+        | ("java/util/TreeSet", crate::vm::METHOD_EQUALS)
+        | ("java/util/concurrent/ConcurrentSkipListSet", crate::vm::METHOD_EQUALS) => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
             if this_id == other_id {
@@ -6706,27 +6706,27 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(1)))
         }
 
-        ("java/util/List", "size")
-        | ("java/util/ArrayList", "size")
-        | ("java/util/Vector", "size")
-        | ("java/util/Set", "size")
-        | ("java/util/HashSet", "size")
-        | ("java/util/EnumSet", "size")
-        | ("java/util/LinkedHashSet", "size")
-        | ("java/util/TreeSet", "size")
-        | ("java/util/concurrent/ConcurrentSkipListSet", "size")
-        | ("java/util/Collection", "size")
-        | ("java/util/AbstractCollection", "size")
-        | ("java/util/AbstractList", "size")
-        | ("java/util/AbstractSet", "size")
-        | ("java/util/AbstractQueue", "size")
-        | ("java/util/AbstractSequentialList", "size")
-        | ("java/util/LinkedList", "size")
-        | ("java/util/ArrayDeque", "size")
-        | ("java/util/Queue", "size")
-        | ("java/util/Deque", "size")
-        | ("java/util/PriorityQueue", "size")
-        | ("java/util/concurrent/ConcurrentLinkedQueue", "size") => {
+        ("java/util/List", crate::vm::METHOD_SIZE)
+        | ("java/util/ArrayList", crate::vm::METHOD_SIZE)
+        | ("java/util/Vector", crate::vm::METHOD_SIZE)
+        | ("java/util/Set", crate::vm::METHOD_SIZE)
+        | ("java/util/HashSet", crate::vm::METHOD_SIZE)
+        | ("java/util/EnumSet", crate::vm::METHOD_SIZE)
+        | ("java/util/LinkedHashSet", crate::vm::METHOD_SIZE)
+        | ("java/util/TreeSet", crate::vm::METHOD_SIZE)
+        | ("java/util/concurrent/ConcurrentSkipListSet", crate::vm::METHOD_SIZE)
+        | ("java/util/Collection", crate::vm::METHOD_SIZE)
+        | ("java/util/AbstractCollection", crate::vm::METHOD_SIZE)
+        | ("java/util/AbstractList", crate::vm::METHOD_SIZE)
+        | ("java/util/AbstractSet", crate::vm::METHOD_SIZE)
+        | ("java/util/AbstractQueue", crate::vm::METHOD_SIZE)
+        | ("java/util/AbstractSequentialList", crate::vm::METHOD_SIZE)
+        | ("java/util/LinkedList", crate::vm::METHOD_SIZE)
+        | ("java/util/ArrayDeque", crate::vm::METHOD_SIZE)
+        | ("java/util/Queue", crate::vm::METHOD_SIZE)
+        | ("java/util/Deque", crate::vm::METHOD_SIZE)
+        | ("java/util/PriorityQueue", crate::vm::METHOD_SIZE)
+        | ("java/util/concurrent/ConcurrentLinkedQueue", crate::vm::METHOD_SIZE) => {
             let this_id = ctx.this();
             if ctx.class.contains("Set") || ctx.vm.heap.coll_is_set(this_id) {
                 return Some(Ok(Some(ctx.vm.set_size(this_id) as u64)));
@@ -6737,8 +6737,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     return Some(Ok(Some(fields.coll_len() as u64)));
                 }
 
-                if !class_name.starts_with("Ljava/util/") && has_dex_method(ctx.vm, this_id, "size") {
-                    if let Ok(size) = invoke_instance_method(ctx.vm, this_id, "size", &[]) {
+                if !class_name.starts_with("Ljava/util/") && has_dex_method(ctx.vm, this_id, crate::vm::METHOD_SIZE) {
+                    if let Ok(size) = invoke_instance_method(ctx.vm, this_id, crate::vm::METHOD_SIZE, &[]) {
                         return Some(Ok(Some(size)));
                     }
                 }
@@ -7037,27 +7037,27 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(if changed { 1 } else { 0 })))
         }
 
-        ("java/util/List", "isEmpty")
-        | ("java/util/ArrayList", "isEmpty")
-        | ("java/util/Vector", "isEmpty")
-        | ("java/util/Set", "isEmpty")
-        | ("java/util/HashSet", "isEmpty")
-        | ("java/util/EnumSet", "isEmpty")
-        | ("java/util/LinkedHashSet", "isEmpty")
-        | ("java/util/TreeSet", "isEmpty")
-        | ("java/util/concurrent/ConcurrentSkipListSet", "isEmpty")
-        | ("java/util/Collection", "isEmpty")
-        | ("java/util/AbstractCollection", "isEmpty")
-        | ("java/util/AbstractList", "isEmpty")
-        | ("java/util/AbstractSet", "isEmpty")
-        | ("java/util/AbstractQueue", "isEmpty")
-        | ("java/util/AbstractSequentialList", "isEmpty")
-        | ("java/util/LinkedList", "isEmpty")
-        | ("java/util/ArrayDeque", "isEmpty")
-        | ("java/util/Queue", "isEmpty")
-        | ("java/util/Deque", "isEmpty")
-        | ("java/util/PriorityQueue", "isEmpty")
-        | ("java/util/concurrent/ConcurrentLinkedQueue", "isEmpty") => {
+        ("java/util/List", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/ArrayList", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/Vector", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/Set", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/HashSet", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/EnumSet", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/LinkedHashSet", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/TreeSet", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/concurrent/ConcurrentSkipListSet", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/Collection", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/AbstractCollection", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/AbstractList", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/AbstractSet", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/AbstractQueue", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/AbstractSequentialList", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/LinkedList", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/ArrayDeque", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/Queue", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/Deque", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/PriorityQueue", crate::vm::METHOD_IS_EMPTY)
+        | ("java/util/concurrent/ConcurrentLinkedQueue", crate::vm::METHOD_IS_EMPTY) => {
             let this_id = ctx.this();
             if ctx.class.contains("Set") || ctx.vm.heap.coll_is_set(this_id) {
                 return Some(Ok(Some(if ctx.vm.set_size(this_id) == 0 { 1 } else { 0 })));
@@ -7068,8 +7068,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     return Some(Ok(Some(if fields.coll_len() == 0 { 1 } else { 0 })));
                 }
 
-                if !class_name.starts_with("Ljava/util/") && has_dex_method(ctx.vm, this_id, "size") {
-                    if let Ok(size) = invoke_instance_method(ctx.vm, this_id, "size", &[]) {
+                if !class_name.starts_with("Ljava/util/") && has_dex_method(ctx.vm, this_id, crate::vm::METHOD_SIZE) {
+                    if let Ok(size) = invoke_instance_method(ctx.vm, this_id, crate::vm::METHOD_SIZE, &[]) {
                         return Some(Ok(Some(if size == 0 { 1 } else { 0 })));
                     }
                 }
@@ -7182,32 +7182,32 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
         }
 
-        ("java/util/List", "iterator")
+        ("java/util/List", crate::vm::METHOD_ITERATOR)
         | ("java/util/List", "listIterator")
-        | ("java/util/ArrayList", "iterator")
+        | ("java/util/ArrayList", crate::vm::METHOD_ITERATOR)
         | ("java/util/ArrayList", "listIterator")
         | ("java/util/Vector", "listIterator")
         | ("java/util/Stack", "listIterator")
-        | ("java/util/LinkedList", "iterator")
+        | ("java/util/LinkedList", crate::vm::METHOD_ITERATOR)
         | ("java/util/LinkedList", "listIterator")
-        | ("java/util/Set", "iterator")
-        | ("java/util/HashSet", "iterator")
-        | ("java/util/EnumSet", "iterator")
-        | ("java/util/LinkedHashSet", "iterator")
-        | ("java/util/TreeSet", "iterator")
-        | ("java/util/concurrent/ConcurrentSkipListSet", "iterator")
-        | ("java/util/Collection", "iterator")
-        | ("java/util/AbstractCollection", "iterator")
-        | ("java/util/AbstractList", "iterator")
-        | ("java/util/AbstractSet", "iterator")
-        | ("java/util/ArrayDeque", "iterator")
-        | ("java/util/Deque", "iterator")
-        | ("java/util/Queue", "iterator")
-        | ("java/util/concurrent/ConcurrentLinkedQueue", "iterator") => {
+        | ("java/util/Set", crate::vm::METHOD_ITERATOR)
+        | ("java/util/HashSet", crate::vm::METHOD_ITERATOR)
+        | ("java/util/EnumSet", crate::vm::METHOD_ITERATOR)
+        | ("java/util/LinkedHashSet", crate::vm::METHOD_ITERATOR)
+        | ("java/util/TreeSet", crate::vm::METHOD_ITERATOR)
+        | ("java/util/concurrent/ConcurrentSkipListSet", crate::vm::METHOD_ITERATOR)
+        | ("java/util/Collection", crate::vm::METHOD_ITERATOR)
+        | ("java/util/AbstractCollection", crate::vm::METHOD_ITERATOR)
+        | ("java/util/AbstractList", crate::vm::METHOD_ITERATOR)
+        | ("java/util/AbstractSet", crate::vm::METHOD_ITERATOR)
+        | ("java/util/ArrayDeque", crate::vm::METHOD_ITERATOR)
+        | ("java/util/Deque", crate::vm::METHOD_ITERATOR)
+        | ("java/util/Queue", crate::vm::METHOD_ITERATOR)
+        | ("java/util/concurrent/ConcurrentLinkedQueue", crate::vm::METHOD_ITERATOR) => {
             let this_id = ctx.this();
             let start_cursor = if ctx.args.len() > 1 { ctx.arg(1) } else { 0 };
-            if !collection_is_backed(ctx.vm, this_id) && !has_dex_method(ctx.vm, this_id, "iterator") {
-                let size = match invoke_instance_method(ctx.vm, this_id, "size", &[]) {
+            if !collection_is_backed(ctx.vm, this_id) && !has_dex_method(ctx.vm, this_id, crate::vm::METHOD_ITERATOR) {
+                let size = match invoke_instance_method(ctx.vm, this_id, crate::vm::METHOD_SIZE, &[]) {
                     Ok(v) => v as u32,
                     Err(e) => return Some(Err(e)),
                 };
@@ -7236,13 +7236,13 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             if !collection_is_backed(ctx.vm, this_id) {
-                let delegate = match invoke_instance_method(ctx.vm, this_id, "iterator", &[]) {
+                let delegate = match invoke_instance_method(ctx.vm, this_id, crate::vm::METHOD_ITERATOR, &[]) {
                     Ok(v) => v as u32,
                     Err(e) => return Some(Err(e)),
                 };
 
                 for _ in 0..start_cursor {
-                    if let Err(e) = invoke_instance_method(ctx.vm, delegate, "next", &[]) {
+                    if let Err(e) = invoke_instance_method(ctx.vm, delegate, crate::vm::METHOD_NEXT, &[]) {
                         return Some(Err(e));
                     }
                 }
@@ -7357,7 +7357,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 });
             }
 
-            let iter_id = match invoke_instance_method(ctx.vm, this_id, "iterator", &[]) {
+            let iter_id = match invoke_instance_method(ctx.vm, this_id, crate::vm::METHOD_ITERATOR, &[]) {
                 Ok(id) => id as u32,
                 Err(e) => return Some(Err(e)),
             };
@@ -7382,11 +7382,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             })
         }
 
-        ("java/util/Iterator", "hasNext") | ("java/util/ListIterator", "hasNext") => {
+        ("java/util/Iterator", crate::vm::METHOD_HAS_NEXT) | ("java/util/ListIterator", crate::vm::METHOD_HAS_NEXT) => {
             Some(iterator_has_next(ctx.vm, &[ctx.this()]))
         }
 
-        ("java/util/Iterator", "next") | ("java/util/ListIterator", "next") => {
+        ("java/util/Iterator", crate::vm::METHOD_NEXT) | ("java/util/ListIterator", crate::vm::METHOD_NEXT) => {
             Some(iterator_next(ctx.vm, &[ctx.this()]))
         }
 
@@ -7779,7 +7779,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(this_id as u64)))
         }
 
-        ("java/util/stream/Stream", "iterator") | ("java/util/stream/BaseStream", "iterator") => {
+        ("java/util/stream/Stream", crate::vm::METHOD_ITERATOR) | ("java/util/stream/BaseStream", crate::vm::METHOD_ITERATOR) => {
             let this_id = ctx.this();
             let elems = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Native(NativeResource::Stream(e))) => e.clone(),
@@ -7820,7 +7820,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             } else if let Some(elems) = ctx.vm.heap.coll_elems(resolve_view(ctx.vm, this_id)) {
                 elems
             } else {
-                let iter_id = match invoke_instance_method(ctx.vm, this_id, "iterator", &[]) {
+                let iter_id = match invoke_instance_method(ctx.vm, this_id, crate::vm::METHOD_ITERATOR, &[]) {
                     Ok(id) => id as u32,
                     Err(e) => return Some(Err(e)),
                 };
@@ -7828,9 +7828,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 let mut elems = Vec::new();
                 let mut result = Ok(());
                 loop {
-                    match invoke_instance_method(ctx.vm, iter_id, "hasNext", &[]) {
+                    match invoke_instance_method(ctx.vm, iter_id, crate::vm::METHOD_HAS_NEXT, &[]) {
                         Ok(0) => break,
-                        Ok(_) => match invoke_instance_method(ctx.vm, iter_id, "next", &[]) {
+                        Ok(_) => match invoke_instance_method(ctx.vm, iter_id, crate::vm::METHOD_NEXT, &[]) {
                             Ok(item) => elems.push(item as u32),
                             Err(e) => { result = Err(e); break; }
                         },
@@ -7950,7 +7950,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
         }
 
-        ("java/util/Spliterators", "iterator") => {
+        ("java/util/Spliterators", crate::vm::METHOD_ITERATOR) => {
             match collect_spliterator(ctx.vm, ctx.arg(0)) {
                 Ok(elems) => {
                     let mut coll_fields = crate::vm::InstanceFields::default();
@@ -8402,7 +8402,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_void())
         }
 
-        ("java/util/BitSet", "toString") => {
+        ("java/util/BitSet", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
             let mut bits: Vec<String> = Vec::new();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -8437,7 +8437,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(count as u64)))
         }
 
-        ("java/util/BitSet", "isEmpty") => {
+        ("java/util/BitSet", crate::vm::METHOD_IS_EMPTY) => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 let len = fields.get(crate::vm::FIELD_WORDS_LEN).copied().unwrap_or(0) as usize;
@@ -8571,7 +8571,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/BitSet", "equals") => {
+        ("java/util/BitSet", crate::vm::METHOD_EQUALS) => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
             if this_id == other_id {
@@ -10766,22 +10766,22 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
         }
 
-        ("java/util/ArrayList", "toString")
-        | ("java/util/LinkedList", "toString")
-        | ("java/util/Vector", "toString")
-        | ("java/util/Stack", "toString")
-        | ("java/util/ArrayDeque", "toString")
-        | ("java/util/HashSet", "toString")
-        | ("java/util/LinkedHashSet", "toString")
-        | ("java/util/TreeSet", "toString")
-        | ("java/util/concurrent/ConcurrentSkipListSet", "toString")
-        | ("java/util/PriorityQueue", "toString")
-        | ("java/util/AbstractCollection", "toString")
-        | ("java/util/AbstractList", "toString")
-        | ("java/util/AbstractSet", "toString")
-        | ("java/util/Collection", "toString")
-        | ("java/util/List", "toString")
-        | ("java/util/Set", "toString") => {
+        ("java/util/ArrayList", crate::vm::METHOD_TO_STRING)
+        | ("java/util/LinkedList", crate::vm::METHOD_TO_STRING)
+        | ("java/util/Vector", crate::vm::METHOD_TO_STRING)
+        | ("java/util/Stack", crate::vm::METHOD_TO_STRING)
+        | ("java/util/ArrayDeque", crate::vm::METHOD_TO_STRING)
+        | ("java/util/HashSet", crate::vm::METHOD_TO_STRING)
+        | ("java/util/LinkedHashSet", crate::vm::METHOD_TO_STRING)
+        | ("java/util/TreeSet", crate::vm::METHOD_TO_STRING)
+        | ("java/util/concurrent/ConcurrentSkipListSet", crate::vm::METHOD_TO_STRING)
+        | ("java/util/PriorityQueue", crate::vm::METHOD_TO_STRING)
+        | ("java/util/AbstractCollection", crate::vm::METHOD_TO_STRING)
+        | ("java/util/AbstractList", crate::vm::METHOD_TO_STRING)
+        | ("java/util/AbstractSet", crate::vm::METHOD_TO_STRING)
+        | ("java/util/Collection", crate::vm::METHOD_TO_STRING)
+        | ("java/util/List", crate::vm::METHOD_TO_STRING)
+        | ("java/util/Set", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
             let elems = if collection_is_backed(ctx.vm, this_id) {
                 collection_elements(ctx.vm, this_id)
@@ -10807,18 +10807,18 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/HashMap", "toString")
-        | ("java/util/LinkedHashMap", "toString")
-        | ("java/util/TreeMap", "toString")
-        | ("java/util/concurrent/ConcurrentSkipListMap", "toString")
-        | ("java/util/Hashtable", "toString")
-        | ("java/util/Properties", "toString")
-        | ("java/util/EnumMap", "toString")
-        | ("java/util/IdentityHashMap", "toString")
-        | ("java/util/WeakHashMap", "toString")
-        | ("java/util/concurrent/ConcurrentHashMap", "toString")
-        | ("java/util/AbstractMap", "toString")
-        | ("java/util/Map", "toString") => {
+        ("java/util/HashMap", crate::vm::METHOD_TO_STRING)
+        | ("java/util/LinkedHashMap", crate::vm::METHOD_TO_STRING)
+        | ("java/util/TreeMap", crate::vm::METHOD_TO_STRING)
+        | ("java/util/concurrent/ConcurrentSkipListMap", crate::vm::METHOD_TO_STRING)
+        | ("java/util/Hashtable", crate::vm::METHOD_TO_STRING)
+        | ("java/util/Properties", crate::vm::METHOD_TO_STRING)
+        | ("java/util/EnumMap", crate::vm::METHOD_TO_STRING)
+        | ("java/util/IdentityHashMap", crate::vm::METHOD_TO_STRING)
+        | ("java/util/WeakHashMap", crate::vm::METHOD_TO_STRING)
+        | ("java/util/concurrent/ConcurrentHashMap", crate::vm::METHOD_TO_STRING)
+        | ("java/util/AbstractMap", crate::vm::METHOD_TO_STRING)
+        | ("java/util/Map", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
             let entries = map_entries(ctx.vm, this_id);
             let mut out = String::from("{");
@@ -10847,7 +10847,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/Arrays", "toString") => {
+        ("java/util/Arrays", crate::vm::METHOD_TO_STRING) => {
             let arr_id = ctx.this();
             if arr_id == 0 {
                 let id = ctx.vm.heap.alloc_string("null");
@@ -10879,7 +10879,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/Objects", "toString") => {
+        ("java/util/Objects", crate::vm::METHOD_TO_STRING) => {
             let obj_id = ctx.arg(0);
             if obj_id == 0 {
                 let def = if ctx.args.len() > 1 {
@@ -10916,9 +10916,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(result as u32 as u64)))
         }
 
-        ("java/util/Objects", "hashCode") => Some(objects_hash_code(ctx.vm, ctx.args)),
+        ("java/util/Objects", crate::vm::METHOD_HASH_CODE) => Some(objects_hash_code(ctx.vm, ctx.args)),
 
-        ("java/util/Objects", "equals") => Some(objects_equals(ctx.vm, ctx.args)),
+        ("java/util/Objects", crate::vm::METHOD_EQUALS) => Some(objects_equals(ctx.vm, ctx.args)),
 
         ("java/util/Objects", "deepEquals") => {
             let a = ctx.arg(0);
@@ -11006,7 +11006,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(result as u32 as u64)))
         }
 
-        ("java/util/Arrays", "equals") => {
+        ("java/util/Arrays", crate::vm::METHOD_EQUALS) => {
             let a_id = ctx.this();
             let b_id = ctx.arg(1);
             let eq = crate::native::common::arrays_equal(ctx.vm, a_id, b_id);
@@ -11020,8 +11020,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(if eq { 1 } else { 0 })))
         }
 
-        ("java/util/Arrays", "hashCode") | ("java/util/Arrays", "deepHashCode") => {
-            if ctx.method == "hashCode" && matches!(ctx.sig, None | Some("([Ljava/lang/Object;)I") | Some("([Z)I") | Some("([B)I") | Some("([C)I") | Some("([S)I") | Some("([I)I") | Some("([J)I") | Some("([F)I") | Some("([D)I")) {
+        ("java/util/Arrays", crate::vm::METHOD_HASH_CODE) | ("java/util/Arrays", "deepHashCode") => {
+            if ctx.method == crate::vm::METHOD_HASH_CODE && matches!(ctx.sig, None | Some("([Ljava/lang/Object;)I") | Some("([Z)I") | Some("([B)I") | Some("([C)I") | Some("([S)I") | Some("([I)I") | Some("([J)I") | Some("([F)I") | Some("([D)I")) {
                 return Some(arrays_hash_code(ctx.vm, ctx.args));
             }
 
@@ -11665,7 +11665,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/Locale", "toString") => {
+        ("java/util/Locale", crate::vm::METHOD_TO_STRING) => {
             let id = ctx.vm.heap.alloc_string("en_US");
             Some(Ok(Some(id as u64)))
         }
@@ -11810,7 +11810,7 @@ pub(crate) fn iterator_has_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>
     };
 
     if let Some(delegate) = delegate {
-        return Ok(Some(crate::interp::invoke_instance_method(vm, delegate, "hasNext", &[])?));
+        return Ok(Some(crate::interp::invoke_instance_method(vm, delegate, crate::vm::METHOD_HAS_NEXT, &[])?));
     }
 
     if descending {
@@ -11829,7 +11829,7 @@ pub(crate) fn iterator_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, St
     };
 
     if let Some(delegate) = delegate {
-        let val = crate::interp::invoke_instance_method(vm, delegate, "next", &[])?;
+        let val = crate::interp::invoke_instance_method(vm, delegate, crate::vm::METHOD_NEXT, &[])?;
         if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
             fields.set_iterator_cursor(cursor + 1, cursor);
         }
@@ -11945,7 +11945,7 @@ pub(crate) fn collection_iterator(vm: &mut Vm, args: &[u32]) -> Result<Option<u6
         let clean = crate::native::common::clean_class_name(&class_name).to_string();
         let sig = if args.len() > 1 { "(I)Ljava/util/ListIterator;" } else { "()Ljava/util/Iterator;" };
 
-        return crate::native::invoke_native(vm, &clean, if args.len() > 1 { "listIterator" } else { "iterator" }, "", Some(sig), false, args);
+        return crate::native::invoke_native(vm, &clean, if args.len() > 1 { "listIterator" } else { crate::vm::METHOD_ITERATOR }, "", Some(sig), false, args);
     }
 
     let unmodifiable = match vm.heap.get(raw_id) {
@@ -12024,7 +12024,7 @@ pub(crate) fn unmodifiable_list_size(vm: &mut Vm, args: &[u32]) -> Result<Option
         return Ok(Some(0));
     }
 
-    Ok(Some(crate::interp::invoke_instance_method(vm, backing_id, "size", &[])?))
+    Ok(Some(crate::interp::invoke_instance_method(vm, backing_id, crate::vm::METHOD_SIZE, &[])?))
 }
 
 pub(crate) fn unmodifiable_list_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {

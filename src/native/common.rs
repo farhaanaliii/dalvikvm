@@ -1028,7 +1028,7 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
                         let v1 = f1.declared.get(*slot as usize).copied().unwrap_or(0);
                         let v2 = f2.declared.get(*slot as usize).copied().unwrap_or(0);
                         v1 == v2
-                            || (matches!(name.as_ref(), "a" | "hash" | "hashCode" | "cachedHashCode") && (v1 == 0 || v2 == 0 || v1 == u32::MAX || v2 == u32::MAX))
+                            || (matches!(name.as_ref(), "a" | "hash" | crate::vm::METHOD_HASH_CODE | "cachedHashCode") && (v1 == 0 || v2 == 0 || v1 == u32::MAX || v2 == u32::MAX))
                             || objects_equal_depth(heap, v1, v2, depth + 1)
                     });
                 }
@@ -1064,7 +1064,7 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
 
                 let equal = if v1 == v2 {
                     true
-                } else if (k == "a" || k == "hash" || k == "hashCode" || k == "cachedHashCode") && (v1 == 0 || v2 == 0 || v1 == u32::MAX || v2 == u32::MAX) {
+                } else if (k == "a" || k == "hash" || k == crate::vm::METHOD_HASH_CODE || k == "cachedHashCode") && (v1 == 0 || v2 == 0 || v1 == u32::MAX || v2 == u32::MAX) {
                     true
                 } else {
                     objects_equal_depth(heap, v1, v2, depth + 1)
@@ -1491,7 +1491,7 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
                 let mut h = if depth == 0 { 1i32 } else { java_string_hash(clean) };
                 for (name, slot, name_hash) in &layout.sorted_slots {
                     let v = fields.declared.get(*slot as usize).copied().unwrap_or(0);
-                    if v == 0 || matches!(name.as_ref(), "a" | "hash" | "hashCode" | "cachedHashCode") {
+                    if v == 0 || matches!(name.as_ref(), "a" | "hash" | crate::vm::METHOD_HASH_CODE | "cachedHashCode") {
                         continue;
                     }
 
@@ -1503,7 +1503,7 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
             }
 
             let (mut entries, entries_sorted) = fields.named_entry_refs_sorted();
-            entries.retain(|(k, v)| !matches!(k.as_ref(), "a" | "hash" | "hashCode" | "cachedHashCode") && *v != 0);
+            entries.retain(|(k, v)| !matches!(k.as_ref(), "a" | "hash" | crate::vm::METHOD_HASH_CODE | "cachedHashCode") && *v != 0);
 
             if !entries_sorted {
                 entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));

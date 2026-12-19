@@ -259,7 +259,7 @@ fn number_format_error(s: &str) -> String {
 pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     let clean = clean_class_name(ctx.class);
     match (clean, ctx.method) {
-        ("java/lang/Boolean", "equals") | ("java/lang/Byte", "equals") | ("java/lang/Character", "equals") | ("java/lang/Short", "equals") | ("java/lang/Integer", "equals") | ("java/lang/Long", "equals") | ("java/lang/Float", "equals") | ("java/lang/Double", "equals") => {
+        ("java/lang/Boolean", crate::vm::METHOD_EQUALS) | ("java/lang/Byte", crate::vm::METHOD_EQUALS) | ("java/lang/Character", crate::vm::METHOD_EQUALS) | ("java/lang/Short", crate::vm::METHOD_EQUALS) | ("java/lang/Integer", crate::vm::METHOD_EQUALS) | ("java/lang/Long", crate::vm::METHOD_EQUALS) | ("java/lang/Float", crate::vm::METHOD_EQUALS) | ("java/lang/Double", crate::vm::METHOD_EQUALS) => {
             Some(wrapper_equals(ctx.vm, ctx.args))
         }
 
@@ -271,7 +271,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(ctx.arg_u64(0)))
         }
 
-        ("java/lang/Double", "valueOf") => {
+        ("java/lang/Double", crate::vm::METHOD_VALUE_OF) => {
             let (low, high) = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
                 let s = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("");
                 match parse_java_double(s) {
@@ -300,7 +300,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/lang/Double", "toString") => {
+        ("java/lang/Double", crate::vm::METHOD_TO_STRING) => {
             if ctx.shorty == "L" || ctx.shorty.is_empty() {
                 let this_id = ctx.arg(0);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -334,7 +334,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(bits as u64))
         }
 
-        ("java/lang/Float", "valueOf") => {
+        ("java/lang/Float", crate::vm::METHOD_VALUE_OF) => {
             let bits = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
                 let s = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("");
                 match parse_java_float(s) {
@@ -363,7 +363,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/lang/Float", "toString") => {
+        ("java/lang/Float", crate::vm::METHOD_TO_STRING) => {
             if ctx.shorty == "L" || ctx.shorty.is_empty() {
                 let this_id = ctx.arg(0);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -387,7 +387,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/Float", "floatValue") => Some(wrapper_value(ctx.vm, ctx.args)),
 
-        ("java/lang/Integer", "valueOf") => {
+        ("java/lang/Integer", crate::vm::METHOD_VALUE_OF) => {
             let val = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
                 let (s, radix) = match parse_int_input(ctx) {
                     Ok(v) => v,
@@ -473,7 +473,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(val.swap_bytes() as u64))
         }
 
-        ("java/lang/Integer", "toString") => {
+        ("java/lang/Integer", crate::vm::METHOD_TO_STRING) => {
             if ctx.shorty == "L" || ctx.shorty.is_empty() {
                 let this_id = ctx.arg(0);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -514,7 +514,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_string(&val.to_string()))
         }
 
-        ("java/lang/Integer", "compareTo") => Some(integer_compare_to(ctx.vm, ctx.args)),
+        ("java/lang/Integer", crate::vm::METHOD_COMPARE_TO) => Some(integer_compare_to(ctx.vm, ctx.args)),
 
         ("java/lang/Integer", "compare") | ("java/lang/Byte", "compare") | ("java/lang/Short", "compare") => {
             let a = ctx.arg_i32(0);
@@ -523,7 +523,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
         }
 
-        ("java/lang/Long", "compareTo") => {
+        ("java/lang/Long", crate::vm::METHOD_COMPARE_TO) => {
             let read = |vm: &crate::vm::Vm, id: u32| -> i64 {
                 match vm.heap.get(id) {
                     Some(DalvikObject::Instance { fields, .. }) => {
@@ -545,7 +545,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/Long", "compare") => Some(long_compare(ctx.vm, ctx.args)),
 
-        ("java/lang/Byte", "compareTo") => {
+        ("java/lang/Byte", crate::vm::METHOD_COMPARE_TO) => {
             let this_id = ctx.arg(0);
             let other_id = ctx.arg(1);
             let a = match ctx.vm.heap.get(this_id) {
@@ -561,7 +561,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
         }
 
-        ("java/lang/Short", "compareTo") => {
+        ("java/lang/Short", crate::vm::METHOD_COMPARE_TO) => {
             let this_id = ctx.arg(0);
             let other_id = ctx.arg(1);
             let a = match ctx.vm.heap.get(this_id) {
@@ -577,7 +577,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
         }
 
-        ("java/lang/Character", "compareTo") => {
+        ("java/lang/Character", crate::vm::METHOD_COMPARE_TO) => {
             let this_id = ctx.arg(0);
             let other_id = ctx.arg(1);
             let a = match ctx.vm.heap.get(this_id) {
@@ -595,7 +595,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/Character", "compare") => Some(character_compare(ctx.vm, ctx.args)),
 
-        ("java/lang/Boolean", "compareTo") => {
+        ("java/lang/Boolean", crate::vm::METHOD_COMPARE_TO) => {
             let this_id = ctx.arg(0);
             let other_id = ctx.arg(1);
             let a = match ctx.vm.heap.get(this_id) {
@@ -613,7 +613,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/Boolean", "compare") => Some(boolean_compare(ctx.vm, ctx.args)),
 
-        ("java/lang/Float", "compareTo") => {
+        ("java/lang/Float", crate::vm::METHOD_COMPARE_TO) => {
             let read = |vm: &crate::vm::Vm, id: u32| -> f32 {
                 match vm.heap.get(id) {
                     Some(DalvikObject::Instance { fields, .. }) => f32::from_bits(fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0)),
@@ -629,7 +629,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/Float", "compare") => Some(float_compare_static(ctx.vm, ctx.args)),
 
-        ("java/lang/Double", "compareTo") => {
+        ("java/lang/Double", crate::vm::METHOD_COMPARE_TO) => {
             let read = |vm: &crate::vm::Vm, id: u32| -> f64 {
                 match vm.heap.get(id) {
                     Some(DalvikObject::Instance { fields, .. }) => {
@@ -698,7 +698,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(val.swap_bytes()))
         }
 
-        ("java/lang/Long", "toString") => {
+        ("java/lang/Long", crate::vm::METHOD_TO_STRING) => {
             if ctx.shorty == "L" || ctx.shorty.is_empty() {
                 let this_id = ctx.arg(0);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -741,7 +741,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_string(&val.to_string()))
         }
 
-        ("java/lang/Long", "valueOf") => {
+        ("java/lang/Long", crate::vm::METHOD_VALUE_OF) => {
             let (low, high) = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
                 let (s, radix) = match parse_int_input(ctx) {
                     Ok(v) => v,
@@ -804,7 +804,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_string(&s))
         }
 
-        ("java/lang/Boolean", "valueOf") => {
+        ("java/lang/Boolean", crate::vm::METHOD_VALUE_OF) => {
             let val = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
                 let s = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("");
                 if s.eq_ignore_ascii_case("true") { 1 } else { 0 }
@@ -843,7 +843,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(val))
         }
 
-        ("java/lang/Byte", "valueOf") => {
+        ("java/lang/Byte", crate::vm::METHOD_VALUE_OF) => {
             let arg0 = ctx.arg(0);
 
             let b = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
@@ -888,7 +888,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/lang/Byte", "toString") => {
+        ("java/lang/Byte", crate::vm::METHOD_TO_STRING) => {
             if ctx.shorty == "L" || ctx.shorty.is_empty() {
                 let this_id = ctx.arg(0);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -903,7 +903,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_string(&val.to_string()))
         }
 
-        ("java/lang/Short", "valueOf") => {
+        ("java/lang/Short", crate::vm::METHOD_VALUE_OF) => {
             let arg0 = ctx.arg(0);
 
             let s_val = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
@@ -961,7 +961,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(val.swap_bytes() as u64))
         }
 
-        ("java/lang/Short", "toString") => {
+        ("java/lang/Short", crate::vm::METHOD_TO_STRING) => {
             if ctx.shorty == "L" || ctx.shorty.is_empty() {
                 let this_id = ctx.arg(0);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -1133,7 +1133,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             return Some(Err("java.lang.NullPointerException".to_string()));
                         }
 
-                        match crate::interp::invoke_instance_method(ctx.vm, ctx.arg(0), "toString", &[]) {
+                        match crate::interp::invoke_instance_method(ctx.vm, ctx.arg(0), crate::vm::METHOD_TO_STRING, &[]) {
                             Ok(text_id) => ctx.vm.heap.get_string(text_id as u32).map(|text| text.encode_utf16().collect()).unwrap_or_default(),
                             Err(e) => return Some(Err(e)),
                         }
@@ -1309,11 +1309,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(result))
         }
 
-        ("java/lang/Character", "valueOf") => Some(character_value_of(ctx.vm, ctx.args)),
+        ("java/lang/Character", crate::vm::METHOD_VALUE_OF) => Some(character_value_of(ctx.vm, ctx.args)),
 
         ("java/lang/Character", "charValue") => Some(character_char_value(ctx.vm, ctx.args)),
 
-        ("java/lang/Character", "toString") => {
+        ("java/lang/Character", crate::vm::METHOD_TO_STRING) => {
             if ctx.shorty == "L" || ctx.shorty.is_empty() {
                 let this_id = ctx.arg(0);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
@@ -1332,7 +1332,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_string(&s))
         }
 
-        ("java/lang/Boolean", "toString") => {
+        ("java/lang/Boolean", crate::vm::METHOD_TO_STRING) => {
             if ctx.shorty == "L" || ctx.shorty.is_empty() {
                 let this_id = ctx.arg(0);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
