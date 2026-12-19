@@ -66,10 +66,11 @@ dalvikvm -cp apksigner.dex com.android.apksigner.ApkSignerTool sign --key debug.
 ```
 
 ### 4. Eclipse Java Compiler, dex form (`ecj.dex`)
-Compile Java source code directly into class files on headless environments with a dex-packaged ECJ build, the same dex form as D8, R8, and apksigner above:
+Compile Java source code directly into class files on headless environments with a dex-packaged ECJ build, the same dex form as D8, R8, and apksigner above. ECJ also reads its parser tables and message bundles as classpath resources, so its resources directory goes on the classpath next to `ecj.dex` (a bare `ecj.dex` without resources fails honestly):
 
 ```bash
-dalvikvm -cp ecj.dex org.eclipse.jdt.internal.compiler.batch.Main -1.8 -cp android.jar -d build/ src/
+dalvikvm -cp ecj.dex:ecj-resources org.eclipse.jdt.internal.compiler.batch.Main -version
+dalvikvm -cp ecj.dex:ecj-resources org.eclipse.jdt.internal.compiler.batch.Main -1.8 -cp android.jar -d build/ src/
 ```
 
 ## Architecture
@@ -145,8 +146,8 @@ An `.apk` works too, but only because of the dex inside it. Tools such as ECJ, D
 # Executing classes.dex directly out of an APK
 dalvikvm -cp app.apk com.example.Main arg1 arg2
 
-# ECJ in dex form
-dalvikvm -cp ecj.dex org.eclipse.jdt.internal.compiler.batch.Main -version
+# ECJ in dex form, with its resources directory
+dalvikvm -cp ecj.dex:ecj-resources org.eclipse.jdt.internal.compiler.batch.Main -version
 ```
 
 Pass system properties directly to the runtime:

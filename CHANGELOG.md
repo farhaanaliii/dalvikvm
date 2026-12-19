@@ -7,6 +7,9 @@
   wide-slot accessor names aligned, and synthetic field keys named
   once as constants. Docs now talk about tools in dex form
   (`ecj.dex`, `d8.dex`, `r8.dex`, `apksigner.dex`).
+  `ResourceBundle.getBundle` now also reads `.properties` from
+  classpath directories, so `ecj.dex` plus its resources directory
+  prints its version and compiles.
 
 - ECJ, D8, R8, and apksigner now build a full Android app end to end
   under dalvikvm: ECJ compiles the app, D8 and R8 each produce a dex,
