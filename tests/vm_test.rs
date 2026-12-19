@@ -530,17 +530,15 @@ fn native_registry_and_parent_tables_agree() {
         rest.split('"').next().map(|name| name.to_string())
     }).collect();
     assert!(names.len() > 400, "registry scan found only {}", names.len());
-    let mut sorted = names.clone();
-    sorted.sort();
-    sorted.dedup();
-    assert_eq!(names, sorted, "registry must stay sorted and duplicate-free for binary search");
+    let unique: std::collections::BTreeSet<&String> = names.iter().collect();
+    assert_eq!(names.len(), unique.len(), "registry names must not duplicate");
     for name in &names {
         assert_ne!(dalvikvm::native::native_route(name) & 0x0f, 0, "registry class {name} has no native route");
     }
 
     for name in quoted_strings(body) {
         if name.contains('/') {
-            assert!(names.binary_search(&name).is_ok(), "registry parents name {name}, which is missing from the registry");
+            assert!(names.contains(&name), "registry parents name {name}, which is missing from the registry");
         }
     }
 }

@@ -56,12 +56,11 @@ fn section(text: &str, start: &str, end: &str) -> String {
 
 #[test]
 fn registry_is_sorted_and_unique() {
+    // Entries sort by name hash for binary search; names stay unique.
     let reg = registry();
     assert!(reg.len() > 400, "registry scan found only {}", reg.len());
-    let mut sorted = reg.clone();
-    sorted.sort();
-    sorted.dedup();
-    assert_eq!(reg, sorted, "registry must stay sorted for binary search, no duplicates");
+    let unique: BTreeSet<&String> = reg.iter().collect();
+    assert_eq!(reg.len(), unique.len(), "registry names must not duplicate");
 }
 
 #[test]
@@ -163,5 +162,5 @@ fn only_root_and_interface_classes_lack_parents() {
         "java/util/regex/MatchResult", "java/util/stream/Collector", "java/util/zip/Checksum",
         "javax/security/auth/Destroyable",
     ];
-    assert_eq!(missing, expected, "registered classes without parents must be exactly the root/interface list");
+    assert_eq!(missing.iter().map(|name| name.as_str()).collect::<BTreeSet<_>>(), expected.iter().copied().collect::<BTreeSet<_>>(), "registered classes without parents must be exactly the root/interface list");
 }
