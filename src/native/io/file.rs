@@ -403,7 +403,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(pos)))
         }
 
-        ("java/io/RandomAccessFile", "close") => {
+        ("java/io/RandomAccessFile", crate::vm::METHOD_CLOSE) => {
             let this_id = ctx.this();
             ctx.vm.open_files.remove(&this_id);
             set_field(ctx, this_id, crate::vm::FIELD_CLOSED, 1);
@@ -686,7 +686,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/io/FileOutputStream", "close") => {
+        ("java/io/FileOutputStream", crate::vm::METHOD_CLOSE) => {
             let this_id = ctx.this();
             set_field(ctx, this_id, crate::vm::FIELD_CLOSED, 1);
             Some(Ok(None))

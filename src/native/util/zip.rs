@@ -338,7 +338,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(0)))
         }
 
-        ("java/util/zip/ZipFile", "close") => {
+        ("java/util/zip/ZipFile", crate::vm::METHOD_CLOSE) => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert(crate::vm::FIELD_CLOSED.to_string(), 1);

@@ -261,8 +261,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/concurrent/ArrayBlockingQueue", "offer")
-        | ("java/util/concurrent/ArrayBlockingQueue", "add")
-        | ("java/util/concurrent/ArrayBlockingQueue", "put") => {
+        | ("java/util/concurrent/ArrayBlockingQueue", crate::vm::METHOD_ADD)
+        | ("java/util/concurrent/ArrayBlockingQueue", crate::vm::METHOD_PUT) => {
             let this_id = ctx.this();
             let elem = ctx.arg(1);
             if elem == 0 {
@@ -278,13 +278,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if size >= capacity {
                 return match ctx.method {
                     "offer" => Some(ctx.ok_bool(false)),
-                    "add" => Some(Err("java.lang.IllegalStateException: Queue full".to_string())),
+                    crate::vm::METHOD_ADD => Some(Err("java.lang.IllegalStateException: Queue full".to_string())),
                     _ => Some(Err("java.lang.InterruptedException".to_string())),
                 };
             }
 
             if let Some(coll) = ctx.vm.heap.ensure_coll(this_id, CollKind::List) { coll.bump_version_append(); coll.elems.push(elem); }
-            if ctx.method == "offer" || ctx.method == "add" {
+            if ctx.method == "offer" || ctx.method == crate::vm::METHOD_ADD {
                 Some(ctx.ok_bool(true))
             } else {
                 Some(Ok(None))
@@ -293,7 +293,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/concurrent/ArrayBlockingQueue", "poll")
         | ("java/util/concurrent/ArrayBlockingQueue", "take")
-        | ("java/util/concurrent/ArrayBlockingQueue", "remove")
+        | ("java/util/concurrent/ArrayBlockingQueue", crate::vm::METHOD_REMOVE)
         | ("java/util/concurrent/ArrayBlockingQueue", "peek")
         | ("java/util/concurrent/ArrayBlockingQueue", "element") => {
             let this_id = ctx.this();
@@ -306,7 +306,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 };
             }
 
-            if matches!(ctx.method, "poll" | "take" | "remove") {
+            if matches!(ctx.method, "poll" | "take" | crate::vm::METHOD_REMOVE) {
                 if let Some(coll) = ctx.vm.heap.coll_mut(this_id) {
                     coll.bump_version();
                     coll.elems.remove(0);
@@ -339,7 +339,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(size == 0))
         }
 
-        ("java/util/concurrent/ArrayBlockingQueue", "clear") => {
+        ("java/util/concurrent/ArrayBlockingQueue", crate::vm::METHOD_CLEAR) => {
             let this_id = ctx.this();
             if let Some(coll) = ctx.vm.heap.coll_mut(this_id) {
                 coll.bump_version();
@@ -359,7 +359,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("java/util/concurrent/atomic/AtomicInteger", "get")
+        ("java/util/concurrent/atomic/AtomicInteger", crate::vm::METHOD_GET)
         | ("java/util/concurrent/atomic/AtomicInteger", "intValue")
         | ("java/util/concurrent/atomic/AtomicInteger", "longValue") => {
             let this_id = ctx.this();
@@ -513,7 +513,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("java/util/concurrent/atomic/AtomicBoolean", "get") => {
+        ("java/util/concurrent/atomic/AtomicBoolean", crate::vm::METHOD_GET) => {
             let this_id = ctx.this();
             let val = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0),
@@ -577,7 +577,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("java/util/concurrent/atomic/AtomicLong", "get") | ("java/util/concurrent/atomic/AtomicLong", "longValue") => {
+        ("java/util/concurrent/atomic/AtomicLong", crate::vm::METHOD_GET) | ("java/util/concurrent/atomic/AtomicLong", "longValue") => {
             let this_id = ctx.this();
             let val = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -750,7 +750,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("java/util/concurrent/atomic/AtomicReference", "get") => Some(atomic_reference_get(ctx.vm, ctx.args)),
+        ("java/util/concurrent/atomic/AtomicReference", crate::vm::METHOD_GET) => Some(atomic_reference_get(ctx.vm, ctx.args)),
 
         ("java/util/concurrent/atomic/AtomicReference", "set")
         | ("java/util/concurrent/atomic/AtomicReference", "lazySet") => {
@@ -831,7 +831,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         return Some(Err("java.lang.NullPointerException".to_string()));
                     }
 
-                    match invoke_instance_method(ctx.vm, supplier, "get", &[]) {
+                    match invoke_instance_method(ctx.vm, supplier, crate::vm::METHOD_GET, &[]) {
                         Ok(val) => (val as u32, 0),
                         Err(e) => return Some(Err(e)),
                     }
@@ -909,7 +909,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(true))
         }
 
-        ("java/util/concurrent/CompletableFuture", "get")
+        ("java/util/concurrent/CompletableFuture", crate::vm::METHOD_GET)
         | ("java/util/concurrent/CompletableFuture", "join")
         | ("java/util/concurrent/CompletableFuture", "getNow") => {
             let this_id = ctx.this();
@@ -1003,7 +1003,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
                 "thenAccept" | "thenAcceptAsync" => {
                     if error == 0 {
-                        if let Err(e) = invoke_instance_method(ctx.vm, function, "accept", &[result]) {
+                        if let Err(e) = invoke_instance_method(ctx.vm, function, crate::vm::METHOD_ACCEPT, &[result]) {
                             return Some(Err(e));
                         }
                     }
@@ -1048,7 +1048,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     }
                 }
                 "whenComplete" | "whenCompleteAsync" => {
-                    if let Err(e) = invoke_instance_method(ctx.vm, function, "accept", &[result, error]) {
+                    if let Err(e) = invoke_instance_method(ctx.vm, function, crate::vm::METHOD_ACCEPT, &[result, error]) {
                         return Some(Err(e));
                     }
                 }
@@ -1619,8 +1619,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             })
         }
 
-        ("java/util/concurrent/Future", "get")
-        | ("java/util/concurrent/FutureTask", "get") => {
+        ("java/util/concurrent/Future", crate::vm::METHOD_GET)
+        | ("java/util/concurrent/FutureTask", crate::vm::METHOD_GET) => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 return Some(Ok(Some(fields.get("result").copied().unwrap_or(0) as u64)));

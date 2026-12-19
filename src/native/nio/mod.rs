@@ -677,7 +677,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/nio/ByteBuffer", "get")
+        ("java/nio/ByteBuffer", crate::vm::METHOD_GET)
         | ("java/nio/ByteBuffer", "getShort")
         | ("java/nio/ByteBuffer", "getInt")
         | ("java/nio/ByteBuffer", "getLong") => {
@@ -840,7 +840,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/nio/ShortBuffer", "get") => {
+        ("java/nio/ShortBuffer", crate::vm::METHOD_GET) => {
             let this_id = ctx.this();
             let state = match buf_state(ctx, this_id) {
                 Some(state) => state,
@@ -903,7 +903,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some((value as i32) as u64)))
         }
 
-        ("java/nio/ShortBuffer", "put") => {
+        ("java/nio/ShortBuffer", crate::vm::METHOD_PUT) => {
             let this_id = ctx.this();
             let state = match buf_state(ctx, this_id) {
                 Some(state) => state,
@@ -1128,7 +1128,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(this_id as u64)))
         }
 
-        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "clear") => {
+        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", crate::vm::METHOD_CLEAR) => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 let cap = fields.get(crate::vm::FIELD_CAPACITY).copied().unwrap_or(0);
@@ -1211,7 +1211,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/nio/ByteBuffer", "put") => {
+        ("java/nio/ByteBuffer", crate::vm::METHOD_PUT) => {
             let this_id = ctx.this();
             let state = match buf_state(ctx, this_id) {
                 Some(state) => state,
@@ -1553,7 +1553,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/nio/channels/FileChannel", "close") => {
+        ("java/nio/channels/FileChannel", crate::vm::METHOD_CLOSE) => {
             let this_id = ctx.this();
             let raf_id = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("raf").copied().unwrap_or(0),
@@ -1572,7 +1572,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("java/nio/file/Paths", "get") | ("java/nio/file/Path", "of") => {
+        ("java/nio/file/Paths", crate::vm::METHOD_GET) | ("java/nio/file/Path", "of") => {
             let first_id = ctx.arg(0);
             if first_id == 0 {
                 return Some(Err(npe()));

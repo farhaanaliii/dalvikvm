@@ -482,15 +482,15 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
         return invoke_and_then_chain(vm, this_id, "Ljava/util/function/Function$AndThen;", "apply", "Function", &[arg0], true);
     }
 
-    if &*class_name == "Ljava/util/function/Consumer$AndThen;" && method_name == "accept" {
+    if &*class_name == "Ljava/util/function/Consumer$AndThen;" && method_name == crate::vm::METHOD_ACCEPT {
         let arg0 = args.first().copied().unwrap_or(0);
-        return invoke_and_then_chain(vm, this_id, "Ljava/util/function/Consumer$AndThen;", "accept", "Consumer", &[arg0], false);
+        return invoke_and_then_chain(vm, this_id, "Ljava/util/function/Consumer$AndThen;", crate::vm::METHOD_ACCEPT, "Consumer", &[arg0], false);
     }
 
-    if &*class_name == "Ljava/util/function/BiConsumer$AndThen;" && method_name == "accept" {
+    if &*class_name == "Ljava/util/function/BiConsumer$AndThen;" && method_name == crate::vm::METHOD_ACCEPT {
         let arg0 = args.first().copied().unwrap_or(0);
         let arg1 = args.get(1).copied().unwrap_or(0);
-        return invoke_and_then_chain(vm, this_id, "Ljava/util/function/BiConsumer$AndThen;", "accept", "BiConsumer", &[arg0, arg1], false);
+        return invoke_and_then_chain(vm, this_id, "Ljava/util/function/BiConsumer$AndThen;", crate::vm::METHOD_ACCEPT, "BiConsumer", &[arg0, arg1], false);
     }
 
     let mut full_args_buf = [0u32; 16];

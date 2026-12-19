@@ -2178,17 +2178,17 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/security/Provider", "<init>") => Some(Ok(None)),
-        ("java/security/Provider", "put")
+        ("java/security/Provider", crate::vm::METHOD_PUT)
         | ("java/security/Provider", "putAll")
-        | ("java/security/Provider", "get")
+        | ("java/security/Provider", crate::vm::METHOD_GET)
         | ("java/security/Provider", "getOrDefault")
         | ("java/security/Provider", "containsKey")
-        | ("java/security/Provider", "remove")
+        | ("java/security/Provider", crate::vm::METHOD_REMOVE)
         | ("java/security/Provider", crate::vm::METHOD_SIZE)
         | ("java/security/Provider", "keySet")
         | ("java/security/Provider", "values")
         | ("java/security/Provider", crate::vm::METHOD_IS_EMPTY)
-        | ("java/security/Provider", "clear") => {
+        | ("java/security/Provider", crate::vm::METHOD_CLEAR) => {
             crate::native::util::invoke(ctx, 0)
         }
 

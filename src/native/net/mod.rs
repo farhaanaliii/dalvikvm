@@ -3681,7 +3681,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_void())
         }
 
-        ("java/net/ServerSocket", "accept") => {
+        ("java/net/ServerSocket", crate::vm::METHOD_ACCEPT) => {
             let this_id = ctx.this();
             let handle = field_u32(ctx.vm, this_id, "handle");
             let closed = server_socket_closed(ctx.vm, this_id);
@@ -3752,7 +3752,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(sock_id as u64))
         }
 
-        ("java/net/ServerSocket", "close") => {
+        ("java/net/ServerSocket", crate::vm::METHOD_CLOSE) => {
             let this_id = ctx.this();
             let handle = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("handle").copied().unwrap_or(0),
@@ -4004,7 +4004,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(strm_id as u64))
         }
 
-        ("java/net/Socket", "close") => {
+        ("java/net/Socket", crate::vm::METHOD_CLOSE) => {
             close_socket_object(ctx.vm, ctx.this());
             Some(ctx.ok_void())
         }
@@ -4186,7 +4186,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(read_socket_stream(ctx.vm, handle, &args))
         }
 
-        ("java/net/SocketInputStream", "close") | ("java/net/SocketOutputStream", "close") => {
+        ("java/net/SocketInputStream", crate::vm::METHOD_CLOSE) | ("java/net/SocketOutputStream", crate::vm::METHOD_CLOSE) => {
             let this_id = ctx.this();
             let socket_id = field_u32(ctx.vm, this_id, "socket");
             let handle = field_u32(ctx.vm, this_id, crate::vm::FIELD_SOCKET_HANDLE);
@@ -4564,7 +4564,7 @@ mod tests {
         let local_port = call(&mut vm, "java/net/Socket", "getLocalPort", "I", None, false, &[socket]).unwrap().unwrap();
         assert_ne!(local_port, u32::MAX as u64);
 
-        call(&mut vm, "java/net/Socket", "close", "V", None, false, &[socket]).unwrap();
+        call(&mut vm, "java/net/Socket", crate::vm::METHOD_CLOSE, "V", None, false, &[socket]).unwrap();
         assert_eq!(call(&mut vm, "java/net/Socket", "isConnected", "Z", None, false, &[socket]).unwrap(), Some(1));
         assert_eq!(call(&mut vm, "java/net/Socket", "isBound", "Z", None, false, &[socket]).unwrap(), Some(1));
         assert_eq!(call(&mut vm, "java/net/Socket", "isClosed", "Z", None, false, &[socket]).unwrap(), Some(1));
@@ -4574,7 +4574,7 @@ mod tests {
         assert!(call(&mut vm, "java/net/SocketOutputStream", "flush", "V", None, false, &[output]).unwrap_err().contains("IOException"));
         assert!(call(&mut vm, "java/net/Socket", "getOutputStream", "L", None, false, &[socket]).unwrap_err().contains("SocketException"));
 
-        call(&mut vm, "java/net/ServerSocket", "close", "V", None, false, &[server]).unwrap();
+        call(&mut vm, "java/net/ServerSocket", crate::vm::METHOD_CLOSE, "V", None, false, &[server]).unwrap();
         assert_eq!(call(&mut vm, "java/net/ServerSocket", "isBound", "Z", None, false, &[server]).unwrap(), Some(1));
         assert_eq!(call(&mut vm, "java/net/ServerSocket", "isClosed", "Z", None, false, &[server]).unwrap(), Some(1));
     }

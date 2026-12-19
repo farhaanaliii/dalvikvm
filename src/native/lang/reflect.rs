@@ -747,7 +747,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/lang/reflect/Array", "get") => {
+        ("java/lang/reflect/Array", crate::vm::METHOD_GET) => {
             let arr_id = ctx.arg(0);
             let idx = ctx.arg(1) as i32;
             if arr_id == 0 {
@@ -938,7 +938,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(arr_id as u64))
         }
 
-        ("java/lang/reflect/Field", "get") => {
+        ("java/lang/reflect/Field", crate::vm::METHOD_GET) => {
             let obj_id = ctx.arg(1);
             let (type_desc, low, high) = match field_read(ctx, obj_id) {
                 Ok(v) => v,

@@ -398,9 +398,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_void())
         }
 
-        ("java/lang/ref/Reference", "get")
-        | ("java/lang/ref/WeakReference", "get")
-        | ("java/lang/ref/SoftReference", "get") => {
+        ("java/lang/ref/Reference", crate::vm::METHOD_GET)
+        | ("java/lang/ref/WeakReference", crate::vm::METHOD_GET)
+        | ("java/lang/ref/SoftReference", crate::vm::METHOD_GET) => {
             let this_id = ctx.this();
             if ctx.vm.heap.has_object_flag(this_id, 32) {
                 return Some(ctx.ok_val(0));
@@ -415,12 +415,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_val(referent as u64))
         }
 
-        ("java/lang/ref/PhantomReference", "get") => Some(ctx.ok_val(0)),
+        ("java/lang/ref/PhantomReference", crate::vm::METHOD_GET) => Some(ctx.ok_val(0)),
 
-        ("java/lang/ref/Reference", "clear")
-        | ("java/lang/ref/WeakReference", "clear")
-        | ("java/lang/ref/SoftReference", "clear")
-        | ("java/lang/ref/PhantomReference", "clear") => {
+        ("java/lang/ref/Reference", crate::vm::METHOD_CLEAR)
+        | ("java/lang/ref/WeakReference", crate::vm::METHOD_CLEAR)
+        | ("java/lang/ref/SoftReference", crate::vm::METHOD_CLEAR)
+        | ("java/lang/ref/PhantomReference", crate::vm::METHOD_CLEAR) => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("java/lang/ref/referent".to_string(), 0);
@@ -479,7 +479,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/lang/ref/ReferenceQueue", "<init>") => Some(ctx.ok_void()),
 
         ("java/lang/ref/ReferenceQueue", "poll")
-        | ("java/lang/ref/ReferenceQueue", "remove") => {
+        | ("java/lang/ref/ReferenceQueue", crate::vm::METHOD_REMOVE) => {
             let this_id = ctx.this();
             let mut result = 0;
 

@@ -1583,7 +1583,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(skip_stream(ctx.vm, this_id, n).map(Some))
         }
 
-        (c, "close")
+        (c, crate::vm::METHOD_CLOSE)
             if c.ends_with("InputStream")
                 || c.ends_with("OutputStream")
                 || c.ends_with("Reader")
@@ -2430,7 +2430,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(None))
         }
 
-        ("java/io/PrintStream", "close") => {
+        ("java/io/PrintStream", crate::vm::METHOD_CLOSE) => {
             let this_id = ctx.this();
             if flush_stream(ctx.vm, this_id).is_err() {
                 set_trouble(ctx, this_id);
@@ -2526,7 +2526,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             Some(Ok(Some(this_id as u64)))
         }
-        ("java/io/StringWriter", "flush") | ("java/io/StringWriter", "close") => Some(Ok(None)),
+        ("java/io/StringWriter", "flush") | ("java/io/StringWriter", crate::vm::METHOD_CLOSE) => Some(Ok(None)),
         ("java/io/BufferedWriter", "<init>") => {
             let this_id = ctx.this();
             if ctx.args.len() > 2 && (ctx.arg(2) as i32) <= 0 {

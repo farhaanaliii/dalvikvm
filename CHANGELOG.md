@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- The next eight repeated method names are named once as
+  `METHOD_*` constants beside the first tier: `get`, `remove`,
+  `add`, `forEach`, `clear`, `accept`, `put`, and `close`, 310
+  match and dispatch sites in all. The one guest-string `"get"`
+  (an HTTP request method in a net test) keeps its literal.
+
 - `Integer.compare`, `Byte.compare`, and `Short.compare` handler
   arms now call the shared `integer_compare` direct-dispatch body
   instead of repeating it. The bodies were identical (same arg

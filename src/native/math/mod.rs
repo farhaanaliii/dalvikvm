@@ -1074,7 +1074,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(if result { 1 } else { 0 })))
         }
 
-        ("java/math/BigInteger", "add") => {
+        ("java/math/BigInteger", crate::vm::METHOD_ADD) => {
             let r = load_bigint(ctx.vm, ctx.this()) + load_bigint(ctx.vm, ctx.arg(1));
             Some(Ok(Some(alloc_bigint(ctx.vm, &r) as u64)))
         }
@@ -1528,7 +1528,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/math/BigDecimal", "add") => {
+        ("java/math/BigDecimal", crate::vm::METHOD_ADD) => {
             let (u1, s1) = load_bigdecimal(ctx.vm, ctx.this());
             let (u2, s2) = load_bigdecimal(ctx.vm, ctx.arg(1));
             let scale = s1.max(s2);

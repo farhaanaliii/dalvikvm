@@ -84,6 +84,14 @@ pub(crate) const METHOD_COMPARE_TO: &str = "compareTo";
 pub(crate) const METHOD_VALUE_OF: &str = "valueOf";
 pub(crate) const METHOD_HAS_NEXT: &str = "hasNext";
 pub(crate) const METHOD_NEXT: &str = "next";
+pub(crate) const METHOD_GET: &str = "get";
+pub(crate) const METHOD_REMOVE: &str = "remove";
+pub(crate) const METHOD_ADD: &str = "add";
+pub(crate) const METHOD_FOR_EACH: &str = "forEach";
+pub(crate) const METHOD_CLEAR: &str = "clear";
+pub(crate) const METHOD_ACCEPT: &str = "accept";
+pub(crate) const METHOD_PUT: &str = "put";
+pub(crate) const METHOD_CLOSE: &str = "close";
 
 /// Structured interpreter error. The message is the Java-visible error
 /// identity; the fault report is attached once by the innermost
@@ -4088,23 +4096,23 @@ pub fn native_method_overloads(clean_class: &str, method_name: &str) -> Option<(
         ("java/io/File", "listFiles") => (false, &["()[Ljava/io/File;", "(Ljava/io/FilenameFilter;)[Ljava/io/File;", "(Ljava/io/FileFilter;)[Ljava/io/File;"][..]),
 
         ("java/io/FileInputStream", "read") => (false, &["()I", "([B)I", "([BII)I"][..]),
-        ("java/io/FileInputStream", "close") => (false, &["()V"][..]),
+        ("java/io/FileInputStream", METHOD_CLOSE) => (false, &["()V"][..]),
         ("java/io/FileInputStream", "available") => (false, &["()I"][..]),
         ("java/io/FileInputStream", "skip") => (false, &["(J)J"][..]),
 
         ("java/io/FileOutputStream", "write") => (false, &["(I)V", "([B)V", "([BII)V"][..]),
-        ("java/io/FileOutputStream", "close") | ("java/io/FileOutputStream", "flush") => (false, &["()V"][..]),
+        ("java/io/FileOutputStream", METHOD_CLOSE) | ("java/io/FileOutputStream", "flush") => (false, &["()V"][..]),
 
         ("java/io/RandomAccessFile", "read") => (false, &["()I", "([B)I", "([BII)I"][..]),
         ("java/io/RandomAccessFile", "write") => (false, &["(I)V", "([B)V", "([BII)V"][..]),
-        ("java/io/RandomAccessFile", "close") => (false, &["()V"][..]),
+        ("java/io/RandomAccessFile", METHOD_CLOSE) => (false, &["()V"][..]),
         ("java/io/RandomAccessFile", "seek") => (false, &["(J)V"][..]),
         ("java/io/RandomAccessFile", "length") | ("java/io/RandomAccessFile", "getFilePointer") => (false, &["()J"][..]),
 
         ("java/io/ObjectInputStream", "readObject") => (false, &["()Ljava/lang/Object;"][..]),
-        ("java/io/ObjectInputStream", "close") => (false, &["()V"][..]),
+        ("java/io/ObjectInputStream", METHOD_CLOSE) => (false, &["()V"][..]),
 
-        ("java/util/zip/ZipFile", "close") => (false, &["()V"][..]),
+        ("java/util/zip/ZipFile", METHOD_CLOSE) => (false, &["()V"][..]),
         ("java/util/zip/ZipFile", "entries") => (false, &["()Ljava/util/Enumeration;"][..]),
         ("java/util/zip/ZipFile", "getEntry") => (false, &["(Ljava/lang/String;)Ljava/util/zip/ZipEntry;"][..]),
         ("java/util/zip/ZipFile", "getInputStream") => (false, &["(Ljava/util/zip/ZipEntry;)Ljava/io/InputStream;"][..]),
@@ -4132,11 +4140,11 @@ pub fn native_method_overloads(clean_class: &str, method_name: &str) -> Option<(
         ("java/lang/ClassLoader", "loadClass") => (false, &["(Ljava/lang/String;)Ljava/lang/Class;", "(Ljava/lang/String;Z)Ljava/lang/Class;"][..]),
 
         ("java/lang/reflect/Method", "invoke") => (false, &["(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;"][..]),
-        ("java/lang/reflect/Field", "get") => (false, &["(Ljava/lang/Object;)Ljava/lang/Object;"][..]),
+        ("java/lang/reflect/Field", METHOD_GET) => (false, &["(Ljava/lang/Object;)Ljava/lang/Object;"][..]),
         ("java/lang/reflect/Field", "set") => (false, &["(Ljava/lang/Object;Ljava/lang/Object;)V"][..]),
         ("java/lang/reflect/Constructor", "newInstance") => (false, &["([Ljava/lang/Object;)Ljava/lang/Object;"][..]),
 
-        ("java/net/DatagramSocket", "close") => (false, &["()V"][..]),
+        ("java/net/DatagramSocket", METHOD_CLOSE) => (false, &["()V"][..]),
         ("java/net/DatagramSocket", "send") | ("java/net/DatagramSocket", "receive") => (false, &["(Ljava/net/DatagramPacket;)V"][..]),
         ("java/net/DatagramSocket", "connect") => (false, &["(Ljava/net/InetAddress;I)V", "(Ljava/net/SocketAddress;)V"][..]),
 
@@ -7840,14 +7848,14 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
         // listed, each with its exact signature.
         if is_static != Some(true) {
             const NATIVE_INTERFACE_DEFAULTS: &[(&str, &str, &str)] = &[
-                ("java/lang/Iterable", "forEach", "(Ljava/util/function/Consumer;)V"),
-                ("java/util/Collection", "forEach", "(Ljava/util/function/Consumer;)V"),
+                ("java/lang/Iterable", METHOD_FOR_EACH, "(Ljava/util/function/Consumer;)V"),
+                ("java/util/Collection", METHOD_FOR_EACH, "(Ljava/util/function/Consumer;)V"),
                 ("java/util/Collection", "removeIf", "(Ljava/util/function/Predicate;)Z"),
                 ("java/util/Collection", "stream", "()Ljava/util/stream/Stream;"),
                 ("java/util/Collection", "parallelStream", "()Ljava/util/stream/Stream;"),
-                ("java/util/List", "forEach", "(Ljava/util/function/Consumer;)V"),
+                ("java/util/List", METHOD_FOR_EACH, "(Ljava/util/function/Consumer;)V"),
                 ("java/util/List", "sort", "(Ljava/util/Comparator;)V"),
-                ("java/util/Map", "forEach", "(Ljava/util/function/BiConsumer;)V"),
+                ("java/util/Map", METHOD_FOR_EACH, "(Ljava/util/function/BiConsumer;)V"),
                 ("java/util/Map", "getOrDefault", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
                 ("java/util/Map", "putIfAbsent", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
                 ("java/util/Map", "computeIfAbsent", "(Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;"),
