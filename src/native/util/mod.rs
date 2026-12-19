@@ -11278,85 +11278,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(hash as u64)))
         }
 
-        ("java/util/Arrays", "copyOf") => {
-            let src_id = ctx.this();
-            let new_len_i32 = ctx.arg(1) as i32;
-            if new_len_i32 < 0 {
-                return Some(Err("java.lang.NegativeArraySizeException".to_string()));
-            }
-
-            if new_len_i32 > 128 * 1024 * 1024 {
-                return Some(Err("java.lang.OutOfMemoryError: copy too large".to_string()));
-            }
-
-            let new_len = new_len_i32 as usize;
-            let new_arr = match ctx.vm.heap.get(src_id) {
-                Some(DalvikObject::Array { element_type, data }) => {
-                    let elem_type = *element_type;
-                    let new_data = match data {
-                        ArrayData::Byte(v) => {
-                            let mut n = v.clone();
-                            n.resize(new_len, 0);
-                            ArrayData::Byte(n)
-                        }
-                        ArrayData::Char(v) => {
-                            let mut n = v.clone();
-                            n.resize(new_len, 0);
-                            ArrayData::Char(n)
-                        }
-                        ArrayData::Short(v) => {
-                            let mut n = v.clone();
-                            n.resize(new_len, 0);
-                            ArrayData::Short(n)
-                        }
-                        ArrayData::Int(v) => {
-                            let mut n = v.clone();
-                            n.resize(new_len, 0);
-                            ArrayData::Int(n)
-                        }
-                        ArrayData::Long(v) => {
-                            let mut n = v.clone();
-                            n.resize(new_len, 0);
-                            ArrayData::Long(n)
-                        }
-                        ArrayData::Float(v) => {
-                            let mut n = v.clone();
-                            n.resize(new_len, 0.0);
-                            ArrayData::Float(n)
-                        }
-                        ArrayData::Double(v) => {
-                            let mut n = v.clone();
-                            n.resize(new_len, 0.0);
-                            ArrayData::Double(n)
-                        }
-                        ArrayData::Boolean(v) => {
-                            let mut n = v.clone();
-                            n.resize(new_len, 0);
-                            ArrayData::Boolean(n)
-                        }
-                        ArrayData::Object(v) => {
-                            let mut n = v.clone();
-                            n.resize(new_len, 0);
-                            ArrayData::Object(n)
-                        }
-                    };
-
-                    Some(DalvikObject::Array {
-                        element_type: elem_type,
-                        data: new_data,
-                    })
-                }
-
-                _ => None,
-            };
-
-            if let Some(arr) = new_arr {
-                let id = ctx.vm.heap.alloc(arr);
-                Some(Ok(Some(id as u64)))
-            } else {
-                Some(Ok(Some(0)))
-            }
-        }
+        ("java/util/Arrays", "copyOf") => Some(arrays_copy_of(ctx.vm, ctx.args)),
 
         ("java/util/Arrays", "fill") => {
             let arr_id = ctx.arg(0);
@@ -12364,6 +12286,86 @@ pub(crate) fn map_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String>
     vm.ensure_map(this_id);
 
     Ok(None)
+}
+
+pub(crate) fn arrays_copy_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let src_id = args.first().copied().unwrap_or(0);
+    let new_len_i32 = args.get(1).copied().unwrap_or(0) as i32;
+    if new_len_i32 < 0 {
+        return Err("java.lang.NegativeArraySizeException".to_string());
+    }
+
+    if new_len_i32 > 128 * 1024 * 1024 {
+        return Err("java.lang.OutOfMemoryError: copy too large".to_string());
+    }
+
+    let new_len = new_len_i32 as usize;
+    let new_arr = match vm.heap.get(src_id) {
+        Some(DalvikObject::Array { element_type, data }) => {
+            let elem_type = *element_type;
+            let new_data = match data {
+                ArrayData::Byte(v) => {
+                    let mut n = v.clone();
+                    n.resize(new_len, 0);
+                    ArrayData::Byte(n)
+                }
+                ArrayData::Char(v) => {
+                    let mut n = v.clone();
+                    n.resize(new_len, 0);
+                    ArrayData::Char(n)
+                }
+                ArrayData::Short(v) => {
+                    let mut n = v.clone();
+                    n.resize(new_len, 0);
+                    ArrayData::Short(n)
+                }
+                ArrayData::Int(v) => {
+                    let mut n = v.clone();
+                    n.resize(new_len, 0);
+                    ArrayData::Int(n)
+                }
+                ArrayData::Long(v) => {
+                    let mut n = v.clone();
+                    n.resize(new_len, 0);
+                    ArrayData::Long(n)
+                }
+                ArrayData::Float(v) => {
+                    let mut n = v.clone();
+                    n.resize(new_len, 0.0);
+                    ArrayData::Float(n)
+                }
+                ArrayData::Double(v) => {
+                    let mut n = v.clone();
+                    n.resize(new_len, 0.0);
+                    ArrayData::Double(n)
+                }
+                ArrayData::Boolean(v) => {
+                    let mut n = v.clone();
+                    n.resize(new_len, 0);
+                    ArrayData::Boolean(n)
+                }
+                ArrayData::Object(v) => {
+                    let mut n = v.clone();
+                    n.resize(new_len, 0);
+                    ArrayData::Object(n)
+                }
+            };
+
+            Some(DalvikObject::Array {
+                element_type: elem_type,
+                data: new_data,
+            })
+        }
+
+        _ => None,
+    };
+
+    if let Some(arr) = new_arr {
+        let id = vm.heap.alloc(arr);
+        Ok(Some(id as u64))
+    } else {
+        Ok(Some(0))
+    }
 }
 
 pub(crate) fn arrays_as_list(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {

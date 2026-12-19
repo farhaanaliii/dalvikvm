@@ -173,6 +173,7 @@ pub fn find_direct_native(clean_class: &str, method_name: &str, sig: Option<&str
 
         ("java/util/IdentityHashMap", "<init>") | ("java/util/HashMap", "<init>") | ("java/util/LinkedHashMap", "<init>") | ("java/util/WeakHashMap", "<init>") | ("java/util/Hashtable", "<init>") | ("java/util/concurrent/ConcurrentHashMap", "<init>") if matches!(sig, Some("()V") | Some("(I)V") | Some("(IF)V")) => Some((false, super::util::map_init)),
 
+        ("java/util/Arrays", "copyOf") if matches!(sig, Some("([Ljava/lang/Object;I)[Ljava/lang/Object;") | Some("([ZI)[Z") | Some("([BI)[B") | Some("([CI)[C") | Some("([SI)[S") | Some("([II)[I") | Some("([JI)[J") | Some("([FI)[F") | Some("([DI)[D")) => Some((true, super::util::arrays_copy_of)),
         ("java/util/Arrays", "asList") if sig == Some("([Ljava/lang/Object;)Ljava/util/List;") => Some((true, super::util::arrays_as_list)),
 
         ("java/util/Collections", "newSetFromMap") if sig == Some("(Ljava/util/Map;)Ljava/util/Set;") => Some((true, super::util::new_set_from_map)),
