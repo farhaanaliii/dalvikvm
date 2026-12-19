@@ -124,7 +124,7 @@ pub fn native_route(clean_class: &str) -> u8 {
         1 => {
             if clean_class.starts_with("java/lang/reflect/") {
                 1
-            } else if matches!(clean_class, "java/lang/String" | "java/lang/StringBuilder" | "java/lang/StringBuffer" | "java/lang/AbstractStringBuilder") {
+            } else if matches!(clean_class, "java/lang/String" | "java/lang/StringBuilder" | "java/lang/StringBuffer" | "java/lang/AbstractStringBuilder" | "java/lang/CharSequence") {
                 2
             } else if matches!(clean_class, "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Double" | "java/lang/Float" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Short") {
                 3
