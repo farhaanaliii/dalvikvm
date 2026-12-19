@@ -534,7 +534,19 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
             if vm.profiling {
                 vm.profiler.callback_native_calls += 1;
             }
-            let route = crate::native::native_route(crate::native::common::clean_class_name(&nat_class));
+            let nat_clean = crate::native::common::clean_class_name(&nat_class);
+            if direct_subclass_safe(nat_clean, method_name) {
+                if let Some(f) = crate::native::direct::find_direct_native(nat_clean, method_name, signature, Some(false)) {
+                    callback_insert(vm, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Direct(f));
+                    return match f(vm, full_args) {
+                        Ok(Some(v)) => Ok(v),
+                        Ok(None) => Ok(0),
+                        Err(e) => Err(e.into()),
+                    };
+                }
+            }
+
+            let route = crate::native::native_route(nat_clean);
             callback_insert(vm, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Native(nat_class, crate::native::native_handler(route), route >> 4));
 
             match crate::native::invoke_native_routed(vm, &nat_class, method_name, "", signature, false, full_args, route) {
@@ -4030,6 +4042,18 @@ impl<'a> CallArgs<'a> {
     }
 }
 
+fn direct_subclass_safe(clean: &str, method: &str) -> bool {
+    // Pinned polymorphic resolution already chose this native declaring
+    // class for the receiver, so no dex or native override exists for
+    // that receiver class. These bodies are the grouped generic arm
+    // implementation for subclass receivers too.
+    matches!(
+        (clean, method),
+        ("java/lang/Object", crate::vm::METHOD_EQUALS)
+            | ("java/lang/Object", crate::vm::METHOD_HASH_CODE)
+    )
+}
+
 fn bake_native(vm: &Vm, nat_class: &str, method: &str, shorty: &str, sig: Option<&str>, is_static: bool, pinned_receiver: Option<(&str, u32)>) -> crate::vm::NativeBaked {
     let clean = crate::native::common::clean_class_name(nat_class);
     let route = crate::native::native_route(clean);
@@ -4044,7 +4068,7 @@ fn bake_native(vm: &Vm, nat_class: &str, method: &str, shorty: &str, sig: Option
             // proof and keeps the full validation path.
             if crate::native::receiver_proven_at_bake(vm, clean, receiver_id) {
                 receiver_class_id = vm.heap.class_id(receiver_id);
-                direct_exact = crate::native::common::clean_class_name(actual_class) == clean;
+                direct_exact = crate::native::common::clean_class_name(actual_class) == clean || direct_subclass_safe(clean, method);
             }
             if receiver_class_id == 0 {
                 expected_args = u32::MAX;

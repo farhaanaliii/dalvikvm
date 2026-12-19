@@ -294,6 +294,18 @@ pub fn find_direct_native(clean_class: &str, method_name: &str, sig: Option<&str
         ("java/nio/Buffer", "position") | ("java/nio/ByteBuffer", "position") | ("java/nio/ShortBuffer", "position") | ("java/nio/IntBuffer", "position") if sig == Some("()I") => Some((false, super::nio::buffer_position)),
         ("java/nio/Buffer", "limit") | ("java/nio/ByteBuffer", "limit") | ("java/nio/ShortBuffer", "limit") | ("java/nio/IntBuffer", "limit") if sig == Some("()I") => Some((false, super::nio::buffer_limit)),
 
+        ("java/lang/Integer", "numberOfLeadingZeros") if sig == Some("(I)I") => Some((true, super::lang::primitives::integer_number_of_leading_zeros)),
+        ("java/lang/Integer", "numberOfTrailingZeros") if sig == Some("(I)I") => Some((true, super::lang::primitives::integer_number_of_trailing_zeros)),
+        ("java/lang/Integer", "bitCount") if sig == Some("(I)I") => Some((true, super::lang::primitives::integer_bit_count)),
+        ("java/lang/Integer", "highestOneBit") if sig == Some("(I)I") => Some((true, super::lang::primitives::integer_highest_one_bit)),
+        ("java/util/IdentityHashMap", "containsKey") | ("java/util/concurrent/ConcurrentHashMap", "containsKey") if sig == Some("(Ljava/lang/Object;)Z") => Some((false, super::util::hash_map_contains_key)),
+        ("java/util/LinkedList", "getFirst") | ("java/util/ArrayDeque", "getFirst") if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::deque_peek_first)),
+        ("java/util/LinkedList", "getLast") | ("java/util/ArrayDeque", "getLast") if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::deque_peek_last)),
+        ("java/util/LinkedList", crate::vm::METHOD_REMOVE) if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::list_remove_first)),
+        ("java/util/TreeSet", "<init>") | ("java/util/concurrent/ConcurrentSkipListSet", "<init>") if sig == Some("()V") => Some((false, super::util::set_init)),
+        ("java/util/EnumSet", crate::vm::METHOD_SIZE) | ("java/util/concurrent/ConcurrentSkipListSet", crate::vm::METHOD_SIZE) if sig == Some("()I") => Some((false, super::util::collection_size)),
+        ("java/util/EnumSet", crate::vm::METHOD_IS_EMPTY) | ("java/util/concurrent/ConcurrentSkipListSet", crate::vm::METHOD_IS_EMPTY) if sig == Some("()Z") => Some((false, super::util::collection_is_empty)),
+
         (c, "getClass") if sig == Some("()Ljava/lang/Class;") && !c.starts_with("java/util/stream/") && !c.starts_with("java/security/") && !c.starts_with("java/util/zip/") => Some((false, super::lang::object_get_class)),
 
         _ => None,

@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+- More general direct-dispatch shortcuts: `Integer`
+  `numberOfLeadingZeros`, `numberOfTrailingZeros`, `bitCount`, and
+  `highestOneBit`; `IdentityHashMap` and `ConcurrentHashMap`
+  `containsKey`; `LinkedList` and `ArrayDeque` `getFirst` and
+  `getLast`; `LinkedList.remove()`; `TreeSet` and
+  `ConcurrentSkipListSet` no-arg constructors; `EnumSet` and
+  `ConcurrentSkipListSet` `size` and `isEmpty`. Each shares the
+  existing generic handler body. Callback and baked dispatch also
+  take the direct body for `Object.equals` and `Object.hashCode`
+  when pinned resolution already chose `Object` as the declaring
+  class, so no override exists for that receiver.
+
 - The next eight repeated method names are named once as
   `METHOD_*` constants beside the first tier: `get`, `remove`,
   `add`, `forEach`, `clear`, `accept`, `put`, and `close`, 310
