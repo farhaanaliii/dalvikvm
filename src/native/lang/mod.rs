@@ -2334,81 +2334,31 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         }
 
         ("java/lang/Math", "min") | ("java/lang/StrictMath", "min") => {
-            if ctx.shorty.starts_with("III") {
-                let a = ctx.arg_i32(0);
-                let b = ctx.arg_i32(1);
-                Some(ctx.ok_val(a.min(b) as u32 as u64))
-            } else if ctx.shorty.starts_with("FFF") {
-                let a = f32::from_bits(ctx.arg(0));
-                let b = f32::from_bits(ctx.arg(1));
-                Some(ctx.ok_val(java_min_f32(a, b).to_bits() as u64))
-            } else if ctx.shorty.starts_with("DDD") {
-                let a = f64::from_bits(ctx.arg_u64(0));
-                let b = f64::from_bits(ctx.arg_u64(2));
-                Some(ctx.ok_val(java_min_f64(a, b).to_bits()))
-            } else {
-                let a = (ctx.arg(0) as u64) | ((ctx.arg(1) as u64) << 32);
-                let b = (ctx.arg(2) as u64) | ((ctx.arg(3) as u64) << 32);
-                Some(ctx.ok_val((a as i64).min(b as i64) as u64))
-            }
+            if ctx.shorty.starts_with("III") { Some(math_min_int(ctx.vm, ctx.args)) }
+            else if ctx.shorty.starts_with("FFF") { Some(math_min_float(ctx.vm, ctx.args)) }
+            else if ctx.shorty.starts_with("DDD") { Some(math_min_double(ctx.vm, ctx.args)) }
+            else { Some(math_min_long(ctx.vm, ctx.args)) }
         }
 
         ("java/lang/Math", "max") | ("java/lang/StrictMath", "max") => {
-            if ctx.shorty.starts_with("III") {
-                let a = ctx.arg_i32(0);
-                let b = ctx.arg_i32(1);
-                Some(ctx.ok_val(a.max(b) as u32 as u64))
-            } else if ctx.shorty.starts_with("FFF") {
-                let a = f32::from_bits(ctx.arg(0));
-                let b = f32::from_bits(ctx.arg(1));
-                Some(ctx.ok_val(java_max_f32(a, b).to_bits() as u64))
-            } else if ctx.shorty.starts_with("DDD") {
-                let a = f64::from_bits(ctx.arg_u64(0));
-                let b = f64::from_bits(ctx.arg_u64(2));
-                Some(ctx.ok_val(java_max_f64(a, b).to_bits()))
-            } else {
-                let a = (ctx.arg(0) as u64) | ((ctx.arg(1) as u64) << 32);
-                let b = (ctx.arg(2) as u64) | ((ctx.arg(3) as u64) << 32);
-                Some(ctx.ok_val((a as i64).max(b as i64) as u64))
-            }
+            if ctx.shorty.starts_with("III") { Some(math_max_int(ctx.vm, ctx.args)) }
+            else if ctx.shorty.starts_with("FFF") { Some(math_max_float(ctx.vm, ctx.args)) }
+            else if ctx.shorty.starts_with("DDD") { Some(math_max_double(ctx.vm, ctx.args)) }
+            else { Some(math_max_long(ctx.vm, ctx.args)) }
         }
 
         ("java/lang/Math", "abs") | ("java/lang/StrictMath", "abs") => {
-            if ctx.shorty.starts_with("II") {
-                let a = ctx.arg_i32(0);
-                Some(ctx.ok_val(a.wrapping_abs() as u32 as u64))
-            } else if ctx.shorty.starts_with("FF") {
-                let a = f32::from_bits(ctx.arg(0));
-                Some(ctx.ok_val(a.abs().to_bits() as u64))
-            } else if ctx.shorty.starts_with("DD") {
-                let a = f64::from_bits(ctx.arg_u64(0));
-                Some(ctx.ok_val(a.abs().to_bits()))
-            } else {
-                let a = (ctx.arg(0) as u64) | ((ctx.arg(1) as u64) << 32);
-                Some(ctx.ok_val((a as i64).wrapping_abs() as u64))
-            }
+            if ctx.shorty.starts_with("II") { Some(math_abs_int(ctx.vm, ctx.args)) }
+            else if ctx.shorty.starts_with("FF") { Some(math_abs_float(ctx.vm, ctx.args)) }
+            else if ctx.shorty.starts_with("DD") { Some(math_abs_double(ctx.vm, ctx.args)) }
+            else { Some(math_abs_long(ctx.vm, ctx.args)) }
         }
 
-        ("java/lang/Math", "sqrt") => {
-            let bits = (ctx.arg(0) as u64) | ((ctx.arg(1) as u64) << 32);
-            let val = f64::from_bits(bits).sqrt();
+        ("java/lang/Math", "sqrt") => Some(math_sqrt(ctx.vm, ctx.args)),
 
-            Some(ctx.ok_val(val.to_bits()))
-        }
+        ("java/lang/Math", "ceil") => Some(math_ceil(ctx.vm, ctx.args)),
 
-        ("java/lang/Math", "ceil") => {
-            let bits = (ctx.arg(0) as u64) | ((ctx.arg(1) as u64) << 32);
-            let v = f64::from_bits(bits);
-
-            Some(ctx.ok_val(v.ceil().to_bits()))
-        }
-
-        ("java/lang/Math", "floor") | ("java/lang/StrictMath", "floor") => {
-            let bits = (ctx.arg(0) as u64) | ((ctx.arg(1) as u64) << 32);
-            let v = f64::from_bits(bits);
-
-            Some(ctx.ok_val(v.floor().to_bits()))
-        }
+        ("java/lang/Math", "floor") | ("java/lang/StrictMath", "floor") => Some(math_floor(ctx.vm, ctx.args)),
 
         ("java/lang/Math", "pow") | ("java/lang/StrictMath", "pow") => {
             let a = f64::from_bits(ctx.arg_u64(0));
@@ -2418,23 +2368,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         }
 
         ("java/lang/Math", "round") | ("java/lang/StrictMath", "round") => {
-            if ctx.shorty.starts_with("IF") || ctx.args.len() == 1 {
-                let a = f32::from_bits(ctx.arg(0));
-                let res = if a.is_nan() {
-                    0i32
-                } else {
-                    (a + 0.5f32).floor() as i32
-                };
-                Some(ctx.ok_val(res as u32 as u64))
-            } else {
-                let a = f64::from_bits(ctx.arg_u64(0));
-                let res = if a.is_nan() {
-                    0i64
-                } else {
-                    (a + 0.5f64).floor() as i64
-                };
-                Some(ctx.ok_val(res as u64))
-            }
+            if ctx.shorty.starts_with("IF") || ctx.args.len() == 1 { Some(math_round_float(ctx.vm, ctx.args)) }
+            else { Some(math_round_double(ctx.vm, ctx.args)) }
         }
 
         ("java/lang/Math", "sin") | ("java/lang/StrictMath", "sin") => {
