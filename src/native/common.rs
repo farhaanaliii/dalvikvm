@@ -6,6 +6,19 @@ use num_traits::ToPrimitive;
 use crate::vm::{ArrayData, Bucket, CollKind, CollState, DalvikObject, Heap, NativeResource, Vm};
 
 pub(crate) use crate::vm::java_string_hash;
+
+pub(crate) fn field_u32(vm: &Vm, id: u32, name: &str) -> u32 {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get(name).copied().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+pub(crate) fn set_field(vm: &mut Vm, id: u32, name: &str, value: u32) {
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id) {
+        fields.insert(name.to_string(), value);
+    }
+}
 // Java Float.compare / Double.compare total order: NaN is greatest
 // and equal to itself, and -0.0 sorts below 0.0. partial_cmp with an
 // Equal fallback treated NaN as equal to everything.

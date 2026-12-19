@@ -1,4 +1,4 @@
-use super::common::format_java_double;
+use super::common::{field_u32, format_java_double, set_field};
 use crate::vm::java_string_hash;
 use super::context::NativeContext;
 use super::util::{civil_from_days, days_from_civil, iana_offsets_at};
@@ -677,21 +677,10 @@ fn df_parse(text: &str) -> Result<NumVal, String> {
     }
 }
 
-fn get_field(vm: &Vm, id: u32, name: &str) -> u32 {
-    match vm.heap.get(id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get(name).copied().unwrap_or(0),
-        _ => 0,
-    }
-}
 
-fn set_field(vm: &mut Vm, id: u32, name: &str, val: u32) {
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id) {
-        fields.insert(name.to_string(), val);
-    }
-}
 
 fn pattern_of(vm: &Vm, id: u32, default: &str) -> String {
-    let pid = get_field(vm, id, "pattern");
+    let pid = field_u32(vm, id, "pattern");
     if pid != 0 {
         if let Some(s) = vm.heap.get_string(pid) {
             return s.to_string();
@@ -702,11 +691,11 @@ fn pattern_of(vm: &Vm, id: u32, default: &str) -> String {
 }
 
 fn tz_offset_of(vm: &Vm, id: u32) -> i64 {
-    get_field(vm, id, "tz_offset") as i32 as i64
+    field_u32(vm, id, "tz_offset") as i32 as i64
 }
 
 fn tz_offset_at(vm: &Vm, id: u32, ms: i64) -> i64 {
-    let zid = get_field(vm, id, "tz_id");
+    let zid = field_u32(vm, id, "tz_id");
     if zid != 0 {
         if let Some(zs) = vm.heap.get_string(zid) {
             if let Some((raw, dst)) = iana_offsets_at(zs, ms) {
@@ -1260,16 +1249,16 @@ fn cf_store(vm: &mut Vm, id: u32, segs: &[CfSeg]) {
 }
 
 fn cf_load(vm: &Vm, id: u32) -> Vec<CfSeg> {
-    let orig = match vm.heap.get(get_field(vm, id, "cf_orig")) {
+    let orig = match vm.heap.get(field_u32(vm, id, "cf_orig")) {
         Some(DalvikObject::Array { data: ArrayData::Double(v), .. }) => v.clone(),
         _ => Vec::new(),
     };
-    let rel = match vm.heap.get(get_field(vm, id, "cf_rel")) {
+    let rel = match vm.heap.get(field_u32(vm, id, "cf_rel")) {
         Some(DalvikObject::Array { data: ArrayData::Int(v), .. }) => v.clone(),
         _ => Vec::new(),
     };
 
-    let fmts = match vm.heap.get(get_field(vm, id, "cf_formats")) {
+    let fmts = match vm.heap.get(field_u32(vm, id, "cf_formats")) {
         Some(DalvikObject::Array { data: ArrayData::Object(v), .. }) => v.clone(),
         _ => Vec::new(),
     };
@@ -1368,7 +1357,7 @@ fn mf_format(vm: &mut Vm, pattern: &str, args: &[u32], mf_id: u32) -> Result<Str
                     continue;
                 }
                 if mf_id != 0 {
-                    let ovr = get_field(vm, mf_id, &format!("ovr_{}", this_elem));
+                    let ovr = field_u32(vm, mf_id, &format!("ovr_{}", this_elem));
                     if ovr != 0 {
                         out.push_str(&format_via_object(vm, ovr, arg_id)?);
 
@@ -1518,7 +1507,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/text/MessageFormat", "getLocale") => {
             let this_id = ctx.this();
-            Some(ctx.ok_val(get_field(ctx.vm, this_id, "locale") as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, this_id, "locale") as u64))
         }
 
         ("java/text/MessageFormat", "setFormat") => {
@@ -1578,7 +1567,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let mut ids = Vec::new();
             for (i, a) in mf_args_of(&segs).iter().enumerate() {
-                let ovr = get_field(ctx.vm, this_id, &format!("ovr_{}", i));
+                let ovr = field_u32(ctx.vm, this_id, &format!("ovr_{}", i));
                 if ovr != 0 {
                     ids.push(ovr);
                 } else {
@@ -1602,7 +1591,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let len = elems.iter().map(|a| a.index + 1).max().unwrap_or(0);
             let mut ids = vec![0u32; len];
             for (i, a) in elems.iter().enumerate() {
-                let ovr = get_field(ctx.vm, this_id, &format!("ovr_{}", i));
+                let ovr = field_u32(ctx.vm, this_id, &format!("ovr_{}", i));
                 let f = if ovr != 0 { ovr } else { make_subformat(ctx.vm, a) };
                 ids[a.index] = f;
             }
@@ -1623,7 +1612,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(ctx.ok_bool(false));
             }
             let same = pattern_of(ctx.vm, this_id, "") == pattern_of(ctx.vm, other, "")
-                && get_field(ctx.vm, this_id, "locale") == get_field(ctx.vm, other, "locale");
+                && field_u32(ctx.vm, this_id, "locale") == field_u32(ctx.vm, other, "locale");
             Some(ctx.ok_bool(same))
         }
 
@@ -1696,7 +1685,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/text/ChoiceFormat", "getLimits") => {
             let this_id = ctx.this();
-            let limits = match ctx.vm.heap.get(get_field(ctx.vm, this_id, "cf_limits")) {
+            let limits = match ctx.vm.heap.get(field_u32(ctx.vm, this_id, "cf_limits")) {
                 Some(DalvikObject::Array { data: ArrayData::Double(v), .. }) => v.clone(),
                 _ => Vec::new(),
             };
@@ -1707,7 +1696,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/text/ChoiceFormat", "getFormats") => {
             let this_id = ctx.this();
-            let fmts = object_array_elems(ctx.vm, get_field(ctx.vm, this_id, "cf_formats"));
+            let fmts = object_array_elems(ctx.vm, field_u32(ctx.vm, this_id, "cf_formats"));
             let arr = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("Ljava/lang/String;"), data: ArrayData::Object(fmts) });
             Some(ctx.ok_val(arr as u64))
         }
@@ -1759,22 +1748,22 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/text/FieldPosition", "getField") => {
             let this_id = ctx.this();
-            Some(ctx.ok_val(get_field(ctx.vm, this_id, "field") as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, this_id, "field") as u64))
         }
 
         ("java/text/FieldPosition", "getFieldAttribute") => {
             let this_id = ctx.this();
-            Some(ctx.ok_val(get_field(ctx.vm, this_id, "field_attribute") as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, this_id, "field_attribute") as u64))
         }
 
         ("java/text/FieldPosition", "getBeginIndex") => {
             let this_id = ctx.this();
-            Some(ctx.ok_val(get_field(ctx.vm, this_id, "begin_index") as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, this_id, "begin_index") as u64))
         }
 
         ("java/text/FieldPosition", "getEndIndex") => {
             let this_id = ctx.this();
-            Some(ctx.ok_val(get_field(ctx.vm, this_id, "end_index") as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, this_id, "end_index") as u64))
         }
 
         ("java/text/FieldPosition", "setBeginIndex") => {
@@ -1802,9 +1791,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if !is_fp {
                 return Some(ctx.ok_bool(false));
             }
-            let same = get_field(ctx.vm, this_id, "field") == get_field(ctx.vm, other, "field")
-                && get_field(ctx.vm, this_id, "begin_index") == get_field(ctx.vm, other, "begin_index")
-                && get_field(ctx.vm, this_id, "end_index") == get_field(ctx.vm, other, "end_index");
+            let same = field_u32(ctx.vm, this_id, "field") == field_u32(ctx.vm, other, "field")
+                && field_u32(ctx.vm, this_id, "begin_index") == field_u32(ctx.vm, other, "begin_index")
+                && field_u32(ctx.vm, this_id, "end_index") == field_u32(ctx.vm, other, "end_index");
             Some(ctx.ok_bool(same))
         }
 
@@ -1818,7 +1807,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/text/ParsePosition", "getIndex") => {
             let this_id = ctx.this();
-            Some(ctx.ok_val(get_field(ctx.vm, this_id, "index") as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, this_id, "index") as u64))
         }
 
         ("java/text/ParsePosition", "setIndex") => {
@@ -1830,7 +1819,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/text/ParsePosition", "getErrorIndex") => {
             let this_id = ctx.this();
-            Some(ctx.ok_val(get_field(ctx.vm, this_id, "error_index") as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, this_id, "error_index") as u64))
         }
 
         ("java/text/ParsePosition", "setErrorIndex") => {
@@ -1864,7 +1853,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/text/SimpleDateFormat", "toPattern") | ("java/text/DecimalFormat", "toPattern") => {
             let this_id = ctx.this();
-            let pid = get_field(ctx.vm, this_id, "pattern");
+            let pid = field_u32(ctx.vm, this_id, "pattern");
             if pid != 0 {
                 return Some(ctx.ok_val(pid as u64));
             }
@@ -1971,7 +1960,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let sb_id = make_string_buffer(ctx.vm);
                 return match invoke_instance_method(ctx.vm, this_id, "format", &[obj, sb_id, 0]) {
                     Ok(_) => {
-                        let sid = get_field(ctx.vm, sb_id, "value");
+                        let sid = field_u32(ctx.vm, sb_id, "value");
                         Some(ctx.ok_val(sid as u64))
                     }
                     Err(e) => Some(Err(e)),

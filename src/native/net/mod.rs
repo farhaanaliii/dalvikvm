@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use crate::native::common::{to_i8_vec, to_u8_vec};
+use crate::native::common::{field_u32, set_field, to_i8_vec, to_u8_vec};
 use crate::native::context::NativeContext;
 use crate::vm::{ArrayData, DalvikObject, Vm};
 
@@ -106,18 +106,7 @@ fn socket_io_error(e: &std::io::Error) -> String {
     }
 }
 
-fn field_u32(vm: &Vm, id: u32, name: &str) -> u32 {
-    match vm.heap.get(id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get(name).copied().unwrap_or(0),
-        _ => 0,
-    }
-}
 
-fn set_field(vm: &mut Vm, id: u32, name: &str, value: u32) {
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id) {
-        fields.insert(name.to_string(), value);
-    }
-}
 
 fn string_field(vm: &Vm, id: u32, name: &str) -> Option<String> {
     let value_id = field_u32(vm, id, name);

@@ -1,22 +1,17 @@
 use std::path::Path;
 
 use crate::vm::{ArrayData, DalvikObject};
-use super::super::common::{get_file_path, to_i8_vec};
+use super::super::common::{field_u32 as vm_field_u32, get_file_path, set_field as vm_set_field, to_i8_vec};
 use super::super::context::NativeContext;
 
 const MAX_SLURP_BYTES: u64 = 512 * 1024 * 1024;
 
 fn field_u32(ctx: &NativeContext, id: u32, name: &str) -> u32 {
-    match ctx.vm.heap.get(id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get(name).copied().unwrap_or(0),
-        _ => 0,
-    }
+    vm_field_u32(ctx.vm, id, name)
 }
 
 fn set_field(ctx: &mut NativeContext, id: u32, name: &str, value: u32) {
-    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(id) {
-        fields.insert(name.to_string(), value);
-    }
+    vm_set_field(ctx.vm, id, name, value)
 }
 
 fn check_range(off: i32, len: i32, total: usize) -> Result<(usize, usize), String> {
