@@ -124,3 +124,55 @@ fn throwable_classes_have_parents() {
         .collect();
     assert!(missing.is_empty(), "registered throwables without parents: {:?}", missing);
 }
+
+#[test]
+fn only_root_and_interface_classes_lack_parents() {
+    // Every registered class names its parents in native_parents,
+    // Object-only classes explicitly. The only registered names with
+    // no entry are Object and root interfaces, which have no parent
+    // to name. A new registered class must either add its parents or
+    // join this list as a root interface.
+    let text = source("src/native/common.rs");
+    let body = section(&text, "fn native_parents", "\npub(crate) fn");
+    let mut keys = BTreeSet::new();
+    for line in body.lines() {
+        let line = line.trim_start();
+        if line.starts_with('"') {
+            if let Some(arm) = line.split("=>").next() {
+                for name in quoted_names(arm) {
+                    keys.insert(name);
+                }
+            }
+        }
+    }
+
+    let missing: Vec<String> = registry().into_iter().filter(|name| !keys.contains(name)).collect();
+    let expected: Vec<&str> = vec![
+        "android/os/Parcelable", "java/io/DataInput", "java/io/DataOutput",
+        "java/io/FileFilter", "java/io/FilenameFilter", "java/io/Flushable",
+        "java/io/Serializable", "java/lang/AutoCloseable", "java/lang/CharSequence",
+        "java/lang/Cloneable", "java/lang/Comparable", "java/lang/Iterable",
+        "java/lang/Object", "java/lang/Runnable", "java/lang/Thread$UncaughtExceptionHandler",
+        "java/lang/annotation/Annotation", "java/lang/reflect/AnnotatedElement", "java/lang/reflect/Member",
+        "java/lang/reflect/Type", "java/nio/file/CopyOption", "java/nio/file/OpenOption",
+        "java/nio/file/Watchable", "java/security/Principal", "java/security/cert/X509Extension",
+        "java/security/spec/AlgorithmParameterSpec", "java/security/spec/KeySpec", "java/util/Comparator",
+        "java/util/Enumeration", "java/util/Iterator", "java/util/Map",
+        "java/util/Map$Entry", "java/util/RandomAccess", "java/util/Spliterator",
+        "java/util/concurrent/Callable", "java/util/concurrent/CompletionService", "java/util/concurrent/CompletionStage",
+        "java/util/concurrent/Executor", "java/util/concurrent/Future", "java/util/concurrent/RejectedExecutionHandler",
+        "java/util/concurrent/locks/Condition", "java/util/concurrent/locks/Lock", "java/util/concurrent/locks/ReadWriteLock",
+        "java/util/function/BiConsumer", "java/util/function/BiFunction", "java/util/function/BiPredicate",
+        "java/util/function/BooleanSupplier", "java/util/function/Consumer", "java/util/function/DoubleBinaryOperator",
+        "java/util/function/DoubleConsumer", "java/util/function/DoublePredicate", "java/util/function/DoubleSupplier",
+        "java/util/function/DoubleUnaryOperator", "java/util/function/Function", "java/util/function/IntBinaryOperator",
+        "java/util/function/IntConsumer", "java/util/function/IntFunction", "java/util/function/IntPredicate",
+        "java/util/function/IntSupplier", "java/util/function/IntUnaryOperator", "java/util/function/LongBinaryOperator",
+        "java/util/function/LongConsumer", "java/util/function/LongPredicate", "java/util/function/LongSupplier",
+        "java/util/function/LongUnaryOperator", "java/util/function/Predicate", "java/util/function/Supplier",
+        "java/util/function/ToDoubleFunction", "java/util/function/ToIntFunction", "java/util/function/ToLongFunction",
+        "java/util/regex/MatchResult", "java/util/stream/Collector", "java/util/zip/Checksum",
+        "javax/security/auth/Destroyable",
+    ];
+    assert_eq!(missing, expected, "registered classes without parents must be exactly the root/interface list");
+}

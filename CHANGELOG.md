@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+- Native parent table completed for every registered class: the
+  remaining 92 classes with real parents and 41 Object-only classes
+  now name them explicitly, the 18 parent types they reference
+  (for example `Enumeration`, `Checksum`, `KeySpec`,
+  `CompletionStage`, `Parcelable`) are registered, the bogus
+  `java/nio/Charset` registry entry is gone, and the synthetic
+  `Consumer$Collect` is registered with its `Consumer` parent.
+  Only `Object` and root interfaces have no parent entry, and a
+  table test pins that exact list.
+
 - Interpreter errors are structured (`VmError`): the message and the
   fault report travel separately, the report attaches once at the
   innermost frame through a flag instead of a marker searched in the
