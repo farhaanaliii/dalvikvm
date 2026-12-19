@@ -174,6 +174,10 @@ fn parse_properties_line(line: &str) -> Result<(String, String), String> {
     Ok((key, value))
 }
 
+// Cold path with two call sites in the giant util invoke match.
+// Inlining it back into that match bloats the hot function and
+// measurably slows unrelated util calls, so keep it out of line.
+#[inline(never)]
 fn parse_bundle_properties(vm: &mut Vm, text: &str, prop_fields: &mut crate::hash::InternalMap<String, u32>) {
     let mut full_line = String::new();
     for raw_line in text.lines() {
