@@ -97,6 +97,13 @@ pub struct FieldLayout {
     pub(crate) value_slot: Option<u32>,
     pub(crate) value_high_slot: Option<u32>,
     pub(crate) name_slot: Option<u32>,
+    // One bit per declared slot: set when the field type is a
+    // reference. GC marks only these slots; a primitive field value
+    // is not an object id, and marking it as one roots whatever
+    // object happens to carry that id. With millions of live ids
+    // that false graph retained most of the heap and OOMed programs
+    // whose real Java heap fits in a fraction of the limit.
+    pub(crate) ref_mask: Vec<u64>,
 }
 
 // The one definition of Java String.hashCode: the 31-fold over UTF-16
@@ -121,7 +128,7 @@ pub(crate) fn java_string_hash(s: &str) -> i32 {
 }
 
 impl FieldLayout {
-    pub(crate) fn new(name_slots: InternalMap<Box<str>, u32>, class_id: u32, num_slots: usize) -> Self {
+    pub(crate) fn new(name_slots: InternalMap<Box<str>, u32>, class_id: u32, num_slots: usize, ref_mask: Vec<u64>) -> Self {
         let mut sorted_slots: Vec<(Box<str>, u32, i32)> = name_slots.iter().map(|(name, slot)| (name.clone(), *slot, java_string_hash(name))).collect();
         sorted_slots.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let has_coll_names = name_slots.keys().any(|name| coll_index(name).is_some());
@@ -129,7 +136,7 @@ impl FieldLayout {
         let value_high_slot = name_slots.get("value_high").copied();
         let name_slot = name_slots.get("name").copied();
 
-        Self { name_slots, sorted_slots, has_coll_names, class_id, num_slots, value_slot, value_high_slot, name_slot }
+        Self { name_slots, sorted_slots, has_coll_names, class_id, num_slots, value_slot, value_high_slot, name_slot, ref_mask }
     }
 }
 
@@ -1017,7 +1024,7 @@ impl InstanceFields {
             if wide {
                 name_slots.insert(Box::from("value_high"), 1);
             }
-            FieldLayout::new(name_slots, 0, if wide { 2 } else { 1 })
+            FieldLayout::new(name_slots, 0, if wide { 2 } else { 1 }, vec![0])
         })
     }
 
@@ -1035,7 +1042,7 @@ impl InstanceFields {
             name_slots.insert(Box::from("_delegate_iter"), 3);
             name_slots.insert(Box::from("_unmodifiable"), 4);
 
-            FieldLayout::new(name_slots, 0, 5)
+            FieldLayout::new(name_slots, 0, 5, vec![0b01001])
         })
     }
 
@@ -1117,7 +1124,7 @@ impl InstanceFields {
             name_slots.insert(Box::from("value"), 1);
             name_slots.insert(Box::from("map_id"), 2);
 
-            FieldLayout::new(name_slots, 0, 3)
+            FieldLayout::new(name_slots, 0, 3, vec![0b00111])
         })
     }
 
@@ -1128,7 +1135,7 @@ impl InstanceFields {
             name_slots.insert(Box::from("_view_of"), 0);
             name_slots.insert(Box::from("_unmodifiable"), 1);
 
-            FieldLayout::new(name_slots, 0, 2)
+            FieldLayout::new(name_slots, 0, 2, vec![0b00001])
         })
     }
 
@@ -3766,6 +3773,7 @@ pub struct Vm {
     pub pending_oom: bool,
     pub(crate) gc_suppress: usize,
     pub(crate) callback_gc_counter: u32,
+    pub(crate) pinned_roots: Vec<ObjectId>,
     pub(crate) gc_mark_buf: Vec<bool>,
     pub(crate) gc_stack_buf: Vec<ObjectId>,
 }
@@ -4517,6 +4525,7 @@ impl Vm {
             pending_oom: false,
             gc_suppress: 0,
             callback_gc_counter: 1024,
+            pinned_roots: Vec::new(),
             gc_mark_buf: Vec::new(),
             gc_stack_buf: Vec::new(),
         }
@@ -5295,6 +5304,31 @@ impl Vm {
         std::panic::panic_any(ExecutionBudgetExceeded { limit, steps: self.budget_steps });
     }
 
+    // Native code that holds a guest object id in a Rust local across
+    // a guest callback must pin it: the id is in no guest frame, and
+    // the recent-allocation ring only covers a bounded window, so a
+    // callback that allocates heavily can otherwise collect the very
+    // iterator or entry the native loop is still using.
+    pub(crate) fn pin_root(&mut self, id: ObjectId) {
+        if id != 0 {
+            self.pinned_roots.push(id);
+        }
+    }
+
+    pub(crate) fn unpin_root(&mut self, id: ObjectId) {
+        if let Some(pos) = self.pinned_roots.iter().rposition(|&pinned| pinned == id) {
+            self.pinned_roots.remove(pos);
+        }
+    }
+
+    pub(crate) fn pin_checkpoint(&self) -> usize {
+        self.pinned_roots.len()
+    }
+
+    pub(crate) fn unpin_to(&mut self, checkpoint: usize) {
+        self.pinned_roots.truncate(checkpoint);
+    }
+
     #[inline(always)]
     pub fn maybe_collect(&mut self) {
         self.budget_checkpoint();
@@ -5321,6 +5355,7 @@ impl Vm {
             self.heap.oom_pending = false;
         }
     }
+
 
     pub fn collect_garbage(&mut self) {
         diag_inc(DIAG_GC_COLLECTIONS, 1);
@@ -5351,6 +5386,9 @@ impl Vm {
             }};
         }
 
+        for &id in &self.pinned_roots {
+            push!(id, &mut stack, &mut marked);
+        }
         for fields in self.static_fields.values() {
             for &v in fields.values() {
                 push!(v as u32, &mut stack, &mut marked);
@@ -5507,11 +5545,37 @@ impl Vm {
                         } else {
                             None
                         };
-                        for (slot, &child) in fields.declared.iter().enumerate() {
-                            if Some(slot) == referent_slot {
-                                continue;
+                        // Declared slots mark by reference mask when a
+                        // layout is attached: primitive slots hold
+                        // values, not ids. No layout means the native
+                        // homes are unclassified, so stay conservative.
+                        // Store paths verify opcode against field type
+                        // at bake time, so a reference cannot hide in
+                        // a primitive slot through guest code.
+                        match fields.layout {
+                            Some(layout) => {
+                                for (word_idx, &word) in layout.ref_mask.iter().enumerate() {
+                                    let mut bits = word;
+                                    while bits != 0 {
+                                        let slot = word_idx * 64 + bits.trailing_zeros() as usize;
+                                        bits &= bits - 1;
+                                        if Some(slot) == referent_slot {
+                                            continue;
+                                        }
+                                        if let Some(child) = fields.declared.get_slot(slot) {
+                                            push!(child, &mut stack, &mut marked);
+                                        }
+                                    }
+                                }
                             }
-                            push!(child, &mut stack, &mut marked);
+                            None => {
+                                for (slot, &child) in fields.declared.iter().enumerate() {
+                                    if Some(slot) == referent_slot {
+                                        continue;
+                                    }
+                                    push!(child, &mut stack, &mut marked);
+                                }
+                            }
                         }
 
                         if let Some(coll) = &fields.coll {
@@ -6584,6 +6648,35 @@ crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u
         self.put_coll(this_id, coll);
 
         removed
+    }
+
+    // Remove the element at a known index, verifying identity.
+    // Iterator.remove knows the exact slot it last returned; a
+    // hash lookup can miss when the element hash changed since
+    // insertion (a map entry whose value map mutated), which
+    // would leave the element in place and loop the iterator.
+    pub fn set_remove_index(&mut self, this_id: ObjectId, idx: usize, elem_id: ObjectId) -> bool {
+        self.ensure_set(this_id);
+        let Some(coll) = self.heap.coll_mut(this_id) else {
+            return false;
+        };
+        if coll.elems.get(idx).copied() != Some(elem_id) {
+            return false;
+        }
+        if coll.sorted {
+            coll.bump_version();
+            let old_len = coll.elems.len();
+            let synced = coll.hashes_synced(old_len);
+            coll.elems.remove(idx);
+            if synced {
+                coll.entry_hashes.remove(idx);
+            } else {
+                coll.invalidate_hashes_from(idx, old_len);
+            }
+        } else {
+            coll.set_remove_at(idx);
+        }
+        true
     }
 
     pub fn set_first(&mut self, this_id: ObjectId) -> Option<ObjectId> {
@@ -7958,6 +8051,14 @@ crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u
         }
     }
 
+    pub(crate) fn field_slot_is_ref(&mut self, class_name: &str, slot: u32) -> bool {
+        match self.layout_for(class_name) {
+            Some(layout) => layout.ref_mask.get((slot / 64) as usize).map_or(false, |word| word & (1u64 << (slot % 64)) != 0),
+            None => false,
+        }
+    }
+
+
     pub fn get_class_instance_field_count(&mut self, class_name: &str) -> usize {
         let desc = if class_name.starts_with('L') && class_name.ends_with(';') {
             std::borrow::Cow::Borrowed(class_name)
@@ -7986,7 +8087,7 @@ crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u
         // (A extends B extends A) or a deep chain must not recurse on the
         // host stack. Layouts are then built superclass-first; in a cycle
         // the first class built simply has no inherited base yet.
-        let mut chain: Vec<(String, Option<String>, Vec<(String, bool)>)> = Vec::new();
+        let mut chain: Vec<(String, Option<String>, Vec<(String, bool, bool)>)> = Vec::new();
         let mut visited = std::collections::HashSet::new();
         let mut current = class_name.to_string();
         loop {
@@ -8005,7 +8106,7 @@ crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u
                     }
                     for f in &def.instance_fields {
                         if let Some((_, ftype, name)) = dex.get_field(f.field_idx) {
-                            declared_fields.push((name.to_string(), matches!(ftype, "J" | "D")));
+                            declared_fields.push((name.to_string(), matches!(ftype, "J" | "D"), ftype.starts_with('L') || ftype.starts_with('[')));
                         }
                     }
 
@@ -8032,6 +8133,7 @@ crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u
 
             let mut slot_map = InternalMap::default();
             let mut slot_names: Vec<&'static str> = Vec::new();
+            let mut ref_mask: Vec<u64> = Vec::new();
             let mut current_slot = 0u32;
 
             if let Some(sname) = &superclass_name {
@@ -8042,13 +8144,16 @@ crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u
                     if let Some(super_names) = self.class_slot_names.get(sname) {
                         slot_names = super_names.clone();
                     }
+                    if let Some(super_layout) = self.class_layouts.get(sname) {
+                        ref_mask = super_layout.ref_mask.clone();
+                    }
                     if let Some(&super_count) = self.class_instance_field_counts.get(sname) {
                         current_slot = super_count as u32;
                     }
                 }
             }
 
-            for (fname, is_wide) in declared_fields {
+            for (fname, is_wide, is_ref) in declared_fields {
                 let key = format!("{}#{}", name, fname);
                 if !slot_map.contains_key(&key) {
                     slot_map.insert(key, current_slot);
@@ -8057,6 +8162,13 @@ crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u
                         slot_names.resize((current_slot + width) as usize, "");
                     }
                     slot_names[current_slot as usize] = intern_string(fname.as_str());
+                    if is_ref {
+                        let word = (current_slot / 64) as usize;
+                        if ref_mask.len() <= word {
+                            ref_mask.resize(word + 1, 0);
+                        }
+                        ref_mask[word] |= 1u64 << (current_slot % 64);
+                    }
                     if is_wide {
                         slot_names[(current_slot + 1) as usize] = intern_string(&format!("{}_high", fname));
                     }
@@ -8071,7 +8183,7 @@ crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u
                     name_slots.insert(Box::from(slot_name.as_ref()), slot as u32);
                 }
             }
-            let layout = FieldLayout::new(name_slots, intern_class_id(&name), total_slots);
+            let layout = FieldLayout::new(name_slots, intern_class_id(&name), total_slots, ref_mask);
             self.class_layouts.insert(name.clone(), Box::leak(Box::new(layout)));
             self.class_field_layouts.insert(name.clone(), slot_map);
             self.class_slot_names.insert(name.clone(), slot_names);

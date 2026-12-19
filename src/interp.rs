@@ -2619,6 +2619,32 @@ fn field_slot(vm: &mut Vm, dex: &DexFile, field_idx: u32) -> Result<u32, String>
     Ok(vm.get_or_compute_field_slot(cls, name).unwrap_or(u32::MAX))
 }
 
+// Cold bake-time store verification: the opcode category must match
+// the declared slot kind, or a forged dex could hide a reference in
+// a primitive slot that precise GC marking does not trace. Runs once
+// per instruction at bake, never on the hot path.
+fn verify_field_opcode(vm: &mut Vm, dex: &DexFile, insn: &DecodedInsn, slot: u32) -> Result<(), String> {
+    if slot == u32::MAX {
+        return Ok(());
+    }
+    let (cls, ftype, name) = dex.get_field(insn.index)
+        .ok_or_else(|| format!("Invalid field index {}", insn.index))?;
+    let slot_ref = vm.field_slot_is_ref(cls, slot);
+    // Only stores can hide a reference from precise marking; fused
+    // iget-if-eqz/nez/return legitimately read reference fields.
+    let ok = match insn.opcode {
+        Opcode::IputObject => slot_ref,
+        Opcode::IputWide => !slot_ref && matches!(ftype, "J" | "D"),
+        Opcode::Iput | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort => !slot_ref,
+        _ => true,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("java.lang.IncompatibleClassChangeError: field {}.{}:{} accessed with mismatched opcode", cls, name, ftype))
+    }
+}
+
 #[inline(always)]
 fn baked_field_slot(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Result<u32, String> {
     // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
@@ -2633,6 +2659,7 @@ fn baked_field_slot(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedC
 #[inline(never)]
 fn baked_field_slot_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Result<u32, String> {
     let slot = field_slot(vm, dex, insn.index)?;
+    verify_field_opcode(vm, dex, insn, slot)?;
     // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
     let cell = unsafe { pre.field_slots.get_unchecked(insn_idx) };
     cell.store(vm.field_epoch, slot);
@@ -2929,6 +2956,11 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
     for (i, insn) in pre.insns.iter().enumerate() {
         if matches!(insn.opcode, Opcode::Iget | Opcode::IgetObject | Opcode::IgetBoolean | Opcode::IgetByte | Opcode::IgetChar | Opcode::IgetShort | Opcode::IgetIfEqz | Opcode::IgetIfNez | Opcode::IgetReturn | Opcode::IgetWide | Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide) {
             slots[i] = field_slot(vm, dex, insn.index)?;
+            if verify_field_opcode(vm, dex, insn, slots[i]).is_err() {
+                let plan = crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 15, start: 0, shape: 0, slots };
+                pre.tiny_plan.store(plan);
+                return Ok(plan);
+            }
             if slots[i] == u32::MAX && matches!(insn.opcode, Opcode::Iput | Opcode::IputObject | Opcode::IputBoolean | Opcode::IputByte | Opcode::IputChar | Opcode::IputShort | Opcode::IputWide) {
                 let plan = crate::opcode::TinyPlan { generation: vm.cache_tag, supported: false, bucket: 15, start: 0, shape: 0, slots };
                 pre.tiny_plan.store(plan);
