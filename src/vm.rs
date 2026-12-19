@@ -1334,32 +1334,6 @@ impl InstanceFields {
         self.remove_coll_entry(0, idx)
     }
 
-    // Shift removal for deque/queue heads and list remove(index):
-    // one memmove of the tail instead of per-element set_elem
-    // rewrites. Synced hashes shift with their entries; a dirty
-    // prefix keeps only the part before idx.
-    pub fn remove_elem_at(&mut self, idx: usize) -> Option<u32> {
-        let coll = self.coll.as_mut()?;
-        let old_len = coll.elems.len();
-        if idx >= old_len {
-            return None;
-        }
-
-        if idx + 1 == old_len { coll.bump_version_truncate(); } else { coll.bump_version_at(idx); }
-        let old = coll.elems.remove(idx);
-        if coll.kind != CollKind::Map {
-            if !coll.hashes_dirty && coll.entry_hashes.len() == old_len {
-                coll.entry_hashes.remove(idx);
-                if !coll.buckets.is_empty() {
-                    coll.rebuild_buckets();
-                }
-            } else {
-                coll.invalidate_hashes_from(idx, old_len);
-            }
-        }
-
-        Some(old)
-    }
 
     pub fn push_elem(&mut self, val: u32) {
         let coll = self.coll.get_or_insert_with(|| Box::new(CollState::default()));
@@ -1925,7 +1899,7 @@ impl Heap {
     }
 
     #[inline(always)]
-    pub fn get_slot_wide(&self, id: ObjectId, slot: usize) -> Option<u64> {
+    pub fn get_wide_slot(&self, id: ObjectId, slot: usize) -> Option<u64> {
         if id == 0 || id as usize >= self.objects.len() {
             return None;
         }
@@ -2200,7 +2174,7 @@ impl Heap {
     }
 
     #[inline(always)]
-    pub fn set_slot_wide(&mut self, id: ObjectId, slot: usize, val: u64) {
+    pub fn set_wide_slot(&mut self, id: ObjectId, slot: usize, val: u64) {
         if id == 0 || id as usize >= self.objects.len() {
             return;
         }
@@ -3683,12 +3657,6 @@ pub const DIAG_OBJECT_HASH: usize = 1;
 pub const DIAG_KEY_HASH: usize = 2;
 pub const DIAG_KEY_EQUALS: usize = 3;
 pub const DIAG_KEY_COMPARE: usize = 4;
-pub const DIAG_ENSURE_REHASH_ELEMS: usize = 5;
-pub const DIAG_VIEW_REBUILD_ELEMS: usize = 6;
-pub const DIAG_SET_CONTAINS: usize = 7;
-pub const DIAG_MAP_GET: usize = 8;
-pub const DIAG_COLL_FIND_FALLBACK: usize = 9;
-pub const DIAG_DEX_MAP_ENTRIES: usize = 10;
 pub const DIAG_GC_COLLECTIONS: usize = 11;
 pub const DIAG_HASH_CACHE_HIT: usize = 12;
 pub const DIAG_HASH_CACHE_MISS: usize = 13;

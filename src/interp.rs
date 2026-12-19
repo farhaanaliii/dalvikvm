@@ -1526,7 +1526,7 @@ fn execute_method_internal(
                 Opcode::IgetWide => {
                     let obj_id = frame.get_reg(insn.vb);
                     let slot = baked_field_slot(vm, dex, pre, insn_idx, insn)?;
-                    let slot_val = if slot != u32::MAX { vm.heap.get_slot_wide(obj_id, slot as usize) } else { None };
+                    let slot_val = if slot != u32::MAX { vm.heap.get_wide_slot(obj_id, slot as usize) } else { None };
                     let val = match slot_val {
                         Some(v) => v,
                         None => iget_wide_fallback_cold(vm, dex, obj_id, insn.index),
@@ -1556,7 +1556,7 @@ fn execute_method_internal(
                     let obj_id = frame.get_reg(insn.vb);
                     let slot = baked_field_slot(vm, dex, pre, insn_idx, insn)?;
                     if slot != u32::MAX {
-                        vm.heap.set_slot_wide(obj_id, slot as usize, val);
+                        vm.heap.set_wide_slot(obj_id, slot as usize, val);
                     } else {
                         iput_wide_fallback_cold(vm, dex, obj_id, insn.index, val);
                     }
@@ -3103,7 +3103,7 @@ fn run_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcod
             },
 
             11 => {
-                vm.heap.set_slot_wide(arg(first.vb), plan.slots[0] as usize, arg(first.va) as u64 | ((arg(first.va + 1) as u64) << 32));
+                vm.heap.set_wide_slot(arg(first.vb), plan.slots[0] as usize, arg(first.va) as u64 | ((arg(first.va + 1) as u64) << 32));
                 Ok(0)
             }
 
@@ -3207,7 +3207,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                 let obj_id = regs[(insn.vb as usize) & (N - 1)];
                 // SAFETY: A supported tiny plan has at most 32 instructions and slots is a fixed [u32; 32] baked per instruction index.
                 let slot = unsafe { *plan.slots.get_unchecked(cur_idx) };
-                let slot_val = if slot != u32::MAX { vm.heap.get_slot_wide(obj_id, slot as usize) } else { None };
+                let slot_val = if slot != u32::MAX { vm.heap.get_wide_slot(obj_id, slot as usize) } else { None };
                 let (mut low, mut high) = match slot_val {
                     Some(v) => (v as u32, (v >> 32) as u32),
                     None => (0, 0),
@@ -3243,7 +3243,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                 if slot == u32::MAX {
                     return None;
                 }
-                vm.heap.set_slot_wide(obj_id, slot as usize, regs[(insn.va as usize) & (N - 1)] as u64 | ((regs[(insn.va as usize + 1) & (N - 1)] as u64) << 32));
+                vm.heap.set_wide_slot(obj_id, slot as usize, regs[(insn.va as usize) & (N - 1)] as u64 | ((regs[(insn.va as usize + 1) & (N - 1)] as u64) << 32));
             }
 
             Opcode::Sget | Opcode::SgetObject | Opcode::SgetBoolean | Opcode::SgetByte | Opcode::SgetChar | Opcode::SgetShort | Opcode::SgetIfEqz | Opcode::SgetIfNez | Opcode::SgetReturn => {
