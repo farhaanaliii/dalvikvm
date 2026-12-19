@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- Four more handler arms share their direct-dispatch body:
+  `AtomicReference.get`, `BitSet.get`, `Arrays.asList`, and
+  `Arrays.equals`. The remaining direct/handler pairs keep separate
+  bodies where semantics differ (multi-overload `valueOf`,
+  `Object.equals`, `Character.isWhitespace`, string search
+  overloads, receiver-checked setters).
+
 - `java.util.jar.Manifest` and `java.util.UUID` handler arms moved
   out of the giant `java.util` invoke match into cold helpers
   (`manifest_invoke`, `uuid_invoke`, 393 lines), so the hot match

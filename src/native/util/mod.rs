@@ -8313,24 +8313,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_void())
         }
 
-        ("java/util/BitSet", "get") => {
-            let this_id = ctx.this();
-            if (ctx.arg(1) as i32) < 0 {
-                return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
-            }
-
-            let bit_idx = ctx.arg(1) as usize;
-            let word_idx = bit_idx / 32;
-            let bit_off = bit_idx % 32;
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let word = fields.get(&format!("word_{}", word_idx)).copied().unwrap_or(0);
-                let bit = (word >> bit_off) & 1;
-                return Some(Ok(Some(bit as u64)));
-            }
-
-            Some(Ok(Some(0)))
-        }
+        ("java/util/BitSet", "get") => Some(bit_set_get(ctx.vm, ctx.args)),
 
         ("java/util/BitSet", "set") => {
             let this_id = ctx.this();
@@ -10703,30 +10686,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/Arrays", "asList") => {
-            let arr_id = ctx.this();
-            let mut fields = crate::vm::InstanceFields::default();
-            if let Some(DalvikObject::Array {
-                data: ArrayData::Object(obj_ids),
-                ..
-            }) = ctx.vm.heap.get(arr_id)
-            {
-                let ids = obj_ids.clone();
-                for (i, val) in ids.into_iter().enumerate() {
-                    fields.set_elem((i) as usize, val);
-                }
-
-                fields.set_coll_len((obj_ids.len() as u32) as usize);
-                fields.insert(crate::vm::FIELD_UNMODIFIABLE.to_string(), 1);
-            }
-
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
-                fields: fields,
-            });
-
-            Some(Ok(Some(id as u64)))
-        }
+        ("java/util/Arrays", "asList") => Some(arrays_as_list(ctx.vm, ctx.args)),
 
         ("java/util/Arrays", "stream") => {
             let arr_id = ctx.this();
@@ -11026,12 +10986,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(result as u32 as u64)))
         }
 
-        ("java/util/Arrays", crate::vm::METHOD_EQUALS) => {
-            let a_id = ctx.this();
-            let b_id = ctx.arg(1);
-            let eq = crate::native::common::arrays_equal(ctx.vm, a_id, b_id);
-            Some(Ok(Some(if eq { 1 } else { 0 })))
-        }
+        ("java/util/Arrays", crate::vm::METHOD_EQUALS) => Some(arrays_equals(ctx.vm, ctx.args)),
 
         ("java/util/Arrays", "deepEquals") => {
             let a_id = ctx.this();

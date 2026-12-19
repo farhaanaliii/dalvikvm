@@ -750,14 +750,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("java/util/concurrent/atomic/AtomicReference", "get") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                return Some(Ok(Some(fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64)));
-            }
-
-            Some(Ok(Some(0)))
-        }
+        ("java/util/concurrent/atomic/AtomicReference", "get") => Some(atomic_reference_get(ctx.vm, ctx.args)),
 
         ("java/util/concurrent/atomic/AtomicReference", "set")
         | ("java/util/concurrent/atomic/AtomicReference", "lazySet") => {
