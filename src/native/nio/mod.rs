@@ -287,8 +287,8 @@ impl BufState {
     }
 }
 
-fn buf_state(ctx: &NativeContext, id: u32) -> Option<BufState> {
-    match ctx.vm.heap.get(id) {
+fn buf_state(vm: &crate::vm::Vm, id: u32) -> Option<BufState> {
+    match vm.heap.get(id) {
         Some(DalvikObject::Instance { fields, .. }) => Some(BufState {
             arr: fields.get(crate::vm::FIELD_ARRAY).copied().unwrap_or(0),
             offset: fields.get(crate::vm::FIELD_OFFSET).copied().unwrap_or(0),
@@ -322,8 +322,8 @@ fn alloc_buffer(vm: &mut crate::vm::Vm, class_name: &str, state: BufState) -> u3
     })
 }
 
-fn set_buf_position(ctx: &mut NativeContext, id: u32, position: u32) {
-    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(id) {
+fn set_buf_position(vm: &mut crate::vm::Vm, id: u32, position: u32) {
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id) {
         fields.insert(crate::vm::FIELD_POSITION.to_string(), position);
     }
 }
@@ -348,9 +348,9 @@ fn read_shorts(ctx: &NativeContext, state: BufState, index: u32, count: usize) -
     values
 }
 
-fn write_shorts(ctx: &mut NativeContext, state: BufState, index: u32, values: &[i16]) {
+fn write_shorts(vm: &mut crate::vm::Vm, state: BufState, index: u32, values: &[i16]) {
     if state.short_backed == 1 {
-        if let Some(DalvikObject::Array { data: ArrayData::Short(s), .. }) = ctx.vm.heap.get_mut(state.arr) {
+        if let Some(DalvikObject::Array { data: ArrayData::Short(s), .. }) = vm.heap.get_mut(state.arr) {
             let start = (state.offset + index) as usize;
             for (i, &value) in values.iter().enumerate() {
                 if start + i < s.len() {
@@ -358,7 +358,7 @@ fn write_shorts(ctx: &mut NativeContext, state: BufState, index: u32, values: &[
                 }
             }
         }
-    } else if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(state.arr) {
+    } else if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get_mut(state.arr) {
         for (i, &value) in values.iter().enumerate() {
             let start = (state.offset + (index as usize + i) as u32 * 2) as usize;
             let bytes = if state.le == 1 { value.to_le_bytes() } else { value.to_be_bytes() };
@@ -682,7 +682,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/nio/ByteBuffer", "getInt")
         | ("java/nio/ByteBuffer", "getLong") => {
             let this_id = ctx.this();
-            let state = match buf_state(ctx, this_id) {
+            let state = match buf_state(ctx.vm, this_id) {
                 Some(state) => state,
                 None => return Some(Ok(Some(0))),
             };
@@ -724,7 +724,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     dst[dst_off as usize..dst_off as usize + src.len()].copy_from_slice(&src);
                 }
 
-                set_buf_position(ctx, this_id, state.position + length as u32);
+                set_buf_position(ctx.vm, this_id, state.position + length as u32);
                 return Some(Ok(Some(this_id as u64)));
             }
 
@@ -758,7 +758,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             if !absolute {
-                set_buf_position(ctx, this_id, state.position + width);
+                set_buf_position(ctx.vm, this_id, state.position + width);
             }
 
             let mut padded = [0u8; 8];
@@ -828,7 +828,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/nio/ByteBuffer", "asShortBuffer") => {
             let this_id = ctx.this();
-            let state = match buf_state(ctx, this_id) {
+            let state = match buf_state(ctx.vm, this_id) {
                 Some(state) => state,
                 None => return Some(Ok(Some(0))),
             };
@@ -842,7 +842,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/nio/ShortBuffer", crate::vm::METHOD_GET) => {
             let this_id = ctx.this();
-            let state = match buf_state(ctx, this_id) {
+            let state = match buf_state(ctx.vm, this_id) {
                 Some(state) => state,
                 None => return Some(Ok(Some(0))),
             };
@@ -877,7 +877,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     dst[dst_off as usize..dst_off as usize + values.len()].copy_from_slice(&values);
                 }
 
-                set_buf_position(ctx, this_id, state.position + length as u32);
+                set_buf_position(ctx.vm, this_id, state.position + length as u32);
                 return Some(Ok(Some(this_id as u64)));
             }
 
@@ -897,7 +897,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let value = read_shorts(ctx, state, index, 1)[0];
             if !absolute {
-                set_buf_position(ctx, this_id, state.position + 1);
+                set_buf_position(ctx.vm, this_id, state.position + 1);
             }
 
             Some(Ok(Some((value as i32) as u64)))
@@ -905,7 +905,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/nio/ShortBuffer", crate::vm::METHOD_PUT) => {
             let this_id = ctx.this();
-            let state = match buf_state(ctx, this_id) {
+            let state = match buf_state(ctx.vm, this_id) {
                 Some(state) => state,
                 None => return Some(Ok(Some(this_id as u64))),
             };
@@ -915,23 +915,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             if ctx.shorty == "LIS" {
-                let index = match check_absolute(ctx.arg_i32(1), state.limit, 1) {
-                    Ok(index) => index,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                write_shorts(ctx, state, index, &[ctx.arg(2) as i16]);
-                return Some(Ok(Some(this_id as u64)));
+                return Some(short_buffer_put_absolute(ctx.vm, ctx.args));
             }
 
             if ctx.shorty == "LS" {
-                if let Err(e) = check_relative(state.position, state.limit, 1, true) {
-                    return Some(Err(e));
-                }
-
-                write_shorts(ctx, state, state.position, &[ctx.arg(1) as i16]);
-                set_buf_position(ctx, this_id, state.position + 1);
-                return Some(Ok(Some(this_id as u64)));
+                return Some(short_buffer_put(ctx.vm, ctx.args));
             }
 
             let src_id = ctx.arg(1);
@@ -960,8 +948,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     _ => Vec::new(),
                 };
 
-                write_shorts(ctx, state, state.position, &values);
-                set_buf_position(ctx, this_id, state.position + length as u32);
+                write_shorts(ctx.vm, state, state.position, &values);
+                set_buf_position(ctx.vm, this_id, state.position + length as u32);
                 return Some(Ok(Some(this_id as u64)));
             }
 
@@ -969,7 +957,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.lang.IllegalArgumentException: The source buffer is this buffer".to_string()));
             }
 
-            let src_state = match buf_state(ctx, src_id) {
+            let src_state = match buf_state(ctx.vm, src_id) {
                 Some(src_state) => src_state,
                 None => return Some(Err(npe())),
             };
@@ -980,9 +968,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             let values = read_shorts(ctx, src_state, src_state.position, count as usize);
-            write_shorts(ctx, state, state.position, &values);
-            set_buf_position(ctx, this_id, state.position + count);
-            set_buf_position(ctx, src_id, src_state.limit);
+            write_shorts(ctx.vm, state, state.position, &values);
+            set_buf_position(ctx.vm, this_id, state.position + count);
+            set_buf_position(ctx.vm, src_id, src_state.limit);
 
             Some(Ok(Some(this_id as u64)))
         }
@@ -1009,7 +997,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
                 Some(Ok(Some(this_id as u64)))
             } else {
-                let is_le = buf_state(ctx, this_id).is_some_and(|state| state.le == 1);
+                let is_le = buf_state(ctx.vm, this_id).is_some_and(|state| state.le == 1);
                 let ord_field = if is_le { "LITTLE_ENDIAN" } else { "BIG_ENDIAN" };
                 let val = ctx.vm.get_static_field("Ljava/nio/ByteOrder;", ord_field);
                 if val != 0 {
@@ -1035,7 +1023,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/nio/ByteBuffer" | "java/nio/ShortBuffer", "isDirect")
         | ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer", "isReadOnly") => {
             let this_id = ctx.this();
-            let state = match buf_state(ctx, this_id) {
+            let state = match buf_state(ctx.vm, this_id) {
                 Some(state) => state,
                 None => return Some(Ok(Some(0))),
             };
@@ -1141,7 +1129,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/nio/ByteBuffer" | "java/nio/ShortBuffer", "compact") => {
             let this_id = ctx.this();
-            let state = match buf_state(ctx, this_id) {
+            let state = match buf_state(ctx.vm, this_id) {
                 Some(state) => state,
                 None => return Some(Ok(Some(0))),
             };
@@ -1153,7 +1141,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let remaining = state.remaining();
             if ctx.class == "java/nio/ShortBuffer" {
                 let values = read_shorts(ctx, state, state.position, remaining as usize);
-                write_shorts(ctx, state, 0, &values);
+                write_shorts(ctx.vm, state, 0, &values);
             } else if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(state.arr) {
                 let src_start = ((state.offset + state.position) as usize).min(b.len());
                 let count = (remaining as usize).min(b.len().saturating_sub(src_start));
@@ -1171,7 +1159,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/nio/ByteBuffer" | "java/nio/ShortBuffer", "slice") => {
             let this_id = ctx.this();
-            let state = match buf_state(ctx, this_id) {
+            let state = match buf_state(ctx.vm, this_id) {
                 Some(state) => state,
                 None => return Some(Ok(Some(0))),
             };
@@ -1199,7 +1187,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/nio/ByteBuffer" | "java/nio/ShortBuffer", "duplicate")
         | ("java/nio/ByteBuffer" | "java/nio/ShortBuffer", "asReadOnlyBuffer") => {
             let this_id = ctx.this();
-            let state = match buf_state(ctx, this_id) {
+            let state = match buf_state(ctx.vm, this_id) {
                 Some(state) => state,
                 None => return Some(Ok(Some(0))),
             };
@@ -1213,7 +1201,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/nio/ByteBuffer", crate::vm::METHOD_PUT) => {
             let this_id = ctx.this();
-            let state = match buf_state(ctx, this_id) {
+            let state = match buf_state(ctx.vm, this_id) {
                 Some(state) => state,
                 None => return Some(Ok(Some(this_id as u64))),
             };
@@ -1223,37 +1211,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             if ctx.shorty == "LIB" {
-                let index = match check_absolute(ctx.arg_i32(1), state.limit, 1) {
-                    Ok(index) => index,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                let byte_value = ctx.arg(2) as i8;
-                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(state.arr) {
-                    let start = (state.offset + index) as usize;
-                    if start < b.len() {
-                        b[start] = byte_value;
-                    }
-                }
-
-                return Some(Ok(Some(this_id as u64)));
+                return Some(byte_buffer_put_byte_absolute(ctx.vm, ctx.args));
             }
 
             if ctx.shorty == "LB" {
-                if let Err(e) = check_relative(state.position, state.limit, 1, true) {
-                    return Some(Err(e));
-                }
-
-                let byte_value = ctx.arg(1) as i8;
-                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(state.arr) {
-                    let start = (state.offset + state.position) as usize;
-                    if start < b.len() {
-                        b[start] = byte_value;
-                    }
-                }
-
-                set_buf_position(ctx, this_id, state.position + 1);
-                return Some(Ok(Some(this_id as u64)));
+                return Some(byte_buffer_put_byte(ctx.vm, ctx.args));
             }
 
             let src_id = ctx.arg(1);
@@ -1287,7 +1249,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     dst[start..start + values.len()].copy_from_slice(&values);
                 }
 
-                set_buf_position(ctx, this_id, state.position + length as u32);
+                set_buf_position(ctx.vm, this_id, state.position + length as u32);
                 return Some(Ok(Some(this_id as u64)));
             }
 
@@ -1295,7 +1257,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.lang.IllegalArgumentException: The source buffer is this buffer".to_string()));
             }
 
-            let src_state = match buf_state(ctx, src_id) {
+            let src_state = match buf_state(ctx.vm, src_id) {
                 Some(src_state) => src_state,
                 None => return Some(Err(npe())),
             };
@@ -1318,8 +1280,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 dst[start..start + values.len()].copy_from_slice(&values);
             }
 
-            set_buf_position(ctx, this_id, state.position + count);
-            set_buf_position(ctx, src_id, src_state.limit);
+            set_buf_position(ctx.vm, this_id, state.position + count);
+            set_buf_position(ctx.vm, src_id, src_state.limit);
 
             Some(Ok(Some(this_id as u64)))
         }
@@ -1327,59 +1289,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/nio/ByteBuffer", "putShort")
         | ("java/nio/ByteBuffer", "putInt")
         | ("java/nio/ByteBuffer", "putLong") => {
-            let this_id = ctx.this();
-            let state = match buf_state(ctx, this_id) {
-                Some(state) => state,
-                None => return Some(Ok(Some(this_id as u64))),
-            };
-
-            if state.readonly == 1 {
-                return Some(Err(readonly_err()));
-            }
-
-            let width: u32 = match ctx.method {
-                "putShort" => 2,
-                "putInt" => 4,
-                _ => 8,
-            };
-
             let absolute = matches!(ctx.shorty, "LIS" | "LII" | "LIJ");
-            let index = if absolute {
-                match check_absolute(ctx.arg_i32(1), state.limit, width) {
-                    Ok(index) => index,
-                    Err(e) => return Some(Err(e)),
-                }
-            } else {
-                if let Err(e) = check_relative(state.position, state.limit, width, true) {
-                    return Some(Err(e));
-                }
-
-                state.position
-            };
-
-            let value: u64 = if width == 8 {
-                ctx.arg_u64(if absolute { 2 } else { 1 })
-            } else {
-                ctx.arg(if absolute { 2 } else { 1 }) as u64
-            };
-
-            let bytes = if state.le == 1 { value.to_le_bytes() } else { value.to_be_bytes() };
-            let slice = if state.le == 1 { &bytes[..width as usize] } else { &bytes[8 - width as usize..] };
-
-            if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(state.arr) {
-                let start = (state.offset + index) as usize;
-                if start + width as usize <= b.len() {
-                    for (i, &byte) in slice.iter().enumerate() {
-                        b[start + i] = byte as i8;
-                    }
-                }
-            }
-
-            if !absolute {
-                set_buf_position(ctx, this_id, state.position + width);
-            }
-
-            Some(Ok(Some(this_id as u64)))
+            Some(match (ctx.method, absolute) {
+                ("putShort", false) => byte_buffer_put_width::<2, false>(ctx.vm, ctx.args),
+                ("putShort", true) => byte_buffer_put_width::<2, true>(ctx.vm, ctx.args),
+                ("putInt", false) => byte_buffer_put_width::<4, false>(ctx.vm, ctx.args),
+                ("putInt", true) => byte_buffer_put_width::<4, true>(ctx.vm, ctx.args),
+                (_, false) => byte_buffer_put_width::<8, false>(ctx.vm, ctx.args),
+                (_, true) => byte_buffer_put_width::<8, true>(ctx.vm, ctx.args),
+            })
         }
 
         ("java/nio/channels/FileChannel", "position") => {
@@ -1460,7 +1378,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 None
             };
 
-            let state = match buf_state(ctx, buf_id) {
+            let state = match buf_state(ctx.vm, buf_id) {
                 Some(state) => state,
                 None => return Some(Err(npe())),
             };
@@ -1516,7 +1434,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     }
                 }
 
-                set_buf_position(ctx, buf_id, state.position + count as u32);
+                set_buf_position(ctx.vm, buf_id, state.position + count as u32);
                 if !positional {
                     let new_position = channel_position + count as u64;
                     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(raf_id) {
@@ -1540,7 +1458,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     None => return Some(Err("java.nio.channels.ClosedChannelException".to_string())),
                 }
 
-                set_buf_position(ctx, buf_id, state.position + remaining as u32);
+                set_buf_position(ctx.vm, buf_id, state.position + remaining as u32);
                 if !positional {
                     let new_position = channel_position + remaining as u64;
                     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(raf_id) {
@@ -2724,7 +2642,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             let charset_name = charset_name_of(ctx.vm, this_id);
-            let state = match buf_state(ctx, buf_id) {
+            let state = match buf_state(ctx.vm, buf_id) {
                 Some(state) => state,
                 None => return Some(Err(npe())),
             };
@@ -2743,7 +2661,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Err(e) => return Some(Err(e)),
             };
 
-            set_buf_position(ctx, buf_id, state.limit);
+            set_buf_position(ctx.vm, buf_id, state.limit);
 
             let chars: Vec<u16> = text.encode_utf16().collect();
             let char_arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
@@ -2888,6 +2806,130 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         }
         _ => None,
     }
+}
+
+pub(crate) fn byte_buffer_put_byte(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let state = match buf_state(vm, this_id) {
+        Some(state) => state,
+        None => return Ok(Some(this_id as u64)),
+    };
+
+    if state.readonly == 1 {
+        return Err(readonly_err());
+    }
+
+    check_relative(state.position, state.limit, 1, true)?;
+    let byte_value = args.get(1).copied().unwrap_or(0) as i8;
+    if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get_mut(state.arr) {
+        let start = (state.offset + state.position) as usize;
+        if start < b.len() {
+            b[start] = byte_value;
+        }
+    }
+
+    set_buf_position(vm, this_id, state.position + 1);
+    Ok(Some(this_id as u64))
+}
+
+pub(crate) fn byte_buffer_put_byte_absolute(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let state = match buf_state(vm, this_id) {
+        Some(state) => state,
+        None => return Ok(Some(this_id as u64)),
+    };
+
+    if state.readonly == 1 {
+        return Err(readonly_err());
+    }
+
+    let index = check_absolute(args.get(1).copied().unwrap_or(0) as i32, state.limit, 1)?;
+    let byte_value = args.get(2).copied().unwrap_or(0) as i8;
+    if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get_mut(state.arr) {
+        let start = (state.offset + index) as usize;
+        if start < b.len() {
+            b[start] = byte_value;
+        }
+    }
+
+    Ok(Some(this_id as u64))
+}
+
+pub(crate) fn byte_buffer_put_width<const WIDTH: u32, const ABSOLUTE: bool>(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let state = match buf_state(vm, this_id) {
+        Some(state) => state,
+        None => return Ok(Some(this_id as u64)),
+    };
+
+    if state.readonly == 1 {
+        return Err(readonly_err());
+    }
+
+    let index = if ABSOLUTE {
+        check_absolute(args.get(1).copied().unwrap_or(0) as i32, state.limit, WIDTH)?
+    } else {
+        check_relative(state.position, state.limit, WIDTH, true)?;
+        state.position
+    };
+
+    let value: u64 = if WIDTH == 8 {
+        let lo = args.get(if ABSOLUTE { 2 } else { 1 }).copied().unwrap_or(0) as u64;
+        let hi = args.get(if ABSOLUTE { 3 } else { 2 }).copied().unwrap_or(0) as u64;
+        lo | (hi << 32)
+    } else {
+        args.get(if ABSOLUTE { 2 } else { 1 }).copied().unwrap_or(0) as u64
+    };
+
+    let bytes = if state.le == 1 { value.to_le_bytes() } else { value.to_be_bytes() };
+    let slice = if state.le == 1 { &bytes[..WIDTH as usize] } else { &bytes[8 - WIDTH as usize..] };
+    if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get_mut(state.arr) {
+        let start = (state.offset + index) as usize;
+        if start + WIDTH as usize <= b.len() {
+            for (i, &byte) in slice.iter().enumerate() {
+                b[start + i] = byte as i8;
+            }
+        }
+    }
+
+    if !ABSOLUTE {
+        set_buf_position(vm, this_id, state.position + WIDTH);
+    }
+
+    Ok(Some(this_id as u64))
+}
+
+pub(crate) fn short_buffer_put(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let state = match buf_state(vm, this_id) {
+        Some(state) => state,
+        None => return Ok(Some(this_id as u64)),
+    };
+
+    if state.readonly == 1 {
+        return Err(readonly_err());
+    }
+
+    check_relative(state.position, state.limit, 1, true)?;
+    write_shorts(vm, state, state.position, &[args.get(1).copied().unwrap_or(0) as i16]);
+    set_buf_position(vm, this_id, state.position + 1);
+    Ok(Some(this_id as u64))
+}
+
+pub(crate) fn short_buffer_put_absolute(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let state = match buf_state(vm, this_id) {
+        Some(state) => state,
+        None => return Ok(Some(this_id as u64)),
+    };
+
+    if state.readonly == 1 {
+        return Err(readonly_err());
+    }
+
+    let index = check_absolute(args.get(1).copied().unwrap_or(0) as i32, state.limit, 1)?;
+    write_shorts(vm, state, index, &[args.get(2).copied().unwrap_or(0) as i16]);
+    Ok(Some(this_id as u64))
 }
 
 pub(crate) fn buffer_remaining(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
