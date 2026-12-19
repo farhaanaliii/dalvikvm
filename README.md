@@ -10,7 +10,7 @@ A single Rust binary that executes dex bytecode on Windows and Linux, runs dex-p
 [![Rust](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](https://www.rust-lang.org)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey.svg)](#)
 [![Spec](https://img.shields.io/badge/spec-DEX%20035%20%7C%20037%20%7C%20038%20%7C%20039-brightgreen.svg)](#)
-[![Tests](https://img.shields.io/badge/tests-418%20passed%20%7C%200%20failed-success.svg)](#)
+[![Tests](https://img.shields.io/badge/tests-426%20passed%20%7C%200%20failed-success.svg)](#)
 [![Version](https://img.shields.io/badge/version-0.1.0--beta.1-blue.svg)](#)
 
 </div>
@@ -262,7 +262,7 @@ The `examples/` directory shows the API end to end:
 
 ## JDK Parity & Verification
 
-dalvikvm maintains rigorous behavioral fidelity against the OpenJDK. The test suite includes 418 automated tests consisting of unit assertions, integration flows, security regression suites, and 69 end-to-end behavioral test programs that diff dalvikvm standard output directly against reference executions from the OpenJDK:
+dalvikvm maintains rigorous behavioral fidelity against the OpenJDK. The test suite includes 426 automated tests consisting of unit assertions, integration flows, security regression suites, and 69 end-to-end behavioral test programs that diff dalvikvm standard output directly against reference executions from the OpenJDK:
 
 ```bash
 cargo test --release --tests
