@@ -2025,50 +2025,6 @@ fn map_view_sync(vm: &mut Vm, this_id: u32) {
     }
 }
 
-// Cold arm of the giant util invoke match, kept out of line for
-// the same reason as parse_bundle_properties: inlining classpath
-// archive and directory probing into the match bloats hot arms.
-#[inline(never)]
-fn resource_bundle_get_bundle(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
-    let bundle_name_id = ctx.this();
-    let bundle_name = ctx
-        .vm
-        .heap
-        .get_string(bundle_name_id)
-        .unwrap_or("")
-        .to_string();
-    let rel_path = format!("{}.properties", bundle_name.replace('.', "/"));
-    let mut prop_fields = crate::hash::InternalMap::default();
-
-    if let Some(cp) = ctx.vm.properties.get("java.class.path").cloned() {
-        for entry in crate::vm::split_paths(&cp) {
-            let disk_path = std::path::Path::new(entry).join(&rel_path);
-            if let Ok(text) = std::fs::read_to_string(&disk_path) {
-                parse_bundle_properties(ctx.vm, &text, &mut prop_fields);
-                continue;
-            }
-            if let Ok(file) = std::fs::File::open(entry) {
-                if let Ok(mut archive) = ::zip::ZipArchive::new(file) {
-                    if let Ok(mut zf) = archive.by_name(&rel_path) {
-                        use std::io::Read;
-                        let mut text = String::new();
-                        if zf.read_to_string(&mut text).is_ok() {
-                            parse_bundle_properties(ctx.vm, &text, &mut prop_fields);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-        class_name: crate::vm::intern_class_name("Ljava/util/ResourceBundle;"),
-        fields: prop_fields.into(),
-    });
-
-    Some(Ok(Some(id as u64)))
-}
-
 pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
     if ctx.class == "java/util/concurrent/ConcurrentHashMap$KeySetView" && ctx.method == "getMap" {
         let this_id = ctx.raw_this();
@@ -11832,7 +11788,45 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/ResourceBundle", "getBundle") => resource_bundle_get_bundle(ctx),
+        ("java/util/ResourceBundle", "getBundle") => {
+            let bundle_name_id = ctx.this();
+            let bundle_name = ctx
+                .vm
+                .heap
+                .get_string(bundle_name_id)
+                .unwrap_or("")
+                .to_string();
+            let rel_path = format!("{}.properties", bundle_name.replace('.', "/"));
+            let mut prop_fields = crate::hash::InternalMap::default();
+
+            if let Some(cp) = ctx.vm.properties.get("java.class.path").cloned() {
+                for entry in crate::vm::split_paths(&cp) {
+                    let disk_path = std::path::Path::new(entry).join(&rel_path);
+                    if let Ok(text) = std::fs::read_to_string(&disk_path) {
+                        parse_bundle_properties(ctx.vm, &text, &mut prop_fields);
+                        continue;
+                    }
+                    if let Ok(file) = std::fs::File::open(entry) {
+                        if let Ok(mut archive) = ::zip::ZipArchive::new(file) {
+                            if let Ok(mut zf) = archive.by_name(&rel_path) {
+                                use std::io::Read;
+                                let mut text = String::new();
+                                if zf.read_to_string(&mut text).is_ok() {
+                                    parse_bundle_properties(ctx.vm, &text, &mut prop_fields);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/ResourceBundle;"),
+                fields: prop_fields.into(),
+            });
+
+            Some(Ok(Some(id as u64)))
+        }
 
         ("java/util/ResourceBundle", "getString")
         | ("java/util/ResourceBundle", "getObject") => {
