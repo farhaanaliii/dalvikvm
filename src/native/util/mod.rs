@@ -591,7 +591,7 @@ fn alloc_spliterator(vm: &mut Vm, elems: Vec<u32>, characteristics: u32) -> u32 
         fields: coll_fields,
     });
     let mut fields = crate::vm::InstanceFields::iterator(coll_id, 0, 0, false);
-    fields.insert("_characteristics".to_string(), characteristics);
+    fields.insert(crate::vm::FIELD_CHARACTERISTICS.to_string(), characteristics);
     vm.heap.alloc(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name("Ljava/util/Spliterator;"),
         fields,
@@ -603,7 +603,7 @@ fn spliterator_parts(vm: &Vm, id: u32) -> (Vec<u32>, u32, u32) {
         Some(DalvikObject::Instance { fields, .. }) => {
             let (_, target, cursor, _) = fields.iterator_state();
             let elems = vm.heap.coll_elems(target).unwrap_or_default();
-            let characteristics = fields.get("_characteristics").copied().unwrap_or(SPLITERATOR_ORDERED | SPLITERATOR_SIZED | SPLITERATOR_SUBSIZED);
+            let characteristics = fields.get(crate::vm::FIELD_CHARACTERISTICS).copied().unwrap_or(SPLITERATOR_ORDERED | SPLITERATOR_SIZED | SPLITERATOR_SUBSIZED);
             (elems, cursor, characteristics)
         }
         _ => (Vec::new(), 0, SPLITERATOR_ORDERED | SPLITERATOR_SIZED | SPLITERATOR_SUBSIZED),
@@ -1020,7 +1020,7 @@ fn resolve_view(vm: &Vm, id: u32) -> u32 {
 
     let mut current = id;
     while let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(current) {
-        match fields.get("_view_of") {
+        match fields.get(crate::vm::FIELD_VIEW_OF) {
             Some(&target) => current = target,
             None => break,
         }
@@ -1040,7 +1040,7 @@ fn is_unmodifiable(vm: &Vm, id: u32) -> bool {
 
 fn is_empty_collection(vm: &Vm, id: u32) -> bool {
     match vm.heap.get(id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get("_empty").copied().unwrap_or(0) != 0,
+        Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_EMPTY).copied().unwrap_or(0) != 0,
         _ => false,
     }
 }
@@ -1768,7 +1768,7 @@ fn keyset_backing_map(vm: &Vm, this_id: u32) -> Option<u32> {
     match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { class_name, fields, .. })
             if !fields.extra.is_empty()
-                && (*class_name == "Ljava/util/concurrent/ConcurrentHashMap$KeySetView;" || fields.get("_set_from_map").copied().unwrap_or(0) != 0) =>
+                && (*class_name == "Ljava/util/concurrent/ConcurrentHashMap$KeySetView;" || fields.get(crate::vm::FIELD_SET_FROM_MAP).copied().unwrap_or(0) != 0) =>
         {
             fields.get("map_id").copied().filter(|&id| id != 0)
         }
@@ -1860,11 +1860,11 @@ fn map_view_sync_rebuild(vm: &mut Vm, this_id: u32) {
     let (map_id, kind) = match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => {
             let map_id = fields.get("map_id").copied().unwrap_or(0);
-            let kind = if fields.get("_entryset_view").copied().unwrap_or(0) != 0 {
+            let kind = if fields.get(crate::vm::FIELD_ENTRYSET_VIEW).copied().unwrap_or(0) != 0 {
                 2
-            } else if fields.get("_keyset_view").copied().unwrap_or(0) != 0 {
+            } else if fields.get(crate::vm::FIELD_KEYSET_VIEW).copied().unwrap_or(0) != 0 {
                 1
-            } else if fields.get("_values_view").copied().unwrap_or(0) != 0 {
+            } else if fields.get(crate::vm::FIELD_VALUES_VIEW).copied().unwrap_or(0) != 0 {
                 0
             } else {
                 return;
@@ -1951,11 +1951,11 @@ fn map_view_sync(vm: &mut Vm, this_id: u32) {
 
     let kind = match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => {
-            if fields.get("_values_view").copied().unwrap_or(0) != 0 {
+            if fields.get(crate::vm::FIELD_VALUES_VIEW).copied().unwrap_or(0) != 0 {
                 0
-            } else if fields.get("_keyset_view").copied().unwrap_or(0) != 0 {
+            } else if fields.get(crate::vm::FIELD_KEYSET_VIEW).copied().unwrap_or(0) != 0 {
                 1
-            } else if fields.get("_entryset_view").copied().unwrap_or(0) != 0 {
+            } else if fields.get(crate::vm::FIELD_ENTRYSET_VIEW).copied().unwrap_or(0) != 0 {
                 2
             } else {
                 return;
@@ -4260,7 +4260,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             let mut set_fields = crate::hash::InternalMap::default();
             set_fields.insert("map_id".to_string(), this_id);
-            set_fields.insert("_entryset_view".to_string(), 1);
+            set_fields.insert(crate::vm::FIELD_ENTRYSET_VIEW.to_string(), 1);
             let set_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/HashSet;"),
                 fields: set_fields.into(),
@@ -4304,7 +4304,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             let mut set_fields = crate::hash::InternalMap::default();
             set_fields.insert("map_id".to_string(), this_id);
-            set_fields.insert("_keyset_view".to_string(), 1);
+            set_fields.insert(crate::vm::FIELD_KEYSET_VIEW.to_string(), 1);
             let set_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/HashSet;"),
                 fields: set_fields.into(),
@@ -5305,7 +5305,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             sfields.set_coll_len((vals.len() as u32) as usize);
             sfields.insert("map_id".to_string(), this_id);
-            sfields.insert("_values_view".to_string(), 1);
+            sfields.insert(crate::vm::FIELD_VALUES_VIEW.to_string(), 1);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
                 fields: sfields,
@@ -10364,7 +10364,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 fields.extra.insert("comparator".to_string(), comp_id);
             }
 
-            fields.extra.insert("_descending_set".to_string(), 1);
+            fields.extra.insert(crate::vm::FIELD_DESCENDING_SET.to_string(), 1);
             let set_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name(class_name),
                 fields,
@@ -12533,13 +12533,13 @@ pub(crate) fn new_set_from_map(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>,
 
     let mut fields = InstanceFields::default();
     fields.extra.insert("map_id".to_string(), map_id);
-    fields.extra.insert("_set_from_map".to_string(), 1);
+    fields.extra.insert(crate::vm::FIELD_SET_FROM_MAP.to_string(), 1);
     if map_class.contains("IdentityHashMap") {
-        fields.extra.insert("_identity_set".to_string(), 1);
+        fields.extra.insert(crate::vm::FIELD_IDENTITY_SET.to_string(), 1);
     }
 
     if map_class.contains("TreeMap") || map_class.contains("ConcurrentSkipListMap") {
-        fields.extra.insert("_sorted_set".to_string(), 1);
+        fields.extra.insert(crate::vm::FIELD_SORTED_SET.to_string(), 1);
         if comparator != 0 {
             fields.extra.insert("comparator".to_string(), comparator);
         }

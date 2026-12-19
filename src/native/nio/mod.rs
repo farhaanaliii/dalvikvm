@@ -46,7 +46,7 @@ fn iterable_elements(vm: &crate::vm::Vm, id: u32) -> Vec<u32> {
     for _ in 0..16 {
         match vm.heap.get(cur) {
             Some(DalvikObject::Instance { fields, .. }) => {
-                if let Some(&inner) = fields.get("_view_of") {
+                if let Some(&inner) = fields.get(crate::vm::FIELD_VIEW_OF) {
                     if inner != 0 && inner != cur {
                         cur = inner;
                         continue;
@@ -295,10 +295,10 @@ fn buf_state(ctx: &NativeContext, id: u32) -> Option<BufState> {
             position: fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0),
             limit: fields.get(crate::vm::FIELD_LIMIT).copied().unwrap_or(0),
             capacity: fields.get(crate::vm::FIELD_CAPACITY).copied().unwrap_or(0),
-            le: fields.get("_le").copied().unwrap_or(0),
-            direct: fields.get("_direct").copied().unwrap_or(0),
-            readonly: fields.get("_readonly").copied().unwrap_or(0),
-            short_backed: fields.get("_short_backed").copied().unwrap_or(0),
+            le: fields.get(crate::vm::FIELD_LE).copied().unwrap_or(0),
+            direct: fields.get(crate::vm::FIELD_DIRECT).copied().unwrap_or(0),
+            readonly: fields.get(crate::vm::FIELD_READONLY).copied().unwrap_or(0),
+            short_backed: fields.get(crate::vm::FIELD_SHORT_BACKED).copied().unwrap_or(0),
         }),
         _ => None,
     }
@@ -311,10 +311,10 @@ fn alloc_buffer(vm: &mut crate::vm::Vm, class_name: &str, state: BufState) -> u3
     fields.insert(crate::vm::FIELD_POSITION.to_string(), state.position);
     fields.insert(crate::vm::FIELD_LIMIT.to_string(), state.limit);
     fields.insert(crate::vm::FIELD_CAPACITY.to_string(), state.capacity);
-    fields.insert("_le".to_string(), state.le);
-    fields.insert("_direct".to_string(), state.direct);
-    fields.insert("_readonly".to_string(), state.readonly);
-    fields.insert("_short_backed".to_string(), state.short_backed);
+    fields.insert(crate::vm::FIELD_LE.to_string(), state.le);
+    fields.insert(crate::vm::FIELD_DIRECT.to_string(), state.direct);
+    fields.insert(crate::vm::FIELD_READONLY.to_string(), state.readonly);
+    fields.insert(crate::vm::FIELD_SHORT_BACKED.to_string(), state.short_backed);
 
     vm.heap.alloc(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name(class_name),
@@ -1004,7 +1004,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 };
 
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("_le".to_string(), if is_le { 1 } else { 0 });
+                    fields.insert(crate::vm::FIELD_LE.to_string(), if is_le { 1 } else { 0 });
                 }
 
                 Some(Ok(Some(this_id as u64)))

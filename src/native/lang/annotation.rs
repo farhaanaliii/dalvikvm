@@ -40,8 +40,8 @@ pub fn instantiate_annotation(vm: &mut Vm, ann: &EncodedAnnotation) -> u32 {
     let cls_id = vm.get_or_create_class_object(&cls_desc);
 
     let mut fields = crate::hash::InternalMap::default();
-    fields.insert("_is_annotation".to_string(), 1);
-    fields.insert("_ann_class".to_string(), cls_id);
+    fields.insert(crate::vm::FIELD_IS_ANNOTATION.to_string(), 1);
+    fields.insert(crate::vm::FIELD_ANN_CLASS.to_string(), cls_id);
 
     for (k, v) in combined_elements {
         let (low, high) = annotation_value_to_registers(vm, &v);

@@ -15,6 +15,29 @@ pub(crate) const FIELD_CAPACITY: &str = "_capacity";
 pub(crate) const FIELD_PERMITS: &str = "_permits";
 pub(crate) const FIELD_OFFSET: &str = "_offset";
 pub(crate) const FIELD_ARRAY: &str = "_array";
+pub(crate) const FIELD_ANN_CLASS: &str = "_ann_class";
+pub(crate) const FIELD_IS_ANNOTATION: &str = "_is_annotation";
+pub(crate) const FIELD_VIEW_OF: &str = "_view_of";
+pub(crate) const FIELD_LE: &str = "_le";
+pub(crate) const FIELD_DIRECT: &str = "_direct";
+pub(crate) const FIELD_READONLY: &str = "_readonly";
+pub(crate) const FIELD_SHORT_BACKED: &str = "_short_backed";
+pub(crate) const FIELD_SHUTDOWN: &str = "_shutdown";
+pub(crate) const FIELD_READ_LOCK: &str = "_read_lock";
+pub(crate) const FIELD_WRITE_LOCK: &str = "_write_lock";
+pub(crate) const FIELD_CHARACTERISTICS: &str = "_characteristics";
+pub(crate) const FIELD_EMPTY: &str = "_empty";
+pub(crate) const FIELD_SET_FROM_MAP: &str = "_set_from_map";
+pub(crate) const FIELD_ENTRYSET_VIEW: &str = "_entryset_view";
+pub(crate) const FIELD_KEYSET_VIEW: &str = "_keyset_view";
+pub(crate) const FIELD_VALUES_VIEW: &str = "_values_view";
+pub(crate) const FIELD_DESCENDING_SET: &str = "_descending_set";
+pub(crate) const FIELD_IDENTITY_SET: &str = "_identity_set";
+pub(crate) const FIELD_SORTED_SET: &str = "_sorted_set";
+pub(crate) const FIELD_DELEGATE_ITER: &str = "_delegate_iter";
+pub(crate) const FIELD_DESCENDING: &str = "_descending";
+pub(crate) const FIELD_SIZE: &str = "_size";
+pub(crate) const FIELD_LOCK: &str = "_lock";
 
 /// Marker embedded in an error string once a fault report has been attached,
 /// so nested interpreter frames don't append it twice.
@@ -1011,7 +1034,7 @@ impl InstanceFields {
             name_slots.insert(Box::from("target"), 0);
             name_slots.insert(Box::from("cursor"), 1);
             name_slots.insert(Box::from("lastret"), 2);
-            name_slots.insert(Box::from("_delegate_iter"), 3);
+            name_slots.insert(Box::from(FIELD_DELEGATE_ITER), 3);
             name_slots.insert(Box::from(FIELD_UNMODIFIABLE), 4);
 
             FieldLayout::new(name_slots, 0, 5, vec![0b01001])
@@ -1034,7 +1057,7 @@ impl InstanceFields {
             }
         }
 
-        self.get("_view_of").copied().filter(|&t| t != 0)
+        self.get(FIELD_VIEW_OF).copied().filter(|&t| t != 0)
     }
 
     #[inline(always)]
@@ -1057,7 +1080,7 @@ impl InstanceFields {
             }
         }
 
-        (self.get("_delegate_iter").copied().filter(|&d| d != 0), self.get("target").copied().unwrap_or(0), self.get("cursor").copied().unwrap_or(0), self.get("_descending").copied().unwrap_or(0) != 0)
+        (self.get(FIELD_DELEGATE_ITER).copied().filter(|&d| d != 0), self.get("target").copied().unwrap_or(0), self.get("cursor").copied().unwrap_or(0), self.get(FIELD_DESCENDING).copied().unwrap_or(0) != 0)
     }
 
     #[inline(always)]
@@ -1104,7 +1127,7 @@ impl InstanceFields {
         static LAYOUT: std::sync::OnceLock<FieldLayout> = std::sync::OnceLock::new();
         LAYOUT.get_or_init(|| {
             let mut name_slots = InternalMap::default();
-            name_slots.insert(Box::from("_view_of"), 0);
+            name_slots.insert(Box::from(FIELD_VIEW_OF), 0);
             name_slots.insert(Box::from(FIELD_UNMODIFIABLE), 1);
 
             FieldLayout::new(name_slots, 0, 2, vec![0b00001])
@@ -1353,7 +1376,7 @@ impl InstanceFields {
             coll.invalidate_hashes_from(old_len, old_len);
         }
         if !self.extra.is_empty() {
-            self.extra.remove("_size");
+            self.extra.remove(FIELD_SIZE);
         }
     }
 
@@ -1370,7 +1393,7 @@ impl InstanceFields {
             coll.invalidate_hashes_from(idx, old_len);
         }
         if !self.extra.is_empty() {
-            self.extra.remove("_size");
+            self.extra.remove(FIELD_SIZE);
         }
     }
 
@@ -1403,7 +1426,7 @@ impl InstanceFields {
         }
 
         if !self.extra.is_empty() {
-            self.extra.remove("_size");
+            self.extra.remove(FIELD_SIZE);
         }
     }
 
@@ -4096,7 +4119,7 @@ impl Vm {
                 let mut f = InstanceFields::default();
                 f.coll = Some(Box::new(CollState { kind: CollKind::List, ..CollState::default() }));
                 f.insert(FIELD_UNMODIFIABLE.to_string(), 1);
-                f.insert("_empty".to_string(), 1);
+                f.insert(FIELD_EMPTY.to_string(), 1);
 
                 f
             },
@@ -4110,7 +4133,7 @@ impl Vm {
                 let mut f = InstanceFields::default();
                 f.coll = Some(Box::new(CollState { kind: CollKind::Set, ..CollState::default() }));
                 f.insert(FIELD_UNMODIFIABLE.to_string(), 1);
-                f.insert("_empty".to_string(), 1);
+                f.insert(FIELD_EMPTY.to_string(), 1);
 
                 f
             },
@@ -4124,7 +4147,7 @@ impl Vm {
                 let mut f = InstanceFields::default();
                 f.coll = Some(Box::new(CollState { kind: CollKind::Map, ..CollState::default() }));
                 f.insert(FIELD_UNMODIFIABLE.to_string(), 1);
-                f.insert("_empty".to_string(), 1);
+                f.insert(FIELD_EMPTY.to_string(), 1);
 
                 f
             },
@@ -4897,7 +4920,7 @@ impl Vm {
 
     pub fn new_lock_condition(&mut self, lock_id: ObjectId) -> ObjectId {
         let mut fields = InternalMap::default();
-        fields.insert("_lock".to_string(), lock_id);
+        fields.insert(FIELD_LOCK.to_string(), lock_id);
         let condition_id = self.heap.alloc(DalvikObject::Instance {
             class_name: intern_class_name("Ljava/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject;"),
             fields: fields.into(),
@@ -5656,7 +5679,7 @@ impl Vm {
         if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(id) {
             fields.coll = Some(coll);
             if !fields.extra.is_empty() {
-                fields.remove_extra("_size");
+                fields.remove_extra(FIELD_SIZE);
             }
         }
     }
@@ -5814,8 +5837,8 @@ impl Vm {
             Some(DalvikObject::Instance { class_name, fields }) => (
                 *class_name,
                 fields.get("comparator").copied().unwrap_or(0),
-                fields.get("_identity_set").copied().unwrap_or(0) != 0,
-                fields.get("_sorted_set").copied().unwrap_or(0) != 0,
+                fields.get(FIELD_IDENTITY_SET).copied().unwrap_or(0) != 0,
+                fields.get(FIELD_SORTED_SET).copied().unwrap_or(0) != 0,
             ),
             _ => return,
         };

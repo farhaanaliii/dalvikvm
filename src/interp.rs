@@ -417,7 +417,7 @@ pub fn invoke_instance_method_sig(
         Some(crate::vm::DalvikObject::Instance { class_name, fields, .. }) => {
             if vm.heap.has_object_flag(this_id, 1) {
                 if method_name == "annotationType" {
-                    let ann_cls = fields.get("_ann_class").copied().unwrap_or(0);
+                    let ann_cls = fields.get(crate::vm::FIELD_ANN_CLASS).copied().unwrap_or(0);
                     return Ok(ann_cls as u64);
                 } else if method_name == "toString" {
                     let s = format!("@{}", class_name);
@@ -4403,7 +4403,7 @@ fn dispatch_invoke_miss(
                 actual_ptr = &**class_name as *const str;
                 if (target_class == &**class_name || matches!(target_method, "annotationType" | "toString" | "hashCode" | "equals")) && vm.heap.has_object_flag(this_id, 1) {
                     if target_method == "annotationType" {
-                        let ann_cls = fields.get("_ann_class").copied().unwrap_or(0);
+                        let ann_cls = fields.get(crate::vm::FIELD_ANN_CLASS).copied().unwrap_or(0);
                         vm.return_val = ann_cls as u64;
                         return Ok(None);
                     } else if target_method == "toString" {

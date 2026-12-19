@@ -71,7 +71,7 @@ fn thread_list(ctx: &mut NativeContext, thread_ids: &[u32]) -> u64 {
 
 fn executor_is_shutdown(ctx: &NativeContext) -> bool {
     match ctx.vm.heap.get(ctx.this()) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get("_shutdown").copied().unwrap_or(0) != 0,
+        Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_SHUTDOWN).copied().unwrap_or(0) != 0,
         _ => false,
     }
 }
@@ -79,7 +79,7 @@ fn executor_is_shutdown(ctx: &NativeContext) -> bool {
 fn executor_mark_shutdown(ctx: &mut NativeContext) {
     let this_id = ctx.this();
     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-        fields.insert("_shutdown".to_string(), 1);
+        fields.insert(crate::vm::FIELD_SHUTDOWN.to_string(), 1);
     }
 }
 
@@ -1282,7 +1282,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Err(e) => return Some(Err(e)),
             };
 
-            let field = if ctx.method == "readLock" { "_read_lock" } else { "_write_lock" };
+            let field = if ctx.method == "readLock" { crate::vm::FIELD_READ_LOCK } else { crate::vm::FIELD_WRITE_LOCK };
             let cached = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get(field).copied().unwrap_or(0),
                 _ => 0,
