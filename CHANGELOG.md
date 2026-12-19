@@ -14,6 +14,13 @@
   instead of reading builder state, which reported every `String`
   and `CharBuffer` as empty, and buffer classes carry their
   `Comparable` (and for `CharBuffer`, `CharSequence`) parents.
+  Native parent table completed for every registered exception
+  and error, the channel, stream, concurrent and security
+  interface chains, collection wrappers, and common concrete
+  classes (`Properties`, `BitSet`, `Optional`, atomics), so
+  catch matching and `instanceof` walk the real hierarchy. A
+  table test now pins every registered throwable to a parent
+  entry.
 
 - ECJ, D8, R8, and apksigner now build a full Android app end to end
   under dalvikvm: ECJ compiles the app, D8 and R8 each produce a dex,

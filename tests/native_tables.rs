@@ -97,3 +97,30 @@ fn direct_dispatch_classes_are_registered() {
     let missing: Vec<&String> = classes.iter().filter(|n| !reg.contains(*n)).collect();
     assert!(missing.is_empty(), "direct dispatch names unregistered classes: {:?}", missing);
 }
+
+#[test]
+fn throwable_classes_have_parents() {
+    // Catch matching and instanceof walk native_parents. A registered
+    // exception or error with no entry stops the walk at itself, so
+    // catch (IOException) never matches its subclasses. Every
+    // registered throwable must name its parent chain.
+    let text = source("src/native/common.rs");
+    let body = section(&text, "fn native_parents", "\npub(crate) fn");
+    let mut keys = BTreeSet::new();
+    for line in body.lines() {
+        let line = line.trim_start();
+        if line.starts_with('"') {
+            if let Some(arm) = line.split("=>").next() {
+                for name in quoted_names(arm) {
+                    assert!(keys.insert(name.clone()), "duplicate native_parents key {}", name);
+                }
+            }
+        }
+    }
+    assert!(keys.len() > 200, "parent key scan found only {}", keys.len());
+
+    let missing: Vec<String> = registry().into_iter()
+        .filter(|name| (name.ends_with("Exception") || name.ends_with("Error")) && !keys.contains(name))
+        .collect();
+    assert!(missing.is_empty(), "registered throwables without parents: {:?}", missing);
+}
