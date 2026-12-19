@@ -39,9 +39,88 @@ pub(crate) const FIELD_DESCENDING: &str = "_descending";
 pub(crate) const FIELD_SIZE: &str = "_size";
 pub(crate) const FIELD_LOCK: &str = "_lock";
 
-/// Marker embedded in an error string once a fault report has been attached,
-/// so nested interpreter frames don't append it twice.
-pub const FAULT_REPORT_MARKER: &str = "--- dalvikvm fault report ---";
+/// Structured interpreter error. The message is the Java-visible error
+/// identity; the fault report is attached once by the innermost
+/// interpreter frame and carried separately, never embedded in (or
+/// detected by searching) the message string. Display renders the
+/// message followed by the report, exactly once.
+#[derive(Debug, Clone)]
+pub struct VmError {
+    message: String,
+    fault_report: Option<String>,
+}
+
+impl VmError {
+    pub fn new(message: String) -> Self {
+        Self { message, fault_report: None }
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    pub fn into_message(self) -> String {
+        self.message
+    }
+
+    pub fn fault_attached(&self) -> bool {
+        self.fault_report.is_some()
+    }
+
+    pub fn fault_report(&self) -> Option<&str> {
+        self.fault_report.as_deref()
+    }
+
+    pub fn attach_fault(&mut self, report: String) {
+        if self.fault_report.is_none() {
+            self.fault_report = Some(report);
+        }
+    }
+}
+
+impl std::fmt::Display for VmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)?;
+        if let Some(report) = &self.fault_report {
+            write!(f, "\n{}", report)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for VmError {}
+
+impl From<String> for VmError {
+    fn from(message: String) -> Self {
+        Self::new(message)
+    }
+}
+
+impl From<&str> for VmError {
+    fn from(message: &str) -> Self {
+        Self::new(message.to_string())
+    }
+}
+
+impl std::ops::Deref for VmError {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.message
+    }
+}
+
+impl PartialEq<str> for VmError {
+    fn eq(&self, other: &str) -> bool {
+        self.message == other
+    }
+}
+
+impl PartialEq<&str> for VmError {
+    fn eq(&self, other: &&str) -> bool {
+        self.message == *other
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum ArrayData {
@@ -7340,7 +7419,7 @@ crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u
         };
 
         let mut out = String::new();
-        out.push_str(FAULT_REPORT_MARKER);
+        out.push_str("--- dalvikvm fault report ---");
         out.push('\n');
         out.push_str(&format!("fault at {} (pc {})\n", at, pc));
         out.push_str(&format!("    {}\n", insn_line));

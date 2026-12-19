@@ -567,3 +567,16 @@ fn exception_strings_use_fully_qualified_dotted_names() {
     }
     assert!(bad.is_empty(), "non-qualified exception names:\n{}", bad.join("\n"));
 }
+
+#[test]
+fn vm_error_fault_report_attaches_once_and_displays_once() {
+    let mut err = dalvikvm::vm::VmError::new("java.lang.RuntimeException: --- dalvikvm fault report ---".to_string());
+    assert!(!err.fault_attached());
+    err.attach_fault("--- dalvikvm fault report ---\nfault at Main.main".to_string());
+    assert!(err.fault_attached());
+    err.attach_fault("second report must not replace the first".to_string());
+    let shown = err.to_string();
+    assert_eq!(shown.matches("fault at Main.main").count(), 1);
+    assert!(!shown.contains("second report"));
+    assert_eq!(err.message(), "java.lang.RuntimeException: --- dalvikvm fault report ---");
+}

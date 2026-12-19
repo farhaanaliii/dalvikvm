@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use crate::dex::{CodeItem, DexFile, ProtoId};
 use crate::opcode::{DecodedInsn, Opcode};
-use crate::vm::{ArrayData, CallFrame, CalleeLayout, DalvikObject, InlineTarget, Vm, FAULT_REPORT_MARKER};
+use crate::vm::{ArrayData, CallFrame, CalleeLayout, DalvikObject, InlineTarget, Vm, VmError};
 use crate::native::common::clean_class_name;
 
 fn print_exception_enabled() -> bool {
@@ -31,6 +31,10 @@ fn with_high_key<R>(field_name: &str, f: impl FnOnce(&str) -> R) -> R {
 
 #[inline]
 pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), String> {
+    ensure_class_initialized_vm_error(vm, class_name).map_err(|e| e.into_message())
+}
+
+pub(crate) fn ensure_class_initialized_vm_error(vm: &mut Vm, class_name: &str) -> Result<(), VmError> {
     if vm.profiling {
         vm.profiler.class_init_checks += 1;
     }
@@ -112,7 +116,7 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
             }
 
             if vm.class_init_failed.contains(desc.as_str()) {
-                return Err(class_init_failed_error(vm, &desc));
+                return Err(class_init_failed_error(vm, &desc).into());
             }
 
             match vm.class_initializing.get(desc.as_str()).copied() {
@@ -152,7 +156,7 @@ pub fn ensure_class_initialized(vm: &mut Vm, class_name: &str) -> Result<(), Str
 
                             vm.record_exception_trace(ex_id);
                             vm.caught_exception = Some(ex_id);
-                            return Err(vm.format_exception(ex_id));
+                            return Err(vm.format_exception(ex_id).into());
                         }
                     }
 
@@ -252,7 +256,7 @@ pub fn invoke_instance_method(
     invoke_instance_method_sig(vm, this_id, method_name, args, None)
 }
 
-fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::CallbackTarget, method_name: &str, signature: Option<&str>, args_len: usize, full_args: &[u32]) -> Option<Result<u64, String>> {
+fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::CallbackTarget, method_name: &str, signature: Option<&str>, args_len: usize, full_args: &[u32]) -> Option<Result<u64, VmError>> {
     match target {
         crate::vm::CallbackTarget::Direct(f) => {
             let f = *f;
@@ -262,7 +266,7 @@ fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::CallbackTarg
             Some(match f(vm, full_args) {
                 Ok(Some(v)) => Ok(v),
                 Ok(None) => Ok(0),
-                Err(e) => Err(e),
+                Err(e) => Err(e.into()),
             })
         }
 
@@ -273,7 +277,7 @@ fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::CallbackTarg
             Some(match crate::native::invoke_native_handled(vm, nat_class, method_name, "", signature, false, full_args, *handler, *sub) {
                 Ok(Some(v)) => Ok(v),
                 Ok(None) => Ok(0),
-                Err(e) => Err(e),
+                Err(e) => Err(e.into()),
             })
         }
 
@@ -313,7 +317,7 @@ fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::CallbackTarg
 // thread stack before any depth cap fires. The expansion cap turns a
 // cycle into a catchable StackOverflowError; the re-entry cap covers a
 // leaf callback that applies a composite again from inside itself.
-fn invoke_and_then_chain(vm: &mut Vm, this_id: u32, class_desc: &str, method_name: &str, label: &str, args: &[u32], flow_result: bool) -> Result<u64, String> {
+fn invoke_and_then_chain(vm: &mut Vm, this_id: u32, class_desc: &str, method_name: &str, label: &str, args: &[u32], flow_result: bool) -> Result<u64, VmError> {
     thread_local! {
         static AND_THEN_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
@@ -322,7 +326,7 @@ fn invoke_and_then_chain(vm: &mut Vm, this_id: u32, class_desc: &str, method_nam
     if depth >= 256 {
         let ex_id = new_exception_id(vm, "Ljava/lang/StackOverflowError;", &format!("{}.andThen chain too deep", label));
         vm.caught_exception = Some(ex_id);
-        return Err(format!("java.lang.StackOverflowError: {}.andThen chain too deep", label));
+        return Err(format!("java.lang.StackOverflowError: {}.andThen chain too deep", label).into());
     }
 
     AND_THEN_DEPTH.with(|cell| cell.set(depth + 1));
@@ -331,7 +335,7 @@ fn invoke_and_then_chain(vm: &mut Vm, this_id: u32, class_desc: &str, method_nam
     result
 }
 
-fn invoke_and_then_chain_inner(vm: &mut Vm, this_id: u32, class_desc: &str, method_name: &str, label: &str, args: &[u32], flow_result: bool) -> Result<u64, String> {
+fn invoke_and_then_chain_inner(vm: &mut Vm, this_id: u32, class_desc: &str, method_name: &str, label: &str, args: &[u32], flow_result: bool) -> Result<u64, VmError> {
     let mut pending_after: Vec<u32> = Vec::new();
     let mut current_id = this_id;
     let mut current_args = [0u32; 2];
@@ -351,7 +355,7 @@ fn invoke_and_then_chain_inner(vm: &mut Vm, this_id: u32, class_desc: &str, meth
             if expansions > 10_000 {
                 let ex_id = new_exception_id(vm, "Ljava/lang/StackOverflowError;", &format!("{}.andThen chain too deep", label));
                 vm.caught_exception = Some(ex_id);
-                return Err(format!("java.lang.StackOverflowError: {}.andThen chain too deep", label));
+                return Err(format!("java.lang.StackOverflowError: {}.andThen chain too deep", label).into());
             }
 
             pending_after.push(after_id);
@@ -359,7 +363,7 @@ fn invoke_and_then_chain_inner(vm: &mut Vm, this_id: u32, class_desc: &str, meth
             continue;
         }
 
-        let value = invoke_instance_method(vm, current_id, method_name, &current_args[..args.len()])?;
+        let value = invoke_instance_method_sig_vm_error(vm, current_id, method_name, &current_args[..args.len()], None)?;
 
         match pending_after.pop() {
             Some(after_id) => {
@@ -381,6 +385,16 @@ pub fn invoke_instance_method_sig(
     args: &[u32],
     signature: Option<&str>,
 ) -> Result<u64, String> {
+    invoke_instance_method_sig_vm_error(vm, this_id, method_name, args, signature).map_err(|e| e.into_message())
+}
+
+pub(crate) fn invoke_instance_method_sig_vm_error(
+    vm: &mut Vm,
+    this_id: u32,
+    method_name: &str,
+    args: &[u32],
+    signature: Option<&str>,
+) -> Result<u64, VmError> {
     vm.callback_gc_counter -= 1;
     if vm.callback_gc_counter == 0 {
         vm.callback_gc_counter = 1024;
@@ -458,7 +472,7 @@ pub fn invoke_instance_method_sig(
             crate::vm::intern_class_name("Ljava/lang/String;")
         }
 
-        _ => return Err(format!("invoke_instance_method: object {} not an instance", this_id)),
+        _ => return Err(format!("invoke_instance_method: object {} not an instance", this_id).into()),
     };
     if &*class_name == "Ljava/util/function/Function$Identity;" && method_name == "apply" {
         return Ok(args.first().copied().unwrap_or(0) as u64);
@@ -511,7 +525,7 @@ pub fn invoke_instance_method_sig(
         match f(vm, full_args) {
             Ok(Some(v)) => return Ok(v),
             Ok(None) => return Ok(0),
-            Err(e) => return Err(e),
+            Err(e) => return Err(e.into()),
         }
     }
 
@@ -526,7 +540,7 @@ pub fn invoke_instance_method_sig(
             match crate::native::invoke_native_routed(vm, &nat_class, method_name, "", signature, false, full_args, route) {
                 Ok(Some(v)) => return Ok(v),
                 Ok(None) => return Ok(0),
-                Err(e) => return Err(e),
+                Err(e) => return Err(e.into()),
             }
         }
 
@@ -623,7 +637,7 @@ pub fn invoke_instance_method_sig(
                 "invoke_instance_method: {}.{} found {} overload(s) but none with arity {}",
                 class_name, method_name, name_matches, expected_arity
             ),
-        });
+        }.into());
     }
 
     match found {
@@ -659,7 +673,7 @@ pub fn invoke_instance_method_sig(
                                 return Ok(0);
                             }
                         }
-                        Err(e) => return Err(e),
+                        Err(e) => return Err(e.into()),
                     }
                 }
 
@@ -680,7 +694,7 @@ pub fn invoke_instance_method_sig(
                 cur = next;
             }
 
-            Err(format!("invoke_instance_method: {}.{} not found", class_name, method_name))
+            Err(format!("invoke_instance_method: {}.{} not found", class_name, method_name).into())
         }
     }
 }
@@ -693,7 +707,7 @@ pub fn execute_method(
     proto: &ProtoId,
     code: &CodeItem,
     args: &[u32],
-) -> Result<u64, String> {
+) -> Result<u64, VmError> {
     crate::threading::acquire();
     crate::vm::exec_enter(vm);
 
@@ -716,9 +730,9 @@ fn execute_method_nested(
     args: CallArgs,
     pre: &crate::opcode::PredecodedCode,
     layout: CalleeLayout,
-) -> Result<u64, String> {
+) -> Result<u64, VmError> {
     if vm.call_stack.len() > vm.max_stack_depth {
-        return Err(format!("java.lang.StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name));
+        return Err(format!("java.lang.StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name).into());
     }
     if vm.profiling {
         execute_method_internal::<true>(vm, dex, class_name, method_name, proto, code, args, pre, layout)
@@ -737,7 +751,7 @@ fn execute_method_internal<const PROFILING: bool>(
     args: CallArgs,
     pre: &crate::opcode::PredecodedCode,
     layout: CalleeLayout,
-) -> Result<u64, String> {
+) -> Result<u64, VmError> {
     let reg_count = layout.reg_count as usize;
     let start_reg = layout.start_reg as usize;
     let alloc_count = layout.alloc_count as usize;
@@ -807,7 +821,7 @@ fn execute_method_internal<const PROFILING: bool>(
     // exit below, so short frames and native callbacks still
     // accumulate toward the same collection checkpoint.
     let mut gc_counter = 1024u32;
-    let result = (|| -> Result<u64, String> {
+    let result = (|| -> Result<u64, VmError> {
         let profiling = PROFILING;
 
         macro_rules! throw_catchable {
@@ -969,16 +983,7 @@ fn execute_method_internal<const PROFILING: bool>(
                         let cached = if cid != 0 { unsafe { pre.type_caches.get_unchecked(insn_idx) }.lookup(cid as u64, vm.cache_tag) } else { None };
                         let ok = match cached {
                             Some(v) => v,
-                            None => {
-                                let target_type = dex.get_type_name(insn.index)
-                                    .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
-                                let result = checkcast_ok(vm, obj_id, target_type);
-                                if cid != 0 {
-                                    // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                                    unsafe { pre.type_caches.get_unchecked(insn_idx) }.store(cid as u64, vm.cache_tag, result);
-                                }
-                                result
-                            }
+                            None => type_check_miss_cold(vm, dex, pre, insn_idx, insn, obj_id, cid, true)?,
                         };
 
                         if !ok {
@@ -1006,16 +1011,7 @@ fn execute_method_internal<const PROFILING: bool>(
 
                     let is_inst = match is_inst {
                         Some(v) => v,
-                        None => {
-                            let target_type = dex.get_type_name(insn.index)
-                                .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
-                            let result = is_instance_of(vm, obj_id, target_type);
-                            if cid != 0 {
-                                // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
-                                unsafe { pre.type_caches.get_unchecked(insn_idx) }.store(cid as u64, vm.cache_tag, result);
-                            }
-                            result
-                        }
+                        None => type_check_miss_cold(vm, dex, pre, insn_idx, insn, obj_id, cid, false)?,
                     };
 
                     frame.set_reg(insn.va, if is_inst { 1 } else { 0 });
@@ -1603,7 +1599,7 @@ fn execute_method_internal<const PROFILING: bool>(
 
                     // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
                     frame.pc = if insn.vc != u16::MAX { insn.vc as usize } else { (unsafe { *pre.insn_pcs.get_unchecked(insn_idx) }) as usize };
-                    if let Some(redirect_idx) = dispatch_invoke(vm, dex, &mut frame, pre, insn_idx, &insn)? {
+                    if let Some(redirect_idx) = dispatch_invoke::<PROFILING>(vm, dex, &mut frame, pre, insn_idx, &insn)? {
                         if redirect_idx >= pre.insns.len() {
                             break;
                         }
@@ -2229,10 +2225,12 @@ fn execute_method_internal<const PROFILING: bool>(
     }
 
     let res = match result {
-        Err(msg) if !msg.contains(FAULT_REPORT_MARKER) => {
+        Err(mut err) if !err.fault_attached() => {
             let fault_pc = pre.insn_pcs.get(insn_idx).copied().unwrap_or(0) as usize;
             vm.update_top_pc(fault_pc);
-            Err(format!("{}\n{}", msg, vm.fault_report(dex, &frame, fault_pc)))
+            let report = vm.fault_report(dex, &frame, fault_pc);
+            err.attach_fault(report);
+            Err(err)
         }
         res => res,
     };
@@ -2245,7 +2243,7 @@ fn execute_method_internal<const PROFILING: bool>(
 
 #[cold]
 #[inline(never)]
-fn const_string_cold(vm: &mut Vm, dex: &DexFile, idx: usize, index: u32) -> Result<u32, String> {
+fn const_string_cold(vm: &mut Vm, dex: &DexFile, idx: usize, index: u32) -> Result<u32, VmError> {
     let text = dex.get_string(index).ok_or_else(|| format!("Invalid string index {}", index))?;
     let obj_id = vm.get_or_create_interned_string(text);
     if let Some(cell) = dex.interned_string_ids.get(idx) {
@@ -2256,7 +2254,7 @@ fn const_string_cold(vm: &mut Vm, dex: &DexFile, idx: usize, index: u32) -> Resu
 
 #[cold]
 #[inline(never)]
-fn const_class_cold(vm: &mut Vm, dex: &DexFile, idx: usize, index: u32) -> Result<u32, String> {
+fn const_class_cold(vm: &mut Vm, dex: &DexFile, idx: usize, index: u32) -> Result<u32, VmError> {
     let class_str = dex.get_type_name(index).ok_or_else(|| format!("Invalid type index {}", index))?;
     let obj_id = vm.get_or_create_class_object(class_str);
     if let Some(cell) = dex.class_object_ids.get(idx) {
@@ -2478,7 +2476,7 @@ fn fill_array_data_cold(vm: &mut Vm, frame: &CallFrame, pre: &crate::opcode::Pre
 
 #[cold]
 #[inline(never)]
-fn throw_cold(vm: &mut Vm, dex: &DexFile, frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Result<usize, String> {
+fn throw_cold(vm: &mut Vm, dex: &DexFile, frame: &CallFrame, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Result<usize, VmError> {
     let thrown = frame.get_reg(insn.va);
     let ex_id = if thrown == 0 || !matches!(vm.heap.get(thrown), Some(DalvikObject::Instance { .. })) { new_exception_id(vm, "Ljava/lang/NullPointerException;", "throw with null exception") } else { thrown };
     let pc_before = pre.insn_pcs[insn_idx] as usize;
@@ -2506,7 +2504,7 @@ fn throw_cold(vm: &mut Vm, dex: &DexFile, frame: &CallFrame, pre: &crate::opcode
         formatted
     } else {
         format!("{}: {} at {}.{} (pc {})\n{}", clean_class_name(&ex_class).replace('/', "."), msg, frame.class_name, frame.method_name, pc_before, vm.format_stack_trace())
-    });
+    }.into());
 }
 
 #[cold]
@@ -2565,7 +2563,7 @@ fn resolve_static_field<'a>(
     vm: &mut Vm,
     dex: &'a DexFile,
     field_idx: u32,
-) -> Result<(&'a str, &'a str, bool), String> {
+) -> Result<(&'a str, &'a str, bool), VmError> {
     let idx = field_idx as usize;
     let (cls, _, field_name) = dex.get_field(field_idx)
         .ok_or_else(|| format!("Invalid field index {}", field_idx))?;
@@ -2589,7 +2587,7 @@ fn resolve_static_field<'a>(
 }
 
 #[inline(always)]
-fn field_slot(vm: &mut Vm, dex: &DexFile, field_idx: u32) -> Result<u32, String> {
+fn field_slot(vm: &mut Vm, dex: &DexFile, field_idx: u32) -> Result<u32, VmError> {
     let (cls, _, name) = dex.get_field(field_idx)
         .ok_or_else(|| format!("Invalid field index {}", field_idx))?;
     Ok(vm.get_or_compute_field_slot(cls, name).unwrap_or(u32::MAX))
@@ -2599,7 +2597,7 @@ fn field_slot(vm: &mut Vm, dex: &DexFile, field_idx: u32) -> Result<u32, String>
 // the declared slot kind, or a forged dex could hide a reference in
 // a primitive slot that precise GC marking does not trace. Runs once
 // per instruction at bake, never on the hot path.
-fn verify_field_opcode(vm: &mut Vm, dex: &DexFile, insn: &DecodedInsn, slot: u32) -> Result<(), String> {
+fn verify_field_opcode(vm: &mut Vm, dex: &DexFile, insn: &DecodedInsn, slot: u32) -> Result<(), VmError> {
     if slot == u32::MAX {
         return Ok(());
     }
@@ -2617,12 +2615,12 @@ fn verify_field_opcode(vm: &mut Vm, dex: &DexFile, insn: &DecodedInsn, slot: u32
     if ok {
         Ok(())
     } else {
-        Err(format!("java.lang.IncompatibleClassChangeError: field {}.{}:{} accessed with mismatched opcode", cls, name, ftype))
+        Err(format!("java.lang.IncompatibleClassChangeError: field {}.{}:{} accessed with mismatched opcode", cls, name, ftype).into())
     }
 }
 
 #[inline(always)]
-fn baked_field_slot(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Result<u32, String> {
+fn baked_field_slot(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Result<u32, VmError> {
     // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
     let cell = unsafe { pre.field_slots.get_unchecked(insn_idx) };
     if let Some(slot) = cell.load(vm.field_epoch) {
@@ -2633,7 +2631,7 @@ fn baked_field_slot(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedC
 
 #[cold]
 #[inline(never)]
-fn baked_field_slot_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Result<u32, String> {
+fn baked_field_slot_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Result<u32, VmError> {
     let slot = field_slot(vm, dex, insn.index)?;
     verify_field_opcode(vm, dex, insn, slot)?;
     // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
@@ -2643,7 +2641,7 @@ fn baked_field_slot_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::Predec
 }
 
 #[inline(always)]
-fn sget_value(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, field_idx: u32) -> Result<u64, String> {
+fn sget_value(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, field_idx: u32) -> Result<u64, VmError> {
     // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
     let cell = unsafe { pre.field_slots.get_unchecked(insn_idx) };
     if let Some(slot) = cell.load(vm.field_epoch) {
@@ -2657,7 +2655,7 @@ fn sget_value(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, i
 
 #[cold]
 #[inline(never)]
-fn sget_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, field_idx: u32) -> Result<u64, String> {
+fn sget_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, field_idx: u32) -> Result<u64, VmError> {
     if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
         let slot = cell.load(std::sync::atomic::Ordering::Relaxed);
         if slot != u32::MAX {
@@ -2668,7 +2666,7 @@ fn sget_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCo
     }
 
     let (decl_cls, field_name, found) = resolve_static_field(vm, dex, field_idx)?;
-    ensure_class_initialized(vm, decl_cls)?;
+    ensure_class_initialized_vm_error(vm, decl_cls)?;
     let val = if found { vm.get_static_field_resolved(decl_cls, field_name) } else { vm.get_static_field(decl_cls, field_name) };
     {
         let slot = vm.static_slot_id(decl_cls, field_name);
@@ -2690,7 +2688,7 @@ fn sget_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCo
 }
 
 #[inline(always)]
-fn sput_value(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, field_idx: u32, val: u64) -> Result<(), String> {
+fn sput_value(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, field_idx: u32, val: u64) -> Result<(), VmError> {
     // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
     let cell = unsafe { pre.field_slots.get_unchecked(insn_idx) };
     if let Some(slot) = cell.load(vm.field_epoch) {
@@ -2705,7 +2703,7 @@ fn sput_value(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, i
 
 #[cold]
 #[inline(never)]
-fn sput_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, field_idx: u32, val: u64) -> Result<(), String> {
+fn sput_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, field_idx: u32, val: u64) -> Result<(), VmError> {
     if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
         let slot = cell.load(std::sync::atomic::Ordering::Relaxed);
         if slot != u32::MAX {
@@ -2719,7 +2717,7 @@ fn sput_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCo
     }
 
     let (decl_cls, field_name, found) = resolve_static_field(vm, dex, field_idx)?;
-    ensure_class_initialized(vm, decl_cls)?;
+    ensure_class_initialized_vm_error(vm, decl_cls)?;
     if found {
         vm.set_static_field_resolved(decl_cls, field_name, val);
     } else {
@@ -2754,14 +2752,14 @@ fn array_kind(type_name: &str) -> u8 {
     }
 }
 
-fn bake_alloc<'a>(vm: &mut Vm, dex: &DexFile, pre: &'a crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Result<&'a crate::opcode::AllocEntry, String> {
+fn bake_alloc<'a>(vm: &mut Vm, dex: &DexFile, pre: &'a crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn) -> Result<&'a crate::opcode::AllocEntry, VmError> {
     if let Some(entry) = pre.alloc_caches.get(insn_idx).and_then(|cell| cell.get()).filter(|entry| entry.generation == vm.cache_tag) {
         return Ok(entry);
     }
     let type_name = dex.get_type_name(insn.index)
         .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
     let entry = if insn.opcode == Opcode::NewInstance {
-        ensure_class_initialized(vm, type_name)?;
+        ensure_class_initialized_vm_error(vm, type_name)?;
         let (layout, num_slots) = vm.alloc_layout(type_name);
         let class_id = layout.map(|l| l.class_id).unwrap_or_else(|| crate::vm::intern_class_id(type_name));
         crate::opcode::AllocEntry {
@@ -2785,7 +2783,7 @@ fn bake_alloc<'a>(vm: &mut Vm, dex: &DexFile, pre: &'a crate::opcode::Predecoded
 
     match pre.alloc_caches.get(insn_idx) {
         Some(cell) => Ok(cell.store(entry)),
-        None => Err(format!("Invalid type index {}", insn.index)),
+        None => Err(format!("Invalid type index {}", insn.index).into()),
     }
 }
 
@@ -2793,6 +2791,20 @@ fn bake_alloc<'a>(vm: &mut Vm, dex: &DexFile, pre: &'a crate::opcode::Predecoded
 fn alloc_baked_instance(vm: &mut Vm, entry: &crate::opcode::AllocEntry) -> u32 {
     let fields = crate::vm::InstanceFields::with_layout(entry.layout, entry.num_slots);
     vm.heap.alloc_with_class_id(DalvikObject::Instance { class_name: entry.type_name, fields }, entry.class_id)
+}
+
+#[cold]
+#[inline(never)]
+fn type_check_miss_cold(vm: &Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCode, insn_idx: usize, insn: &DecodedInsn, obj_id: u32, cid: u32, cast: bool) -> Result<bool, VmError> {
+    let target_type = dex.get_type_name(insn.index)
+        .ok_or_else(|| format!("Invalid type index {}", insn.index))?;
+    let result = if cast { checkcast_ok(vm, obj_id, target_type) } else { is_instance_of(vm, obj_id, target_type) };
+    if cid != 0 {
+        // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
+        unsafe { pre.type_caches.get_unchecked(insn_idx) }.store(cid as u64, vm.cache_tag, result);
+    }
+
+    Ok(result)
 }
 
 fn alloc_new_array(vm: &mut Vm, entry: &crate::opcode::AllocEntry, len_signed: i32) -> Result<u32, (&'static str, String)> {
@@ -2935,7 +2947,7 @@ fn tiny_reject_bucket(code: &CodeItem, pre: &crate::opcode::PredecodedCode, need
     }
 }
 
-fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode) -> Result<crate::opcode::TinyPlan, String> {
+fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode) -> Result<crate::opcode::TinyPlan, VmError> {
     if let Some(plan) = pre.tiny_plan.get().filter(|plan| plan.generation == vm.cache_tag) {
         return Ok(*plan);
     }
@@ -3037,7 +3049,7 @@ fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opco
     Ok(plan)
 }
 
-fn bake_dex_target(vm: &mut Vm, dex: std::sync::Arc<DexFile>, code: std::sync::Arc<CodeItem>, proto: std::sync::Arc<ProtoId>) -> Result<InlineTarget, String> {
+fn bake_dex_target(vm: &mut Vm, dex: std::sync::Arc<DexFile>, code: std::sync::Arc<CodeItem>, proto: std::sync::Arc<ProtoId>) -> Result<InlineTarget, VmError> {
     let pre = code.predecoded.get_or_init(|| crate::opcode::predecode_code(&code.insns, code.registers_size));
     let tiny = bake_tiny_plan(vm, &dex, &code, pre)?;
     let pre_ptr = pre as *const crate::opcode::PredecodedCode;
@@ -3047,7 +3059,7 @@ fn bake_dex_target(vm: &mut Vm, dex: std::sync::Arc<DexFile>, code: std::sync::A
 
 #[cold]
 #[inline(never)]
-fn throw_tiny(vm: &mut Vm, pre: &crate::opcode::PredecodedCode, insn_idx: usize, thrown: u32, class_name: &str, method_name: &str, code: &CodeItem, reg_ptr: usize, reg_len: usize) -> String {
+fn throw_tiny(vm: &mut Vm, pre: &crate::opcode::PredecodedCode, insn_idx: usize, thrown: u32, class_name: &str, method_name: &str, code: &CodeItem, reg_ptr: usize, reg_len: usize) -> VmError {
     let ex_id = if thrown == 0 || !matches!(vm.heap.get(thrown), Some(DalvikObject::Instance { .. })) { new_exception_id(vm, "Ljava/lang/NullPointerException;", "throw with null exception") } else { thrown };
     let pc_before = pre.insn_pcs[insn_idx] as usize;
     let frame_info = crate::vm::FrameInfo::new(class_name, method_name, code.debug_info_off);
@@ -3076,11 +3088,11 @@ fn throw_tiny(vm: &mut Vm, pre: &crate::opcode::PredecodedCode, insn_idx: usize,
     };
 
     vm.pop_frame();
-    err
+    err.into()
 }
 
 #[inline(always)]
-fn run_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode, plan: &crate::opcode::TinyPlan, class_name: &str, method_name: &str, proto: &ProtoId, call_args: CallArgs) -> Option<Result<u64, String>> {
+fn run_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode, plan: &crate::opcode::TinyPlan, class_name: &str, method_name: &str, proto: &ProtoId, call_args: CallArgs) -> Option<Result<u64, VmError>> {
     if plan.shape != 0 {
         // SAFETY: A supported tiny plan is only baked for a method with at least one instruction.
         let first = unsafe { pre.insns.get_unchecked(0) };
@@ -3159,7 +3171,7 @@ fn run_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcod
 }
 
 #[inline(never)]
-fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode, plan: &crate::opcode::TinyPlan, class_name: &str, method_name: &str, proto: &ProtoId, call_args: CallArgs) -> Option<Result<u64, String>> {
+fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &crate::opcode::PredecodedCode, plan: &crate::opcode::TinyPlan, class_name: &str, method_name: &str, proto: &ProtoId, call_args: CallArgs) -> Option<Result<u64, VmError>> {
     let mut regs = [0u32; N];
     let frame_info = crate::vm::FrameInfo::new(class_name, method_name, code.debug_info_off);
     let start = plan.start as usize;
@@ -3665,7 +3677,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                         None => {
                             let target_type = match dex.get_type_name(insn.index) {
                                 Some(target_type) => target_type,
-                                None => return Some(Err(format!("Invalid type index {}", insn.index))),
+                                None => return Some(Err(format!("Invalid type index {}", insn.index).into())),
                             };
 
                             let result = checkcast_ok(vm, obj_id, target_type);
@@ -3697,7 +3709,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                     None => {
                         let target_type = match dex.get_type_name(insn.index) {
                             Some(target_type) => target_type,
-                            None => return Some(Err(format!("Invalid type index {}", insn.index))),
+                            None => return Some(Err(format!("Invalid type index {}", insn.index).into())),
                         };
 
                         let result = is_instance_of(vm, obj_id, target_type);
@@ -3747,7 +3759,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
 
             Opcode::InvokeVirtual | Opcode::InvokeSuper | Opcode::InvokeDirect | Opcode::InvokeStatic | Opcode::InvokeInterface | Opcode::InvokeVirtualRange | Opcode::InvokeSuperRange | Opcode::InvokeDirectRange | Opcode::InvokeStaticRange | Opcode::InvokeInterfaceRange => {
                 if vm.call_stack.len() > vm.max_stack_depth {
-                    return Some(Err(format!("java.lang.StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name)));
+                    return Some(Err(format!("java.lang.StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name).into()));
                 }
                 if vm.profiling {
                     vm.profiler.tiny_invokes += 1;
@@ -3764,7 +3776,7 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                 // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
                 frame.pc = if insn.vc != u16::MAX { insn.vc as usize } else { (unsafe { *pre.insn_pcs.get_unchecked(cur_idx) }) as usize };
                 vm.push_frame_info(&frame_info, regs.as_ptr() as usize, N);
-                let res = dispatch_invoke(vm, dex, &mut frame, pre, cur_idx, insn);
+                let res = if vm.profiling { dispatch_invoke::<true>(vm, dex, &mut frame, pre, cur_idx, insn) } else { dispatch_invoke::<false>(vm, dex, &mut frame, pre, cur_idx, insn) };
                 vm.pop_frame();
 
                 match res {
@@ -3873,20 +3885,20 @@ struct TargetCall<'a> {
 }
 
 #[cold]
-fn redirect_idx(pre: &crate::opcode::PredecodedCode, code: &CodeItem, target_pc: usize) -> Result<usize, String> {
+fn redirect_idx(pre: &crate::opcode::PredecodedCode, code: &CodeItem, target_pc: usize) -> Result<usize, VmError> {
     if target_pc >= code.insns.len() {
         return Ok(pre.insns.len());
     }
     let idx = pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize;
     if idx >= pre.insns.len() {
-        return Err(format!("PC out of bounds or invalid: {}", target_pc));
+        return Err(format!("PC out of bounds or invalid: {}", target_pc).into());
     }
     Ok(idx)
 }
 
 #[cold]
 #[inline(never)]
-fn native_error_target(vm: &mut Vm, call: &TargetCall, err: String, record_before_catch: bool) -> Result<Option<usize>, String> {
+fn native_error_target(vm: &mut Vm, call: &TargetCall, err: String, record_before_catch: bool) -> Result<Option<usize>, VmError> {
     vm.update_top_pc(call.frame.pc);
     let first = err.lines().next().unwrap_or("").trim();
     let (class_name, msg) = match first.split_once(':') {
@@ -3939,7 +3951,7 @@ fn native_error_target(vm: &mut Vm, call: &TargetCall, err: String, record_befor
         format!("{}: {} at {}.{} (pc {})\n{}", class_name, msg, call.frame.class_name, call.frame.method_name, invoke_pc, vm.format_stack_trace())
     } else {
         format!("{}: {}\n{}", class_name, msg, vm.format_stack_trace())
-    })
+    }.into())
 }
 
 #[derive(Clone, Copy)]
@@ -4059,7 +4071,7 @@ fn bake_native(vm: &Vm, nat_class: &str, method: &str, shorty: &str, sig: Option
 }
 
 #[cold]
-fn dex_error_redirect(vm: &mut Vm, call: &TargetCall, err: String) -> Result<Option<usize>, String> {
+fn dex_error_redirect(vm: &mut Vm, call: &TargetCall, err: VmError) -> Result<Option<usize>, VmError> {
     let live = vm.caught_exception.filter(|id| matches!(vm.heap.get(*id), Some(DalvikObject::Instance { .. })));
     let ex_id = match live {
         Some(id) => id,
@@ -4088,7 +4100,7 @@ fn dex_error_redirect(vm: &mut Vm, call: &TargetCall, err: String) -> Result<Opt
 }
 
 #[inline]
-fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, String> {
+fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, VmError> {
     match call.target {
         InlineTarget::Dex(crate::vm::DexTarget { dex: target_dex, code: target_code, proto: target_proto, pre: baked_pre, tiny, layout }) => {
             if vm.profiling {
@@ -4214,13 +4226,13 @@ fn mega_store(vm: &mut Vm, pre: &crate::opcode::PredecodedCode, insn_idx: usize,
 /// and no execute_target call layer. TargetCall is built only on cold
 /// error paths.
 #[inline(always)]
-fn dispatch_hit(vm: &mut Vm, dex: &DexFile, caller_pre: &crate::opcode::PredecodedCode, frame: &CallFrame, kind: u8, payload: usize, actual_class: &str, target_method: &str, args: CallArgs) -> Result<Option<usize>, String> {
+fn dispatch_hit<const PROFILING: bool>(vm: &mut Vm, dex: &DexFile, caller_pre: &crate::opcode::PredecodedCode, frame: &CallFrame, kind: u8, payload: usize, actual_class: &str, target_method: &str, args: CallArgs) -> Result<Option<usize>, VmError> {
     match kind {
         crate::vm::TARGET_DEX => {
             // SAFETY: payload came from kind_payload of a Dex target leaked for the process lifetime.
             let target = unsafe { &*(payload as *const crate::vm::DexTarget) };
             let crate::vm::DexTarget { dex: target_dex, code: target_code, proto: target_proto, pre: baked_pre, tiny, layout } = target;
-            if vm.profiling {
+            if PROFILING {
                 vm.profiler.dex_invocations += 1;
                 if !tiny.supported {
                     vm.profiler.tiny_reject[tiny.bucket as usize] += 1;
@@ -4231,7 +4243,7 @@ fn dispatch_hit(vm: &mut Vm, dex: &DexFile, caller_pre: &crate::opcode::Predecod
             let target_pre = unsafe { &*baked_pre.0 };
             if tiny.supported {
                 if let Some(res) = run_tiny_plan(vm, target_dex, target_code, target_pre, tiny, actual_class, target_method, target_proto, args) {
-                    if vm.profiling {
+                    if PROFILING {
                         vm.profiler.tiny_inline_hits += 1;
                     }
                     return match res {
@@ -4260,7 +4272,7 @@ fn dispatch_hit(vm: &mut Vm, dex: &DexFile, caller_pre: &crate::opcode::Predecod
         crate::vm::TARGET_DIRECT => {
             // SAFETY: payload came from kind_payload of a DirectNativeFn function pointer.
             let func: crate::native::DirectNativeFn = unsafe { std::mem::transmute(payload) };
-            if vm.profiling {
+            if PROFILING {
                 vm.profiler.native_invocations += 1;
                 vm.profiler.direct_native_invocations += 1;
             }
@@ -4283,7 +4295,7 @@ fn dispatch_hit(vm: &mut Vm, dex: &DexFile, caller_pre: &crate::opcode::Predecod
         _ => {
             // SAFETY: payload came from kind_payload of a Native target leaked for the process lifetime.
             let baked = unsafe { &*(payload as *const crate::vm::NativeBaked) };
-            if vm.profiling {
+            if PROFILING {
                 vm.profiler.generic_native_invocations += 1;
             }
             vm.update_top_pc(frame.pc);
@@ -4306,14 +4318,14 @@ fn dispatch_hit(vm: &mut Vm, dex: &DexFile, caller_pre: &crate::opcode::Predecod
 }
 
 #[inline(always)]
-fn dispatch_invoke(
+fn dispatch_invoke<const PROFILING: bool>(
     vm: &mut Vm,
     dex: &DexFile,
     frame: &mut CallFrame,
     pre: &crate::opcode::PredecodedCode,
     insn_idx: usize,
     insn: &DecodedInsn,
-) -> Result<Option<usize>, String> {
+) -> Result<Option<usize>, VmError> {
     let is_static = insn.result_kind & 4 != 0;
     let is_polymorphic = insn.result_kind & 8 != 0;
     let mut call_args_vec = Vec::new();
@@ -4323,12 +4335,12 @@ fn dispatch_invoke(
     if !is_polymorphic {
         // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
         if let Some(entry) = unsafe { pre.static_targets.get_unchecked(insn_idx) }.get().filter(|entry| entry.generation == vm.cache_tag) {
-            if vm.profiling {
+            if PROFILING {
                 vm.profiler.method_invocations += 1;
                 vm.profiler.inline_cache_hits += 1;
             }
 
-            return dispatch_hit(vm, dex, pre, frame, entry.kind, entry.payload, &entry.target_class, &entry.target_method, call_args);
+            return dispatch_hit::<PROFILING>(vm, dex, pre, frame, entry.kind, entry.payload, &entry.target_class, &entry.target_method, call_args);
         }
     } else if let Some(this_id) = call_args.get(0).filter(|id| *id != 0) {
         let receiver_word = vm.heap.receiver_word(this_id);
@@ -4339,23 +4351,23 @@ fn dispatch_invoke(
             callsite_checked = true;
             // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
             if let Some(entry) = unsafe { pre.mono_targets.get_unchecked(insn_idx) }.get().filter(|entry| entry.class_id == class_id && entry.generation == vm.cache_tag) {
-                if vm.profiling {
+                if PROFILING {
                     vm.profiler.method_invocations += 1;
                     vm.profiler.inline_cache_hits += 1;
                 }
 
-                return dispatch_hit(vm, dex, pre, frame, entry.kind, entry.payload, &entry.actual_class, &entry.target_method, call_args);
+                return dispatch_hit::<PROFILING>(vm, dex, pre, frame, entry.kind, entry.payload, &entry.actual_class, &entry.target_method, call_args);
             }
             // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
             if let Some(entry) = unsafe { pre.callsite_caches.get_unchecked(insn_idx) }.lookup(class_id, vm.cache_tag) {
                 // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
                 unsafe { pre.mono_targets.get_unchecked(insn_idx) }.store_ptr(entry);
-                if vm.profiling {
+                if PROFILING {
                     vm.profiler.method_invocations += 1;
                     vm.profiler.inline_cache_hits += 1;
                 }
 
-                return dispatch_hit(vm, dex, pre, frame, entry.kind, entry.payload, &entry.actual_class, &entry.target_method, call_args);
+                return dispatch_hit::<PROFILING>(vm, dex, pre, frame, entry.kind, entry.payload, &entry.actual_class, &entry.target_method, call_args);
             }
             if !vm.mega_cache.is_empty() {
                 let site_key = mega_site_key(pre, insn_idx);
@@ -4363,23 +4375,23 @@ fn dispatch_invoke(
                     if stored_site == site_key && entry.class_id == class_id && entry.generation == vm.cache_tag {
                         // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
                         unsafe { pre.mono_targets.get_unchecked(insn_idx) }.store_ptr(entry);
-                        if vm.profiling {
+                        if PROFILING {
                             vm.profiler.method_invocations += 1;
                             vm.profiler.inline_cache_hits += 1;
                         }
-                        return dispatch_hit(vm, dex, pre, frame, entry.kind, entry.payload, &entry.actual_class, &entry.target_method, call_args);
+                        return dispatch_hit::<PROFILING>(vm, dex, pre, frame, entry.kind, entry.payload, &entry.actual_class, &entry.target_method, call_args);
                     }
                 }
             }
         }
     }
 
-    dispatch_invoke_miss(vm, dex, frame, pre, insn_idx, insn, is_static, is_polymorphic, callsite_checked)
+    dispatch_invoke_miss::<PROFILING>(vm, dex, frame, pre, insn_idx, insn, is_static, is_polymorphic, callsite_checked)
 }
 
 #[cold]
 #[inline(never)]
-fn dispatch_invoke_miss(
+fn dispatch_invoke_miss<const PROFILING: bool>(
     vm: &mut Vm,
     dex: &DexFile,
     frame: &mut CallFrame,
@@ -4389,7 +4401,7 @@ fn dispatch_invoke_miss(
     is_static: bool,
     is_polymorphic: bool,
     callsite_checked: bool,
-) -> Result<Option<usize>, String> {
+) -> Result<Option<usize>, VmError> {
     let mut call_args_vec = Vec::new();
     let call_args = invoke_args(frame, insn, &mut call_args_vec);
 
@@ -4400,7 +4412,7 @@ fn dispatch_invoke_miss(
         .ok_or_else(|| "Missing shorty in proto".to_string())?;
 
     if is_static {
-        ensure_class_initialized(vm, target_class)?;
+        ensure_class_initialized_vm_error(vm, target_class)?;
     }
 
     if is_polymorphic && !call_args.is_empty() && call_args.get(0).unwrap_or(0) == 0 {
@@ -4448,7 +4460,7 @@ fn dispatch_invoke_miss(
             formatted
         } else {
             format!("java.lang.NullPointerException: {}\n{}", msg, vm.format_stack_trace())
-        });
+        }.into());
     }
 
     #[allow(unused_assignments)]
@@ -4508,13 +4520,13 @@ fn dispatch_invoke_miss(
     }
 
     let target_sig = dex.get_proto_signature(proto);
-    if vm.profiling {
+    if PROFILING {
         vm.profiler.method_invocations += 1;
     }
 
     // Direct path: non-polymorphic calls (Static & Direct)
     if !is_polymorphic {
-        if vm.profiling {
+        if PROFILING {
             vm.profiler.inline_cache_misses += 1;
         }
         let resolved = vm.resolve_method_target(target_class, target_class, target_method, target_sig, Some(is_static));
@@ -4548,7 +4560,7 @@ fn dispatch_invoke_miss(
             return execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: t, actual_class: target_class, target_method: target_method, args: call_args });
         }
         let trace = vm.format_stack_trace();
-        return Err(format!("java.lang.NoSuchMethodError: Method not found: {}.{}\n{}", target_class, target_method, trace));
+        return Err(format!("java.lang.NoSuchMethodError: Method not found: {}.{}\n{}", target_class, target_method, trace).into());
     }
 
     // Hit path: polymorphic calls (Virtual & Interface)
@@ -4561,15 +4573,15 @@ fn dispatch_invoke_miss(
             // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
             let cache = unsafe { pre.callsite_caches.get_unchecked(insn_idx) };
             if let Some(entry) = cache.lookup(actual_id, vm.cache_tag) {
-                if vm.profiling {
+                if PROFILING {
                     vm.profiler.inline_cache_hits += 1;
                 }
-                return dispatch_hit(vm, dex, pre, frame, entry.kind, entry.payload, actual_class, target_method, call_args);
+                return dispatch_hit::<PROFILING>(vm, dex, pre, frame, entry.kind, entry.payload, actual_class, target_method, call_args);
             }
         }
     }
 
-    if vm.profiling {
+    if PROFILING {
         vm.profiler.inline_cache_misses += 1;
     }
     let resolved = vm.resolve_method_target(actual_class, target_class, target_method, target_sig, Some(is_static));
@@ -4605,22 +4617,22 @@ fn dispatch_invoke_miss(
 
         if overflow {
             let stored = mega_store(vm, pre, insn_idx, entry);
-            return dispatch_hit(vm, dex, pre, frame, stored.kind, stored.payload, actual_class, target_method, call_args);
+            return dispatch_hit::<PROFILING>(vm, dex, pre, frame, stored.kind, stored.payload, actual_class, target_method, call_args);
         }
 
         // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
         let cache = unsafe { pre.callsite_caches.get_unchecked(insn_idx) };
         return match cache.store(entry) {
-            Ok(stored) => dispatch_hit(vm, dex, pre, frame, stored.kind, stored.payload, actual_class, target_method, call_args),
+            Ok(stored) => dispatch_hit::<PROFILING>(vm, dex, pre, frame, stored.kind, stored.payload, actual_class, target_method, call_args),
             Err(entry) => {
                 let stored = mega_store(vm, pre, insn_idx, entry);
-                dispatch_hit(vm, dex, pre, frame, stored.kind, stored.payload, actual_class, target_method, call_args)
+                dispatch_hit::<PROFILING>(vm, dex, pre, frame, stored.kind, stored.payload, actual_class, target_method, call_args)
             }
         };
     }
 
     let trace = vm.format_stack_trace();
-    Err(format!("java.lang.NoSuchMethodError: Method not found: {}.{}\n{}", actual_class, target_method, trace))
+    Err(format!("java.lang.NoSuchMethodError: Method not found: {}.{}\n{}", actual_class, target_method, trace).into())
 }
 
 fn zeroed_vec<T: Copy>(len: usize, zero: T) -> Option<Vec<T>> {
@@ -4636,7 +4648,7 @@ fn throw_pending_oom(
     frame: &mut CallFrame,
     pre: &crate::opcode::PredecodedCode,
     pc_before: usize,
-) -> Option<Result<usize, String>> {
+) -> Option<Result<usize, VmError>> {
     if !vm.pending_oom {
         return None;
     }
@@ -4663,7 +4675,7 @@ fn throw_pending_oom(
         formatted
     } else {
         "java.lang.OutOfMemoryError: Java heap space".to_string()
-    }))
+    }.into()))
 }
 
 fn new_exception_id(vm: &mut Vm, ex_desc: &str, message: &str) -> u32 {
@@ -4681,7 +4693,7 @@ fn throw_new_exception(
     pc_before: usize,
     ex_desc: &str,
     message: &str,
-) -> Result<usize, String> {
+) -> Result<usize, VmError> {
     let ex_id = new_exception_id(vm, ex_desc, message);
     vm.update_top_pc(pc_before);
     vm.caught_exception = Some(ex_id);
@@ -4698,7 +4710,7 @@ fn throw_new_exception(
         formatted
     } else {
         format!("{}: {}", ex_desc, message)
-    })
+    }.into())
 }
 
 fn find_catch_handler(

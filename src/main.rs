@@ -583,8 +583,8 @@ fn run() -> i32 {
         }
     };
 
-    let run_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<_, String> {
-        dalvikvm::interp::ensure_class_initialized(&mut vm, &target_desc)?;
+    let run_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<_, dalvikvm::vm::VmError> {
+        dalvikvm::interp::ensure_class_initialized(&mut vm, &target_desc).map_err(dalvikvm::vm::VmError::from)?;
         execute_method(&mut vm, &dex, &target_desc, "main", &proto, &code, &[args_arr_id])
     }));
     let run_result = match run_result {
@@ -600,7 +600,7 @@ fn run() -> i32 {
     };
 
     if let Err(err) = run_result {
-        if err.starts_with("Exception in thread \"main\"") {
+        if err.message().starts_with("Exception in thread \"main\"") {
             eprintln!("{}", err);
         } else {
             eprintln!("Exception in thread \"main\" {}", err);

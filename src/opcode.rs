@@ -297,19 +297,20 @@ define_opcodes! {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[repr(C)]
 pub struct DecodedInsn {
-    pub literal: i64,
-    pub index: u32,
+    pub opcode: Opcode,
+    pub length: u8,
+    pub arg_count: u8,
+    pub result_kind: u8,
 
     pub va: u16,
     pub vb: u16,
     pub vc: u16,
     pub result_reg: u16,
 
-    pub opcode: Opcode,
-    pub length: u8,
-    pub arg_count: u8,
-    pub result_kind: u8,
+    pub index: u32,
+    pub literal: i64,
 }
 
 const _: () = assert!(std::mem::size_of::<DecodedInsn>() == 24);

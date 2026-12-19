@@ -483,7 +483,7 @@ pub fn run(vm: &mut Vm, dex: &Arc<DexFile>, class: &str, method: &str, args: &[u
         let (_, name, proto) = dex.get_method(encoded.method_idx).expect("crafted method");
         if name == method {
             let code = encoded.code.as_ref().expect("crafted code");
-            return dalvikvm::interp::execute_method(vm, dex, class, method, proto, code, args);
+            return dalvikvm::interp::execute_method(vm, dex, class, method, proto, code, args).map_err(|e| e.to_string());
         }
     }
     panic!("crafted method {} not found", method);

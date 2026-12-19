@@ -1433,7 +1433,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                             &call_args,
                         ) {
                             Ok(v) => v,
-                            Err(e) => return Some(Err(e)),
+                            Err(e) => return Some(Err(e.into_message())),
                         };
 
                         let proto_ret = target_dex.get_type_name(proto.return_type_idx).map(|s| s.to_string()).unwrap_or_else(|| "V".to_string());

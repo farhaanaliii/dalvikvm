@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+- Interpreter errors are structured (`VmError`): the message and the
+  fault report travel separately, the report attaches once at the
+  innermost frame through a flag instead of a marker searched in the
+  message string, and display renders it once. A guest message that
+  happens to contain the old marker text no longer suppresses the
+  report. `DecodedInsn` lays its hot fields out first, type-check
+  cache misses outline cold, and invoke dispatch carries the
+  profiling choice as a compile-time constant.
+
 - Small methods containing integer/long division or remainder
   now run on the frameless tiny path instead of falling
   back to a full frame. Division by zero throws
