@@ -557,8 +557,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let when_ms: i64 = if ctx.args.len() >= 2 && ctx.arg(1) != 0 {
                 match ctx.vm.heap.get(ctx.arg(1)) {
                     Some(DalvikObject::Instance { fields, .. }) => {
-                        let low = fields.get("time_low").copied().unwrap_or(0) as u64;
-                        let high = fields.get("time_high").copied().unwrap_or(0) as u64;
+                        let low = fields.get(crate::vm::FIELD_TIME_LOW).copied().unwrap_or(0) as u64;
+                        let high = fields.get(crate::vm::FIELD_TIME_HIGH).copied().unwrap_or(0) as u64;
                         (low | (high << 32)) as i64
                     }
                     _ => return Some(Err("java.lang.IllegalArgumentException: not a Date".to_string())),
@@ -596,8 +596,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("time_low".to_string(), ms as u32);
-            fields.insert("time_high".to_string(), (ms >> 32) as u32);
+            fields.insert(crate::vm::FIELD_TIME_LOW.to_string(), ms as u32);
+            fields.insert(crate::vm::FIELD_TIME_HIGH.to_string(), (ms >> 32) as u32);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/Date;"),
                 fields: fields.into(),
@@ -615,14 +615,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                     fields.insert("encoded".to_string(), arg);
-                    fields.insert("name".to_string(), name_id);
+                    fields.insert(crate::vm::FIELD_NAME.to_string(), name_id);
                 }
             } else if let Some(DalvikObject::String(s)) = ctx.vm.heap.get(arg) {
                 let name = s.clone();
                 let name_id = ctx.vm.heap.alloc_string(&name);
 
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("name".to_string(), name_id);
+                    fields.insert(crate::vm::FIELD_NAME.to_string(), name_id);
                 }
             }
             Some(Ok(None))
@@ -657,12 +657,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Ok(Some(if bytes_a == bytes_b { 1 } else { 0 })));
             }
             let name_a = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("name").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0),
                 _ => 0,
             };
 
             let name_b = match ctx.vm.heap.get(other_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("name").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0),
                 _ => 0,
             };
             let sa = ctx.vm.heap.get_string(name_a).unwrap_or("");
@@ -695,7 +695,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let name_id = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("name").copied().unwrap_or(0)
+                    fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0)
                 }
                 _ => 0,
             };
@@ -1345,7 +1345,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("opmode".to_string(), opmode);
-                fields.insert("key".to_string(), key_id);
+                fields.insert(crate::vm::FIELD_KEY.to_string(), key_id);
                 fields.insert("iv".to_string(), iv_arr_id);
                 fields.insert("chain".to_string(), chain_id);
             }
@@ -1364,7 +1364,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Ok(t) => t,
                 Err(e) => return Some(Err(e)),
             };
-            let key_id = instance_field(ctx.vm, this_id, "key");
+            let key_id = instance_field(ctx.vm, this_id, crate::vm::FIELD_KEY);
             let key_bytes = extract_key_bytes(&ctx.vm.heap, key_id);
             let cipher = match AesCipher::new(&key_bytes) {
                 Ok(cipher) => cipher,
@@ -1416,7 +1416,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Ok(t) => t,
                 Err(e) => return Some(Err(e)),
             };
-            let key_id = instance_field(ctx.vm, this_id, "key");
+            let key_id = instance_field(ctx.vm, this_id, crate::vm::FIELD_KEY);
             let key_bytes = extract_key_bytes(&ctx.vm.heap, key_id);
             let cipher = match AesCipher::new(&key_bytes) {
                 Ok(cipher) => cipher,
@@ -1563,14 +1563,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let buf_id = instance_field(ctx.vm, this_id, "buffer");
             write_byte_array(ctx.vm, buf_id, &state);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("key".to_string(), key_id);
+                fields.insert(crate::vm::FIELD_KEY.to_string(), key_id);
             }
             Some(Ok(None))
         }
 
         ("javax/crypto/Mac", "update") => {
             let this_id = ctx.this();
-            if instance_field(ctx.vm, this_id, "key") == 0 {
+            if instance_field(ctx.vm, this_id, crate::vm::FIELD_KEY) == 0 {
                 return Some(Err("java.lang.IllegalStateException: Mac not initialized".to_string()));
             }
 
@@ -1616,7 +1616,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("javax/crypto/Mac", "doFinal") => {
             let this_id = ctx.this();
-            let key_id = instance_field(ctx.vm, this_id, "key");
+            let key_id = instance_field(ctx.vm, this_id, crate::vm::FIELD_KEY);
             if key_id == 0 {
                 return Some(Err("java.lang.IllegalStateException: Mac not initialized".to_string()));
             }
@@ -1720,7 +1720,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("javax/crypto/Mac", "reset") => {
             let this_id = ctx.this();
-            let key_id = instance_field(ctx.vm, this_id, "key");
+            let key_id = instance_field(ctx.vm, this_id, crate::vm::FIELD_KEY);
             let buf_id = instance_field(ctx.vm, this_id, "buffer");
 
             if key_id == 0 {
@@ -1742,7 +1742,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("javax/crypto/Mac", "clone") => {
             let this_id = ctx.this();
             let algo_id = instance_field(ctx.vm, this_id, "algorithm");
-            let key_id = instance_field(ctx.vm, this_id, "key");
+            let key_id = instance_field(ctx.vm, this_id, crate::vm::FIELD_KEY);
             let buf_id = instance_field(ctx.vm, this_id, "buffer");
             let stored = read_byte_array(ctx.vm, buf_id);
 
@@ -1754,7 +1754,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             fields.insert("algorithm".to_string(), algo_id);
             fields.insert("buffer".to_string(), cloned_buf);
             if key_id != 0 {
-                fields.insert("key".to_string(), key_id);
+                fields.insert(crate::vm::FIELD_KEY.to_string(), key_id);
             }
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljavax/crypto/Mac;"),
@@ -3001,7 +3001,7 @@ fn extract_key_bytes(heap: &crate::vm::Heap, key_id: u32) -> Vec<u8> {
             DalvikObject::Instance { fields, .. } => {
                 let bytes_id = fields.get("keyBytes")
                     .or_else(|| fields.get("encoded"))
-                    .or_else(|| fields.get("key"))
+                    .or_else(|| fields.get(crate::vm::FIELD_KEY))
                     .copied()
                     .unwrap_or(0);
                 if bytes_id != 0 {

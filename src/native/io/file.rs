@@ -316,11 +316,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("path".to_string(), path_id);
+                fields.insert(crate::vm::FIELD_PATH.to_string(), path_id);
                 fields.insert("mode".to_string(), mode_id);
-                fields.insert("pos".to_string(), 0);
+                fields.insert(crate::vm::FIELD_POS.to_string(), 0);
                 fields.insert("pos_hi".to_string(), 0);
-                fields.insert("closed".to_string(), 0);
+                fields.insert(crate::vm::FIELD_CLOSED.to_string(), 0);
             }
 
             Some(Ok(None))
@@ -341,7 +341,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/io/RandomAccessFile", "length") => {
             let this_id = ctx.this();
-            if field_u32(ctx, this_id, "closed") != 0 {
+            if field_u32(ctx, this_id, crate::vm::FIELD_CLOSED) != 0 {
                 return Some(Err("java.io.IOException: Stream closed".to_string()));
             }
 
@@ -354,7 +354,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let len = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields
-                    .get("path")
+                    .get(crate::vm::FIELD_PATH)
                     .and_then(|&pid| ctx.vm.heap.get_string(pid))
                     .and_then(|p| std::fs::metadata(p).ok())
                     .map(|m| m.len())
@@ -367,7 +367,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/io/RandomAccessFile", "seek") => {
             let this_id = ctx.this();
-            if field_u32(ctx, this_id, "closed") != 0 {
+            if field_u32(ctx, this_id, crate::vm::FIELD_CLOSED) != 0 {
                 return Some(Err("java.io.IOException: Stream closed".to_string()));
             }
 
@@ -377,7 +377,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("pos".to_string(), (pos & 0xffffffff) as u32);
+                fields.insert(crate::vm::FIELD_POS.to_string(), (pos & 0xffffffff) as u32);
                 fields.insert("pos_hi".to_string(), (pos >> 32) as u32);
             }
 
@@ -386,13 +386,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/io/RandomAccessFile", "getFilePointer") => {
             let this_id = ctx.this();
-            if field_u32(ctx, this_id, "closed") != 0 {
+            if field_u32(ctx, this_id, crate::vm::FIELD_CLOSED) != 0 {
                 return Some(Err("java.io.IOException: Stream closed".to_string()));
             }
 
             let pos = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    let low = fields.get("pos").copied().unwrap_or(0) as u64;
+                    let low = fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0) as u64;
                     let high = fields.get("pos_hi").copied().unwrap_or(0) as u64;
 
                     low | (high << 32)
@@ -406,7 +406,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/io/RandomAccessFile", "close") => {
             let this_id = ctx.this();
             ctx.vm.open_files.remove(&this_id);
-            set_field(ctx, this_id, "closed", 1);
+            set_field(ctx, this_id, crate::vm::FIELD_CLOSED, 1);
             Some(Ok(None))
         }
 
@@ -414,13 +414,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let new_len = ctx.arg_u64(1);
             let path_opt = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("path").and_then(|&pid| ctx.vm.heap.get_string(pid)).map(|s| s.to_string())
+                fields.get(crate::vm::FIELD_PATH).and_then(|&pid| ctx.vm.heap.get_string(pid)).map(|s| s.to_string())
             } else {
                 None
             };
 
             let _ = path_opt;
-            if field_u32(ctx, this_id, "closed") != 0 {
+            if field_u32(ctx, this_id, crate::vm::FIELD_CLOSED) != 0 {
                 return Some(Err("java.io.IOException: Stream closed".to_string()));
             }
 
@@ -442,7 +442,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/io/RandomAccessFile", "write") => {
             let this_id = ctx.this();
-            if field_u32(ctx, this_id, "closed") != 0 {
+            if field_u32(ctx, this_id, crate::vm::FIELD_CLOSED) != 0 {
                 return Some(Err("java.io.IOException: Stream closed".to_string()));
             }
 
@@ -452,7 +452,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.io.IOException: Bad file descriptor".to_string()));
             }
 
-            let pos = field_u32(ctx, this_id, "pos") as u64 | ((field_u32(ctx, this_id, "pos_hi") as u64) << 32);
+            let pos = field_u32(ctx, this_id, crate::vm::FIELD_POS) as u64 | ((field_u32(ctx, this_id, "pos_hi") as u64) << 32);
             if ctx.args.len() == 2 && ctx.shorty == "VI" {
                 let byte = ctx.arg(1) as u8;
                 use std::io::{Seek, Write};
@@ -465,7 +465,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     None => return Some(Err("java.io.IOException: Stream closed".to_string())),
                 }
 
-                set_field(ctx, this_id, "pos", ((pos + 1) & 0xffffffff) as u32);
+                set_field(ctx, this_id, crate::vm::FIELD_POS, ((pos + 1) & 0xffffffff) as u32);
                 set_field(ctx, this_id, "pos_hi", ((pos + 1) >> 32) as u32);
                 return Some(Ok(None));
             }
@@ -501,18 +501,18 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             let new_pos = pos + len as u64;
-            set_field(ctx, this_id, "pos", (new_pos & 0xffffffff) as u32);
+            set_field(ctx, this_id, crate::vm::FIELD_POS, (new_pos & 0xffffffff) as u32);
             set_field(ctx, this_id, "pos_hi", (new_pos >> 32) as u32);
             Some(Ok(None))
         }
 
         ("java/io/RandomAccessFile", "read") => {
             let this_id = ctx.this();
-            if field_u32(ctx, this_id, "closed") != 0 {
+            if field_u32(ctx, this_id, crate::vm::FIELD_CLOSED) != 0 {
                 return Some(Err("java.io.IOException: Stream closed".to_string()));
             }
 
-            let pos = field_u32(ctx, this_id, "pos") as u64 | ((field_u32(ctx, this_id, "pos_hi") as u64) << 32);
+            let pos = field_u32(ctx, this_id, crate::vm::FIELD_POS) as u64 | ((field_u32(ctx, this_id, "pos_hi") as u64) << 32);
 
             use std::io::{Read, Seek};
             if ctx.shorty == "I" {
@@ -529,7 +529,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     return Some(Ok(Some(0xffffffff)));
                 }
 
-                set_field(ctx, this_id, "pos", ((pos + 1) & 0xffffffff) as u32);
+                set_field(ctx, this_id, crate::vm::FIELD_POS, ((pos + 1) & 0xffffffff) as u32);
                 set_field(ctx, this_id, "pos_hi", ((pos + 1) >> 32) as u32);
                 return Some(Ok(Some(buf[0] as u64)));
             }
@@ -573,7 +573,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             let new_pos = pos + n as u64;
-            set_field(ctx, this_id, "pos", (new_pos & 0xffffffff) as u32);
+            set_field(ctx, this_id, crate::vm::FIELD_POS, (new_pos & 0xffffffff) as u32);
             set_field(ctx, this_id, "pos_hi", (new_pos >> 32) as u32);
             Some(Ok(Some(n as u64)))
         }
@@ -615,10 +615,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 });
 
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("buf".to_string(), arr_id);
-                    fields.insert("pos".to_string(), 0);
-                    fields.insert("count".to_string(), len as u32);
-                    fields.insert("closed".to_string(), 0);
+                    fields.insert(crate::vm::FIELD_BUF.to_string(), arr_id);
+                    fields.insert(crate::vm::FIELD_POS.to_string(), 0);
+                    fields.insert(crate::vm::FIELD_COUNT.to_string(), len as u32);
+                    fields.insert(crate::vm::FIELD_CLOSED.to_string(), 0);
                 }
             } else {
                 return Some(Err(format!("java.io.FileNotFoundException: {}", path_str)));
@@ -655,9 +655,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("path".to_string(), path_id);
+                fields.insert(crate::vm::FIELD_PATH.to_string(), path_id);
                 fields.insert("append".to_string(), if append { 1 } else { 0 });
-                fields.insert("closed".to_string(), 0);
+                fields.insert(crate::vm::FIELD_CLOSED.to_string(), 0);
             }
 
             Some(Ok(None))
@@ -665,7 +665,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/io/FileOutputStream", "write") => {
             let this_id = ctx.this();
-            if field_u32(ctx, this_id, "closed") != 0 {
+            if field_u32(ctx, this_id, crate::vm::FIELD_CLOSED) != 0 {
                 return Some(Err("java.io.IOException: Stream closed".to_string()));
             }
 
@@ -688,13 +688,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/io/FileOutputStream", "close") => {
             let this_id = ctx.this();
-            set_field(ctx, this_id, "closed", 1);
+            set_field(ctx, this_id, crate::vm::FIELD_CLOSED, 1);
             Some(Ok(None))
         }
 
         ("java/io/FileOutputStream", "flush") => {
             let this_id = ctx.this();
-            if field_u32(ctx, this_id, "closed") != 0 {
+            if field_u32(ctx, this_id, crate::vm::FIELD_CLOSED) != 0 {
                 return Some(Err("java.io.IOException: Stream closed".to_string()));
             }
 
@@ -728,7 +728,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let path_id = ctx.vm.heap.alloc_string(&path_str);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("path".to_string(), path_id);
+                fields.insert(crate::vm::FIELD_PATH.to_string(), path_id);
             }
 
             Some(Ok(None))
@@ -817,7 +817,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let id = ctx.vm.heap.alloc_string(&resolved);
             if ctx.method == "getAbsoluteFile" {
                 let mut f = crate::hash::InternalMap::default();
-                f.insert("path".to_string(), id);
+                f.insert(crate::vm::FIELD_PATH.to_string(), id);
                 let f_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: crate::vm::intern_class_name("Ljava/io/File;"),
                     fields: f.into(),
@@ -837,7 +837,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             if ctx.method == "getCanonicalFile" {
                 let mut f = crate::hash::InternalMap::default();
-                f.insert("path".to_string(), id);
+                f.insert(crate::vm::FIELD_PATH.to_string(), id);
                 let f_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: crate::vm::intern_class_name("Ljava/io/File;"),
                     fields: f.into(),
@@ -872,7 +872,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 let id = ctx.vm.heap.alloc_string(parent);
                 let mut f = crate::hash::InternalMap::default();
-                f.insert("path".to_string(), id);
+                f.insert(crate::vm::FIELD_PATH.to_string(), id);
 
                 let f_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: crate::vm::intern_class_name("Ljava/io/File;"),
@@ -943,7 +943,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     let pid = ctx.vm.heap.alloc_string(&p);
                     let mut f = crate::hash::InternalMap::default();
 
-                    f.insert("path".to_string(), pid);
+                    f.insert(crate::vm::FIELD_PATH.to_string(), pid);
                     let fid = ctx.vm.heap.alloc(DalvikObject::Instance {
                         class_name: crate::vm::intern_class_name("Ljava/io/File;"),
                         fields: f.into(),
@@ -989,7 +989,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let path_id = ctx.vm.heap.alloc_string(&path);
             let mut f = crate::hash::InternalMap::default();
 
-            f.insert("path".to_string(), path_id);
+            f.insert(crate::vm::FIELD_PATH.to_string(), path_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/nio/file/Path;"),
                 fields: f.into(),
@@ -1071,7 +1071,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let path_str_id = ctx.vm.heap.alloc_string(&path_str);
             let mut fields = crate::hash::InternalMap::default();
 
-            fields.insert("path".to_string(), path_str_id);
+            fields.insert(crate::vm::FIELD_PATH.to_string(), path_str_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/io/File;"),
                 fields: fields.into(),

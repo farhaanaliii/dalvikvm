@@ -36,11 +36,11 @@ fn field_info(vm: &Vm, field_id: u32) -> (String, String, String, u32) {
     match vm.heap.get(field_id) {
         Some(DalvikObject::Instance { fields, .. }) => {
             let name = fields
-                .get("name")
+                .get(crate::vm::FIELD_NAME)
                 .and_then(|&id| vm.heap.get_string(id))
                 .unwrap_or("")
                 .to_string();
-            let dclass_id = fields.get("declaringClass").copied().unwrap_or(0);
+            let dclass_id = fields.get(crate::vm::FIELD_DECLARING_CLASS).copied().unwrap_or(0);
             let dclass = match vm.heap.get(dclass_id) {
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => String::new(),
@@ -203,7 +203,7 @@ fn unbox_args(vm: &Vm, param_descs: &[String], args: &[u32]) -> Result<Vec<u32>,
                     _ => return Err("java.lang.IllegalArgumentException".to_string()),
                 };
 
-                (from, fields.get("value").copied().unwrap_or(0), fields.get("value_high").copied().unwrap_or(0))
+                (from, fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0), fields.get(crate::vm::FIELD_VALUE_HIGH).copied().unwrap_or(0))
             }
 
             _ => return Err("java.lang.IllegalArgumentException".to_string()),
@@ -295,10 +295,10 @@ fn box_result(vm: &mut Vm, ret_desc: &str, raw: u64) -> u64 {
     };
 
     let mut f = crate::hash::InternalMap::default();
-    f.insert("value".to_string(), low);
+    f.insert(crate::vm::FIELD_VALUE.to_string(), low);
 
     if ret_desc == "J" || ret_desc == "D" {
-        f.insert("value_high".to_string(), (raw >> 32) as u32);
+        f.insert(crate::vm::FIELD_VALUE_HIGH.to_string(), (raw >> 32) as u32);
     }
 
     let boxed = vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name(&class_name), fields: f.into() });
@@ -653,9 +653,9 @@ fn box_field_value(vm: &mut Vm, type_desc: &str, low: u32, high: u32) -> u64 {
     };
 
     let mut f = crate::hash::InternalMap::default();
-    f.insert("value".to_string(), value);
+    f.insert(crate::vm::FIELD_VALUE.to_string(), value);
     if wide {
-        f.insert("value_high".to_string(), high);
+        f.insert(crate::vm::FIELD_VALUE_HIGH.to_string(), high);
     }
 
     vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name(class_name), fields: f.into() }) as u64
@@ -821,8 +821,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     let from = wrapper_prim(ctx.vm, val).unwrap_or(target);
                     let (low, high) = match ctx.vm.heap.get(val) {
                         Some(DalvikObject::Instance { fields, .. }) => (
-                            fields.get("value").copied().unwrap_or(0),
-                            fields.get("value_high").copied().unwrap_or(0),
+                            fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0),
+                            fields.get(crate::vm::FIELD_VALUE_HIGH).copied().unwrap_or(0),
                         ),
 
                         _ => (0, 0),
@@ -857,7 +857,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/lang/reflect/Field", "getName") => {
             let this_id = ctx.this();
             let nid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("name").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0),
                 _ => 0,
             };
 
@@ -889,7 +889,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/lang/reflect/Field", "getDeclaringClass") => {
             let this_id = ctx.this();
             let cid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("declaringClass").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_DECLARING_CLASS).copied().unwrap_or(0),
                 _ => 0,
             };
 
@@ -1018,12 +1018,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     | "Ljava/lang/Character;"
                     | "Ljava/lang/Integer;"
                     | "Ljava/lang/Float;" => {
-                        (fields.get("value").copied().unwrap_or(0), 0, false)
+                        (fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0), 0, false)
                     }
 
                     "Ljava/lang/Long;" | "Ljava/lang/Double;" => {
-                        let l = fields.get("value").copied().unwrap_or(0);
-                        let h = fields.get("value_high").copied().unwrap_or(0);
+                        let l = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0);
+                        let h = fields.get(crate::vm::FIELD_VALUE_HIGH).copied().unwrap_or(0);
 
                         (l, h, true)
                     }
@@ -1102,7 +1102,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let dclass_id = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("declaringClass").copied().unwrap_or(0)
+                    fields.get(crate::vm::FIELD_DECLARING_CLASS).copied().unwrap_or(0)
                 }
                 _ => 0,
             };
@@ -1120,7 +1120,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let cid = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("declaringClass").copied().unwrap_or(0)
+                    fields.get(crate::vm::FIELD_DECLARING_CLASS).copied().unwrap_or(0)
                 }
                 _ => 0,
             };
@@ -1164,7 +1164,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let args_arr_id = ctx.arg(1);
             let declaring_class_id = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("declaringClass").copied().unwrap_or(0)
+                    fields.get(crate::vm::FIELD_DECLARING_CLASS).copied().unwrap_or(0)
                 }
                 _ => 0,
             };
@@ -1244,7 +1244,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let nid = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("name").copied().unwrap_or(0)
+                    fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0)
                 }
                 _ => 0,
             };
@@ -1322,11 +1322,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let (method_name, declaring_class_id, method_mods) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     let mname = fields
-                        .get("name")
+                        .get(crate::vm::FIELD_NAME)
                         .and_then(|&id| ctx.vm.heap.get_string(id))
                         .unwrap_or("")
                         .to_string();
-                    let dclass = fields.get("declaringClass").copied().unwrap_or(0);
+                    let dclass = fields.get(crate::vm::FIELD_DECLARING_CLASS).copied().unwrap_or(0);
                     let mods = fields.get("modifiers").copied().unwrap_or(0);
 
                     (mname, dclass, mods)

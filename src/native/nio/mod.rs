@@ -7,7 +7,7 @@ use super::context::NativeContext;
 fn alloc_path(vm: &mut crate::vm::Vm, path_str: &str) -> u32 {
     let path_id = vm.heap.alloc_string(path_str);
     let mut fields = crate::hash::InternalMap::default();
-    fields.insert("path".to_string(), path_id);
+    fields.insert(crate::vm::FIELD_PATH.to_string(), path_id);
     vm.heap.alloc(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name("Ljava/nio/file/Path;"),
         fields: fields.into(),
@@ -84,7 +84,7 @@ fn element_text(vm: &crate::vm::Vm, id: u32) -> String {
 
     if let Some(DalvikObject::Instance { class_name, fields }) = vm.heap.get(id) {
         if class_name.contains("StringBuilder") || class_name.contains("StringBuffer") {
-            if let Some(&vid) = fields.get("value") {
+            if let Some(&vid) = fields.get(crate::vm::FIELD_VALUE) {
                 if let Some(s) = vm.heap.get_string(vid) {
                     return s.to_string();
                 }
@@ -101,7 +101,7 @@ fn charset_name_of(vm: &crate::vm::Vm, id: u32) -> String {
     }
 
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(id) {
-        if let Some(&name_id) = fields.get("name") {
+        if let Some(&name_id) = fields.get(crate::vm::FIELD_NAME) {
             if let Some(s) = vm.heap.get_string(name_id) {
                 return s.to_string();
             }
@@ -527,7 +527,7 @@ fn option_names(ctx: &NativeContext, arg_index: usize) -> Result<Vec<String>, St
             }
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(oid) {
-                if let Some(&name_id) = fields.get("name") {
+                if let Some(&name_id) = fields.get(crate::vm::FIELD_NAME) {
                     if let Some(name) = ctx.vm.heap.get_string(name_id) {
                         names.push(name.to_string());
                         continue;
@@ -543,7 +543,7 @@ fn option_names(ctx: &NativeContext, arg_index: usize) -> Result<Vec<String>, St
 
     if let Some(DalvikObject::Instance { class_name, fields }) = ctx.vm.heap.get(options_id) {
         if class_name.contains("Option") {
-            if let Some(&name_id) = fields.get("name") {
+            if let Some(&name_id) = fields.get(crate::vm::FIELD_NAME) {
                 if let Some(name) = ctx.vm.heap.get_string(name_id) {
                     return Ok(vec![name.to_string()]);
                 }
@@ -611,7 +611,7 @@ fn option_named(ctx: &NativeContext, name: &str) -> bool {
         if let Some(DalvikObject::Array { data: ArrayData::Object(ids), .. }) = ctx.vm.heap.get(a) {
             return ids.iter().any(|&oid| {
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(oid) {
-                    if let Some(&name_id) = fields.get("name") {
+                    if let Some(&name_id) = fields.get(crate::vm::FIELD_NAME) {
                         return ctx.vm.heap.get_string(name_id).is_some_and(|found| found.replace('_', "") == name.replace('_', ""));
                     }
                 }
@@ -997,8 +997,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
                 let is_le = match ctx.vm.heap.get(order_id) {
                     Some(DalvikObject::Instance { fields, .. }) => {
-                        let by_name = fields.get("name").and_then(|&name_id| ctx.vm.heap.get_string(name_id)) == Some("LITTLE_ENDIAN");
-                        by_name || fields.get("ordinal").copied().unwrap_or(0) == 1
+                        let by_name = fields.get(crate::vm::FIELD_NAME).and_then(|&name_id| ctx.vm.heap.get_string(name_id)) == Some("LITTLE_ENDIAN");
+                        by_name || fields.get(crate::vm::FIELD_ORDINAL).copied().unwrap_or(0) == 1
                     }
                     _ => false,
                 };
@@ -1018,8 +1018,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
                 let name_id = ctx.vm.heap.alloc_string(ord_field);
                 let mut fields = crate::hash::InternalMap::default();
-                fields.insert("name".to_string(), name_id);
-                fields.insert("ordinal".to_string(), if is_le { 1 } else { 0 });
+                fields.insert(crate::vm::FIELD_NAME.to_string(), name_id);
+                fields.insert(crate::vm::FIELD_ORDINAL.to_string(), if is_le { 1 } else { 0 });
                 let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: crate::vm::intern_class_name("Ljava/nio/ByteOrder;"),
                     fields: fields.into(),
@@ -1389,7 +1389,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => 0,
             };
 
-            if buffer_field(ctx, this_id, "closed") != 0 || buffer_field(ctx, raf_id, "closed") != 0 {
+            if buffer_field(ctx, this_id, crate::vm::FIELD_CLOSED) != 0 || buffer_field(ctx, raf_id, crate::vm::FIELD_CLOSED) != 0 {
                 return Some(Err("java.nio.channels.ClosedChannelException".to_string()));
             }
 
@@ -1400,7 +1400,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
 
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(raf_id) {
-                    fields.insert("pos".to_string(), (pos & 0xffffffff) as u32);
+                    fields.insert(crate::vm::FIELD_POS.to_string(), (pos & 0xffffffff) as u32);
                     fields.insert("pos_hi".to_string(), (pos >> 32) as u32);
                 }
 
@@ -1408,7 +1408,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else {
                 let pos = match ctx.vm.heap.get(raf_id) {
                     Some(DalvikObject::Instance { fields, .. }) => {
-                        let low = fields.get("pos").copied().unwrap_or(0) as u64;
+                        let low = fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0) as u64;
                         let high = fields.get("pos_hi").copied().unwrap_or(0) as u64;
 
                         low | (high << 32)
@@ -1424,7 +1424,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let raf_id = buffer_field(ctx, this_id, "raf");
 
-            if buffer_field(ctx, this_id, "closed") != 0 || buffer_field(ctx, raf_id, "closed") != 0 {
+            if buffer_field(ctx, this_id, crate::vm::FIELD_CLOSED) != 0 || buffer_field(ctx, raf_id, crate::vm::FIELD_CLOSED) != 0 {
                 return Some(Err("java.nio.channels.ClosedChannelException".to_string()));
             }
 
@@ -1470,13 +1470,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             let raf_id = buffer_field(ctx, this_id, "raf");
-            if buffer_field(ctx, this_id, "closed") != 0 || buffer_field(ctx, raf_id, "closed") != 0 {
+            if buffer_field(ctx, this_id, crate::vm::FIELD_CLOSED) != 0 || buffer_field(ctx, raf_id, crate::vm::FIELD_CLOSED) != 0 {
                 return Some(Err("java.nio.channels.ClosedChannelException".to_string()));
             }
 
             let channel_position = match ctx.vm.heap.get(raf_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    let low = fields.get("pos").copied().unwrap_or(0) as u64;
+                    let low = fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0) as u64;
                     let high = fields.get("pos_hi").copied().unwrap_or(0) as u64;
                     low | (high << 32)
                 }
@@ -1520,7 +1520,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 if !positional {
                     let new_position = channel_position + count as u64;
                     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(raf_id) {
-                        fields.insert("pos".to_string(), (new_position & 0xffffffff) as u32);
+                        fields.insert(crate::vm::FIELD_POS.to_string(), (new_position & 0xffffffff) as u32);
                         fields.insert("pos_hi".to_string(), (new_position >> 32) as u32);
                     }
                 }
@@ -1544,7 +1544,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 if !positional {
                     let new_position = channel_position + remaining as u64;
                     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(raf_id) {
-                        fields.insert("pos".to_string(), (new_position & 0xffffffff) as u32);
+                        fields.insert(crate::vm::FIELD_POS.to_string(), (new_position & 0xffffffff) as u32);
                         fields.insert("pos_hi".to_string(), (new_position >> 32) as u32);
                     }
                 }
@@ -1562,11 +1562,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             ctx.vm.open_files.remove(&raf_id);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("closed".to_string(), 1);
+                fields.insert(crate::vm::FIELD_CLOSED.to_string(), 1);
             }
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(raf_id) {
-                fields.insert("closed".to_string(), 1);
+                fields.insert(crate::vm::FIELD_CLOSED.to_string(), 1);
             }
 
             Some(Ok(None))
@@ -1643,10 +1643,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let name = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields
-                    .get("name")
+                    .get(crate::vm::FIELD_NAME)
                     .and_then(|&name_id| ctx.vm.heap.get_string(name_id))
                     .map(|name| name.to_string())
-                    .unwrap_or_else(|| if fields.get("ordinal").copied().unwrap_or(0) == 1 { "LITTLE_ENDIAN".to_string() } else { "BIG_ENDIAN".to_string() }),
+                    .unwrap_or_else(|| if fields.get(crate::vm::FIELD_ORDINAL).copied().unwrap_or(0) == 1 { "LITTLE_ENDIAN".to_string() } else { "BIG_ENDIAN".to_string() }),
                 _ => "BIG_ENDIAN".to_string(),
             };
 
@@ -1668,7 +1668,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let path_id = ctx.vm.heap.alloc_string(&p);
             let mut fields = crate::hash::InternalMap::default();
 
-            fields.insert("path".to_string(), path_id);
+            fields.insert(crate::vm::FIELD_PATH.to_string(), path_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/io/File;"),
                 fields: fields.into(),
@@ -1933,9 +1933,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             });
 
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("buf".to_string(), arr_id);
-            fields.insert("pos".to_string(), 0);
-            fields.insert("count".to_string(), bytes.len() as u32);
+            fields.insert(crate::vm::FIELD_BUF.to_string(), arr_id);
+            fields.insert(crate::vm::FIELD_POS.to_string(), 0);
+            fields.insert(crate::vm::FIELD_COUNT.to_string(), bytes.len() as u32);
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/io/ByteArrayInputStream;"),
@@ -1986,7 +1986,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let path_str_id = ctx.vm.heap.alloc_string(&p);
             let charset_id = ctx.vm.heap.alloc_string(&charset_name);
             let mut writer_fields = crate::hash::InternalMap::default();
-            writer_fields.insert("path".to_string(), path_str_id);
+            writer_fields.insert(crate::vm::FIELD_PATH.to_string(), path_str_id);
             writer_fields.insert("charset".to_string(), charset_id);
             let writer_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/io/FileWriter;"),
@@ -1994,7 +1994,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             });
 
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("out".to_string(), writer_id);
+            fields.insert(crate::vm::FIELD_OUT.to_string(), writer_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/io/BufferedWriter;"),
                 fields: fields.into(),
@@ -2029,16 +2029,16 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let text_id = ctx.vm.heap.alloc_string(&text);
             let mut reader_fields = crate::hash::InternalMap::default();
             reader_fields.insert("str".to_string(), text_id);
-            reader_fields.insert("pos".to_string(), 0);
-            reader_fields.insert("closed".to_string(), 0);
+            reader_fields.insert(crate::vm::FIELD_POS.to_string(), 0);
+            reader_fields.insert(crate::vm::FIELD_CLOSED.to_string(), 0);
             let reader_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/io/StringReader;"),
                 fields: reader_fields.into(),
             });
 
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("in".to_string(), reader_id);
-            fields.insert("pos".to_string(), 0);
+            fields.insert(crate::vm::FIELD_IN.to_string(), reader_id);
+            fields.insert(crate::vm::FIELD_POS.to_string(), 0);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/io/BufferedReader;"),
                 fields: fields.into(),
@@ -2347,7 +2347,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             for ep in entry_paths {
                 let str_id = ctx.vm.heap.alloc_string(&ep);
                 let mut fields = crate::hash::InternalMap::default();
-                fields.insert("path".to_string(), str_id);
+                fields.insert(crate::vm::FIELD_PATH.to_string(), str_id);
 
                 let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: crate::vm::intern_class_name("Ljava/nio/file/Path;"),
@@ -2407,9 +2407,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let str_id = ctx.vm.heap.alloc_string(&path_str);
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("path".to_string(), str_id);
+            fields.insert(crate::vm::FIELD_PATH.to_string(), str_id);
             fields.insert("append".to_string(), if append { 1 } else { 0 });
-            fields.insert("closed".to_string(), 0);
+            fields.insert(crate::vm::FIELD_CLOSED.to_string(), 0);
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/io/FileOutputStream;"),
@@ -2661,7 +2661,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let name_id = ctx.vm.heap.alloc_string(&cs_name);
             let mut f = crate::hash::InternalMap::default();
-            f.insert("name".to_string(), name_id);
+            f.insert(crate::vm::FIELD_NAME.to_string(), name_id);
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/nio/charset/Charset;"),
@@ -2696,7 +2696,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let canonical_id = ctx.vm.heap.alloc_string(canonical);
             let mut f = crate::hash::InternalMap::default();
-            f.insert("name".to_string(), canonical_id);
+            f.insert(crate::vm::FIELD_NAME.to_string(), canonical_id);
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/nio/charset/Charset;"),
@@ -2709,7 +2709,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/nio/charset/Charset", "name") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let name_id = fields.get("name").copied().unwrap_or(0);
+                let name_id = fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0);
                 return Some(Ok(Some(name_id as u64)));
             }
 
@@ -2821,7 +2821,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let charset_name = charset_name_of(ctx.vm, this_id);
             let name_id = ctx.vm.heap.alloc_string(&charset_name);
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("name".to_string(), name_id);
+            fields.insert(crate::vm::FIELD_NAME.to_string(), name_id);
             fields.insert("charset".to_string(), this_id);
             let class_name = if ctx.method == "newDecoder" {
                 "Ljava/nio/charset/CharsetDecoder;"

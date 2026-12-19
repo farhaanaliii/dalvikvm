@@ -36,8 +36,8 @@ fn classify_format_arg(vm: &mut crate::vm::Vm, oid: u32) -> FmtArg {
         return FmtArg::Text(s.to_string(), oid);
     }
     if let Some(DalvikObject::Instance { class_name, fields }) = vm.heap.get(oid).cloned() {
-        let value = fields.get("value").copied().unwrap_or(0);
-        let value_high = fields.get("value_high").copied().unwrap_or(0);
+        let value = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0);
+        let value_high = fields.get(crate::vm::FIELD_VALUE_HIGH).copied().unwrap_or(0);
 
         return match clean_class_name(&class_name) {
             "java/lang/Integer" => FmtArg::Int(value as i32 as i64, 32),
@@ -707,7 +707,7 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
 
 fn builder_string(ctx: &NativeContext, this_id: u32) -> String {
     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-        if let Some(&str_id) = fields.get("value") {
+        if let Some(&str_id) = fields.get(crate::vm::FIELD_VALUE) {
             return ctx.vm.heap.get_string(str_id).unwrap_or("").to_string();
         }
     }
@@ -727,8 +727,8 @@ fn set_builder_string_owned(ctx: &mut NativeContext, this_id: u32, s: String) {
     ctx.vm.attach_layout(this_id);
 
     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-        fields.remove_extra("value");
-        fields.insert("value".to_string(), str_id);
+        fields.remove_extra(crate::vm::FIELD_VALUE);
+        fields.insert(crate::vm::FIELD_VALUE.to_string(), str_id);
     }
 }
 
@@ -812,7 +812,7 @@ fn char_sequence_units(ctx: &mut NativeContext, obj_id: u32) -> Vec<u16> {
     }
 
     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(obj_id) {
-        if fields.contains_key("value") {
+        if fields.contains_key(crate::vm::FIELD_VALUE) {
             return builder_string(ctx, obj_id).encode_utf16().collect();
         }
     }
@@ -986,7 +986,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             let value_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0),
                 _ => 0,
             };
 
@@ -1436,7 +1436,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 match ctx.vm.heap.get(arg1) {
                     Some(DalvikObject::String(s)) => s.clone(),
                     Some(DalvikObject::Instance { class_name, fields }) if &**class_name == "Ljava/lang/String;" => {
-                        fields.get("value").and_then(|&vid| ctx.vm.heap.get_string(vid)).unwrap_or("").to_string()
+                        fields.get(crate::vm::FIELD_VALUE).and_then(|&vid| ctx.vm.heap.get_string(vid)).unwrap_or("").to_string()
                     }
 
                     Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
@@ -1530,7 +1530,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let str_id = ctx.vm.heap.alloc_string_owned(init_str);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("value".to_string(), str_id);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), str_id);
             }
 
             Some(ctx.ok_void())
@@ -1676,7 +1676,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
                 if let Some(DalvikObject::Instance { class_name, fields }) = ctx.vm.heap.get(obj_id) {
                     if &**class_name == "Ljava/lang/String;" {
-                        if let Some(&vid) = fields.get("value") {
+                        if let Some(&vid) = fields.get(crate::vm::FIELD_VALUE) {
                             return Some(ctx.ok_val(vid as u64));
                         }
                     }
@@ -2575,17 +2575,17 @@ pub(crate) fn set_builder_value(vm: &mut Vm, this_id: u32, new_str_id: u32) {
         _ => None,
     };
 
-    let slot = class_name.and_then(|c| vm.get_or_compute_field_slot(&c, "value"));
+    let slot = class_name.and_then(|c| vm.get_or_compute_field_slot(&c, crate::vm::FIELD_VALUE));
 
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-        fields.remove_extra("value");
+        fields.remove_extra(crate::vm::FIELD_VALUE);
     }
 
     match slot {
         Some(s) => vm.heap.set_slot(this_id, s as usize, new_str_id),
         None => {
             if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-                fields.insert("value".to_string(), new_str_id);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), new_str_id);
             }
         }
     }

@@ -665,7 +665,7 @@ fn store_url_fields(vm: &mut Vm, this_id: u32, parsed: &ParsedUrl) {
         fields.insert("authority".to_string(), authority_id);
         fields.insert("host".to_string(), host_id);
         fields.insert("port".to_string(), parsed.port as u32);
-        fields.insert("path".to_string(), path_id);
+        fields.insert(crate::vm::FIELD_PATH.to_string(), path_id);
         fields.insert("query".to_string(), q_id);
         fields.insert("ref".to_string(), ref_id);
     }
@@ -694,7 +694,7 @@ fn url_fields(vm: &Vm, url_id: u32) -> Option<ParsedUrl> {
         authority: vm.heap.get_string(authority_id).map(|s| s.to_string()),
         host: string_field(vm, url_id, "host").unwrap_or_default(),
         port: instance.get("port").copied().unwrap_or(u32::MAX) as i32,
-        path: string_field(vm, url_id, "path").unwrap_or_default(),
+        path: string_field(vm, url_id, crate::vm::FIELD_PATH).unwrap_or_default(),
         query: vm.heap.get_string(query_id).map(|s| s.to_string()),
         ref_part: vm.heap.get_string(ref_id).map(|s| s.to_string()),
     })
@@ -927,9 +927,9 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
         });
 
         let mut stream_fields = crate::hash::InternalMap::default();
-        stream_fields.insert("buf".to_string(), arr_id);
-        stream_fields.insert("pos".to_string(), 0);
-        stream_fields.insert("count".to_string(), len as u32);
+        stream_fields.insert(crate::vm::FIELD_BUF.to_string(), arr_id);
+        stream_fields.insert(crate::vm::FIELD_POS.to_string(), 0);
+        stream_fields.insert(crate::vm::FIELD_COUNT.to_string(), len as u32);
 
         let in_id = vm.heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/io/ByteArrayInputStream;"),
@@ -1072,8 +1072,8 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
         let body_bytes = if do_output && out_stream_id != 0 {
             match vm.heap.get(out_stream_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    let buf_id = fields.get("buf").copied().unwrap_or(0);
-                    let count = fields.get("count").copied().unwrap_or(0) as usize;
+                    let buf_id = fields.get(crate::vm::FIELD_BUF).copied().unwrap_or(0);
+                    let count = fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(0) as usize;
 
                     match vm.heap.get(buf_id) {
                         Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
@@ -1160,9 +1160,9 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
         });
 
         let mut strm_fields = crate::hash::InternalMap::default();
-        strm_fields.insert("buf".to_string(), body_arr);
-        strm_fields.insert("pos".to_string(), 0);
-        strm_fields.insert("count".to_string(), body_len as u32);
+        strm_fields.insert(crate::vm::FIELD_BUF.to_string(), body_arr);
+        strm_fields.insert(crate::vm::FIELD_POS.to_string(), 0);
+        strm_fields.insert(crate::vm::FIELD_COUNT.to_string(), body_len as u32);
 
         let in_id = vm.heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/io/ByteArrayInputStream;"),
@@ -1340,7 +1340,7 @@ fn bind_server_socket(vm: &mut Vm, this_id: u32, ip: IpAddr, port: u16, backlog:
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
         fields.insert("handle".to_string(), handle);
         fields.insert("bound".to_string(), 1);
-        fields.insert("closed".to_string(), 0);
+        fields.insert(crate::vm::FIELD_CLOSED.to_string(), 0);
         fields.insert("port".to_string(), local.port() as u32);
         fields.insert("bindIp".to_string(), bind_ip_id);
         if fields.get("soTimeout").is_none() {
@@ -1786,7 +1786,7 @@ fn charset_name_arg(ctx: &NativeContext, idx: usize) -> Result<TextCharset, Stri
         return parse_charset(name);
     }
 
-    let name_id = field_u32(ctx.vm, id, "name");
+    let name_id = field_u32(ctx.vm, id, crate::vm::FIELD_NAME);
     match ctx.vm.heap.get_string(name_id) {
         Some(name) => parse_charset(name),
         None => Err("java.lang.NullPointerException".to_string()),
@@ -1908,7 +1908,7 @@ fn is_ip_literal(host: &str) -> bool {
 }
 
 fn socket_closed(vm: &Vm, this_id: u32) -> bool {
-    if field_u32(vm, this_id, "closed") != 0 {
+    if field_u32(vm, this_id, crate::vm::FIELD_CLOSED) != 0 {
         return true;
     }
 
@@ -1918,7 +1918,7 @@ fn socket_closed(vm: &Vm, this_id: u32) -> bool {
 }
 
 fn server_socket_closed(vm: &Vm, this_id: u32) -> bool {
-    if field_u32(vm, this_id, "closed") != 0 {
+    if field_u32(vm, this_id, crate::vm::FIELD_CLOSED) != 0 {
         return true;
     }
 
@@ -1968,7 +1968,7 @@ fn store_connected_socket(vm: &mut Vm, this_id: u32, stream: TcpStream, remote_p
         fields.insert("handle".to_string(), handle);
         fields.insert("connected".to_string(), 1);
         fields.insert("bound".to_string(), 1);
-        fields.insert("closed".to_string(), 0);
+        fields.insert(crate::vm::FIELD_CLOSED.to_string(), 0);
         fields.insert("port".to_string(), remote_port as u32);
         fields.insert("localPort".to_string(), local_port as u32);
         fields.insert("localIp".to_string(), local_ip_id);
@@ -1983,13 +1983,13 @@ fn close_socket_object(vm: &mut Vm, this_id: u32) {
     let input_id = field_u32(vm, this_id, "inputStream");
     let output_id = field_u32(vm, this_id, "outputStream");
     close_socket_handle_for(vm, handle);
-    set_field(vm, this_id, "closed", 1);
+    set_field(vm, this_id, crate::vm::FIELD_CLOSED, 1);
     if input_id != 0 {
-        set_field(vm, input_id, "closed", 1);
+        set_field(vm, input_id, crate::vm::FIELD_CLOSED, 1);
     }
 
     if output_id != 0 {
-        set_field(vm, output_id, "closed", 1);
+        set_field(vm, output_id, crate::vm::FIELD_CLOSED, 1);
     }
 }
 
@@ -2855,7 +2855,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/net/URL", "getPath") => {
             let this_id = ctx.this();
             let pid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("path").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_PATH).copied().unwrap_or(0),
                 _ => 0,
             };
 
@@ -2866,7 +2866,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let (path, q) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    let pid = fields.get("path").copied().unwrap_or(0);
+                    let pid = fields.get(crate::vm::FIELD_PATH).copied().unwrap_or(0);
                     let qid = fields.get("query").copied().unwrap_or(0);
 
                     (
@@ -3641,7 +3641,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             } else if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("handle".to_string(), 0);
                 fields.insert("bound".to_string(), 0);
-                fields.insert("closed".to_string(), 0);
+                fields.insert(crate::vm::FIELD_CLOSED.to_string(), 0);
                 fields.insert("port".to_string(), 0);
                 fields.insert("soTimeout".to_string(), 0);
             }
@@ -3713,7 +3713,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let vm_ref = &*ctx.vm;
             let (stream, remote_addr) = match accept_with_timeout(&listener, so_timeout, || {
                 match vm_ref.heap.get(this_id) {
-                    Some(DalvikObject::Instance { fields, .. }) => fields.get("closed").copied().unwrap_or(0) != 0,
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_CLOSED).copied().unwrap_or(0) != 0,
                     _ => true,
                 }
             }) {
@@ -3734,7 +3734,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             sf.insert("handle".to_string(), s_handle);
             sf.insert("connected".to_string(), 1);
             sf.insert("bound".to_string(), 1);
-            sf.insert("closed".to_string(), 0);
+            sf.insert(crate::vm::FIELD_CLOSED.to_string(), 0);
             sf.insert("port".to_string(), remote_addr.port() as u32);
             sf.insert("localPort".to_string(), local_port as u32);
             sf.insert("soTimeout".to_string(), 0);
@@ -3760,7 +3760,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             close_socket_handle_for(ctx.vm, handle);
-            set_field(ctx.vm, this_id, "closed", 1);
+            set_field(ctx.vm, this_id, crate::vm::FIELD_CLOSED, 1);
             Some(ctx.ok_void())
         }
 
@@ -3890,7 +3890,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields.insert("handle".to_string(), 0);
                 fields.insert("connected".to_string(), 0);
                 fields.insert("bound".to_string(), 0);
-                fields.insert("closed".to_string(), 0);
+                fields.insert(crate::vm::FIELD_CLOSED.to_string(), 0);
                 fields.insert("port".to_string(), 0);
                 fields.insert("localPort".to_string(), 0);
                 fields.insert("soTimeout".to_string(), 0);
@@ -3990,7 +3990,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut strm_fields = crate::hash::InternalMap::default();
             strm_fields.insert("socket".to_string(), this_id);
             strm_fields.insert("socket_handle".to_string(), handle);
-            strm_fields.insert("closed".to_string(), 0);
+            strm_fields.insert(crate::vm::FIELD_CLOSED.to_string(), 0);
             let class_name = if ctx.method == "getInputStream" {
                 crate::vm::intern_class_name("Ljava/net/SocketInputStream;")
             } else {
@@ -4190,7 +4190,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let socket_id = field_u32(ctx.vm, this_id, "socket");
             let handle = field_u32(ctx.vm, this_id, "socket_handle");
-            set_field(ctx.vm, this_id, "closed", 1);
+            set_field(ctx.vm, this_id, crate::vm::FIELD_CLOSED, 1);
             if socket_id != 0 {
                 close_socket_object(ctx.vm, socket_id);
             } else {
@@ -4218,7 +4218,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 _ => 0,
             };
 
-            if field_u32(ctx.vm, this_id, "closed") != 0 {
+            if field_u32(ctx.vm, this_id, crate::vm::FIELD_CLOSED) != 0 {
                 return Some(Err("java.io.IOException: Socket is closed".to_string()));
             }
 

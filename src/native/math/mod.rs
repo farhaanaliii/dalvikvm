@@ -629,7 +629,7 @@ fn digit_count(bi: &BigInt) -> usize {
 
 fn rounding_mode_of(vm: &Vm, mode_id: u32) -> i32 {
     match vm.heap.get(mode_id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(4) as i32,
+        Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_ORDINAL).copied().unwrap_or(4) as i32,
         _ => 4,
     }
 }
@@ -1957,7 +1957,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/math/RoundingMode", "toString") | ("java/math/RoundingMode", "name") => {
             let name_id = match ctx.vm.heap.get(ctx.this()) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("name").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0),
                 _ => 0,
             };
             Some(Ok(Some(name_id as u64)))
@@ -1965,7 +1965,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/math/RoundingMode", "ordinal") => {
             let ordinal = match ctx.vm.heap.get(ctx.this()) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_ORDINAL).copied().unwrap_or(0),
                 _ => 0,
             };
             Some(Ok(Some(ordinal as u64)))

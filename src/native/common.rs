@@ -64,7 +64,7 @@ pub fn clean_class_name(s: &str) -> &str {
 
 pub fn get_file_path(vm: &Vm, this_id: u32) -> Option<String> {
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-        if let Some(&path_id) = fields.get("path") {
+        if let Some(&path_id) = fields.get(crate::vm::FIELD_PATH) {
             return vm.heap.get_string(path_id).map(|s| s.to_string());
         }
     }
@@ -74,7 +74,7 @@ pub fn get_file_path(vm: &Vm, this_id: u32) -> Option<String> {
 
 pub fn get_file_path_id(vm: &Vm, this_id: u32) -> Option<u32> {
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-        if let Some(&path_id) = fields.get("path") {
+        if let Some(&path_id) = fields.get(crate::vm::FIELD_PATH) {
             return Some(path_id);
         }
     }
@@ -1193,7 +1193,7 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
         (Some(DalvikObject::String(s1)), Some(DalvikObject::String(s2))) => s1 == s2,
 
         (Some(DalvikObject::String(s1)), Some(DalvikObject::Instance { fields: f2, .. })) => {
-            if let Some(&n2) = f2.get("name") {
+            if let Some(&n2) = f2.get(crate::vm::FIELD_NAME) {
                 if let Some(s2) = heap.get_string(n2) {
                     return s1.eq_ignore_ascii_case(s2);
                 }
@@ -1203,7 +1203,7 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
         }
 
         (Some(DalvikObject::Instance { fields: f1, .. }), Some(DalvikObject::String(s2))) => {
-            if let Some(&n1) = f1.get("name") {
+            if let Some(&n1) = f1.get(crate::vm::FIELD_NAME) {
                 if let Some(s1) = heap.get_string(n1) {
                     return s1.eq_ignore_ascii_case(s2);
                 }
@@ -1256,13 +1256,13 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
                 }
             }
 
-            if let (Some(&v1), Some(&v2)) = (f1.get("value"), f2.get("value")) {
+            if let (Some(&v1), Some(&v2)) = (f1.get(crate::vm::FIELD_VALUE), f2.get(crate::vm::FIELD_VALUE)) {
                 if v1 == v2 || objects_equal_depth(heap, v1, v2, depth + 1) {
                     return true;
                 }
             }
 
-            if let (Some(&n1), Some(&n2)) = (f1.get("name"), f2.get("name")) {
+            if let (Some(&n1), Some(&n2)) = (f1.get(crate::vm::FIELD_NAME), f2.get(crate::vm::FIELD_NAME)) {
                 if let (Some(s1), Some(s2)) = (heap.get_string(n1), heap.get_string(n2)) {
                     if s1.eq_ignore_ascii_case(s2) {
                         return true;
@@ -1333,9 +1333,9 @@ pub fn string_arg(vm: &Vm, id: u32) -> String {
         Some(DalvikObject::String(s)) => s.clone(),
 
         Some(DalvikObject::Instance { fields, .. }) => {
-            if let Some(&vid) = fields.get("value") {
+            if let Some(&vid) = fields.get(crate::vm::FIELD_VALUE) {
                 vm.heap.get_string(vid).unwrap_or("").to_string()
-            } else if let Some(&nid) = fields.get("name") {
+            } else if let Some(&nid) = fields.get(crate::vm::FIELD_NAME) {
                 vm.heap.get_string(nid).unwrap_or("").to_string()
             } else {
                 String::new()
@@ -1698,7 +1698,7 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
             }
 
             let layout = fields.layout;
-            let value = fields.slot_value(layout.and_then(|l| l.value_slot), "value");
+            let value = fields.slot_value(layout.and_then(|l| l.value_slot), crate::vm::FIELD_VALUE);
             let cid = heap.class_id(id);
             let ids = wrapper_class_ids();
 
@@ -1712,7 +1712,7 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
                 }
             } else if cid == ids[5] {
                 if let Some(low) = value {
-                    let high = fields.slot_value(layout.and_then(|l| l.value_high_slot), "value_high").unwrap_or(0);
+                    let high = fields.slot_value(layout.and_then(|l| l.value_high_slot), crate::vm::FIELD_VALUE_HIGH).unwrap_or(0);
                     return low ^ high;
                 }
             } else if cid == ids[6] {
@@ -1727,7 +1727,7 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
                 }
             }
 
-            if let Some(nid) = fields.slot_value(layout.and_then(|l| l.name_slot), "name") {
+            if let Some(nid) = fields.slot_value(layout.and_then(|l| l.name_slot), crate::vm::FIELD_NAME) {
                 if let Some(s) = heap.get_string(nid) {
                     return s.encode_utf16().fold(0i32, |acc, unit| acc.wrapping_mul(31).wrapping_add(if unit < 128 { (unit as u8).to_ascii_lowercase() as i32 } else { unit as i32 })) as u32;
                 }

@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+- Top cross-file field names are named once as `FIELD_*` constants
+  beside the synthetic keys: `value`, `name`, `pos`, `buf`,
+  `closed`, `count`, `path`, `value_high`, `cursor`, `time_low`,
+  `time_high`, `out`, `in`, `comparator`, `ordinal`, `pattern`,
+  `target`, `key`, `detailMessage`, and `declaringClass`, 708 field
+  sites in all. Non-field sites keep their literals: method names
+  (`Enum.name`, `Stream.count`, `Pattern.pattern`, and similar) and
+  annotation element lookups for `"value"`.
+
 - Handler arms that duplicated a direct-dispatch body now call it:
   45 arms across primitives (value getters, `compare`/`compareTo`,
   rotates, `isNaN`/`isInfinite`, `Character` helpers), `Object` and

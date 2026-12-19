@@ -723,7 +723,7 @@ fn invoke_native_validated(
 
             if clean_class == "java/util/jar/Attributes$Name" {
                 if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-                    if let Some(&name_id) = fields.get("name") {
+                    if let Some(&name_id) = fields.get(crate::vm::FIELD_NAME) {
                         return Ok(Some(name_id as u64));
                     }
                 }
@@ -740,7 +740,7 @@ fn invoke_native_validated(
         "ordinal" => {
             let this_id = args.first().copied().unwrap_or(0);
             if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-                if let Some(&ord) = fields.get("ordinal") {
+                if let Some(&ord) = fields.get(crate::vm::FIELD_ORDINAL) {
                     return Ok(Some(ord as u64));
                 }
             }

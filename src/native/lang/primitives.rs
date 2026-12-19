@@ -304,8 +304,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if ctx.shorty == "L" || ctx.shorty.is_empty() {
                 let this_id = ctx.arg(0);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                    let low = fields.get("value").copied().unwrap_or(0) as u64;
-                    let high = fields.get("value_high").copied().unwrap_or(0) as u64;
+                    let low = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64;
+                    let high = fields.get(crate::vm::FIELD_VALUE_HIGH).copied().unwrap_or(0) as u64;
                     let s = crate::native::common::format_java_double(f64::from_bits(low | (high << 32)));
 
                     return Some(ctx.ok_string(&s));
@@ -367,7 +367,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if ctx.shorty == "L" || ctx.shorty.is_empty() {
                 let this_id = ctx.arg(0);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                    let bits = fields.get("value").copied().unwrap_or(0);
+                    let bits = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0);
                     let s = crate::native::common::format_java_float(f32::from_bits(bits));
 
                     return Some(ctx.ok_string(&s));
@@ -477,7 +477,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if ctx.shorty == "L" || ctx.shorty.is_empty() {
                 let this_id = ctx.arg(0);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                    let val = fields.get("value").copied().unwrap_or(0) as i32;
+                    let val = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as i32;
                     return Some(ctx.ok_string(&val.to_string()));
                 }
 
@@ -527,8 +527,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let read = |vm: &crate::vm::Vm, id: u32| -> i64 {
                 match vm.heap.get(id) {
                     Some(DalvikObject::Instance { fields, .. }) => {
-                        let low = fields.get("value").copied().unwrap_or(0) as u64;
-                        let high = fields.get("value_high").copied().unwrap_or(0) as u64;
+                        let low = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64;
+                        let high = fields.get(crate::vm::FIELD_VALUE_HIGH).copied().unwrap_or(0) as u64;
 
                         (low | (high << 32)) as i64
                     }
@@ -549,12 +549,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.arg(0);
             let other_id = ctx.arg(1);
             let a = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as u8 as i8 as i32,
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u8 as i8 as i32,
                 _ => 0,
             };
 
             let b = match ctx.vm.heap.get(other_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as u8 as i8 as i32,
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u8 as i8 as i32,
                 _ => 0,
             };
 
@@ -565,12 +565,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.arg(0);
             let other_id = ctx.arg(1);
             let a = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as u16 as i16 as i32,
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u16 as i16 as i32,
                 _ => 0,
             };
 
             let b = match ctx.vm.heap.get(other_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as u16 as i16 as i32,
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u16 as i16 as i32,
                 _ => 0,
             };
 
@@ -581,12 +581,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.arg(0);
             let other_id = ctx.arg(1);
             let a = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as u16,
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u16,
                 _ => 0,
             };
 
             let b = match ctx.vm.heap.get(other_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as u16,
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u16,
                 _ => 0,
             };
 
@@ -599,12 +599,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.arg(0);
             let other_id = ctx.arg(1);
             let a = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) != 0,
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) != 0,
                 _ => false,
             };
 
             let b = match ctx.vm.heap.get(other_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) != 0,
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) != 0,
                 _ => false,
             };
 
@@ -616,7 +616,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/lang/Float", "compareTo") => {
             let read = |vm: &crate::vm::Vm, id: u32| -> f32 {
                 match vm.heap.get(id) {
-                    Some(DalvikObject::Instance { fields, .. }) => f32::from_bits(fields.get("value").copied().unwrap_or(0)),
+                    Some(DalvikObject::Instance { fields, .. }) => f32::from_bits(fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0)),
                     _ => 0.0,
                 }
             };
@@ -633,8 +633,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let read = |vm: &crate::vm::Vm, id: u32| -> f64 {
                 match vm.heap.get(id) {
                     Some(DalvikObject::Instance { fields, .. }) => {
-                        let low = fields.get("value").copied().unwrap_or(0) as u64;
-                        let high = fields.get("value_high").copied().unwrap_or(0) as u64;
+                        let low = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64;
+                        let high = fields.get(crate::vm::FIELD_VALUE_HIGH).copied().unwrap_or(0) as u64;
 
                         f64::from_bits(low | (high << 32))
                     }
@@ -702,8 +702,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if ctx.shorty == "L" || ctx.shorty.is_empty() {
                 let this_id = ctx.arg(0);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                    let low = fields.get("value").copied().unwrap_or(0) as u64;
-                    let high = fields.get("value_high").copied().unwrap_or(0) as u64;
+                    let low = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64;
+                    let high = fields.get(crate::vm::FIELD_VALUE_HIGH).copied().unwrap_or(0) as u64;
 
                     return Some(ctx.ok_string(&((low | (high << 32)) as i64).to_string()));
                 }
@@ -892,7 +892,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if ctx.shorty == "L" || ctx.shorty.is_empty() {
                 let this_id = ctx.arg(0);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                    let val = fields.get("value").copied().unwrap_or(0) as u8 as i8;
+                    let val = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u8 as i8;
                     return Some(ctx.ok_string(&val.to_string()));
                 }
 
@@ -965,7 +965,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if ctx.shorty == "L" || ctx.shorty.is_empty() {
                 let this_id = ctx.arg(0);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                    let val = fields.get("value").copied().unwrap_or(0) as u16 as i16;
+                    let val = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u16 as i16;
                     return Some(ctx.ok_string(&val.to_string()));
                 }
 
@@ -1317,7 +1317,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if ctx.shorty == "L" || ctx.shorty.is_empty() {
                 let this_id = ctx.arg(0);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                    let cp = fields.get("value").copied().unwrap_or(0);
+                    let cp = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0);
                     let s = char::from_u32(cp).map(|c| c.to_string()).unwrap_or_default();
 
                     return Some(ctx.ok_string(&s));
@@ -1336,7 +1336,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if ctx.shorty == "L" || ctx.shorty.is_empty() {
                 let this_id = ctx.arg(0);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                    let val = fields.get("value").copied().unwrap_or(0);
+                    let val = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0);
                     return Some(ctx.ok_string(if val != 0 { "true" } else { "false" }));
                 }
 

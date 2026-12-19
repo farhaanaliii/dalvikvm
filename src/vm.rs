@@ -38,6 +38,26 @@ pub(crate) const FIELD_DELEGATE_ITER: &str = "_delegate_iter";
 pub(crate) const FIELD_DESCENDING: &str = "_descending";
 pub(crate) const FIELD_SIZE: &str = "_size";
 pub(crate) const FIELD_LOCK: &str = "_lock";
+pub(crate) const FIELD_VALUE: &str = "value";
+pub(crate) const FIELD_NAME: &str = "name";
+pub(crate) const FIELD_POS: &str = "pos";
+pub(crate) const FIELD_BUF: &str = "buf";
+pub(crate) const FIELD_CLOSED: &str = "closed";
+pub(crate) const FIELD_COUNT: &str = "count";
+pub(crate) const FIELD_PATH: &str = "path";
+pub(crate) const FIELD_VALUE_HIGH: &str = "value_high";
+pub(crate) const FIELD_CURSOR: &str = "cursor";
+pub(crate) const FIELD_TIME_LOW: &str = "time_low";
+pub(crate) const FIELD_TIME_HIGH: &str = "time_high";
+pub(crate) const FIELD_OUT: &str = "out";
+pub(crate) const FIELD_IN: &str = "in";
+pub(crate) const FIELD_COMPARATOR: &str = "comparator";
+pub(crate) const FIELD_ORDINAL: &str = "ordinal";
+pub(crate) const FIELD_PATTERN: &str = "pattern";
+pub(crate) const FIELD_TARGET: &str = "target";
+pub(crate) const FIELD_KEY: &str = "key";
+pub(crate) const FIELD_DETAIL_MESSAGE: &str = "detailMessage";
+pub(crate) const FIELD_DECLARING_CLASS: &str = "declaringClass";
 
 /// Structured interpreter error. The message is the Java-visible error
 /// identity; the fault report is attached once by the innermost
@@ -214,9 +234,9 @@ impl FieldLayout {
         let mut sorted_slots: Vec<(Box<str>, u32, i32)> = name_slots.iter().map(|(name, slot)| (name.clone(), *slot, java_string_hash(name))).collect();
         sorted_slots.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let has_coll_names = name_slots.keys().any(|name| coll_index(name).is_some());
-        let value_slot = name_slots.get("value").copied();
-        let value_high_slot = name_slots.get("value_high").copied();
-        let name_slot = name_slots.get("name").copied();
+        let value_slot = name_slots.get(FIELD_VALUE).copied();
+        let value_high_slot = name_slots.get(FIELD_VALUE_HIGH).copied();
+        let name_slot = name_slots.get(FIELD_NAME).copied();
 
         Self { name_slots, sorted_slots, has_coll_names, class_id, num_slots, value_slot, value_high_slot, name_slot, ref_mask }
     }
@@ -1098,9 +1118,9 @@ impl InstanceFields {
         let cell = if wide { &WIDE } else { &NARROW };
         cell.get_or_init(|| {
             let mut name_slots = InternalMap::default();
-            name_slots.insert(Box::from("value"), 0);
+            name_slots.insert(Box::from(FIELD_VALUE), 0);
             if wide {
-                name_slots.insert(Box::from("value_high"), 1);
+                name_slots.insert(Box::from(FIELD_VALUE_HIGH), 1);
             }
             FieldLayout::new(name_slots, 0, if wide { 2 } else { 1 }, vec![0])
         })
@@ -1114,8 +1134,8 @@ impl InstanceFields {
         static LAYOUT: std::sync::OnceLock<FieldLayout> = std::sync::OnceLock::new();
         LAYOUT.get_or_init(|| {
             let mut name_slots = InternalMap::default();
-            name_slots.insert(Box::from("target"), 0);
-            name_slots.insert(Box::from("cursor"), 1);
+            name_slots.insert(Box::from(FIELD_TARGET), 0);
+            name_slots.insert(Box::from(FIELD_CURSOR), 1);
             name_slots.insert(Box::from("lastret"), 2);
             name_slots.insert(Box::from(FIELD_DELEGATE_ITER), 3);
             name_slots.insert(Box::from(FIELD_UNMODIFIABLE), 4);
@@ -1163,7 +1183,7 @@ impl InstanceFields {
             }
         }
 
-        (self.get(FIELD_DELEGATE_ITER).copied().filter(|&d| d != 0), self.get("target").copied().unwrap_or(0), self.get("cursor").copied().unwrap_or(0), self.get(FIELD_DESCENDING).copied().unwrap_or(0) != 0)
+        (self.get(FIELD_DELEGATE_ITER).copied().filter(|&d| d != 0), self.get(FIELD_TARGET).copied().unwrap_or(0), self.get(FIELD_CURSOR).copied().unwrap_or(0), self.get(FIELD_DESCENDING).copied().unwrap_or(0) != 0)
     }
 
     #[inline(always)]
@@ -1176,7 +1196,7 @@ impl InstanceFields {
             }
         }
 
-        match self.get_mut("cursor") { Some(v) => *v = cursor, None => { self.insert("cursor".to_string(), cursor); } }
+        match self.get_mut(FIELD_CURSOR) { Some(v) => *v = cursor, None => { self.insert(FIELD_CURSOR.to_string(), cursor); } }
         match self.get_mut("lastret") { Some(v) => *v = lastret, None => { self.insert("lastret".to_string(), lastret); } }
     }
 
@@ -1191,15 +1211,15 @@ impl InstanceFields {
             }
         }
 
-        self.get("value").copied().unwrap_or(0)
+        self.get(FIELD_VALUE).copied().unwrap_or(0)
     }
 
     fn entry_layout() -> &'static FieldLayout {
         static LAYOUT: std::sync::OnceLock<FieldLayout> = std::sync::OnceLock::new();
         LAYOUT.get_or_init(|| {
             let mut name_slots = InternalMap::default();
-            name_slots.insert(Box::from("key"), 0);
-            name_slots.insert(Box::from("value"), 1);
+            name_slots.insert(Box::from(FIELD_KEY), 0);
+            name_slots.insert(Box::from(FIELD_VALUE), 1);
             name_slots.insert(Box::from("map_id"), 2);
 
             FieldLayout::new(name_slots, 0, 3, vec![0b00111])
@@ -1231,8 +1251,8 @@ impl InstanceFields {
         self.set_declared(0, key);
         self.set_declared(1, value);
         self.set_declared(2, map_id);
-        self.extra.remove("key");
-        self.extra.remove("value");
+        self.extra.remove(FIELD_KEY);
+        self.extra.remove(FIELD_VALUE);
         self.extra.remove("map_id");
     }
 
@@ -1244,7 +1264,7 @@ impl InstanceFields {
             }
         }
 
-        (self.get("key").copied().unwrap_or(0), self.get("value").copied().unwrap_or(0), self.get("map_id").copied().unwrap_or(0))
+        (self.get(FIELD_KEY).copied().unwrap_or(0), self.get(FIELD_VALUE).copied().unwrap_or(0), self.get("map_id").copied().unwrap_or(0))
     }
 
     #[inline(always)]
@@ -1257,8 +1277,8 @@ impl InstanceFields {
             }
         }
 
-        let low = self.get("value").copied().unwrap_or(0) as u64;
-        let high = self.get("value_high").copied().unwrap_or(0) as u64;
+        let low = self.get(FIELD_VALUE).copied().unwrap_or(0) as u64;
+        let high = self.get(FIELD_VALUE_HIGH).copied().unwrap_or(0) as u64;
         low | (high << 32)
     }
 
@@ -2478,7 +2498,7 @@ impl Heap {
         for _ in 0..32 {
             match self.get(resolved_src) {
                 Some(DalvikObject::Instance { fields, .. }) if self.class_id(resolved_src) == string_class_id() => {
-                    let vid = fields.get("value").copied().unwrap_or(0);
+                    let vid = fields.get(FIELD_VALUE).copied().unwrap_or(0);
                     if vid == 0 || vid == resolved_src {
                         break;
                     }
@@ -2546,8 +2566,8 @@ impl Heap {
     pub fn alloc_enum(&mut self, class_name: &str, name: &str, ordinal: u32) -> ObjectId {
         let name_id = self.alloc_string(name);
         let mut fields = crate::hash::InternalMap::default();
-        fields.insert("name".to_string(), name_id);
-        fields.insert("ordinal".to_string(), ordinal);
+        fields.insert(FIELD_NAME.to_string(), name_id);
+        fields.insert(FIELD_ORDINAL.to_string(), ordinal);
         self.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name(&class_name),
             fields: fields.into(),
@@ -2670,7 +2690,7 @@ impl Heap {
             match self.get(current) {
                 Some(DalvikObject::String(s)) => return Some(s.as_str()),
                 Some(DalvikObject::Instance { fields, .. }) if self.class_id(current) == string_class_id() => {
-                    let vid = fields.get("value").copied().unwrap_or(0);
+                    let vid = fields.get(FIELD_VALUE).copied().unwrap_or(0);
                     if vid == 0 || vid == current {
                         return None;
                     }
@@ -2861,7 +2881,7 @@ impl CollState {
         if self.enum_keys {
             let ord_of = |id: u32| -> i32 {
                 match vm.heap.get(id) {
-                    Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(0) as i32,
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get(FIELD_ORDINAL).copied().unwrap_or(0) as i32,
                     _ => 0,
                 }
             };
@@ -3138,7 +3158,7 @@ impl CollState {
         if self.enum_keys {
             let ord_of = |id: u32| -> i32 {
                 match vm.heap.get(id) {
-                    Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(0) as i32,
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get(FIELD_ORDINAL).copied().unwrap_or(0) as i32,
                     _ => 0,
                 }
             };
@@ -4256,20 +4276,20 @@ impl Vm {
         });
 
         for cls in &["Ljava/lang/System;"] {
-            set_static(cls, "out", out_id as u64);
+            set_static(cls, FIELD_OUT, out_id as u64);
             set_static(cls, "err", err_id as u64);
-            set_static(cls, "in", in_id as u64);
+            set_static(cls, FIELD_IN, in_id as u64);
         }
 
         let mut bool_true_fields = crate::hash::InternalMap::default();
-        bool_true_fields.insert("value".to_string(), 1);
+        bool_true_fields.insert(FIELD_VALUE.to_string(), 1);
         let bool_true_id = heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/lang/Boolean;"),
             fields: bool_true_fields.into(),
         });
 
         let mut bool_false_fields = crate::hash::InternalMap::default();
-        bool_false_fields.insert("value".to_string(), 0);
+        bool_false_fields.insert(FIELD_VALUE.to_string(), 0);
         let bool_false_id = heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/lang/Boolean;"),
             fields: bool_false_fields.into(),
@@ -4370,7 +4390,7 @@ impl Vm {
         for (field, charset) in [("UTF_8", "UTF-8"), ("US_ASCII", "US-ASCII")] {
             let name_id = heap.alloc_string(charset);
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("name".to_string(), name_id);
+            fields.insert(FIELD_NAME.to_string(), name_id);
             let id = heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/nio/charset/Charset;"),
                 fields: fields.into(),
@@ -4394,7 +4414,7 @@ impl Vm {
             ("Ljava/util/jar/Attributes$Name;", "SIGNATURE_VERSION", "Signature-Version"),
         ] {
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("name".to_string(), heap.alloc_string(name));
+            fields.insert(FIELD_NAME.to_string(), heap.alloc_string(name));
             let id = heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name(&class),
                 fields: fields.into(),
@@ -4665,7 +4685,7 @@ impl Vm {
 
         let name_id = self.heap.alloc_string("main");
         let mut fields = InternalMap::default();
-        fields.insert("name".to_string(), name_id);
+        fields.insert(FIELD_NAME.to_string(), name_id);
         fields.insert("started".to_string(), 1);
         fields.insert("alive".to_string(), 1);
         fields.insert("interrupted".to_string(), 0);
@@ -5165,7 +5185,7 @@ impl Vm {
         self.heap.max_bytes = usize::MAX / 2;
         let msg_id = self.heap.alloc_string("Java heap space");
         let mut fields = InternalMap::default();
-        fields.insert("detailMessage".to_string(), msg_id);
+        fields.insert(FIELD_DETAIL_MESSAGE.to_string(), msg_id);
         let ex_id = self.heap.alloc(DalvikObject::Instance {
             class_name: intern_class_name("Ljava/lang/OutOfMemoryError;"),
             fields: fields.into(),
@@ -5772,7 +5792,7 @@ impl Vm {
             if coll.ensured && coll.kind == CollKind::Map && !coll.hashes_dirty && coll.entry_hashes.len() == coll.keys.len() {
                 if coll.sorted {
                     let comparator = match self.heap.get(id) {
-                        Some(DalvikObject::Instance { fields, .. }) => fields.get("comparator").copied().unwrap_or(0),
+                        Some(DalvikObject::Instance { fields, .. }) => fields.get(FIELD_COMPARATOR).copied().unwrap_or(0),
                         _ => 0,
                     };
 
@@ -5788,7 +5808,7 @@ impl Vm {
         }
 
         let (class_name, comparator) = match self.heap.get(id) {
-            Some(DalvikObject::Instance { class_name, fields }) => (*class_name, fields.get("comparator").copied().unwrap_or(0)),
+            Some(DalvikObject::Instance { class_name, fields }) => (*class_name, fields.get(FIELD_COMPARATOR).copied().unwrap_or(0)),
             _ => return,
         };
 
@@ -5901,7 +5921,7 @@ impl Vm {
             if coll.ensured && coll.kind == CollKind::Set && !coll.hashes_dirty && coll.entry_hashes.len() == coll.elems.len() {
                 if coll.sorted {
                     let comparator = match self.heap.get(id) {
-                        Some(DalvikObject::Instance { fields, .. }) => fields.get("comparator").copied().unwrap_or(0),
+                        Some(DalvikObject::Instance { fields, .. }) => fields.get(FIELD_COMPARATOR).copied().unwrap_or(0),
                         _ => 0,
                     };
 
@@ -5919,7 +5939,7 @@ impl Vm {
         let (class_name, comparator, identity_set, sorted_set) = match self.heap.get(id) {
             Some(DalvikObject::Instance { class_name, fields }) => (
                 *class_name,
-                fields.get("comparator").copied().unwrap_or(0),
+                fields.get(FIELD_COMPARATOR).copied().unwrap_or(0),
                 fields.get(FIELD_IDENTITY_SET).copied().unwrap_or(0) != 0,
                 fields.get(FIELD_SORTED_SET).copied().unwrap_or(0) != 0,
             ),
@@ -6077,8 +6097,8 @@ impl Vm {
             (Some(DalvikObject::Instance { class_name: ca, fields: fa }), Some(DalvikObject::Instance { class_name: cb, fields: fb })) if ca == cb => {
                 match crate::native::common::clean_class_name(ca) {
                     "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Short" | "java/lang/Integer" => {
-                        let x = fa.get("value").copied().unwrap_or(0);
-                        let y = fb.get("value").copied().unwrap_or(0);
+                        let x = fa.get(FIELD_VALUE).copied().unwrap_or(0);
+                        let y = fb.get(FIELD_VALUE).copied().unwrap_or(0);
                         let (sx, sy) = match crate::native::common::clean_class_name(ca) {
                             "java/lang/Byte" => (x as u8 as i8 as i64, y as u8 as i8 as i64),
                             "java/lang/Short" => (x as u16 as i16 as i64, y as u16 as i16 as i64),
@@ -6090,20 +6110,20 @@ impl Vm {
                     }
 
                     "java/lang/Long" => {
-                        let x = (fa.get("value").copied().unwrap_or(0) as u64) | ((fa.get("value_high").copied().unwrap_or(0) as u64) << 32);
-                        let y = (fb.get("value").copied().unwrap_or(0) as u64) | ((fb.get("value_high").copied().unwrap_or(0) as u64) << 32);
+                        let x = (fa.get(FIELD_VALUE).copied().unwrap_or(0) as u64) | ((fa.get(FIELD_VALUE_HIGH).copied().unwrap_or(0) as u64) << 32);
+                        let y = (fb.get(FIELD_VALUE).copied().unwrap_or(0) as u64) | ((fb.get(FIELD_VALUE_HIGH).copied().unwrap_or(0) as u64) << 32);
                         Some((x as i64).cmp(&(y as i64)))
                     }
 
                     "java/lang/Float" => {
-                        let x = f32::from_bits(fa.get("value").copied().unwrap_or(0));
-                        let y = f32::from_bits(fb.get("value").copied().unwrap_or(0));
+                        let x = f32::from_bits(fa.get(FIELD_VALUE).copied().unwrap_or(0));
+                        let y = f32::from_bits(fb.get(FIELD_VALUE).copied().unwrap_or(0));
                         Some(crate::native::common::java_float_cmp(x, y))
                     }
 
                     "java/lang/Double" => {
-                        let x = f64::from_bits((fa.get("value").copied().unwrap_or(0) as u64) | ((fa.get("value_high").copied().unwrap_or(0) as u64) << 32));
-                        let y = f64::from_bits((fb.get("value").copied().unwrap_or(0) as u64) | ((fb.get("value_high").copied().unwrap_or(0) as u64) << 32));
+                        let x = f64::from_bits((fa.get(FIELD_VALUE).copied().unwrap_or(0) as u64) | ((fa.get(FIELD_VALUE_HIGH).copied().unwrap_or(0) as u64) << 32));
+                        let y = f64::from_bits((fb.get(FIELD_VALUE).copied().unwrap_or(0) as u64) | ((fb.get(FIELD_VALUE_HIGH).copied().unwrap_or(0) as u64) << 32));
                         Some(crate::native::common::java_double_cmp(x, y))
                     }
 
@@ -6394,7 +6414,7 @@ crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u
             return None;
         }
         if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get(this_id) {
-            if fields.get("comparator").copied().unwrap_or(0) != 0 {
+            if fields.get(FIELD_COMPARATOR).copied().unwrap_or(0) != 0 {
                 return None;
             }
         }
@@ -7138,7 +7158,7 @@ crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u
         while curr_id != 0 && depth < 20 && visited.insert(curr_id) {
             if let Some(DalvikObject::Instance { class_name, fields }) = self.heap.get(curr_id) {
                 let clean_cls = clean_class_name(class_name).replace('/', ".");
-                let msg = fields.get("detailMessage")
+                let msg = fields.get(FIELD_DETAIL_MESSAGE)
                     .or_else(|| fields.get("message"))
                     .and_then(|&mid| self.heap.get_string(mid))
                     .unwrap_or("");
@@ -7160,7 +7180,7 @@ crate::interp::invoke_instance_method(self, a, "compareTo", &[b]).map(|v| v as u
 
                 let next_id = fields.get("cause")
                     .or_else(|| fields.get("exception"))
-                    .or_else(|| fields.get("target"))
+                    .or_else(|| fields.get(FIELD_TARGET))
                     .copied()
                     .unwrap_or(0);
                 curr_id = if next_id == curr_id { 0 } else { next_id };

@@ -147,8 +147,8 @@ pub struct X509CertInfo {
 pub fn read_all_stream_bytes(vm: &Vm, stream_id: u32) -> Vec<u8> {
     let mut current_id = stream_id;
     while let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(current_id) {
-        if !fields.contains_key("buf") {
-            if let Some(&in_id) = fields.get("in") {
+        if !fields.contains_key(crate::vm::FIELD_BUF) {
+            if let Some(&in_id) = fields.get(crate::vm::FIELD_IN) {
                 if in_id != 0 && in_id != current_id {
                     current_id = in_id;
                     continue;
@@ -160,9 +160,9 @@ pub fn read_all_stream_bytes(vm: &Vm, stream_id: u32) -> Vec<u8> {
     }
 
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(current_id) {
-        let buf_id = fields.get("buf").copied().unwrap_or(0);
-        let count = fields.get("count").copied().unwrap_or(0) as usize;
-        let pos = fields.get("pos").copied().unwrap_or(0) as usize;
+        let buf_id = fields.get(crate::vm::FIELD_BUF).copied().unwrap_or(0);
+        let count = fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(0) as usize;
+        let pos = fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0) as usize;
 
         if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get(buf_id) {
             let total = count.min(b.len());
@@ -197,7 +197,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
             class_name: crate::vm::intern_class_name("Ljavax/security/auth/x500/X500Principal;"),
             fields: {
                 let mut f = crate::hash::InternalMap::default();
-                f.insert("name".to_string(), sub_id);
+                f.insert(crate::vm::FIELD_NAME.to_string(), sub_id);
                 f.insert("encoded".to_string(), sub_der_id);
                 f.into()
             },
@@ -216,7 +216,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
             class_name: crate::vm::intern_class_name("Ljavax/security/auth/x500/X500Principal;"),
             fields: {
                 let mut f = crate::hash::InternalMap::default();
-                f.insert("name".to_string(), iss_id);
+                f.insert(crate::vm::FIELD_NAME.to_string(), iss_id);
                 f.insert("encoded".to_string(), iss_der_id);
                 f.into()
             },

@@ -155,7 +155,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/logging/Logger", "getLogger") => {
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("name".to_string(), ctx.this());
+            fields.insert(crate::vm::FIELD_NAME.to_string(), ctx.this());
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/logging/Logger;"),
                 fields: fields.into(),
@@ -167,7 +167,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/logging/Logger", "log") => {
             let level_id = ctx.arg(1);
             let level_val = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(level_id) {
-                fields.get("value").copied().unwrap_or(0)
+                fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0)
             } else {
                 0
             };
@@ -175,7 +175,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if level_val >= 900 {
                 let name = match ctx.vm.heap.get(ctx.this()) {
                     Some(DalvikObject::Instance { fields, .. }) => fields
-                        .get("name")
+                        .get(crate::vm::FIELD_NAME)
                         .and_then(|&id| ctx.vm.heap.get_string(id))
                         .unwrap_or("?"),
                     _ => "?",
@@ -366,7 +366,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("tokens".to_string(), arr_id);
-                fields.insert("pos".to_string(), 0);
+                fields.insert(crate::vm::FIELD_POS.to_string(), 0);
             }
 
             Some(Ok(None))
@@ -376,7 +376,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/StringTokenizer", "hasMoreElements") => {
             let this_id = ctx.this();
             let has_more = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let pos = fields.get("pos").copied().unwrap_or(0) as usize;
+                let pos = fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0) as usize;
                 let arr_id = fields.get("tokens").copied().unwrap_or(0);
                 if let Some(DalvikObject::Array {
                     data: ArrayData::Object(ids),
@@ -399,7 +399,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let (pos, arr_id) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 (
-                    fields.get("pos").copied().unwrap_or(0) as usize,
+                    fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0) as usize,
                     fields.get("tokens").copied().unwrap_or(0),
                 )
             } else {
@@ -422,7 +422,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             if token_id != 0 {
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("pos".to_string(), (pos + 1) as u32);
+                    fields.insert(crate::vm::FIELD_POS.to_string(), (pos + 1) as u32);
                 }
             }
 
@@ -432,7 +432,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/StringTokenizer", "countTokens") => {
             let this_id = ctx.this();
             let count = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let pos = fields.get("pos").copied().unwrap_or(0) as usize;
+                let pos = fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0) as usize;
                 let arr_id = fields.get("tokens").copied().unwrap_or(0);
                 if let Some(DalvikObject::Array {
                     data: ArrayData::Object(ids),

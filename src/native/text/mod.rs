@@ -680,7 +680,7 @@ fn df_parse(text: &str) -> Result<NumVal, String> {
 
 
 fn pattern_of(vm: &Vm, id: u32, default: &str) -> String {
-    let pid = field_u32(vm, id, "pattern");
+    let pid = field_u32(vm, id, crate::vm::FIELD_PATTERN);
     if pid != 0 {
         if let Some(s) = vm.heap.get_string(pid) {
             return s.to_string();
@@ -710,9 +710,9 @@ fn tz_offset_at(vm: &Vm, id: u32, ms: i64) -> i64 {
 fn date_millis(vm: &Vm, id: u32) -> Option<i64> {
     match vm.heap.get(id) {
         Some(DalvikObject::Instance { fields, .. }) => {
-            if fields.contains_key("time_low") || fields.contains_key("time_high") {
-                let low = fields.get("time_low").copied().unwrap_or(0) as u64;
-                let high = fields.get("time_high").copied().unwrap_or(0) as u64;
+            if fields.contains_key(crate::vm::FIELD_TIME_LOW) || fields.contains_key(crate::vm::FIELD_TIME_HIGH) {
+                let low = fields.get(crate::vm::FIELD_TIME_LOW).copied().unwrap_or(0) as u64;
+                let high = fields.get(crate::vm::FIELD_TIME_HIGH).copied().unwrap_or(0) as u64;
                 Some((low | (high << 32)) as i64)
             } else {
                 None
@@ -725,8 +725,8 @@ fn date_millis(vm: &Vm, id: u32) -> Option<i64> {
 fn number_value(vm: &Vm, id: u32) -> Option<NumVal> {
     match vm.heap.get(id) {
         Some(DalvikObject::Instance { class_name, fields }) => {
-            let low = fields.get("value").copied().unwrap_or(0);
-            let high = fields.get("value_high").copied().unwrap_or(0);
+            let low = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0);
+            let high = fields.get(crate::vm::FIELD_VALUE_HIGH).copied().unwrap_or(0);
             if class_name.contains("Double") {
                 Some(NumVal::Double(f64::from_bits((low as u64) | ((high as u64) << 32))))
             } else if class_name.contains("Float") {
@@ -751,35 +751,35 @@ fn make_number(vm: &mut Vm, v: NumVal) -> u32 {
         NumVal::Double(x) => ("Ljava/lang/Double;", x.to_bits() as u32, (x.to_bits() >> 32) as u32),
     };
     let mut fields = crate::hash::InternalMap::default();
-    fields.insert("value".to_string(), low);
-    fields.insert("value_high".to_string(), high);
+    fields.insert(crate::vm::FIELD_VALUE.to_string(), low);
+    fields.insert(crate::vm::FIELD_VALUE_HIGH.to_string(), high);
     vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name(&class_name), fields: fields.into() })
 }
 
 fn make_date(vm: &mut Vm, ms: i64) -> u32 {
     let mut fields = crate::hash::InternalMap::default();
-    fields.insert("time_low".to_string(), ms as u32);
-    fields.insert("time_high".to_string(), (ms >> 32) as u32);
+    fields.insert(crate::vm::FIELD_TIME_LOW.to_string(), ms as u32);
+    fields.insert(crate::vm::FIELD_TIME_HIGH.to_string(), (ms >> 32) as u32);
     vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name("Ljava/util/Date;"), fields: fields.into() })
 }
 
 fn append_to_buffer(ctx: &mut NativeContext, sb_id: u32, text: &str) {
     let cur = match ctx.vm.heap.get(sb_id) {
         Some(DalvikObject::Instance { fields, .. }) => {
-            let vid = fields.get("value").copied().unwrap_or(0);
+            let vid = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0);
             ctx.vm.heap.get_string(vid).map(|s| s.to_string()).unwrap_or_default()
         }
         _ => String::new(),
     };
 
     let new_id = ctx.vm.heap.alloc_string_owned(format!("{}{}", cur, text));
-    set_field(ctx.vm, sb_id, "value", new_id);
+    set_field(ctx.vm, sb_id, crate::vm::FIELD_VALUE, new_id);
 }
 
 fn alloc_with_pattern(ctx: &mut NativeContext, class_name: &str, pattern: &str) -> u32 {
     let pid = ctx.vm.heap.alloc_string(pattern);
     let mut fields = crate::hash::InternalMap::default();
-    fields.insert("pattern".to_string(), pid);
+    fields.insert(crate::vm::FIELD_PATTERN.to_string(), pid);
     ctx.vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name(&class_name), fields: fields.into() })
 }
 
@@ -1305,7 +1305,7 @@ fn make_subformat(vm: &mut Vm, a: &MfArg) -> u32 {
             let pat = mf_number_pattern(&a.style);
             let pid = vm.heap.alloc_string(&pat);
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("pattern".to_string(), pid);
+            fields.insert(crate::vm::FIELD_PATTERN.to_string(), pid);
             vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name("Ljava/text/DecimalFormat;"), fields: fields.into() })
         }
 
@@ -1313,7 +1313,7 @@ fn make_subformat(vm: &mut Vm, a: &MfArg) -> u32 {
             let pat = mf_date_pattern(&a.style, false);
             let pid = vm.heap.alloc_string(&pat);
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("pattern".to_string(), pid);
+            fields.insert(crate::vm::FIELD_PATTERN.to_string(), pid);
             vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name("Ljava/text/SimpleDateFormat;"), fields: fields.into() })
         }
 
@@ -1321,7 +1321,7 @@ fn make_subformat(vm: &mut Vm, a: &MfArg) -> u32 {
             let pat = mf_date_pattern(&a.style, true);
             let pid = vm.heap.alloc_string(&pat);
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("pattern".to_string(), pid);
+            fields.insert(crate::vm::FIELD_PATTERN.to_string(), pid);
             vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name("Ljava/text/SimpleDateFormat;"), fields: fields.into() })
         }
 
@@ -1445,7 +1445,7 @@ fn is_buffer_form(ctx: &NativeContext) -> bool {
 fn make_string_buffer(vm: &mut Vm) -> u32 {
     let empty = vm.heap.alloc_string("");
     let mut fields = crate::hash::InternalMap::default();
-    fields.insert("value".to_string(), empty);
+    fields.insert(crate::vm::FIELD_VALUE.to_string(), empty);
     vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name("Ljava/lang/StringBuffer;"), fields: fields.into() })
 }
 
@@ -1468,7 +1468,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err(e));
             }
             let pid = ctx.vm.heap.alloc_string(&text);
-            set_field(ctx.vm, this_id, "pattern", pid);
+            set_field(ctx.vm, this_id, crate::vm::FIELD_PATTERN, pid);
             let locale = if ctx.sig_has_param("Ljava/util/Locale;") { ctx.arg(2) } else { 0 };
             set_field(ctx.vm, this_id, "locale", locale);
             Some(ctx.ok_void())
@@ -1482,7 +1482,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             let pid = ctx.vm.heap.alloc_string(&text);
-            set_field(ctx.vm, this_id, "pattern", pid);
+            set_field(ctx.vm, this_id, crate::vm::FIELD_PATTERN, pid);
             Some(ctx.ok_void())
         }
 
@@ -1834,7 +1834,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             if ctx.args.len() > 1 {
                 let p = ctx.arg(1);
                 if ctx.vm.heap.get_string(p).is_some() {
-                    set_field(ctx.vm, this_id, "pattern", p);
+                    set_field(ctx.vm, this_id, crate::vm::FIELD_PATTERN, p);
                 }
             }
 
@@ -1845,7 +1845,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let p = ctx.arg(1);
             if ctx.vm.heap.get_string(p).is_some() {
-                set_field(ctx.vm, this_id, "pattern", p);
+                set_field(ctx.vm, this_id, crate::vm::FIELD_PATTERN, p);
             }
 
             Some(ctx.ok_void())
@@ -1853,7 +1853,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/text/SimpleDateFormat", "toPattern") | ("java/text/DecimalFormat", "toPattern") => {
             let this_id = ctx.this();
-            let pid = field_u32(ctx.vm, this_id, "pattern");
+            let pid = field_u32(ctx.vm, this_id, crate::vm::FIELD_PATTERN);
             if pid != 0 {
                 return Some(ctx.ok_val(pid as u64));
             }
@@ -1948,7 +1948,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let sb_id = make_string_buffer(ctx.vm);
                 return match invoke_instance_method(ctx.vm, this_id, "format", &[obj, sb_id, 0]) {
                     Ok(_) => {
-                        let sid = field_u32(ctx.vm, sb_id, "value");
+                        let sid = field_u32(ctx.vm, sb_id, crate::vm::FIELD_VALUE);
                         Some(ctx.ok_val(sid as u64))
                     }
                     Err(e) => Some(Err(e)),

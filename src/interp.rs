@@ -148,7 +148,7 @@ pub(crate) fn ensure_class_initialized_vm_error(vm: &mut Vm, class_name: &str) -
                             }
 
                             let msg_id = vm.heap.alloc_string(&inner);
-                            fields.insert("detailMessage".to_string(), msg_id);
+                            fields.insert(crate::vm::FIELD_DETAIL_MESSAGE.to_string(), msg_id);
                             let ex_id = vm.heap.alloc(DalvikObject::Instance {
                                 class_name: crate::vm::intern_class_name("Ljava/lang/ExceptionInInitializerError;"),
                                 fields: fields.into(),
@@ -177,7 +177,7 @@ fn class_init_failed_error(vm: &mut Vm, desc: &str) -> String {
     let message = format!("Could not initialize class {}", clean);
     let mut fields = crate::hash::InternalMap::default();
     let msg_id = vm.heap.alloc_string(&message);
-    fields.insert("detailMessage".to_string(), msg_id);
+    fields.insert(crate::vm::FIELD_DETAIL_MESSAGE.to_string(), msg_id);
     let ex_id = vm.heap.alloc(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name("Ljava/lang/NoClassDefFoundError;"),
         fields: fields.into(),
@@ -2485,7 +2485,7 @@ fn throw_cold(vm: &mut Vm, dex: &DexFile, frame: &CallFrame, pre: &crate::opcode
     vm.record_exception_trace(ex_id);
     let (ex_class, msg) = match vm.heap.get(ex_id) {
         Some(DalvikObject::Instance { class_name, fields }) => {
-            let m = fields.get("detailMessage")
+            let m = fields.get(crate::vm::FIELD_DETAIL_MESSAGE)
                 .or_else(|| fields.get("message"))
                 .and_then(|&mid| vm.heap.get_string(mid))
                 .unwrap_or("")
@@ -3070,7 +3070,7 @@ fn throw_tiny(vm: &mut Vm, pre: &crate::opcode::PredecodedCode, insn_idx: usize,
 
     let (ex_class, msg) = match vm.heap.get(ex_id) {
         Some(DalvikObject::Instance { class_name, fields }) => {
-            let m = fields.get("detailMessage")
+            let m = fields.get(crate::vm::FIELD_DETAIL_MESSAGE)
                 .or_else(|| fields.get("message"))
                 .and_then(|&mid| vm.heap.get_string(mid))
                 .unwrap_or("")
@@ -3927,7 +3927,7 @@ fn native_error_target(vm: &mut Vm, call: &TargetCall, err: String, record_befor
         None => {
             let msg_id = vm.heap.alloc_string(msg);
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("detailMessage".to_string(), msg_id);
+            fields.insert(crate::vm::FIELD_DETAIL_MESSAGE.to_string(), msg_id);
             vm.alloc_instance(&dex_name, fields.into())
         }
     };
@@ -4443,7 +4443,7 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
 
         let msg_id = vm.heap.alloc_string(&msg);
         let mut fields = crate::hash::InternalMap::default();
-        fields.insert("detailMessage".to_string(), msg_id);
+        fields.insert(crate::vm::FIELD_DETAIL_MESSAGE.to_string(), msg_id);
         let ex_id = vm.heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/lang/NullPointerException;"),
             fields: fields.into(),
@@ -4681,7 +4681,7 @@ fn throw_pending_oom(
 fn new_exception_id(vm: &mut Vm, ex_desc: &str, message: &str) -> u32 {
     let msg_id = vm.heap.alloc_string(message);
     let mut fields = crate::hash::InternalMap::default();
-    fields.insert("detailMessage".to_string(), msg_id);
+    fields.insert(crate::vm::FIELD_DETAIL_MESSAGE.to_string(), msg_id);
     vm.alloc_instance(ex_desc, fields.into())
 }
 

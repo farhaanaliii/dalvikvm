@@ -204,9 +204,9 @@ pub fn get_class_annotations_array(vm: &mut Vm, class_id: u32) -> u32 {
 pub fn get_field_annotation(vm: &mut Vm, field_id: u32, ann_class_id: u32) -> u32 {
     let (fname, dclass_desc) = match vm.heap.get(field_id) {
         Some(DalvikObject::Instance { fields, .. }) => {
-            let name_id = fields.get("name").copied().unwrap_or(0);
+            let name_id = fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0);
             let name = vm.heap.get_string(name_id).unwrap_or("").to_string();
-            let dclass_id = fields.get("declaringClass").copied().unwrap_or(0);
+            let dclass_id = fields.get(crate::vm::FIELD_DECLARING_CLASS).copied().unwrap_or(0);
             let dclass = match vm.heap.get(dclass_id) {
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => String::new(),
@@ -253,9 +253,9 @@ pub fn get_field_annotation(vm: &mut Vm, field_id: u32, ann_class_id: u32) -> u3
 pub fn get_field_annotations_array(vm: &mut Vm, field_id: u32) -> u32 {
     let (fname, dclass_desc) = match vm.heap.get(field_id) {
         Some(DalvikObject::Instance { fields, .. }) => {
-            let name_id = fields.get("name").copied().unwrap_or(0);
+            let name_id = fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0);
             let name = vm.heap.get_string(name_id).unwrap_or("").to_string();
-            let dclass_id = fields.get("declaringClass").copied().unwrap_or(0);
+            let dclass_id = fields.get(crate::vm::FIELD_DECLARING_CLASS).copied().unwrap_or(0);
             let dclass = match vm.heap.get(dclass_id) {
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => String::new(),
@@ -298,9 +298,9 @@ pub fn get_field_annotations_array(vm: &mut Vm, field_id: u32) -> u32 {
 pub fn get_method_annotation(vm: &mut Vm, method_id: u32, ann_class_id: u32) -> u32 {
     let (mname, dclass_desc) = match vm.heap.get(method_id) {
         Some(DalvikObject::Instance { fields, .. }) => {
-            let name_id = fields.get("name").copied().unwrap_or(0);
+            let name_id = fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0);
             let name = vm.heap.get_string(name_id).unwrap_or("").to_string();
-            let dclass_id = fields.get("declaringClass").copied().unwrap_or(0);
+            let dclass_id = fields.get(crate::vm::FIELD_DECLARING_CLASS).copied().unwrap_or(0);
             let dclass = match vm.heap.get(dclass_id) {
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => String::new(),
@@ -353,9 +353,9 @@ pub fn get_method_annotation(vm: &mut Vm, method_id: u32, ann_class_id: u32) -> 
 pub fn get_method_annotations_array(vm: &mut Vm, method_id: u32) -> u32 {
     let (mname, dclass_desc) = match vm.heap.get(method_id) {
         Some(DalvikObject::Instance { fields, .. }) => {
-            let name_id = fields.get("name").copied().unwrap_or(0);
+            let name_id = fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0);
             let name = vm.heap.get_string(name_id).unwrap_or("").to_string();
-            let dclass_id = fields.get("declaringClass").copied().unwrap_or(0);
+            let dclass_id = fields.get(crate::vm::FIELD_DECLARING_CLASS).copied().unwrap_or(0);
             let dclass = match vm.heap.get(dclass_id) {
                 Some(DalvikObject::Class(d)) => d.clone(),
                 _ => String::new(),

@@ -32,7 +32,7 @@ fn time_unit_duration(ctx: &NativeContext, timeout: i64, unit_id: u32) -> Result
     }
 
     let ordinal = match ctx.vm.heap.get(unit_id) {
-        Some(DalvikObject::Instance { class_name, fields }) if super::super::common::clean_class_name(class_name) == "java/util/concurrent/TimeUnit" => fields.get("ordinal").copied().unwrap_or(2),
+        Some(DalvikObject::Instance { class_name, fields }) if super::super::common::clean_class_name(class_name) == "java/util/concurrent/TimeUnit" => fields.get(crate::vm::FIELD_ORDINAL).copied().unwrap_or(2),
         _ => return Err("java.lang.ClassCastException: argument is not a java.util.concurrent.TimeUnit".to_string()),
     };
 
@@ -95,7 +95,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/TimeUnit", "convert") => {
             let this_id = ctx.this();
             let ordinal = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(3),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_ORDINAL).copied().unwrap_or(3),
                 _ => 3,
             };
 
@@ -118,7 +118,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
 
                 let source_ordinal = match ctx.vm.heap.get(source_id) {
-                    Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(3),
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_ORDINAL).copied().unwrap_or(3),
                     _ => 3,
                 };
 
@@ -353,7 +353,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let initial = if ctx.args.len() > 1 { ctx.arg_i32(1) as u32 } else { 0 };
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("value".to_string(), initial);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), initial);
             }
 
             Some(Ok(None))
@@ -364,7 +364,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/atomic/AtomicInteger", "longValue") => {
             let this_id = ctx.this();
             let val = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0),
                 _ => 0,
             };
 
@@ -376,7 +376,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let val = ctx.arg_i32(1) as u32;
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("value".to_string(), val);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), val);
             }
 
             Some(Ok(None))
@@ -388,8 +388,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut old_val = 0;
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                old_val = fields.get("value").copied().unwrap_or(0);
-                fields.insert("value".to_string(), new_val);
+                old_val = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), new_val);
             }
 
             Some(Ok(Some(old_val as i32 as i64 as u64)))
@@ -403,9 +403,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut swapped = false;
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let cur = fields.get("value").copied().unwrap_or(0);
+                let cur = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0);
                 if cur == expect {
-                    fields.insert("value".to_string(), update);
+                    fields.insert(crate::vm::FIELD_VALUE.to_string(), update);
                     swapped = true;
                 }
             }
@@ -417,9 +417,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let mut old_val = 0;
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let cur = fields.get("value").copied().unwrap_or(0) as i32;
+                let cur = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as i32;
                 old_val = cur;
-                fields.insert("value".to_string(), cur.wrapping_add(1) as u32);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), cur.wrapping_add(1) as u32);
             }
 
             Some(Ok(Some(old_val as i32 as i64 as u64)))
@@ -429,9 +429,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let mut old_val = 0;
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let cur = fields.get("value").copied().unwrap_or(0) as i32;
+                let cur = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as i32;
                 old_val = cur;
-                fields.insert("value".to_string(), cur.wrapping_sub(1) as u32);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), cur.wrapping_sub(1) as u32);
             }
 
             Some(Ok(Some(old_val as i32 as i64 as u64)))
@@ -443,9 +443,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut old_val = 0;
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let cur = fields.get("value").copied().unwrap_or(0) as i32;
+                let cur = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as i32;
                 old_val = cur;
-                fields.insert("value".to_string(), cur.wrapping_add(delta) as u32);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), cur.wrapping_add(delta) as u32);
             }
 
             Some(Ok(Some(old_val as i32 as i64 as u64)))
@@ -455,9 +455,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let mut new_val = 0;
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let cur = fields.get("value").copied().unwrap_or(0) as i32;
+                let cur = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as i32;
                 new_val = cur.wrapping_add(1);
-                fields.insert("value".to_string(), new_val as u32);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), new_val as u32);
             }
 
             Some(Ok(Some(new_val as i32 as i64 as u64)))
@@ -467,9 +467,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let mut new_val = 0;
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let cur = fields.get("value").copied().unwrap_or(0) as i32;
+                let cur = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as i32;
                 new_val = cur.wrapping_sub(1);
-                fields.insert("value".to_string(), new_val as u32);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), new_val as u32);
             }
 
             Some(Ok(Some(new_val as i32 as i64 as u64)))
@@ -481,9 +481,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut new_val = 0;
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let cur = fields.get("value").copied().unwrap_or(0) as i32;
+                let cur = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as i32;
                 new_val = cur.wrapping_add(delta);
-                fields.insert("value".to_string(), new_val as u32);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), new_val as u32);
             }
 
             Some(Ok(Some(new_val as i32 as i64 as u64)))
@@ -492,7 +492,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/atomic/AtomicInteger", "toString") => {
             let this_id = ctx.this();
             let val = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0) as i32,
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as i32,
                 _ => 0,
             };
 
@@ -507,7 +507,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let initial = if ctx.args.len() > 1 && ctx.arg(1) != 0 { 1 } else { 0 };
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("value".to_string(), initial);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), initial);
             }
 
             Some(Ok(None))
@@ -516,7 +516,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/atomic/AtomicBoolean", "get") => {
             let this_id = ctx.this();
             let val = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("value").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0),
                 _ => 0,
             };
 
@@ -528,7 +528,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let val = if ctx.arg(1) != 0 { 1 } else { 0 };
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("value".to_string(), val);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), val);
             }
 
             Some(Ok(None))
@@ -540,8 +540,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut old_val = 0;
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                old_val = fields.get("value").copied().unwrap_or(0);
-                fields.insert("value".to_string(), new_val);
+                old_val = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), new_val);
             }
 
             Some(Ok(Some(if old_val != 0 { 1 } else { 0 })))
@@ -555,9 +555,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut swapped = false;
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let cur = fields.get("value").copied().unwrap_or(0);
+                let cur = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0);
                 if cur == expect {
-                    fields.insert("value".to_string(), update);
+                    fields.insert(crate::vm::FIELD_VALUE.to_string(), update);
                     swapped = true;
                 }
             }
@@ -570,7 +570,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let initial = if ctx.args.len() > 1 { ctx.arg_u64(1) } else { 0 };
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("value".to_string(), (initial & 0xffffffff) as u32);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), (initial & 0xffffffff) as u32);
                 fields.insert("value_hi".to_string(), (initial >> 32) as u32);
             }
 
@@ -581,7 +581,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let val = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    let lo = fields.get("value").copied().unwrap_or(0) as u64;
+                    let lo = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64;
                     let hi = fields.get("value_hi").copied().unwrap_or(0) as u64;
 
                     lo | (hi << 32)
@@ -597,7 +597,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let val = ctx.arg_u64(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("value".to_string(), (val & 0xffffffff) as u32);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), (val & 0xffffffff) as u32);
                 fields.insert("value_hi".to_string(), (val >> 32) as u32);
             }
 
@@ -610,10 +610,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut old_val = 0;
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let lo = fields.get("value").copied().unwrap_or(0) as u64;
+                let lo = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64;
                 let hi = fields.get("value_hi").copied().unwrap_or(0) as u64;
                 old_val = lo | (hi << 32);
-                fields.insert("value".to_string(), (new_val & 0xffffffff) as u32);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), (new_val & 0xffffffff) as u32);
                 fields.insert("value_hi".to_string(), (new_val >> 32) as u32);
             }
 
@@ -628,12 +628,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut swapped = false;
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let lo = fields.get("value").copied().unwrap_or(0) as u64;
+                let lo = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64;
                 let hi = fields.get("value_hi").copied().unwrap_or(0) as u64;
                 let cur = lo | (hi << 32);
 
                 if cur == expect {
-                    fields.insert("value".to_string(), (update & 0xffffffff) as u32);
+                    fields.insert(crate::vm::FIELD_VALUE.to_string(), (update & 0xffffffff) as u32);
                     fields.insert("value_hi".to_string(), (update >> 32) as u32);
                     swapped = true;
                 }
@@ -646,12 +646,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let mut old_val = 0;
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let lo = fields.get("value").copied().unwrap_or(0) as u64;
+                let lo = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64;
                 let hi = fields.get("value_hi").copied().unwrap_or(0) as u64;
                 old_val = lo | (hi << 32);
 
                 let new_val = old_val.wrapping_add(1);
-                fields.insert("value".to_string(), (new_val & 0xffffffff) as u32);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), (new_val & 0xffffffff) as u32);
                 fields.insert("value_hi".to_string(), (new_val >> 32) as u32);
             }
 
@@ -662,12 +662,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let mut old_val = 0;
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let lo = fields.get("value").copied().unwrap_or(0) as u64;
+                let lo = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64;
                 let hi = fields.get("value_hi").copied().unwrap_or(0) as u64;
                 old_val = lo | (hi << 32);
 
                 let new_val = old_val.wrapping_sub(1);
-                fields.insert("value".to_string(), (new_val & 0xffffffff) as u32);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), (new_val & 0xffffffff) as u32);
                 fields.insert("value_hi".to_string(), (new_val >> 32) as u32);
             }
 
@@ -680,12 +680,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut old_val = 0;
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let lo = fields.get("value").copied().unwrap_or(0) as u64;
+                let lo = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64;
                 let hi = fields.get("value_hi").copied().unwrap_or(0) as u64;
                 old_val = lo | (hi << 32);
 
                 let new_val = (old_val as i64).wrapping_add(delta) as u64;
-                fields.insert("value".to_string(), (new_val & 0xffffffff) as u32);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), (new_val & 0xffffffff) as u32);
                 fields.insert("value_hi".to_string(), (new_val >> 32) as u32);
             }
 
@@ -696,11 +696,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let mut new_val = 0;
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let lo = fields.get("value").copied().unwrap_or(0) as u64;
+                let lo = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64;
                 let hi = fields.get("value_hi").copied().unwrap_or(0) as u64;
                 let cur = lo | (hi << 32);
                 new_val = cur.wrapping_add(1);
-                fields.insert("value".to_string(), (new_val & 0xffffffff) as u32);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), (new_val & 0xffffffff) as u32);
                 fields.insert("value_hi".to_string(), (new_val >> 32) as u32);
             }
 
@@ -711,11 +711,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let mut new_val = 0;
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let lo = fields.get("value").copied().unwrap_or(0) as u64;
+                let lo = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64;
                 let hi = fields.get("value_hi").copied().unwrap_or(0) as u64;
                 let cur = lo | (hi << 32);
                 new_val = cur.wrapping_sub(1);
-                fields.insert("value".to_string(), (new_val & 0xffffffff) as u32);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), (new_val & 0xffffffff) as u32);
                 fields.insert("value_hi".to_string(), (new_val >> 32) as u32);
             }
 
@@ -728,11 +728,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut new_val = 0;
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let lo = fields.get("value").copied().unwrap_or(0) as u64;
+                let lo = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64;
                 let hi = fields.get("value_hi").copied().unwrap_or(0) as u64;
                 let cur = lo | (hi << 32);
                 new_val = (cur as i64).wrapping_add(delta) as u64;
-                fields.insert("value".to_string(), (new_val & 0xffffffff) as u32);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), (new_val & 0xffffffff) as u32);
                 fields.insert("value_hi".to_string(), (new_val >> 32) as u32);
             }
 
@@ -744,7 +744,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let initial = if ctx.args.len() > 1 { ctx.arg(1) } else { 0 };
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("value".to_string(), initial);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), initial);
             }
 
             Some(Ok(None))
@@ -753,7 +753,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/atomic/AtomicReference", "get") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                return Some(Ok(Some(fields.get("value").copied().unwrap_or(0) as u64)));
+                return Some(Ok(Some(fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64)));
             }
 
             Some(Ok(Some(0)))
@@ -764,7 +764,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let val_id = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("value".to_string(), val_id);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), val_id);
             }
 
             Some(Ok(None))
@@ -776,8 +776,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let mut old_val = 0;
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                old_val = fields.get("value").copied().unwrap_or(0);
-                fields.insert("value".to_string(), new_val);
+                old_val = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0);
+                fields.insert(crate::vm::FIELD_VALUE.to_string(), new_val);
             }
 
             Some(Ok(Some(old_val as u64)))
@@ -1496,7 +1496,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 "[Unlocked]".to_string()
             } else {
                 let name_id = match ctx.vm.heap.get(owner_id) {
-                    Some(DalvikObject::Instance { fields, .. }) => fields.get("name").copied().unwrap_or(0),
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0),
                     _ => 0,
                 };
 
@@ -1581,8 +1581,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let deadline_ms = match ctx.vm.heap.get(date_id) {
                 Some(DalvikObject::Instance { class_name, fields }) if super::super::common::clean_class_name(class_name) == "java/util/Date" => {
-                    let low = fields.get("time_low").copied().unwrap_or(0) as u64;
-                    let high = fields.get("time_high").copied().unwrap_or(0) as u64;
+                    let low = fields.get(crate::vm::FIELD_TIME_LOW).copied().unwrap_or(0) as u64;
+                    let high = fields.get(crate::vm::FIELD_TIME_HIGH).copied().unwrap_or(0) as u64;
                     (low | (high << 32)) as i64
                 }
 
@@ -1647,7 +1647,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("count".to_string(), count as u32);
+                fields.insert(crate::vm::FIELD_COUNT.to_string(), count as u32);
             }
 
             Some(Ok(None))
@@ -1656,9 +1656,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/CountDownLatch", "countDown") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let cur = fields.get("count").copied().unwrap_or(0) as i32;
+                let cur = fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(0) as i32;
                 if cur > 0 {
-                    fields.insert("count".to_string(), (cur - 1) as u32);
+                    fields.insert(crate::vm::FIELD_COUNT.to_string(), (cur - 1) as u32);
                 }
             }
 
@@ -1668,7 +1668,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/CountDownLatch", "getCount") => {
             let this_id = ctx.this();
             let val = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("count").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(0),
                 _ => 0,
             };
 
@@ -1715,7 +1715,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let timeout = ctx.arg_u64(1) as i64;
                 let unit_id = ctx.arg(3);
                 let ordinal = match ctx.vm.heap.get(unit_id) {
-                    Some(DalvikObject::Instance { fields, .. }) => fields.get("ordinal").copied().unwrap_or(2),
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_ORDINAL).copied().unwrap_or(2),
                     _ => 2,
                 };
 
@@ -1740,7 +1740,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             loop {
                 let val = match ctx.vm.heap.get(this_id) {
-                    Some(DalvikObject::Instance { fields, .. }) => fields.get("count").copied().unwrap_or(0),
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(0),
                     _ => 0,
                 };
 
@@ -1780,7 +1780,7 @@ pub(crate) fn atomic_reference_set(vm: &mut Vm, args: &[u32]) -> Result<Option<u
     check_receiver(vm, this_id, ATOMIC_REFERENCE_RECEIVERS)?;
     let val = args.get(1).copied().unwrap_or(0);
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-        match fields.get_mut("value") { Some(v) => *v = val, None => { fields.insert("value".to_string(), val); } }
+        match fields.get_mut(crate::vm::FIELD_VALUE) { Some(v) => *v = val, None => { fields.insert(crate::vm::FIELD_VALUE.to_string(), val); } }
     }
 
     Ok(None)
@@ -1794,7 +1794,7 @@ pub(crate) fn atomic_reference_get_and_set(vm: &mut Vm, args: &[u32]) -> Result<
 
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
         old = fields.value_field();
-        match fields.get_mut("value") { Some(v) => *v = val, None => { fields.insert("value".to_string(), val); } }
+        match fields.get_mut(crate::vm::FIELD_VALUE) { Some(v) => *v = val, None => { fields.insert(crate::vm::FIELD_VALUE.to_string(), val); } }
     }
 
     Ok(Some(old as u64))
@@ -1809,7 +1809,7 @@ pub(crate) fn atomic_reference_compare_and_set(vm: &mut Vm, args: &[u32]) -> Res
 
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
         if fields.value_field() == expect {
-            match fields.get_mut("value") { Some(v) => *v = update, None => { fields.insert("value".to_string(), update); } }
+            match fields.get_mut(crate::vm::FIELD_VALUE) { Some(v) => *v = update, None => { fields.insert(crate::vm::FIELD_VALUE.to_string(), update); } }
             swapped = true;
         }
     }
