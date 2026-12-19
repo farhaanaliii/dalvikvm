@@ -174,6 +174,29 @@ fn parse_properties_line(line: &str) -> Result<(String, String), String> {
     Ok((key, value))
 }
 
+fn parse_bundle_properties(vm: &mut Vm, text: &str, prop_fields: &mut crate::hash::InternalMap<String, u32>) {
+    let mut full_line = String::new();
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!') {
+            continue;
+        }
+        let clean_trimmed = if let Some(stripped) = trimmed.strip_prefix('\\') { stripped.trim_start() } else { trimmed };
+        if let Some(rest) = clean_trimmed.strip_suffix('\\') {
+            full_line.push_str(rest.trim_end());
+            full_line.push('\n');
+            continue;
+        }
+        full_line.push_str(clean_trimmed);
+        if let Some((k, v)) = full_line.split_once('=') {
+            let v_unescaped = v.trim().replace("\\n", "\n").replace("\\t", "\t");
+            let v_id = vm.heap.alloc_string(&v_unescaped);
+            prop_fields.insert(k.trim().to_string(), v_id);
+        }
+        full_line.clear();
+    }
+}
+
 fn compare_objects(vm: &mut Vm, comp_id: u32, a: u32, b: u32) -> std::cmp::Ordering {
     if a == b {
         return std::cmp::Ordering::Equal;
@@ -11797,26 +11820,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 for entry in crate::vm::split_paths(&cp) {
                     let disk_path = std::path::Path::new(entry).join(&rel_path);
                     if let Ok(text) = std::fs::read_to_string(&disk_path) {
-                        let mut full_line = String::new();
-                        for raw_line in text.lines() {
-                            let trimmed = raw_line.trim_start();
-                            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!') {
-                                continue;
-                            }
-                            let clean_trimmed = if let Some(stripped) = trimmed.strip_prefix('\\') { stripped.trim_start() } else { trimmed };
-                            if let Some(rest) = clean_trimmed.strip_suffix('\\') {
-                                full_line.push_str(rest.trim_end());
-                                full_line.push('\n');
-                                continue;
-                            }
-                            full_line.push_str(clean_trimmed);
-                            if let Some((k, v)) = full_line.split_once('=') {
-                                let v_unescaped = v.trim().replace("\\n", "\n").replace("\\t", "\t");
-                                let v_id = ctx.vm.heap.alloc_string(&v_unescaped);
-                                prop_fields.insert(k.trim().to_string(), v_id);
-                            }
-                            full_line.clear();
-                        }
+                        parse_bundle_properties(ctx.vm, &text, &mut prop_fields);
                         continue;
                     }
                     if let Ok(file) = std::fs::File::open(entry) {
@@ -11825,40 +11829,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                                 use std::io::Read;
                                 let mut text = String::new();
                                 if zf.read_to_string(&mut text).is_ok() {
-                                    let mut full_line = String::new();
-                                    for raw_line in text.lines() {
-                                        let trimmed = raw_line.trim_start();
-                                        if trimmed.is_empty()
-                                            || trimmed.starts_with('#')
-                                            || trimmed.starts_with('!')
-                                        {
-                                            continue;
-                                        }
-
-                                        let clean_trimmed =
-                                            if let Some(stripped) = trimmed.strip_prefix('\\') {
-                                                stripped.trim_start()
-                                            } else {
-                                                trimmed
-                                            };
-                                        if let Some(rest) = clean_trimmed.strip_suffix('\\') {
-                                            full_line.push_str(rest.trim_end());
-                                            full_line.push('\n');
-                                            continue;
-                                        }
-
-                                        full_line.push_str(clean_trimmed);
-                                        if let Some((k, v)) = full_line.split_once('=') {
-                                            let v_unescaped = v
-                                                .trim()
-                                                .replace("\\n", "\n")
-                                                .replace("\\t", "\t");
-                                            let v_id = ctx.vm.heap.alloc_string(&v_unescaped);
-                                            prop_fields.insert(k.trim().to_string(), v_id);
-                                        }
-
-                                        full_line.clear();
-                                    }
+                                    parse_bundle_properties(ctx.vm, &text, &mut prop_fields);
                                 }
                             }
                         }
