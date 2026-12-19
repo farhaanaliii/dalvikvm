@@ -549,6 +549,84 @@ fn alloc_double_stream(vm: &mut Vm, vals: Vec<u64>) -> u32 {
     vm.heap.alloc(DalvikObject::Native(NativeResource::DoubleStream(vals)))
 }
 
+const SPLITERATOR_ORDERED: u32 = 0x10;
+const SPLITERATOR_SIZED: u32 = 0x40;
+const SPLITERATOR_SUBSIZED: u32 = 0x4000;
+
+fn alloc_spliterator(vm: &mut Vm, elems: Vec<u32>, characteristics: u32) -> u32 {
+    let mut coll_fields = crate::vm::InstanceFields::default();
+    for (i, &eid) in elems.iter().enumerate() {
+        coll_fields.set_elem(i, eid);
+    }
+    coll_fields.set_coll_len(elems.len());
+    let coll_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
+        fields: coll_fields,
+    });
+    let mut fields = crate::vm::InstanceFields::iterator(coll_id, 0, 0, false);
+    fields.insert("_characteristics".to_string(), characteristics);
+    vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name("Ljava/util/Spliterator;"),
+        fields,
+    })
+}
+
+fn spliterator_parts(vm: &Vm, id: u32) -> (Vec<u32>, u32, u32) {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => {
+            let (_, target, cursor, _) = fields.iterator_state();
+            let elems = vm.heap.coll_elems(target).unwrap_or_default();
+            let characteristics = fields.get("_characteristics").copied().unwrap_or(SPLITERATOR_ORDERED | SPLITERATOR_SIZED | SPLITERATOR_SUBSIZED);
+            (elems, cursor, characteristics)
+        }
+        _ => (Vec::new(), 0, SPLITERATOR_ORDERED | SPLITERATOR_SIZED | SPLITERATOR_SUBSIZED),
+    }
+}
+
+fn spliterator_set_cursor(vm: &mut Vm, id: u32, cursor: u32) {
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id) {
+        fields.set_iterator_cursor(cursor, cursor);
+    }
+}
+
+fn collect_spliterator(vm: &mut Vm, spliterator_id: u32) -> Result<Vec<u32>, String> {
+    let is_native = matches!(vm.heap.get(spliterator_id), Some(DalvikObject::Instance { class_name, .. }) if *class_name == "Ljava/util/Spliterator;");
+    if is_native {
+        let (elems, cursor, _) = spliterator_parts(vm, spliterator_id);
+        spliterator_set_cursor(vm, spliterator_id, elems.len() as u32);
+        return Ok(elems[cursor as usize..].to_vec());
+    }
+    // A dex-defined spliterator (for example a mapping spliterator
+    // wrapping another one) keeps its elements in guest state, so
+    // drain it through its own tryAdvance with a collecting consumer.
+    let coll_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
+        fields: crate::vm::InstanceFields::default(),
+    });
+    let mut fields = crate::hash::InternalMap::default();
+    fields.insert("target".to_string(), coll_id);
+    let consumer_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name("Ljava/util/function/Consumer$Collect;"),
+        fields: fields.into(),
+    });
+    vm.pin_root(spliterator_id);
+    vm.pin_root(consumer_id);
+    vm.pin_root(coll_id);
+    let mut result = Ok(());
+    loop {
+        match invoke_instance_method_sig(vm, spliterator_id, "tryAdvance", &[consumer_id], Some("(Ljava/util/function/Consumer;)Z")) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) => { result = Err(e); break; }
+        }
+    }
+    let elems = vm.heap.coll_elems(coll_id).unwrap_or_default();
+    vm.unpin_root(coll_id);
+    vm.unpin_root(consumer_id);
+    vm.unpin_root(spliterator_id);
+    result.map(|()| elems)
+}
+
 fn object_array_elems(vm: &Vm, arr_id: u32) -> Vec<u32> {
     match vm.heap.get(arr_id) {
         Some(DalvikObject::Array { data: ArrayData::Object(ids), .. }) => ids.clone(),
@@ -7833,6 +7911,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(id as u64)))
         }
 
+        ("java/util/stream/Stream", "onClose") | ("java/util/stream/BaseStream", "onClose") => {
+            Some(Ok(Some(ctx.this() as u64)))
+        }
+
+        ("java/util/stream/Stream", "isParallel") | ("java/util/stream/BaseStream", "isParallel") => {
+            Some(Ok(Some(0)))
+        }
+
         ("java/util/stream/Stream", "close") | ("java/util/stream/BaseStream", "close") => {
             Some(ctx.ok_void())
         }
@@ -7867,6 +7953,185 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 class_name: crate::vm::intern_class_name("Ljava/util/Iterator;"),
                 fields: crate::vm::InstanceFields::iterator(coll_id, 0, 0, false),
             }, crate::vm::iterator_class_id());
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/util/stream/Stream", "spliterator")
+        | ("java/util/stream/BaseStream", "spliterator")
+        | ("java/util/Collection", "spliterator")
+        | ("java/util/List", "spliterator")
+        | ("java/util/Set", "spliterator")
+        | ("java/util/ArrayList", "spliterator")
+        | ("java/util/LinkedList", "spliterator")
+        | ("java/util/HashSet", "spliterator")
+        | ("java/util/LinkedHashSet", "spliterator")
+        | ("java/lang/Iterable", "spliterator") => {
+            let this_id = ctx.this();
+            let elems = if matches!(ctx.vm.heap.get(this_id), Some(DalvikObject::Native(NativeResource::Stream(_)))) {
+                stream_elems(ctx.vm, this_id)
+            } else if let Some(elems) = ctx.vm.heap.coll_elems(resolve_view(ctx.vm, this_id)) {
+                elems
+            } else {
+                let iter_id = match invoke_instance_method(ctx.vm, this_id, "iterator", &[]) {
+                    Ok(id) => id as u32,
+                    Err(e) => return Some(Err(e)),
+                };
+                ctx.vm.pin_root(iter_id);
+                let mut elems = Vec::new();
+                let mut result = Ok(());
+                loop {
+                    match invoke_instance_method(ctx.vm, iter_id, "hasNext", &[]) {
+                        Ok(0) => break,
+                        Ok(_) => match invoke_instance_method(ctx.vm, iter_id, "next", &[]) {
+                            Ok(item) => elems.push(item as u32),
+                            Err(e) => { result = Err(e); break; }
+                        },
+                        Err(e) => { result = Err(e); break; }
+                    }
+                }
+                ctx.vm.unpin_root(iter_id);
+                if let Err(e) = result {
+                    return Some(Err(e));
+                }
+                elems
+            };
+            let id = alloc_spliterator(ctx.vm, elems, SPLITERATOR_ORDERED | SPLITERATOR_SIZED | SPLITERATOR_SUBSIZED);
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/util/Spliterator", "characteristics") => {
+            let (_, _, characteristics) = spliterator_parts(ctx.vm, ctx.this());
+            Some(Ok(Some(characteristics as u64)))
+        }
+
+        ("java/util/Spliterator", "hasCharacteristics") => {
+            let (_, _, characteristics) = spliterator_parts(ctx.vm, ctx.this());
+            Some(Ok(Some(if characteristics & ctx.arg(1) == ctx.arg(1) { 1 } else { 0 })))
+        }
+
+        ("java/util/Spliterator", "estimateSize") | ("java/util/Spliterator", "getExactSizeIfKnown") => {
+            let (elems, cursor, characteristics) = spliterator_parts(ctx.vm, ctx.this());
+            if ctx.method == "getExactSizeIfKnown" && characteristics & SPLITERATOR_SIZED == 0 {
+                return Some(Ok(Some(u64::MAX)));
+            }
+            Some(Ok(Some(elems.len().saturating_sub(cursor as usize) as u64)))
+        }
+
+        ("java/util/Spliterator", "tryAdvance") => {
+            let this_id = ctx.this();
+            let consumer_id = ctx.arg(1);
+            if consumer_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let (elems, cursor, _) = spliterator_parts(ctx.vm, this_id);
+            if (cursor as usize) >= elems.len() {
+                return Some(Ok(Some(0)));
+            }
+            let item = elems[cursor as usize];
+            spliterator_set_cursor(ctx.vm, this_id, cursor + 1);
+            ctx.vm.pin_root(this_id);
+            ctx.vm.pin_root(item);
+            let accepted = invoke_instance_method(ctx.vm, consumer_id, "accept", &[item]);
+            ctx.vm.unpin_root(item);
+            ctx.vm.unpin_root(this_id);
+            Some(match accepted {
+                Ok(_) => Ok(Some(1)),
+                Err(e) => Err(e),
+            })
+        }
+
+        ("java/util/Spliterator", "forEachRemaining") => {
+            let this_id = ctx.this();
+            let consumer_id = ctx.arg(1);
+            if consumer_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let (elems, cursor, _) = spliterator_parts(ctx.vm, this_id);
+            spliterator_set_cursor(ctx.vm, this_id, elems.len() as u32);
+            let checkpoint = ctx.vm.pin_checkpoint();
+            for &item in &elems[cursor as usize..] {
+                ctx.vm.pin_root(item);
+            }
+            ctx.vm.pin_root(this_id);
+            let mut result = Ok(());
+            for &item in &elems[cursor as usize..] {
+                if let Err(e) = invoke_instance_method(ctx.vm, consumer_id, "accept", &[item]) {
+                    result = Err(e);
+                    break;
+                }
+            }
+            ctx.vm.unpin_to(checkpoint);
+            Some(match result {
+                Ok(()) => ctx.ok_void(),
+                Err(e) => Err(e),
+            })
+        }
+
+        ("java/util/Spliterator", "trySplit") => {
+            let this_id = ctx.this();
+            let (elems, cursor, characteristics) = spliterator_parts(ctx.vm, this_id);
+            let remaining = elems.len().saturating_sub(cursor as usize);
+            if remaining < 2 {
+                return Some(Ok(Some(0)));
+            }
+            let split = cursor as usize + remaining / 2;
+            spliterator_set_cursor(ctx.vm, this_id, split as u32);
+            let id = alloc_spliterator(ctx.vm, elems[cursor as usize..split].to_vec(), characteristics);
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/util/Spliterator", "getComparator") => Some(Ok(Some(0))),
+
+        ("java/util/stream/StreamSupport", "stream") => {
+            let spliterator_id = ctx.arg(0);
+            // Supplier overload: stream(Supplier, characteristics, parallel)
+            let spliterator_id = if ctx.sig.map_or(false, |sig| sig.starts_with("(Ljava/util/function/Supplier;")) {
+                match invoke_instance_method(ctx.vm, spliterator_id, "get", &[]) {
+                    Ok(id) => id as u32,
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
+                spliterator_id
+            };
+            match collect_spliterator(ctx.vm, spliterator_id) {
+                Ok(elems) => {
+                    let id = alloc_stream(ctx.vm, elems);
+                    Some(Ok(Some(id as u64)))
+                }
+                Err(e) => Some(Err(e)),
+            }
+        }
+
+        ("java/util/Spliterators", "iterator") => {
+            match collect_spliterator(ctx.vm, ctx.arg(0)) {
+                Ok(elems) => {
+                    let mut coll_fields = crate::vm::InstanceFields::default();
+                    for (i, &eid) in elems.iter().enumerate() {
+                        coll_fields.set_elem(i, eid);
+                    }
+                    coll_fields.set_coll_len(elems.len());
+                    let coll_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                        class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
+                        fields: coll_fields,
+                    });
+                    let id = ctx.vm.heap.alloc_with_class_id(DalvikObject::Instance {
+                        class_name: crate::vm::intern_class_name("Ljava/util/Iterator;"),
+                        fields: crate::vm::InstanceFields::iterator(coll_id, 0, 0, false),
+                    }, crate::vm::iterator_class_id());
+                    Some(Ok(Some(id as u64)))
+                }
+                Err(e) => Some(Err(e)),
+            }
+        }
+
+        ("java/util/Spliterators", "emptySpliterator") => {
+            let id = alloc_spliterator(ctx.vm, Vec::new(), SPLITERATOR_SIZED | SPLITERATOR_SUBSIZED);
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/util/Arrays", "spliterator") => {
+            let elems = object_array_elems(ctx.vm, ctx.arg(0));
+            let id = alloc_spliterator(ctx.vm, elems, SPLITERATOR_ORDERED | SPLITERATOR_SIZED | SPLITERATOR_SUBSIZED);
             Some(Ok(Some(id as u64)))
         }
 
@@ -8589,6 +8854,17 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             });
 
             Some(Ok(Some(id as u64)))
+        }
+
+        ("java/util/function/Consumer$Collect", "accept") => {
+            let this_id = ctx.this();
+            let target_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("target").copied().unwrap_or(0)
+            } else {
+                0
+            };
+            list_append(ctx.vm, target_id, ctx.arg(1));
+            Some(ctx.ok_void())
         }
 
         ("java/util/function/Consumer$AndThen", "accept") => {

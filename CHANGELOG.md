@@ -2,6 +2,34 @@
 
 ## [Unreleased]
 
+- GC now marks declared fields by their reference mask instead of
+  treating every declared slot as an object id, and guest field stores
+  are verified against the declared field type at bake time. Primitive
+  field values no longer root unrelated heap objects, so large live
+  graphs are retained at their real size.
+- Native loops that hold guest objects across guest callbacks pin them
+  as GC roots, so a heavily allocating callback cannot collect the
+  iterator or element the native loop is still using.
+- Dex-defined collection delegation now resolves the exact `Object`
+  signatures for `Map.get`/`put`/`remove`, so primitive overloads on a
+  guest map subclass cannot shadow them during `computeIfAbsent`,
+  `putIfAbsent` and `replaceAll`.
+- Iterator `remove` on a set removes the exact slot the iterator
+  returned, so removing a map entry whose value mutated since the
+  entry set was built no longer misses and loops forever.
+- `List.sort` and `Collections.sort` sort dex-defined lists through
+  their own `get`/`set`, so primitive-specialized guest lists are no
+  longer silently left unsorted.
+- Map view mutations write through: `removeIf`, `removeAll`,
+  `retainAll` and `clear` on `entrySet`, `keySet` and `values` views
+  now update the backing map instead of only the view.
+- `Spliterator` support: collections, iterables and streams produce
+  spliterators with characteristics, size estimates, `tryAdvance`,
+  `forEachRemaining` and `trySplit`; `StreamSupport.stream` and
+  `Spliterators.iterator` drain guest-defined spliterators through
+  their own `tryAdvance`. `Stream.onClose` and `isParallel` are
+  implemented.
+
 - Object representation is smaller: iterator flags pack into one
   slot, collection hash caches box their cold payload, and cached
   string metadata packs into one word per heap slot. A collection
