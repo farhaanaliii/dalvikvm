@@ -81,7 +81,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     fields
                         .get("keyBytes")
-                        .or_else(|| fields.get("encoded"))
+                        .or_else(|| fields.get(crate::vm::FIELD_ENCODED))
                         .copied()
                         .unwrap_or(0)
                 }
@@ -89,7 +89,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("encoded".to_string(), key_bytes_id);
+            fields.insert(crate::vm::FIELD_ENCODED.to_string(), key_bytes_id);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/security/interfaces/RSAPublicKey;"),
                 fields: fields.into(),
@@ -102,7 +102,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let key_id = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("keyBytes".to_string(), key_id);
-                fields.insert("encoded".to_string(), key_id);
+                fields.insert(crate::vm::FIELD_ENCODED.to_string(), key_id);
             }
 
             Some(Ok(None))
@@ -302,7 +302,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let pubkey_der: Vec<u8> = match ctx.vm.heap.get(pubkey_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     let enc_id = fields
-                        .get("encoded")
+                        .get(crate::vm::FIELD_ENCODED)
                         .or_else(|| fields.get("keyBytes"))
                         .copied()
                         .unwrap_or(0);
@@ -384,7 +384,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("encoded".to_string(), bytes_id);
+                fields.insert(crate::vm::FIELD_ENCODED.to_string(), bytes_id);
             }
             Some(Ok(None))
         }
@@ -430,7 +430,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let enc_id = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("encoded").copied().unwrap_or(0)
+                    fields.get(crate::vm::FIELD_ENCODED).copied().unwrap_or(0)
                 }
                 _ => 0,
             };
@@ -614,7 +614,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let name_id = ctx.vm.heap.alloc_string(&name);
 
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("encoded".to_string(), arg);
+                    fields.insert(crate::vm::FIELD_ENCODED.to_string(), arg);
                     fields.insert(crate::vm::FIELD_NAME.to_string(), name_id);
                 }
             } else if let Some(DalvikObject::String(s)) = ctx.vm.heap.get(arg) {
@@ -636,11 +636,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             let enc_a = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("encoded").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_ENCODED).copied().unwrap_or(0),
                 _ => 0,
             };
             let enc_b = match ctx.vm.heap.get(other_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("encoded").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_ENCODED).copied().unwrap_or(0),
                 _ => 0,
             };
 
@@ -673,7 +673,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("javax/security/auth/x500/X500Principal", "hashCode") => {
             let this_id = ctx.this();
             let enc_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("encoded").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_ENCODED).copied().unwrap_or(0),
                 _ => 0,
             };
 
@@ -727,7 +727,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         }
                     }
 
-                    fields.get("encoded").copied().unwrap_or(0)
+                    fields.get(crate::vm::FIELD_ENCODED).copied().unwrap_or(0)
                 }
                 _ => 0,
             };
@@ -767,7 +767,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let enc_id = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("encoded").copied().unwrap_or(0)
+                    fields.get(crate::vm::FIELD_ENCODED).copied().unwrap_or(0)
                 }
                 _ => 0,
             };
@@ -2829,7 +2829,7 @@ fn pbkdf2(hmac_algo: &str, password: &[u8], salt: &[u8], iterations: u32, dk_len
 
 fn cert_info_from_object(vm: &crate::vm::Vm, cert_id: u32) -> Option<crate::crypto::X509CertInfo> {
     let enc_id = match vm.heap.get(cert_id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get("encoded").copied().unwrap_or(0),
+        Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_ENCODED).copied().unwrap_or(0),
         _ => 0,
     };
 
@@ -3000,7 +3000,7 @@ fn extract_key_bytes(heap: &crate::vm::Heap, key_id: u32) -> Vec<u8> {
             }
             DalvikObject::Instance { fields, .. } => {
                 let bytes_id = fields.get("keyBytes")
-                    .or_else(|| fields.get("encoded"))
+                    .or_else(|| fields.get(crate::vm::FIELD_ENCODED))
                     .or_else(|| fields.get(crate::vm::FIELD_KEY))
                     .copied()
                     .unwrap_or(0);

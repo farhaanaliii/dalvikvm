@@ -1497,7 +1497,7 @@ fn iana_raw_offset(tz: chrono_tz::Tz) -> Option<i32> {
 fn cal_tz_id(vm: &Vm, id: u32) -> Option<String> {
     match vm.heap.get(id) {
         Some(DalvikObject::Instance { fields, .. }) => {
-            let sid = fields.get("tz_id").copied().unwrap_or(0);
+            let sid = fields.get(crate::vm::FIELD_TZ_ID).copied().unwrap_or(0);
             if sid != 0 {
                 vm.heap.get_string(sid).map(|s| s.to_string())
             } else {
@@ -3236,8 +3236,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 if a != 0 {
                     if let Some(DalvikObject::Instance { class_name, fields }) = ctx.vm.heap.get(a) {
                         if class_name.contains("TimeZone") {
-                            tz_offset = fields.get("raw_offset").copied().unwrap_or(0) as i32;
-                            tz_sid = fields.get("tz_id").copied().unwrap_or(0);
+                            tz_offset = fields.get(crate::vm::FIELD_RAW_OFFSET).copied().unwrap_or(0) as i32;
+                            tz_sid = fields.get(crate::vm::FIELD_TZ_ID).copied().unwrap_or(0);
                         }
                     }
                 }
@@ -3249,7 +3249,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             fields.insert("tz_offset".to_string(), tz_offset as u32);
 
             if tz_sid != 0 {
-                fields.insert("tz_id".to_string(), tz_sid);
+                fields.insert(crate::vm::FIELD_TZ_ID.to_string(), tz_sid);
             }
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -3270,8 +3270,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             if sig.contains("TimeZone") {
                 let a = ctx.arg(1);
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(a) {
-                    tz_offset = fields.get("raw_offset").copied().unwrap_or(0) as i32;
-                    tz_sid = fields.get("tz_id").copied().unwrap_or(0);
+                    tz_offset = fields.get(crate::vm::FIELD_RAW_OFFSET).copied().unwrap_or(0) as i32;
+                    tz_sid = fields.get(crate::vm::FIELD_TZ_ID).copied().unwrap_or(0);
                 }
             } else if !sig.contains('L') {
                 for i in 1..ctx.args.len() {
@@ -3297,7 +3297,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 fields.insert("tz_offset".to_string(), tz_offset as u32);
 
                 if tz_sid != 0 {
-                    fields.insert("tz_id".to_string(), tz_sid);
+                    fields.insert(crate::vm::FIELD_TZ_ID.to_string(), tz_sid);
                 }
             }
 
@@ -3314,8 +3314,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let (offset, out_id) = tz_parse(&id_str);
             let sid = ctx.vm.heap.alloc_string(&out_id);
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("tz_id".to_string(), sid);
-            fields.insert("raw_offset".to_string(), offset as u32);
+            fields.insert(crate::vm::FIELD_TZ_ID.to_string(), sid);
+            fields.insert(crate::vm::FIELD_RAW_OFFSET.to_string(), offset as u32);
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/TimeZone;"),
@@ -3328,8 +3328,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/TimeZone", "getDefault") => {
             let sid = ctx.vm.heap.alloc_string("GMT");
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("tz_id".to_string(), sid);
-            fields.insert("raw_offset".to_string(), 0);
+            fields.insert(crate::vm::FIELD_TZ_ID.to_string(), sid);
+            fields.insert(crate::vm::FIELD_RAW_OFFSET.to_string(), 0);
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/TimeZone;"),
@@ -3342,7 +3342,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/TimeZone", "getID") | ("java/util/TimeZone", "getDisplayName") => {
             let this_id = ctx.this();
             let sid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("tz_id").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_TZ_ID).copied().unwrap_or(0),
                 _ => 0,
             };
 
@@ -3357,7 +3357,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/TimeZone", "getRawOffset") => {
             let this_id = ctx.this();
             let off = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("raw_offset").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_RAW_OFFSET).copied().unwrap_or(0),
                 _ => 0,
             };
 
@@ -3375,7 +3375,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             let off = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("raw_offset").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_RAW_OFFSET).copied().unwrap_or(0),
                 _ => 0,
             };
 
@@ -3386,16 +3386,16 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let tz_arg = ctx.arg(1);
             let (off, sid) = match ctx.vm.heap.get(tz_arg) {
-                Some(DalvikObject::Instance { fields, .. }) => (fields.get("raw_offset").copied().unwrap_or(0), fields.get("tz_id").copied().unwrap_or(0)),
+                Some(DalvikObject::Instance { fields, .. }) => (fields.get(crate::vm::FIELD_RAW_OFFSET).copied().unwrap_or(0), fields.get(crate::vm::FIELD_TZ_ID).copied().unwrap_or(0)),
                 _ => (0, 0),
             };
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("tz_offset".to_string(), off);
                 if sid != 0 {
-                    fields.insert("tz_id".to_string(), sid);
+                    fields.insert(crate::vm::FIELD_TZ_ID.to_string(), sid);
                 } else {
-                    fields.remove("tz_id");
+                    fields.remove(crate::vm::FIELD_TZ_ID);
                 }
             }
 
@@ -3406,7 +3406,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let off = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("raw_offset".to_string(), off);
+                fields.insert(crate::vm::FIELD_RAW_OFFSET.to_string(), off);
             }
 
             Some(ctx.ok_void())
@@ -8621,8 +8621,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("first".to_string(), this_id);
-            fields.insert("after".to_string(), after_id);
+            fields.insert(crate::vm::FIELD_FIRST.to_string(), this_id);
+            fields.insert(crate::vm::FIELD_AFTER.to_string(), after_id);
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/function/Function$AndThen;"),
@@ -8644,8 +8644,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("first".to_string(), before_id);
-            fields.insert("after".to_string(), this_id);
+            fields.insert(crate::vm::FIELD_FIRST.to_string(), before_id);
+            fields.insert(crate::vm::FIELD_AFTER.to_string(), this_id);
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/function/Function$AndThen;"),
@@ -8663,7 +8663,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/function/Function$AndThen", "apply") => {
             let this_id = ctx.this();
             let (first_id, after_id) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                (fields.get("first").copied().unwrap_or(0), fields.get("after").copied().unwrap_or(0))
+                (fields.get(crate::vm::FIELD_FIRST).copied().unwrap_or(0), fields.get(crate::vm::FIELD_AFTER).copied().unwrap_or(0))
             } else {
                 (0, 0)
             };
@@ -8693,8 +8693,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("first".to_string(), this_id);
-            fields.insert("after".to_string(), after_id);
+            fields.insert(crate::vm::FIELD_FIRST.to_string(), this_id);
+            fields.insert(crate::vm::FIELD_AFTER.to_string(), after_id);
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/function/Consumer$AndThen;"),
@@ -8718,7 +8718,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/function/Consumer$AndThen", "accept") => {
             let this_id = ctx.this();
             let (first_id, after_id) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                (fields.get("first").copied().unwrap_or(0), fields.get("after").copied().unwrap_or(0))
+                (fields.get(crate::vm::FIELD_FIRST).copied().unwrap_or(0), fields.get(crate::vm::FIELD_AFTER).copied().unwrap_or(0))
             } else {
                 (0, 0)
             };
@@ -8746,8 +8746,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("first".to_string(), this_id);
-            fields.insert("after".to_string(), after_id);
+            fields.insert(crate::vm::FIELD_FIRST.to_string(), this_id);
+            fields.insert(crate::vm::FIELD_AFTER.to_string(), after_id);
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/function/BiConsumer$AndThen;"),
@@ -8760,7 +8760,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/function/BiConsumer$AndThen", "accept") => {
             let this_id = ctx.this();
             let (first_id, after_id) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                (fields.get("first").copied().unwrap_or(0), fields.get("after").copied().unwrap_or(0))
+                (fields.get(crate::vm::FIELD_FIRST).copied().unwrap_or(0), fields.get(crate::vm::FIELD_AFTER).copied().unwrap_or(0))
             } else {
                 (0, 0)
             };
@@ -8788,7 +8788,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("first".to_string(), this_id);
+            fields.insert(crate::vm::FIELD_FIRST.to_string(), this_id);
             fields.insert("other".to_string(), other_id);
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -8809,7 +8809,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("first".to_string(), this_id);
+            fields.insert(crate::vm::FIELD_FIRST.to_string(), this_id);
             fields.insert("other".to_string(), other_id);
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -8853,7 +8853,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/function/Predicate$And", "test") => {
             let this_id = ctx.this();
             let (first_id, other_id) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                (fields.get("first").copied().unwrap_or(0), fields.get("other").copied().unwrap_or(0))
+                (fields.get(crate::vm::FIELD_FIRST).copied().unwrap_or(0), fields.get("other").copied().unwrap_or(0))
             } else {
                 (0, 0)
             };
@@ -8879,7 +8879,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/function/Predicate$Or", "test") => {
             let this_id = ctx.this();
             let (first_id, other_id) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                (fields.get("first").copied().unwrap_or(0), fields.get("other").copied().unwrap_or(0))
+                (fields.get(crate::vm::FIELD_FIRST).copied().unwrap_or(0), fields.get("other").copied().unwrap_or(0))
             } else {
                 (0, 0)
             };
@@ -10606,7 +10606,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let other_arg = ctx.arg(1);
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("first".to_string(), this_id);
+            fields.insert(crate::vm::FIELD_FIRST.to_string(), this_id);
             fields.insert("second".to_string(), other_arg);
 
             let comp_id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -10622,7 +10622,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let a = ctx.arg(1);
             let b = ctx.arg(2);
             let (first_id, second_id) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                (fields.get("first").copied().unwrap_or(0), fields.get("second").copied().unwrap_or(0))
+                (fields.get(crate::vm::FIELD_FIRST).copied().unwrap_or(0), fields.get("second").copied().unwrap_or(0))
             } else {
                 (0, 0)
             };

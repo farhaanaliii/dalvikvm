@@ -861,7 +861,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let mut fields = crate::hash::InternalMap::default();
             fields.insert("result".to_string(), result);
-            fields.insert("done".to_string(), 1);
+            fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
             if error != 0 {
                 fields.insert("error".to_string(), error);
             }
@@ -879,7 +879,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/CompletableFuture", "complete") => {
             let this_id = ctx.this();
             let already_done = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("done").copied().unwrap_or(0) != 0,
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_DONE).copied().unwrap_or(0) != 0,
                 _ => false,
             };
 
@@ -890,7 +890,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let completed = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("result".to_string(), completed);
-                fields.insert("done".to_string(), 1);
+                fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
             }
 
             Some(ctx.ok_bool(true))
@@ -899,7 +899,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/CompletableFuture", "completeExceptionally") => {
             let this_id = ctx.this();
             let already_done = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("done").copied().unwrap_or(0) != 0,
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_DONE).copied().unwrap_or(0) != 0,
                 _ => false,
             };
 
@@ -910,7 +910,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let failure = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("error".to_string(), failure);
-                fields.insert("done".to_string(), 1);
+                fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
             }
 
             Some(ctx.ok_bool(true))
@@ -924,7 +924,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 Some(DalvikObject::Instance { fields, .. }) => (
                     fields.get("result").copied().unwrap_or(0),
                     fields.get("error").copied().unwrap_or(0),
-                    fields.get("done").copied().unwrap_or(0) != 0,
+                    fields.get(crate::vm::FIELD_DONE).copied().unwrap_or(0) != 0,
                 ),
                 _ => (0, 0, false),
             };
@@ -953,7 +953,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/CompletableFuture", "isDone") => {
             let this_id = ctx.this();
             let done = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("done").copied().unwrap_or(0) != 0,
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_DONE).copied().unwrap_or(0) != 0,
                 _ => false,
             };
 
@@ -1070,7 +1070,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let mut fields = crate::hash::InternalMap::default();
             fields.insert("result".to_string(), next_result);
-            fields.insert("done".to_string(), 1);
+            fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
             if next_error != 0 {
                 fields.insert("error".to_string(), next_error);
             }
@@ -1101,7 +1101,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
                 let mut fields = crate::hash::InternalMap::default();
                 fields.insert("result".to_string(), result);
-                fields.insert("done".to_string(), 1);
+                fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
                 future_ids.push(ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: crate::vm::intern_class_name("Ljava/util/concurrent/FutureTask;"),
                     fields: fields.into(),
@@ -1171,7 +1171,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let mut fields = crate::hash::InternalMap::default();
             fields.insert("result".to_string(), result);
-            fields.insert("done".to_string(), 1);
+            fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/concurrent/FutureTask;"),

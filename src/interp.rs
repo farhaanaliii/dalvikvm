@@ -345,7 +345,7 @@ fn invoke_and_then_chain_inner(vm: &mut Vm, this_id: u32, class_desc: &str, meth
     loop {
         let node = match vm.heap.get(current_id) {
             Some(crate::vm::DalvikObject::Instance { class_name, fields, .. }) if &**class_name == class_desc && !vm.heap.has_object_flag(current_id, 1) => {
-                Some((fields.get("first").copied().unwrap_or(0), fields.get("after").copied().unwrap_or(0)))
+                Some((fields.get(crate::vm::FIELD_FIRST).copied().unwrap_or(0), fields.get(crate::vm::FIELD_AFTER).copied().unwrap_or(0)))
             }
             _ => None,
         };

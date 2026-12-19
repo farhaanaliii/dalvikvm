@@ -138,7 +138,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 if let Some((time, method, crc, compressed)) = archive_meta {
                     f.insert(crate::vm::FIELD_TIME_LOW.to_string(), time as u32);
                     f.insert(crate::vm::FIELD_TIME_HIGH.to_string(), ((time as u64) >> 32) as u32);
-                    f.insert("method".to_string(), method as u32);
+                    f.insert(crate::vm::FIELD_METHOD.to_string(), method as u32);
                     f.insert("crc_low".to_string(), crc as u32);
                     f.insert("crc_high".to_string(), (crc >> 32) as u32);
                     f.insert("csize_low".to_string(), compressed as u32);
@@ -421,7 +421,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    Some(Ok(Some(fields.get("method").copied().unwrap_or(u32::MAX) as u64)))
+                    Some(Ok(Some(fields.get(crate::vm::FIELD_METHOD).copied().unwrap_or(u32::MAX) as u64)))
                 }
                 _ => Some(Ok(Some(u64::MAX))),
             }
@@ -434,7 +434,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("method".to_string(), method as u32);
+                fields.insert(crate::vm::FIELD_METHOD.to_string(), method as u32);
             }
             Some(Ok(None))
         }

@@ -695,7 +695,7 @@ fn tz_offset_of(vm: &Vm, id: u32) -> i64 {
 }
 
 fn tz_offset_at(vm: &Vm, id: u32, ms: i64) -> i64 {
-    let zid = field_u32(vm, id, "tz_id");
+    let zid = field_u32(vm, id, crate::vm::FIELD_TZ_ID);
     if zid != 0 {
         if let Some(zs) = vm.heap.get_string(zid) {
             if let Some((raw, dst)) = iana_offsets_at(zs, ms) {
@@ -1866,12 +1866,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let tz_arg = ctx.arg(1);
             let (off, zsid) = match ctx.vm.heap.get(tz_arg) {
-                Some(DalvikObject::Instance { fields, .. }) => (fields.get("raw_offset").copied().unwrap_or(0), fields.get("tz_id").copied().unwrap_or(0)),
+                Some(DalvikObject::Instance { fields, .. }) => (fields.get(crate::vm::FIELD_RAW_OFFSET).copied().unwrap_or(0), fields.get(crate::vm::FIELD_TZ_ID).copied().unwrap_or(0)),
                 _ => (0, 0),
             };
 
             set_field(ctx.vm, this_id, "tz_offset", off);
-            set_field(ctx.vm, this_id, "tz_id", zsid);
+            set_field(ctx.vm, this_id, crate::vm::FIELD_TZ_ID, zsid);
             Some(ctx.ok_void())
         }
 

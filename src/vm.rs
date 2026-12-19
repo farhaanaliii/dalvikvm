@@ -58,6 +58,21 @@ pub(crate) const FIELD_TARGET: &str = "target";
 pub(crate) const FIELD_KEY: &str = "key";
 pub(crate) const FIELD_DETAIL_MESSAGE: &str = "detailMessage";
 pub(crate) const FIELD_DECLARING_CLASS: &str = "declaringClass";
+pub(crate) const FIELD_ENCODED: &str = "encoded";
+pub(crate) const FIELD_FIRST: &str = "first";
+pub(crate) const FIELD_POS_HI: &str = "pos_hi";
+pub(crate) const FIELD_TZ_ID: &str = "tz_id";
+pub(crate) const FIELD_SOCKET_HANDLE: &str = "socket_handle";
+pub(crate) const FIELD_DONE: &str = "done";
+pub(crate) const FIELD_METHOD: &str = "method";
+pub(crate) const FIELD_MODIFIERS: &str = "modifiers";
+pub(crate) const FIELD_CHARSET: &str = "charset";
+pub(crate) const FIELD_PARAMETER_TYPES: &str = "parameterTypes";
+pub(crate) const FIELD_RAW_OFFSET: &str = "raw_offset";
+pub(crate) const FIELD_AFTER: &str = "after";
+pub(crate) const FIELD_IS_ERR: &str = "is_err";
+pub(crate) const FIELD_ALIVE: &str = "alive";
+pub(crate) const FIELD_URL: &str = "url";
 
 /// Structured interpreter error. The message is the Java-visible error
 /// identity; the fault report is attached once by the innermost
@@ -4264,7 +4279,7 @@ impl Vm {
         });
 
         let mut err_fields = crate::hash::InternalMap::default();
-        err_fields.insert("is_err".to_string(), 1);
+        err_fields.insert(FIELD_IS_ERR.to_string(), 1);
         let err_id = heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/io/PrintStream;"),
             fields: err_fields.into(),
@@ -4687,7 +4702,7 @@ impl Vm {
         let mut fields = InternalMap::default();
         fields.insert(FIELD_NAME.to_string(), name_id);
         fields.insert("started".to_string(), 1);
-        fields.insert("alive".to_string(), 1);
+        fields.insert(FIELD_ALIVE.to_string(), 1);
         fields.insert("interrupted".to_string(), 0);
         fields.insert("priority".to_string(), 5);
         fields.insert("daemon".to_string(), 0);
@@ -5471,7 +5486,7 @@ impl Vm {
                 // Only guest threads are roots this way. Matching any
                 // instance with alive/started fields pinned unrelated
                 // objects that happen to carry those field names.
-                if *class_name == "Ljava/lang/Thread;" && fields.get("alive").copied().unwrap_or(0) != 0 && fields.get("started").copied().unwrap_or(0) != 0 {
+                if *class_name == "Ljava/lang/Thread;" && fields.get(FIELD_ALIVE).copied().unwrap_or(0) != 0 && fields.get("started").copied().unwrap_or(0) != 0 {
                     push!(id as ObjectId, &mut stack, &mut marked);
                 }
             }

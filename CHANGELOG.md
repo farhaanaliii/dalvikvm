@@ -6,8 +6,10 @@
   beside the synthetic keys: `value`, `name`, `pos`, `buf`,
   `closed`, `count`, `path`, `value_high`, `cursor`, `time_low`,
   `time_high`, `out`, `in`, `comparator`, `ordinal`, `pattern`,
-  `target`, `key`, `detailMessage`, and `declaringClass`, 708 field
-  sites in all. Non-field sites keep their literals: method names
+  `target`, `key`, `detailMessage`, `declaringClass`, `encoded`,
+  `first`, `pos_hi`, `tz_id`, `socket_handle`, `done`, `method`,
+  `modifiers`, `charset`, `parameterTypes`, `raw_offset`, `after`,
+  `is_err`, `alive`, and `url`, 879 field sites in all. Non-field sites keep their literals: method names
   (`Enum.name`, `Stream.count`, `Pattern.pattern`, and similar) and
   annotation element lookups for `"value"`.
 

@@ -9,7 +9,7 @@ fn codec_flags(ctx: &NativeContext) -> (bool, bool, bool) {
     let this_id = ctx.this();
     match ctx.vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => (
-            fields.get("url").copied().unwrap_or(0) != 0,
+            fields.get(crate::vm::FIELD_URL).copied().unwrap_or(0) != 0,
             fields.get("pad").copied().unwrap_or(1) != 0,
             fields.get("mime").copied().unwrap_or(0) != 0,
         ),
@@ -19,7 +19,7 @@ fn codec_flags(ctx: &NativeContext) -> (bool, bool, bool) {
 
 fn make_codec(ctx: &mut NativeContext, class_name: &str, url: u32, pad: u32, mime: u32) -> u32 {
     let mut fields = crate::hash::InternalMap::default();
-    fields.insert("url".to_string(), url);
+    fields.insert(crate::vm::FIELD_URL.to_string(), url);
     fields.insert("pad".to_string(), pad);
     fields.insert("mime".to_string(), mime);
     ctx.vm.heap.alloc(DalvikObject::Instance {

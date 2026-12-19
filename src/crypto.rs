@@ -184,7 +184,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
             data: ArrayData::Byte(der_i8),
         });
 
-        fields.insert("encoded".to_string(), der_id);
+        fields.insert(crate::vm::FIELD_ENCODED.to_string(), der_id);
 
         let sub_id = vm.heap.alloc_string(&ci.subject_dn);
         let sub_der_i8: Vec<i8> = ci.subject_der.iter().map(|&b| b as i8).collect();
@@ -198,7 +198,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
             fields: {
                 let mut f = crate::hash::InternalMap::default();
                 f.insert(crate::vm::FIELD_NAME.to_string(), sub_id);
-                f.insert("encoded".to_string(), sub_der_id);
+                f.insert(crate::vm::FIELD_ENCODED.to_string(), sub_der_id);
                 f.into()
             },
         });
@@ -217,7 +217,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
             fields: {
                 let mut f = crate::hash::InternalMap::default();
                 f.insert(crate::vm::FIELD_NAME.to_string(), iss_id);
-                f.insert("encoded".to_string(), iss_der_id);
+                f.insert(crate::vm::FIELD_ENCODED.to_string(), iss_der_id);
                 f.into()
             },
         });
@@ -234,7 +234,7 @@ pub fn alloc_x509_certificate(vm: &mut Vm, info: Option<&X509CertInfo>) -> u32 {
             class_name: crate::vm::intern_class_name("Ljava/security/interfaces/RSAPublicKey;"),
             fields: {
                 let mut f = crate::hash::InternalMap::default();
-                f.insert("encoded".to_string(), spki_id);
+                f.insert(crate::vm::FIELD_ENCODED.to_string(), spki_id);
                 f.into()
             },
         });

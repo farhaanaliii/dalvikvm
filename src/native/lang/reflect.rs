@@ -52,7 +52,7 @@ fn field_info(vm: &Vm, field_id: u32) -> (String, String, String, u32) {
                 _ => String::new(),
             };
 
-            let mods = fields.get("modifiers").copied().unwrap_or(0);
+            let mods = fields.get(crate::vm::FIELD_MODIFIERS).copied().unwrap_or(0);
             (name, dclass, type_desc, mods)
         }
 
@@ -133,7 +133,7 @@ fn wrapper_prim(vm: &Vm, val_id: u32) -> Option<char> {
 
 fn param_descs_of(vm: &Vm, executable_id: u32) -> Vec<String> {
     let arr_id = match vm.heap.get(executable_id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get("parameterTypes").copied().unwrap_or(0),
+        Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_PARAMETER_TYPES).copied().unwrap_or(0),
         _ => 0,
     };
 
@@ -899,7 +899,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/lang/reflect/Field", "getModifiers") => {
             let this_id = ctx.this();
             let m = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("modifiers").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_MODIFIERS).copied().unwrap_or(0),
                 _ => 0,
             };
 
@@ -1132,7 +1132,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let m = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("modifiers").copied().unwrap_or(0)
+                    fields.get(crate::vm::FIELD_MODIFIERS).copied().unwrap_or(0)
                 }
                 _ => 0,
             };
@@ -1144,7 +1144,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let pid = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("parameterTypes").copied().unwrap_or(0)
+                    fields.get(crate::vm::FIELD_PARAMETER_TYPES).copied().unwrap_or(0)
                 }
                 _ => 0,
             };
@@ -1273,7 +1273,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let pid = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("parameterTypes").copied().unwrap_or(0)
+                    fields.get(crate::vm::FIELD_PARAMETER_TYPES).copied().unwrap_or(0)
                 }
                 _ => 0,
             };
@@ -1327,7 +1327,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                         .unwrap_or("")
                         .to_string();
                     let dclass = fields.get(crate::vm::FIELD_DECLARING_CLASS).copied().unwrap_or(0);
-                    let mods = fields.get("modifiers").copied().unwrap_or(0);
+                    let mods = fields.get(crate::vm::FIELD_MODIFIERS).copied().unwrap_or(0);
 
                     (mname, dclass, mods)
                 }

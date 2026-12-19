@@ -7,7 +7,7 @@ use super::context::NativeContext;
 pub(crate) fn resolve_wrapped_stream(vm: &Vm, this_id: u32) -> (u32, Option<u32>) {
     let mut stream_id = this_id;
     while let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(stream_id) {
-        if let Some(&handle) = fields.get("socket_handle") {
+        if let Some(&handle) = fields.get(crate::vm::FIELD_SOCKET_HANDLE) {
             return (stream_id, Some(handle));
         }
 
@@ -146,7 +146,7 @@ pub(crate) fn read_stream_byte(vm: &mut Vm, id: u32) -> Result<Option<i32>, Stri
                     None => None,
                 };
 
-                (fields.get(crate::vm::FIELD_BUF).copied().unwrap_or(0), fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0) as usize, fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(0) as usize, pb, fields.get("socket_handle").copied(), fields.contains_key(crate::vm::FIELD_BUF))
+                (fields.get(crate::vm::FIELD_BUF).copied().unwrap_or(0), fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0) as usize, fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(0) as usize, pb, fields.get(crate::vm::FIELD_SOCKET_HANDLE).copied(), fields.contains_key(crate::vm::FIELD_BUF))
             }
             _ => return Err(unsupported_stream_error(&clean)),
         };
@@ -247,7 +247,7 @@ fn available_stream(vm: &Vm, id: u32) -> Result<u64, String> {
     for _ in 0..64 {
         check_node_open(vm, cur)?;
         let (pb, buf_id, pos, count, next, socket) = match vm.heap.get(cur) {
-            Some(DalvikObject::Instance { fields, .. }) => (pb_remaining(vm, fields), fields.get(crate::vm::FIELD_BUF).copied().unwrap_or(0), fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0) as usize, fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(0) as usize, fields.get(crate::vm::FIELD_IN).copied().unwrap_or(0), fields.contains_key("socket_handle")),
+            Some(DalvikObject::Instance { fields, .. }) => (pb_remaining(vm, fields), fields.get(crate::vm::FIELD_BUF).copied().unwrap_or(0), fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0) as usize, fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(0) as usize, fields.get(crate::vm::FIELD_IN).copied().unwrap_or(0), fields.contains_key(crate::vm::FIELD_SOCKET_HANDLE)),
             _ => return Ok(total),
         };
 
@@ -314,7 +314,7 @@ fn skip_stream(vm: &mut Vm, id: u32, n: i64) -> Result<u64, String> {
                     _ => 0,
                 };
 
-                (pb_id, fields.get("pb_pos").copied().unwrap_or(0) as usize, pb_len, fields.get(crate::vm::FIELD_BUF).copied().unwrap_or(0), fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0) as usize, fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(0) as usize, fields.get(crate::vm::FIELD_IN).copied().unwrap_or(0), fields.contains_key("socket_handle"))
+                (pb_id, fields.get("pb_pos").copied().unwrap_or(0) as usize, pb_len, fields.get(crate::vm::FIELD_BUF).copied().unwrap_or(0), fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0) as usize, fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(0) as usize, fields.get(crate::vm::FIELD_IN).copied().unwrap_or(0), fields.contains_key(crate::vm::FIELD_SOCKET_HANDLE))
             }
             _ => return Ok(skipped),
         };
@@ -379,10 +379,10 @@ pub(crate) fn write_stream_bytes(vm: &mut Vm, id: u32, bytes: &[u8]) -> Result<(
 
         let action = match vm.heap.get(cur) {
             Some(DalvikObject::Instance { fields, .. }) => {
-                if let Some(&handle) = fields.get("socket_handle") {
+                if let Some(&handle) = fields.get(crate::vm::FIELD_SOCKET_HANDLE) {
                     (0, handle)
                 } else if clean == "java/io/PrintStream" && !fields.contains_key(crate::vm::FIELD_OUT) && !fields.contains_key(crate::vm::FIELD_PATH) {
-                    (4, fields.get("is_err").copied().unwrap_or(0))
+                    (4, fields.get(crate::vm::FIELD_IS_ERR).copied().unwrap_or(0))
                 } else if let Some(&buf_id) = fields.get(crate::vm::FIELD_BUF) {
                     match vm.heap.get(buf_id) {
                         Some(DalvikObject::Array { data: ArrayData::Byte(_), .. }) => (1, buf_id),
@@ -493,7 +493,7 @@ fn flush_stream(vm: &mut Vm, id: u32) -> Result<(), String> {
         }
 
         let (handle, next, has_buf, path, is_err) = match vm.heap.get(cur) {
-            Some(DalvikObject::Instance { fields, .. }) => (fields.get("socket_handle").copied(), fields.get(crate::vm::FIELD_OUT).copied().unwrap_or(0), fields.contains_key(crate::vm::FIELD_BUF), get_file_path(vm, cur).unwrap_or_default(), fields.get("is_err").copied().unwrap_or(0)),
+            Some(DalvikObject::Instance { fields, .. }) => (fields.get(crate::vm::FIELD_SOCKET_HANDLE).copied(), fields.get(crate::vm::FIELD_OUT).copied().unwrap_or(0), fields.contains_key(crate::vm::FIELD_BUF), get_file_path(vm, cur).unwrap_or_default(), fields.get(crate::vm::FIELD_IS_ERR).copied().unwrap_or(0)),
             _ => return Err(unsupported_stream_error(&clean)),
         };
 
@@ -646,7 +646,7 @@ fn deliver_text(vm: &mut Vm, id: u32, text: &str) -> Result<(), String> {
                 } else if (clean == "java/io/PrintWriter" || clean == "java/io/PrintStream") && fields.contains_key(crate::vm::FIELD_PATH) && !fields.contains_key(crate::vm::FIELD_OUT) {
                     (4, cur, "UTF8".to_string())
                 } else if clean == "java/io/OutputStreamWriter" || clean == "java/io/FileWriter" {
-                    let charset = fields.get("charset").copied().unwrap_or(0);
+                    let charset = fields.get(crate::vm::FIELD_CHARSET).copied().unwrap_or(0);
                     let charset_name = if charset != 0 { vm.heap.get_string(charset).map(|s| s.to_string()).unwrap_or_default() } else { String::new() };
 
                     if let Some(&out_id) = fields.get(crate::vm::FIELD_OUT) {
@@ -658,7 +658,7 @@ fn deliver_text(vm: &mut Vm, id: u32, text: &str) -> Result<(), String> {
                     if let Some(&out_id) = fields.get(crate::vm::FIELD_OUT) {
                         (3, out_id, String::new())
                     } else {
-                        (5, if fields.get("is_err").copied().unwrap_or(0) == 1 { 1 } else { 0 }, String::new())
+                        (5, if fields.get(crate::vm::FIELD_IS_ERR).copied().unwrap_or(0) == 1 { 1 } else { 0 }, String::new())
                     }
                 } else if let Some(&out_id) = fields.get(crate::vm::FIELD_OUT) {
                     (3, out_id, String::new())
@@ -943,7 +943,7 @@ fn write_utf_bytes(text: &str) -> Result<Vec<u8>, String> {
 fn isr_fill(ctx: &mut NativeContext, this_id: u32) -> Result<(u32, usize, usize), String> {
     let (units_id, dpos, eof, in_id, charset_name, own_buf) = match ctx.vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => {
-            let cs = fields.get("charset").copied().unwrap_or(0);
+            let cs = fields.get(crate::vm::FIELD_CHARSET).copied().unwrap_or(0);
             (fields.get("units").copied().unwrap_or(0), fields.get("dpos").copied().unwrap_or(0) as usize, fields.get("eof").copied().unwrap_or(0), fields.get(crate::vm::FIELD_IN).copied().unwrap_or(0), if cs != 0 { ctx.vm.heap.get_string(cs).map(|s| s.to_string()).unwrap_or_default() } else { String::new() }, fields.get(crate::vm::FIELD_BUF).copied().unwrap_or(0))
         }
         _ => (0, 0, 0, 0, String::new(), 0),
@@ -1064,7 +1064,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/io/PrintStream", "println") | ("java/io/PrintWriter", "println") => {
             let this_id = ctx.this();
             let is_err = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("is_err").copied().unwrap_or(0) == 1
+                fields.get(crate::vm::FIELD_IS_ERR).copied().unwrap_or(0) == 1
             } else {
                 false
             };
@@ -1117,7 +1117,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/io/PrintStream", "print") | ("java/io/PrintWriter", "print") => {
             let this_id = ctx.this();
             let is_err = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("is_err").copied().unwrap_or(0) == 1
+                fields.get(crate::vm::FIELD_IS_ERR).copied().unwrap_or(0) == 1
             } else {
                 false
             };
@@ -1405,7 +1405,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
 
                 let (pb, has_buf, has_socket, next) = match ctx.vm.heap.get(cur) {
-                    Some(DalvikObject::Instance { fields, .. }) => (pb_remaining(ctx.vm, fields), fields.contains_key(crate::vm::FIELD_BUF), fields.contains_key("socket_handle"), fields.get(crate::vm::FIELD_IN).copied().unwrap_or(0)),
+                    Some(DalvikObject::Instance { fields, .. }) => (pb_remaining(ctx.vm, fields), fields.contains_key(crate::vm::FIELD_BUF), fields.contains_key(crate::vm::FIELD_SOCKET_HANDLE), fields.get(crate::vm::FIELD_IN).copied().unwrap_or(0)),
                     _ => (0, false, false, 0),
                 };
 
@@ -1599,7 +1599,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
                 visited.push(cur);
                 let (handle, nexts) = match ctx.vm.heap.get(cur) {
-                    Some(DalvikObject::Instance { fields, .. }) => (fields.get("socket_handle").copied(), [fields.get(crate::vm::FIELD_IN).copied(), fields.get("in2").copied(), fields.get(crate::vm::FIELD_OUT).copied()]),
+                    Some(DalvikObject::Instance { fields, .. }) => (fields.get(crate::vm::FIELD_SOCKET_HANDLE).copied(), [fields.get(crate::vm::FIELD_IN).copied(), fields.get("in2").copied(), fields.get(crate::vm::FIELD_OUT).copied()]),
                     _ => (None, [None, None, None]),
                 };
 
@@ -2131,7 +2131,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert(crate::vm::FIELD_IN.to_string(), in_id);
-                fields.insert("charset".to_string(), charset_id);
+                fields.insert(crate::vm::FIELD_CHARSET.to_string(), charset_id);
                 fields.insert("units".to_string(), units_id);
                 fields.insert("dpos".to_string(), 0);
                 fields.insert("eof".to_string(), 0);
@@ -2164,7 +2164,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         fields.insert(crate::vm::FIELD_BUF.to_string(), arr_id);
                         fields.insert(crate::vm::FIELD_POS.to_string(), 0);
                         fields.insert(crate::vm::FIELD_COUNT.to_string(), bytes.len() as u32);
-                        fields.insert("charset".to_string(), charset_id);
+                        fields.insert(crate::vm::FIELD_CHARSET.to_string(), charset_id);
                         fields.insert("units".to_string(), units_id);
                         fields.insert("dpos".to_string(), 0);
                         fields.insert("eof".to_string(), 0);
@@ -2254,7 +2254,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/io/InputStreamReader", "getEncoding") | ("java/io/OutputStreamWriter", "getEncoding") => {
             let this_id = ctx.this();
             let cs = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("charset").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_CHARSET).copied().unwrap_or(0),
                 _ => 0,
             };
 
@@ -2283,7 +2283,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let charset_id = ctx.vm.heap.alloc_string(&charset_name);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert(crate::vm::FIELD_OUT.to_string(), out_id);
-                fields.insert("charset".to_string(), charset_id);
+                fields.insert(crate::vm::FIELD_CHARSET.to_string(), charset_id);
             }
 
             Some(Ok(None))
@@ -2310,7 +2310,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let charset_id = ctx.vm.heap.alloc_string("UTF8");
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert(crate::vm::FIELD_PATH.to_string(), path_id);
-                fields.insert("charset".to_string(), charset_id);
+                fields.insert(crate::vm::FIELD_CHARSET.to_string(), charset_id);
             }
 
             Some(Ok(None))
@@ -2329,7 +2329,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             let (out_id, charset_name) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    let cs = fields.get("charset").copied().unwrap_or(0);
+                    let cs = fields.get(crate::vm::FIELD_CHARSET).copied().unwrap_or(0);
                     (fields.get(crate::vm::FIELD_OUT).copied().unwrap_or(this_id), if cs != 0 { ctx.vm.heap.get_string(cs).map(|s| s.to_string()).unwrap_or_default() } else { "UTF8".to_string() })
                 }
                 _ => (this_id, "UTF8".to_string()),
@@ -2365,14 +2365,14 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             let is_err = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(arg_id) {
-                fields.get("is_err").copied().unwrap_or(0)
+                fields.get(crate::vm::FIELD_IS_ERR).copied().unwrap_or(0)
             } else {
                 0
             };
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert(crate::vm::FIELD_OUT.to_string(), arg_id);
-                fields.insert("is_err".to_string(), is_err);
+                fields.insert(crate::vm::FIELD_IS_ERR.to_string(), is_err);
                 fields.insert("trouble".to_string(), 0);
             }
 

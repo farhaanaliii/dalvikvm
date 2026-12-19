@@ -16,7 +16,7 @@ use crate::native::common::clean_class_name;
 // handles. A dex-defined class may legitimately declare a field with
 // one of these names; that field is guest state and stays accessible.
 pub(crate) fn is_protected_native_field(name: &str) -> bool {
-    matches!(name, "handle" | "socket_handle" | crate::vm::FIELD_KEY | "iv" | "sr_state")
+    matches!(name, "handle" | crate::vm::FIELD_SOCKET_HANDLE | crate::vm::FIELD_KEY | "iv" | "sr_state")
 }
 
 pub(crate) fn class_defined_in_dex(vm: &Vm, class_desc: &str) -> bool {
@@ -110,7 +110,7 @@ fn hierarchy_is_known(vm: &Vm, clean: &str) -> bool {
 // chain declares a field with that name, in which case it is guest
 // state. "native" holds a zip native-resource id the same way.
 fn has_native_state_field(vm: &Vm, clean: &str, fields: &crate::vm::InstanceFields) -> bool {
-    let present: Vec<&str> = ["handle", "socket_handle", crate::vm::FIELD_KEY, "iv", "sr_state", "native"]
+    let present: Vec<&str> = ["handle", crate::vm::FIELD_SOCKET_HANDLE, crate::vm::FIELD_KEY, "iv", "sr_state", "native"]
         .into_iter()
         .filter(|name| fields.get(name).is_some())
         .collect();
@@ -704,8 +704,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             fields.insert(crate::vm::FIELD_NAME.to_string(), name_id);
             fields.insert(crate::vm::FIELD_DECLARING_CLASS.to_string(), class_id);
             fields.insert("returnType".to_string(), ret_id);
-            fields.insert("parameterTypes".to_string(), param_arr);
-            fields.insert("modifiers".to_string(), access_flags);
+            fields.insert(crate::vm::FIELD_PARAMETER_TYPES.to_string(), param_arr);
+            fields.insert(crate::vm::FIELD_MODIFIERS.to_string(), access_flags);
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/reflect/Method;"),
@@ -992,7 +992,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             f_fields.insert(crate::vm::FIELD_DECLARING_CLASS.to_string(), class_id);
             f_fields.insert("type".to_string(), type_id);
             f_fields.insert("genericType".to_string(), generic_type_id);
-            f_fields.insert("modifiers".to_string(), access_flags);
+            f_fields.insert(crate::vm::FIELD_MODIFIERS.to_string(), access_flags);
 
             let fid = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/lang/reflect/Field;"),
@@ -1044,7 +1044,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                             f_fields.insert(crate::vm::FIELD_DECLARING_CLASS.to_string(), class_id);
                             f_fields.insert("type".to_string(), type_id);
                             f_fields.insert("genericType".to_string(), generic_type_id);
-                            f_fields.insert("modifiers".to_string(), f.access_flags);
+                            f_fields.insert(crate::vm::FIELD_MODIFIERS.to_string(), f.access_flags);
 
                             let fid = ctx.vm.heap.alloc(DalvikObject::Instance {
                                 class_name: crate::vm::intern_class_name("Ljava/lang/reflect/Field;"),
@@ -1071,17 +1071,17 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let class_id = ctx.this();
             let mut c_fields = crate::hash::InternalMap::default();
             c_fields.insert(crate::vm::FIELD_DECLARING_CLASS.to_string(), class_id);
-            c_fields.insert("modifiers".to_string(), 0x0001);
+            c_fields.insert(crate::vm::FIELD_MODIFIERS.to_string(), 0x0001);
 
             if let Some(&param_arr_id) = ctx.args.get(1) {
-                c_fields.insert("parameterTypes".to_string(), param_arr_id);
+                c_fields.insert(crate::vm::FIELD_PARAMETER_TYPES.to_string(), param_arr_id);
             } else {
                 let empty_arr = ctx.vm.heap.alloc(DalvikObject::Array {
                     element_type: crate::vm::intern_class_name("Ljava/lang/Class;"),
                     data: ArrayData::Object(Vec::new()),
                 });
 
-                c_fields.insert("parameterTypes".to_string(), empty_arr);
+                c_fields.insert(crate::vm::FIELD_PARAMETER_TYPES.to_string(), empty_arr);
             }
 
             let cid = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -1126,8 +1126,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
                                 let mut c_fields = crate::hash::InternalMap::default();
                                 c_fields.insert(crate::vm::FIELD_DECLARING_CLASS.to_string(), class_id);
-                                c_fields.insert("modifiers".to_string(), m.access_flags);
-                                c_fields.insert("parameterTypes".to_string(), param_arr);
+                                c_fields.insert(crate::vm::FIELD_MODIFIERS.to_string(), m.access_flags);
+                                c_fields.insert(crate::vm::FIELD_PARAMETER_TYPES.to_string(), param_arr);
 
                                 let cid = ctx.vm.heap.alloc(DalvikObject::Instance {
                                     class_name: crate::vm::intern_class_name("Ljava/lang/reflect/Constructor;"),
@@ -1151,8 +1151,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
                 let mut c_fields = crate::hash::InternalMap::default();
                 c_fields.insert(crate::vm::FIELD_DECLARING_CLASS.to_string(), class_id);
-                c_fields.insert("modifiers".to_string(), 0x0001);
-                c_fields.insert("parameterTypes".to_string(), empty_arr);
+                c_fields.insert(crate::vm::FIELD_MODIFIERS.to_string(), 0x0001);
+                c_fields.insert(crate::vm::FIELD_PARAMETER_TYPES.to_string(), empty_arr);
 
                 let cid = ctx.vm.heap.alloc(DalvikObject::Instance {
                     class_name: crate::vm::intern_class_name("Ljava/lang/reflect/Constructor;"),
@@ -1214,8 +1214,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                             m_fields.insert(crate::vm::FIELD_NAME.to_string(), name_id);
                             m_fields.insert(crate::vm::FIELD_DECLARING_CLASS.to_string(), class_id);
                             m_fields.insert("returnType".to_string(), ret_id);
-                            m_fields.insert("parameterTypes".to_string(), param_arr);
-                            m_fields.insert("modifiers".to_string(), m.access_flags);
+                            m_fields.insert(crate::vm::FIELD_PARAMETER_TYPES.to_string(), param_arr);
+                            m_fields.insert(crate::vm::FIELD_MODIFIERS.to_string(), m.access_flags);
 
                             let mid = ctx.vm.heap.alloc(DalvikObject::Instance {
                                 class_name: crate::vm::intern_class_name("Ljava/lang/reflect/Method;"),
@@ -1951,7 +1951,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
 
                 fields.insert("started".to_string(), 0);
-                fields.insert("alive".to_string(), 0);
+                fields.insert(crate::vm::FIELD_ALIVE.to_string(), 0);
                 fields.insert("interrupted".to_string(), 0);
                 fields.insert("priority".to_string(), 5);
                 fields.insert("daemon".to_string(), 0);
@@ -2117,7 +2117,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("started".to_string(), 1);
-                fields.insert("alive".to_string(), 1);
+                fields.insert(crate::vm::FIELD_ALIVE.to_string(), 1);
             }
 
             let vm_ptr = ctx.vm as *mut Vm as usize;
@@ -2142,8 +2142,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         }));
 
                         if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-                            fields.insert("alive".to_string(), 0);
-                            fields.insert("done".to_string(), 1);
+                            fields.insert(crate::vm::FIELD_ALIVE.to_string(), 0);
+                            fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
                         }
 
                         match run_res {
@@ -2162,8 +2162,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
                 Err(e) => {
                     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                        fields.insert("alive".to_string(), 0);
-                        fields.insert("done".to_string(), 1);
+                        fields.insert(crate::vm::FIELD_ALIVE.to_string(), 0);
+                        fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
                     }
 
                     Some(Err(format!("java.lang.OutOfMemoryError: unable to create new native thread: {}", e)))
@@ -2193,7 +2193,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let alive = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("alive").copied().unwrap_or(0)
+                    fields.get(crate::vm::FIELD_ALIVE).copied().unwrap_or(0)
                 }
                 _ => 0,
             };
@@ -2230,7 +2230,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             loop {
                 let alive = match ctx.vm.heap.get(this_id) {
                     Some(DalvikObject::Instance { fields, .. }) => {
-                        fields.get("alive").copied().unwrap_or(0) != 0
+                        fields.get(crate::vm::FIELD_ALIVE).copied().unwrap_or(0) != 0
                     }
                     _ => false,
                 };

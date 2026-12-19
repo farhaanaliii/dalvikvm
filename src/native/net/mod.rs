@@ -896,7 +896,7 @@ const MAX_REDIRECTS: u32 = 20;
 
 fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
     let url_id = match vm.heap.get(conn_id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get("url").copied().unwrap_or(0),
+        Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_URL).copied().unwrap_or(0),
         _ => return Err("java.lang.NullPointerException".to_string()),
     };
 
@@ -976,7 +976,7 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     let ct = fields.get("connectTimeout").copied().unwrap_or(0);
                     let rt = fields.get("readTimeout").copied().unwrap_or(0);
-                    let m_id = fields.get("method").copied().unwrap_or(0);
+                    let m_id = fields.get(crate::vm::FIELD_METHOD).copied().unwrap_or(0);
                     let m = vm.heap.get_string(m_id).unwrap_or("GET").to_string();
                     let do_out = fields.get("doOutput").copied().unwrap_or(0) != 0;
                     let out_s = fields.get("outputStream").copied().unwrap_or(0);
@@ -1142,7 +1142,7 @@ fn execute_connection(vm: &mut Vm, conn_id: u32) -> Result<(), String> {
             }
 
             let target_id = alloc_url(vm, &target);
-            set_field(vm, conn_id, "url", target_id);
+            set_field(vm, conn_id, crate::vm::FIELD_URL, target_id);
             set_field(vm, conn_id, "redirectCount", hops + 1);
             set_field(vm, conn_id, "redirecting", 1);
             let result = execute_connection(vm, conn_id);
@@ -2954,7 +2954,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             };
 
             let mut conn_fields = crate::hash::InternalMap::default();
-            conn_fields.insert("url".to_string(), this_id);
+            conn_fields.insert(crate::vm::FIELD_URL.to_string(), this_id);
             conn_fields.insert("connected".to_string(), 0);
             conn_fields.insert("doInput".to_string(), 1);
             conn_fields.insert("doOutput".to_string(), 0);
@@ -2964,7 +2964,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             conn_fields.insert("responseCode".to_string(), 0);
 
             let def_method = ctx.vm.heap.alloc_string("GET");
-            conn_fields.insert("method".to_string(), def_method);
+            conn_fields.insert(crate::vm::FIELD_METHOD.to_string(), def_method);
 
             let class_name = if proto == "http" || proto == "https" {
                 crate::vm::intern_class_name("Ljava/net/HttpURLConnection;")
@@ -2983,13 +2983,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/net/URL", "openStream") => {
             let this_id = ctx.this();
             let mut conn_fields = crate::hash::InternalMap::default();
-            conn_fields.insert("url".to_string(), this_id);
+            conn_fields.insert(crate::vm::FIELD_URL.to_string(), this_id);
             conn_fields.insert("connected".to_string(), 0);
             conn_fields.insert("doInput".to_string(), 1);
             conn_fields.insert("doOutput".to_string(), 0);
 
             let def_method = ctx.vm.heap.alloc_string("GET");
-            conn_fields.insert("method".to_string(), def_method);
+            conn_fields.insert(crate::vm::FIELD_METHOD.to_string(), def_method);
             let conn_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/net/HttpURLConnection;"),
                 fields: conn_fields.into(),
@@ -3001,7 +3001,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let code = field_u32(ctx.vm, conn_id, "responseCode") as i32;
             if code >= 400 {
-                let url_id = field_u32(ctx.vm, conn_id, "url");
+                let url_id = field_u32(ctx.vm, conn_id, crate::vm::FIELD_URL);
                 let spec = string_field(ctx.vm, url_id, "spec").unwrap_or_default();
                 return Some(Err(format!("java.io.IOException: Server returned HTTP response code: {} for URL: {}", code, spec)));
             }
@@ -3013,7 +3013,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/net/URLConnection", "getURL")
         | ("java/net/HttpURLConnection", "getURL")
         | ("sun/net/www/protocol/http/HttpURLConnection", "getURL") => {
-            let url_id = field_u32(ctx.vm, ctx.this(), "url");
+            let url_id = field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_URL);
             Some(ctx.ok_val(url_id as u64))
         }
 
@@ -3117,7 +3117,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             if code >= 400 {
-                let url_id = field_u32(ctx.vm, this_id, "url");
+                let url_id = field_u32(ctx.vm, this_id, crate::vm::FIELD_URL);
                 let spec = string_field(ctx.vm, url_id, "spec").unwrap_or_default();
                 return Some(Err(format!("java.io.IOException: Server returned HTTP response code: {} for URL: {}", code, spec)));
             }
@@ -3154,9 +3154,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.net.ProtocolException: Cannot write output after reading input".to_string()));
             }
 
-            if string_field(ctx.vm, this_id, "method").as_deref() == Some("GET") {
+            if string_field(ctx.vm, this_id, crate::vm::FIELD_METHOD).as_deref() == Some("GET") {
                 let post_id = ctx.vm.heap.alloc_string("POST");
-                set_field(ctx.vm, this_id, "method", post_id);
+                set_field(ctx.vm, this_id, crate::vm::FIELD_METHOD, post_id);
             }
 
             let out_id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -3190,7 +3190,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let mid = ctx.vm.heap.alloc_string(&method);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("method".to_string(), mid);
+                fields.insert(crate::vm::FIELD_METHOD.to_string(), mid);
             }
 
             Some(ctx.ok_void())
@@ -3200,7 +3200,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("sun/net/www/protocol/http/HttpURLConnection", "getRequestMethod") => {
             let this_id = ctx.this();
             let mid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("method").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_METHOD).copied().unwrap_or(0),
                 _ => 0,
             };
 
@@ -3433,9 +3433,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let do_output = ctx.arg(1);
             set_field(ctx.vm, this_id, "doOutput", do_output);
-            if do_output != 0 && string_field(ctx.vm, this_id, "method").as_deref() == Some("GET") {
+            if do_output != 0 && string_field(ctx.vm, this_id, crate::vm::FIELD_METHOD).as_deref() == Some("GET") {
                 let post_id = ctx.vm.heap.alloc_string("POST");
-                set_field(ctx.vm, this_id, "method", post_id);
+                set_field(ctx.vm, this_id, crate::vm::FIELD_METHOD, post_id);
             }
 
             Some(ctx.ok_void())
@@ -3989,7 +3989,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let handle = field_u32(ctx.vm, this_id, "handle");
             let mut strm_fields = crate::hash::InternalMap::default();
             strm_fields.insert("socket".to_string(), this_id);
-            strm_fields.insert("socket_handle".to_string(), handle);
+            strm_fields.insert(crate::vm::FIELD_SOCKET_HANDLE.to_string(), handle);
             strm_fields.insert(crate::vm::FIELD_CLOSED.to_string(), 0);
             let class_name = if ctx.method == "getInputStream" {
                 crate::vm::intern_class_name("Ljava/net/SocketInputStream;")
@@ -4178,7 +4178,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/net/SocketInputStream", "read") => {
             let this_id = ctx.this();
             let handle = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("socket_handle").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_SOCKET_HANDLE).copied().unwrap_or(0),
                 _ => 0,
             };
 
@@ -4189,7 +4189,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/net/SocketInputStream", "close") | ("java/net/SocketOutputStream", "close") => {
             let this_id = ctx.this();
             let socket_id = field_u32(ctx.vm, this_id, "socket");
-            let handle = field_u32(ctx.vm, this_id, "socket_handle");
+            let handle = field_u32(ctx.vm, this_id, crate::vm::FIELD_SOCKET_HANDLE);
             set_field(ctx.vm, this_id, crate::vm::FIELD_CLOSED, 1);
             if socket_id != 0 {
                 close_socket_object(ctx.vm, socket_id);
@@ -4203,7 +4203,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/net/SocketOutputStream", "write") => {
             let this_id = ctx.this();
             let handle = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("socket_handle").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_SOCKET_HANDLE).copied().unwrap_or(0),
                 _ => 0,
             };
 
@@ -4214,7 +4214,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/net/SocketOutputStream", "flush") => {
             let this_id = ctx.this();
             let handle = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("socket_handle").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_SOCKET_HANDLE).copied().unwrap_or(0),
                 _ => 0,
             };
 

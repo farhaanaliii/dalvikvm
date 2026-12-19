@@ -1401,7 +1401,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(raf_id) {
                     fields.insert(crate::vm::FIELD_POS.to_string(), (pos & 0xffffffff) as u32);
-                    fields.insert("pos_hi".to_string(), (pos >> 32) as u32);
+                    fields.insert(crate::vm::FIELD_POS_HI.to_string(), (pos >> 32) as u32);
                 }
 
                 Some(Ok(Some(this_id as u64)))
@@ -1409,7 +1409,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 let pos = match ctx.vm.heap.get(raf_id) {
                     Some(DalvikObject::Instance { fields, .. }) => {
                         let low = fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0) as u64;
-                        let high = fields.get("pos_hi").copied().unwrap_or(0) as u64;
+                        let high = fields.get(crate::vm::FIELD_POS_HI).copied().unwrap_or(0) as u64;
 
                         low | (high << 32)
                     }
@@ -1477,7 +1477,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let channel_position = match ctx.vm.heap.get(raf_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     let low = fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0) as u64;
-                    let high = fields.get("pos_hi").copied().unwrap_or(0) as u64;
+                    let high = fields.get(crate::vm::FIELD_POS_HI).copied().unwrap_or(0) as u64;
                     low | (high << 32)
                 }
                 _ => 0,
@@ -1521,7 +1521,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     let new_position = channel_position + count as u64;
                     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(raf_id) {
                         fields.insert(crate::vm::FIELD_POS.to_string(), (new_position & 0xffffffff) as u32);
-                        fields.insert("pos_hi".to_string(), (new_position >> 32) as u32);
+                        fields.insert(crate::vm::FIELD_POS_HI.to_string(), (new_position >> 32) as u32);
                     }
                 }
 
@@ -1545,7 +1545,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     let new_position = channel_position + remaining as u64;
                     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(raf_id) {
                         fields.insert(crate::vm::FIELD_POS.to_string(), (new_position & 0xffffffff) as u32);
-                        fields.insert("pos_hi".to_string(), (new_position >> 32) as u32);
+                        fields.insert(crate::vm::FIELD_POS_HI.to_string(), (new_position >> 32) as u32);
                     }
                 }
 
@@ -1987,7 +1987,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let charset_id = ctx.vm.heap.alloc_string(&charset_name);
             let mut writer_fields = crate::hash::InternalMap::default();
             writer_fields.insert(crate::vm::FIELD_PATH.to_string(), path_str_id);
-            writer_fields.insert("charset".to_string(), charset_id);
+            writer_fields.insert(crate::vm::FIELD_CHARSET.to_string(), charset_id);
             let writer_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/io/FileWriter;"),
                 fields: writer_fields.into(),
@@ -2822,7 +2822,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let name_id = ctx.vm.heap.alloc_string(&charset_name);
             let mut fields = crate::hash::InternalMap::default();
             fields.insert(crate::vm::FIELD_NAME.to_string(), name_id);
-            fields.insert("charset".to_string(), this_id);
+            fields.insert(crate::vm::FIELD_CHARSET.to_string(), this_id);
             let class_name = if ctx.method == "newDecoder" {
                 "Ljava/nio/charset/CharsetDecoder;"
             } else {

@@ -319,7 +319,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 fields.insert(crate::vm::FIELD_PATH.to_string(), path_id);
                 fields.insert("mode".to_string(), mode_id);
                 fields.insert(crate::vm::FIELD_POS.to_string(), 0);
-                fields.insert("pos_hi".to_string(), 0);
+                fields.insert(crate::vm::FIELD_POS_HI.to_string(), 0);
                 fields.insert(crate::vm::FIELD_CLOSED.to_string(), 0);
             }
 
@@ -378,7 +378,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert(crate::vm::FIELD_POS.to_string(), (pos & 0xffffffff) as u32);
-                fields.insert("pos_hi".to_string(), (pos >> 32) as u32);
+                fields.insert(crate::vm::FIELD_POS_HI.to_string(), (pos >> 32) as u32);
             }
 
             Some(Ok(None))
@@ -393,7 +393,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let pos = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     let low = fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0) as u64;
-                    let high = fields.get("pos_hi").copied().unwrap_or(0) as u64;
+                    let high = fields.get(crate::vm::FIELD_POS_HI).copied().unwrap_or(0) as u64;
 
                     low | (high << 32)
                 }
@@ -452,7 +452,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.io.IOException: Bad file descriptor".to_string()));
             }
 
-            let pos = field_u32(ctx, this_id, crate::vm::FIELD_POS) as u64 | ((field_u32(ctx, this_id, "pos_hi") as u64) << 32);
+            let pos = field_u32(ctx, this_id, crate::vm::FIELD_POS) as u64 | ((field_u32(ctx, this_id, crate::vm::FIELD_POS_HI) as u64) << 32);
             if ctx.args.len() == 2 && ctx.shorty == "VI" {
                 let byte = ctx.arg(1) as u8;
                 use std::io::{Seek, Write};
@@ -466,7 +466,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
 
                 set_field(ctx, this_id, crate::vm::FIELD_POS, ((pos + 1) & 0xffffffff) as u32);
-                set_field(ctx, this_id, "pos_hi", ((pos + 1) >> 32) as u32);
+                set_field(ctx, this_id, crate::vm::FIELD_POS_HI, ((pos + 1) >> 32) as u32);
                 return Some(Ok(None));
             }
 
@@ -502,7 +502,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let new_pos = pos + len as u64;
             set_field(ctx, this_id, crate::vm::FIELD_POS, (new_pos & 0xffffffff) as u32);
-            set_field(ctx, this_id, "pos_hi", (new_pos >> 32) as u32);
+            set_field(ctx, this_id, crate::vm::FIELD_POS_HI, (new_pos >> 32) as u32);
             Some(Ok(None))
         }
 
@@ -512,7 +512,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.io.IOException: Stream closed".to_string()));
             }
 
-            let pos = field_u32(ctx, this_id, crate::vm::FIELD_POS) as u64 | ((field_u32(ctx, this_id, "pos_hi") as u64) << 32);
+            let pos = field_u32(ctx, this_id, crate::vm::FIELD_POS) as u64 | ((field_u32(ctx, this_id, crate::vm::FIELD_POS_HI) as u64) << 32);
 
             use std::io::{Read, Seek};
             if ctx.shorty == "I" {
@@ -530,7 +530,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
 
                 set_field(ctx, this_id, crate::vm::FIELD_POS, ((pos + 1) & 0xffffffff) as u32);
-                set_field(ctx, this_id, "pos_hi", ((pos + 1) >> 32) as u32);
+                set_field(ctx, this_id, crate::vm::FIELD_POS_HI, ((pos + 1) >> 32) as u32);
                 return Some(Ok(Some(buf[0] as u64)));
             }
 
@@ -574,7 +574,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             let new_pos = pos + n as u64;
             set_field(ctx, this_id, crate::vm::FIELD_POS, (new_pos & 0xffffffff) as u32);
-            set_field(ctx, this_id, "pos_hi", (new_pos >> 32) as u32);
+            set_field(ctx, this_id, crate::vm::FIELD_POS_HI, (new_pos >> 32) as u32);
             Some(Ok(Some(n as u64)))
         }
 
