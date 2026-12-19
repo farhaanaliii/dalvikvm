@@ -10,6 +10,8 @@ pub(crate) fn is_known_native_class(clean: &str) -> bool {
 }
 
 static KNOWN_NATIVE_CLASSES: &[&str] = &[
+    "android/content/Intent",
+    "android/os/Bundle",
     "android/util/Log",
     "java/io/BufferedReader",
     "java/io/BufferedWriter",
