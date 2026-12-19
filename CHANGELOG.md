@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `java.util.Calendar`, `GregorianCalendar`, `Date`, and `TimeZone` handler arms (26 arms, 544 lines) moved out of the giant `java.util` invoke match into a cold helper (`calendar_invoke`), so the hot match carries one dispatch arm. No body changed; unknown methods still fall through to `None`.
+
 - More general direct-dispatch shortcuts: `Integer`
   `numberOfLeadingZeros`, `numberOfTrailingZeros`, `bitCount`, and
   `highestOneBit`; `IdentityHashMap` and `ConcurrentHashMap`

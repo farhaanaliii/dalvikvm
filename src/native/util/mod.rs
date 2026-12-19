@@ -3439,294 +3439,10 @@ fn optional_invoke(clean: &str, ctx: &mut NativeContext) -> Option<Result<Option
     }
 }
 
-pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
-    if ctx.class == "java/util/concurrent/ConcurrentHashMap$KeySetView" && ctx.method == "getMap" {
-        let this_id = ctx.raw_this();
-        return Some(Ok(keyset_backing_map(ctx.vm, this_id).map(|id| id as u64)));
-    }
-
-    if matches!(ctx.method, "contains" | crate::vm::METHOD_SIZE | crate::vm::METHOD_IS_EMPTY | crate::vm::METHOD_ITERATOR | "toArray" | "containsAll" | crate::vm::METHOD_FOR_EACH | "stream" | "spliterator" | crate::vm::METHOD_EQUALS | crate::vm::METHOD_HASH_CODE | crate::vm::METHOD_TO_STRING | crate::vm::METHOD_ADD | "addAll" | crate::vm::METHOD_CLEAR | crate::vm::METHOD_REMOVE | "removeAll" | "retainAll" | "removeIf") {
-        let this_id = ctx.raw_this();
-        match keyset_backing_map(ctx.vm, this_id) {
-            Some(map_id) => keyset_sync_from_backing(ctx.vm, this_id, map_id),
-            None => map_view_sync(ctx.vm, this_id),
-        }
-    }
-
-    let (class, may_view) = match ctx.class {
-        "java/util/concurrent/ConcurrentHashMap$KeySetView" => ("java/util/Set", false),
-        "java/util/Collections$UnmodifiableList" | "java/util/Collections$SynchronizedList" | "java/util/Arrays$ArrayList" | "java/util/Collections$EmptyList" | "java/util/Collections$SingletonList" | "java/util/AbstractList$SubList" | "java/util/AbstractList$RandomAccessSubList" | "java/util/ImmutableCollections$List12" | "java/util/ImmutableCollections$ListN" | "java/util/ImmutableCollections$AbstractImmutableList" => ("java/util/List", true),
-        "java/util/Collections$UnmodifiableSet" | "java/util/Collections$SynchronizedSet" | "java/util/Collections$EmptySet" | "java/util/Collections$SingletonSet" | "java/util/ImmutableCollections$Set12" | "java/util/ImmutableCollections$SetN" | "java/util/ImmutableCollections$AbstractImmutableSet" => ("java/util/Set", true),
-        "java/util/Collections$UnmodifiableMap" | "java/util/Collections$SynchronizedMap" | "java/util/Collections$EmptyMap" | "java/util/Collections$SingletonMap" | "java/util/ImmutableCollections$Map1" | "java/util/ImmutableCollections$MapN" | "java/util/ImmutableCollections$AbstractImmutableMap" => ("java/util/Map", true),
-        "java/util/Collections$UnmodifiableCollection" | "java/util/Collections$SynchronizedCollection" | "java/util/Collections$EmptyCollection" | "java/util/AbstractCollection" => ("java/util/Collection", true),
-        "java/util/Collections$UnmodifiableSortedSet" | "java/util/Collections$SynchronizedSortedSet" => ("java/util/SortedSet", true),
-        "java/util/Collections$UnmodifiableNavigableSet" | "java/util/Collections$SynchronizedNavigableSet" => ("java/util/NavigableSet", true),
-        "java/util/Collections$UnmodifiableSortedMap" | "java/util/Collections$SynchronizedSortedMap" => ("java/util/SortedMap", true),
-        "java/util/Collections$UnmodifiableNavigableMap" | "java/util/Collections$SynchronizedNavigableMap" => ("java/util/NavigableMap", true),
-        "java/util/List" | "java/util/Set" | "java/util/Map" | "java/util/Collection" | "java/util/SortedSet" | "java/util/NavigableSet" | "java/util/SortedMap" | "java/util/NavigableMap" | "java/lang/Iterable" => (ctx.class, true),
-        other => (other, false),
-    };
-
-    ctx.class = class;
-    if may_view && !ctx.is_static {
-        let target = resolve_view(ctx.vm, ctx.raw_this());
-        if target != ctx.raw_this() {
-            ctx.view_target = target;
-        }
-    }
-
-    // Sub-routed classes are terminal here: no main-match arms exist for
-    // them, and ConcurrentHashMap/ConcurrentLinkedQueue route to sub 0.
-    if sub != 0 {
-        return match sub {
-            1 => base64::invoke(ctx),
-            2 => zip::invoke(ctx),
-            _ => concurrent::invoke(ctx),
-        };
-    }
-
-    let clean = crate::native::common::clean_class_name(ctx.class);
-    if MAP_CLASSES.contains(&clean) {
-        match ctx.method {
-            crate::vm::METHOD_IS_EMPTY => return Some(map_is_empty(ctx)),
-            crate::vm::METHOD_CLEAR => return Some(map_clear(ctx)),
-            _ => {}
-        }
-    }
-
+#[cold]
+#[inline(never)]
+fn calendar_invoke(clean: &str, ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     match (clean, ctx.method) {
-        ("java/util/concurrent/ConcurrentLinkedQueue", "poll") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let size = fields.coll_len() as u32;
-                if size > 0 {
-                    let val = fields.elem_ref(0).copied().unwrap_or(0);
-                    for i in 1..size {
-                        if let Some(&v) = fields.elem_ref((i) as usize) {
-                            fields.set_elem((i - 1) as usize, v);
-                        }
-                    }
-
-                    fields.remove_elem((size - 1) as usize);
-                    fields.set_coll_len((size - 1) as usize);
-                    return Some(Ok(Some(val as u64)));
-                }
-            }
-
-            Some(Ok(Some(0)))
-        }
-
-        ("android/util/Log", "v") => {
-            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
-            let written = log_print(ctx.vm, 'V', ctx.arg(0), ctx.arg(1), tr_id);
-            Some(Ok(Some(written as u64)))
-        }
-
-        ("android/util/Log", "d") => {
-            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
-            let written = log_print(ctx.vm, 'D', ctx.arg(0), ctx.arg(1), tr_id);
-            Some(Ok(Some(written as u64)))
-        }
-
-        ("android/util/Log", "i") => {
-            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
-            let written = log_print(ctx.vm, 'I', ctx.arg(0), ctx.arg(1), tr_id);
-            Some(Ok(Some(written as u64)))
-        }
-
-        ("android/util/Log", "w") => {
-            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
-            let written = log_print(ctx.vm, 'W', ctx.arg(0), ctx.arg(1), tr_id);
-            Some(Ok(Some(written as u64)))
-        }
-
-        ("android/util/Log", "e") => {
-            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
-            let written = log_print(ctx.vm, 'E', ctx.arg(0), ctx.arg(1), tr_id);
-            Some(Ok(Some(written as u64)))
-        }
-
-        ("android/util/Log", "wtf") => {
-            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
-            let written = log_print(ctx.vm, 'A', ctx.arg(0), ctx.arg(1), tr_id);
-            Some(Ok(Some(written as u64)))
-        }
-
-        ("android/util/Log", "println") => {
-            let priority = ctx.arg_i32(0);
-            let level = match priority {
-                2 => 'V',
-                3 => 'D',
-                4 => 'I',
-                5 => 'W',
-                6 => 'E',
-                7 => 'A',
-                _ => 'I',
-            };
-
-            let written = log_print(ctx.vm, level, ctx.arg(1), ctx.arg(2), None);
-            Some(Ok(Some(written as u64)))
-        }
-
-        ("android/util/Log", "isLoggable") => Some(Ok(Some(1))),
-
-        ("android/util/Log", "getStackTraceString") => {
-            let s = format_throwable(ctx.vm, ctx.arg(0));
-            let id = ctx.vm.heap.alloc_string(&s);
-            Some(Ok(Some(id as u64)))
-        }
-
-        ("android/util/Log", "<init>") => Some(Ok(None)),
-
-        ("java/util/regex/Pattern", _) | ("java/util/regex/Matcher", _) => return regex_invoke(clean, ctx),
-
-        ("java/util/Random", "<init>") => {
-            let this_id = ctx.this();
-            let seed_val = if ctx.args.len() > 1 {
-                ctx.arg_u64(1)
-            } else {
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos() as u64)
-                    .unwrap_or(0x123456789ABCDEF0)
-            };
-
-            let initial_seed = (seed_val ^ 0x5DEECE66Du64) & ((1u64 << 48) - 1);
-            set_random_seed(ctx.vm, this_id, initial_seed);
-            Some(ctx.ok_void())
-        }
-
-        ("java/util/Random", "setSeed") => {
-            let this_id = ctx.this();
-            let seed_val = ctx.arg_u64(1);
-            let initial_seed = (seed_val ^ 0x5DEECE66Du64) & ((1u64 << 48) - 1);
-            set_random_seed(ctx.vm, this_id, initial_seed);
-
-            Some(ctx.ok_void())
-        }
-
-        ("java/util/Random", "nextInt") => {
-            let this_id = ctx.this();
-            let mut seed = get_random_seed(ctx.vm, this_id);
-            let val = if ctx.args.len() > 1 {
-                let bound = ctx.arg_i32(1);
-                if bound <= 0 {
-                    return Some(Err("java.lang.IllegalArgumentException: bound must be positive".to_string()));
-                }
-
-                let mut r = lcg_next(&mut seed, 31) as i32;
-                if (bound & (bound - 1)) == 0 {
-                    r = ((bound as i64 * r as i64) >> 31) as i32;
-                } else {
-                    let mut u = r;
-                    loop {
-                        r = u % bound;
-                        if u - r + (bound - 1) >= 0 {
-                            break;
-                        }
-
-                        u = lcg_next(&mut seed, 31) as i32;
-                    }
-                }
-
-                r as u32
-            } else {
-                lcg_next(&mut seed, 32)
-            };
-
-            set_random_seed(ctx.vm, this_id, seed);
-            Some(ctx.ok_val(val as u64))
-        }
-
-        ("java/util/Random", "nextLong") => {
-            let this_id = ctx.this();
-            let mut seed = get_random_seed(ctx.vm, this_id);
-            let high = lcg_next(&mut seed, 32) as i32 as i64;
-            let low = lcg_next(&mut seed, 32) as i32 as i64;
-            set_random_seed(ctx.vm, this_id, seed);
-
-            Some(ctx.ok_val(((high << 32) + low) as u64))
-        }
-
-        ("java/util/Random", "nextDouble") => {
-            let this_id = ctx.this();
-            let mut seed = get_random_seed(ctx.vm, this_id);
-            let high = lcg_next(&mut seed, 26) as u64;
-            let low = lcg_next(&mut seed, 27) as u64;
-            let d = ((high << 27) + low) as f64 / ((1u64 << 53) as f64);
-            set_random_seed(ctx.vm, this_id, seed);
-
-            Some(ctx.ok_val(d.to_bits()))
-        }
-
-        ("java/util/Random", "nextFloat") => {
-            let this_id = ctx.this();
-            let mut seed = get_random_seed(ctx.vm, this_id);
-            let n = lcg_next(&mut seed, 24);
-            let f = n as f32 / ((1u32 << 24) as f32);
-            set_random_seed(ctx.vm, this_id, seed);
-
-            Some(ctx.ok_val(f.to_bits() as u64))
-        }
-
-        ("java/util/Random", "nextBoolean") => {
-            let this_id = ctx.this();
-            let mut seed = get_random_seed(ctx.vm, this_id);
-            let b = lcg_next(&mut seed, 1) != 0;
-            set_random_seed(ctx.vm, this_id, seed);
-
-            Some(ctx.ok_bool(b))
-        }
-
-        ("java/util/Random", "nextBytes") => {
-            let this_id = ctx.this();
-            let arr_id = ctx.arg(1);
-            if arr_id == 0 {
-                return Some(Err("java.lang.NullPointerException".to_string()));
-            }
-
-            let mut seed = get_random_seed(ctx.vm, this_id);
-            let len = match ctx.vm.heap.get(arr_id) {
-                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
-                Some(DalvikObject::Array { data: ArrayData::Boolean(b), .. }) => b.len(),
-                _ => 0,
-            };
-
-            let mut filled: Vec<i8> = Vec::with_capacity(len);
-            let mut i = 0;
-            while i < len {
-                let mut rnd = lcg_next(&mut seed, 32) as i32;
-                let mut n = (len - i).min(4);
-                while n > 0 {
-                    filled.push((rnd & 0xff) as i8);
-                    rnd >>= 8;
-                    n -= 1;
-                    i += 1;
-                }
-            }
-
-            if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get_mut(arr_id) {
-                match data {
-                    ArrayData::Byte(b) => {
-                        for (dst, src) in b.iter_mut().zip(filled.iter()) {
-                            *dst = *src;
-                        }
-                    }
-                    ArrayData::Boolean(b) => {
-                        for (dst, src) in b.iter_mut().zip(filled.iter()) {
-                            *dst = *src as u8;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-
-            set_random_seed(ctx.vm, this_id, seed);
-            Some(ctx.ok_void())
-        }
-
-        ("java/util/UUID", _) => return uuid_invoke(ctx),
-
         ("java/util/Date", "<init>") => {
             let this_id = ctx.this();
             let ms = if ctx.args.len() > 1 {
@@ -4270,6 +3986,300 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             Some(ctx.ok_val(val as u64))
         }
+
+        _ => None,
+    }
+}
+
+pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
+    if ctx.class == "java/util/concurrent/ConcurrentHashMap$KeySetView" && ctx.method == "getMap" {
+        let this_id = ctx.raw_this();
+        return Some(Ok(keyset_backing_map(ctx.vm, this_id).map(|id| id as u64)));
+    }
+
+    if matches!(ctx.method, "contains" | crate::vm::METHOD_SIZE | crate::vm::METHOD_IS_EMPTY | crate::vm::METHOD_ITERATOR | "toArray" | "containsAll" | crate::vm::METHOD_FOR_EACH | "stream" | "spliterator" | crate::vm::METHOD_EQUALS | crate::vm::METHOD_HASH_CODE | crate::vm::METHOD_TO_STRING | crate::vm::METHOD_ADD | "addAll" | crate::vm::METHOD_CLEAR | crate::vm::METHOD_REMOVE | "removeAll" | "retainAll" | "removeIf") {
+        let this_id = ctx.raw_this();
+        match keyset_backing_map(ctx.vm, this_id) {
+            Some(map_id) => keyset_sync_from_backing(ctx.vm, this_id, map_id),
+            None => map_view_sync(ctx.vm, this_id),
+        }
+    }
+
+    let (class, may_view) = match ctx.class {
+        "java/util/concurrent/ConcurrentHashMap$KeySetView" => ("java/util/Set", false),
+        "java/util/Collections$UnmodifiableList" | "java/util/Collections$SynchronizedList" | "java/util/Arrays$ArrayList" | "java/util/Collections$EmptyList" | "java/util/Collections$SingletonList" | "java/util/AbstractList$SubList" | "java/util/AbstractList$RandomAccessSubList" | "java/util/ImmutableCollections$List12" | "java/util/ImmutableCollections$ListN" | "java/util/ImmutableCollections$AbstractImmutableList" => ("java/util/List", true),
+        "java/util/Collections$UnmodifiableSet" | "java/util/Collections$SynchronizedSet" | "java/util/Collections$EmptySet" | "java/util/Collections$SingletonSet" | "java/util/ImmutableCollections$Set12" | "java/util/ImmutableCollections$SetN" | "java/util/ImmutableCollections$AbstractImmutableSet" => ("java/util/Set", true),
+        "java/util/Collections$UnmodifiableMap" | "java/util/Collections$SynchronizedMap" | "java/util/Collections$EmptyMap" | "java/util/Collections$SingletonMap" | "java/util/ImmutableCollections$Map1" | "java/util/ImmutableCollections$MapN" | "java/util/ImmutableCollections$AbstractImmutableMap" => ("java/util/Map", true),
+        "java/util/Collections$UnmodifiableCollection" | "java/util/Collections$SynchronizedCollection" | "java/util/Collections$EmptyCollection" | "java/util/AbstractCollection" => ("java/util/Collection", true),
+        "java/util/Collections$UnmodifiableSortedSet" | "java/util/Collections$SynchronizedSortedSet" => ("java/util/SortedSet", true),
+        "java/util/Collections$UnmodifiableNavigableSet" | "java/util/Collections$SynchronizedNavigableSet" => ("java/util/NavigableSet", true),
+        "java/util/Collections$UnmodifiableSortedMap" | "java/util/Collections$SynchronizedSortedMap" => ("java/util/SortedMap", true),
+        "java/util/Collections$UnmodifiableNavigableMap" | "java/util/Collections$SynchronizedNavigableMap" => ("java/util/NavigableMap", true),
+        "java/util/List" | "java/util/Set" | "java/util/Map" | "java/util/Collection" | "java/util/SortedSet" | "java/util/NavigableSet" | "java/util/SortedMap" | "java/util/NavigableMap" | "java/lang/Iterable" => (ctx.class, true),
+        other => (other, false),
+    };
+
+    ctx.class = class;
+    if may_view && !ctx.is_static {
+        let target = resolve_view(ctx.vm, ctx.raw_this());
+        if target != ctx.raw_this() {
+            ctx.view_target = target;
+        }
+    }
+
+    // Sub-routed classes are terminal here: no main-match arms exist for
+    // them, and ConcurrentHashMap/ConcurrentLinkedQueue route to sub 0.
+    if sub != 0 {
+        return match sub {
+            1 => base64::invoke(ctx),
+            2 => zip::invoke(ctx),
+            _ => concurrent::invoke(ctx),
+        };
+    }
+
+    let clean = crate::native::common::clean_class_name(ctx.class);
+    if MAP_CLASSES.contains(&clean) {
+        match ctx.method {
+            crate::vm::METHOD_IS_EMPTY => return Some(map_is_empty(ctx)),
+            crate::vm::METHOD_CLEAR => return Some(map_clear(ctx)),
+            _ => {}
+        }
+    }
+
+    match (clean, ctx.method) {
+        ("java/util/concurrent/ConcurrentLinkedQueue", "poll") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let size = fields.coll_len() as u32;
+                if size > 0 {
+                    let val = fields.elem_ref(0).copied().unwrap_or(0);
+                    for i in 1..size {
+                        if let Some(&v) = fields.elem_ref((i) as usize) {
+                            fields.set_elem((i - 1) as usize, v);
+                        }
+                    }
+
+                    fields.remove_elem((size - 1) as usize);
+                    fields.set_coll_len((size - 1) as usize);
+                    return Some(Ok(Some(val as u64)));
+                }
+            }
+
+            Some(Ok(Some(0)))
+        }
+
+        ("android/util/Log", "v") => {
+            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
+            let written = log_print(ctx.vm, 'V', ctx.arg(0), ctx.arg(1), tr_id);
+            Some(Ok(Some(written as u64)))
+        }
+
+        ("android/util/Log", "d") => {
+            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
+            let written = log_print(ctx.vm, 'D', ctx.arg(0), ctx.arg(1), tr_id);
+            Some(Ok(Some(written as u64)))
+        }
+
+        ("android/util/Log", "i") => {
+            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
+            let written = log_print(ctx.vm, 'I', ctx.arg(0), ctx.arg(1), tr_id);
+            Some(Ok(Some(written as u64)))
+        }
+
+        ("android/util/Log", "w") => {
+            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
+            let written = log_print(ctx.vm, 'W', ctx.arg(0), ctx.arg(1), tr_id);
+            Some(Ok(Some(written as u64)))
+        }
+
+        ("android/util/Log", "e") => {
+            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
+            let written = log_print(ctx.vm, 'E', ctx.arg(0), ctx.arg(1), tr_id);
+            Some(Ok(Some(written as u64)))
+        }
+
+        ("android/util/Log", "wtf") => {
+            let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
+            let written = log_print(ctx.vm, 'A', ctx.arg(0), ctx.arg(1), tr_id);
+            Some(Ok(Some(written as u64)))
+        }
+
+        ("android/util/Log", "println") => {
+            let priority = ctx.arg_i32(0);
+            let level = match priority {
+                2 => 'V',
+                3 => 'D',
+                4 => 'I',
+                5 => 'W',
+                6 => 'E',
+                7 => 'A',
+                _ => 'I',
+            };
+
+            let written = log_print(ctx.vm, level, ctx.arg(1), ctx.arg(2), None);
+            Some(Ok(Some(written as u64)))
+        }
+
+        ("android/util/Log", "isLoggable") => Some(Ok(Some(1))),
+
+        ("android/util/Log", "getStackTraceString") => {
+            let s = format_throwable(ctx.vm, ctx.arg(0));
+            let id = ctx.vm.heap.alloc_string(&s);
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("android/util/Log", "<init>") => Some(Ok(None)),
+
+        ("java/util/regex/Pattern", _) | ("java/util/regex/Matcher", _) => return regex_invoke(clean, ctx),
+
+        ("java/util/Random", "<init>") => {
+            let this_id = ctx.this();
+            let seed_val = if ctx.args.len() > 1 {
+                ctx.arg_u64(1)
+            } else {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0x123456789ABCDEF0)
+            };
+
+            let initial_seed = (seed_val ^ 0x5DEECE66Du64) & ((1u64 << 48) - 1);
+            set_random_seed(ctx.vm, this_id, initial_seed);
+            Some(ctx.ok_void())
+        }
+
+        ("java/util/Random", "setSeed") => {
+            let this_id = ctx.this();
+            let seed_val = ctx.arg_u64(1);
+            let initial_seed = (seed_val ^ 0x5DEECE66Du64) & ((1u64 << 48) - 1);
+            set_random_seed(ctx.vm, this_id, initial_seed);
+
+            Some(ctx.ok_void())
+        }
+
+        ("java/util/Random", "nextInt") => {
+            let this_id = ctx.this();
+            let mut seed = get_random_seed(ctx.vm, this_id);
+            let val = if ctx.args.len() > 1 {
+                let bound = ctx.arg_i32(1);
+                if bound <= 0 {
+                    return Some(Err("java.lang.IllegalArgumentException: bound must be positive".to_string()));
+                }
+
+                let mut r = lcg_next(&mut seed, 31) as i32;
+                if (bound & (bound - 1)) == 0 {
+                    r = ((bound as i64 * r as i64) >> 31) as i32;
+                } else {
+                    let mut u = r;
+                    loop {
+                        r = u % bound;
+                        if u - r + (bound - 1) >= 0 {
+                            break;
+                        }
+
+                        u = lcg_next(&mut seed, 31) as i32;
+                    }
+                }
+
+                r as u32
+            } else {
+                lcg_next(&mut seed, 32)
+            };
+
+            set_random_seed(ctx.vm, this_id, seed);
+            Some(ctx.ok_val(val as u64))
+        }
+
+        ("java/util/Random", "nextLong") => {
+            let this_id = ctx.this();
+            let mut seed = get_random_seed(ctx.vm, this_id);
+            let high = lcg_next(&mut seed, 32) as i32 as i64;
+            let low = lcg_next(&mut seed, 32) as i32 as i64;
+            set_random_seed(ctx.vm, this_id, seed);
+
+            Some(ctx.ok_val(((high << 32) + low) as u64))
+        }
+
+        ("java/util/Random", "nextDouble") => {
+            let this_id = ctx.this();
+            let mut seed = get_random_seed(ctx.vm, this_id);
+            let high = lcg_next(&mut seed, 26) as u64;
+            let low = lcg_next(&mut seed, 27) as u64;
+            let d = ((high << 27) + low) as f64 / ((1u64 << 53) as f64);
+            set_random_seed(ctx.vm, this_id, seed);
+
+            Some(ctx.ok_val(d.to_bits()))
+        }
+
+        ("java/util/Random", "nextFloat") => {
+            let this_id = ctx.this();
+            let mut seed = get_random_seed(ctx.vm, this_id);
+            let n = lcg_next(&mut seed, 24);
+            let f = n as f32 / ((1u32 << 24) as f32);
+            set_random_seed(ctx.vm, this_id, seed);
+
+            Some(ctx.ok_val(f.to_bits() as u64))
+        }
+
+        ("java/util/Random", "nextBoolean") => {
+            let this_id = ctx.this();
+            let mut seed = get_random_seed(ctx.vm, this_id);
+            let b = lcg_next(&mut seed, 1) != 0;
+            set_random_seed(ctx.vm, this_id, seed);
+
+            Some(ctx.ok_bool(b))
+        }
+
+        ("java/util/Random", "nextBytes") => {
+            let this_id = ctx.this();
+            let arr_id = ctx.arg(1);
+            if arr_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            let mut seed = get_random_seed(ctx.vm, this_id);
+            let len = match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                Some(DalvikObject::Array { data: ArrayData::Boolean(b), .. }) => b.len(),
+                _ => 0,
+            };
+
+            let mut filled: Vec<i8> = Vec::with_capacity(len);
+            let mut i = 0;
+            while i < len {
+                let mut rnd = lcg_next(&mut seed, 32) as i32;
+                let mut n = (len - i).min(4);
+                while n > 0 {
+                    filled.push((rnd & 0xff) as i8);
+                    rnd >>= 8;
+                    n -= 1;
+                    i += 1;
+                }
+            }
+
+            if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get_mut(arr_id) {
+                match data {
+                    ArrayData::Byte(b) => {
+                        for (dst, src) in b.iter_mut().zip(filled.iter()) {
+                            *dst = *src;
+                        }
+                    }
+                    ArrayData::Boolean(b) => {
+                        for (dst, src) in b.iter_mut().zip(filled.iter()) {
+                            *dst = *src as u8;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            set_random_seed(ctx.vm, this_id, seed);
+            Some(ctx.ok_void())
+        }
+
+        ("java/util/UUID", _) => return uuid_invoke(ctx),
+
+        ("java/util/Calendar", _) | ("java/util/Date", _) | ("java/util/GregorianCalendar", _) | ("java/util/TimeZone", _) => return calendar_invoke(clean, ctx),
 
         ("java/util/function/BiPredicate", "test") => {
             let this_id = ctx.this();
