@@ -1005,7 +1005,7 @@ fn resolve_view(vm: &Vm, id: u32) -> u32 {
 fn is_unmodifiable(vm: &Vm, id: u32) -> bool {
     match vm.heap.get(id) {
         Some(DalvikObject::Instance { class_name, fields, .. }) => {
-            class_name.contains("$Unmodifiable") || fields.get("_unmodifiable").copied().unwrap_or(0) & 1 != 0
+            class_name.contains("$Unmodifiable") || fields.get(crate::vm::FIELD_UNMODIFIABLE).copied().unwrap_or(0) & 1 != 0
         }
         _ => false,
     }
@@ -5101,7 +5101,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let mut fields = crate::vm::InstanceFields::default();
             fields.set_coll_len((1) as usize);
             fields.set_elem(0, item);
-            fields.insert("_unmodifiable".to_string(), 1);
+            fields.insert(crate::vm::FIELD_UNMODIFIABLE.to_string(), 1);
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
@@ -5116,7 +5116,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let mut fields = crate::vm::InstanceFields::default();
             fields.set_coll_len((1) as usize);
             fields.set_elem(0, item);
-            fields.insert("_unmodifiable".to_string(), 1);
+            fields.insert(crate::vm::FIELD_UNMODIFIABLE.to_string(), 1);
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/HashSet;"),
@@ -5130,7 +5130,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let key = ctx.this();
             let value = ctx.arg(1);
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert("_unmodifiable".to_string(), 1);
+            fields.insert(crate::vm::FIELD_UNMODIFIABLE.to_string(), 1);
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/HashMap;"),
@@ -6497,7 +6497,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             sub_fields.set_coll_len((sub_len) as usize);
             if is_unmodifiable(ctx.vm, ctx.raw_this()) {
-                sub_fields.insert("_unmodifiable".to_string(), 1);
+                sub_fields.insert(crate::vm::FIELD_UNMODIFIABLE.to_string(), 1);
             }
 
             let sub_id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -8386,7 +8386,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/BitSet", "<init>") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("_words_len".to_string(), 0);
+                fields.insert(crate::vm::FIELD_WORDS_LEN.to_string(), 0);
             }
 
             Some(ctx.ok_void())
@@ -8437,8 +8437,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                     let word = fields.get(&format!("word_{}", word_idx)).copied().unwrap_or(0);
                     fields.insert(format!("word_{}", word_idx), word | (1 << bit_off));
-                    let cur_len = fields.get("_words_len").copied().unwrap_or(0) as usize;
-                    fields.insert("_words_len".to_string(), cur_len.max(word_idx + 1) as u32);
+                    let cur_len = fields.get(crate::vm::FIELD_WORDS_LEN).copied().unwrap_or(0) as usize;
+                    fields.insert(crate::vm::FIELD_WORDS_LEN.to_string(), cur_len.max(word_idx + 1) as u32);
                 }
             } else if ctx.args.len() == 3 {
                 let a = ctx.arg(1) as usize;
@@ -8454,8 +8454,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                             let bit_off = bit_idx % 32;
                             let word = fields.get(&format!("word_{}", word_idx)).copied().unwrap_or(0);
                             fields.insert(format!("word_{}", word_idx), word | (1 << bit_off));
-                            let cur_len = fields.get("_words_len").copied().unwrap_or(0) as usize;
-                            fields.insert("_words_len".to_string(), cur_len.max(word_idx + 1) as u32);
+                            let cur_len = fields.get(crate::vm::FIELD_WORDS_LEN).copied().unwrap_or(0) as usize;
+                            fields.insert(crate::vm::FIELD_WORDS_LEN.to_string(), cur_len.max(word_idx + 1) as u32);
                         }
                     }
                 } else {
@@ -8468,8 +8468,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         let word = fields.get(&format!("word_{}", word_idx)).copied().unwrap_or(0);
                         if val != 0 {
                             fields.insert(format!("word_{}", word_idx), word | (1 << bit_off));
-                            let cur_len = fields.get("_words_len").copied().unwrap_or(0) as usize;
-                            fields.insert("_words_len".to_string(), cur_len.max(word_idx + 1) as u32);
+                            let cur_len = fields.get(crate::vm::FIELD_WORDS_LEN).copied().unwrap_or(0) as usize;
+                            fields.insert(crate::vm::FIELD_WORDS_LEN.to_string(), cur_len.max(word_idx + 1) as u32);
                         } else {
                             fields.insert(format!("word_{}", word_idx), word & !(1 << bit_off));
                         }
@@ -8485,7 +8485,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             if ctx.args.len() == 1 {
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                     fields.clear();
-                    fields.insert("_words_len".to_string(), 0);
+                    fields.insert(crate::vm::FIELD_WORDS_LEN.to_string(), 0);
                 }
             } else if ctx.args.len() == 2 {
                 let bit_idx = ctx.arg(1) as usize;
@@ -8505,7 +8505,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let mut bits: Vec<String> = Vec::new();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let len = fields.get("_words_len").copied().unwrap_or(0) as usize;
+                let len = fields.get(crate::vm::FIELD_WORDS_LEN).copied().unwrap_or(0) as usize;
                 for i in 0..len {
                     if let Some(&word) = fields.get(&format!("word_{}", i)) {
                         for bit in 0..32 {
@@ -8525,7 +8525,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let mut count = 0u32;
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let len = fields.get("_words_len").copied().unwrap_or(0) as usize;
+                let len = fields.get(crate::vm::FIELD_WORDS_LEN).copied().unwrap_or(0) as usize;
                 for i in 0..len {
                     if let Some(&word) = fields.get(&format!("word_{}", i)) {
                         count += word.count_ones();
@@ -8539,7 +8539,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/BitSet", "isEmpty") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let len = fields.get("_words_len").copied().unwrap_or(0) as usize;
+                let len = fields.get(crate::vm::FIELD_WORDS_LEN).copied().unwrap_or(0) as usize;
                 for i in 0..len {
                     if let Some(&word) = fields.get(&format!("word_{}", i)) {
                         if word != 0 {
@@ -8555,7 +8555,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/BitSet", "length") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let len = fields.get("_words_len").copied().unwrap_or(0) as usize;
+                let len = fields.get(crate::vm::FIELD_WORDS_LEN).copied().unwrap_or(0) as usize;
                 for i in (0..len).rev() {
                     if let Some(&word) = fields.get(&format!("word_{}", i)) {
                         if word != 0 {
@@ -8573,7 +8573,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let from_idx = ctx.arg(1) as usize;
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let len = fields.get("_words_len").copied().unwrap_or(0) as usize;
+                let len = fields.get(crate::vm::FIELD_WORDS_LEN).copied().unwrap_or(0) as usize;
                 let start_word = from_idx / 32;
                 for i in start_word..len {
                     if let Some(&word) = fields.get(&format!("word_{}", i)) {
@@ -8604,7 +8604,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let from_idx = ctx.arg(1) as usize;
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let len = fields.get("_words_len").copied().unwrap_or(0) as usize;
+                let len = fields.get(crate::vm::FIELD_WORDS_LEN).copied().unwrap_or(0) as usize;
                 let start_word = from_idx / 32;
                 for i in start_word..len {
                     let word = fields.get(&format!("word_{}", i)).copied().unwrap_or(0);
@@ -8636,9 +8636,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields: other_fields, .. }) = ctx.vm.heap.get(other_id).cloned() {
-                let other_len = other_fields.get("_words_len").copied().unwrap_or(0) as usize;
+                let other_len = other_fields.get(crate::vm::FIELD_WORDS_LEN).copied().unwrap_or(0) as usize;
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    let cur_len = fields.get("_words_len").copied().unwrap_or(0) as usize;
+                    let cur_len = fields.get(crate::vm::FIELD_WORDS_LEN).copied().unwrap_or(0) as usize;
                     let max_len = cur_len.max(other_len);
                     for i in 0..other_len {
                         if let Some(&other_w) = other_fields.get(&format!("word_{}", i)) {
@@ -8647,7 +8647,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         }
                     }
 
-                    fields.insert("_words_len".to_string(), max_len as u32);
+                    fields.insert(crate::vm::FIELD_WORDS_LEN.to_string(), max_len as u32);
                 }
             }
 
@@ -8680,8 +8680,8 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             if let (Some(DalvikObject::Instance { fields: f1, .. }), Some(DalvikObject::Instance { fields: f2, .. })) =
                 (ctx.vm.heap.get(this_id), ctx.vm.heap.get(other_id))
             {
-                let l1 = f1.get("_words_len").copied().unwrap_or(0) as usize;
-                let l2 = f2.get("_words_len").copied().unwrap_or(0) as usize;
+                let l1 = f1.get(crate::vm::FIELD_WORDS_LEN).copied().unwrap_or(0) as usize;
+                let l2 = f2.get(crate::vm::FIELD_WORDS_LEN).copied().unwrap_or(0) as usize;
                 let max_l = l1.max(l2);
 
                 for i in 0..max_l {
@@ -10773,7 +10773,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             fields.set_coll_len((elems.len() as u32) as usize);
-            fields.insert("_unmodifiable".to_string(), 1);
+            fields.insert(crate::vm::FIELD_UNMODIFIABLE.to_string(), 1);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
                 fields: fields,
@@ -10796,7 +10796,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 }
 
                 fields.set_coll_len((obj_ids.len() as u32) as usize);
-                fields.insert("_unmodifiable".to_string(), 1);
+                fields.insert(crate::vm::FIELD_UNMODIFIABLE.to_string(), 1);
             }
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -12525,7 +12525,7 @@ pub(crate) fn arrays_as_list(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, S
     let mut fields = InstanceFields::default();
     if let Some(DalvikObject::Array { data: ArrayData::Object(obj_ids), .. }) = vm.heap.get(arr_id) {
         let elems = obj_ids.clone();
-        fields.extra.insert("_unmodifiable".to_string(), 1);
+        fields.extra.insert(crate::vm::FIELD_UNMODIFIABLE.to_string(), 1);
         fields.coll = Some(Box::new(CollState { elems, ..CollState::default() }));
     }
 
@@ -12630,7 +12630,7 @@ pub(crate) fn bit_set_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Str
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, BIT_SET_RECEIVERS)?;
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
-        match fields.extra.get_mut("_words_len") { Some(v) => *v = 0, None => { fields.extra.insert("_words_len".to_string(), 0); } }
+        match fields.extra.get_mut(crate::vm::FIELD_WORDS_LEN) { Some(v) => *v = 0, None => { fields.extra.insert(crate::vm::FIELD_WORDS_LEN.to_string(), 0); } }
     }
 
     Ok(None)
@@ -12837,8 +12837,8 @@ fn bit_set_write(vm: &mut Vm, this_id: u32, bit_idx: usize, value: bool) {
         let word = fields.get(&key).copied().unwrap_or(0);
         if value {
             fields.insert(key, word | (1 << bit_off));
-            let cur_len = fields.get("_words_len").copied().unwrap_or(0) as usize;
-            fields.insert("_words_len".to_string(), cur_len.max(word_idx + 1) as u32);
+            let cur_len = fields.get(crate::vm::FIELD_WORDS_LEN).copied().unwrap_or(0) as usize;
+            fields.insert(crate::vm::FIELD_WORDS_LEN.to_string(), cur_len.max(word_idx + 1) as u32);
         } else {
             fields.insert(key, word & !(1 << bit_off));
         }

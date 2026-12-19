@@ -873,10 +873,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 }
 
                 Some(DalvikObject::Instance { class_name, fields }) if &**class_name == "Ljava/nio/ByteBuffer;" => {
-                    let arr_id = fields.get("_array").copied().unwrap_or(0);
-                    let offset = fields.get("_offset").copied().unwrap_or(0) as usize;
-                    let position = fields.get("_position").copied().unwrap_or(0) as usize;
-                    let limit = fields.get("_limit").copied().unwrap_or(0) as usize;
+                    let arr_id = fields.get(crate::vm::FIELD_ARRAY).copied().unwrap_or(0);
+                    let offset = fields.get(crate::vm::FIELD_OFFSET).copied().unwrap_or(0) as usize;
+                    let position = fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0) as usize;
+                    let limit = fields.get(crate::vm::FIELD_LIMIT).copied().unwrap_or(0) as usize;
                     let rem = limit.saturating_sub(position);
                     let bytes = match ctx.vm.heap.get(arr_id) {
                         Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
@@ -893,7 +893,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                     };
 
                     if let Some(DalvikObject::Instance { fields: buf_fields, .. }) = ctx.vm.heap.get_mut(arg1) {
-                        buf_fields.insert("_position".to_string(), limit as u32);
+                        buf_fields.insert(crate::vm::FIELD_POSITION.to_string(), limit as u32);
                     }
                     bytes
                 }
@@ -2453,7 +2453,7 @@ fn unpack_cipher_args(ctx: &NativeContext, is_final: bool) -> CipherArgs {
 fn commit_byte_buffer_input(vm: &mut crate::vm::Vm, args: &CipherArgs) {
     if let Some((buffer_id, limit)) = args.input_buffer {
         if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(buffer_id) {
-            fields.insert("_position".to_string(), limit);
+            fields.insert(crate::vm::FIELD_POSITION.to_string(), limit);
         }
     }
 }
@@ -2477,8 +2477,8 @@ fn check_cipher_output(vm: &crate::vm::Vm, output: &CipherOutput, needed: usize)
         CipherOutput::IntoBuffer(buffer_id) => {
             let remaining = match vm.heap.get(*buffer_id) {
                 Some(DalvikObject::Instance { class_name, fields }) if &**class_name == "Ljava/nio/ByteBuffer;" => {
-                    let position = fields.get("_position").copied().unwrap_or(0) as usize;
-                    let limit = fields.get("_limit").copied().unwrap_or(0) as usize;
+                    let position = fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0) as usize;
+                    let limit = fields.get(crate::vm::FIELD_LIMIT).copied().unwrap_or(0) as usize;
                     limit.saturating_sub(position)
                 }
                 _ => return Err("java.lang.NullPointerException".to_string()),
@@ -2507,9 +2507,9 @@ fn write_cipher_output(vm: &mut crate::vm::Vm, output: &CipherOutput, bytes: &[u
         CipherOutput::IntoBuffer(buffer_id) => {
             let (arr_id, offset, position) = match vm.heap.get(*buffer_id) {
                 Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get("_array").copied().unwrap_or(0),
-                    fields.get("_offset").copied().unwrap_or(0) as usize,
-                    fields.get("_position").copied().unwrap_or(0) as usize,
+                    fields.get(crate::vm::FIELD_ARRAY).copied().unwrap_or(0),
+                    fields.get(crate::vm::FIELD_OFFSET).copied().unwrap_or(0) as usize,
+                    fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0) as usize,
                 ),
                 _ => (0, 0, 0),
             };
@@ -2520,7 +2520,7 @@ fn write_cipher_output(vm: &mut crate::vm::Vm, output: &CipherOutput, bytes: &[u
                 }
             }
             if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(*buffer_id) {
-                fields.insert("_position".to_string(), (position + bytes.len()) as u32);
+                fields.insert(crate::vm::FIELD_POSITION.to_string(), (position + bytes.len()) as u32);
             }
             bytes.len() as u64
         }
@@ -2928,10 +2928,10 @@ fn alloc_byte_array(vm: &mut crate::vm::Vm, bytes: &[u8]) -> u32 {
 fn peek_byte_buffer_bytes(vm: &crate::vm::Vm, id: u32) -> Option<(Vec<u8>, u32)> {
     let (arr_id, offset, position, limit) = match vm.heap.get(id) {
         Some(DalvikObject::Instance { class_name, fields }) if &**class_name == "Ljava/nio/ByteBuffer;" => (
-            fields.get("_array").copied().unwrap_or(0),
-            fields.get("_offset").copied().unwrap_or(0) as usize,
-            fields.get("_position").copied().unwrap_or(0) as usize,
-            fields.get("_limit").copied().unwrap_or(0) as usize,
+            fields.get(crate::vm::FIELD_ARRAY).copied().unwrap_or(0),
+            fields.get(crate::vm::FIELD_OFFSET).copied().unwrap_or(0) as usize,
+            fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0) as usize,
+            fields.get(crate::vm::FIELD_LIMIT).copied().unwrap_or(0) as usize,
         ),
         _ => return None,
     };
@@ -2957,7 +2957,7 @@ fn take_byte_buffer_bytes(vm: &mut crate::vm::Vm, id: u32) -> Option<Vec<u8>> {
     let (bytes, limit) = peek_byte_buffer_bytes(vm, id)?;
 
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id) {
-        fields.insert("_position".to_string(), limit);
+        fields.insert(crate::vm::FIELD_POSITION.to_string(), limit);
     }
 
     Some(bytes)

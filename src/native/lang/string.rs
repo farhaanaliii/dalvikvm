@@ -920,7 +920,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             set_builder_string_owned(ctx, this_id, init_str);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("_capacity".to_string(), capacity);
+                fields.insert(crate::vm::FIELD_CAPACITY.to_string(), capacity);
             }
 
             Some(ctx.ok_void())
@@ -1150,7 +1150,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.arg(0);
             let len = builder_units(ctx, this_id).len();
             let stored = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("_capacity").copied(),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_CAPACITY).copied(),
                 _ => None,
             };
             let capacity = stored.map(|c| c as usize).unwrap_or(16).max(len);
@@ -1361,7 +1361,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
             if minimum > 0 {
                 let current = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                    fields.get("_capacity").copied().unwrap_or(16)
+                    fields.get(crate::vm::FIELD_CAPACITY).copied().unwrap_or(16)
                 } else {
                     16
                 };
@@ -1369,7 +1369,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
                 if (minimum as u32) > current {
                     let grown = (current as u64 * 2 + 2).max(minimum as u64);
                     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                        fields.insert("_capacity".to_string(), grown as u32);
+                        fields.insert(crate::vm::FIELD_CAPACITY.to_string(), grown as u32);
                     }
                 }
             }
@@ -1382,7 +1382,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let len = builder_units(ctx, this_id).len() as u32;
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("_capacity".to_string(), len);
+                fields.insert(crate::vm::FIELD_CAPACITY.to_string(), len);
             }
 
             Some(ctx.ok_void())

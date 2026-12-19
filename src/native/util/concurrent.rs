@@ -151,7 +151,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let permits = if ctx.args.len() > 1 { ctx.arg_i32(1) } else { 0 };
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("_permits".to_string(), permits as u32);
+                fields.insert(crate::vm::FIELD_PERMITS.to_string(), permits as u32);
             }
 
             Some(Ok(None))
@@ -172,7 +172,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             let permits = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("_permits").copied().unwrap_or(0) as i32,
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_PERMITS).copied().unwrap_or(0) as i32,
                 _ => 0,
             };
 
@@ -185,7 +185,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("_permits".to_string(), (permits - requested) as u32);
+                fields.insert(crate::vm::FIELD_PERMITS.to_string(), (permits - requested) as u32);
             }
 
             if ctx.method == "tryAcquire" {
@@ -203,8 +203,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let permits = fields.get("_permits").copied().unwrap_or(0) as i32;
-                fields.insert("_permits".to_string(), permits.saturating_add(released) as u32);
+                let permits = fields.get(crate::vm::FIELD_PERMITS).copied().unwrap_or(0) as i32;
+                fields.insert(crate::vm::FIELD_PERMITS.to_string(), permits.saturating_add(released) as u32);
             }
 
             Some(Ok(None))
@@ -213,7 +213,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/Semaphore", "availablePermits") => {
             let this_id = ctx.this();
             let permits = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("_permits").copied().unwrap_or(0),
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_PERMITS).copied().unwrap_or(0),
                 _ => 0,
             };
 
@@ -224,8 +224,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let permits = match ctx.vm.heap.get_mut(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    let permits = fields.get("_permits").copied().unwrap_or(0) as i32;
-                    fields.insert("_permits".to_string(), 0);
+                    let permits = fields.get(crate::vm::FIELD_PERMITS).copied().unwrap_or(0) as i32;
+                    fields.insert(crate::vm::FIELD_PERMITS.to_string(), 0);
                     permits
                 }
                 _ => 0,
@@ -242,7 +242,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("_capacity".to_string(), capacity as u32);
+                fields.insert(crate::vm::FIELD_CAPACITY.to_string(), capacity as u32);
             }
 
             if ctx.args.len() > 3 {
@@ -270,7 +270,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             let capacity = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("_capacity").copied().unwrap_or(0) as usize,
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_CAPACITY).copied().unwrap_or(0) as usize,
                 _ => 0,
             };
 
@@ -325,7 +325,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/util/concurrent/ArrayBlockingQueue", "remainingCapacity") => {
             let this_id = ctx.this();
             let capacity = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("_capacity").copied().unwrap_or(0) as usize,
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_CAPACITY).copied().unwrap_or(0) as usize,
                 _ => 0,
             };
 

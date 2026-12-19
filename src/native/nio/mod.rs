@@ -290,11 +290,11 @@ impl BufState {
 fn buf_state(ctx: &NativeContext, id: u32) -> Option<BufState> {
     match ctx.vm.heap.get(id) {
         Some(DalvikObject::Instance { fields, .. }) => Some(BufState {
-            arr: fields.get("_array").copied().unwrap_or(0),
-            offset: fields.get("_offset").copied().unwrap_or(0),
-            position: fields.get("_position").copied().unwrap_or(0),
-            limit: fields.get("_limit").copied().unwrap_or(0),
-            capacity: fields.get("_capacity").copied().unwrap_or(0),
+            arr: fields.get(crate::vm::FIELD_ARRAY).copied().unwrap_or(0),
+            offset: fields.get(crate::vm::FIELD_OFFSET).copied().unwrap_or(0),
+            position: fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0),
+            limit: fields.get(crate::vm::FIELD_LIMIT).copied().unwrap_or(0),
+            capacity: fields.get(crate::vm::FIELD_CAPACITY).copied().unwrap_or(0),
             le: fields.get("_le").copied().unwrap_or(0),
             direct: fields.get("_direct").copied().unwrap_or(0),
             readonly: fields.get("_readonly").copied().unwrap_or(0),
@@ -306,11 +306,11 @@ fn buf_state(ctx: &NativeContext, id: u32) -> Option<BufState> {
 
 fn alloc_buffer(vm: &mut crate::vm::Vm, class_name: &str, state: BufState) -> u32 {
     let mut fields = crate::hash::InternalMap::default();
-    fields.insert("_array".to_string(), state.arr);
-    fields.insert("_offset".to_string(), state.offset);
-    fields.insert("_position".to_string(), state.position);
-    fields.insert("_limit".to_string(), state.limit);
-    fields.insert("_capacity".to_string(), state.capacity);
+    fields.insert(crate::vm::FIELD_ARRAY.to_string(), state.arr);
+    fields.insert(crate::vm::FIELD_OFFSET.to_string(), state.offset);
+    fields.insert(crate::vm::FIELD_POSITION.to_string(), state.position);
+    fields.insert(crate::vm::FIELD_LIMIT.to_string(), state.limit);
+    fields.insert(crate::vm::FIELD_CAPACITY.to_string(), state.capacity);
     fields.insert("_le".to_string(), state.le);
     fields.insert("_direct".to_string(), state.direct);
     fields.insert("_readonly".to_string(), state.readonly);
@@ -324,7 +324,7 @@ fn alloc_buffer(vm: &mut crate::vm::Vm, class_name: &str, state: BufState) -> u3
 
 fn set_buf_position(ctx: &mut NativeContext, id: u32, position: u32) {
     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(id) {
-        fields.insert("_position".to_string(), position);
+        fields.insert(crate::vm::FIELD_POSITION.to_string(), position);
     }
 }
 
@@ -1069,19 +1069,19 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             if ctx.shorty.starts_with("LI") || ctx.shorty == "VI" {
                 let pos = ctx.arg(1) as i32;
-                let limit = buffer_field(ctx, this_id, "_limit") as i32;
+                let limit = buffer_field(ctx, this_id, crate::vm::FIELD_LIMIT) as i32;
                 if pos < 0 || pos > limit {
                     return Some(Err("java.lang.IllegalArgumentException: Invalid position".to_string()));
                 }
 
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("_position".to_string(), pos as u32);
+                    fields.insert(crate::vm::FIELD_POSITION.to_string(), pos as u32);
                 }
 
                 Some(Ok(Some(this_id as u64)))
             } else if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 Some(Ok(Some(
-                    fields.get("_position").copied().unwrap_or(0) as u64
+                    fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0) as u64
                 )))
             } else {
                 Some(Ok(Some(0)))
@@ -1092,22 +1092,22 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             if ctx.shorty.starts_with("LI") || ctx.shorty == "VI" {
                 let lim = ctx.arg(1) as i32;
-                let capacity = buffer_field(ctx, this_id, "_capacity") as i32;
+                let capacity = buffer_field(ctx, this_id, crate::vm::FIELD_CAPACITY) as i32;
                 if lim < 0 || lim > capacity {
                     return Some(Err("java.lang.IllegalArgumentException: Invalid limit".to_string()));
                 }
 
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    fields.insert("_limit".to_string(), lim as u32);
-                    let pos = fields.get("_position").copied().unwrap_or(0);
+                    fields.insert(crate::vm::FIELD_LIMIT.to_string(), lim as u32);
+                    let pos = fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0);
                     if pos > lim as u32 {
-                        fields.insert("_position".to_string(), lim as u32);
+                        fields.insert(crate::vm::FIELD_POSITION.to_string(), lim as u32);
                     }
                 }
 
                 Some(Ok(Some(this_id as u64)))
             } else if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                Some(Ok(Some(fields.get("_limit").copied().unwrap_or(0) as u64)))
+                Some(Ok(Some(fields.get(crate::vm::FIELD_LIMIT).copied().unwrap_or(0) as u64)))
             } else {
                 Some(Ok(Some(0)))
             }
@@ -1116,7 +1116,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "capacity") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                Some(Ok(Some(fields.get("_capacity").copied().unwrap_or(0) as u64)))
+                Some(Ok(Some(fields.get(crate::vm::FIELD_CAPACITY).copied().unwrap_or(0) as u64)))
             } else {
                 Some(Ok(Some(0)))
             }
@@ -1125,8 +1125,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "remaining") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let pos = fields.get("_position").copied().unwrap_or(0);
-                let lim = fields.get("_limit").copied().unwrap_or(0);
+                let pos = fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0);
+                let lim = fields.get(crate::vm::FIELD_LIMIT).copied().unwrap_or(0);
 
                 Some(Ok(Some(lim.saturating_sub(pos) as u64)))
             } else {
@@ -1137,8 +1137,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "hasRemaining") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let pos = fields.get("_position").copied().unwrap_or(0);
-                let lim = fields.get("_limit").copied().unwrap_or(0);
+                let pos = fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0);
+                let lim = fields.get(crate::vm::FIELD_LIMIT).copied().unwrap_or(0);
 
                 Some(Ok(Some(if pos < lim { 1 } else { 0 })))
             } else {
@@ -1151,11 +1151,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 if ctx.method == "flip" {
-                    let pos = fields.get("_position").copied().unwrap_or(0);
-                    fields.insert("_limit".to_string(), pos);
+                    let pos = fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0);
+                    fields.insert(crate::vm::FIELD_LIMIT.to_string(), pos);
                 }
 
-                fields.insert("_position".to_string(), 0);
+                fields.insert(crate::vm::FIELD_POSITION.to_string(), 0);
             }
 
             Some(Ok(Some(this_id as u64)))
@@ -1164,9 +1164,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "clear") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let cap = fields.get("_capacity").copied().unwrap_or(0);
-                fields.insert("_position".to_string(), 0);
-                fields.insert("_limit".to_string(), cap);
+                let cap = fields.get(crate::vm::FIELD_CAPACITY).copied().unwrap_or(0);
+                fields.insert(crate::vm::FIELD_POSITION.to_string(), 0);
+                fields.insert(crate::vm::FIELD_LIMIT.to_string(), cap);
             }
 
             Some(Ok(Some(this_id as u64)))
@@ -1195,8 +1195,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("_position".to_string(), remaining);
-                fields.insert("_limit".to_string(), state.capacity);
+                fields.insert(crate::vm::FIELD_POSITION.to_string(), remaining);
+                fields.insert(crate::vm::FIELD_LIMIT.to_string(), state.capacity);
             }
 
             Some(Ok(Some(this_id as u64)))
@@ -3026,8 +3026,8 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 pub(crate) fn buffer_remaining(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-        let pos = fields.get("_position").copied().unwrap_or(0);
-        let lim = fields.get("_limit").copied().unwrap_or(0);
+        let pos = fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0);
+        let lim = fields.get(crate::vm::FIELD_LIMIT).copied().unwrap_or(0);
         return Ok(Some(lim.saturating_sub(pos) as u64));
     }
 
@@ -3041,7 +3041,7 @@ pub(crate) fn buffer_has_remaining(vm: &mut crate::vm::Vm, args: &[u32]) -> Resu
 pub(crate) fn buffer_capacity(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-        return Ok(Some(fields.get("_capacity").copied().unwrap_or(0) as u64));
+        return Ok(Some(fields.get(crate::vm::FIELD_CAPACITY).copied().unwrap_or(0) as u64));
     }
 
     Ok(Some(0))
@@ -3050,7 +3050,7 @@ pub(crate) fn buffer_capacity(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Op
 pub(crate) fn buffer_position(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-        return Ok(Some(fields.get("_position").copied().unwrap_or(0) as u64));
+        return Ok(Some(fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0) as u64));
     }
 
     Ok(Some(0))
@@ -3059,7 +3059,7 @@ pub(crate) fn buffer_position(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Op
 pub(crate) fn buffer_limit(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
-        return Ok(Some(fields.get("_limit").copied().unwrap_or(0) as u64));
+        return Ok(Some(fields.get(crate::vm::FIELD_LIMIT).copied().unwrap_or(0) as u64));
     }
 
     Ok(Some(0))

@@ -7,6 +7,15 @@ use crate::native::common::clean_class_name;
 
 pub type ObjectId = u32;
 
+pub(crate) const FIELD_POSITION: &str = "_position";
+pub(crate) const FIELD_WORDS_LEN: &str = "_words_len";
+pub(crate) const FIELD_UNMODIFIABLE: &str = "_unmodifiable";
+pub(crate) const FIELD_LIMIT: &str = "_limit";
+pub(crate) const FIELD_CAPACITY: &str = "_capacity";
+pub(crate) const FIELD_PERMITS: &str = "_permits";
+pub(crate) const FIELD_OFFSET: &str = "_offset";
+pub(crate) const FIELD_ARRAY: &str = "_array";
+
 /// Marker embedded in an error string once a fault report has been attached,
 /// so nested interpreter frames don't append it twice.
 pub const FAULT_REPORT_MARKER: &str = "--- dalvikvm fault report ---";
@@ -1003,7 +1012,7 @@ impl InstanceFields {
             name_slots.insert(Box::from("cursor"), 1);
             name_slots.insert(Box::from("lastret"), 2);
             name_slots.insert(Box::from("_delegate_iter"), 3);
-            name_slots.insert(Box::from("_unmodifiable"), 4);
+            name_slots.insert(Box::from(FIELD_UNMODIFIABLE), 4);
 
             FieldLayout::new(name_slots, 0, 5, vec![0b01001])
         })
@@ -1036,7 +1045,7 @@ impl InstanceFields {
             }
         }
 
-        self.get("_unmodifiable").copied().unwrap_or(0) & 1 != 0
+        self.get(FIELD_UNMODIFIABLE).copied().unwrap_or(0) & 1 != 0
     }
 
     #[inline(always)]
@@ -1096,7 +1105,7 @@ impl InstanceFields {
         LAYOUT.get_or_init(|| {
             let mut name_slots = InternalMap::default();
             name_slots.insert(Box::from("_view_of"), 0);
-            name_slots.insert(Box::from("_unmodifiable"), 1);
+            name_slots.insert(Box::from(FIELD_UNMODIFIABLE), 1);
 
             FieldLayout::new(name_slots, 0, 2, vec![0b00001])
         })
@@ -4086,7 +4095,7 @@ impl Vm {
             fields: {
                 let mut f = InstanceFields::default();
                 f.coll = Some(Box::new(CollState { kind: CollKind::List, ..CollState::default() }));
-                f.insert("_unmodifiable".to_string(), 1);
+                f.insert(FIELD_UNMODIFIABLE.to_string(), 1);
                 f.insert("_empty".to_string(), 1);
 
                 f
@@ -4100,7 +4109,7 @@ impl Vm {
             fields: {
                 let mut f = InstanceFields::default();
                 f.coll = Some(Box::new(CollState { kind: CollKind::Set, ..CollState::default() }));
-                f.insert("_unmodifiable".to_string(), 1);
+                f.insert(FIELD_UNMODIFIABLE.to_string(), 1);
                 f.insert("_empty".to_string(), 1);
 
                 f
@@ -4114,7 +4123,7 @@ impl Vm {
             fields: {
                 let mut f = InstanceFields::default();
                 f.coll = Some(Box::new(CollState { kind: CollKind::Map, ..CollState::default() }));
-                f.insert("_unmodifiable".to_string(), 1);
+                f.insert(FIELD_UNMODIFIABLE.to_string(), 1);
                 f.insert("_empty".to_string(), 1);
 
                 f
