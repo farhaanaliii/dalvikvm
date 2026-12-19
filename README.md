@@ -4,13 +4,13 @@
 
 Run Dalvik dex anywhere. No Android, no JDK, no emulator.
 
-A single Rust binary that executes dex bytecode on Windows and Linux, runs dex-packaged tools such as patched D8 and ECJ builds as plain dex programs, and embeds into Rust programs that need to execute dex. This is a beta: expect rough edges, and read the known gaps below before relying on it.
+A single Rust binary that executes dex bytecode on Windows and Linux, runs dex-packaged tools such as ECJ, D8, R8, and apksigner as plain dex programs, and embeds into Rust programs that need to execute dex. This is a beta: expect rough edges, and read the known gaps below before relying on it.
 
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](https://www.rust-lang.org)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey.svg)](#)
 [![Spec](https://img.shields.io/badge/spec-DEX%20035%20%7C%20037%20%7C%20038%20%7C%20039-brightgreen.svg)](#)
-[![Tests](https://img.shields.io/badge/tests-396%20passed%20%7C%200%20failed-success.svg)](#)
+[![Tests](https://img.shields.io/badge/tests-418%20passed%20%7C%200%20failed-success.svg)](#)
 [![Version](https://img.shields.io/badge/version-0.1.0--beta.1-blue.svg)](#)
 
 </div>
@@ -42,7 +42,7 @@ dalvikvm is an independent Dalvik execution engine written from scratch in Rust.
 
 ## Real-World Showcases
 
-The large workloads dalvikvm is tested against are dex-packaged developer tools. The ECJ and D8 dex used in the benchmark below come from a toolchain patched for classes dalvikvm does not implement yet, so they are not stock upstream builds. Stock tool dex may hit unimplemented natives and fail by name; that is a known beta gap, not a supported promise yet.
+The large workloads dalvikvm is tested against are dex-packaged developer tools: ECJ, D8, R8, and apksigner. ECJ compiles Java, D8 dexes classes, R8 shrinks and optimizes with a keep rule, and apksigner signs and verifies APKs. A full Android app build was proven end to end: ECJ compiled 383 classes, D8 and R8 each produced a dex, and both APKs signed and verified (v1, v2, and v3). The R8 full-app dex is valid but not byte-identical to the host JVM output; shrinking and renaming decisions differ (610 classes against 617 on the host). Other tools may still hit unimplemented natives and fail by name.
 
 ### 1. D8, dex form (`d8.dex`)
 Compile Java bytecode to Dalvik DEX format with a dex-packaged D8 build:
@@ -51,14 +51,21 @@ Compile Java bytecode to Dalvik DEX format with a dex-packaged D8 build:
 dalvikvm -cp d8.dex com.android.tools.r8.D8 --output ./build/ build/classes/
 ```
 
-### 2. Android APK Signer (`apksigner.dex`)
+### 2. R8, dex form (`r8.dex`)
+Shrink and optimize an app with a dex-packaged R8 build:
+
+```bash
+dalvikvm -cp r8.dex com.android.tools.r8.R8 --lib android.jar --pg-conf rules.pro --output ./build/ build/classes/
+```
+
+### 3. Android APK Signer (`apksigner.dex`)
 Verify and sign Android application packages using pure Rust cryptography (RSA, PKCS#1 v1.5, AES, and SHA-256):
 
 ```bash
 dalvikvm -cp apksigner.dex com.android.apksigner.ApkSignerTool sign --key debug.pk8 --cert debug.x509.pem app.apk
 ```
 
-### 3. Eclipse Java Compiler (dex form)
+### 4. Eclipse Java Compiler (dex form)
 Compile Java source code directly into class files on headless environments. The `ecj.jar` below is not the normal ECJ jar: it is ECJ dexed and packaged as a jar containing `classes.dex`, the same trick Android toolchains use so tools can run under `dalvikvm` in Termux. D8 and apksigner are packaged the same way in some toolchains. The dex inside is what runs:
 
 ```bash
@@ -254,7 +261,7 @@ The `examples/` directory shows the API end to end:
 
 ## JDK Parity & Verification
 
-dalvikvm maintains rigorous behavioral fidelity against the OpenJDK. The test suite includes 396 automated tests consisting of unit assertions, integration flows, security regression suites, and 48 end-to-end behavioral test programs that diff dalvikvm standard output directly against reference executions from the OpenJDK:
+dalvikvm maintains rigorous behavioral fidelity against the OpenJDK. The test suite includes 418 automated tests consisting of unit assertions, integration flows, security regression suites, and 69 end-to-end behavioral test programs that diff dalvikvm standard output directly against reference executions from the OpenJDK:
 
 ```bash
 cargo test --release --tests
@@ -292,9 +299,9 @@ The release binary is about 7.1 MB, and `dalvikvm -version` starts in ~6 ms (med
 
 - Regular expression backreferences and lookarounds are not supported; the regex engine is a finite-automaton implementation.
 - `HashMap` iteration order is insertion order, which can differ from OpenJDK's order; the Java specification does not specify an iteration order for `HashMap`.
-- JDK breadth is thin outside the tested programs. Unimplemented native methods fail by name (see `--report-unimplemented`); stock ECJ, D8, and apksigner dex are not proven, the benchmarked tool dex are patched builds.
+- JDK breadth is thin outside the tested programs. Unimplemented native methods fail by name (see `--report-unimplemented`). ECJ, D8, R8, and apksigner work on the workloads above; that is not a promise that every tool or every input works.
 - Single-threaded interpreter, no JIT, headless only. Cryptography coverage is narrower than a full JDK.
-- Performance is not fixed yet. In the latest Windows retest of this code, D8 takes 36.281s against 31.422s for the earlier pre-safety build in the table above, with ECJ at 6.711s and apksigner sign at 0.172s, each step timed separately. Closing that D8 gap is the main blocker for a stable release.
+- Performance is not fixed yet. In the latest gate on a quiet Linux VM (release profile, medians, each step timed separately), ECJ took 2.868s against 2.931s for the previous main, D8 took 21.747s against 21.691s (inside run-to-run spread, no proven loss), and apksigner sign was flat at 0.127s. R8 on the full app took about 88s at `-Xmx96m`; R8 does whole-program shrinking and optimization, and this interpreter has no JIT, so it stays far behind a host JVM there. Closing the remaining speed gap is the main blocker for a stable release.
 
 ## Author
 

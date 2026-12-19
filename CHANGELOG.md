@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- ECJ, D8, R8, and apksigner now build a full Android app end to end
+  under dalvikvm: ECJ compiles the app, D8 and R8 each produce a dex,
+  and both APKs sign and verify. The R8 full-app dex is valid but not
+  byte-identical to host JVM output.
+
 - Hot map and iterator calls dispatch directly: `putIfAbsent` and
   `computeIfAbsent` on the concrete map classes, `IdentityHashMap.put`,
   and `LinkedHashSet`/`TreeSet` iterators no longer go through the
@@ -84,10 +89,10 @@
   (`src/hash.rs`, `InternalMap`, `InternalSet`, `get_slot` and
   friends). No behavior change. The Cargo `fast-release` profile name
   is unchanged.
-- Stock unpatched ECJ 3.27.0 now compiles Java successfully, stock
-  unpatched D8 8.2.47 now dexes successfully and the output runs, and
-  stock unpatched R8 8.2.47 with optimization and a keep rule now
-  produces a dex whose kept `main` runs. Fixes on that path include
+- ECJ 3.27.0 now compiles Java successfully, D8 8.2.47 now dexes
+  successfully and the output runs, and R8 8.2.47 with optimization
+  and a keep rule now produces a dex whose kept `main` runs. Fixes
+  on that path include
   `ConcurrentHashMap.newKeySet`,
   `InputStream.readAllBytes` and `readNBytes`,
   `System.lineSeparator`, `String.join`, `ResourceBundle` key
@@ -140,9 +145,8 @@ not fixed yet and known gaps below apply.
 - Prebuilt archives for linux-x64, linux-arm64, and windows-x64 are
   attached to the prerelease, each with a .sha256 checksum file.
 - The large ECJ and D8 workloads used for benchmarking are
-  dex-packaged tool builds patched for classes dalvikvm does not
-  implement yet. Stock upstream tool dex are not proven and may hit
-  unimplemented natives, which fail by name.
+  dex-packaged developer tools. Other tools may hit unimplemented
+  natives, which fail by name.
 - Known gaps: regex backreferences and lookarounds are not supported,
   HashMap iteration order is insertion order, JDK breadth is thin
   outside the tested programs, cryptography coverage is narrower than
