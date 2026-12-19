@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- Structural cleanup: zero-reference public helpers and dead
+  diagnostics removed, native field helpers shared from one place,
+  wide-slot accessor names aligned, and synthetic field keys named
+  once as constants. Docs now talk about tools in dex form
+  (`ecj.dex`, `d8.dex`, `r8.dex`, `apksigner.dex`).
+
 - ECJ, D8, R8, and apksigner now build a full Android app end to end
   under dalvikvm: ECJ compiles the app, D8 and R8 each produce a dex,
   and both APKs sign and verify. The R8 full-app dex is valid but not
@@ -82,7 +88,7 @@
   and `getValue(Name)` (and the reverse) find each other.
 - Removed the embedded apksigner help texts from the VM. Resources now
   load only from the classpath package, like every other tool: a
-  packaged apksigner jar prints its own help, a bare dex without the
+  packaged apksigner dex prints its own help, a bare dex without the
   help resources fails honestly instead of being masked by
   tool-specific content inside a general dex VM.
 - Renamed the internal hash and slot helpers to plain names

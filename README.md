@@ -65,11 +65,11 @@ Verify and sign Android application packages using pure Rust cryptography (RSA, 
 dalvikvm -cp apksigner.dex com.android.apksigner.ApkSignerTool sign --key debug.pk8 --cert debug.x509.pem app.apk
 ```
 
-### 4. Eclipse Java Compiler (dex form)
-Compile Java source code directly into class files on headless environments. The `ecj.jar` below is not the normal ECJ jar: it is ECJ dexed and packaged as a jar containing `classes.dex`, the same trick Android toolchains use so tools can run under `dalvikvm` in Termux. D8 and apksigner are packaged the same way in some toolchains. The dex inside is what runs:
+### 4. Eclipse Java Compiler, dex form (`ecj.dex`)
+Compile Java source code directly into class files on headless environments with a dex-packaged ECJ build, the same dex form as D8, R8, and apksigner above:
 
 ```bash
-dalvikvm -cp ecj.jar org.eclipse.jdt.internal.compiler.batch.Main -1.8 -cp android.jar -d build/ src/
+dalvikvm -cp ecj.dex org.eclipse.jdt.internal.compiler.batch.Main -1.8 -cp android.jar -d build/ src/
 ```
 
 ## Architecture
@@ -97,7 +97,7 @@ High-frequency runtime calls (`System.arraycopy`, `Math.*`, `Object.*`, `Enum.*`
 Core `java.util` data structures (`HashMap`, `TreeMap`, `LinkedHashMap`, `HashSet`, `TreeSet`, and `EnumSet`) are backed directly by native Rust collection state rather than simulated Dalvik heap objects. Bucket indices and incremental write-drift healing provide Java-compatible hashing with native hash table execution speeds.
 
 ### 4. Dense Instance Slot Indexing & In-Memory ZIP Cache
-32-bit instance fields utilize dense slot storage to eliminate hash map lookups on field access. ZIP central directories of archives that contain dex (`.apk` files, dex-packaged tool jars) are parsed once and cached in memory, and entry data is shared rather than copied per read across class loading and resource lookups.
+32-bit instance fields utilize dense slot storage to eliminate hash map lookups on field access. ZIP central directories of archives that contain dex (`.apk` files) are parsed once and cached in memory, and entry data is shared rather than copied per read across class loading and resource lookups.
 
 ## Quickstart
 
@@ -139,14 +139,14 @@ Execute the `main` entry point from a `.dex` file:
 dalvikvm -cp classes.dex com.example.Main
 ```
 
-An archive works too, but only because of the dex inside it. An `.apk` contains `classes.dex`, and some Android tools (D8, ECJ, apksigner in Termux toolchains) ship as a `.jar` containing `classes.dex` instead of `.class` files, so the original Android `dalvikvm` can run them. dalvikvm loads that dex. A normal Java `.jar` of JVM `.class` files will not run:
+An `.apk` works too, but only because of the dex inside it. Tools such as ECJ, D8, R8, and apksigner run in dex form (`ecj.dex`, `d8.dex`, `r8.dex`, `apksigner.dex`). A normal Java `.jar` of JVM `.class` files will not run:
 
 ```bash
 # Executing classes.dex directly out of an APK
 dalvikvm -cp app.apk com.example.Main arg1 arg2
 
-# A dex-packaged tool jar (contains classes.dex, not .class files)
-dalvikvm -cp ecj.jar org.eclipse.jdt.internal.compiler.batch.Main -version
+# ECJ in dex form
+dalvikvm -cp ecj.dex org.eclipse.jdt.internal.compiler.batch.Main -version
 ```
 
 Pass system properties directly to the runtime:
@@ -171,7 +171,7 @@ dalvikvm [options] class [argument ...]
 
 - `class` is a dotted name (`com.example.Main`) or a descriptor (`Lcom/example/Main;`). Its `public static void main(String[] args)` runs.
 - Everything after the class name is passed to `main` unchanged, even if it starts with a dash. `--` stops option parsing explicitly.
-- There is no `-jar` option, same as the original. Put the dex file (or an `.apk` / dex-packaged `.jar` containing `classes.dex`) on `-cp` and name the class.
+- There is no `-jar` option, same as the original. Put the dex file (or an `.apk` containing `classes.dex`) on `-cp` and name the class.
 - With no class, it prints `Class name required` and exits 1. Unknown options, a missing or empty `-cp` value, an empty `-Xbootclasspath:` value, a `-D` with no property name, a bad heap size, and an unknown or empty `-verbose:` tag are errors too, never silently ignored.
 
 #### Options that do something
