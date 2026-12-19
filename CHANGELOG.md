@@ -9,7 +9,11 @@
   (`ecj.dex`, `d8.dex`, `r8.dex`, `apksigner.dex`).
   `ResourceBundle.getBundle` now also reads `.properties` from
   classpath directories, so `ecj.dex` plus its resources directory
-  prints its version and compiles.
+  prints its version and compiles. `CharSequence.isEmpty` now
+  follows the default method (`length() == 0` on the receiver)
+  instead of reading builder state, which reported every `String`
+  and `CharBuffer` as empty, and buffer classes carry their
+  `Comparable` (and for `CharBuffer`, `CharSequence`) parents.
 
 - ECJ, D8, R8, and apksigner now build a full Android app end to end
   under dalvikvm: ECJ compiles the app, D8 and R8 each produce a dex,

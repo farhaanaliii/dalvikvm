@@ -4833,3 +4833,49 @@ fn test_resource_bundle_key_enumeration() {
     let err = invoke_native(&mut vm, class, "nextElement", "L", None, false, &[enumeration]).unwrap_err();
     assert!(err.contains("NoSuchElementException"), "{err}");
 }
+
+#[test]
+fn test_char_sequence_is_empty_uses_receiver_length() {
+    let mut vm = Vm::new();
+    let class = "java/lang/CharSequence";
+
+    let text = vm.heap.alloc_string("abc");
+    assert_eq!(invoke_native(&mut vm, class, "isEmpty", "Z", Some("()Z"), false, &[text]).unwrap(), Some(0));
+    let empty = vm.heap.alloc_string("");
+    assert_eq!(invoke_native(&mut vm, class, "isEmpty", "Z", Some("()Z"), false, &[empty]).unwrap(), Some(1));
+
+    let value = vm.heap.alloc_string("xy");
+    let mut fields = dalvikvm::hash::InternalMap::default();
+    fields.insert("value".to_string(), value);
+    let builder = vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name("Ljava/lang/StringBuilder;"),
+        fields: fields.into(),
+    });
+    assert_eq!(invoke_native(&mut vm, class, "isEmpty", "Z", Some("()Z"), false, &[builder]).unwrap(), Some(0));
+
+    let hb = vm.heap.alloc(DalvikObject::Array {
+        element_type: dalvikvm::vm::intern_class_name("C"),
+        data: ArrayData::Char(vec!['a' as u16, 'b' as u16, 'c' as u16]),
+    });
+    let mut fields = dalvikvm::hash::InternalMap::default();
+    fields.insert("hb".to_string(), hb);
+    fields.insert("position".to_string(), 1);
+    fields.insert("limit".to_string(), 3);
+    fields.insert("capacity".to_string(), 3);
+    let buffer = vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name("Ljava/nio/CharBuffer;"),
+        fields: fields.into(),
+    });
+    assert_eq!(invoke_native(&mut vm, class, "isEmpty", "Z", Some("()Z"), false, &[buffer]).unwrap(), Some(0));
+
+    let mut fields = dalvikvm::hash::InternalMap::default();
+    fields.insert("hb".to_string(), hb);
+    fields.insert("position".to_string(), 3);
+    fields.insert("limit".to_string(), 3);
+    fields.insert("capacity".to_string(), 3);
+    let drained = vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name("Ljava/nio/CharBuffer;"),
+        fields: fields.into(),
+    });
+    assert_eq!(invoke_native(&mut vm, class, "isEmpty", "Z", Some("()Z"), false, &[drained]).unwrap(), Some(1));
+}

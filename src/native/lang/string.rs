@@ -1023,11 +1023,31 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(len as u64))
         }
 
-        ("java/lang/StringBuilder", "isEmpty") | ("java/lang/StringBuffer", "isEmpty") | ("java/lang/CharSequence", "isEmpty") => {
+        ("java/lang/StringBuilder", "isEmpty") | ("java/lang/StringBuffer", "isEmpty") => {
             let this_id = ctx.arg(0);
             let empty = builder_units(ctx, this_id).is_empty();
 
             Some(ctx.ok_val(empty as u64))
+        }
+
+        // CharSequence.isEmpty is a default method: length() == 0 on
+        // the receiver, whatever implements the interface. Reading
+        // builder state here reported every String and CharBuffer as
+        // empty, since neither carries a builder value field.
+        ("java/lang/CharSequence", "isEmpty") => {
+            let this_id = ctx.arg(0);
+            if this_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            if let Some(s) = ctx.vm.heap.get_string(this_id) {
+                return Some(ctx.ok_bool(s.is_empty()));
+            }
+
+            match crate::interp::invoke_instance_method(ctx.vm, this_id, "length", &[]) {
+                Ok(len) => Some(ctx.ok_bool(len == 0)),
+                Err(e) => Some(Err(e)),
+            }
         }
 
         ("java/lang/StringBuilder", "getChars") | ("java/lang/StringBuffer", "getChars") => {
