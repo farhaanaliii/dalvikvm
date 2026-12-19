@@ -2,11 +2,6 @@
 
 ## [Unreleased]
 
-- The structured interpreter error boxes its fault report, which is
-  attached only on the uncaught path, so the error value carried
-  through every interpreter return shrinks from 48 to 32 bytes. The
-  message stays a plain string, moved in and out without copying.
-
 - Top cross-file field names are named once as `FIELD_*` constants
   beside the synthetic keys: `value`, `name`, `pos`, `buf`,
   `closed`, `count`, `path`, `value_high`, `cursor`, `time_low`,

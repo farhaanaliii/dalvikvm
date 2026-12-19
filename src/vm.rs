@@ -63,14 +63,11 @@ pub(crate) const FIELD_DECLARING_CLASS: &str = "declaringClass";
 /// identity; the fault report is attached once by the innermost
 /// interpreter frame and carried separately, never embedded in (or
 /// detected by searching) the message string. Display renders the
-/// message followed by the report, exactly once. The report is boxed:
-/// it is attached on the rare uncaught path, while the error value
-/// itself travels through every interpreter return, so the common
-/// no-report value stays one pointer past the message string.
+/// message followed by the report, exactly once.
 #[derive(Debug, Clone)]
 pub struct VmError {
     message: String,
-    fault_report: Option<Box<str>>,
+    fault_report: Option<String>,
 }
 
 impl VmError {
@@ -96,7 +93,7 @@ impl VmError {
 
     pub fn attach_fault(&mut self, report: String) {
         if self.fault_report.is_none() {
-            self.fault_report = Some(report.into_boxed_str());
+            self.fault_report = Some(report);
         }
     }
 }
