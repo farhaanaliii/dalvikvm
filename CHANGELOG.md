@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- `java.util.Optional`, `OptionalInt`, `OptionalLong`, and
+  `OptionalDouble` handler arms (328 lines) moved out of the giant
+  `java.util` invoke match into a cold helper (`optional_invoke`),
+  so the hot match carries one dispatch arm at the same position.
+  No body changed; unknown methods still fall through to `None`.
+
 - `java.util.regex.Pattern` and `Matcher` handler arms (21 arms,
   659 lines) moved out of the giant `java.util` invoke match into a
   cold helper (`regex_invoke`), so the hot match carries one
