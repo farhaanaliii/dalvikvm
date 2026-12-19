@@ -6149,28 +6149,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/LinkedList", "poll")
         | ("java/util/LinkedList", "pollFirst")
         | ("java/util/LinkedList", "pop")
-        | ("java/util/ArrayDeque", "remove") if ctx.args.len() <= 1 => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let size = fields.coll_len() as u32;
-                if size > 0 {
-                    let val = fields.remove_elem(0).unwrap_or(0);
-                    for i in 1..size {
-                        if let Some(&e) = fields.elem_ref((i) as usize) {
-                            fields.set_elem((i - 1) as usize, e);
-                        }
-                    }
-
-                    fields.remove_elem((size - 1) as usize);
-                    fields.set_coll_len((size - 1) as usize);
-                    return Some(Ok(Some(val as u64)));
-                }
-            }
-
-            Some(Ok(Some(0)))
-        }
-
-        ("java/util/LinkedList", "remove") if ctx.args.len() <= 1 => {
+        | ("java/util/ArrayDeque", "remove") | ("java/util/LinkedList", "remove") if ctx.args.len() <= 1 => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 let size = fields.coll_len() as u32;
