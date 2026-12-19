@@ -2,8 +2,6 @@
 
 ## [Unreleased]
 
-- `toArray` on concrete `ArrayList`, `LinkedList`, `HashSet`, `LinkedHashSet`, `TreeSet`, and `ArrayDeque` now takes the direct-dispatch path, sharing the extracted `collection_to_array` body with the generic handler arm. Profile showed 96,816 `LinkedList.toArray` generic calls in the D8 stage.
-
 - `ByteBuffer.put`, `putShort`, `putInt`, `putLong`, and `ShortBuffer.put` (relative and absolute) now take the direct-dispatch path, sharing extracted bodies with the generic handler arms. Profile showed 94,048 `ShortBuffer.put` and 89,872 `ByteBuffer.put` generic calls in the D8 stage.
 
 - `Arrays.copyOf` (two-argument overloads) now takes the direct-dispatch path, sharing the extracted `arrays_copy_of` body with the generic handler arm. Profile at the stream slice showed 57,965 generic calls in the D8 stage.

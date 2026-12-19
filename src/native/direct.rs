@@ -305,7 +305,6 @@ pub fn find_direct_native(clean_class: &str, method_name: &str, sig: Option<&str
         ("java/nio/ByteBuffer", "putLong") if sig == Some("(IJ)Ljava/nio/ByteBuffer;") => Some((false, super::nio::byte_buffer_put_width::<8, true>)),
         ("java/nio/ShortBuffer", crate::vm::METHOD_PUT) if sig == Some("(S)Ljava/nio/ShortBuffer;") => Some((false, super::nio::short_buffer_put)),
         ("java/nio/ShortBuffer", crate::vm::METHOD_PUT) if sig == Some("(IS)Ljava/nio/ShortBuffer;") => Some((false, super::nio::short_buffer_put_absolute)),
-        ("java/util/ArrayList", "toArray") | ("java/util/LinkedList", "toArray") | ("java/util/HashSet", "toArray") | ("java/util/LinkedHashSet", "toArray") | ("java/util/TreeSet", "toArray") | ("java/util/ArrayDeque", "toArray") if matches!(sig, Some("()[Ljava/lang/Object;") | Some("([Ljava/lang/Object;)[Ljava/lang/Object;")) => Some((false, super::util::collection_to_array)),
         ("java/lang/Integer", "numberOfLeadingZeros") if sig == Some("(I)I") => Some((true, super::lang::primitives::integer_number_of_leading_zeros)),
         ("java/lang/Integer", "numberOfTrailingZeros") if sig == Some("(I)I") => Some((true, super::lang::primitives::integer_number_of_trailing_zeros)),
         ("java/lang/Integer", "bitCount") if sig == Some("(I)I") => Some((true, super::lang::primitives::integer_bit_count)),
