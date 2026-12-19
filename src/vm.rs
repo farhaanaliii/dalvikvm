@@ -633,7 +633,8 @@ impl DeclaredSlots {
         match self {
             DeclaredSlots::Inline { buf, len } => {
                 if slot < Self::inline_len(*len) {
-                    Some(buf[slot])
+                    // SAFETY: slot < inline_len(len) <= 7, the buf length.
+                    Some(unsafe { *buf.get_unchecked(slot) })
                 } else {
                     None
                 }
@@ -641,7 +642,8 @@ impl DeclaredSlots {
 
             DeclaredSlots::Heap(vec) => {
                 if slot < vec.len() {
-                    Some(vec[slot])
+                    // SAFETY: slot was bounds-checked against vec.len() immediately above.
+                    Some(unsafe { *vec.get_unchecked(slot) })
                 } else {
                     None
                 }
@@ -654,7 +656,8 @@ impl DeclaredSlots {
         match self {
             DeclaredSlots::Inline { buf, len } => {
                 if slot < Self::inline_len(*len) {
-                    buf[slot] = val;
+                    // SAFETY: slot < inline_len(len) <= 7, the buf length.
+                    unsafe { *buf.get_unchecked_mut(slot) = val };
                     true
                 } else {
                     false
@@ -663,7 +666,8 @@ impl DeclaredSlots {
 
             DeclaredSlots::Heap(vec) => {
                 if slot < vec.len() {
-                    vec[slot] = val;
+                    // SAFETY: slot was bounds-checked against vec.len() immediately above.
+                    unsafe { *vec.get_unchecked_mut(slot) = val };
                     true
                 } else {
                     false

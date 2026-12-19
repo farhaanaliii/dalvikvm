@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+- Small methods containing integer/long division or remainder
+  now run on the frameless tiny path instead of falling
+  back to a full frame. Division by zero throws
+  `ArithmeticException`, matching the general path. The tiny
+  register file is rooted during allocation so a GC triggered by
+  `new-instance` cannot sweep ids held only in tiny registers.
+  The interpreter loop now compiles in a profiling and a
+  non-profiling copy, so the hot copy carries no per-instruction
+  profiling branches, and a pending heap-space error surfaces at
+  the next GC poll (loop backedge or invoke) instead of being
+  checked on every instruction.
+
 - Structural cleanup: zero-reference public helpers and dead
   diagnostics removed, native field helpers shared from one place,
   wide-slot accessor names aligned, and synthetic field keys named

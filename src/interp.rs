@@ -720,10 +720,14 @@ fn execute_method_nested(
     if vm.call_stack.len() > vm.max_stack_depth {
         return Err(format!("java.lang.StackOverflowError: max stack depth exceeded ({}) at {}.{}", vm.max_stack_depth, class_name, method_name));
     }
-    execute_method_internal(vm, dex, class_name, method_name, proto, code, args, pre, layout)
+    if vm.profiling {
+        execute_method_internal::<true>(vm, dex, class_name, method_name, proto, code, args, pre, layout)
+    } else {
+        execute_method_internal::<false>(vm, dex, class_name, method_name, proto, code, args, pre, layout)
+    }
 }
 
-fn execute_method_internal(
+fn execute_method_internal<const PROFILING: bool>(
     vm: &mut Vm,
     dex: &DexFile,
     class_name: &str,
@@ -804,7 +808,7 @@ fn execute_method_internal(
     // accumulate toward the same collection checkpoint.
     let mut gc_counter = 1024u32;
     let result = (|| -> Result<u64, String> {
-        let profiling = vm.profiling;
+        let profiling = PROFILING;
 
         macro_rules! throw_catchable {
             ($desc:expr, $msg:expr) => {{
@@ -818,12 +822,35 @@ fn execute_method_internal(
             }};
         }
 
+        // Heap accounting raises pending_oom from maybe_collect and
+        // from allocations inside natives; surface it as a
+        // guest-catchable OutOfMemoryError at the next GC poll
+        // (backedge or invoke) instead of checking on every
+        // instruction. Straight-line code between polls is bounded
+        // by method size, and loops always pass a poll.
+        macro_rules! surface_pending_oom {
+            () => {{
+                if vm.pending_oom {
+                    if let Some(res) = throw_pending_oom(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize) {
+                        match res {
+                            Ok(next_idx) => {
+                                insn_idx = next_idx;
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                }
+            }};
+        }
+
         macro_rules! gc_poll {
             (always) => {{
                 gc_counter -= 1;
                 if gc_counter == 0 {
                     gc_counter = 1024;
                     vm.maybe_collect();
+                    surface_pending_oom!();
                 }
             }};
             ($insn:expr) => {{
@@ -832,6 +859,7 @@ fn execute_method_internal(
                     if gc_counter == 0 {
                         gc_counter = 1024;
                         vm.maybe_collect();
+                        surface_pending_oom!();
                     }
                 }
             }};
@@ -844,22 +872,6 @@ fn execute_method_internal(
             if profiling {
                 vm.profiler.instruction_count += 1;
                 vm.profiler.opcode_counts[insn.opcode as usize] += 1;
-            }
-
-            // Heap accounting raises pending_oom from maybe_collect on
-            // backedges and invokes; surface it as a guest-catchable
-            // OutOfMemoryError at the next instruction instead of letting
-            // the guest run on with a silently failed allocation.
-            if vm.pending_oom {
-                if let Some(res) = throw_pending_oom(vm, dex, &mut frame, pre, pre.insn_pcs[insn_idx] as usize) {
-                    match res {
-                        Ok(next_idx) => {
-                            insn_idx = next_idx;
-                            continue;
-                        }
-                        Err(e) => return Err(e),
-                    }
-                }
             }
 
             match insn.opcode {
@@ -1033,46 +1045,10 @@ fn execute_method_internal(
 
                 Opcode::NewArray => {
                     let entry = bake_alloc(vm, dex, pre, insn_idx, insn)?;
-                    let len_signed = frame.get_reg(insn.vb) as i32;
-                    if len_signed < 0 {
-                        throw_catchable!("Ljava/lang/NegativeArraySizeException;", &len_signed.to_string());
+                    match alloc_new_array(vm, entry, frame.get_reg(insn.vb) as i32) {
+                        Ok(id) => frame.set_reg(insn.va, id),
+                        Err((desc, message)) => throw_catchable!(desc, &message),
                     }
-
-                    let len = len_signed as usize;
-                    let elem_bytes = match entry.array_kind {
-                        1 | 2 => 1usize,
-                        3 | 4 => 2,
-                        6 | 8 => 8,
-                        _ => 4,
-                    };
-                    if len.checked_mul(elem_bytes).map_or(true, |bytes| bytes > vm.effective_max_heap_bytes()) {
-                        throw_catchable!("Ljava/lang/OutOfMemoryError;", "Java heap space");
-                    }
-
-                    let data = match entry.array_kind {
-                        1 => zeroed_vec(len, 0u8).map(ArrayData::Boolean),
-                        2 => zeroed_vec(len, 0i8).map(ArrayData::Byte),
-                        3 => zeroed_vec(len, 0u16).map(ArrayData::Char),
-                        4 => zeroed_vec(len, 0i16).map(ArrayData::Short),
-                        5 => zeroed_vec(len, 0i32).map(ArrayData::Int),
-                        6 => zeroed_vec(len, 0i64).map(ArrayData::Long),
-                        7 => zeroed_vec(len, 0.0f32).map(ArrayData::Float),
-                        8 => zeroed_vec(len, 0.0f64).map(ArrayData::Double),
-                        _ => zeroed_vec(len, 0u32).map(ArrayData::Object),
-                    };
-                    let Some(data) = data else {
-                        throw_catchable!("Ljava/lang/OutOfMemoryError;", "Java heap space");
-                    };
-
-                    let id = vm.heap.alloc_with_class_id(DalvikObject::Array {
-                        element_type: entry.type_name,
-                        data,
-                    }, entry.class_id);
-                    if id == 0 {
-                        throw_catchable!("Ljava/lang/OutOfMemoryError;", "Java heap space");
-                    }
-
-                    frame.set_reg(insn.va, id);
                 }
 
                 Opcode::FilledNewArray | Opcode::FilledNewArrayRange => {
@@ -2819,6 +2795,48 @@ fn alloc_baked_instance(vm: &mut Vm, entry: &crate::opcode::AllocEntry) -> u32 {
     vm.heap.alloc_with_class_id(DalvikObject::Instance { class_name: entry.type_name, fields }, entry.class_id)
 }
 
+fn alloc_new_array(vm: &mut Vm, entry: &crate::opcode::AllocEntry, len_signed: i32) -> Result<u32, (&'static str, String)> {
+    if len_signed < 0 {
+        return Err(("Ljava/lang/NegativeArraySizeException;", len_signed.to_string()));
+    }
+
+    let len = len_signed as usize;
+    let elem_bytes = match entry.array_kind {
+        1 | 2 => 1usize,
+        3 | 4 => 2,
+        6 | 8 => 8,
+        _ => 4,
+    };
+    if len.checked_mul(elem_bytes).map_or(true, |bytes| bytes > vm.effective_max_heap_bytes()) {
+        return Err(("Ljava/lang/OutOfMemoryError;", "Java heap space".to_string()));
+    }
+
+    let data = match entry.array_kind {
+        1 => zeroed_vec(len, 0u8).map(ArrayData::Boolean),
+        2 => zeroed_vec(len, 0i8).map(ArrayData::Byte),
+        3 => zeroed_vec(len, 0u16).map(ArrayData::Char),
+        4 => zeroed_vec(len, 0i16).map(ArrayData::Short),
+        5 => zeroed_vec(len, 0i32).map(ArrayData::Int),
+        6 => zeroed_vec(len, 0i64).map(ArrayData::Long),
+        7 => zeroed_vec(len, 0.0f32).map(ArrayData::Float),
+        8 => zeroed_vec(len, 0.0f64).map(ArrayData::Double),
+        _ => zeroed_vec(len, 0u32).map(ArrayData::Object),
+    };
+    let Some(data) = data else {
+        return Err(("Ljava/lang/OutOfMemoryError;", "Java heap space".to_string()));
+    };
+
+    let id = vm.heap.alloc_with_class_id(DalvikObject::Array {
+        element_type: entry.type_name,
+        data,
+    }, entry.class_id);
+    if id == 0 {
+        return Err(("Ljava/lang/OutOfMemoryError;", "Java heap space".to_string()));
+    }
+
+    Ok(id)
+}
+
 fn tiny_opcode_supported(opcode: Opcode) -> bool {
     matches!(opcode,
         Opcode::Nop | Opcode::Move | Opcode::MoveObject | Opcode::MoveFrom16 | Opcode::MoveObjectFrom16
@@ -2834,22 +2852,22 @@ fn tiny_opcode_supported(opcode: Opcode) -> bool {
         | Opcode::SgetWide
         | Opcode::Sput | Opcode::SputObject | Opcode::SputBoolean | Opcode::SputByte | Opcode::SputChar | Opcode::SputShort | Opcode::SputWide
         | Opcode::NegInt | Opcode::NotInt | Opcode::IntToByte | Opcode::IntToChar | Opcode::IntToShort | Opcode::IntToLong | Opcode::LongToInt
-        | Opcode::AddInt | Opcode::SubInt | Opcode::MulInt | Opcode::AndInt | Opcode::OrInt | Opcode::XorInt
+        | Opcode::AddInt | Opcode::SubInt | Opcode::MulInt | Opcode::DivInt | Opcode::RemInt | Opcode::AndInt | Opcode::OrInt | Opcode::XorInt
         | Opcode::ShlInt | Opcode::ShrInt | Opcode::UshrInt
-        | Opcode::AddInt2Addr | Opcode::SubInt2Addr | Opcode::MulInt2Addr | Opcode::AndInt2Addr | Opcode::OrInt2Addr | Opcode::XorInt2Addr
+        | Opcode::AddInt2Addr | Opcode::SubInt2Addr | Opcode::MulInt2Addr | Opcode::DivInt2Addr | Opcode::RemInt2Addr | Opcode::AndInt2Addr | Opcode::OrInt2Addr | Opcode::XorInt2Addr
         | Opcode::ShlInt2Addr | Opcode::ShrInt2Addr | Opcode::UshrInt2Addr
-        | Opcode::AddIntLit16 | Opcode::RsubInt | Opcode::MulIntLit16 | Opcode::AndIntLit16 | Opcode::OrIntLit16 | Opcode::XorIntLit16
-        | Opcode::AddIntLit8 | Opcode::RsubIntLit8 | Opcode::MulIntLit8 | Opcode::AndIntLit8 | Opcode::OrIntLit8 | Opcode::XorIntLit8
+        | Opcode::AddIntLit16 | Opcode::RsubInt | Opcode::MulIntLit16 | Opcode::DivIntLit16 | Opcode::RemIntLit16 | Opcode::AndIntLit16 | Opcode::OrIntLit16 | Opcode::XorIntLit16
+        | Opcode::AddIntLit8 | Opcode::RsubIntLit8 | Opcode::MulIntLit8 | Opcode::DivIntLit8 | Opcode::RemIntLit8 | Opcode::AndIntLit8 | Opcode::OrIntLit8 | Opcode::XorIntLit8
         | Opcode::ShlIntLit8 | Opcode::ShrIntLit8 | Opcode::UshrIntLit8
         | Opcode::NegLong | Opcode::NotLong | Opcode::NegFloat | Opcode::NegDouble
         | Opcode::IntToFloat | Opcode::IntToDouble | Opcode::LongToFloat | Opcode::LongToDouble
         | Opcode::FloatToInt | Opcode::FloatToLong | Opcode::FloatToDouble
         | Opcode::DoubleToInt | Opcode::DoubleToLong | Opcode::DoubleToFloat
-        | Opcode::AddLong | Opcode::SubLong | Opcode::MulLong | Opcode::AndLong | Opcode::OrLong | Opcode::XorLong
+        | Opcode::AddLong | Opcode::SubLong | Opcode::MulLong | Opcode::DivLong | Opcode::RemLong | Opcode::AndLong | Opcode::OrLong | Opcode::XorLong
         | Opcode::ShlLong | Opcode::ShrLong | Opcode::UshrLong
         | Opcode::AddFloat | Opcode::SubFloat | Opcode::MulFloat | Opcode::DivFloat | Opcode::RemFloat
         | Opcode::AddDouble | Opcode::SubDouble | Opcode::MulDouble | Opcode::DivDouble | Opcode::RemDouble
-        | Opcode::AddLong2Addr | Opcode::SubLong2Addr | Opcode::MulLong2Addr | Opcode::AndLong2Addr | Opcode::OrLong2Addr | Opcode::XorLong2Addr
+        | Opcode::AddLong2Addr | Opcode::SubLong2Addr | Opcode::MulLong2Addr | Opcode::DivLong2Addr | Opcode::RemLong2Addr | Opcode::AndLong2Addr | Opcode::OrLong2Addr | Opcode::XorLong2Addr
         | Opcode::ShlLong2Addr | Opcode::ShrLong2Addr | Opcode::UshrLong2Addr
         | Opcode::AddFloat2Addr | Opcode::SubFloat2Addr | Opcode::MulFloat2Addr | Opcode::DivFloat2Addr | Opcode::RemFloat2Addr
         | Opcode::AddDouble2Addr | Opcode::SubDouble2Addr | Opcode::MulDouble2Addr | Opcode::DivDouble2Addr | Opcode::RemDouble2Addr
@@ -3304,6 +3322,15 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
             Opcode::AddInt => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.vb as usize) & (N - 1)] as i32).wrapping_add(regs[(insn.vc as usize) & (N - 1)] as i32) as u32,
             Opcode::SubInt => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.vb as usize) & (N - 1)] as i32).wrapping_sub(regs[(insn.vc as usize) & (N - 1)] as i32) as u32,
             Opcode::MulInt => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.vb as usize) & (N - 1)] as i32).wrapping_mul(regs[(insn.vc as usize) & (N - 1)] as i32) as u32,
+            Opcode::DivInt | Opcode::RemInt => {
+                let b = regs[(insn.vc as usize) & (N - 1)] as i32;
+                if b == 0 {
+                    let ex_id = new_exception_id(vm, "Ljava/lang/ArithmeticException;", "/ by zero");
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                }
+                let a = regs[(insn.vb as usize) & (N - 1)] as i32;
+                regs[(insn.va as usize) & (N - 1)] = (if insn.opcode == Opcode::DivInt { a.wrapping_div(b) } else { a.wrapping_rem(b) }) as u32;
+            }
             Opcode::AndInt => regs[(insn.va as usize) & (N - 1)] = regs[(insn.vb as usize) & (N - 1)] & regs[(insn.vc as usize) & (N - 1)],
             Opcode::OrInt => regs[(insn.va as usize) & (N - 1)] = regs[(insn.vb as usize) & (N - 1)] | regs[(insn.vc as usize) & (N - 1)],
             Opcode::XorInt => regs[(insn.va as usize) & (N - 1)] = regs[(insn.vb as usize) & (N - 1)] ^ regs[(insn.vc as usize) & (N - 1)],
@@ -3314,6 +3341,15 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
             Opcode::AddInt2Addr => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.va as usize) & (N - 1)] as i32).wrapping_add(regs[(insn.vb as usize) & (N - 1)] as i32) as u32,
             Opcode::SubInt2Addr => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.va as usize) & (N - 1)] as i32).wrapping_sub(regs[(insn.vb as usize) & (N - 1)] as i32) as u32,
             Opcode::MulInt2Addr => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.va as usize) & (N - 1)] as i32).wrapping_mul(regs[(insn.vb as usize) & (N - 1)] as i32) as u32,
+            Opcode::DivInt2Addr | Opcode::RemInt2Addr => {
+                let b = regs[(insn.vb as usize) & (N - 1)] as i32;
+                if b == 0 {
+                    let ex_id = new_exception_id(vm, "Ljava/lang/ArithmeticException;", "/ by zero");
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                }
+                let a = regs[(insn.va as usize) & (N - 1)] as i32;
+                regs[(insn.va as usize) & (N - 1)] = (if insn.opcode == Opcode::DivInt2Addr { a.wrapping_div(b) } else { a.wrapping_rem(b) }) as u32;
+            }
             Opcode::AndInt2Addr => regs[(insn.va as usize) & (N - 1)] &= regs[(insn.vb as usize) & (N - 1)],
             Opcode::OrInt2Addr => regs[(insn.va as usize) & (N - 1)] |= regs[(insn.vb as usize) & (N - 1)],
             Opcode::XorInt2Addr => regs[(insn.va as usize) & (N - 1)] ^= regs[(insn.vb as usize) & (N - 1)],
@@ -3324,6 +3360,15 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
             Opcode::AddIntLit16 | Opcode::AddIntLit8 => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.vb as usize) & (N - 1)] as i32).wrapping_add(insn.literal as i32) as u32,
             Opcode::RsubInt | Opcode::RsubIntLit8 => regs[(insn.va as usize) & (N - 1)] = (insn.literal as i32).wrapping_sub(regs[(insn.vb as usize) & (N - 1)] as i32) as u32,
             Opcode::MulIntLit16 | Opcode::MulIntLit8 => regs[(insn.va as usize) & (N - 1)] = (regs[(insn.vb as usize) & (N - 1)] as i32).wrapping_mul(insn.literal as i32) as u32,
+            Opcode::DivIntLit16 | Opcode::RemIntLit16 | Opcode::DivIntLit8 | Opcode::RemIntLit8 => {
+                let b = insn.literal as i32;
+                if b == 0 {
+                    let ex_id = new_exception_id(vm, "Ljava/lang/ArithmeticException;", "/ by zero");
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                }
+                let a = regs[(insn.vb as usize) & (N - 1)] as i32;
+                regs[(insn.va as usize) & (N - 1)] = (if matches!(insn.opcode, Opcode::DivIntLit16 | Opcode::DivIntLit8) { a.wrapping_div(b) } else { a.wrapping_rem(b) }) as u32;
+            }
             Opcode::AndIntLit16 | Opcode::AndIntLit8 => regs[(insn.va as usize) & (N - 1)] = regs[(insn.vb as usize) & (N - 1)] & insn.literal as u32,
             Opcode::OrIntLit16 | Opcode::OrIntLit8 => regs[(insn.va as usize) & (N - 1)] = regs[(insn.vb as usize) & (N - 1)] | insn.literal as u32,
             Opcode::XorIntLit16 | Opcode::XorIntLit8 => regs[(insn.va as usize) & (N - 1)] = regs[(insn.vb as usize) & (N - 1)] ^ insn.literal as u32,
@@ -3348,17 +3393,25 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
             Opcode::DoubleToLong => { let v = (f64::from_bits(regs[(insn.vb as usize) & (N - 1)] as u64 | ((regs[(insn.vb as usize + 1) & (N - 1)] as u64) << 32)) as i64) as u64; regs[(insn.va as usize) & (N - 1)] = v as u32; regs[(insn.va as usize + 1) & (N - 1)] = (v >> 32) as u32; }
             Opcode::DoubleToFloat => regs[(insn.va as usize) & (N - 1)] = (f64::from_bits(regs[(insn.vb as usize) & (N - 1)] as u64 | ((regs[(insn.vb as usize + 1) & (N - 1)] as u64) << 32)) as f32).to_bits(),
 
-            Opcode::AddLong | Opcode::SubLong | Opcode::MulLong | Opcode::AndLong | Opcode::OrLong | Opcode::XorLong | Opcode::ShlLong | Opcode::ShrLong | Opcode::UshrLong => {
+            Opcode::AddLong | Opcode::SubLong | Opcode::MulLong | Opcode::DivLong | Opcode::RemLong | Opcode::AndLong | Opcode::OrLong | Opcode::XorLong | Opcode::ShlLong | Opcode::ShrLong | Opcode::UshrLong => {
                 let a = regs[(insn.vb as usize) & (N - 1)] as u64 | ((regs[(insn.vb as usize + 1) & (N - 1)] as u64) << 32);
                 let b = regs[(insn.vc as usize) & (N - 1)] as u64 | ((regs[(insn.vc as usize + 1) & (N - 1)] as u64) << 32);
-                let v = match insn.opcode { Opcode::AddLong => (a as i64).wrapping_add(b as i64) as u64, Opcode::SubLong => (a as i64).wrapping_sub(b as i64) as u64, Opcode::MulLong => (a as i64).wrapping_mul(b as i64) as u64, Opcode::AndLong => a & b, Opcode::OrLong => a | b, Opcode::XorLong => a ^ b, Opcode::ShlLong => a << (regs[(insn.vc as usize) & (N - 1)] & 0x3f), Opcode::ShrLong => ((a as i64) >> (regs[(insn.vc as usize) & (N - 1)] & 0x3f)) as u64, _ => a >> (regs[(insn.vc as usize) & (N - 1)] & 0x3f) };
+                if matches!(insn.opcode, Opcode::DivLong | Opcode::RemLong) && b == 0 {
+                    let ex_id = new_exception_id(vm, "Ljava/lang/ArithmeticException;", "/ by zero");
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                }
+                let v = match insn.opcode { Opcode::AddLong => (a as i64).wrapping_add(b as i64) as u64, Opcode::SubLong => (a as i64).wrapping_sub(b as i64) as u64, Opcode::MulLong => (a as i64).wrapping_mul(b as i64) as u64, Opcode::DivLong => (a as i64).wrapping_div(b as i64) as u64, Opcode::RemLong => (a as i64).wrapping_rem(b as i64) as u64, Opcode::AndLong => a & b, Opcode::OrLong => a | b, Opcode::XorLong => a ^ b, Opcode::ShlLong => a << (regs[(insn.vc as usize) & (N - 1)] & 0x3f), Opcode::ShrLong => ((a as i64) >> (regs[(insn.vc as usize) & (N - 1)] & 0x3f)) as u64, _ => a >> (regs[(insn.vc as usize) & (N - 1)] & 0x3f) };
                 regs[(insn.va as usize) & (N - 1)] = v as u32; regs[(insn.va as usize + 1) & (N - 1)] = (v >> 32) as u32;
             }
 
-            Opcode::AddLong2Addr | Opcode::SubLong2Addr | Opcode::MulLong2Addr | Opcode::AndLong2Addr | Opcode::OrLong2Addr | Opcode::XorLong2Addr | Opcode::ShlLong2Addr | Opcode::ShrLong2Addr | Opcode::UshrLong2Addr => {
+            Opcode::AddLong2Addr | Opcode::SubLong2Addr | Opcode::MulLong2Addr | Opcode::DivLong2Addr | Opcode::RemLong2Addr | Opcode::AndLong2Addr | Opcode::OrLong2Addr | Opcode::XorLong2Addr | Opcode::ShlLong2Addr | Opcode::ShrLong2Addr | Opcode::UshrLong2Addr => {
                 let a = regs[(insn.va as usize) & (N - 1)] as u64 | ((regs[(insn.va as usize + 1) & (N - 1)] as u64) << 32);
                 let b = regs[(insn.vb as usize) & (N - 1)] as u64 | ((regs[(insn.vb as usize + 1) & (N - 1)] as u64) << 32);
-                let v = match insn.opcode { Opcode::AddLong2Addr => (a as i64).wrapping_add(b as i64) as u64, Opcode::SubLong2Addr => (a as i64).wrapping_sub(b as i64) as u64, Opcode::MulLong2Addr => (a as i64).wrapping_mul(b as i64) as u64, Opcode::AndLong2Addr => a & b, Opcode::OrLong2Addr => a | b, Opcode::XorLong2Addr => a ^ b, Opcode::ShlLong2Addr => a << (regs[(insn.vb as usize) & (N - 1)] & 0x3f), Opcode::ShrLong2Addr => ((a as i64) >> (regs[(insn.vb as usize) & (N - 1)] & 0x3f)) as u64, _ => a >> (regs[(insn.vb as usize) & (N - 1)] & 0x3f) };
+                if matches!(insn.opcode, Opcode::DivLong2Addr | Opcode::RemLong2Addr) && b == 0 {
+                    let ex_id = new_exception_id(vm, "Ljava/lang/ArithmeticException;", "/ by zero");
+                    return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
+                }
+                let v = match insn.opcode { Opcode::AddLong2Addr => (a as i64).wrapping_add(b as i64) as u64, Opcode::SubLong2Addr => (a as i64).wrapping_sub(b as i64) as u64, Opcode::MulLong2Addr => (a as i64).wrapping_mul(b as i64) as u64, Opcode::DivLong2Addr => (a as i64).wrapping_div(b as i64) as u64, Opcode::RemLong2Addr => (a as i64).wrapping_rem(b as i64) as u64, Opcode::AndLong2Addr => a & b, Opcode::OrLong2Addr => a | b, Opcode::XorLong2Addr => a ^ b, Opcode::ShlLong2Addr => a << (regs[(insn.vb as usize) & (N - 1)] & 0x3f), Opcode::ShrLong2Addr => ((a as i64) >> (regs[(insn.vb as usize) & (N - 1)] & 0x3f)) as u64, _ => a >> (regs[(insn.vb as usize) & (N - 1)] & 0x3f) };
                 regs[(insn.va as usize) & (N - 1)] = v as u32; regs[(insn.va as usize + 1) & (N - 1)] = (v >> 32) as u32;
             }
 
@@ -3751,6 +3804,9 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
 
             Opcode::NewInstance => {
                 let cached = pre.alloc_caches.get(cur_idx).and_then(|cell| cell.get()).filter(|entry| entry.generation == vm.cache_tag);
+                // Root the tiny register file during allocation: a GC
+                // triggered by the alloc must see ids held only in regs.
+                vm.push_frame_info(&frame_info, regs.as_ptr() as usize, N);
                 let id = match cached {
                     Some(entry) => alloc_baked_instance(vm, entry),
                     None => {
@@ -3759,10 +3815,14 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                         vm.pop_frame();
                         match baked {
                             Ok(entry) => alloc_baked_instance(vm, entry),
-                            Err(e) => return Some(Err(e)),
+                            Err(e) => {
+                                vm.pop_frame();
+                                return Some(Err(e));
+                            }
                         }
                     }
                 };
+                vm.pop_frame();
 
                 if id == 0 {
                     let ex_id = new_exception_id(vm, "Ljava/lang/OutOfMemoryError;", "Java heap space");
