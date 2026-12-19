@@ -522,9 +522,14 @@ fn native_handler_arms_are_reachable_through_the_route_table() {
 #[test]
 fn native_registry_and_parent_tables_agree() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let registry = std::fs::read_to_string(root.join("src/native/lang/registry.rs")).unwrap();
-    let start = registry.find("KNOWN_NATIVE_CLASSES").unwrap();
-    let names: Vec<String> = quoted_strings(&registry[start..]).into_iter().filter(|name| name.contains('/')).collect();
+    let registry = std::fs::read_to_string(root.join("src/native/registry.rs")).unwrap();
+    let start = registry.find("NATIVE_CLASSES").unwrap();
+    let body = &registry[start..];
+    let names: Vec<String> = body.lines().filter_map(|line| {
+        let rest = line.trim().strip_prefix("NativeClass { name: \"")?;
+        rest.split('"').next().map(|name| name.to_string())
+    }).collect();
+    assert!(names.len() > 400, "registry scan found only {}", names.len());
     let mut sorted = names.clone();
     sorted.sort();
     sorted.dedup();
@@ -533,12 +538,9 @@ fn native_registry_and_parent_tables_agree() {
         assert_ne!(dalvikvm::native::native_route(name) & 0x0f, 0, "registry class {name} has no native route");
     }
 
-    let common = std::fs::read_to_string(root.join("src/native/common.rs")).unwrap();
-    let parents_start = common.find("pub(crate) fn native_parents").unwrap();
-    let parents_end = common[parents_start..].find("// One hierarchy walk").unwrap() + parents_start;
-    for name in quoted_strings(&common[parents_start..parents_end]) {
+    for name in quoted_strings(body) {
         if name.contains('/') {
-            assert!(names.binary_search(&name).is_ok(), "native_parents names {name}, which is missing from the registry");
+            assert!(names.binary_search(&name).is_ok(), "registry parents name {name}, which is missing from the registry");
         }
     }
 }
