@@ -11795,6 +11795,30 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             if let Some(cp) = ctx.vm.properties.get("java.class.path").cloned() {
                 for entry in crate::vm::split_paths(&cp) {
+                    let disk_path = std::path::Path::new(entry).join(&rel_path);
+                    if let Ok(text) = std::fs::read_to_string(&disk_path) {
+                        let mut full_line = String::new();
+                        for raw_line in text.lines() {
+                            let trimmed = raw_line.trim_start();
+                            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!') {
+                                continue;
+                            }
+                            let clean_trimmed = if let Some(stripped) = trimmed.strip_prefix('\\') { stripped.trim_start() } else { trimmed };
+                            if let Some(rest) = clean_trimmed.strip_suffix('\\') {
+                                full_line.push_str(rest.trim_end());
+                                full_line.push('\n');
+                                continue;
+                            }
+                            full_line.push_str(clean_trimmed);
+                            if let Some((k, v)) = full_line.split_once('=') {
+                                let v_unescaped = v.trim().replace("\\n", "\n").replace("\\t", "\t");
+                                let v_id = ctx.vm.heap.alloc_string(&v_unescaped);
+                                prop_fields.insert(k.trim().to_string(), v_id);
+                            }
+                            full_line.clear();
+                        }
+                        continue;
+                    }
                     if let Ok(file) = std::fs::File::open(entry) {
                         if let Ok(mut archive) = ::zip::ZipArchive::new(file) {
                             if let Ok(mut zf) = archive.by_name(&rel_path) {
