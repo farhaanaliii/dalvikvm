@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `java.util.stream` and `Spliterator` handler arms (103 arms, 1603 lines) moved out of the giant `java.util` invoke match into a cold helper (`stream_invoke`), dispatched at the end of the hot match so shared `Stream`/`BaseStream`/`Collection` arms keep priority. Invoke is now about 5,776 lines. No body changed.
+
 - `java.util.jar.Attributes`, `java.util.Random`, and `android.util.Log` handler arms (23 arms, 273 lines) moved out of the giant `java.util` invoke match into cold helpers (`jar_invoke`, `random_invoke`). Shared map arms for `Attributes` stay in the hot match ahead of the dispatch. No body changed.
 
 - `java.util.Locale` and `ResourceBundle` handler arms (10 arms, 114 lines) moved out of the giant `java.util` invoke match into a cold helper (`locale_invoke`). No body changed.
