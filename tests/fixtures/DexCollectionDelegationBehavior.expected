@@ -1,0 +1,21 @@
+compute=one
+computeAgain=one
+putIfAbsent=one
+putIfAbsentNew=null
+mapGet1=int-get
+mapGetObject=two!
+mapSize=2
+nestedOuterSeen=3
+nestedOuterEmpty=true
+intListSorted=[1, 2, 3, 4, 5]
+intListReversed=[5, 4, 3, 2, 1]
+entryRemoveIf=true size=2 hasB=false
+keyRemoveIf=true size=1 hasA=false
+valueRemoveIf=true empty=true
+spliteratorSize=3
+spliteratorSized=true
+spliteratorFirst=true value=a remaining=2
+spliteratorStream=[b, c]
+streamSpliterator=3
+dexSpliterator=[A, B, C]
+spliteratorsIterator=[A, B, C]

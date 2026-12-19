@@ -2,7 +2,7 @@ pub mod base64;
 pub mod concurrent;
 pub mod zip;
 
-use crate::interp::invoke_instance_method;
+use crate::interp::{invoke_instance_method, invoke_instance_method_sig};
 use crate::native::invoke_native;
 use super::direct::{check_receiver, is_unmodifiable_receiver, resolve_view_id, ARRAY_LIST_RECEIVERS, BIT_SET_RECEIVERS, DEQUE_RECEIVERS, LIST_RECEIVERS, MAP_RECEIVERS, SET_RECEIVERS};
 use crate::vm::{ArrayData, CollState, DalvikObject, InstanceFields, NativeResource, Vm};
@@ -227,18 +227,84 @@ fn merge_sort_objects(vm: &mut Vm, comp_id: u32, arr: &mut [u32]) {
     arr.copy_from_slice(&merged);
 }
 
-fn sort_list(vm: &mut Vm, list_id: u32, comp_id: u32) {
+fn is_dex_list_receiver(vm: &Vm, list_id: u32) -> bool {
+    let class_name = match vm.heap.get(list_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+        _ => return false,
+    };
+    let descriptor = if class_name.starts_with('L') && class_name.ends_with(';') {
+        std::borrow::Cow::Borrowed(class_name)
+    } else {
+        std::borrow::Cow::Owned(format!("L{};", class_name.replace('.', "/")))
+    };
+    if let Ok(cache) = vm.dex_receiver_cache.try_borrow() {
+        if let Some(&hit) = cache.get(&(class_name, "\0listSort")) {
+            return hit;
+        }
+    }
+    let hit = vm.dex_files.iter().any(|dex| dex.find_class(descriptor.as_ref()).is_some())
+        && matches!(vm.find_method(class_name, "get", Some("(I)Ljava/lang/Object;")), Some((_, method, _)) if method.code.is_some())
+        && matches!(vm.find_method(class_name, "set", Some("(ILjava/lang/Object;)Ljava/lang/Object;")), Some((_, method, _)) if method.code.is_some());
+    if let Ok(mut cache) = vm.dex_receiver_cache.try_borrow_mut() {
+        cache.insert((class_name, "\0listSort"), hit);
+    }
+    hit
+}
+
+fn sort_list(vm: &mut Vm, list_id: u32, comp_id: u32) -> Result<(), String> {
+    // A dex-defined list (for example a primitive-specialized list
+    // backed by an int array) keeps its elements outside the native
+    // collection state, so sorting the native state would silently
+    // sort nothing and leave the guest order untouched. Sort through
+    // the receiver's own get/set, exactly like the List.sort default
+    // method does through its list iterator.
+    if is_dex_list_receiver(vm, list_id) {
+        let size = invoke_instance_method_sig(vm, list_id, "size", &[], Some("()I"))? as u32;
+        let mut items = Vec::with_capacity(size as usize);
+        for i in 0..size {
+            items.push(invoke_instance_method_sig(vm, list_id, "get", &[i], Some("(I)Ljava/lang/Object;"))? as u32);
+        }
+        merge_sort_objects(vm, comp_id, &mut items);
+        for (i, &item) in items.iter().enumerate() {
+            invoke_instance_method_sig(vm, list_id, "set", &[i as u32, item], Some("(ILjava/lang/Object;)Ljava/lang/Object;"))?;
+        }
+        return Ok(());
+    }
+
     if vm.heap.coll_is_set(list_id) {
         let mut entries = vm.heap.coll_elems(list_id).unwrap_or_default();
         merge_sort_objects(vm, comp_id, &mut entries);
         vm.set_clear(list_id);
         vm.set_extend_exact(list_id, &entries);
-        return;
+        return Ok(());
     }
 
     let mut items = vm.heap.coll_elems(list_id).unwrap_or_default();
     merge_sort_objects(vm, comp_id, &mut items);
     vm.heap.coll_replace(list_id, &items);
+    Ok(())
+}
+
+fn iterator_for_each(vm: &mut Vm, iter_id: u32, consumer_id: u32) -> Result<(), String> {
+    vm.pin_root(iter_id);
+    vm.pin_root(consumer_id);
+    let result = (|| {
+        loop {
+            let has_next = invoke_instance_method(vm, iter_id, "hasNext", &[])?;
+            if has_next == 0 {
+                break;
+            }
+            let item = invoke_instance_method(vm, iter_id, "next", &[])? as u32;
+            vm.pin_root(item);
+            let accepted = invoke_instance_method(vm, consumer_id, "accept", &[item]);
+            vm.unpin_root(item);
+            accepted?;
+        }
+        Ok(())
+    })();
+    vm.unpin_root(consumer_id);
+    vm.unpin_root(iter_id);
+    result
 }
 
 fn collection_elements(vm: &Vm, coll_id: u32) -> Vec<u32> {
@@ -320,17 +386,23 @@ fn map_key_for_receiver(vm: &mut Vm, map_id: u32, key_id: u32) -> u32 {
     }
 }
 
+// Dex map receivers may overload the Map methods with primitive
+// variants (fastutil-style get(int) / remove(int) beside
+// get(Object) / remove(Object)). Name-only callback resolution
+// picks an overload by argument count alone and would pass the
+// key object id as a primitive key, so these delegations pin the
+// exact Map signatures.
 fn dex_map_get(vm: &mut Vm, map_id: u32, key_id: u32) -> Result<u32, String> {
-    Ok(invoke_instance_method(vm, map_id, "get", &[key_id])? as u32)
+    Ok(invoke_instance_method_sig(vm, map_id, "get", &[key_id], Some("(Ljava/lang/Object;)Ljava/lang/Object;"))? as u32)
 }
 
 fn dex_map_put(vm: &mut Vm, map_id: u32, key_id: u32, val_id: u32) -> Result<(), String> {
-    invoke_instance_method(vm, map_id, "put", &[key_id, val_id])?;
+    invoke_instance_method_sig(vm, map_id, "put", &[key_id, val_id], Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"))?;
     Ok(())
 }
 
 fn dex_map_remove(vm: &mut Vm, map_id: u32, key_id: u32) -> Result<(), String> {
-    invoke_instance_method(vm, map_id, "remove", &[key_id])?;
+    invoke_instance_method_sig(vm, map_id, "remove", &[key_id], Some("(Ljava/lang/Object;)Ljava/lang/Object;"))?;
     Ok(())
 }
 
@@ -1669,6 +1741,63 @@ fn keyset_sync_rebuild(vm: &mut Vm, this_id: u32) {
 
         stamp_view(vm, this_id, map_id);
     }
+}
+
+fn map_view_sync_rebuild(vm: &mut Vm, this_id: u32) {
+    if keyset_backing_map(vm, this_id).is_some() {
+        keyset_sync_rebuild(vm, this_id);
+        return;
+    }
+    // A map view (entrySet, keySet or values) that was mutated
+    // through the view must write through to the backing map:
+    // rebuilding only the view set left removed mappings alive in
+    // the map, so a later map iteration still saw them.
+    let (map_id, kind) = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => {
+            let map_id = fields.get("map_id").copied().unwrap_or(0);
+            let kind = if fields.get("_entryset_view").copied().unwrap_or(0) != 0 {
+                2
+            } else if fields.get("_keyset_view").copied().unwrap_or(0) != 0 {
+                1
+            } else if fields.get("_values_view").copied().unwrap_or(0) != 0 {
+                0
+            } else {
+                return;
+            };
+            (map_id, kind)
+        }
+        _ => return,
+    };
+    if map_id == 0 || is_dex_map_receiver(vm, map_id) {
+        return;
+    }
+    let elems = vm.heap.coll(this_id).map(|coll| coll.elems.clone()).unwrap_or_default();
+    vm.ensure_map(map_id);
+    if kind == 2 {
+        let pairs: Vec<(u32, u32)> = elems.iter().map(|&eid| match vm.heap.get(eid) {
+            Some(DalvikObject::Instance { fields, .. }) => {
+                let (k, v, _) = fields.entry_parts();
+                (k, v)
+            }
+            _ => (0, 0),
+        }).collect();
+        vm.map_clear(map_id);
+        for (k, v) in pairs {
+            vm.map_put(map_id, k, v);
+        }
+    } else {
+        let mut kept = elems.clone();
+        let entries = vm.heap.map_entries(map_id);
+        vm.map_clear(map_id);
+        for (k, v) in entries {
+            let probe = if kind == 1 { k } else { v };
+            if let Some(pos) = kept.iter().position(|&item| item == probe) {
+                kept.remove(pos);
+                vm.map_put(map_id, k, v);
+            }
+        }
+    }
+    stamp_view(vm, this_id, map_id);
 }
 
 fn keyset_sync_from_map(vm: &mut Vm, this_id: u32) {
@@ -4352,7 +4481,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         Err(e) => return Some(Err(e)),
                     };
 
-                    if let Err(e) = invoke_instance_method(ctx.vm, this_id, "put", &[k, new_val]) {
+                    if let Err(e) = dex_map_put(ctx.vm, this_id, k, new_val) {
                         return Some(Err(e));
                     }
                 }
@@ -4390,13 +4519,13 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             let key_id = ctx.arg(1);
             let val_id = ctx.arg(2);
             if is_dex_map_receiver(ctx.vm, this_id) {
-                let old = match invoke_instance_method(ctx.vm, this_id, "get", &[key_id]) {
+                let old = match dex_map_get(ctx.vm, this_id, key_id) {
                     Ok(v) => v as u32,
                     Err(e) => return Some(Err(e)),
                 };
 
                 if old == 0 {
-                    if let Err(e) = invoke_instance_method(ctx.vm, this_id, "put", &[key_id, val_id]) {
+                    if let Err(e) = dex_map_put(ctx.vm, this_id, key_id, val_id) {
                         return Some(Err(e));
                     }
                 }
@@ -5729,7 +5858,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         0
                     };
 
-                    sort_list(ctx.vm, this_id, comp_id);
+                    if let Err(e) = sort_list(ctx.vm, this_id, comp_id) {
+                        return Some(Err(e));
+                    }
                 }
 
                 if added {
@@ -5750,7 +5881,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     0
                 };
 
-                sort_list(ctx.vm, this_id, comp_id);
+                if let Err(e) = sort_list(ctx.vm, this_id, comp_id) {
+                    return Some(Err(e));
+                }
             }
 
             Some(Ok(Some(1)))
@@ -6201,11 +6334,13 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                         0
                     };
 
-                    sort_list(ctx.vm, this_id, comp_id);
+                    if let Err(e) = sort_list(ctx.vm, this_id, comp_id) {
+                        return Some(Err(e));
+                    }
                 }
 
                 if changed {
-                    keyset_sync_rebuild(ctx.vm, this_id);
+                    map_view_sync_rebuild(ctx.vm, this_id);
                 }
 
                 return Some(Ok(Some(if changed { 1 } else { 0 })));
@@ -6245,7 +6380,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                     0
                 };
 
-                sort_list(ctx.vm, this_id, comp_id);
+                if let Err(e) = sort_list(ctx.vm, this_id, comp_id) {
+                    return Some(Err(e));
+                }
             }
 
             Some(Ok(Some(1)))
@@ -6873,7 +7010,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             if changed {
-                keyset_sync_rebuild(ctx.vm, this_id);
+                map_view_sync_rebuild(ctx.vm, this_id);
             }
 
             Some(Ok(Some(if changed { 1 } else { 0 })))
@@ -6968,7 +7105,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             }
 
             if changed {
-                keyset_sync_rebuild(ctx.vm, this_id);
+                map_view_sync_rebuild(ctx.vm, this_id);
             }
 
             Some(Ok(Some(if changed { 1 } else { 0 })))
@@ -7042,7 +7179,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
             if ctx.class.contains("Set") || ctx.vm.heap.coll_is_set(this_id) {
                 ctx.vm.set_clear(this_id);
-                keyset_sync_rebuild(ctx.vm, this_id);
+                map_view_sync_rebuild(ctx.vm, this_id);
                 return Some(Ok(None));
             }
 
@@ -7276,13 +7413,22 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             map_view_sync(ctx.vm, resolved_id);
 
             if let Some(items) = ctx.vm.heap.coll_elems(resolved_id) {
-                for item in items {
+                let checkpoint = ctx.vm.pin_checkpoint();
+                for &item in &items {
+                    ctx.vm.pin_root(item);
+                }
+                let mut result = Ok(());
+                for &item in &items {
                     if let Err(e) = invoke_instance_method(ctx.vm, consumer_id, "accept", &[item]) {
-                        return Some(Err(e));
+                        result = Err(e);
+                        break;
                     }
                 }
-
-                return Some(ctx.ok_void());
+                ctx.vm.unpin_to(checkpoint);
+                return Some(match result {
+                    Ok(()) => ctx.ok_void(),
+                    Err(e) => Err(e),
+                });
             }
 
             let iter_id = match invoke_instance_method(ctx.vm, this_id, "iterator", &[]) {
@@ -7290,27 +7436,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 Err(e) => return Some(Err(e)),
             };
 
-            loop {
-                let has_next = match invoke_instance_method(ctx.vm, iter_id, "hasNext", &[]) {
-                    Ok(v) => v,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                if has_next == 0 {
-                    break;
-                }
-
-                let item = match invoke_instance_method(ctx.vm, iter_id, "next", &[]) {
-                    Ok(v) => v as u32,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                if let Err(e) = invoke_instance_method(ctx.vm, consumer_id, "accept", &[item]) {
-                    return Some(Err(e));
-                }
-            }
-
-            Some(ctx.ok_void())
+            Some(match iterator_for_each(ctx.vm, iter_id, consumer_id) {
+                Ok(()) => ctx.ok_void(),
+                Err(e) => Err(e),
+            })
         }
 
         ("java/util/Iterator", "forEachRemaining") | ("java/util/ListIterator", "forEachRemaining") => {
@@ -7321,27 +7450,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
 
-            loop {
-                let has_next = match invoke_instance_method(ctx.vm, iter_id, "hasNext", &[]) {
-                    Ok(v) => v,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                if has_next == 0 {
-                    break;
-                }
-
-                let item = match invoke_instance_method(ctx.vm, iter_id, "next", &[]) {
-                    Ok(v) => v as u32,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                if let Err(e) = invoke_instance_method(ctx.vm, consumer_id, "accept", &[item]) {
-                    return Some(Err(e));
-                }
-            }
-
-            Some(ctx.ok_void())
+            Some(match iterator_for_each(ctx.vm, iter_id, consumer_id) {
+                Ok(()) => ctx.ok_void(),
+                Err(e) => Err(e),
+            })
         }
 
         ("java/util/Iterator", "hasNext") | ("java/util/ListIterator", "hasNext") => {
@@ -7470,7 +7582,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                             }
                         }
 
-                        ctx.vm.set_remove(target_id, elem);
+                        ctx.vm.set_remove_index(target_id, remove_idx as usize, elem);
                     }
                 } else if ctx.vm.heap.coll_is_map(target_id) {
                     if let Some(key) = ctx.vm.heap.coll(target_id).and_then(|c| c.keys.get(remove_idx as usize).copied()) {
@@ -9718,11 +9830,17 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/util/Collections", "newSetFromMap") => Some(new_set_from_map(ctx.vm, &[ctx.arg(0)])),
 
-        ("java/util/List", "sort") | ("java/util/ArrayList", "sort") => {
+        ("java/util/List", "sort")
+        | ("java/util/ArrayList", "sort")
+        | ("java/util/AbstractList", "sort")
+        | ("java/util/LinkedList", "sort")
+        | ("java/util/Vector", "sort") => {
             let this_id = ctx.this();
             let comp_id = ctx.arg(1);
-            sort_list(ctx.vm, this_id, comp_id);
-            Some(ctx.ok_void())
+            match sort_list(ctx.vm, this_id, comp_id) {
+                Ok(()) => Some(ctx.ok_void()),
+                Err(e) => Some(Err(e)),
+            }
         }
 
         ("java/util/Collections", "reverse") => {
@@ -9743,8 +9861,10 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         ("java/util/Collections", "sort") => {
             let list_id = ctx.arg(0);
             let comp_id = if ctx.args.len() > 1 { ctx.arg(1) } else { 0 };
-            sort_list(ctx.vm, list_id, comp_id);
-            Some(ctx.ok_void())
+            match sort_list(ctx.vm, list_id, comp_id) {
+                Ok(()) => Some(ctx.ok_void()),
+                Err(e) => Some(Err(e)),
+            }
         }
 
         ("java/util/PriorityQueue", "<init>") => {
@@ -11713,6 +11833,7 @@ pub(crate) fn iterator_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, St
     }
 
     let val = vm.heap.coll_get(target_id, cursor as usize).unwrap_or(0);
+
 
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
         fields.set_iterator_cursor(cursor + 1, cursor);

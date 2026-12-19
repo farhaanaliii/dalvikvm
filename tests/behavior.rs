@@ -352,3 +352,8 @@ fn iterable_for_each_behavior() {
 fn manifest_attributes_behavior() {
     check("ManifestAttributesBehavior");
 }
+
+#[test]
+fn dex_collection_delegation_behavior() {
+    check("DexCollectionDelegationBehavior");
+}
