@@ -8933,56 +8933,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/AbstractSet", "toArray")
         | ("java/util/ArrayDeque", "toArray")
         | ("java/util/LinkedList", "toArray") => {
-            let this_id = ctx.this();
-            let items = get_collection_items(ctx.vm, this_id);
-            if ctx.args.len() > 1 && ctx.arg(1) != 0 {
-                let arr_id = ctx.arg(1);
-                let (arr_len, elem_type) = match ctx.vm.heap.get(arr_id) {
-                    Some(DalvikObject::Array {
-                        data: ArrayData::Object(obj_ids),
-                        element_type,
-                    }) => (obj_ids.len(), *element_type),
-                    _ => (0, crate::vm::intern_class_name("Ljava/lang/Object;")),
-                };
-
-                if arr_len < items.len() {
-                    let new_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                        element_type: elem_type,
-                        data: ArrayData::Object(items),
-                    });
-
-                    Some(Ok(Some(new_id as u64)))
-                } else {
-                    for (i, &val) in items.iter().enumerate() {
-                        if let Some(DalvikObject::Array {
-                            data: ArrayData::Object(obj_ids),
-                            ..
-                        }) = ctx.vm.heap.get_mut(arr_id)
-                        {
-                            obj_ids[i] = val;
-                        }
-                    }
-
-                    if items.len() < arr_len {
-                        if let Some(DalvikObject::Array {
-                            data: ArrayData::Object(obj_ids),
-                            ..
-                        }) = ctx.vm.heap.get_mut(arr_id)
-                        {
-                            obj_ids[items.len()] = 0;
-                        }
-                    }
-
-                    Some(Ok(Some(arr_id as u64)))
-                }
-            } else {
-                let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
-                    element_type: crate::vm::intern_class_name("Ljava/lang/Object;"),
-                    data: ArrayData::Object(items),
-                });
-
-                Some(Ok(Some(arr_id as u64)))
-            }
+            Some(collection_to_array(ctx.vm, ctx.args))
         }
 
         ("java/util/List", crate::vm::METHOD_ITERATOR)
@@ -12286,6 +12237,59 @@ pub(crate) fn map_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String>
     vm.ensure_map(this_id);
 
     Ok(None)
+}
+
+pub(crate) fn collection_to_array(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+        let this_id = args.first().copied().unwrap_or(0);
+        let items = get_collection_items(vm, this_id);
+        if args.len() > 1 && args[1] != 0 {
+            let arr_id = args[1];
+            let (arr_len, elem_type) = match vm.heap.get(arr_id) {
+                Some(DalvikObject::Array {
+                    data: ArrayData::Object(obj_ids),
+                    element_type,
+                }) => (obj_ids.len(), *element_type),
+                _ => (0, crate::vm::intern_class_name("Ljava/lang/Object;")),
+            };
+
+            if arr_len < items.len() {
+                let new_id = vm.heap.alloc(DalvikObject::Array {
+                    element_type: elem_type,
+                    data: ArrayData::Object(items),
+                });
+
+                Ok(Some(new_id as u64))
+            } else {
+                for (i, &val) in items.iter().enumerate() {
+                    if let Some(DalvikObject::Array {
+                        data: ArrayData::Object(obj_ids),
+                        ..
+                    }) = vm.heap.get_mut(arr_id)
+                    {
+                        obj_ids[i] = val;
+                    }
+                }
+
+                if items.len() < arr_len {
+                    if let Some(DalvikObject::Array {
+                        data: ArrayData::Object(obj_ids),
+                        ..
+                    }) = vm.heap.get_mut(arr_id)
+                    {
+                        obj_ids[items.len()] = 0;
+                    }
+                }
+
+                Ok(Some(arr_id as u64))
+            }
+        } else {
+            let arr_id = vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("Ljava/lang/Object;"),
+                data: ArrayData::Object(items),
+            });
+
+            Ok(Some(arr_id as u64))
+        }
 }
 
 pub(crate) fn arrays_copy_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
