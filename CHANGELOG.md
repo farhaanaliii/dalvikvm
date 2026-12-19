@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- Known native classes and their direct parents now live in one
+  typed registry (`src/native/registry.rs`): 542 entries naming each
+  class once with its parents, replacing the separate known-class
+  list and the parent match. `Class.forName` gating and hierarchy
+  walks read the same entries, so they cannot drift apart.
+
 - Top cross-file field names are named once as `FIELD_*` constants
   beside the synthetic keys: `value`, `name`, `pos`, `buf`,
   `closed`, `count`, `path`, `value_high`, `cursor`, `time_low`,

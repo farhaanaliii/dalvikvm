@@ -1,11 +1,11 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-// Native class facts live in several tables: the known-class registry,
-// the parent table, the Cloneable list, and the direct-dispatch table.
-// They drifted before (Cloneable named classes the registry did not
-// know), so this test scans the sources and pins the tables together
-// until they are generated from one typed registry.
+// Known native classes and their parents live in one typed registry
+// (src/native/registry.rs). The Cloneable list and the direct-dispatch
+// table still name classes separately, and they drifted before
+// (Cloneable named classes the registry did not know), so this test
+// scans the sources and pins those tables to the registry.
 
 fn source(rel: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel);
@@ -31,13 +31,20 @@ fn quoted_names(text: &str) -> Vec<String> {
     names
 }
 
-fn registry() -> Vec<String> {
-    let text = source("src/native/lang/registry.rs");
-    let body = text.split("static KNOWN_NATIVE_CLASSES").nth(1).expect("registry table");
+fn registry_entries() -> Vec<(String, Vec<String>)> {
+    let text = source("src/native/registry.rs");
+    let body = text.split("static NATIVE_CLASSES").nth(1).expect("registry table");
     body.lines().filter_map(|line| {
         let line = line.trim();
-        line.strip_prefix('"')?.split('"').next().map(|s| s.to_string())
+        let rest = line.strip_prefix("NativeClass { name: \"")?;
+        let (name, rest) = rest.split_once('"')?;
+        let parents = rest.split("parents: &[").nth(1)?.split(']').next()?;
+        Some((name.to_string(), quoted_names(parents)))
     }).collect()
+}
+
+fn registry() -> Vec<String> {
+    registry_entries().into_iter().map(|(name, _)| name).collect()
 }
 
 fn section(text: &str, start: &str, end: &str) -> String {
@@ -60,12 +67,10 @@ fn registry_is_sorted_and_unique() {
 #[test]
 fn parent_table_classes_are_registered() {
     let reg: BTreeSet<String> = registry().into_iter().collect();
-    let text = source("src/native/common.rs");
-    let body = section(&text, "fn native_parents", "\npub(crate) fn");
-    let names = quoted_names(&body);
+    let names: Vec<String> = registry_entries().into_iter().flat_map(|(_, parents)| parents).collect();
     assert!(names.len() > 200, "parent scan found only {}", names.len());
     let missing: Vec<&String> = names.iter().filter(|n| !reg.contains(*n)).collect();
-    assert!(missing.is_empty(), "native_parents names unregistered classes: {:?}", missing);
+    assert!(missing.is_empty(), "registry parents name unregistered classes: {:?}", missing);
 }
 
 #[test]
@@ -104,17 +109,10 @@ fn throwable_classes_have_parents() {
     // exception or error with no entry stops the walk at itself, so
     // catch (IOException) never matches its subclasses. Every
     // registered throwable must name its parent chain.
-    let text = source("src/native/common.rs");
-    let body = section(&text, "fn native_parents", "\npub(crate) fn");
     let mut keys = BTreeSet::new();
-    for line in body.lines() {
-        let line = line.trim_start();
-        if line.starts_with('"') {
-            if let Some(arm) = line.split("=>").next() {
-                for name in quoted_names(arm) {
-                    assert!(keys.insert(name.clone()), "duplicate native_parents key {}", name);
-                }
-            }
+    for (name, parents) in registry_entries() {
+        if !parents.is_empty() {
+            assert!(keys.insert(name.clone()), "duplicate registry entry {}", name);
         }
     }
     assert!(keys.len() > 200, "parent key scan found only {}", keys.len());
@@ -132,19 +130,10 @@ fn only_root_and_interface_classes_lack_parents() {
     // no entry are Object and root interfaces, which have no parent
     // to name. A new registered class must either add its parents or
     // join this list as a root interface.
-    let text = source("src/native/common.rs");
-    let body = section(&text, "fn native_parents", "\npub(crate) fn");
-    let mut keys = BTreeSet::new();
-    for line in body.lines() {
-        let line = line.trim_start();
-        if line.starts_with('"') {
-            if let Some(arm) = line.split("=>").next() {
-                for name in quoted_names(arm) {
-                    keys.insert(name);
-                }
-            }
-        }
-    }
+    let keys: BTreeSet<String> = registry_entries().into_iter()
+        .filter(|(_, parents)| !parents.is_empty())
+        .map(|(name, _)| name)
+        .collect();
 
     let missing: Vec<String> = registry().into_iter().filter(|name| !keys.contains(name)).collect();
     let expected: Vec<&str> = vec![

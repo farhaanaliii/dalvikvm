@@ -100,9 +100,10 @@ src/native/          class-library natives, split by Java package:
   context.rs         NativeContext: argument access, return helpers
   direct.rs          DirectNative table: hot natives dispatched without a frame;
                      bodies live in the package modules below
-  lang/              java.lang: string, primitives, reflect, annotation;
-                     registry.rs is the known-native-class table that
-                     gates Class.forName
+  registry.rs        typed native class table: every known native
+                     class with its direct parents; gates Class.forName
+                     and feeds hierarchy walks
+  lang/              java.lang: string, primitives, reflect, annotation
   util/              java.util: collections, concurrent.rs (executors,
                      locks), zip.rs, base64.rs (Base64, logging)
   io/                java.io; file.rs holds File and stream natives

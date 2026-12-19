@@ -1,7 +1,6 @@
 pub mod annotation;
 pub mod primitives;
 pub mod reflect;
-pub mod registry;
 pub mod string;
 
 use crate::interp::invoke_instance_method;
@@ -64,7 +63,7 @@ fn resolve_class_name(vm: &Vm, name: &str, allow_array: bool) -> Option<String> 
 }
 
 fn class_exists(vm: &Vm, clean: &str) -> bool {
-    registry::is_known_native_class(clean) || class_defined_in_dex(vm, &format!("L{};", clean))
+    crate::native::registry::is_known_native_class(clean) || class_defined_in_dex(vm, &format!("L{};", clean))
 }
 
 // Native classes that implement Cloneable but have no native_parents
@@ -98,7 +97,7 @@ fn hierarchy_is_cloneable(vm: &Vm, clean: &str) -> bool {
 fn hierarchy_is_known(vm: &Vm, clean: &str) -> bool {
     class_defined_in_dex(vm, &format!("L{};", clean))
         || !crate::native::common::native_parents(clean).is_empty()
-        || registry::is_known_native_class(clean)
+        || crate::native::registry::is_known_native_class(clean)
         || clean.starts_with("java/")
         || clean.starts_with("javax/")
         || clean.starts_with("android/")

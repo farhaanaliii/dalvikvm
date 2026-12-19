@@ -6,6 +6,7 @@ pub mod lang;
 pub mod math;
 pub mod net;
 pub mod nio;
+pub mod registry;
 pub mod security;
 pub mod text;
 pub mod util;
