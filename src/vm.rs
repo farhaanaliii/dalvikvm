@@ -3864,7 +3864,7 @@ pub struct Vm {
     pub(crate) gc_stack_buf: Vec<ObjectId>,
 }
 
-thread_local! { pub static DIAG_COUNTERS: std::cell::Cell<[u64; 20]> = std::cell::Cell::new([0; 20]); }
+thread_local! { pub static DIAG_COUNTERS: [std::cell::Cell<u64>; 20] = [const { std::cell::Cell::new(0) }; 20]; }
 pub const DIAG_OBJECTS_EQUAL: usize = 0;
 pub const DIAG_OBJECT_HASH: usize = 1;
 pub const DIAG_KEY_HASH: usize = 2;
@@ -3881,7 +3881,7 @@ pub const DIAG_HASH_MISS_MAP: usize = 18;
 pub const DIAG_HASH_MISS_ELEMS: usize = 19;
 
 pub fn diag_inc(idx: usize, n: u64) {
-    DIAG_COUNTERS.with(|c| { let mut v = c.get(); v[idx] += n; c.set(v); });
+    DIAG_COUNTERS.with(|c| c[idx].set(c[idx].get() + n));
 }
 
 #[derive(Debug, Clone)]
@@ -7387,7 +7387,7 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
         eprintln!("      Callback Dex:      {}", self.profiler.callback_dex_calls);
         eprintln!("    resolve_method Calls:{}", self.profiler.resolve_method_calls);
         let diag_labels = ["objects_equal", "object_hash", "key_hash", "key_equals", "key_compare", "ensure_rehash_elems", "view_rebuild_elems", "set_contains", "map_get", "coll_find_fallback", "dex_map_entries", "gc_collections", "hash_cache_hit", "hash_cache_miss", "coll_hash_calls", "object_hash_top", "hash_miss_list", "hash_miss_set", "hash_miss_map", "hash_miss_elems"];
-        let diag_values = DIAG_COUNTERS.with(|c| c.get());
+        let diag_values: [u64; 20] = DIAG_COUNTERS.with(|c| std::array::from_fn(|i| c[i].get()));
         for (label, value) in diag_labels.iter().zip(diag_values.iter()) {
             eprintln!("    diag {:24}: {}", label, value);
         }
