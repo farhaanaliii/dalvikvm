@@ -345,7 +345,14 @@ fn map_entries(vm: &Vm, map_id: u32) -> Vec<(u32, u32)> {
 
 fn is_dex_map_receiver(vm: &Vm, map_id: u32) -> bool {
     let class_name = match vm.heap.get(map_id) {
-        Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+        Some(DalvikObject::Instance { class_name, fields, .. }) => {
+            // Native-backed state is authoritative; only a receiver
+            // without it can be a dex map implementation.
+            if fields.coll.is_some() {
+                return false;
+            }
+            *class_name
+        }
         _ => return false,
     };
 
@@ -1032,7 +1039,7 @@ fn resolve_view(vm: &Vm, id: u32) -> u32 {
 fn is_unmodifiable(vm: &Vm, id: u32) -> bool {
     match vm.heap.get(id) {
         Some(DalvikObject::Instance { class_name, fields, .. }) => {
-            class_name.contains("$Unmodifiable") || fields.get(crate::vm::FIELD_UNMODIFIABLE).copied().unwrap_or(0) & 1 != 0
+            class_name.contains("$Unmodifiable") || fields.view_unmodifiable()
         }
         _ => false,
     }
@@ -1054,6 +1061,13 @@ fn check_modifiable(ctx: &NativeCall) -> Option<String> {
 }
 
 fn sync_collection_receiver(vm: &mut Vm, raw_id: u32) {
+    // View and keyset state lives in extra fields; a receiver with
+    // none cannot need sync. One heap read decides the hot case.
+    match vm.heap.get(raw_id) {
+        Some(DalvikObject::Instance { fields, .. }) if fields.extra.is_empty() && fields.view_target().is_none() => return,
+        _ => {}
+    }
+
     match keyset_backing_map(vm, raw_id) {
         Some(map_id) => keyset_sync_from_backing(vm, raw_id, map_id),
         None => map_view_sync(vm, raw_id),
@@ -12123,8 +12137,10 @@ pub(crate) fn array_list_size(call: &mut crate::native::call::NativeCall) -> Opt
         return Ok(Some(len as u64));
     }
 
-    if let Some(size) = dex_collection_size(vm, this_id) {
-        return Ok(Some(size));
+    if !call.receiver_exact {
+        if let Some(size) = dex_collection_size(vm, this_id) {
+            return Ok(Some(size));
+        }
     }
 
     Ok(Some(0))
@@ -12145,7 +12161,7 @@ pub(crate) fn array_list_get(call: &mut crate::native::call::NativeCall) -> Opti
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
     let idx = args.get(1).copied().unwrap_or(0);
-    if !collection_is_backed(vm, this_id) && has_dex_method(vm, this_id, crate::vm::METHOD_GET) {
+    if !call.receiver_exact && !collection_is_backed(vm, this_id) && has_dex_method(vm, this_id, crate::vm::METHOD_GET) {
         return Ok(Some(invoke_instance_method(vm, this_id, crate::vm::METHOD_GET, &[idx])?));
     }
 
@@ -12167,7 +12183,7 @@ pub(crate) fn hash_map_size(call: &mut crate::native::call::NativeCall) -> Optio
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    if is_dex_map_receiver(vm, this_id) {
+    if !call.receiver_exact && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(dex_map_entries(vm, this_id)?.len() as u64));
     }
 
@@ -12188,8 +12204,8 @@ pub(crate) fn hash_map_get(call: &mut crate::native::call::NativeCall) -> Option
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    let key_id = map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0));
-    if is_dex_map_receiver(vm, this_id) {
+    let key_id = if call.receiver_exact && call.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
+    if !call.receiver_exact && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(dex_map_find(vm, this_id, key_id)?.unwrap_or(0) as u64));
     }
 
@@ -12203,8 +12219,8 @@ pub(crate) fn hash_map_contains_key(call: &mut crate::native::call::NativeCall) 
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    let key_id = map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0));
-    if is_dex_map_receiver(vm, this_id) {
+    let key_id = if call.receiver_exact && call.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
+    if !call.receiver_exact && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(if dex_map_find(vm, this_id, key_id)?.is_some() { 1 } else { 0 }));
     }
 
@@ -12220,7 +12236,7 @@ pub(crate) fn hash_set_size(call: &mut crate::native::call::NativeCall) -> Optio
     let raw_id = args.first().copied().unwrap_or(0);
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
-    if !vm.heap.coll_is_backed(this_id) {
+    if !call.receiver_exact && !vm.heap.coll_is_backed(this_id) {
         if let Some(size) = dex_collection_size(vm, this_id) {
             return Ok(Some(size));
         }
@@ -12259,8 +12275,8 @@ pub(crate) fn map_get_raw(call: &mut crate::native::call::NativeCall) -> Option<
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    let key_id = map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0));
-    if is_dex_map_receiver(vm, this_id) {
+    let key_id = if call.receiver_exact && call.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
+    if !call.receiver_exact && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(dex_map_find(vm, this_id, key_id)?.unwrap_or(0) as u64));
     }
 
@@ -12274,9 +12290,9 @@ pub(crate) fn map_get_or_default(call: &mut crate::native::call::NativeCall) -> 
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    let key_id = map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0));
+    let key_id = if call.receiver_exact && call.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
     let default_val = args.get(2).copied().unwrap_or(0);
-    if is_dex_map_receiver(vm, this_id) {
+    if !call.receiver_exact && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(dex_map_find(vm, this_id, key_id)?.unwrap_or(default_val) as u64));
     }
 
@@ -12296,9 +12312,9 @@ pub(crate) fn map_put(call: &mut crate::native::call::NativeCall) -> Option<Resu
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
-    let key_id = map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0));
+    let key_id = if call.receiver_exact && call.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
     let val_id = args.get(2).copied().unwrap_or(0);
-    if is_dex_map_receiver(vm, this_id) {
+    if !call.receiver_exact && is_dex_map_receiver(vm, this_id) {
         let old = dex_map_get(vm, this_id, key_id)?;
         dex_map_put(vm, this_id, key_id, val_id)?;
         return Ok(Some(old as u64));
@@ -12317,7 +12333,7 @@ pub(crate) fn map_put_if_absent(call: &mut crate::native::call::NativeCall) -> O
     let key_id = args.get(1).copied().unwrap_or(0);
     let val_id = args.get(2).copied().unwrap_or(0);
 
-    if is_dex_map_receiver(vm, this_id) {
+    if !call.receiver_exact && is_dex_map_receiver(vm, this_id) {
         let old = dex_map_get(vm, this_id, key_id)?;
 
         if old == 0 {
@@ -12747,8 +12763,8 @@ pub(crate) fn map_remove(call: &mut crate::native::call::NativeCall) -> Option<R
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
-    let key_id = map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0));
-    if is_dex_map_receiver(vm, this_id) {
+    let key_id = if call.receiver_exact && call.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
+    if !call.receiver_exact && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(dex_map_remove_entry(vm, this_id, key_id)? as u64));
     }
 
@@ -12987,8 +13003,10 @@ pub(crate) fn collection_size(call: &mut crate::native::call::NativeCall) -> Opt
             return Ok(Some(vm.set_size(this_id) as u64));
         }
 
-        if let Some(size) = dex_collection_size(vm, this_id) {
-            return Ok(Some(size));
+        if !call.receiver_exact {
+            if let Some(size) = dex_collection_size(vm, this_id) {
+                return Ok(Some(size));
+            }
         }
 
         return Ok(Some(vm.set_size(this_id) as u64));
@@ -12998,8 +13016,10 @@ pub(crate) fn collection_size(call: &mut crate::native::call::NativeCall) -> Opt
         return Ok(Some(len as u64));
     }
 
-    if let Some(size) = dex_collection_size(vm, this_id) {
-        return Ok(Some(size));
+    if !call.receiver_exact {
+        if let Some(size) = dex_collection_size(vm, this_id) {
+            return Ok(Some(size));
+        }
     }
 
     if matches!(call.class, "java/util/Map" | "java/util/Queue" | "java/util/Deque") && is_dex_map_receiver(vm, this_id) {

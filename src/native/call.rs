@@ -26,6 +26,10 @@ pub struct NativeCall<'a, 'b> {
     pub declaring_class_id: u32,
     pub generation: u64,
     pub view_target: u32,
+    // Receiver class is exactly the declaring class, proven by the
+    // resolved target. Bodies use it to skip dex-receiver and
+    // wrapper checks that only a subclass or view receiver can need.
+    pub receiver_exact: bool,
 }
 
 impl<'a, 'b> NativeCall<'a, 'b> {
@@ -50,6 +54,7 @@ impl<'a, 'b> NativeCall<'a, 'b> {
             declaring_class_id: 0,
             generation: 0,
             view_target: 0,
+            receiver_exact: false,
         }
     }
 
@@ -71,6 +76,7 @@ impl<'a, 'b> NativeCall<'a, 'b> {
             declaring_class_id: self.declaring_class_id,
             generation: self.generation,
             view_target: self.view_target,
+            receiver_exact: self.receiver_exact,
         }
     }
 

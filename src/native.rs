@@ -417,7 +417,7 @@ pub fn invoke_native(
     validate_dispatch(vm, clean_class, method_name, sig, is_static, args)?;
 
     let body = resolve_native_body(clean_class, method_name, sig, is_static);
-    invoke_native_body(vm, clean_class, method_name, shorty, sig, is_static, args, body, 0, route_started)
+    invoke_native_body(vm, clean_class, method_name, shorty, sig, is_static, args, body, 0, false, route_started)
 }
 
 // Static half of native validation, resolved once when the target
@@ -463,6 +463,7 @@ pub fn invoke_native_target(vm: &mut Vm, target: &crate::vm::NativeTarget, args:
     }
 
     let clean_class = common::clean_class_name(target.class);
+    let mut receiver_exact = false;
     if !target.is_static {
         let receiver_id = args.first().copied().unwrap_or(0);
         if receiver_id != 0 {
@@ -470,8 +471,10 @@ pub fn invoke_native_target(vm: &mut Vm, target: &crate::vm::NativeTarget, args:
                 if vm.heap.class_id(receiver_id) != target.receiver_class_id {
                     return invoke_native(vm, target.class, target.method, target.shorty, target.sig, target.is_static, args);
                 }
+                receiver_exact = target.receiver_class_id == target.declaring_class_id;
             } else {
                 let class_id = vm.heap.class_id(receiver_id);
+                receiver_exact = class_id != 0 && class_id == target.declaring_class_id;
                 let cached = target.receiver_ok.load(std::sync::atomic::Ordering::Relaxed);
                 if class_id == 0 || cached != class_id as u64 {
                     if !receiver_belongs_to(vm, receiver_id, clean_class) {
@@ -491,7 +494,7 @@ pub fn invoke_native_target(vm: &mut Vm, target: &crate::vm::NativeTarget, args:
         }
     }
 
-    invoke_native_body(vm, clean_class, target.method, target.shorty, target.sig, target.is_static, args, target.body, target.declaring_class_id, route_started)
+    invoke_native_body(vm, clean_class, target.method, target.shorty, target.sig, target.is_static, args, target.body, target.declaring_class_id, receiver_exact, route_started)
 }
 
 fn invoke_native_body(
@@ -504,6 +507,7 @@ fn invoke_native_body(
     args: &[u32],
     body: NativeBodyFn,
     declaring_class_id: u32,
+    receiver_exact: bool,
     route_started: Option<std::time::Instant>,
 ) -> Result<Option<u64>, String> {
     if vm.profiling {
@@ -522,6 +526,7 @@ fn invoke_native_body(
         let mut call = NativeCall::new(vm, clean_class, method_name, shorty, sig, is_static, args);
         call.declaring_class_id = declaring_class_id;
         call.generation = call.vm.cache_tag;
+        call.receiver_exact = receiver_exact;
         body(&mut call)
     };
     if let Some(body_started) = body_started {
