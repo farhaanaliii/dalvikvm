@@ -5657,7 +5657,9 @@ impl Vm {
             if let Some(obj) = &self.heap.objects[id as usize] {
                 match obj {
                     DalvikObject::Instance { fields, .. } => {
-                        let weak_referent = if self.heap.has_object_flag(id, WEAK_REF_FLAG) || self.heap.has_object_flag(id, 32) || (soft_pressure && self.heap.has_object_flag(id, SOFT_REF_FLAG)) {
+                        // SAFETY: id came off the mark stack, so it was bounds-checked against the heap arrays when pushed.
+                        let flags = (unsafe { *self.heap.receiver_words.get_unchecked(id as usize) } >> 32) as u8;
+                        let weak_referent = if flags & (WEAK_REF_FLAG | 32) != 0 || (soft_pressure && flags & SOFT_REF_FLAG != 0) {
                             fields.get("java/lang/ref/referent").copied().unwrap_or(0)
                         } else {
                             0
