@@ -6073,11 +6073,16 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         other => (other, false),
     };
 
-    ctx.class_override = class;
+    // The grouped arms match on the canonical collection class, so
+    // swap in a local identity carrying it. The local lives until
+    // invoke returns and every arm runs inside that scope.
+    let mut identity = *ctx.identity;
+    identity.class = class;
+    ctx.identity = unsafe { &*(&identity as *const crate::native::NativeIdentity) };
     if may_view && !ctx.is_static {
         let target = resolve_view(ctx.vm, ctx.raw_this());
         if target != ctx.raw_this() {
-            ctx.view_target = target;
+            ctx.set_view_target(target);
         }
     }
 
@@ -12112,7 +12117,7 @@ pub(crate) fn array_list_size(call: &mut crate::native::call::NativeCall) -> Res
         return Ok(Some(len as u64));
     }
 
-    if !call.receiver_exact {
+    if !(call.state >> 32 & 1 != 0) {
         if let Some(size) = dex_collection_size(vm, this_id) {
             return Ok(Some(size));
         }
@@ -12132,7 +12137,7 @@ pub(crate) fn array_list_get(call: &mut crate::native::call::NativeCall) -> Resu
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
     let idx = args.get(1).copied().unwrap_or(0);
-    if !call.receiver_exact && !collection_is_backed(vm, this_id) && has_dex_method(vm, this_id, crate::vm::METHOD_GET) {
+    if !(call.state >> 32 & 1 != 0) && !collection_is_backed(vm, this_id) && has_dex_method(vm, this_id, crate::vm::METHOD_GET) {
         return Ok(Some(invoke_instance_method(vm, this_id, crate::vm::METHOD_GET, &[idx])?));
     }
 
@@ -12152,7 +12157,7 @@ pub(crate) fn hash_map_size(call: &mut crate::native::call::NativeCall) -> Resul
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    if !call.receiver_exact && is_dex_map_receiver(vm, this_id) {
+    if !(call.state >> 32 & 1 != 0) && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(dex_map_entries(vm, this_id)?.len() as u64));
     }
 
@@ -12169,8 +12174,8 @@ pub(crate) fn hash_map_get(call: &mut crate::native::call::NativeCall) -> Result
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    let key_id = if call.receiver_exact && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
-    if !call.receiver_exact && is_dex_map_receiver(vm, this_id) {
+    let key_id = if (call.state >> 32 & 1 != 0) && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
+    if !(call.state >> 32 & 1 != 0) && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(dex_map_find(vm, this_id, key_id)?.unwrap_or(0) as u64));
     }
 
@@ -12182,8 +12187,8 @@ pub(crate) fn hash_map_contains_key(call: &mut crate::native::call::NativeCall) 
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    let key_id = if call.receiver_exact && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
-    if !call.receiver_exact && is_dex_map_receiver(vm, this_id) {
+    let key_id = if (call.state >> 32 & 1 != 0) && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
+    if !(call.state >> 32 & 1 != 0) && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(if dex_map_find(vm, this_id, key_id)?.is_some() { 1 } else { 0 }));
     }
 
@@ -12224,8 +12229,8 @@ pub(crate) fn map_get_raw(call: &mut crate::native::call::NativeCall) -> Result<
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    let key_id = if call.receiver_exact && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
-    if !call.receiver_exact && is_dex_map_receiver(vm, this_id) {
+    let key_id = if (call.state >> 32 & 1 != 0) && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
+    if !(call.state >> 32 & 1 != 0) && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(dex_map_find(vm, this_id, key_id)?.unwrap_or(0) as u64));
     }
 
@@ -12237,9 +12242,9 @@ pub(crate) fn map_get_or_default(call: &mut crate::native::call::NativeCall) -> 
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    let key_id = if call.receiver_exact && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
+    let key_id = if (call.state >> 32 & 1 != 0) && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
     let default_val = args.get(2).copied().unwrap_or(0);
-    if !call.receiver_exact && is_dex_map_receiver(vm, this_id) {
+    if !(call.state >> 32 & 1 != 0) && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(dex_map_find(vm, this_id, key_id)?.unwrap_or(default_val) as u64));
     }
 
@@ -12251,7 +12256,7 @@ pub(crate) fn map_put(call: &mut crate::native::call::NativeCall) -> Result<Opti
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
-    if !call.receiver_exact {
+    if !(call.state >> 32 & 1 != 0) {
 
         check_receiver(vm, raw_id, MAP_RECEIVERS)?;
 
@@ -12261,9 +12266,9 @@ pub(crate) fn map_put(call: &mut crate::native::call::NativeCall) -> Result<Opti
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
-    let key_id = if call.receiver_exact && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
+    let key_id = if (call.state >> 32 & 1 != 0) && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
     let val_id = args.get(2).copied().unwrap_or(0);
-    if !call.receiver_exact && is_dex_map_receiver(vm, this_id) {
+    if !(call.state >> 32 & 1 != 0) && is_dex_map_receiver(vm, this_id) {
         let old = dex_map_get(vm, this_id, key_id)?;
         dex_map_put(vm, this_id, key_id, val_id)?;
         return Ok(Some(old as u64));
@@ -12280,7 +12285,7 @@ pub(crate) fn map_put_if_absent(call: &mut crate::native::call::NativeCall) -> R
     let key_id = args.get(1).copied().unwrap_or(0);
     let val_id = args.get(2).copied().unwrap_or(0);
 
-    if !call.receiver_exact && is_dex_map_receiver(vm, this_id) {
+    if !(call.state >> 32 & 1 != 0) && is_dex_map_receiver(vm, this_id) {
         let old = dex_map_get(vm, this_id, key_id)?;
 
         if old == 0 {
@@ -12334,7 +12339,7 @@ pub(crate) fn hash_set_add(call: &mut crate::native::call::NativeCall) -> Result
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
-    if !call.receiver_exact {
+    if !(call.state >> 32 & 1 != 0) {
 
         check_receiver(vm, raw_id, SET_RECEIVERS)?;
 
@@ -12372,7 +12377,7 @@ pub(crate) fn hash_set_remove(call: &mut crate::native::call::NativeCall) -> Res
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
-    if !call.receiver_exact {
+    if !(call.state >> 32 & 1 != 0) {
 
         check_receiver(vm, raw_id, SET_RECEIVERS)?;
 
@@ -12408,7 +12413,7 @@ pub(crate) fn array_list_add(call: &mut crate::native::call::NativeCall) -> Resu
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
-    if !call.receiver_exact {
+    if !(call.state >> 32 & 1 != 0) {
 
         check_receiver(vm, raw_id, ARRAY_LIST_RECEIVERS)?;
 
@@ -12433,7 +12438,7 @@ pub(crate) fn list_add(call: &mut crate::native::call::NativeCall) -> Result<Opt
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
-    if !call.receiver_exact {
+    if !(call.state >> 32 & 1 != 0) {
 
         check_receiver(vm, raw_id, DEQUE_RECEIVERS)?;
 
@@ -12461,7 +12466,7 @@ pub(crate) fn list_add_last(call: &mut crate::native::call::NativeCall) -> Resul
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
-    if !call.receiver_exact {
+    if !(call.state >> 32 & 1 != 0) {
 
         check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
 
@@ -12476,7 +12481,7 @@ pub(crate) fn list_remove_last(call: &mut crate::native::call::NativeCall) -> Re
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
-    if !call.receiver_exact {
+    if !(call.state >> 32 & 1 != 0) {
 
         check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
 
@@ -12495,7 +12500,7 @@ pub(crate) fn list_init(call: &mut crate::native::call::NativeCall) -> Result<Op
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
-    if !call.receiver_exact {
+    if !(call.state >> 32 & 1 != 0) {
 
         check_receiver(vm, this_id, LIST_RECEIVERS)?;
 
@@ -12516,7 +12521,7 @@ pub(crate) fn map_init(call: &mut crate::native::call::NativeCall) -> Result<Opt
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
-    if !call.receiver_exact {
+    if !(call.state >> 32 & 1 != 0) {
 
         check_receiver(vm, this_id, MAP_RECEIVERS)?;
 
@@ -12701,7 +12706,7 @@ pub(crate) fn map_remove(call: &mut crate::native::call::NativeCall) -> Result<O
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
-    if !call.receiver_exact {
+    if !(call.state >> 32 & 1 != 0) {
 
         check_receiver(vm, raw_id, MAP_RECEIVERS)?;
 
@@ -12716,8 +12721,8 @@ pub(crate) fn map_remove(call: &mut crate::native::call::NativeCall) -> Result<O
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
-    let key_id = if call.receiver_exact && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
-    if !call.receiver_exact && is_dex_map_receiver(vm, this_id) {
+    let key_id = if (call.state >> 32 & 1 != 0) && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
+    if !(call.state >> 32 & 1 != 0) && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(dex_map_remove_entry(vm, this_id, key_id)? as u64));
     }
 
@@ -12757,7 +12762,7 @@ pub(crate) fn bit_set_init(call: &mut crate::native::call::NativeCall) -> Result
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
-    if !call.receiver_exact {
+    if !(call.state >> 32 & 1 != 0) {
 
         check_receiver(vm, this_id, BIT_SET_RECEIVERS)?;
 
@@ -12774,7 +12779,7 @@ pub(crate) fn list_clear(call: &mut crate::native::call::NativeCall) -> Result<O
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
-    if !call.receiver_exact {
+    if !(call.state >> 32 & 1 != 0) {
 
         check_receiver(vm, raw_id, LIST_RECEIVERS)?;
 
@@ -12807,7 +12812,7 @@ pub(crate) fn list_remove_first(call: &mut crate::native::call::NativeCall) -> R
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
-    if !call.receiver_exact {
+    if !(call.state >> 32 & 1 != 0) {
 
         check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
 
@@ -12829,7 +12834,7 @@ pub(crate) fn set_init(call: &mut crate::native::call::NativeCall) -> Result<Opt
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
-    if !call.receiver_exact {
+    if !(call.state >> 32 & 1 != 0) {
 
         check_receiver(vm, this_id, SET_RECEIVERS)?;
 
@@ -12943,7 +12948,7 @@ pub(crate) fn collection_size(call: &mut crate::native::call::NativeCall) -> Res
         return Ok(Some(len as u64));
     }
 
-    if !call.receiver_exact {
+    if !(call.state >> 32 & 1 != 0) {
         if let Some(size) = dex_collection_size(vm, this_id) {
             return Ok(Some(size));
         }
@@ -13045,7 +13050,7 @@ pub(crate) fn deque_peek_first(call: &mut crate::native::call::NativeCall) -> Re
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    if !call.receiver_exact {
+    if !(call.state >> 32 & 1 != 0) {
 
         check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
 
@@ -13058,7 +13063,7 @@ pub(crate) fn deque_peek_last(call: &mut crate::native::call::NativeCall) -> Res
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    if !call.receiver_exact {
+    if !(call.state >> 32 & 1 != 0) {
 
         check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
 
@@ -13076,7 +13081,7 @@ pub(crate) fn bit_set_set(call: &mut crate::native::call::NativeCall) -> Result<
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    if !call.receiver_exact {
+    if !(call.state >> 32 & 1 != 0) {
 
         check_receiver(vm, this_id, BIT_SET_RECEIVERS)?;
 
@@ -13100,7 +13105,7 @@ pub(crate) fn bit_set_set_range(call: &mut crate::native::call::NativeCall) -> R
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    if !call.receiver_exact {
+    if !(call.state >> 32 & 1 != 0) {
 
         check_receiver(vm, this_id, BIT_SET_RECEIVERS)?;
 

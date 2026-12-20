@@ -468,7 +468,7 @@ pub fn invoke_native_target<const PROFILING: bool>(vm: &mut Vm, target: &crate::
         && (target.is_static || target.receiver_class_id != 0)
     {
         let mut call = NativeCall::new(vm, &target.identity, args);
-        call.receiver_exact = target.receiver_exact;
+        call.set_receiver_exact(target.receiver_exact);
         return match (target.body)(&mut call) {
             Err(e) if e == UNIMPLEMENTED => native_fallthrough(vm, &target.identity, args),
             res => res,
@@ -539,7 +539,7 @@ fn invoke_native_body<const PROFILING: bool>(
     let body_started = route_started.map(|_| std::time::Instant::now());
     let result = {
         let mut call = NativeCall::new(vm, identity, args);
-        call.receiver_exact = receiver_exact;
+        call.set_receiver_exact(receiver_exact);
         body(&mut call)
     };
     if let Some(body_started) = body_started {

@@ -52,12 +52,12 @@ pub struct NativeCall<'a, 'b> {
     pub vm: &'a mut Vm,
     pub identity: &'b NativeIdentity<'b>,
     pub args: &'b [u32],
-    pub view_target: u32,
-    // Receiver class is exactly the declaring class, proven by the
-    // resolved target. Bodies use it to skip dex-receiver and
+    // Packed per-call state: view target id in the low half, and
+    // the receiver-exact proof bit above it. Receiver exact means
+    // the receiver class is exactly the declaring class, proven by
+    // the resolved target; bodies use it to skip dex-receiver and
     // wrapper checks that only a subclass or view receiver can need.
-    pub receiver_exact: bool,
-    pub class_override: &'b str,
+    pub state: u64,
 }
 
 impl<'a, 'b> std::ops::Deref for NativeCall<'a, 'b> {
@@ -76,15 +76,30 @@ impl<'a, 'b> NativeCall<'a, 'b> {
             vm,
             identity,
             args,
-            view_target: 0,
-            receiver_exact: false,
-            class_override: "",
+            state: 0,
         }
     }
 
     #[inline(always)]
     pub fn class_name(&self) -> &'b str {
-        if self.class_override.is_empty() { self.identity.class } else { self.class_override }
+        self.identity.class
+    }
+
+    #[inline(always)]
+    pub fn receiver_exact(&self) -> bool {
+        self.state >> 32 & 1 != 0
+    }
+
+    #[inline(always)]
+    pub fn set_receiver_exact(&mut self, exact: bool) {
+        if exact {
+            self.state |= 1 << 32;
+        }
+    }
+
+    #[inline(always)]
+    pub fn set_view_target(&mut self, target: u32) {
+        self.state = (self.state & !0xffff_ffff) | target as u64;
     }
 
     #[inline]
@@ -98,15 +113,14 @@ impl<'a, 'b> NativeCall<'a, 'b> {
             vm: &mut *self.vm,
             identity: self.identity,
             args,
-            view_target: self.view_target,
-            receiver_exact: self.receiver_exact,
-            class_override: self.class_override,
+            state: self.state,
         }
     }
 
     pub fn this(&self) -> u32 {
-        if self.view_target != 0 {
-            return self.view_target;
+        let view_target = self.state as u32;
+        if view_target != 0 {
+            return view_target;
         }
 
         self.raw_this()
