@@ -32,6 +32,11 @@ pub(crate) fn check_receiver(vm: &Vm, this_id: u32, classes: &[&str]) -> Result<
 
 
 pub fn registered_body(clean_class: &str, method_name: &str, sig: Option<&str>, is_static: Option<bool>) -> Option<NativeBodyFn> {
+    // A missing signature is the internal native-to-native contract,
+    // never guest dispatch. Util entries accept it only where the
+    // identity has one body and no same-name overload the grouped
+    // package arm disambiguates by signature or arity, so a sig-None
+    // call reaches the same body a correctly signed call would.
     let entry: Option<(bool, NativeBodyFn)> = match (clean_class, method_name) {
         ("java/lang/Object", "<init>") if matches!(sig, None | Some("()V")) => Some((false, super::lang::object_init)),
         ("java/lang/Object", "getClass") if matches!(sig, None | Some("()Ljava/lang/Class;")) => Some((false, super::lang::object_get_class)),
@@ -60,30 +65,30 @@ pub fn registered_body(clean_class: &str, method_name: &str, sig: Option<&str>, 
         ("java/lang/Math", "round") if sig == Some("(F)I") => Some((true, super::lang::math_round_float)),
         ("java/lang/Math", "round") if sig == Some("(D)J") => Some((true, super::lang::math_round_double)),
 
-        ("java/util/Objects", "isNull") if sig == Some("(Ljava/lang/Object;)Z") => Some((true, super::util::objects_is_null)),
-        ("java/util/Objects", "nonNull") if sig == Some("(Ljava/lang/Object;)Z") => Some((true, super::util::objects_non_null)),
+        ("java/util/Objects", "isNull") if sig.is_none() || sig == Some("(Ljava/lang/Object;)Z") => Some((true, super::util::objects_is_null)),
+        ("java/util/Objects", "nonNull") if sig.is_none() || sig == Some("(Ljava/lang/Object;)Z") => Some((true, super::util::objects_non_null)),
         ("java/util/Objects", "requireNonNull") if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((true, super::util::objects_require_non_null)),
-        ("java/util/Objects", crate::vm::METHOD_EQUALS) if sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Z") => Some((true, super::util::objects_equals)),
-        ("java/util/Objects", crate::vm::METHOD_HASH_CODE) if sig == Some("(Ljava/lang/Object;)I") => Some((true, super::util::objects_hash_code)),
+        ("java/util/Objects", crate::vm::METHOD_EQUALS) if sig.is_none() || sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Z") => Some((true, super::util::objects_equals)),
+        ("java/util/Objects", crate::vm::METHOD_HASH_CODE) if sig.is_none() || sig == Some("(Ljava/lang/Object;)I") => Some((true, super::util::objects_hash_code)),
 
         ("java/lang/System", "identityHashCode") if sig == Some("(Ljava/lang/Object;)I") => Some((true, super::lang::system_identity_hash_code)),
         ("java/lang/System", "currentTimeMillis") if sig == Some("()J") => Some((true, super::lang::system_current_time_millis)),
         ("java/lang/System", "nanoTime") if sig == Some("()J") => Some((true, super::lang::system_nano_time)),
 
         ("java/util/Arrays", crate::vm::METHOD_EQUALS) if matches!(sig, None | Some("([Ljava/lang/Object;[Ljava/lang/Object;)Z") | Some("([Z[Z)Z") | Some("([B[B)Z") | Some("([C[C)Z") | Some("([S[S)Z") | Some("([I[I)Z") | Some("([J[J)Z") | Some("([F[F)Z") | Some("([D[D)Z")) => Some((true, super::util::arrays_equals)),
-        ("java/util/Arrays", crate::vm::METHOD_HASH_CODE) if matches!(sig, Some("([Ljava/lang/Object;)I") | Some("([Z)I") | Some("([B)I") | Some("([C)I") | Some("([S)I") | Some("([I)I") | Some("([J)I") | Some("([F)I") | Some("([D)I")) => Some((true, super::util::arrays_hash_code)),
+        ("java/util/Arrays", crate::vm::METHOD_HASH_CODE) if matches!(sig, None | Some("([Ljava/lang/Object;)I") | Some("([Z)I") | Some("([B)I") | Some("([C)I") | Some("([S)I") | Some("([I)I") | Some("([J)I") | Some("([F)I") | Some("([D)I")) => Some((true, super::util::arrays_hash_code)),
 
-        ("java/util/concurrent/atomic/AtomicReference", crate::vm::METHOD_GET) if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::concurrent::atomic_reference_get)),
-        ("java/util/concurrent/atomic/AtomicReference", "set") | ("java/util/concurrent/atomic/AtomicReference", "lazySet") if sig == Some("(Ljava/lang/Object;)V") => Some((false, super::util::concurrent::atomic_reference_set)),
-        ("java/util/concurrent/atomic/AtomicReference", "getAndSet") if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::concurrent::atomic_reference_get_and_set)),
-        ("java/util/concurrent/atomic/AtomicReference", "compareAndSet") | ("java/util/concurrent/atomic/AtomicReference", "weakCompareAndSet") if sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Z") => Some((false, super::util::concurrent::atomic_reference_compare_and_set)),
+        ("java/util/concurrent/atomic/AtomicReference", crate::vm::METHOD_GET) if sig.is_none() || sig == Some("()Ljava/lang/Object;") => Some((false, super::util::concurrent::atomic_reference_get)),
+        ("java/util/concurrent/atomic/AtomicReference", "set") | ("java/util/concurrent/atomic/AtomicReference", "lazySet") if sig.is_none() || sig == Some("(Ljava/lang/Object;)V") => Some((false, super::util::concurrent::atomic_reference_set)),
+        ("java/util/concurrent/atomic/AtomicReference", "getAndSet") if sig.is_none() || sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::concurrent::atomic_reference_get_and_set)),
+        ("java/util/concurrent/atomic/AtomicReference", "compareAndSet") | ("java/util/concurrent/atomic/AtomicReference", "weakCompareAndSet") if sig.is_none() || sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Z") => Some((false, super::util::concurrent::atomic_reference_compare_and_set)),
 
         ("java/lang/String", "toCharArray") if matches!(sig, None | Some("()[C")) => Some((false, super::lang::string::string_to_char_array)),
         ("java/lang/Integer", "parseInt") if matches!(sig, Some("(Ljava/lang/String;)I") | Some("(Ljava/lang/String;I)I")) => Some((true, super::lang::primitives::integer_parse_int)),
-        ("java/util/ResourceBundle", "getString") if sig == Some("(Ljava/lang/String;)Ljava/lang/String;") => Some((false, super::util::resource_bundle_get_object)),
-        ("java/util/ResourceBundle", "getObject") if sig == Some("(Ljava/lang/String;)Ljava/lang/Object;") => Some((false, super::util::resource_bundle_get_object)),
-        ("java/util/ResourceBundle$KeyEnumeration", "hasMoreElements") if sig == Some("()Z") => Some((false, super::util::key_enumeration_has_more)),
-        ("java/util/ResourceBundle$KeyEnumeration", "nextElement") if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::key_enumeration_next)),
+        ("java/util/ResourceBundle", "getString") if sig.is_none() || sig == Some("(Ljava/lang/String;)Ljava/lang/String;") => Some((false, super::util::resource_bundle_get_object)),
+        ("java/util/ResourceBundle", "getObject") if sig.is_none() || sig == Some("(Ljava/lang/String;)Ljava/lang/Object;") => Some((false, super::util::resource_bundle_get_object)),
+        ("java/util/ResourceBundle$KeyEnumeration", "hasMoreElements") if sig.is_none() || sig == Some("()Z") => Some((false, super::util::key_enumeration_has_more)),
+        ("java/util/ResourceBundle$KeyEnumeration", "nextElement") if sig.is_none() || sig == Some("()Ljava/lang/Object;") => Some((false, super::util::key_enumeration_next)),
 
 
         ("java/lang/String", "length") if matches!(sig, None | Some("()I")) => Some((false, super::lang::string::string_length)),
@@ -143,41 +148,41 @@ pub fn registered_body(clean_class: &str, method_name: &str, sig: Option<&str>, 
             Some((false, super::lang::string::string_builder_append_char))
         }
 
-        ("java/util/ArrayList", crate::vm::METHOD_SIZE) if sig == Some("()I") => Some((false, super::util::array_list_size)),
-        ("java/util/ArrayList", crate::vm::METHOD_IS_EMPTY) if sig == Some("()Z") => Some((false, super::util::array_list_is_empty)),
-        ("java/util/ArrayList", crate::vm::METHOD_GET) if sig == Some("(I)Ljava/lang/Object;") => Some((false, super::util::array_list_get)),
+        ("java/util/ArrayList", crate::vm::METHOD_SIZE) if sig.is_none() || sig == Some("()I") => Some((false, super::util::array_list_size)),
+        ("java/util/ArrayList", crate::vm::METHOD_IS_EMPTY) if sig.is_none() || sig == Some("()Z") => Some((false, super::util::array_list_is_empty)),
+        ("java/util/ArrayList", crate::vm::METHOD_GET) if sig.is_none() || sig == Some("(I)Ljava/lang/Object;") => Some((false, super::util::array_list_get)),
 
-        ("java/util/HashMap", crate::vm::METHOD_SIZE) | ("java/util/LinkedHashMap", crate::vm::METHOD_SIZE) | ("java/util/WeakHashMap", crate::vm::METHOD_SIZE) | ("java/util/Hashtable", crate::vm::METHOD_SIZE) | ("java/util/TreeMap", crate::vm::METHOD_SIZE) if sig == Some("()I") => Some((false, super::util::hash_map_size)),
-        ("java/util/HashMap", crate::vm::METHOD_IS_EMPTY) | ("java/util/LinkedHashMap", crate::vm::METHOD_IS_EMPTY) | ("java/util/WeakHashMap", crate::vm::METHOD_IS_EMPTY) | ("java/util/Hashtable", crate::vm::METHOD_IS_EMPTY) | ("java/util/TreeMap", crate::vm::METHOD_IS_EMPTY) if sig == Some("()Z") => Some((false, super::util::hash_map_is_empty)),
-        ("java/util/HashMap", crate::vm::METHOD_GET) | ("java/util/LinkedHashMap", crate::vm::METHOD_GET) | ("java/util/WeakHashMap", crate::vm::METHOD_GET) | ("java/util/Hashtable", crate::vm::METHOD_GET) | ("java/util/TreeMap", crate::vm::METHOD_GET) if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::hash_map_get)),
-        ("java/util/HashMap", "containsKey") | ("java/util/LinkedHashMap", "containsKey") | ("java/util/WeakHashMap", "containsKey") | ("java/util/Hashtable", "containsKey") | ("java/util/TreeMap", "containsKey") if sig == Some("(Ljava/lang/Object;)Z") => Some((false, super::util::hash_map_contains_key)),
+        ("java/util/HashMap", crate::vm::METHOD_SIZE) | ("java/util/LinkedHashMap", crate::vm::METHOD_SIZE) | ("java/util/WeakHashMap", crate::vm::METHOD_SIZE) | ("java/util/Hashtable", crate::vm::METHOD_SIZE) | ("java/util/TreeMap", crate::vm::METHOD_SIZE) if sig.is_none() || sig == Some("()I") => Some((false, super::util::hash_map_size)),
+        ("java/util/HashMap", crate::vm::METHOD_IS_EMPTY) | ("java/util/LinkedHashMap", crate::vm::METHOD_IS_EMPTY) | ("java/util/WeakHashMap", crate::vm::METHOD_IS_EMPTY) | ("java/util/Hashtable", crate::vm::METHOD_IS_EMPTY) | ("java/util/TreeMap", crate::vm::METHOD_IS_EMPTY) if sig.is_none() || sig == Some("()Z") => Some((false, super::util::hash_map_is_empty)),
+        ("java/util/HashMap", crate::vm::METHOD_GET) | ("java/util/LinkedHashMap", crate::vm::METHOD_GET) | ("java/util/WeakHashMap", crate::vm::METHOD_GET) | ("java/util/Hashtable", crate::vm::METHOD_GET) | ("java/util/TreeMap", crate::vm::METHOD_GET) if sig.is_none() || sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::hash_map_get)),
+        ("java/util/HashMap", "containsKey") | ("java/util/LinkedHashMap", "containsKey") | ("java/util/WeakHashMap", "containsKey") | ("java/util/Hashtable", "containsKey") | ("java/util/TreeMap", "containsKey") if sig.is_none() || sig == Some("(Ljava/lang/Object;)Z") => Some((false, super::util::hash_map_contains_key)),
 
-        ("java/util/HashSet", crate::vm::METHOD_SIZE) | ("java/util/LinkedHashSet", crate::vm::METHOD_SIZE) | ("java/util/TreeSet", crate::vm::METHOD_SIZE) if sig == Some("()I") => Some((false, super::util::hash_set_size)),
-        ("java/util/HashSet", crate::vm::METHOD_IS_EMPTY) | ("java/util/LinkedHashSet", crate::vm::METHOD_IS_EMPTY) | ("java/util/TreeSet", crate::vm::METHOD_IS_EMPTY) if sig == Some("()Z") => Some((false, super::util::hash_set_is_empty)),
-        ("java/util/HashSet", "contains") | ("java/util/LinkedHashSet", "contains") | ("java/util/TreeSet", "contains") if sig == Some("(Ljava/lang/Object;)Z") => Some((false, super::util::hash_set_contains)),
+        ("java/util/HashSet", crate::vm::METHOD_SIZE) | ("java/util/LinkedHashSet", crate::vm::METHOD_SIZE) | ("java/util/TreeSet", crate::vm::METHOD_SIZE) if sig.is_none() || sig == Some("()I") => Some((false, super::util::hash_set_size)),
+        ("java/util/HashSet", crate::vm::METHOD_IS_EMPTY) | ("java/util/LinkedHashSet", crate::vm::METHOD_IS_EMPTY) | ("java/util/TreeSet", crate::vm::METHOD_IS_EMPTY) if sig.is_none() || sig == Some("()Z") => Some((false, super::util::hash_set_is_empty)),
+        ("java/util/HashSet", "contains") | ("java/util/LinkedHashSet", "contains") | ("java/util/TreeSet", "contains") if sig.is_none() || sig == Some("(Ljava/lang/Object;)Z") => Some((false, super::util::hash_set_contains)),
 
-        ("java/util/concurrent/ConcurrentHashMap", crate::vm::METHOD_GET) if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_get_raw)),
+        ("java/util/concurrent/ConcurrentHashMap", crate::vm::METHOD_GET) if sig.is_none() || sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_get_raw)),
 
-        ("java/util/HashMap", "getOrDefault") | ("java/util/LinkedHashMap", "getOrDefault") | ("java/util/WeakHashMap", "getOrDefault") | ("java/util/TreeMap", "getOrDefault") | ("java/util/concurrent/ConcurrentHashMap", "getOrDefault") if sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_get_or_default)),
-        ("java/util/HashMap", crate::vm::METHOD_PUT) | ("java/util/LinkedHashMap", crate::vm::METHOD_PUT) | ("java/util/WeakHashMap", crate::vm::METHOD_PUT) | ("java/util/Hashtable", crate::vm::METHOD_PUT) | ("java/util/TreeMap", crate::vm::METHOD_PUT) | ("java/util/concurrent/ConcurrentHashMap", crate::vm::METHOD_PUT) if sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_put)),
+        ("java/util/HashMap", "getOrDefault") | ("java/util/LinkedHashMap", "getOrDefault") | ("java/util/WeakHashMap", "getOrDefault") | ("java/util/TreeMap", "getOrDefault") | ("java/util/concurrent/ConcurrentHashMap", "getOrDefault") if sig.is_none() || sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_get_or_default)),
+        ("java/util/HashMap", crate::vm::METHOD_PUT) | ("java/util/LinkedHashMap", crate::vm::METHOD_PUT) | ("java/util/WeakHashMap", crate::vm::METHOD_PUT) | ("java/util/Hashtable", crate::vm::METHOD_PUT) | ("java/util/TreeMap", crate::vm::METHOD_PUT) | ("java/util/concurrent/ConcurrentHashMap", crate::vm::METHOD_PUT) if sig.is_none() || sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_put)),
 
-        ("java/util/HashSet", crate::vm::METHOD_ADD) if sig == Some("(Ljava/lang/Object;)Z") => Some((false, super::util::hash_set_add)),
-        ("java/util/HashSet", crate::vm::METHOD_REMOVE) | ("java/util/LinkedHashSet", crate::vm::METHOD_REMOVE) | ("java/util/TreeSet", crate::vm::METHOD_REMOVE) if sig == Some("(Ljava/lang/Object;)Z") => Some((false, super::util::hash_set_remove)),
+        ("java/util/HashSet", crate::vm::METHOD_ADD) if sig.is_none() || sig == Some("(Ljava/lang/Object;)Z") => Some((false, super::util::hash_set_add)),
+        ("java/util/HashSet", crate::vm::METHOD_REMOVE) | ("java/util/LinkedHashSet", crate::vm::METHOD_REMOVE) | ("java/util/TreeSet", crate::vm::METHOD_REMOVE) if sig.is_none() || sig == Some("(Ljava/lang/Object;)Z") => Some((false, super::util::hash_set_remove)),
 
         ("java/util/ArrayList", crate::vm::METHOD_ADD) if sig == Some("(Ljava/lang/Object;)Z") => Some((false, super::util::array_list_add)),
 
         ("java/util/LinkedList", crate::vm::METHOD_ADD) | ("java/util/ArrayDeque", crate::vm::METHOD_ADD) if sig == Some("(Ljava/lang/Object;)Z") => Some((false, super::util::list_add)),
-        ("java/util/LinkedList", "addLast") | ("java/util/ArrayDeque", "addLast") if sig == Some("(Ljava/lang/Object;)V") => Some((false, super::util::list_add_last)),
-        ("java/util/LinkedList", "removeLast") | ("java/util/ArrayDeque", "removeLast") if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::list_remove_last)),
+        ("java/util/LinkedList", "addLast") | ("java/util/ArrayDeque", "addLast") if sig.is_none() || sig == Some("(Ljava/lang/Object;)V") => Some((false, super::util::list_add_last)),
+        ("java/util/LinkedList", "removeLast") | ("java/util/ArrayDeque", "removeLast") if sig.is_none() || sig == Some("()Ljava/lang/Object;") => Some((false, super::util::list_remove_last)),
 
         ("java/util/ArrayList", "<init>") | ("java/util/LinkedList", "<init>") if matches!(sig, Some("()V") | Some("(I)V")) => Some((false, super::util::list_init)),
 
         ("java/util/IdentityHashMap", "<init>") | ("java/util/HashMap", "<init>") | ("java/util/LinkedHashMap", "<init>") | ("java/util/WeakHashMap", "<init>") | ("java/util/Hashtable", "<init>") | ("java/util/concurrent/ConcurrentHashMap", "<init>") if matches!(sig, Some("()V") | Some("(I)V") | Some("(IF)V")) => Some((false, super::util::map_init)),
 
-        ("java/util/Arrays", "copyOf") if matches!(sig, Some("([Ljava/lang/Object;I)[Ljava/lang/Object;") | Some("([ZI)[Z") | Some("([BI)[B") | Some("([CI)[C") | Some("([SI)[S") | Some("([II)[I") | Some("([JI)[J") | Some("([FI)[F") | Some("([DI)[D")) => Some((true, super::util::arrays_copy_of)),
-        ("java/util/Arrays", "asList") if sig == Some("([Ljava/lang/Object;)Ljava/util/List;") => Some((true, super::util::arrays_as_list)),
+        ("java/util/Arrays", "copyOf") if matches!(sig, None | Some("([Ljava/lang/Object;I)[Ljava/lang/Object;") | Some("([ZI)[Z") | Some("([BI)[B") | Some("([CI)[C") | Some("([SI)[S") | Some("([II)[I") | Some("([JI)[J") | Some("([FI)[F") | Some("([DI)[D")) => Some((true, super::util::arrays_copy_of)),
+        ("java/util/Arrays", "asList") if sig.is_none() || sig == Some("([Ljava/lang/Object;)Ljava/util/List;") => Some((true, super::util::arrays_as_list)),
 
-        ("java/util/Collections", "newSetFromMap") if sig == Some("(Ljava/util/Map;)Ljava/util/Set;") => Some((true, super::util::new_set_from_map)),
+        ("java/util/Collections", "newSetFromMap") if sig.is_none() || sig == Some("(Ljava/util/Map;)Ljava/util/Set;") => Some((true, super::util::new_set_from_map)),
 
         ("java/lang/Object", crate::vm::METHOD_EQUALS) if matches!(sig, None | Some("(Ljava/lang/Object;)Z")) => Some((false, super::lang::object_equals)),
 
@@ -185,47 +190,47 @@ pub fn registered_body(clean_class: &str, method_name: &str, sig: Option<&str>, 
 
         ("java/lang/Object", crate::vm::METHOD_HASH_CODE) | ("java/lang/Class", crate::vm::METHOD_HASH_CODE) if matches!(sig, None | Some("()I")) => Some((false, super::lang::object_hash_code)),
 
-        ("java/util/AbstractMap$SimpleEntry", "getKey") | ("java/util/AbstractMap$SimpleImmutableEntry", "getKey") if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::entry_get_key)),
-        ("java/util/AbstractMap$SimpleEntry", "getValue") | ("java/util/AbstractMap$SimpleImmutableEntry", "getValue") if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::entry_get_value)),
+        ("java/util/AbstractMap$SimpleEntry", "getKey") | ("java/util/AbstractMap$SimpleImmutableEntry", "getKey") if sig.is_none() || sig == Some("()Ljava/lang/Object;") => Some((false, super::util::entry_get_key)),
+        ("java/util/AbstractMap$SimpleEntry", "getValue") | ("java/util/AbstractMap$SimpleImmutableEntry", "getValue") if sig.is_none() || sig == Some("()Ljava/lang/Object;") => Some((false, super::util::entry_get_value)),
 
         ("java/util/ArrayDeque", "<init>") if matches!(sig, Some("()V") | Some("(I)V")) => Some((false, super::util::list_init)),
 
-        ("java/util/IdentityHashMap", crate::vm::METHOD_GET) if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_get_raw)),
-        ("java/util/IdentityHashMap", crate::vm::METHOD_REMOVE) | ("java/util/HashMap", crate::vm::METHOD_REMOVE) | ("java/util/LinkedHashMap", crate::vm::METHOD_REMOVE) | ("java/util/WeakHashMap", crate::vm::METHOD_REMOVE) | ("java/util/Hashtable", crate::vm::METHOD_REMOVE) | ("java/util/TreeMap", crate::vm::METHOD_REMOVE) | ("java/util/concurrent/ConcurrentHashMap", crate::vm::METHOD_REMOVE) if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_remove)),
+        ("java/util/IdentityHashMap", crate::vm::METHOD_GET) if sig.is_none() || sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_get_raw)),
+        ("java/util/IdentityHashMap", crate::vm::METHOD_REMOVE) | ("java/util/HashMap", crate::vm::METHOD_REMOVE) | ("java/util/LinkedHashMap", crate::vm::METHOD_REMOVE) | ("java/util/WeakHashMap", crate::vm::METHOD_REMOVE) | ("java/util/Hashtable", crate::vm::METHOD_REMOVE) | ("java/util/TreeMap", crate::vm::METHOD_REMOVE) | ("java/util/concurrent/ConcurrentHashMap", crate::vm::METHOD_REMOVE) if sig.is_none() || sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_remove)),
 
         ("java/util/AbstractCollection", "<init>") | ("java/util/AbstractMap", "<init>") | ("java/util/AbstractList", "<init>") | ("java/util/AbstractSet", "<init>") if sig == Some("()V") => Some((false, super::util::noop_init)),
 
-        ("java/util/Collections", "emptyList") if sig == Some("()Ljava/util/List;") => Some((true, super::util::empty_list)),
-        ("java/util/Collections", "emptySet") if sig == Some("()Ljava/util/Set;") => Some((true, super::util::empty_set)),
-        ("java/util/Collections", "emptyMap") if sig == Some("()Ljava/util/Map;") => Some((true, super::util::empty_map)),
+        ("java/util/Collections", "emptyList") if sig.is_none() || sig == Some("()Ljava/util/List;") => Some((true, super::util::empty_list)),
+        ("java/util/Collections", "emptySet") if sig.is_none() || sig == Some("()Ljava/util/Set;") => Some((true, super::util::empty_set)),
+        ("java/util/Collections", "emptyMap") if sig.is_none() || sig == Some("()Ljava/util/Map;") => Some((true, super::util::empty_map)),
 
         ("java/util/BitSet", "<init>") if matches!(sig, Some("()V") | Some("(I)V")) => Some((false, super::util::bit_set_init)),
 
-        ("java/util/LinkedHashSet", crate::vm::METHOD_ADD) if sig == Some("(Ljava/lang/Object;)Z") => Some((false, super::util::hash_set_add)),
+        ("java/util/LinkedHashSet", crate::vm::METHOD_ADD) if sig.is_none() || sig == Some("(Ljava/lang/Object;)Z") => Some((false, super::util::hash_set_add)),
 
-        ("java/util/ArrayList", crate::vm::METHOD_CLEAR) | ("java/util/LinkedList", crate::vm::METHOD_CLEAR) | ("java/util/ArrayDeque", crate::vm::METHOD_CLEAR) if sig == Some("()V") => Some((false, super::util::list_clear)),
+        ("java/util/ArrayList", crate::vm::METHOD_CLEAR) | ("java/util/LinkedList", crate::vm::METHOD_CLEAR) | ("java/util/ArrayDeque", crate::vm::METHOD_CLEAR) if sig.is_none() || sig == Some("()V") => Some((false, super::util::list_clear)),
 
-        ("java/util/ArrayDeque", "removeFirst") | ("java/util/LinkedList", "removeFirst") if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::list_remove_first)),
+        ("java/util/ArrayDeque", "removeFirst") | ("java/util/LinkedList", "removeFirst") if sig.is_none() || sig == Some("()Ljava/lang/Object;") => Some((false, super::util::list_remove_first)),
 
         ("java/util/LinkedHashSet", "<init>") | ("java/util/HashSet", "<init>") if matches!(sig, Some("()V") | Some("(I)V") | Some("(IF)V")) => Some((false, super::util::set_init)),
 
-        ("java/util/Iterator", crate::vm::METHOD_HAS_NEXT) | ("java/util/ListIterator", crate::vm::METHOD_HAS_NEXT) if sig == Some("()Z") => Some((false, super::util::iterator_has_next)),
-        ("java/util/Iterator", crate::vm::METHOD_NEXT) | ("java/util/ListIterator", crate::vm::METHOD_NEXT) if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::iterator_next)),
-        ("java/util/Iterator", "hasPrevious") | ("java/util/ListIterator", "hasPrevious") if sig == Some("()Z") => Some((false, super::util::iterator_has_previous)),
-        ("java/util/Iterator", "previous") | ("java/util/ListIterator", "previous") if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::iterator_previous)),
-        ("java/util/Iterator", "previousIndex") | ("java/util/ListIterator", "previousIndex") if sig == Some("()I") => Some((false, super::util::iterator_previous_index)),
-        ("java/util/Iterator", "nextIndex") | ("java/util/ListIterator", "nextIndex") if sig == Some("()I") => Some((false, super::util::iterator_next_index)),
+        ("java/util/Iterator", crate::vm::METHOD_HAS_NEXT) | ("java/util/ListIterator", crate::vm::METHOD_HAS_NEXT) if sig.is_none() || sig == Some("()Z") => Some((false, super::util::iterator_has_next)),
+        ("java/util/Iterator", crate::vm::METHOD_NEXT) | ("java/util/ListIterator", crate::vm::METHOD_NEXT) if sig.is_none() || sig == Some("()Ljava/lang/Object;") => Some((false, super::util::iterator_next)),
+        ("java/util/Iterator", "hasPrevious") | ("java/util/ListIterator", "hasPrevious") if sig.is_none() || sig == Some("()Z") => Some((false, super::util::iterator_has_previous)),
+        ("java/util/Iterator", "previous") | ("java/util/ListIterator", "previous") if sig.is_none() || sig == Some("()Ljava/lang/Object;") => Some((false, super::util::iterator_previous)),
+        ("java/util/Iterator", "previousIndex") | ("java/util/ListIterator", "previousIndex") if sig.is_none() || sig == Some("()I") => Some((false, super::util::iterator_previous_index)),
+        ("java/util/Iterator", "nextIndex") | ("java/util/ListIterator", "nextIndex") if sig.is_none() || sig == Some("()I") => Some((false, super::util::iterator_next_index)),
 
-        ("java/util/ArrayList", crate::vm::METHOD_ITERATOR) | ("java/util/LinkedList", crate::vm::METHOD_ITERATOR) | ("java/util/HashSet", crate::vm::METHOD_ITERATOR) | ("java/util/LinkedHashSet", crate::vm::METHOD_ITERATOR) | ("java/util/TreeSet", crate::vm::METHOD_ITERATOR) | ("java/util/Collections$UnmodifiableList", crate::vm::METHOD_ITERATOR) if sig == Some("()Ljava/util/Iterator;") => Some((false, super::util::collection_iterator)),
+        ("java/util/ArrayList", crate::vm::METHOD_ITERATOR) | ("java/util/LinkedList", crate::vm::METHOD_ITERATOR) | ("java/util/HashSet", crate::vm::METHOD_ITERATOR) | ("java/util/LinkedHashSet", crate::vm::METHOD_ITERATOR) | ("java/util/TreeSet", crate::vm::METHOD_ITERATOR) | ("java/util/Collections$UnmodifiableList", crate::vm::METHOD_ITERATOR) if sig.is_none() || sig == Some("()Ljava/util/Iterator;") => Some((false, super::util::collection_iterator)),
 
-        ("java/util/IdentityHashMap", crate::vm::METHOD_PUT) if sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_put)),
-        ("java/util/HashMap", "putIfAbsent") | ("java/util/LinkedHashMap", "putIfAbsent") | ("java/util/WeakHashMap", "putIfAbsent") | ("java/util/TreeMap", "putIfAbsent") | ("java/util/IdentityHashMap", "putIfAbsent") | ("java/util/concurrent/ConcurrentHashMap", "putIfAbsent") if sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_put_if_absent)),
-        ("java/util/HashMap", "computeIfAbsent") | ("java/util/LinkedHashMap", "computeIfAbsent") | ("java/util/WeakHashMap", "computeIfAbsent") | ("java/util/TreeMap", "computeIfAbsent") | ("java/util/IdentityHashMap", "computeIfAbsent") | ("java/util/concurrent/ConcurrentHashMap", "computeIfAbsent") if sig == Some("(Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;") => Some((false, super::util::map_compute_if_absent)),
-        ("java/util/ArrayList", "listIterator") | ("java/util/LinkedList", "listIterator") if sig == Some("()Ljava/util/ListIterator;") || sig == Some("(I)Ljava/util/ListIterator;") => Some((false, super::util::collection_iterator)),
+        ("java/util/IdentityHashMap", crate::vm::METHOD_PUT) if sig.is_none() || sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_put)),
+        ("java/util/HashMap", "putIfAbsent") | ("java/util/LinkedHashMap", "putIfAbsent") | ("java/util/WeakHashMap", "putIfAbsent") | ("java/util/TreeMap", "putIfAbsent") | ("java/util/IdentityHashMap", "putIfAbsent") | ("java/util/concurrent/ConcurrentHashMap", "putIfAbsent") if sig.is_none() || sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_put_if_absent)),
+        ("java/util/HashMap", "computeIfAbsent") | ("java/util/LinkedHashMap", "computeIfAbsent") | ("java/util/WeakHashMap", "computeIfAbsent") | ("java/util/TreeMap", "computeIfAbsent") | ("java/util/IdentityHashMap", "computeIfAbsent") | ("java/util/concurrent/ConcurrentHashMap", "computeIfAbsent") if sig.is_none() || sig == Some("(Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;") => Some((false, super::util::map_compute_if_absent)),
+        ("java/util/ArrayList", "listIterator") | ("java/util/LinkedList", "listIterator") if sig.is_none() || sig == Some("()Ljava/util/ListIterator;") || sig == Some("(I)Ljava/util/ListIterator;") => Some((false, super::util::collection_iterator)),
 
-        ("java/util/LinkedList", crate::vm::METHOD_SIZE) | ("java/util/ArrayDeque", crate::vm::METHOD_SIZE) if sig == Some("()I") => Some((false, super::util::array_list_size)),
-        ("java/util/LinkedList", crate::vm::METHOD_IS_EMPTY) | ("java/util/ArrayDeque", crate::vm::METHOD_IS_EMPTY) if sig == Some("()Z") => Some((false, super::util::array_list_is_empty)),
-        ("java/util/LinkedList", crate::vm::METHOD_GET) if sig == Some("(I)Ljava/lang/Object;") => Some((false, super::util::array_list_get)),
+        ("java/util/LinkedList", crate::vm::METHOD_SIZE) | ("java/util/ArrayDeque", crate::vm::METHOD_SIZE) if sig.is_none() || sig == Some("()I") => Some((false, super::util::array_list_size)),
+        ("java/util/LinkedList", crate::vm::METHOD_IS_EMPTY) | ("java/util/ArrayDeque", crate::vm::METHOD_IS_EMPTY) if sig.is_none() || sig == Some("()Z") => Some((false, super::util::array_list_is_empty)),
+        ("java/util/LinkedList", crate::vm::METHOD_GET) if sig.is_none() || sig == Some("(I)Ljava/lang/Object;") => Some((false, super::util::array_list_get)),
 
         ("java/lang/Integer", crate::vm::METHOD_VALUE_OF) if sig == Some("(I)Ljava/lang/Integer;") => Some((true, super::lang::primitives::integer_value_of)),
         ("java/lang/Integer", crate::vm::METHOD_COMPARE_TO) if sig == Some("(Ljava/lang/Integer;)I") => Some((false, super::lang::primitives::integer_compare_to)),
@@ -254,16 +259,16 @@ pub fn registered_body(clean_class: &str, method_name: &str, sig: Option<&str>, 
 
         ("java/util/BitSet", crate::vm::METHOD_GET) if sig == Some("(I)Z") => Some((false, super::util::bit_set_get)),
 
-        ("java/util/List", crate::vm::METHOD_FOR_EACH) | ("java/util/ArrayList", crate::vm::METHOD_FOR_EACH) | ("java/util/Set", crate::vm::METHOD_FOR_EACH) | ("java/util/Collection", crate::vm::METHOD_FOR_EACH) | ("java/util/AbstractCollection", crate::vm::METHOD_FOR_EACH) | ("java/util/AbstractList", crate::vm::METHOD_FOR_EACH) | ("java/util/AbstractSet", crate::vm::METHOD_FOR_EACH) | ("java/lang/Iterable", crate::vm::METHOD_FOR_EACH) | ("java/util/ArrayDeque", crate::vm::METHOD_FOR_EACH) | ("java/util/LinkedList", crate::vm::METHOD_FOR_EACH) | ("java/util/Deque", crate::vm::METHOD_FOR_EACH) | ("java/util/Queue", crate::vm::METHOD_FOR_EACH) if sig == Some("(Ljava/util/function/Consumer;)V") => Some((false, super::util::collection_for_each)),
-        ("java/util/List", "sort") | ("java/util/ArrayList", "sort") | ("java/util/AbstractList", "sort") | ("java/util/LinkedList", "sort") | ("java/util/Vector", "sort") if sig == Some("(Ljava/util/Comparator;)V") => Some((false, super::util::list_sort)),
-        ("java/util/function/Function$AndThen", "apply") if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::function_and_then_apply)),
-        ("java/util/function/Function$Identity", "apply") if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::function_identity_apply)),
+        ("java/util/List", crate::vm::METHOD_FOR_EACH) | ("java/util/ArrayList", crate::vm::METHOD_FOR_EACH) | ("java/util/Set", crate::vm::METHOD_FOR_EACH) | ("java/util/Collection", crate::vm::METHOD_FOR_EACH) | ("java/util/AbstractCollection", crate::vm::METHOD_FOR_EACH) | ("java/util/AbstractList", crate::vm::METHOD_FOR_EACH) | ("java/util/AbstractSet", crate::vm::METHOD_FOR_EACH) | ("java/lang/Iterable", crate::vm::METHOD_FOR_EACH) | ("java/util/ArrayDeque", crate::vm::METHOD_FOR_EACH) | ("java/util/LinkedList", crate::vm::METHOD_FOR_EACH) | ("java/util/Deque", crate::vm::METHOD_FOR_EACH) | ("java/util/Queue", crate::vm::METHOD_FOR_EACH) if sig.is_none() || sig == Some("(Ljava/util/function/Consumer;)V") => Some((false, super::util::collection_for_each)),
+        ("java/util/List", "sort") | ("java/util/ArrayList", "sort") | ("java/util/AbstractList", "sort") | ("java/util/LinkedList", "sort") | ("java/util/Vector", "sort") if sig.is_none() || sig == Some("(Ljava/util/Comparator;)V") => Some((false, super::util::list_sort)),
+        ("java/util/function/Function$AndThen", "apply") if sig.is_none() || sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::function_and_then_apply)),
+        ("java/util/function/Function$Identity", "apply") if sig.is_none() || sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::function_identity_apply)),
 
-        ("java/util/Collections", "unmodifiableList") if sig == Some("(Ljava/util/List;)Ljava/util/List;") => Some((true, super::util::unmodifiable_list)),
+        ("java/util/Collections", "unmodifiableList") if sig.is_none() || sig == Some("(Ljava/util/List;)Ljava/util/List;") => Some((true, super::util::unmodifiable_list)),
 
-        ("java/util/Collections$UnmodifiableList", crate::vm::METHOD_SIZE) if sig == Some("()I") => Some((false, super::util::unmodifiable_list_size)),
-        ("java/util/Collections$UnmodifiableList", crate::vm::METHOD_IS_EMPTY) if sig == Some("()Z") => Some((false, super::util::unmodifiable_list_is_empty)),
-        ("java/util/Collections$UnmodifiableList", crate::vm::METHOD_GET) if sig == Some("(I)Ljava/lang/Object;") => Some((false, super::util::unmodifiable_list_get)),
+        ("java/util/Collections$UnmodifiableList", crate::vm::METHOD_SIZE) if sig.is_none() || sig == Some("()I") => Some((false, super::util::unmodifiable_list_size)),
+        ("java/util/Collections$UnmodifiableList", crate::vm::METHOD_IS_EMPTY) if sig.is_none() || sig == Some("()Z") => Some((false, super::util::unmodifiable_list_is_empty)),
+        ("java/util/Collections$UnmodifiableList", crate::vm::METHOD_GET) if sig.is_none() || sig == Some("(I)Ljava/lang/Object;") => Some((false, super::util::unmodifiable_list_get)),
         ("java/lang/Double", "isNaN") if sig == Some("(D)Z") => Some((true, super::lang::primitives::double_is_nan)),
         ("java/lang/Double", "isInfinite") if sig == Some("(D)Z") => Some((true, super::lang::primitives::double_is_infinite)),
         ("java/lang/Float", "isNaN") if sig == Some("(F)Z") => Some((true, super::lang::primitives::float_is_nan)),
@@ -284,16 +289,16 @@ pub fn registered_body(clean_class: &str, method_name: &str, sig: Option<&str>, 
         ("java/util/BitSet", "set") if matches!(sig, Some("(I)V") | Some("(IZ)V")) => Some((false, super::util::bit_set_set)),
         ("java/util/BitSet", "set") if sig == Some("(II)V") => Some((false, super::util::bit_set_set_range)),
 
-        ("java/util/Collection", crate::vm::METHOD_SIZE) | ("java/util/Set", crate::vm::METHOD_SIZE) | ("java/util/List", crate::vm::METHOD_SIZE) | ("java/util/Map", crate::vm::METHOD_SIZE) | ("java/util/Queue", crate::vm::METHOD_SIZE) | ("java/util/Deque", crate::vm::METHOD_SIZE) if sig == Some("()I") => Some((false, super::util::collection_size)),
-        ("java/util/Collection", crate::vm::METHOD_IS_EMPTY) | ("java/util/Set", crate::vm::METHOD_IS_EMPTY) | ("java/util/List", crate::vm::METHOD_IS_EMPTY) | ("java/util/Map", crate::vm::METHOD_IS_EMPTY) | ("java/util/Queue", crate::vm::METHOD_IS_EMPTY) | ("java/util/Deque", crate::vm::METHOD_IS_EMPTY) if sig == Some("()Z") => Some((false, super::util::collection_is_empty)),
+        ("java/util/Collection", crate::vm::METHOD_SIZE) | ("java/util/Set", crate::vm::METHOD_SIZE) | ("java/util/List", crate::vm::METHOD_SIZE) | ("java/util/Map", crate::vm::METHOD_SIZE) | ("java/util/Queue", crate::vm::METHOD_SIZE) | ("java/util/Deque", crate::vm::METHOD_SIZE) if sig.is_none() || sig == Some("()I") => Some((false, super::util::collection_size)),
+        ("java/util/Collection", crate::vm::METHOD_IS_EMPTY) | ("java/util/Set", crate::vm::METHOD_IS_EMPTY) | ("java/util/List", crate::vm::METHOD_IS_EMPTY) | ("java/util/Map", crate::vm::METHOD_IS_EMPTY) | ("java/util/Queue", crate::vm::METHOD_IS_EMPTY) | ("java/util/Deque", crate::vm::METHOD_IS_EMPTY) if sig.is_none() || sig == Some("()Z") => Some((false, super::util::collection_is_empty)),
 
-        ("java/util/ArrayDeque", "poll") | ("java/util/ArrayDeque", "pollFirst") | ("java/util/LinkedList", "poll") | ("java/util/LinkedList", "pollFirst") if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::deque_poll_first)),
-        ("java/util/ArrayDeque", "pollLast") | ("java/util/LinkedList", "pollLast") if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::deque_poll_last)),
-        ("java/util/ArrayDeque", "peek") | ("java/util/ArrayDeque", "peekFirst") | ("java/util/LinkedList", "peek") | ("java/util/LinkedList", "peekFirst") if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::deque_peek_first)),
-        ("java/util/ArrayDeque", "peekLast") | ("java/util/LinkedList", "peekLast") if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::deque_peek_last)),
+        ("java/util/ArrayDeque", "poll") | ("java/util/ArrayDeque", "pollFirst") | ("java/util/LinkedList", "poll") | ("java/util/LinkedList", "pollFirst") if sig.is_none() || sig == Some("()Ljava/lang/Object;") => Some((false, super::util::deque_poll_first)),
+        ("java/util/ArrayDeque", "pollLast") | ("java/util/LinkedList", "pollLast") if sig.is_none() || sig == Some("()Ljava/lang/Object;") => Some((false, super::util::deque_poll_last)),
+        ("java/util/ArrayDeque", "peek") | ("java/util/ArrayDeque", "peekFirst") | ("java/util/LinkedList", "peek") | ("java/util/LinkedList", "peekFirst") if sig.is_none() || sig == Some("()Ljava/lang/Object;") => Some((false, super::util::deque_peek_first)),
+        ("java/util/ArrayDeque", "peekLast") | ("java/util/LinkedList", "peekLast") if sig.is_none() || sig == Some("()Ljava/lang/Object;") => Some((false, super::util::deque_peek_last)),
 
-        ("java/util/TreeSet", crate::vm::METHOD_ADD) | ("java/util/concurrent/ConcurrentSkipListSet", crate::vm::METHOD_ADD) if sig == Some("(Ljava/lang/Object;)Z") => Some((false, super::util::hash_set_add)),
-        ("java/util/IdentityHashMap", "getOrDefault") if sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_get_or_default)),
+        ("java/util/TreeSet", crate::vm::METHOD_ADD) | ("java/util/concurrent/ConcurrentSkipListSet", crate::vm::METHOD_ADD) if sig.is_none() || sig == Some("(Ljava/lang/Object;)Z") => Some((false, super::util::hash_set_add)),
+        ("java/util/IdentityHashMap", "getOrDefault") if sig.is_none() || sig == Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::map_get_or_default)),
 
         ("java/nio/Buffer", "remaining") | ("java/nio/ByteBuffer", "remaining") | ("java/nio/ShortBuffer", "remaining") | ("java/nio/IntBuffer", "remaining") if sig == Some("()I") => Some((false, super::nio::buffer_remaining)),
         ("java/nio/Buffer", "hasRemaining") | ("java/nio/ByteBuffer", "hasRemaining") | ("java/nio/ShortBuffer", "hasRemaining") | ("java/nio/IntBuffer", "hasRemaining") if sig == Some("()Z") => Some((false, super::nio::buffer_has_remaining)),
@@ -315,13 +320,13 @@ pub fn registered_body(clean_class: &str, method_name: &str, sig: Option<&str>, 
         ("java/lang/Integer", "numberOfTrailingZeros") if sig == Some("(I)I") => Some((true, super::lang::primitives::integer_number_of_trailing_zeros)),
         ("java/lang/Integer", "bitCount") if sig == Some("(I)I") => Some((true, super::lang::primitives::integer_bit_count)),
         ("java/lang/Integer", "highestOneBit") if sig == Some("(I)I") => Some((true, super::lang::primitives::integer_highest_one_bit)),
-        ("java/util/IdentityHashMap", "containsKey") | ("java/util/concurrent/ConcurrentHashMap", "containsKey") if sig == Some("(Ljava/lang/Object;)Z") => Some((false, super::util::hash_map_contains_key)),
-        ("java/util/LinkedList", "getFirst") | ("java/util/ArrayDeque", "getFirst") if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::deque_peek_first)),
-        ("java/util/LinkedList", "getLast") | ("java/util/ArrayDeque", "getLast") if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::deque_peek_last)),
+        ("java/util/IdentityHashMap", "containsKey") | ("java/util/concurrent/ConcurrentHashMap", "containsKey") if sig.is_none() || sig == Some("(Ljava/lang/Object;)Z") => Some((false, super::util::hash_map_contains_key)),
+        ("java/util/LinkedList", "getFirst") | ("java/util/ArrayDeque", "getFirst") if sig.is_none() || sig == Some("()Ljava/lang/Object;") => Some((false, super::util::deque_peek_first)),
+        ("java/util/LinkedList", "getLast") | ("java/util/ArrayDeque", "getLast") if sig.is_none() || sig == Some("()Ljava/lang/Object;") => Some((false, super::util::deque_peek_last)),
         ("java/util/LinkedList", crate::vm::METHOD_REMOVE) if sig == Some("()Ljava/lang/Object;") => Some((false, super::util::list_remove_first)),
         ("java/util/TreeSet", "<init>") | ("java/util/concurrent/ConcurrentSkipListSet", "<init>") if sig == Some("()V") => Some((false, super::util::set_init)),
-        ("java/util/EnumSet", crate::vm::METHOD_SIZE) | ("java/util/concurrent/ConcurrentSkipListSet", crate::vm::METHOD_SIZE) if sig == Some("()I") => Some((false, super::util::collection_size)),
-        ("java/util/EnumSet", crate::vm::METHOD_IS_EMPTY) | ("java/util/concurrent/ConcurrentSkipListSet", crate::vm::METHOD_IS_EMPTY) if sig == Some("()Z") => Some((false, super::util::collection_is_empty)),
+        ("java/util/EnumSet", crate::vm::METHOD_SIZE) | ("java/util/concurrent/ConcurrentSkipListSet", crate::vm::METHOD_SIZE) if sig.is_none() || sig == Some("()I") => Some((false, super::util::collection_size)),
+        ("java/util/EnumSet", crate::vm::METHOD_IS_EMPTY) | ("java/util/concurrent/ConcurrentSkipListSet", crate::vm::METHOD_IS_EMPTY) if sig.is_none() || sig == Some("()Z") => Some((false, super::util::collection_is_empty)),
 
         (c, "getClass") if sig == Some("()Ljava/lang/Class;") && !c.starts_with("java/util/stream/") && !c.starts_with("java/security/") && !c.starts_with("java/util/zip/") => Some((false, super::lang::object_get_class)),
 

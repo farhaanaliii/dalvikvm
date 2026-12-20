@@ -194,6 +194,17 @@ fn registered_bodies_are_sig_gated() {
     assert!(registered_body("java/lang/String", "length", Some("()I"), Some(true)).is_none());
     assert!(registered_body("java/lang/Math", "noSuchMethod", None, None).is_none());
     assert!(registered_body("com/example/Main", "max", Some("(II)I"), Some(true)).is_none());
+
+    // Sig-None is the internal contract: unambiguous util identities
+    // resolve to their one body, overload-ambiguous ones do not.
+    assert!(registered_body("java/util/ArrayList", "size", None, Some(false)).is_some());
+    assert!(registered_body("java/util/Iterator", "hasNext", None, Some(false)).is_some());
+    assert!(registered_body("java/util/HashMap", "put", None, Some(false)).is_some());
+    assert!(registered_body("java/util/ArrayList", "add", None, Some(false)).is_none());
+    assert!(registered_body("java/util/LinkedList", "remove", None, Some(false)).is_none());
+    assert!(registered_body("java/util/BitSet", "set", None, Some(false)).is_none());
+    assert!(registered_body("java/util/Objects", "requireNonNull", None, Some(true)).is_none());
+    assert!(registered_body("java/util/HashMap", "<init>", None, Some(false)).is_none());
 }
 
 #[test]
