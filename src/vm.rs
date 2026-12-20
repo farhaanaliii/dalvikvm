@@ -2515,9 +2515,33 @@ impl Heap {
     }
 
     fn string_meta_value(s: &str) -> (u32, i32, bool, bool) {
-        let ascii = s.is_ascii();
-        let len = if ascii { s.len() as u32 } else { s.encode_utf16().count() as u32 };
-        (len, java_string_hash(s), ascii, true)
+        let bytes = s.as_bytes();
+        let mut or_acc = 0u8;
+        let mut hash = 0i32;
+        let mut chunks = bytes.chunks_exact(4);
+
+        for chunk in &mut chunks {
+            or_acc |= chunk[0] | chunk[1] | chunk[2] | chunk[3];
+            hash = hash.wrapping_mul(923521).wrapping_add((chunk[0] as i32).wrapping_mul(29791)).wrapping_add((chunk[1] as i32).wrapping_mul(961)).wrapping_add((chunk[2] as i32).wrapping_mul(31)).wrapping_add(chunk[3] as i32);
+        }
+
+        for &byte in chunks.remainder() {
+            or_acc |= byte;
+            hash = hash.wrapping_mul(31).wrapping_add(byte as i32);
+        }
+
+        if or_acc < 128 {
+            return (bytes.len() as u32, hash, true, true);
+        }
+
+        let mut len = 0u32;
+        let mut hash = 0i32;
+        for unit in s.encode_utf16() {
+            len += 1;
+            hash = hash.wrapping_mul(31).wrapping_add(unit as i32);
+        }
+
+        (len, hash, false, true)
     }
 
     // Packed per heap slot: hash in the high word, then length in
