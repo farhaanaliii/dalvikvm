@@ -1212,6 +1212,12 @@ impl InstanceFields {
     pub fn iterator_state(&self) -> (Option<u32>, u32, u32, bool) {
         if let Some(layout) = self.layout {
             if std::ptr::eq(layout, Self::iterator_layout()) {
+                if let DeclaredSlots::Inline { buf, len } = &self.declared {
+                    if *len >= 5 {
+                        let delegate = buf[3];
+                        return (if delegate == 0 { None } else { Some(delegate) }, buf[0], buf[1], buf[4] & 2 != 0);
+                    }
+                }
                 let delegate = self.declared.get_slot(3).unwrap_or(0);
                 return (if delegate == 0 { None } else { Some(delegate) }, self.declared.get_slot(0).unwrap_or(0), self.declared.get_slot(1).unwrap_or(0), self.declared.get_slot(4).unwrap_or(0) & 2 != 0);
             }
@@ -1224,6 +1230,13 @@ impl InstanceFields {
     pub fn set_iterator_cursor(&mut self, cursor: u32, lastret: u32) {
         if let Some(layout) = self.layout {
             if std::ptr::eq(layout, Self::iterator_layout()) {
+                if let DeclaredSlots::Inline { buf, len } = &mut self.declared {
+                    if *len >= 3 {
+                        buf[1] = cursor;
+                        buf[2] = lastret;
+                        return;
+                    }
+                }
                 self.set_declared(1, cursor);
                 self.set_declared(2, lastret);
                 return;
@@ -2358,7 +2371,6 @@ impl Heap {
     }
 
     #[inline(always)]
-
     pub fn coll(&self, id: ObjectId) -> Option<&CollState> {
         match self.get(id) {
             Some(DalvikObject::Instance { fields, .. }) => fields.coll.as_deref(),
@@ -2404,12 +2416,19 @@ impl Heap {
         self.coll(id).map_or(false, |c| c.kind == CollKind::Set)
     }
 
+    #[inline(always)]
     pub fn coll_len(&self, id: ObjectId) -> Option<usize> {
         self.coll(id).map(|c| c.len())
     }
 
+    #[inline(always)]
     pub fn coll_get(&self, id: ObjectId, idx: usize) -> Option<u32> {
         self.coll(id).map(|c| c.elems.get(idx).copied().unwrap_or(0))
+    }
+
+    #[inline(always)]
+    pub fn coll_elem_at(&self, id: ObjectId, idx: usize) -> Option<u32> {
+        self.coll(id).and_then(|c| if idx < c.len() { Some(c.elems.get(idx).copied().unwrap_or(0)) } else { None })
     }
 
     pub fn coll_elems(&self, id: ObjectId) -> Option<Vec<u32>> {

@@ -11570,6 +11570,7 @@ pub fn enum_constants(vm: &mut Vm, class_id: u32) -> Result<Vec<u32>, String> {
 // Direct-dispatch bodies: the generic arm and the direct table
 // both call these, so there is one implementation per method.
 
+#[inline(always)]
 pub(crate) fn iterator_state(vm: &Vm, this_id: u32) -> Option<(Option<u32>, u32, u32, bool)> {
     match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => Some(fields.iterator_state()),
@@ -11618,7 +11619,7 @@ pub(crate) fn iterator_next<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b cr
         }
 
         let idx = cursor - 1;
-        let val = vm.heap.coll_get(target_id, idx as usize).unwrap_or(0);
+        let val = vm.heap.coll_elem_at(target_id, idx as usize).unwrap_or(0);
 
         if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
             fields.set_iterator_cursor(idx, idx);
@@ -11627,11 +11628,9 @@ pub(crate) fn iterator_next<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b cr
         return Ok(Some(val as u64));
     }
 
-    if cursor as usize >= vm.heap.coll_len(target_id).unwrap_or(0) {
+    let Some(val) = vm.heap.coll_elem_at(target_id, cursor as usize) else {
         return Err("java.util.NoSuchElementException".to_string());
-    }
-
-    let val = vm.heap.coll_get(target_id, cursor as usize).unwrap_or(0);
+    };
 
 
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
@@ -11668,8 +11667,7 @@ pub(crate) fn iterator_previous<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'
 
     let prev_idx = cursor - 1;
 
-    if (prev_idx as usize) < vm.heap.coll_len(target_id).unwrap_or(0) {
-        let val = vm.heap.coll_get(target_id, prev_idx as usize).unwrap_or(0);
+    if let Some(val) = vm.heap.coll_elem_at(target_id, prev_idx as usize) {
         if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
             fields.set_iterator_cursor(prev_idx, prev_idx);
         }
