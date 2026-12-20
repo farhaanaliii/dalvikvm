@@ -500,7 +500,7 @@ pub fn invoke_native_proven(vm: &mut Vm, target: &crate::vm::NativeTarget, args:
         return invoke_native(vm, target.class, target.method, target.shorty, target.sig, target.is_static, args);
     }
 
-    match (target.body)(vm, target.identity, args, if target.receiver_exact() { 1 << 32 } else { 0 }) {
+    match (target.body)(vm, target.identity, args, if target.no_dex_check() { 1 << 32 } else { 0 }) {
         Err(e) if e == UNIMPLEMENTED => native_fallthrough(vm, target.identity, args),
         res => res,
     }
@@ -513,7 +513,7 @@ pub fn invoke_native_target<const PROFILING: bool>(vm: &mut Vm, target: &crate::
         && (args.len() as u32 == target.expected_args() || (target.allow_short_args() && args.len() as u32 + 1 == target.expected_args()))
         && (target.is_static || target.receiver_class_id != 0)
     {
-        return match (target.body)(vm, target.identity, args, if target.receiver_exact() { 1 << 32 } else { 0 }) {
+        return match (target.body)(vm, target.identity, args, if target.no_dex_check() { 1 << 32 } else { 0 }) {
             Err(e) if e == UNIMPLEMENTED => native_fallthrough(vm, target.identity, args),
             res => res,
         };
@@ -527,17 +527,21 @@ pub fn invoke_native_target<const PROFILING: bool>(vm: &mut Vm, target: &crate::
     }
 
     let clean_class = common::clean_class_name(target.class);
-    let mut receiver_exact = false;
+    // Static and constructor exact bodies carry the baked proof;
+    // instance bodies recompute it from the actual receiver below.
+    let mut no_dex_check = target.no_dex_check() && (target.is_static || target.method == "<init>");
     if !target.is_static {
         let receiver_id = args.first().copied().unwrap_or(0);
         if receiver_id != 0 {
             if target.receiver_class_id != 0 {
                 // The callsite or callback guard already matched
                 // this receiver class id at resolution.
-                receiver_exact = target.receiver_exact();
+                no_dex_check = target.no_dex_check();
             } else {
                 let class_id = vm.heap.class_id(receiver_id);
-                receiver_exact = class_id != 0 && class_id == target.declaring_class_id;
+                if target.method != "<init>" {
+                    no_dex_check = class_id != 0 && class_id == target.declaring_class_id;
+                }
                 let cached = target.receiver_ok.load(std::sync::atomic::Ordering::Relaxed);
                 if class_id == 0 || cached != class_id as u64 {
                     if !receiver_belongs_to(vm, receiver_id, clean_class) {
@@ -557,7 +561,7 @@ pub fn invoke_native_target<const PROFILING: bool>(vm: &mut Vm, target: &crate::
         }
     }
 
-    invoke_native_body::<PROFILING>(vm, target.identity, args, target.body, receiver_exact, route_started)
+    invoke_native_body::<PROFILING>(vm, target.identity, args, target.body, no_dex_check, route_started)
 }
 
 #[inline(always)]
@@ -566,7 +570,7 @@ fn invoke_native_body<const PROFILING: bool>(
     identity: &NativeIdentity,
     args: &[u32],
     body: NativeBodyFn,
-    receiver_exact: bool,
+    no_dex_check: bool,
     route_started: Option<std::time::Instant>,
 ) -> Result<Option<u64>, String> {
     if PROFILING {
@@ -581,7 +585,7 @@ fn invoke_native_body<const PROFILING: bool>(
     }
 
     let body_started = route_started.map(|_| std::time::Instant::now());
-    let result = body(vm, identity, args, if receiver_exact { 1 << 32 } else { 0 });
+    let result = body(vm, identity, args, if no_dex_check { 1 << 32 } else { 0 });
     if let Some(body_started) = body_started {
         vm.profiler.native_body_ns += body_started.elapsed().as_nanos() as u64;
     }
