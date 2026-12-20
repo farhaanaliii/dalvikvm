@@ -1039,7 +1039,7 @@ fn resolve_view(vm: &Vm, id: u32) -> u32 {
 fn is_unmodifiable(vm: &Vm, id: u32) -> bool {
     match vm.heap.get(id) {
         Some(DalvikObject::Instance { class_name, fields, .. }) => {
-            class_name.contains("$Unmodifiable") || fields.view_unmodifiable()
+            fields.view_unmodifiable() || (class_name.contains('$') && class_name.contains("$Unmodifiable"))
         }
         _ => false,
     }
@@ -1053,7 +1053,9 @@ fn is_empty_collection(vm: &Vm, id: u32) -> bool {
 }
 
 fn check_modifiable(ctx: &NativeCall) -> Option<String> {
-    if is_unmodifiable(ctx.vm, ctx.raw_this()) || is_unmodifiable(ctx.vm, ctx.this()) {
+    let raw_id = ctx.raw_this();
+    let this_id = ctx.this();
+    if is_unmodifiable(ctx.vm, raw_id) || (this_id != raw_id && is_unmodifiable(ctx.vm, this_id)) {
         return Some("java.lang.UnsupportedOperationException".to_string());
     }
 
@@ -1061,11 +1063,13 @@ fn check_modifiable(ctx: &NativeCall) -> Option<String> {
 }
 
 fn sync_collection_receiver(vm: &mut Vm, raw_id: u32) {
-    // View and keyset state lives in extra fields; a receiver with
-    // none cannot need sync. One heap read decides the hot case.
+    // Keyset and map-view state lives in extra fields; both sync
+    // branches below require them, so a receiver with none cannot
+    // need sync. One heap read decides the hot case.
     match vm.heap.get(raw_id) {
-        Some(DalvikObject::Instance { fields, .. }) if fields.extra.is_empty() && fields.view_target().is_none() => return,
-        _ => {}
+        Some(DalvikObject::Instance { fields, .. }) if fields.extra.is_empty() => return,
+        Some(DalvikObject::Instance { .. }) => {}
+        _ => return,
     }
 
     match keyset_backing_map(vm, raw_id) {
@@ -11743,7 +11747,7 @@ pub(crate) fn collection_iterator<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: 
     }
 
     let unmodifiable = match vm.heap.get(raw_id) {
-        Some(DalvikObject::Instance { class_name, fields, .. }) => fields.view_unmodifiable() || class_name.contains("$Unmodifiable"),
+        Some(DalvikObject::Instance { class_name, fields, .. }) => fields.view_unmodifiable() || (class_name.contains('$') && class_name.contains("$Unmodifiable")),
         _ => false,
     };
 
@@ -12086,7 +12090,7 @@ pub(crate) fn map_put<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::na
 
     }
     let this_id = resolve_view_id(vm, raw_id);
-    if is_unmodifiable(vm, raw_id) || is_unmodifiable(vm, this_id) {
+    if is_unmodifiable(vm, raw_id) || (this_id != raw_id && is_unmodifiable(vm, this_id)) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
@@ -12172,7 +12176,7 @@ pub(crate) fn hash_set_add<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crat
     }
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
-    if is_unmodifiable(vm, raw_id) || is_unmodifiable(vm, this_id) {
+    if is_unmodifiable(vm, raw_id) || (this_id != raw_id && is_unmodifiable(vm, this_id)) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
@@ -12216,7 +12220,7 @@ pub(crate) fn hash_set_remove<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b c
 
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
-    if is_unmodifiable(vm, raw_id) || is_unmodifiable(vm, this_id) {
+    if is_unmodifiable(vm, raw_id) || (this_id != raw_id && is_unmodifiable(vm, this_id)) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
@@ -12250,7 +12254,7 @@ pub(crate) fn array_list_add<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b cr
     }
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
-    if is_unmodifiable(vm, raw_id) || is_unmodifiable(vm, this_id) {
+    if is_unmodifiable(vm, raw_id) || (this_id != raw_id && is_unmodifiable(vm, this_id)) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
@@ -12277,7 +12281,7 @@ pub(crate) fn list_add<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::n
     }
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
-    if is_unmodifiable(vm, raw_id) || is_unmodifiable(vm, this_id) {
+    if is_unmodifiable(vm, raw_id) || (this_id != raw_id && is_unmodifiable(vm, this_id)) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
@@ -12549,7 +12553,7 @@ pub(crate) fn map_remove<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate:
 
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
-    if is_unmodifiable(vm, raw_id) || is_unmodifiable(vm, this_id) {
+    if is_unmodifiable(vm, raw_id) || (this_id != raw_id && is_unmodifiable(vm, this_id)) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
@@ -12634,7 +12638,7 @@ pub(crate) fn list_clear<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate:
 
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
-    if is_unmodifiable(vm, raw_id) || is_unmodifiable(vm, this_id) {
+    if is_unmodifiable(vm, raw_id) || (this_id != raw_id && is_unmodifiable(vm, this_id)) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 

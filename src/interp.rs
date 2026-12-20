@@ -4029,6 +4029,8 @@ fn bake_native_expected(vm: &Vm, nat_class: &str, method: &str, shorty: &str, si
         }
     }
 
+    let declaring_class_id = crate::vm::intern_class_id(&format!("L{};", clean));
+
     crate::vm::NativeTarget {
         identity: Box::leak(Box::new(crate::native::NativeIdentity {
             class: crate::vm::intern_class_name(clean),
@@ -4036,13 +4038,13 @@ fn bake_native_expected(vm: &Vm, nat_class: &str, method: &str, shorty: &str, si
             shorty: crate::vm::intern_string(shorty),
             sig: sig.map(crate::vm::intern_string),
             is_static,
-            declaring_class_id: crate::vm::intern_class_id(&format!("L{};", clean)),
+            declaring_class_id,
             generation: vm.cache_tag,
         })),
         body,
         proof: (if expected_args == u32::MAX { crate::vm::PROOF_UNPROVEN } else { expected_args })
             | if exact_body { crate::vm::PROOF_EXACT_BODY } else { 0 }
-            | if receiver_class_id != 0 && receiver_class_id == crate::vm::intern_class_id(&format!("L{};", clean)) { crate::vm::PROOF_RECEIVER_EXACT } else { 0 }
+            | if receiver_class_id != 0 && receiver_class_id == declaring_class_id { crate::vm::PROOF_RECEIVER_EXACT } else { 0 }
             | if allow_short_args { crate::vm::PROOF_ALLOW_SHORT_ARGS } else { 0 },
         receiver_class_id,
         receiver_ok: std::sync::atomic::AtomicU64::new(0),
