@@ -2837,11 +2837,7 @@ pub(crate) fn object_init<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate
 
 }
 
-pub(crate) fn object_get_class<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn object_get_class<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     if this_id == 0 {
         return Err("java.lang.NullPointerException".to_string());
@@ -3122,11 +3118,7 @@ pub(crate) fn system_nano_time<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b 
 
 }
 
-pub(crate) fn system_arraycopy<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn system_arraycopy<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let src_id = args.first().copied().unwrap_or(0);
     let src_pos = args.get(1).copied().unwrap_or(0) as usize;
     let dst_id = args.get(2).copied().unwrap_or(0);
@@ -3138,11 +3130,7 @@ pub(crate) fn system_arraycopy<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b 
 
 }
 
-pub(crate) fn enum_compare_to<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn enum_compare_to<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a_id = args.first().copied().unwrap_or(0);
     let b_id = args.get(1).copied().unwrap_or(0);
     let a_ord = match vm.heap.get(a_id) {
@@ -3159,11 +3147,7 @@ pub(crate) fn enum_compare_to<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b c
 
 }
 
-pub(crate) fn enum_name<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn enum_name<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let name = match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0),
@@ -3174,11 +3158,7 @@ pub(crate) fn enum_name<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::
 
 }
 
-pub(crate) fn enum_ordinal<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn enum_ordinal<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let ord = match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_ORDINAL).copied().unwrap_or(0),

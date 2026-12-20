@@ -11803,11 +11803,7 @@ pub(crate) fn iterator_state(vm: &Vm, this_id: u32) -> Option<(Option<u32>, u32,
     }
 }
 
-pub(crate) fn iterator_has_next<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn iterator_has_next<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let Some((delegate, target_id, cursor, descending)) = iterator_state(vm, this_id) else {
         return Ok(Some(0));
@@ -11827,11 +11823,7 @@ pub(crate) fn iterator_has_next<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b
 
 }
 
-pub(crate) fn iterator_next<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn iterator_next<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let Some((delegate, target_id, cursor, descending)) = iterator_state(vm, this_id) else {
         return Err("java.util.NoSuchElementException".to_string());
@@ -11876,11 +11868,7 @@ pub(crate) fn iterator_next<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b cra
 
 }
 
-pub(crate) fn iterator_has_previous<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn iterator_has_previous<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
 
     let cursor = match vm.heap.get(this_id) {
@@ -11892,11 +11880,7 @@ pub(crate) fn iterator_has_previous<'a, 'b>(vm: &'a mut crate::vm::Vm, identity:
 
 }
 
-pub(crate) fn iterator_previous<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn iterator_previous<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
 
     let (_, target_id, cursor, _) = match vm.heap.get(this_id) {
@@ -11923,11 +11907,7 @@ pub(crate) fn iterator_previous<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b
 
 }
 
-pub(crate) fn iterator_previous_index<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn iterator_previous_index<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
 
     match vm.heap.get(this_id) {
@@ -11941,11 +11921,7 @@ pub(crate) fn iterator_previous_index<'a, 'b>(vm: &'a mut crate::vm::Vm, identit
 
 }
 
-pub(crate) fn iterator_next_index<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn iterator_next_index<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
 
     match vm.heap.get(this_id) {
@@ -11955,11 +11931,7 @@ pub(crate) fn iterator_next_index<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &
 
 }
 
-pub(crate) fn collection_iterator<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn collection_iterator<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let raw_id = args.first().copied().unwrap_or(0);
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
@@ -12018,11 +11990,7 @@ pub(crate) fn collection_iterator<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &
 
 }
 
-pub(crate) fn collection_for_each<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-    let vm = &mut *call.vm;
-    let args = call.args;
+pub(crate) fn collection_for_each<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let raw_id = args.first().copied().unwrap_or(0);
     let consumer_id = args.get(1).copied().unwrap_or(0);
     if consumer_id == 0 {
@@ -12051,21 +12019,13 @@ pub(crate) fn collection_for_each<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &
     iterator_for_each(vm, iter_id, consumer_id).map(|()| None)
 }
 
-pub(crate) fn list_sort<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-    let vm = &mut *call.vm;
-    let args = call.args;
+pub(crate) fn list_sort<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
     let comp_id = args.get(1).copied().unwrap_or(0);
     sort_list(vm, this_id, comp_id).map(|()| None)
 }
 
-pub(crate) fn function_and_then_apply<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-    let vm = &mut *call.vm;
-    let args = call.args;
+pub(crate) fn function_and_then_apply<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let (first_id, after_id) = match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => (fields.get(crate::vm::FIELD_FIRST).copied().unwrap_or(0), fields.get(crate::vm::FIELD_AFTER).copied().unwrap_or(0)),
@@ -12082,11 +12042,7 @@ pub(crate) fn function_identity_apply<'a, 'b>(vm: &'a mut crate::vm::Vm, identit
     Ok(Some(call.args.get(1).copied().unwrap_or(0) as u64))
 }
 
-pub(crate) fn bit_set_get<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn bit_set_get<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
     if (args.get(1).copied().unwrap_or(0) as i32) < 0 {
         return Err("java.lang.IndexOutOfBoundsException".to_string());
@@ -12116,11 +12072,7 @@ pub(crate) fn bit_set_get<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate
 
 }
 
-pub(crate) fn unmodifiable_list<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn unmodifiable_list<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let src = args.first().copied().unwrap_or(0);
     if !matches!(vm.heap.get(src), Some(DalvikObject::Instance { .. })) {
         return Ok(Some(src as u64));
@@ -12294,11 +12246,7 @@ pub(crate) fn hash_map_contains_key<'a, 'b>(vm: &'a mut crate::vm::Vm, identity:
 
 }
 
-pub(crate) fn hash_set_size<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn hash_set_size<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let raw_id = args.first().copied().unwrap_or(0);
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
@@ -12313,11 +12261,7 @@ pub(crate) fn hash_set_is_empty<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b
 
 }
 
-pub(crate) fn hash_set_contains<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn hash_set_contains<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let raw_id = args.first().copied().unwrap_or(0);
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
@@ -12411,11 +12355,7 @@ pub(crate) fn map_put_if_absent<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b
 
 }
 
-pub(crate) fn map_compute_if_absent<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn map_compute_if_absent<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     if is_unmodifiable(vm, this_id) {
         return Err("java.lang.UnsupportedOperationException".to_string());
@@ -12662,11 +12602,7 @@ pub(crate) fn map_init<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::n
 
 }
 
-pub(crate) fn arrays_copy_of<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn arrays_copy_of<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let src_id = args.first().copied().unwrap_or(0);
     let new_len_i32 = args.get(1).copied().unwrap_or(0) as i32;
     if new_len_i32 < 0 {
@@ -12747,11 +12683,7 @@ pub(crate) fn arrays_copy_of<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b cr
 
 }
 
-pub(crate) fn arrays_as_list<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn arrays_as_list<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let arr_id = args.first().copied().unwrap_or(0);
     let mut fields = InstanceFields::default();
     if let Some(DalvikObject::Array { data: ArrayData::Object(obj_ids), .. }) = vm.heap.get(arr_id) {
@@ -12769,11 +12701,7 @@ pub(crate) fn arrays_as_list<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b cr
 
 }
 
-pub(crate) fn new_set_from_map<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn new_set_from_map<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let map_id = args.first().copied().unwrap_or(0);
     if map_id == 0 {
         return Err("java.lang.NullPointerException".to_string());
@@ -12816,11 +12744,7 @@ pub(crate) fn new_set_from_map<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b 
 
 }
 
-pub(crate) fn entry_get_key<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn entry_get_key<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.entry_parts().0 as u64)),
@@ -12829,11 +12753,7 @@ pub(crate) fn entry_get_key<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b cra
 
 }
 
-pub(crate) fn entry_get_value<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn entry_get_value<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.value_field() as u64)),
@@ -13040,11 +12960,7 @@ pub(crate) fn objects_require_non_null<'a, 'b>(vm: &'a mut crate::vm::Vm, identi
 
 }
 
-pub(crate) fn objects_equals<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn objects_equals<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a = args.first().copied().unwrap_or(0);
     let b = args.get(1).copied().unwrap_or(0);
 
@@ -13052,11 +12968,7 @@ pub(crate) fn objects_equals<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b cr
 
 }
 
-pub(crate) fn objects_hash_code<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn objects_hash_code<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let obj = args.first().copied().unwrap_or(0);
     let h = if obj == 0 { 0 } else { crate::native::common::object_hash(vm, obj) };
 
@@ -13064,11 +12976,7 @@ pub(crate) fn objects_hash_code<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b
 
 }
 
-pub(crate) fn arrays_hash_code<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn arrays_hash_code<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let arr_id = args.first().copied().unwrap_or(0);
     if arr_id == 0 {
         return Ok(Some(0));
@@ -13093,11 +13001,7 @@ pub(crate) fn arrays_hash_code<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b 
 
 }
 
-pub(crate) fn arrays_equals<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn arrays_equals<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a_id = args.first().copied().unwrap_or(0);
     let b_id = args.get(1).copied().unwrap_or(0);
     let eq = crate::native::common::arrays_equal(vm, a_id, b_id);
@@ -13136,11 +13040,7 @@ pub(crate) fn collection_size<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b c
 
 }
 
-pub(crate) fn resource_bundle_get_object<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn resource_bundle_get_object<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let key_id = args.get(1).copied().unwrap_or(0);
     let key = vm.heap.get_string(key_id).unwrap_or("").to_string();
@@ -13175,22 +13075,14 @@ fn key_enumeration_state(vm: &Vm, args: &[u32]) -> (u32, usize, usize) {
     (elements_id, cursor, len)
 }
 
-pub(crate) fn key_enumeration_has_more<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn key_enumeration_has_more<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let (_, cursor, len) = key_enumeration_state(vm, args);
 
     Ok(Some(if cursor < len { 1 } else { 0 }))
 
 }
 
-pub(crate) fn key_enumeration_next<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
-        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
-        let call = &mut call_owned;
-        let vm = &mut *call.vm;
-        let args = call.args;
+pub(crate) fn key_enumeration_next<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let (elements_id, cursor, _) = key_enumeration_state(vm, args);
     let item = match vm.heap.get(elements_id) {
