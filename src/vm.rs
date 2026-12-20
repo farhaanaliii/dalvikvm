@@ -1796,6 +1796,7 @@ pub const MAX_ZIP_CACHE_BYTES: usize = 64 * 1024 * 1024;
 // word per slot for collections, and compact-string bytes. Counting
 // Rust struct and hash-map overhead instead inflated the live set
 // several-fold and OOMed programs whose real Java heap fits.
+#[inline(always)]
 fn approx_object_bytes(obj: &DalvikObject) -> usize {
     match obj {
         DalvikObject::Instance { fields, .. } => {
