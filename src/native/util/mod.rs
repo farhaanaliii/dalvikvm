@@ -12236,12 +12236,6 @@ pub(crate) fn hash_set_size(call: &mut crate::native::call::NativeCall) -> Optio
     let raw_id = args.first().copied().unwrap_or(0);
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
-    if !call.receiver_exact && !vm.heap.coll_is_backed(this_id) {
-        if let Some(size) = dex_collection_size(vm, this_id) {
-            return Ok(Some(size));
-        }
-    }
-
     Ok(Some(vm.set_size(this_id) as u64))
 
     })())
@@ -13055,16 +13049,6 @@ pub(crate) fn collection_size(call: &mut crate::native::call::NativeCall) -> Opt
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
     if call.identity.class.contains("Set") || vm.heap.coll_is_set(this_id) {
-        if vm.heap.coll_is_backed(this_id) {
-            return Ok(Some(vm.set_size(this_id) as u64));
-        }
-
-        if !call.receiver_exact {
-            if let Some(size) = dex_collection_size(vm, this_id) {
-                return Ok(Some(size));
-            }
-        }
-
         return Ok(Some(vm.set_size(this_id) as u64));
     }
 
