@@ -6386,18 +6386,11 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         ("java/security/Provider", crate::vm::METHOD_PUT)
         | ("java/util/Properties", crate::vm::METHOD_PUT)
         | ("java/util/Properties", "setProperty")
-        | ("java/util/Hashtable", crate::vm::METHOD_PUT)
         | ("java/util/Map", crate::vm::METHOD_PUT)
         | ("java/util/SortedMap", crate::vm::METHOD_PUT)
         | ("java/util/NavigableMap", crate::vm::METHOD_PUT)
-        | ("java/util/HashMap", crate::vm::METHOD_PUT)
-        | ("java/util/LinkedHashMap", crate::vm::METHOD_PUT)
-        | ("java/util/TreeMap", crate::vm::METHOD_PUT)
         | ("java/util/concurrent/ConcurrentSkipListMap", crate::vm::METHOD_PUT)
         | ("java/util/EnumMap", crate::vm::METHOD_PUT)
-        | ("java/util/IdentityHashMap", crate::vm::METHOD_PUT)
-        | ("java/util/WeakHashMap", crate::vm::METHOD_PUT)
-        | ("java/util/concurrent/ConcurrentHashMap", crate::vm::METHOD_PUT)
         | ("java/util/jar/Attributes", crate::vm::METHOD_PUT)
         | ("java/util/jar/Attributes", "putValue") => {
             let this_id = ctx.this();
@@ -6413,19 +6406,12 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
         ("java/security/Provider", crate::vm::METHOD_GET)
         | ("java/util/Properties", crate::vm::METHOD_GET)
-        | ("java/util/Hashtable", crate::vm::METHOD_GET)
         | ("java/util/AbstractMap", crate::vm::METHOD_GET)
         | ("java/util/Map", crate::vm::METHOD_GET)
         | ("java/util/SortedMap", crate::vm::METHOD_GET)
         | ("java/util/NavigableMap", crate::vm::METHOD_GET)
-        | ("java/util/HashMap", crate::vm::METHOD_GET)
-        | ("java/util/LinkedHashMap", crate::vm::METHOD_GET)
-        | ("java/util/TreeMap", crate::vm::METHOD_GET)
         | ("java/util/concurrent/ConcurrentSkipListMap", crate::vm::METHOD_GET)
         | ("java/util/EnumMap", crate::vm::METHOD_GET)
-        | ("java/util/IdentityHashMap", crate::vm::METHOD_GET)
-        | ("java/util/WeakHashMap", crate::vm::METHOD_GET)
-        | ("java/util/concurrent/ConcurrentHashMap", crate::vm::METHOD_GET)
         | ("java/util/jar/Attributes", crate::vm::METHOD_GET)
         | ("java/util/jar/Attributes", "getValue") => {
             let this_id = ctx.this();
@@ -6449,14 +6435,8 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         | ("java/util/Map", "getOrDefault")
         | ("java/util/SortedMap", "getOrDefault")
         | ("java/util/NavigableMap", "getOrDefault")
-        | ("java/util/HashMap", "getOrDefault")
-        | ("java/util/LinkedHashMap", "getOrDefault")
-        | ("java/util/TreeMap", "getOrDefault")
         | ("java/util/concurrent/ConcurrentSkipListMap", "getOrDefault")
-        | ("java/util/EnumMap", "getOrDefault")
-        | ("java/util/IdentityHashMap", "getOrDefault")
-        | ("java/util/WeakHashMap", "getOrDefault")
-        | ("java/util/concurrent/ConcurrentHashMap", "getOrDefault") => {
+        | ("java/util/EnumMap", "getOrDefault") => {
             let this_id = ctx.this();
             let key_id = map_key_for_receiver(ctx.vm, this_id, ctx.arg(1));
             let default_val = ctx.arg(2);
@@ -6551,19 +6531,12 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
         ("java/security/Provider", "containsKey")
         | ("java/util/Properties", "containsKey")
-        | ("java/util/Hashtable", "containsKey")
         | ("java/util/AbstractMap", "containsKey")
         | ("java/util/Map", "containsKey")
         | ("java/util/SortedMap", "containsKey")
         | ("java/util/NavigableMap", "containsKey")
-        | ("java/util/HashMap", "containsKey")
-        | ("java/util/LinkedHashMap", "containsKey")
-        | ("java/util/TreeMap", "containsKey")
         | ("java/util/concurrent/ConcurrentSkipListMap", "containsKey")
         | ("java/util/EnumMap", "containsKey")
-        | ("java/util/IdentityHashMap", "containsKey")
-        | ("java/util/WeakHashMap", "containsKey")
-        | ("java/util/concurrent/ConcurrentHashMap", "containsKey")
         | ("java/util/jar/Attributes", "containsKey") => {
             let this_id = ctx.this();
             let key_id = map_key_for_receiver(ctx.vm, this_id, ctx.arg(1));
@@ -6582,18 +6555,11 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         ("java/security/Provider", crate::vm::METHOD_REMOVE)
         | ("java/util/AbstractMap", crate::vm::METHOD_REMOVE)
         | ("java/util/Properties", crate::vm::METHOD_REMOVE)
-        | ("java/util/Hashtable", crate::vm::METHOD_REMOVE)
         | ("java/util/Map", crate::vm::METHOD_REMOVE)
         | ("java/util/SortedMap", crate::vm::METHOD_REMOVE)
         | ("java/util/NavigableMap", crate::vm::METHOD_REMOVE)
-        | ("java/util/HashMap", crate::vm::METHOD_REMOVE)
-        | ("java/util/LinkedHashMap", crate::vm::METHOD_REMOVE)
-        | ("java/util/TreeMap", crate::vm::METHOD_REMOVE)
         | ("java/util/concurrent/ConcurrentSkipListMap", crate::vm::METHOD_REMOVE)
         | ("java/util/EnumMap", crate::vm::METHOD_REMOVE)
-        | ("java/util/IdentityHashMap", crate::vm::METHOD_REMOVE)
-        | ("java/util/WeakHashMap", crate::vm::METHOD_REMOVE)
-        | ("java/util/concurrent/ConcurrentHashMap", crate::vm::METHOD_REMOVE)
         | ("java/util/jar/Attributes", crate::vm::METHOD_REMOVE) => {
             if let Some(e) = check_modifiable(ctx) {
                 return Some(Err(e));
@@ -6614,18 +6580,13 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
         ("java/security/Provider", crate::vm::METHOD_SIZE)
         | ("java/util/Properties", crate::vm::METHOD_SIZE)
-        | ("java/util/Hashtable", crate::vm::METHOD_SIZE)
         | ("java/util/Map", crate::vm::METHOD_SIZE)
         | ("java/util/AbstractMap", crate::vm::METHOD_SIZE)
         | ("java/util/SortedMap", crate::vm::METHOD_SIZE)
         | ("java/util/NavigableMap", crate::vm::METHOD_SIZE)
-        | ("java/util/HashMap", crate::vm::METHOD_SIZE)
-        | ("java/util/LinkedHashMap", crate::vm::METHOD_SIZE)
-        | ("java/util/TreeMap", crate::vm::METHOD_SIZE)
         | ("java/util/concurrent/ConcurrentSkipListMap", crate::vm::METHOD_SIZE)
         | ("java/util/EnumMap", crate::vm::METHOD_SIZE)
         | ("java/util/IdentityHashMap", crate::vm::METHOD_SIZE)
-        | ("java/util/WeakHashMap", crate::vm::METHOD_SIZE)
         | ("java/util/concurrent/ConcurrentHashMap", crate::vm::METHOD_SIZE)
         | ("java/util/jar/Attributes", crate::vm::METHOD_SIZE) => {
             let this_id = ctx.this();
@@ -6758,13 +6719,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(Ok(Some(set_id as u64)))
         }
 
-        ("java/util/concurrent/ConcurrentHashMap", "computeIfAbsent")
-        | ("java/util/HashMap", "computeIfAbsent")
-        | ("java/util/IdentityHashMap", "computeIfAbsent")
-        | ("java/util/WeakHashMap", "computeIfAbsent")
-        | ("java/util/LinkedHashMap", "computeIfAbsent")
-        | ("java/util/TreeMap", "computeIfAbsent")
-        | ("java/util/concurrent/ConcurrentSkipListMap", "computeIfAbsent")
+        ("java/util/concurrent/ConcurrentSkipListMap", "computeIfAbsent")
         | ("java/util/EnumMap", "computeIfAbsent")
         | ("java/util/SortedMap", "computeIfAbsent")
         | ("java/util/NavigableMap", "computeIfAbsent")
@@ -6994,13 +6949,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(Ok(None))
         }
 
-        ("java/util/concurrent/ConcurrentHashMap", "putIfAbsent")
-        | ("java/util/HashMap", "putIfAbsent")
-        | ("java/util/IdentityHashMap", "putIfAbsent")
-        | ("java/util/WeakHashMap", "putIfAbsent")
-        | ("java/util/LinkedHashMap", "putIfAbsent")
-        | ("java/util/TreeMap", "putIfAbsent")
-        | ("java/util/concurrent/ConcurrentSkipListMap", "putIfAbsent")
+        ("java/util/concurrent/ConcurrentSkipListMap", "putIfAbsent")
         | ("java/util/EnumMap", "putIfAbsent")
         | ("java/util/SortedMap", "putIfAbsent")
         | ("java/util/NavigableMap", "putIfAbsent")
@@ -7122,14 +7071,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(Ok(Some(0)))
         }
 
-        ("java/util/Collections", "emptyList") => Some(empty_list(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
-
-        ("java/util/Collections", "emptySet") => Some(empty_set(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
-
-        ("java/util/Collections", "emptyMap") => Some(empty_map(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
-
-        ("java/util/Collections", "unmodifiableList")
-        | ("java/util/Collections", "unmodifiableSet")
+        ("java/util/Collections", "unmodifiableSet")
         | ("java/util/Collections", "unmodifiableMap")
         | ("java/util/Collections", "unmodifiableCollection")
         | ("java/util/Collections", "unmodifiableSortedSet")
@@ -7383,13 +7325,9 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(Ok(None))
         }
 
-        ("java/util/AbstractMap$SimpleImmutableEntry", "getKey")
-        | ("java/util/AbstractMap$SimpleEntry", "getKey")
-        | ("java/util/Map$Entry", "getKey") => Some(entry_get_key(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
+        ("java/util/Map$Entry", "getKey") => Some(entry_get_key(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
 
-        ("java/util/AbstractMap$SimpleImmutableEntry", "getValue")
-        | ("java/util/AbstractMap$SimpleEntry", "getValue")
-        | ("java/util/Map$Entry", "getValue") => Some(entry_get_value(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
+        ("java/util/Map$Entry", "getValue") => Some(entry_get_value(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
 
         ("java/util/AbstractMap$SimpleImmutableEntry", "setValue") => {
             Some(Err("java.lang.UnsupportedOperationException".to_string()))
@@ -7586,11 +7524,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         | ("java/util/Vector", crate::vm::METHOD_ADD)
         | ("java/util/Stack", crate::vm::METHOD_ADD)
         | ("java/util/Set", crate::vm::METHOD_ADD)
-        | ("java/util/HashSet", crate::vm::METHOD_ADD)
         | ("java/util/EnumSet", crate::vm::METHOD_ADD)
-        | ("java/util/LinkedHashSet", crate::vm::METHOD_ADD)
-        | ("java/util/TreeSet", crate::vm::METHOD_ADD)
-        | ("java/util/concurrent/ConcurrentSkipListSet", crate::vm::METHOD_ADD)
         | ("java/util/Collection", crate::vm::METHOD_ADD)
         | ("java/util/AbstractCollection", crate::vm::METHOD_ADD)
         | ("java/util/AbstractList", crate::vm::METHOD_ADD)
@@ -7841,10 +7775,8 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(Ok(None))
         }
 
-        ("java/util/ArrayDeque", "addLast")
-        | ("java/util/ArrayDeque", "offer")
+        ("java/util/ArrayDeque", "offer")
         | ("java/util/ArrayDeque", "offerLast")
-        | ("java/util/LinkedList", "addLast")
         | ("java/util/LinkedList", "offer")
         | ("java/util/LinkedList", "offerLast") => {
             let this_id = ctx.this();
@@ -7876,13 +7808,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(Ok(Some(1)))
         }
 
-        ("java/util/ArrayDeque", "removeFirst")
-        | ("java/util/ArrayDeque", "poll")
-        | ("java/util/ArrayDeque", "pollFirst")
-        | ("java/util/ArrayDeque", "pop")
-        | ("java/util/LinkedList", "removeFirst")
-        | ("java/util/LinkedList", "poll")
-        | ("java/util/LinkedList", "pollFirst")
+        ("java/util/ArrayDeque", "pop")
         | ("java/util/LinkedList", "pop")
         | ("java/util/ArrayDeque", crate::vm::METHOD_REMOVE) | ("java/util/LinkedList", crate::vm::METHOD_REMOVE) if ctx.args.len() <= 1 => {
             let this_id = ctx.this();
@@ -7905,52 +7831,12 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(Ok(Some(0)))
         }
 
-        ("java/util/ArrayDeque", "removeLast")
-        | ("java/util/ArrayDeque", "pollLast")
-        | ("java/util/LinkedList", "removeLast")
-        | ("java/util/LinkedList", "pollLast") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let size = fields.coll_len() as u32;
-                if size > 0 {
-                    let val = fields.remove_elem((size - 1) as usize).unwrap_or(0);
-                    fields.set_coll_len((size - 1) as usize);
-                    return Some(Ok(Some(val as u64)));
-                }
-            }
-
-            Some(Ok(Some(0)))
-        }
-
-        ("java/util/ArrayDeque", "peek")
-        | ("java/util/ArrayDeque", "peekFirst")
-        | ("java/util/ArrayDeque", "getFirst")
-        | ("java/util/ArrayDeque", "element")
-        | ("java/util/LinkedList", "peek")
-        | ("java/util/LinkedList", "peekFirst")
-        | ("java/util/LinkedList", "getFirst")
+        ("java/util/ArrayDeque", "element")
         | ("java/util/LinkedList", "element") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 if fields.coll_len() as u32 > 0 {
                     return Some(Ok(Some(fields.elem_ref(0).copied().unwrap_or(0) as u64)));
-                }
-            }
-
-            Some(Ok(Some(0)))
-        }
-
-        ("java/util/ArrayDeque", "peekLast")
-        | ("java/util/ArrayDeque", "getLast")
-        | ("java/util/LinkedList", "peekLast")
-        | ("java/util/LinkedList", "getLast") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let size = fields.coll_len() as u32;
-                if size > 0 {
-                    return Some(Ok(Some(
-                        fields.elem_ref((size - 1) as usize).copied().unwrap_or(0) as u64,
-                    )));
                 }
             }
 
@@ -8151,9 +8037,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         }
 
         ("java/util/List", crate::vm::METHOD_GET)
-        | ("java/util/ArrayList", crate::vm::METHOD_GET)
-        | ("java/util/Vector", crate::vm::METHOD_GET)
-        | ("java/util/LinkedList", crate::vm::METHOD_GET) => {
+        | ("java/util/Vector", crate::vm::METHOD_GET) => {
             let this_id = ctx.this();
             let idx = ctx.arg(1);
             if !collection_is_backed(ctx.vm, this_id) && has_dex_method(ctx.vm, this_id, crate::vm::METHOD_GET) {
@@ -8249,10 +8133,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         | ("java/util/ArrayList", "contains")
         | ("java/util/Vector", "contains")
         | ("java/util/Set", "contains")
-        | ("java/util/HashSet", "contains")
         | ("java/util/EnumSet", "contains")
-        | ("java/util/LinkedHashSet", "contains")
-        | ("java/util/TreeSet", "contains")
         | ("java/util/concurrent/ConcurrentSkipListSet", "contains")
         | ("java/util/Collection", "contains")
         | ("java/util/AbstractCollection", "contains")
@@ -8543,24 +8424,14 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         }
 
         ("java/util/List", crate::vm::METHOD_SIZE)
-        | ("java/util/ArrayList", crate::vm::METHOD_SIZE)
         | ("java/util/Vector", crate::vm::METHOD_SIZE)
         | ("java/util/Set", crate::vm::METHOD_SIZE)
-        | ("java/util/HashSet", crate::vm::METHOD_SIZE)
-        | ("java/util/EnumSet", crate::vm::METHOD_SIZE)
-        | ("java/util/LinkedHashSet", crate::vm::METHOD_SIZE)
-        | ("java/util/TreeSet", crate::vm::METHOD_SIZE)
-        | ("java/util/concurrent/ConcurrentSkipListSet", crate::vm::METHOD_SIZE)
         | ("java/util/Collection", crate::vm::METHOD_SIZE)
         | ("java/util/AbstractCollection", crate::vm::METHOD_SIZE)
         | ("java/util/AbstractList", crate::vm::METHOD_SIZE)
         | ("java/util/AbstractSet", crate::vm::METHOD_SIZE)
         | ("java/util/AbstractQueue", crate::vm::METHOD_SIZE)
         | ("java/util/AbstractSequentialList", crate::vm::METHOD_SIZE)
-        | ("java/util/LinkedList", crate::vm::METHOD_SIZE)
-        | ("java/util/ArrayDeque", crate::vm::METHOD_SIZE)
-        | ("java/util/Queue", crate::vm::METHOD_SIZE)
-        | ("java/util/Deque", crate::vm::METHOD_SIZE)
         | ("java/util/PriorityQueue", crate::vm::METHOD_SIZE)
         | ("java/util/concurrent/ConcurrentLinkedQueue", crate::vm::METHOD_SIZE) => {
             let this_id = ctx.this();
@@ -8584,10 +8455,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         }
 
         ("java/util/Set", crate::vm::METHOD_REMOVE)
-        | ("java/util/HashSet", crate::vm::METHOD_REMOVE)
         | ("java/util/EnumSet", crate::vm::METHOD_REMOVE)
-        | ("java/util/LinkedHashSet", crate::vm::METHOD_REMOVE)
-        | ("java/util/TreeSet", crate::vm::METHOD_REMOVE)
         | ("java/util/concurrent/ConcurrentSkipListSet", crate::vm::METHOD_REMOVE)
         | ("java/util/Collection", crate::vm::METHOD_REMOVE)
         | ("java/util/AbstractCollection", crate::vm::METHOD_REMOVE)
@@ -8874,24 +8742,14 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         }
 
         ("java/util/List", crate::vm::METHOD_IS_EMPTY)
-        | ("java/util/ArrayList", crate::vm::METHOD_IS_EMPTY)
         | ("java/util/Vector", crate::vm::METHOD_IS_EMPTY)
         | ("java/util/Set", crate::vm::METHOD_IS_EMPTY)
-        | ("java/util/HashSet", crate::vm::METHOD_IS_EMPTY)
-        | ("java/util/EnumSet", crate::vm::METHOD_IS_EMPTY)
-        | ("java/util/LinkedHashSet", crate::vm::METHOD_IS_EMPTY)
-        | ("java/util/TreeSet", crate::vm::METHOD_IS_EMPTY)
-        | ("java/util/concurrent/ConcurrentSkipListSet", crate::vm::METHOD_IS_EMPTY)
         | ("java/util/Collection", crate::vm::METHOD_IS_EMPTY)
         | ("java/util/AbstractCollection", crate::vm::METHOD_IS_EMPTY)
         | ("java/util/AbstractList", crate::vm::METHOD_IS_EMPTY)
         | ("java/util/AbstractSet", crate::vm::METHOD_IS_EMPTY)
         | ("java/util/AbstractQueue", crate::vm::METHOD_IS_EMPTY)
         | ("java/util/AbstractSequentialList", crate::vm::METHOD_IS_EMPTY)
-        | ("java/util/LinkedList", crate::vm::METHOD_IS_EMPTY)
-        | ("java/util/ArrayDeque", crate::vm::METHOD_IS_EMPTY)
-        | ("java/util/Queue", crate::vm::METHOD_IS_EMPTY)
-        | ("java/util/Deque", crate::vm::METHOD_IS_EMPTY)
         | ("java/util/PriorityQueue", crate::vm::METHOD_IS_EMPTY)
         | ("java/util/concurrent/ConcurrentLinkedQueue", crate::vm::METHOD_IS_EMPTY) => {
             let this_id = ctx.this();
@@ -8915,7 +8773,6 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         }
 
         ("java/util/List", crate::vm::METHOD_CLEAR)
-        | ("java/util/ArrayList", crate::vm::METHOD_CLEAR)
         | ("java/util/Vector", crate::vm::METHOD_CLEAR)
         | ("java/util/Set", crate::vm::METHOD_CLEAR)
         | ("java/util/HashSet", crate::vm::METHOD_CLEAR)
@@ -8927,8 +8784,6 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         | ("java/util/AbstractCollection", crate::vm::METHOD_CLEAR)
         | ("java/util/AbstractList", crate::vm::METHOD_CLEAR)
         | ("java/util/AbstractSet", crate::vm::METHOD_CLEAR)
-        | ("java/util/ArrayDeque", crate::vm::METHOD_CLEAR)
-        | ("java/util/LinkedList", crate::vm::METHOD_CLEAR)
         | ("java/util/PriorityQueue", crate::vm::METHOD_CLEAR) => {
             let this_id = ctx.this();
             if is_empty_collection(ctx.vm, ctx.raw_this()) {
@@ -9020,17 +8875,10 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
         ("java/util/List", crate::vm::METHOD_ITERATOR)
         | ("java/util/List", "listIterator")
-        | ("java/util/ArrayList", crate::vm::METHOD_ITERATOR)
-        | ("java/util/ArrayList", "listIterator")
         | ("java/util/Vector", "listIterator")
         | ("java/util/Stack", "listIterator")
-        | ("java/util/LinkedList", crate::vm::METHOD_ITERATOR)
-        | ("java/util/LinkedList", "listIterator")
         | ("java/util/Set", crate::vm::METHOD_ITERATOR)
-        | ("java/util/HashSet", crate::vm::METHOD_ITERATOR)
         | ("java/util/EnumSet", crate::vm::METHOD_ITERATOR)
-        | ("java/util/LinkedHashSet", crate::vm::METHOD_ITERATOR)
-        | ("java/util/TreeSet", crate::vm::METHOD_ITERATOR)
         | ("java/util/concurrent/ConcurrentSkipListSet", crate::vm::METHOD_ITERATOR)
         | ("java/util/Collection", crate::vm::METHOD_ITERATOR)
         | ("java/util/AbstractCollection", crate::vm::METHOD_ITERATOR)
@@ -9153,17 +9001,9 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         }
 
         ("java/util/List", crate::vm::METHOD_FOR_EACH)
-        | ("java/util/ArrayList", crate::vm::METHOD_FOR_EACH)
         | ("java/util/Set", crate::vm::METHOD_FOR_EACH)
         | ("java/util/Collection", crate::vm::METHOD_FOR_EACH)
-        | ("java/util/AbstractCollection", crate::vm::METHOD_FOR_EACH)
-        | ("java/util/AbstractList", crate::vm::METHOD_FOR_EACH)
-        | ("java/util/AbstractSet", crate::vm::METHOD_FOR_EACH)
-        | ("java/lang/Iterable", crate::vm::METHOD_FOR_EACH)
-        | ("java/util/ArrayDeque", crate::vm::METHOD_FOR_EACH)
-        | ("java/util/LinkedList", crate::vm::METHOD_FOR_EACH)
-        | ("java/util/Deque", crate::vm::METHOD_FOR_EACH)
-        | ("java/util/Queue", crate::vm::METHOD_FOR_EACH) => {
+        | ("java/lang/Iterable", crate::vm::METHOD_FOR_EACH) => {
             let this_id = ctx.this();
             let consumer_id = ctx.arg(1);
 
@@ -9216,30 +9056,6 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 Ok(()) => ctx.ok_void(),
                 Err(e) => Err(e),
             })
-        }
-
-        ("java/util/Iterator", crate::vm::METHOD_HAS_NEXT) | ("java/util/ListIterator", crate::vm::METHOD_HAS_NEXT) => {
-            Some({ let delegate_args = [ctx.this()]; iterator_has_next(&mut *ctx.vm, ctx.identity, &delegate_args, ctx.state) })
-        }
-
-        ("java/util/Iterator", crate::vm::METHOD_NEXT) | ("java/util/ListIterator", crate::vm::METHOD_NEXT) => {
-            Some({ let delegate_args = [ctx.this()]; iterator_next(&mut *ctx.vm, ctx.identity, &delegate_args, ctx.state) })
-        }
-
-        ("java/util/Iterator", "hasPrevious") | ("java/util/ListIterator", "hasPrevious") => {
-            Some({ let delegate_args = [ctx.this()]; iterator_has_previous(&mut *ctx.vm, ctx.identity, &delegate_args, ctx.state) })
-        }
-
-        ("java/util/Iterator", "previous") | ("java/util/ListIterator", "previous") => {
-            Some({ let delegate_args = [ctx.this()]; iterator_previous(&mut *ctx.vm, ctx.identity, &delegate_args, ctx.state) })
-        }
-
-        ("java/util/Iterator", "previousIndex") | ("java/util/ListIterator", "previousIndex") => {
-            Some({ let delegate_args = [ctx.this()]; iterator_previous_index(&mut *ctx.vm, ctx.identity, &delegate_args, ctx.state) })
-        }
-
-        ("java/util/Iterator", "nextIndex") | ("java/util/ListIterator", "nextIndex") => {
-            Some({ let delegate_args = [ctx.this()]; iterator_next_index(&mut *ctx.vm, ctx.identity, &delegate_args, ctx.state) })
         }
 
         ("java/util/Iterator", "set") | ("java/util/ListIterator", "set") => {
@@ -9867,33 +9683,6 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/function/Function$Identity", "apply") => {
-            let arg0 = ctx.arg(1);
-            Some(Ok(Some(arg0 as u64)))
-        }
-
-        ("java/util/function/Function$AndThen", "apply") => {
-            let this_id = ctx.this();
-            let (first_id, after_id) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                (fields.get(crate::vm::FIELD_FIRST).copied().unwrap_or(0), fields.get(crate::vm::FIELD_AFTER).copied().unwrap_or(0))
-            } else {
-                (0, 0)
-            };
-
-            let arg0 = ctx.arg(1);
-            let mid = match invoke_instance_method(ctx.vm, first_id, "apply", &[arg0]) {
-                Ok(v) => v as u32,
-                Err(e) => return Some(Err(e)),
-            };
-
-            let res = match invoke_instance_method(ctx.vm, after_id, "apply", &[mid]) {
-                Ok(v) => v,
-                Err(e) => return Some(Err(e)),
-            };
-
-            Some(Ok(Some(res)))
-        }
-
         (cls, "andThen")
             if cls == "java/util/function/Consumer"
                 || cls == "java/util/function/Consumer$AndThen" => {
@@ -10168,13 +9957,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/Collections", "newSetFromMap") => Some({ let delegate_args = [ctx.arg(0)]; new_set_from_map(&mut *ctx.vm, ctx.identity, &delegate_args, ctx.state) }),
-
-        ("java/util/List", "sort")
-        | ("java/util/ArrayList", "sort")
-        | ("java/util/AbstractList", "sort")
-        | ("java/util/LinkedList", "sort")
-        | ("java/util/Vector", "sort") => {
+        ("java/util/List", "sort") => {
             let this_id = ctx.this();
             let comp_id = ctx.arg(1);
             match sort_list(ctx.vm, this_id, comp_id) {
@@ -10899,8 +10682,6 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/Arrays", "asList") => Some(arrays_as_list(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
-
         ("java/util/Arrays", "stream") => {
             let arr_id = ctx.this();
             match ctx.vm.heap.get(arr_id) {
@@ -11109,18 +10890,11 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(Ok(Some(result as u32 as u64)))
         }
 
-        ("java/util/Objects", crate::vm::METHOD_HASH_CODE) => Some(objects_hash_code(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
-
-        ("java/util/Objects", crate::vm::METHOD_EQUALS) => Some(objects_equals(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
-
         ("java/util/Objects", "deepEquals") => {
             let a = ctx.arg(0);
             let b = ctx.arg(1);
             Some(ctx.ok_bool(crate::native::common::objects_deep_equal(ctx.vm, a, b)))
         }
-
-        ("java/util/Objects", "isNull") => Some(objects_is_null(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
-        ("java/util/Objects", "nonNull") => Some(objects_non_null(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
 
         ("java/util/Objects", "requireNonNull") => {
             if ctx.sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") || (ctx.sig.is_none() && ctx.args.len() == 1) {
@@ -11199,8 +10973,6 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(Ok(Some(result as u32 as u64)))
         }
 
-        ("java/util/Arrays", crate::vm::METHOD_EQUALS) => Some(arrays_equals(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
-
         ("java/util/Arrays", "deepEquals") => {
             let a_id = ctx.this();
             let b_id = ctx.arg(1);
@@ -11208,7 +10980,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(Ok(Some(if eq { 1 } else { 0 })))
         }
 
-        ("java/util/Arrays", crate::vm::METHOD_HASH_CODE) | ("java/util/Arrays", "deepHashCode") => {
+        ("java/util/Arrays", "deepHashCode") => {
             if ctx.method == crate::vm::METHOD_HASH_CODE && matches!(ctx.sig, None | Some("([Ljava/lang/Object;)I") | Some("([Z)I") | Some("([B)I") | Some("([C)I") | Some("([S)I") | Some("([I)I") | Some("([J)I") | Some("([F)I") | Some("([D)I")) {
                 return Some(arrays_hash_code(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state));
             }
@@ -11310,8 +11082,6 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
             Some(Ok(Some(hash as u64)))
         }
-
-        ("java/util/Arrays", "copyOf") => Some(arrays_copy_of(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
 
         ("java/util/Arrays", "fill") => {
             let arr_id = ctx.arg(0);
