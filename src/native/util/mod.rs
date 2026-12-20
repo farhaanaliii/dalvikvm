@@ -6052,11 +6052,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
     }
 
     if matches!(ctx.method, "contains" | crate::vm::METHOD_SIZE | crate::vm::METHOD_IS_EMPTY | crate::vm::METHOD_ITERATOR | "toArray" | "containsAll" | crate::vm::METHOD_FOR_EACH | "stream" | "spliterator" | crate::vm::METHOD_EQUALS | crate::vm::METHOD_HASH_CODE | crate::vm::METHOD_TO_STRING | crate::vm::METHOD_ADD | "addAll" | crate::vm::METHOD_CLEAR | crate::vm::METHOD_REMOVE | "removeAll" | "retainAll" | "removeIf") {
-        let this_id = ctx.raw_this();
-        match keyset_backing_map(ctx.vm, this_id) {
-            Some(map_id) => keyset_sync_from_backing(ctx.vm, this_id, map_id),
-            None => map_view_sync(ctx.vm, this_id),
-        }
+        sync_collection_receiver(ctx.vm, ctx.raw_this());
     }
 
     let (class, may_view) = match ctx.class_name() {
