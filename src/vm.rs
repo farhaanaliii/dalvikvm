@@ -3856,6 +3856,9 @@ pub struct VmProfiler {
     pub direct_native_invocations: u64,
     pub generic_native_invocations: u64,
     pub native_fallthroughs: u64,
+    pub native_route_ns: u64,
+    pub native_body_ns: u64,
+    pub native_timed_calls: u64,
     pub callback_invocations: u64,
     pub callback_direct_hits: u64,
     pub callback_native_calls: u64,
@@ -3882,6 +3885,9 @@ impl Default for VmProfiler {
             direct_native_invocations: 0,
             generic_native_invocations: 0,
             native_fallthroughs: 0,
+            native_route_ns: 0,
+            native_body_ns: 0,
+            native_timed_calls: 0,
             callback_invocations: 0,
             callback_direct_hits: 0,
             callback_native_calls: 0,
@@ -7302,6 +7308,8 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
         eprintln!("      Direct Native:       {}", self.profiler.direct_native_invocations);
         eprintln!("      Generic Native:    {}", self.profiler.generic_native_invocations);
         eprintln!("      Native Fallthrough:{}", self.profiler.native_fallthroughs);
+        eprintln!("      Native Route ns:     {} over {} timed calls", self.profiler.native_route_ns, self.profiler.native_timed_calls);
+        eprintln!("      Native Body ns:      {}", self.profiler.native_body_ns);
         eprintln!("    Callback Calls:      {}", self.profiler.callback_invocations);
         eprintln!("      Callback Direct:     {}", self.profiler.callback_direct_hits);
         eprintln!("      Callback Native:   {}", self.profiler.callback_native_calls);

@@ -543,6 +543,7 @@ pub(crate) fn receiver_proven_at_bake(vm: &Vm, clean_class: &str, receiver_id: u
 }
 
 pub fn invoke_native_baked(vm: &mut Vm, baked: &crate::vm::NativeBaked, args: &[u32]) -> Result<Option<u64>, String> {
+    let route_started = vm.profiling.then(std::time::Instant::now);
     let expected = baked.expected_args as usize;
     let count_ok = args.len() == expected || (baked.allow_short_args && args.len() + 1 == expected);
     if baked.expected_args == u32::MAX || baked.generation != vm.cache_tag || !count_ok {
@@ -586,11 +587,11 @@ pub fn invoke_native_baked(vm: &mut Vm, baked: &crate::vm::NativeBaked, args: &[
 
     if direct_exact {
         if let Some(func) = baked.direct {
-            return func(vm, args);
+            return invoke_timed_body(vm, route_started, |vm| func(vm, args));
         }
     }
 
-    invoke_native_validated(vm, clean_class, baked.method, baked.shorty, baked.sig, baked.is_static, args, baked.handler, baked.sub)
+    invoke_native_validated(vm, clean_class, baked.method, baked.shorty, baked.sig, baked.is_static, args, baked.handler, baked.sub, route_started)
 }
 
 pub fn invoke_native_handled(
@@ -604,6 +605,7 @@ pub fn invoke_native_handled(
     handler: Option<NativeHandlerFn>,
     sub: u8,
 ) -> Result<Option<u64>, String> {
+    let route_started = vm.profiling.then(std::time::Instant::now);
     let clean_class = common::clean_class_name(class_name);
     // With a signature, validate_dispatch performs the stricter
     // receiver check below; running both walks the hierarchy twice.
@@ -627,13 +629,26 @@ pub fn invoke_native_handled(
         if method_name != crate::vm::METHOD_ITERATOR && method_name != "listIterator" {
             if let Some(func) = direct::find_direct_native(clean_class, method_name, Some(sig), Some(is_static)) {
                 if direct_receiver_matches(vm, clean_class, is_static, args) {
-                    return func(vm, args);
+                    return invoke_timed_body(vm, route_started, |vm| func(vm, args));
                 }
             }
         }
     }
 
-    invoke_native_validated(vm, clean_class, method_name, shorty, sig, is_static, args, handler, sub)
+    invoke_native_validated(vm, clean_class, method_name, shorty, sig, is_static, args, handler, sub, route_started)
+}
+
+fn invoke_timed_body(vm: &mut Vm, route_started: Option<std::time::Instant>, body: impl FnOnce(&mut Vm) -> Result<Option<u64>, String>) -> Result<Option<u64>, String> {
+    let Some(route_started) = route_started else {
+        return body(vm);
+    };
+
+    vm.profiler.native_route_ns += route_started.elapsed().as_nanos() as u64;
+    vm.profiler.native_timed_calls += 1;
+    let body_started = std::time::Instant::now();
+    let result = body(vm);
+    vm.profiler.native_body_ns += body_started.elapsed().as_nanos() as u64;
+    result
 }
 
 fn invoke_native_validated(
@@ -646,18 +661,29 @@ fn invoke_native_validated(
     args: &[u32],
     handler: Option<NativeHandlerFn>,
     sub: u8,
+    route_started: Option<std::time::Instant>,
 ) -> Result<Option<u64>, String> {
     if vm.profiling {
         vm.profiler.native_invocations += 1;
         *vm.profiler.native_counts.entry((clean_class.to_string(), method_name.to_string())).or_default() += 1;
     }
 
-    let mut ctx = NativeContext::new(vm, clean_class, method_name, shorty, sig, is_static, args);
+    if let Some(route_started) = route_started {
+        vm.profiler.native_route_ns += route_started.elapsed().as_nanos() as u64;
+        vm.profiler.native_timed_calls += 1;
+    }
 
-    let result = match handler {
-        Some(handler) => handler(&mut ctx, sub),
-        None => None,
+    let body_started = route_started.map(|_| std::time::Instant::now());
+    let result = {
+        let mut ctx = NativeContext::new(vm, clean_class, method_name, shorty, sig, is_static, args);
+        match handler {
+            Some(handler) => handler(&mut ctx, sub),
+            None => None,
+        }
     };
+    if let Some(body_started) = body_started {
+        vm.profiler.native_body_ns += body_started.elapsed().as_nanos() as u64;
+    }
 
     if let Some(res) = result {
         return res;
