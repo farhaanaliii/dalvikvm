@@ -1027,8 +1027,9 @@ fn resolve_view(vm: &Vm, id: u32) -> u32 {
 
     let mut current = id;
     while let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(current) {
-        match fields.get(crate::vm::FIELD_VIEW_OF) {
-            Some(&target) => current = target,
+        match fields.view_target() {
+            Some(target) => current = target,
+            None if fields.get(crate::vm::FIELD_VIEW_OF) == Some(&0) => return 0,
             None => break,
         }
     }
@@ -1036,6 +1037,7 @@ fn resolve_view(vm: &Vm, id: u32) -> u32 {
     current
 }
 
+#[inline(always)]
 fn is_unmodifiable(vm: &Vm, id: u32) -> bool {
     match vm.heap.get(id) {
         Some(DalvikObject::Instance { class_name, fields, .. }) => {
@@ -11860,10 +11862,6 @@ pub(crate) fn unmodifiable_list<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'
 
 }
 
-pub(crate) fn backing_is_native_list(vm: &Vm, backing_id: u32) -> bool {
-    vm.heap.coll_is_backed(backing_id)
-}
-
 pub(crate) fn unmodifiable_list_size<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
         let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
         let call = &mut call_owned;
@@ -11871,7 +11869,14 @@ pub(crate) fn unmodifiable_list_size<'a, 'b>(vm: &'a mut crate::vm::Vm, identity
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let backing_id = resolve_view_id(vm, this_id);
-    if backing_is_native_list(vm, backing_id) {
+    if let Some((kind, len)) = vm.heap.coll_kind_len(backing_id) {
+        let raw_extra_empty = match vm.heap.get(this_id) {
+            Some(DalvikObject::Instance { fields, .. }) => fields.extra_is_empty(),
+            _ => false,
+        };
+        if raw_extra_empty && kind != crate::vm::CollKind::Set {
+            return Ok(Some(len as u64));
+        }
         return array_list_size(&mut *call.vm, call.identity, call.args, call.state);
     }
 
@@ -11897,15 +11902,18 @@ pub(crate) fn unmodifiable_list_get<'a, 'b>(vm: &'a mut crate::vm::Vm, identity:
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let backing_id = resolve_view_id(vm, this_id);
-    if backing_is_native_list(vm, backing_id) {
-        return array_list_get(&mut *call.vm, call.identity, call.args, call.state);
+    let idx = args.get(1).copied().unwrap_or(0);
+    if let Some((size, val)) = vm.heap.coll_len_elem(backing_id, idx as usize) {
+        if idx as usize >= size {
+            return Err(format!("java.lang.IndexOutOfBoundsException: Index {} out of bounds for length {}", idx, size));
+        }
+        return Ok(Some(val as u64));
     }
 
     if backing_id == this_id {
         return Err("java.lang.IndexOutOfBoundsException".to_string());
     }
 
-    let idx = args.get(1).copied().unwrap_or(0);
 
     Ok(Some(crate::interp::invoke_instance_method(vm, backing_id, crate::vm::METHOD_GET, &[idx])?))
 
@@ -11919,11 +11927,10 @@ pub(crate) fn array_list_size<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b c
     let raw_id = args.first().copied().unwrap_or(0);
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
-    if vm.heap.coll_is_set(this_id) {
-        return Ok(Some(vm.set_size(this_id) as u64));
-    }
-
-    if let Some(len) = vm.heap.coll_len(this_id) {
+    if let Some((kind, len)) = vm.heap.coll_kind_len(this_id) {
+        if kind == crate::vm::CollKind::Set {
+            return Ok(Some(vm.set_size(this_id) as u64));
+        }
         return Ok(Some(len as u64));
     }
 
@@ -11955,12 +11962,12 @@ pub(crate) fn array_list_get<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b cr
         return Ok(Some(invoke_instance_method(vm, this_id, crate::vm::METHOD_GET, &[idx])?));
     }
 
-    if let Some(size) = vm.heap.coll_len(this_id) {
+    if let Some((size, val)) = vm.heap.coll_len_elem(this_id, idx as usize) {
         if idx as usize >= size {
             return Err(format!("java.lang.IndexOutOfBoundsException: Index {} out of bounds for length {}", idx, size));
         }
 
-        return Ok(Some(vm.heap.coll_get(this_id, idx as usize).unwrap_or(0) as u64));
+        return Ok(Some(val as u64));
     }
 
     Ok(Some(0))

@@ -1190,6 +1190,11 @@ impl InstanceFields {
     pub fn view_target(&self) -> Option<u32> {
         if let Some(layout) = self.layout {
             if std::ptr::eq(layout, Self::view_layout()) {
+                if let DeclaredSlots::Inline { buf, len } = &self.declared {
+                    if *len >= 1 {
+                        return if buf[0] == 0 { None } else { Some(buf[0]) };
+                    }
+                }
                 return self.declared.get_slot(0).filter(|&t| t != 0);
             }
         }
@@ -1201,11 +1206,21 @@ impl InstanceFields {
     pub fn view_unmodifiable(&self) -> bool {
         if let Some(layout) = self.layout {
             if std::ptr::eq(layout, Self::view_layout()) {
+                if let DeclaredSlots::Inline { buf, len } = &self.declared {
+                    if *len >= 2 {
+                        return buf[1] != 0;
+                    }
+                }
                 return self.declared.get_slot(1).unwrap_or(0) != 0;
             }
         }
 
         self.get(FIELD_UNMODIFIABLE).copied().unwrap_or(0) & 1 != 0
+    }
+
+    #[inline(always)]
+    pub fn extra_is_empty(&self) -> bool {
+        self.extra.is_empty()
     }
 
     #[inline(always)]
@@ -2429,6 +2444,16 @@ impl Heap {
     #[inline(always)]
     pub fn coll_elem_at(&self, id: ObjectId, idx: usize) -> Option<u32> {
         self.coll(id).and_then(|c| if idx < c.len() { Some(c.elems.get(idx).copied().unwrap_or(0)) } else { None })
+    }
+
+    #[inline(always)]
+    pub fn coll_kind_len(&self, id: ObjectId) -> Option<(CollKind, usize)> {
+        self.coll(id).map(|c| (c.kind(), c.len()))
+    }
+
+    #[inline(always)]
+    pub fn coll_len_elem(&self, id: ObjectId, idx: usize) -> Option<(usize, u32)> {
+        self.coll(id).map(|c| (c.len(), c.elems.get(idx).copied().unwrap_or(0)))
     }
 
     pub fn coll_elems(&self, id: ObjectId) -> Option<Vec<u32>> {

@@ -341,6 +341,7 @@ pub fn registered_body(clean_class: &str, method_name: &str, sig: Option<&str>, 
     Some(func)
 }
 
+#[inline(always)]
 pub(crate) fn resolve_view_id(vm: &Vm, mut id: u32) -> u32 {
     if !vm.heap.has_object_flag(id, 4) {
         return id;
@@ -361,9 +362,10 @@ pub(crate) fn resolve_view_id(vm: &Vm, mut id: u32) -> u32 {
     id
 }
 
+#[inline(always)]
 pub(crate) fn is_unmodifiable_receiver(vm: &Vm, id: u32) -> bool {
     match vm.heap.get(id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_UNMODIFIABLE).copied().unwrap_or(0) & 1 != 0,
+        Some(DalvikObject::Instance { fields, .. }) => fields.view_unmodifiable(),
         _ => false,
     }
 }
