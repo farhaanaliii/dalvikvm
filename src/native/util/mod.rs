@@ -6073,7 +6073,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         other => (other, false),
     };
 
-    ctx.class_override = Some(class);
+    ctx.class_override = class;
     if may_view && !ctx.is_static {
         let target = resolve_view(ctx.vm, ctx.raw_this());
         if target != ctx.raw_this() {
@@ -12306,7 +12306,11 @@ pub(crate) fn map_put(call: &mut crate::native::call::NativeCall) -> Option<Resu
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, raw_id, MAP_RECEIVERS)?;
+    if !call.receiver_exact {
+
+        check_receiver(vm, raw_id, MAP_RECEIVERS)?;
+
+    }
     let this_id = resolve_view_id(vm, raw_id);
     if is_unmodifiable(vm, raw_id) || is_unmodifiable(vm, this_id) {
         return Err("java.lang.UnsupportedOperationException".to_string());
@@ -12391,7 +12395,11 @@ pub(crate) fn hash_set_add(call: &mut crate::native::call::NativeCall) -> Option
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, raw_id, SET_RECEIVERS)?;
+    if !call.receiver_exact {
+
+        check_receiver(vm, raw_id, SET_RECEIVERS)?;
+
+    }
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
     if is_unmodifiable(vm, raw_id) || is_unmodifiable(vm, this_id) {
@@ -12427,7 +12435,11 @@ pub(crate) fn hash_set_remove(call: &mut crate::native::call::NativeCall) -> Opt
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, raw_id, SET_RECEIVERS)?;
+    if !call.receiver_exact {
+
+        check_receiver(vm, raw_id, SET_RECEIVERS)?;
+
+    }
     if is_empty_collection(vm, raw_id) {
         return Ok(Some(0));
     }
@@ -12461,7 +12473,11 @@ pub(crate) fn array_list_add(call: &mut crate::native::call::NativeCall) -> Opti
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, raw_id, ARRAY_LIST_RECEIVERS)?;
+    if !call.receiver_exact {
+
+        check_receiver(vm, raw_id, ARRAY_LIST_RECEIVERS)?;
+
+    }
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
     if is_unmodifiable(vm, raw_id) || is_unmodifiable(vm, this_id) {
@@ -12484,7 +12500,11 @@ pub(crate) fn list_add(call: &mut crate::native::call::NativeCall) -> Option<Res
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, raw_id, DEQUE_RECEIVERS)?;
+    if !call.receiver_exact {
+
+        check_receiver(vm, raw_id, DEQUE_RECEIVERS)?;
+
+    }
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
     if is_unmodifiable(vm, raw_id) || is_unmodifiable(vm, this_id) {
@@ -12510,7 +12530,11 @@ pub(crate) fn list_add_last(call: &mut crate::native::call::NativeCall) -> Optio
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
+    if !call.receiver_exact {
+
+        check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
+
+    }
     list_append(vm, this_id, args.get(1).copied().unwrap_or(0));
 
     Ok(None)
@@ -12523,7 +12547,11 @@ pub(crate) fn list_remove_last(call: &mut crate::native::call::NativeCall) -> Op
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
+    if !call.receiver_exact {
+
+        check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
+
+    }
     if let Some(coll) = vm.heap.coll_mut(this_id) {
         coll.bump_version_truncate();
         let v = coll.elems.pop().unwrap_or(0);
@@ -12540,7 +12568,11 @@ pub(crate) fn list_init(call: &mut crate::native::call::NativeCall) -> Option<Re
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, this_id, LIST_RECEIVERS)?;
+    if !call.receiver_exact {
+
+        check_receiver(vm, this_id, LIST_RECEIVERS)?;
+
+    }
     if is_unmodifiable_receiver(vm, this_id) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
@@ -12559,7 +12591,11 @@ pub(crate) fn map_init(call: &mut crate::native::call::NativeCall) -> Option<Res
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, this_id, MAP_RECEIVERS)?;
+    if !call.receiver_exact {
+
+        check_receiver(vm, this_id, MAP_RECEIVERS)?;
+
+    }
     vm.ensure_map(this_id);
 
     Ok(None)
@@ -12752,7 +12788,11 @@ pub(crate) fn map_remove(call: &mut crate::native::call::NativeCall) -> Option<R
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, raw_id, MAP_RECEIVERS)?;
+    if !call.receiver_exact {
+
+        check_receiver(vm, raw_id, MAP_RECEIVERS)?;
+
+    }
     if is_empty_collection(vm, raw_id) {
         return Ok(Some(0));
     }
@@ -12814,7 +12854,11 @@ pub(crate) fn bit_set_init(call: &mut crate::native::call::NativeCall) -> Option
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, this_id, BIT_SET_RECEIVERS)?;
+    if !call.receiver_exact {
+
+        check_receiver(vm, this_id, BIT_SET_RECEIVERS)?;
+
+    }
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
         match fields.extra.get_mut(crate::vm::FIELD_WORDS_LEN) { Some(v) => *v = 0, None => { fields.extra.insert(crate::vm::FIELD_WORDS_LEN.to_string(), 0); } }
     }
@@ -12829,7 +12873,11 @@ pub(crate) fn list_clear(call: &mut crate::native::call::NativeCall) -> Option<R
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, raw_id, LIST_RECEIVERS)?;
+    if !call.receiver_exact {
+
+        check_receiver(vm, raw_id, LIST_RECEIVERS)?;
+
+    }
     if is_empty_collection(vm, raw_id) {
         return Ok(None);
     }
@@ -12860,7 +12908,11 @@ pub(crate) fn list_remove_first(call: &mut crate::native::call::NativeCall) -> O
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
+    if !call.receiver_exact {
+
+        check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
+
+    }
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
         if let Some(coll) = fields.coll.as_mut() {
             if !coll.elems.is_empty() {
@@ -12880,7 +12932,11 @@ pub(crate) fn set_init(call: &mut crate::native::call::NativeCall) -> Option<Res
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, this_id, SET_RECEIVERS)?;
+    if !call.receiver_exact {
+
+        check_receiver(vm, this_id, SET_RECEIVERS)?;
+
+    }
     if is_unmodifiable_receiver(vm, this_id) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
@@ -13132,7 +13188,11 @@ pub(crate) fn deque_peek_first(call: &mut crate::native::call::NativeCall) -> Op
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
+    if !call.receiver_exact {
+
+        check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
+
+    }
     Ok(Some(vm.heap.coll_get(this_id, 0).unwrap_or(0) as u64))
 
     })())
@@ -13143,7 +13203,11 @@ pub(crate) fn deque_peek_last(call: &mut crate::native::call::NativeCall) -> Opt
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
+    if !call.receiver_exact {
+
+        check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
+
+    }
     let len = vm.heap.coll_len(this_id).unwrap_or(0);
     if len == 0 {
         return Ok(Some(0));
@@ -13159,7 +13223,11 @@ pub(crate) fn bit_set_set(call: &mut crate::native::call::NativeCall) -> Option<
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    check_receiver(vm, this_id, BIT_SET_RECEIVERS)?;
+    if !call.receiver_exact {
+
+        check_receiver(vm, this_id, BIT_SET_RECEIVERS)?;
+
+    }
     let from = args.get(1).copied().unwrap_or(0) as i32;
     if from < 0 {
         return Err("java.lang.IndexOutOfBoundsException".to_string());
@@ -13181,7 +13249,11 @@ pub(crate) fn bit_set_set_range(call: &mut crate::native::call::NativeCall) -> O
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    check_receiver(vm, this_id, BIT_SET_RECEIVERS)?;
+    if !call.receiver_exact {
+
+        check_receiver(vm, this_id, BIT_SET_RECEIVERS)?;
+
+    }
     let from = args.get(1).copied().unwrap_or(0) as i32;
     let to = args.get(2).copied().unwrap_or(0) as i32;
     if from < 0 || to < from {

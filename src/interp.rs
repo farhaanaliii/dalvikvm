@@ -262,7 +262,7 @@ fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::CallbackTarg
             if vm.profiling {
                 vm.profiler.callback_native_calls += 1;
             }
-            Some(match crate::native::invoke_native_target(vm, native_target, full_args) {
+            Some(match if vm.profiling { crate::native::invoke_native_target::<true>(vm, native_target, full_args) } else { crate::native::invoke_native_target::<false>(vm, native_target, full_args) } {
                 Ok(Some(v)) => Ok(v),
                 Ok(None) => Ok(0),
                 Err(e) => Err(e.into()),
@@ -511,7 +511,7 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
             let native_target = Box::leak(Box::new(bake_native_expected(vm, nat_class, method_name, "", signature, false, Some((&class_name, this_id)), signature.is_none().then_some(full_args.len() as u32))));
             callback_insert(vm, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Native(native_target));
 
-            match crate::native::invoke_native_target(vm, native_target, full_args) {
+            match if vm.profiling { crate::native::invoke_native_target::<true>(vm, native_target, full_args) } else { crate::native::invoke_native_target::<false>(vm, native_target, full_args) } {
                 Ok(Some(v)) => return Ok(v),
                 Ok(None) => return Ok(0),
                 Err(e) => return Err(e.into()),
@@ -4041,6 +4041,7 @@ fn bake_native_expected(vm: &Vm, nat_class: &str, method: &str, shorty: &str, si
         },
         body,
         exact_body,
+        receiver_exact: receiver_class_id != 0 && receiver_class_id == crate::vm::intern_class_id(&format!("L{};", clean)),
         expected_args,
         allow_short_args,
         receiver_class_id,
@@ -4078,7 +4079,7 @@ fn dex_error_redirect(vm: &mut Vm, call: &TargetCall, err: VmError) -> Result<Op
 }
 
 #[inline]
-fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, VmError> {
+fn execute_target<const PROFILING: bool>(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, VmError> {
     match call.target {
         InlineTarget::Dex(crate::vm::DexTarget { dex: target_dex, code: target_code, proto: target_proto, pre: baked_pre, tiny, layout }) => {
             if vm.profiling {
@@ -4127,7 +4128,7 @@ fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, VmErr
                 vm.update_top_pc(call.frame.pc);
             }
             let mut args_buf = [0u32; 5];
-            match crate::native::invoke_native_target(vm, target, call.args.as_slice(&mut args_buf)) {
+            match crate::native::invoke_native_target::<PROFILING>(vm, target, call.args.as_slice(&mut args_buf)) {
                 Ok(res) => {
                     if let Some(val) = res {
                         vm.return_val = val;
@@ -4236,7 +4237,7 @@ fn dispatch_hit<const PROFILING: bool>(vm: &mut Vm, dex: &DexFile, caller_pre: &
             }
 
             let mut args_buf = [0u32; 5];
-            match crate::native::invoke_native_target(vm, target, args.as_slice(&mut args_buf)) {
+            match crate::native::invoke_native_target::<PROFILING>(vm, target, args.as_slice(&mut args_buf)) {
                 Ok(res) => {
                     if let Some(val) = res {
                         vm.return_val = val;
@@ -4489,7 +4490,8 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
                 });
             }
 
-            return execute_target(vm, &TargetCall { dex, caller_pre: pre, frame, target: t, actual_class: target_class, target_method: target_method, args: call_args });
+            let call = TargetCall { dex, caller_pre: pre, frame, target: t, actual_class: target_class, target_method: target_method, args: call_args };
+            return if vm.profiling { execute_target::<true>(vm, &call) } else { execute_target::<false>(vm, &call) };
         }
         let trace = vm.format_stack_trace();
         return Err(format!("java.lang.NoSuchMethodError: Method not found: {}.{}\n{}", target_class, target_method, trace).into());

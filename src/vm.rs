@@ -4007,6 +4007,7 @@ pub struct NativeTarget {
     // means unpinned (static or invokespecial), where receiver_ok
     // caches the last class id that passed the receiver check.
     pub(crate) receiver_class_id: u32,
+    pub(crate) receiver_exact: bool,
     pub(crate) receiver_ok: std::sync::atomic::AtomicU64,
 }
 

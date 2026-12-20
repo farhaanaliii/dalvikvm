@@ -423,7 +423,7 @@ pub fn invoke_native(
     let body = resolve_native_body(clean_class, method_name, sig, is_static);
     let mut identity = NativeIdentity::new(clean_class, method_name, shorty, sig, is_static);
     identity.generation = vm.cache_tag;
-    invoke_native_body(vm, &identity, args, body, false, route_started)
+    if vm.profiling { invoke_native_body::<true>(vm, &identity, args, body, false, route_started) } else { invoke_native_body::<false>(vm, &identity, args, body, false, route_started) }
 }
 
 // Static half of native validation, resolved once when the target
@@ -461,8 +461,8 @@ pub(crate) fn receiver_proven_at_bake(vm: &Vm, clean_class: &str, receiver_id: u
 }
 
 #[inline(always)]
-pub fn invoke_native_target(vm: &mut Vm, target: &crate::vm::NativeTarget, args: &[u32]) -> Result<Option<u64>, String> {
-    let route_started = vm.profiling.then(std::time::Instant::now);
+pub fn invoke_native_target<const PROFILING: bool>(vm: &mut Vm, target: &crate::vm::NativeTarget, args: &[u32]) -> Result<Option<u64>, String> {
+    let route_started = PROFILING.then(std::time::Instant::now);
     let expected = target.expected_args as usize;
     let count_ok = args.len() == expected || (target.allow_short_args && args.len() + 1 == expected);
     if target.expected_args == u32::MAX || target.generation != vm.cache_tag || !count_ok {
@@ -475,10 +475,9 @@ pub fn invoke_native_target(vm: &mut Vm, target: &crate::vm::NativeTarget, args:
         let receiver_id = args.first().copied().unwrap_or(0);
         if receiver_id != 0 {
             if target.receiver_class_id != 0 {
-                if vm.heap.class_id(receiver_id) != target.receiver_class_id {
-                    return invoke_native(vm, target.class, target.method, target.shorty, target.sig, target.is_static, args);
-                }
-                receiver_exact = target.receiver_class_id == target.declaring_class_id;
+                // The callsite or callback guard already matched
+                // this receiver class id at resolution.
+                receiver_exact = target.receiver_exact;
             } else {
                 let class_id = vm.heap.class_id(receiver_id);
                 receiver_exact = class_id != 0 && class_id == target.declaring_class_id;
@@ -501,11 +500,11 @@ pub fn invoke_native_target(vm: &mut Vm, target: &crate::vm::NativeTarget, args:
         }
     }
 
-    invoke_native_body(vm, &target.identity, args, target.body, receiver_exact, route_started)
+    invoke_native_body::<PROFILING>(vm, &target.identity, args, target.body, receiver_exact, route_started)
 }
 
 #[inline(always)]
-fn invoke_native_body(
+fn invoke_native_body<const PROFILING: bool>(
     vm: &mut Vm,
     identity: &NativeIdentity,
     args: &[u32],
@@ -513,7 +512,7 @@ fn invoke_native_body(
     receiver_exact: bool,
     route_started: Option<std::time::Instant>,
 ) -> Result<Option<u64>, String> {
-    if vm.profiling {
+    if PROFILING {
         vm.profiler.native_invocations += 1;
         vm.profiler.native_target_invocations += 1;
         *vm.profiler.native_counts.entry((identity.class.to_string(), identity.method.to_string())).or_default() += 1;

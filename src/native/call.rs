@@ -52,7 +52,7 @@ pub struct NativeCall<'a, 'b> {
     // resolved target. Bodies use it to skip dex-receiver and
     // wrapper checks that only a subclass or view receiver can need.
     pub receiver_exact: bool,
-    pub class_override: Option<&'b str>,
+    pub class_override: &'b str,
 }
 
 impl<'a, 'b> std::ops::Deref for NativeCall<'a, 'b> {
@@ -73,13 +73,13 @@ impl<'a, 'b> NativeCall<'a, 'b> {
             args,
             view_target: 0,
             receiver_exact: false,
-            class_override: None,
+            class_override: "",
         }
     }
 
     #[inline(always)]
     pub fn class_name(&self) -> &'b str {
-        self.class_override.unwrap_or(self.identity.class)
+        if self.class_override.is_empty() { self.identity.class } else { self.class_override }
     }
 
     #[inline]
