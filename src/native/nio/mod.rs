@@ -915,11 +915,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
 
             if ctx.shorty == "LIS" {
-                return Some(short_buffer_put_absolute(ctx));
+                return Some(short_buffer_put_absolute(ctx.reborrow()));
             }
 
             if ctx.shorty == "LS" {
-                return Some(short_buffer_put(ctx));
+                return Some(short_buffer_put(ctx.reborrow()));
             }
 
             let src_id = ctx.arg(1);
@@ -1068,7 +1068,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
                 Some(Ok(Some(this_id as u64)))
             } else {
-                Some(buffer_position(ctx))
+                Some(buffer_position(ctx.reborrow()))
             }
         }
 
@@ -1091,15 +1091,15 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
                 Some(Ok(Some(this_id as u64)))
             } else {
-                Some(buffer_limit(ctx))
+                Some(buffer_limit(ctx.reborrow()))
             }
         }
 
-        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "capacity") => Some(buffer_capacity(ctx)),
+        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "capacity") => Some(buffer_capacity(ctx.reborrow())),
 
-        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "remaining") => Some(buffer_remaining(ctx)),
+        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "remaining") => Some(buffer_remaining(ctx.reborrow())),
 
-        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "hasRemaining") => Some(buffer_has_remaining(ctx)),
+        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "hasRemaining") => Some(buffer_has_remaining(ctx.reborrow())),
 
         ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "rewind")
         | ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "flip") => {
@@ -1211,11 +1211,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
 
             if ctx.shorty == "LIB" {
-                return Some(byte_buffer_put_byte_absolute(ctx));
+                return Some(byte_buffer_put_byte_absolute(ctx.reborrow()));
             }
 
             if ctx.shorty == "LB" {
-                return Some(byte_buffer_put_byte(ctx));
+                return Some(byte_buffer_put_byte(ctx.reborrow()));
             }
 
             let src_id = ctx.arg(1);
@@ -1291,12 +1291,12 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/nio/ByteBuffer", "putLong") => {
             let absolute = matches!(ctx.shorty, "LIS" | "LII" | "LIJ");
             Some(match (ctx.method, absolute) {
-                ("putShort", false) => byte_buffer_put_width::<2, false>(ctx),
-                ("putShort", true) => byte_buffer_put_width::<2, true>(ctx),
-                ("putInt", false) => byte_buffer_put_width::<4, false>(ctx),
-                ("putInt", true) => byte_buffer_put_width::<4, true>(ctx),
-                (_, false) => byte_buffer_put_width::<8, false>(ctx),
-                (_, true) => byte_buffer_put_width::<8, true>(ctx),
+                ("putShort", false) => byte_buffer_put_width::<2, false>(ctx.reborrow()),
+                ("putShort", true) => byte_buffer_put_width::<2, true>(ctx.reborrow()),
+                ("putInt", false) => byte_buffer_put_width::<4, false>(ctx.reborrow()),
+                ("putInt", true) => byte_buffer_put_width::<4, true>(ctx.reborrow()),
+                (_, false) => byte_buffer_put_width::<8, false>(ctx.reborrow()),
+                (_, true) => byte_buffer_put_width::<8, true>(ctx.reborrow()),
             })
         }
 
@@ -2808,7 +2808,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     }
 }
 
-pub(crate) fn byte_buffer_put_byte(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn byte_buffer_put_byte(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2835,7 +2835,7 @@ pub(crate) fn byte_buffer_put_byte(call: &mut crate::native::call::NativeCall) -
 
 }
 
-pub(crate) fn byte_buffer_put_byte_absolute(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn byte_buffer_put_byte_absolute(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2861,7 +2861,7 @@ pub(crate) fn byte_buffer_put_byte_absolute(call: &mut crate::native::call::Nati
 
 }
 
-pub(crate) fn byte_buffer_put_width<const WIDTH: u32, const ABSOLUTE: bool>(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn byte_buffer_put_width<const WIDTH: u32, const ABSOLUTE: bool>(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2908,7 +2908,7 @@ pub(crate) fn byte_buffer_put_width<const WIDTH: u32, const ABSOLUTE: bool>(call
 
 }
 
-pub(crate) fn short_buffer_put(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn short_buffer_put(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2928,7 +2928,7 @@ pub(crate) fn short_buffer_put(call: &mut crate::native::call::NativeCall) -> Re
 
 }
 
-pub(crate) fn short_buffer_put_absolute(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn short_buffer_put_absolute(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2947,7 +2947,7 @@ pub(crate) fn short_buffer_put_absolute(call: &mut crate::native::call::NativeCa
 
 }
 
-pub(crate) fn buffer_remaining(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn buffer_remaining(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2961,12 +2961,12 @@ pub(crate) fn buffer_remaining(call: &mut crate::native::call::NativeCall) -> Re
 
 }
 
-pub(crate) fn buffer_has_remaining(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn buffer_has_remaining(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
     Ok(Some(if buffer_remaining(call)? == Some(0) { 0 } else { 1 }))
 
 }
 
-pub(crate) fn buffer_capacity(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn buffer_capacity(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2978,7 +2978,7 @@ pub(crate) fn buffer_capacity(call: &mut crate::native::call::NativeCall) -> Res
 
 }
 
-pub(crate) fn buffer_position(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn buffer_position(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2990,7 +2990,7 @@ pub(crate) fn buffer_position(call: &mut crate::native::call::NativeCall) -> Res
 
 }
 
-pub(crate) fn buffer_limit(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn buffer_limit(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
