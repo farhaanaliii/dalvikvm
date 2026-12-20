@@ -5584,11 +5584,18 @@ impl Vm {
             push!(id, &mut stack, &mut marked);
         }
         push!(crate::threading::current_thread(), &mut stack, &mut marked);
-        for (id, obj) in self.heap.objects.iter().enumerate().skip(1) {
-            if let Some(DalvikObject::Instance { class_name, fields }) = obj {
-                // Only guest threads are roots this way. Matching any
-                // instance with alive/started fields pinned unrelated
-                // objects that happen to carry those field names.
+        // Only guest threads are roots this way. Matching any
+        // instance with alive/started fields pinned unrelated
+        // objects that happen to carry those field names. The scan
+        // reads the dense receiver-word array and only touches the
+        // object itself for exact Thread class ids.
+        let thread_class_id = intern_class_id("Ljava/lang/Thread;");
+        for (id, word) in self.heap.receiver_words.iter().enumerate().skip(1) {
+            if *word as u32 != thread_class_id {
+                continue;
+            }
+
+            if let Some(Some(DalvikObject::Instance { class_name, fields })) = self.heap.objects.get(id) {
                 if *class_name == "Ljava/lang/Thread;" && fields.get(FIELD_ALIVE).copied().unwrap_or(0) != 0 && fields.get("started").copied().unwrap_or(0) != 0 {
                     push!(id as ObjectId, &mut stack, &mut marked);
                 }
