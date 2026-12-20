@@ -3980,7 +3980,13 @@ impl InlineTarget {
     pub fn kind_payload(self) -> (u8, usize) {
         match self {
             InlineTarget::Dex(t) => (TARGET_DEX, t as *const DexTarget as usize),
-            InlineTarget::Native(b) => (TARGET_NATIVE, b as *const NativeTarget as usize),
+            // NativeTarget is 8-aligned, so the low payload bits
+            // carry the hit proof: exact body, receiver exact and
+            // unproven. A hit reads them without loading proof.
+            InlineTarget::Native(b) => (TARGET_NATIVE, b as *const NativeTarget as usize
+                | if b.exact_body() { 1 } else { 0 }
+                | if b.receiver_exact() { 2 } else { 0 }
+                | if b.expected_args() == u32::MAX { 4 } else { 0 }),
         }
     }
 }

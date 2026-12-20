@@ -4241,22 +4241,21 @@ fn dispatch_hit<const PROFILING: bool>(vm: &mut Vm, dex: &DexFile, caller_pre: &
         }
 
         _ => {
-            // SAFETY: payload came from kind_payload of a Native target leaked for the process lifetime.
-            let target = unsafe { &*(payload as *const crate::vm::NativeTarget) };
-            let proof = target.proof;
-            if proof & crate::vm::PROOF_EXACT_BODY == 0 {
+            // SAFETY: payload came from kind_payload of a Native target leaked for the process lifetime, low bits carry the hit proof.
+            let target = unsafe { &*((payload & !7) as *const crate::vm::NativeTarget) };
+            if payload & 1 == 0 {
                 vm.update_top_pc(frame.pc);
             }
 
             let mut args_buf = [0u32; 5];
             match if PROFILING {
                 crate::native::invoke_native_target::<true>(vm, target, args.as_slice(&mut args_buf))
-            } else if proof & 0xffff == crate::vm::PROOF_UNPROVEN {
+            } else if payload & 4 != 0 {
                 crate::native::invoke_native(vm, target.class, target.method, target.shorty, target.sig, target.is_static, args.as_slice(&mut args_buf))
             } else {
                 let args = args.as_slice(&mut args_buf);
-                match (target.body)(vm, target.identity, args, (proof as u64 & crate::vm::PROOF_RECEIVER_EXACT as u64) << 15) {
-                    Err(e) if proof & crate::vm::PROOF_EXACT_BODY == 0 && e == crate::native::UNIMPLEMENTED => crate::native::native_fallthrough(vm, target.identity, args),
+                match (target.body)(vm, target.identity, args, (payload as u64 & 2) << 31) {
+                    Err(e) if payload & 1 == 0 && e == crate::native::UNIMPLEMENTED => crate::native::native_fallthrough(vm, target.identity, args),
                     res => res,
                 }
             } {
