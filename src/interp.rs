@@ -4030,7 +4030,7 @@ fn bake_native_expected(vm: &Vm, nat_class: &str, method: &str, shorty: &str, si
     }
 
     crate::vm::NativeTarget {
-        identity: crate::native::NativeIdentity {
+        identity: Box::leak(Box::new(crate::native::NativeIdentity {
             class: crate::vm::intern_class_name(clean),
             method: crate::vm::intern_string(method),
             shorty: crate::vm::intern_string(shorty),
@@ -4038,7 +4038,7 @@ fn bake_native_expected(vm: &Vm, nat_class: &str, method: &str, shorty: &str, si
             is_static,
             declaring_class_id: crate::vm::intern_class_id(&format!("L{};", clean)),
             generation: vm.cache_tag,
-        },
+        })),
         body,
         exact_body,
         receiver_exact: receiver_class_id != 0 && receiver_class_id == crate::vm::intern_class_id(&format!("L{};", clean)),

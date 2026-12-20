@@ -470,10 +470,10 @@ pub fn invoke_native_proven(vm: &mut Vm, target: &crate::vm::NativeTarget, args:
         return invoke_native(vm, target.class, target.method, target.shorty, target.sig, target.is_static, args);
     }
 
-    let mut call = NativeCall::new(vm, &target.identity, args);
+    let mut call = NativeCall::new(vm, target.identity, args);
     call.set_receiver_exact(target.receiver_exact);
     match (target.body)(&mut call) {
-        Err(e) if e == UNIMPLEMENTED => native_fallthrough(vm, &target.identity, args),
+        Err(e) if e == UNIMPLEMENTED => native_fallthrough(vm, target.identity, args),
         res => res,
     }
 }
@@ -485,10 +485,10 @@ pub fn invoke_native_target<const PROFILING: bool>(vm: &mut Vm, target: &crate::
         && (args.len() as u32 == target.expected_args || (target.allow_short_args && args.len() as u32 + 1 == target.expected_args))
         && (target.is_static || target.receiver_class_id != 0)
     {
-        let mut call = NativeCall::new(vm, &target.identity, args);
+        let mut call = NativeCall::new(vm, target.identity, args);
         call.set_receiver_exact(target.receiver_exact);
         return match (target.body)(&mut call) {
-            Err(e) if e == UNIMPLEMENTED => native_fallthrough(vm, &target.identity, args),
+            Err(e) if e == UNIMPLEMENTED => native_fallthrough(vm, target.identity, args),
             res => res,
         };
     }
@@ -531,7 +531,7 @@ pub fn invoke_native_target<const PROFILING: bool>(vm: &mut Vm, target: &crate::
         }
     }
 
-    invoke_native_body::<PROFILING>(vm, &target.identity, args, target.body, receiver_exact, route_started)
+    invoke_native_body::<PROFILING>(vm, target.identity, args, target.body, receiver_exact, route_started)
 }
 
 #[inline(always)]

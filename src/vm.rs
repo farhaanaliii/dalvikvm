@@ -3991,8 +3991,8 @@ impl InlineTarget {
 // lookup and no route discovery; it checks the proof, builds a
 // NativeCall, and runs body.
 pub struct NativeTarget {
-    pub(crate) identity: crate::native::NativeIdentity<'static>,
     pub(crate) body: crate::native::NativeBodyFn,
+    pub(crate) identity: &'static crate::native::NativeIdentity<'static>,
     pub(crate) exact_body: bool,
     // Resolution-time dispatch proof. expected_args is u32::MAX
     // when the reference did not prevalidate, and such calls always
@@ -4016,7 +4016,7 @@ impl std::ops::Deref for NativeTarget {
 
     #[inline(always)]
     fn deref(&self) -> &crate::native::NativeIdentity<'static> {
-        &self.identity
+        self.identity
     }
 }
 
