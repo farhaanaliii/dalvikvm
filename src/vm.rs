@@ -2909,9 +2909,10 @@ pub struct CallStackFrame {
     pub(crate) reg_ptr: usize,
     pub(crate) pc: u32,
     pub(crate) reg_len: u32,
+    pub(crate) sync_monitor: u32,
 }
 
-const _: () = assert!(std::mem::size_of::<CallStackFrame>() == 24);
+const _: () = assert!(std::mem::size_of::<CallStackFrame>() == 32);
 
 impl CallStackFrame {
     #[inline(always)]
@@ -3664,7 +3665,6 @@ impl AsRef<[u8]> for SharedBytes {
 #[derive(Default)]
 pub struct ExecState {
     pub(crate) call_stack: Vec<CallStackFrame>,
-    pub(crate) sync_frame_monitors: Vec<ObjectId>,
     pub(crate) return_val: u64,
     pub(crate) caught_exception: Option<ObjectId>,
 }
@@ -3821,7 +3821,6 @@ pub struct Vm {
     pub(crate) initialized_cache: Box<[Option<&'static str>; 512]>,
     pub enum_values: HashMap<String, Vec<ObjectId>>,
     pub call_stack: Vec<CallStackFrame>,
-    pub(crate) sync_frame_monitors: Vec<ObjectId>,
     pub(crate) has_synchronized_methods: bool,
     sync_method_cache: Vec<SyncMethodEntry>,
     pub(crate) exec_owner: u64,
@@ -4602,7 +4601,6 @@ impl Vm {
             initialized_cache: Box::new(std::array::from_fn(|_| None)),
             enum_values,
             call_stack: Vec::with_capacity(1024),
-            sync_frame_monitors: Vec::with_capacity(1024),
             has_synchronized_methods: false,
             sync_method_cache: vec![SyncMethodEntry::default(); 1024],
             exec_owner: 0,
@@ -4659,7 +4657,6 @@ impl Vm {
         if self.exec_owner != 0 {
             let state = ExecState {
                 call_stack: std::mem::take(&mut self.call_stack),
-                sync_frame_monitors: std::mem::take(&mut self.sync_frame_monitors),
                 return_val: self.return_val,
                 caught_exception: self.caught_exception.take(),
             };
@@ -4669,12 +4666,10 @@ impl Vm {
 
         if let Some(state) = self.exec_states.remove(&me) {
             self.call_stack = state.call_stack;
-            self.sync_frame_monitors = state.sync_frame_monitors;
             self.return_val = state.return_val;
             self.caught_exception = state.caught_exception;
         } else {
             self.call_stack = Vec::with_capacity(1024);
-            self.sync_frame_monitors = Vec::with_capacity(1024);
             self.return_val = 0;
             self.caught_exception = None;
         }
@@ -5605,16 +5600,16 @@ impl Vm {
             push!(id, &mut stack, &mut marked);
         }
         push!(self.return_val as u32, &mut stack, &mut marked);
-        for &id in &self.sync_frame_monitors {
-            push!(id, &mut stack, &mut marked);
+        for frame in &self.call_stack {
+            push!(frame.sync_monitor, &mut stack, &mut marked);
         }
         for state in self.exec_states.values() {
             if let Some(id) = state.caught_exception {
                 push!(id, &mut stack, &mut marked);
             }
             push!(state.return_val as u32, &mut stack, &mut marked);
-            for &id in &state.sync_frame_monitors {
-                push!(id, &mut stack, &mut marked);
+            for frame in &state.call_stack {
+                push!(frame.sync_monitor, &mut stack, &mut marked);
             }
         }
 
@@ -7019,17 +7014,17 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
                 reg_ptr,
                 pc: 0,
                 reg_len: reg_len as u32,
+                sync_monitor: 0,
             });
 
             self.call_stack.set_len(len + 1);
         }
 
-        self.sync_frame_monitors.push(0);
         if self.has_synchronized_methods {
             let target = self.synchronized_method_target(info, reg_ptr, reg_len);
             if target != 0 {
-                if let Some(slot) = self.sync_frame_monitors.last_mut() {
-                    *slot = target;
+                if let Some(frame) = self.call_stack.last_mut() {
+                    frame.sync_monitor = target;
                 }
 
                 self.monitor_enter(target);
@@ -7182,10 +7177,9 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
 
     #[inline(always)]
     pub fn pop_frame(&mut self) {
-        if let Some(target) = self.sync_frame_monitors.pop() {
-            if target != 0 {
-                self.monitor_exit(target);
-            }
+        let target = self.call_stack.last().map_or(0, |frame| frame.sync_monitor);
+        if target != 0 {
+            self.monitor_exit(target);
         }
 
         let len = self.call_stack.len();
