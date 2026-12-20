@@ -2869,15 +2869,25 @@ pub struct FrameInfo {
 impl FrameInfo {
     #[inline(always)]
     pub(crate) fn new(class_name: &str, method_name: &str, debug_info_off: u32) -> Self {
-        let mut class_len = class_name.len().min(u16::MAX as usize);
-        while !class_name.is_char_boundary(class_len) {
-            class_len -= 1;
+        Self { class_ptr: class_name.as_ptr(), method_ptr: method_name.as_ptr(), debug_info_off, class_len: Self::name_len(class_name), method_len: Self::name_len(method_name) }
+    }
+
+    #[inline(always)]
+    fn name_len(name: &str) -> u16 {
+        if name.len() <= u16::MAX as usize {
+            name.len() as u16
+        } else {
+            Self::truncated_name_len(name)
         }
-        let mut method_len = method_name.len().min(u16::MAX as usize);
-        while !method_name.is_char_boundary(method_len) {
-            method_len -= 1;
+    }
+
+    #[cold]
+    fn truncated_name_len(name: &str) -> u16 {
+        let mut len = u16::MAX as usize;
+        while !name.is_char_boundary(len) {
+            len -= 1;
         }
-        Self { class_ptr: class_name.as_ptr(), method_ptr: method_name.as_ptr(), debug_info_off, class_len: class_len as u16, method_len: method_len as u16 }
+        len as u16
     }
 
     #[inline(always)]
