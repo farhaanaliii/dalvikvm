@@ -7180,9 +7180,8 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
 
     #[inline(always)]
     pub fn update_top_pc(&mut self, pc: usize) {
-        let len = self.call_stack.len();
-        if len != 0 {
-            self.call_stack[len - 1].pc = pc as u32;
+        if let Some(frame) = self.call_stack.last_mut() {
+            frame.pc = pc as u32;
         }
     }
 
