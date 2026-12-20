@@ -2043,12 +2043,13 @@ impl Heap {
 
     #[inline]
     pub fn alloc_with_class_id(&mut self, obj: DalvikObject, class_id: u32) -> ObjectId {
-        let bytes = approx_object_bytes(&obj);
         let hard_cap = self.max_bytes.saturating_add(self.max_bytes / 2);
         if self.allocated_bytes > hard_cap {
             self.oom_pending = true;
             return 0;
         }
+
+        let bytes = approx_object_bytes(&obj);
 
         let class_id = if class_id != 0 {
             class_id
@@ -2058,8 +2059,11 @@ impl Heap {
 
         let id = match self.free_list.pop() {
             Some(id) => {
-                self.objects[id as usize] = Some(obj);
-                self.receiver_words[id as usize] = class_id as u64;
+                // SAFETY: free-list ids were live object indices, and objects and receiver_words grow together and never shrink, so id is in bounds for both.
+                unsafe {
+                    *self.objects.get_unchecked_mut(id as usize) = Some(obj);
+                    *self.receiver_words.get_unchecked_mut(id as usize) = class_id as u64;
+                }
                 id
             }
 
@@ -2076,7 +2080,8 @@ impl Heap {
         self.live_count += 1;
         self.allocs_since_gc += 1;
         self.allocated_bytes = self.allocated_bytes.saturating_add(bytes);
-        self.recent[self.recent_idx] = id;
+        // SAFETY: recent is built with 8192 entries and recent_idx is masked to 8191 on every write, so the index is in bounds.
+        unsafe { *self.recent.get_unchecked_mut(self.recent_idx) = id };
         self.recent_idx = (self.recent_idx + 1) & 8191;
 
         id
