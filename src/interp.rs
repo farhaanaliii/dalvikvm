@@ -4040,10 +4040,10 @@ fn bake_native_expected(vm: &Vm, nat_class: &str, method: &str, shorty: &str, si
             generation: vm.cache_tag,
         })),
         body,
-        exact_body,
-        receiver_exact: receiver_class_id != 0 && receiver_class_id == crate::vm::intern_class_id(&format!("L{};", clean)),
-        expected_args,
-        allow_short_args,
+        proof: (if expected_args == u32::MAX { crate::vm::PROOF_UNPROVEN } else { expected_args })
+            | if exact_body { crate::vm::PROOF_EXACT_BODY } else { 0 }
+            | if receiver_class_id != 0 && receiver_class_id == crate::vm::intern_class_id(&format!("L{};", clean)) { crate::vm::PROOF_RECEIVER_EXACT } else { 0 }
+            | if allow_short_args { crate::vm::PROOF_ALLOW_SHORT_ARGS } else { 0 },
         receiver_class_id,
         receiver_ok: std::sync::atomic::AtomicU64::new(0),
     }
@@ -4124,20 +4124,20 @@ fn execute_target<const PROFILING: bool>(vm: &mut Vm, call: &TargetCall) -> Resu
         }
 
         InlineTarget::Native(target) => {
-            if !target.exact_body {
+            let proof = target.proof;
+            if proof & crate::vm::PROOF_EXACT_BODY == 0 {
                 vm.update_top_pc(call.frame.pc);
             }
             let mut args_buf = [0u32; 5];
             match if PROFILING {
                 crate::native::invoke_native_target::<true>(vm, target, call.args.as_slice(&mut args_buf))
-            } else if target.expected_args == u32::MAX {
+            } else if proof & 0xffff == crate::vm::PROOF_UNPROVEN {
                 crate::native::invoke_native(vm, target.class, target.method, target.shorty, target.sig, target.is_static, call.args.as_slice(&mut args_buf))
             } else {
                 let args = call.args.as_slice(&mut args_buf);
-                let mut native_call = crate::native::NativeCall::new(vm, target.identity, args);
-                native_call.set_receiver_exact(target.receiver_exact);
+                let mut native_call = crate::native::NativeCall::with_state(vm, target.identity, args, (proof as u64 & crate::vm::PROOF_RECEIVER_EXACT as u64) << 15);
                 match (target.body)(&mut native_call) {
-                    Err(e) if e == crate::native::UNIMPLEMENTED => crate::native::native_fallthrough(vm, target.identity, args),
+                    Err(e) if proof & crate::vm::PROOF_EXACT_BODY == 0 && e == crate::native::UNIMPLEMENTED => crate::native::native_fallthrough(vm, target.identity, args),
                     res => res,
                 }
             } {
@@ -4244,21 +4244,21 @@ fn dispatch_hit<const PROFILING: bool>(vm: &mut Vm, dex: &DexFile, caller_pre: &
         _ => {
             // SAFETY: payload came from kind_payload of a Native target leaked for the process lifetime.
             let target = unsafe { &*(payload as *const crate::vm::NativeTarget) };
-            if !target.exact_body {
+            let proof = target.proof;
+            if proof & crate::vm::PROOF_EXACT_BODY == 0 {
                 vm.update_top_pc(frame.pc);
             }
 
             let mut args_buf = [0u32; 5];
             match if PROFILING {
                 crate::native::invoke_native_target::<true>(vm, target, args.as_slice(&mut args_buf))
-            } else if target.expected_args == u32::MAX {
+            } else if proof & 0xffff == crate::vm::PROOF_UNPROVEN {
                 crate::native::invoke_native(vm, target.class, target.method, target.shorty, target.sig, target.is_static, args.as_slice(&mut args_buf))
             } else {
                 let args = args.as_slice(&mut args_buf);
-                let mut native_call = crate::native::NativeCall::new(vm, target.identity, args);
-                native_call.set_receiver_exact(target.receiver_exact);
+                let mut native_call = crate::native::NativeCall::with_state(vm, target.identity, args, (proof as u64 & crate::vm::PROOF_RECEIVER_EXACT as u64) << 15);
                 match (target.body)(&mut native_call) {
-                    Err(e) if e == crate::native::UNIMPLEMENTED => crate::native::native_fallthrough(vm, target.identity, args),
+                    Err(e) if proof & crate::vm::PROOF_EXACT_BODY == 0 && e == crate::native::UNIMPLEMENTED => crate::native::native_fallthrough(vm, target.identity, args),
                     res => res,
                 }
             } {

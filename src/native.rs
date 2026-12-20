@@ -466,12 +466,12 @@ pub(crate) fn receiver_proven_at_bake(vm: &Vm, clean_class: &str, receiver_id: u
 // marker needs checking before the body runs.
 #[inline(always)]
 pub fn invoke_native_proven(vm: &mut Vm, target: &crate::vm::NativeTarget, args: &[u32]) -> Result<Option<u64>, String> {
-    if target.expected_args == u32::MAX {
+    if target.expected_args() == u32::MAX {
         return invoke_native(vm, target.class, target.method, target.shorty, target.sig, target.is_static, args);
     }
 
     let mut call = NativeCall::new(vm, target.identity, args);
-    call.set_receiver_exact(target.receiver_exact);
+    call.set_receiver_exact(target.receiver_exact());
     match (target.body)(&mut call) {
         Err(e) if e == UNIMPLEMENTED => native_fallthrough(vm, target.identity, args),
         res => res,
@@ -482,11 +482,11 @@ pub fn invoke_native_proven(vm: &mut Vm, target: &crate::vm::NativeTarget, args:
 pub fn invoke_native_target<const PROFILING: bool>(vm: &mut Vm, target: &crate::vm::NativeTarget, args: &[u32]) -> Result<Option<u64>, String> {
     if !PROFILING
         && target.generation == vm.cache_tag
-        && (args.len() as u32 == target.expected_args || (target.allow_short_args && args.len() as u32 + 1 == target.expected_args))
+        && (args.len() as u32 == target.expected_args() || (target.allow_short_args() && args.len() as u32 + 1 == target.expected_args()))
         && (target.is_static || target.receiver_class_id != 0)
     {
         let mut call = NativeCall::new(vm, target.identity, args);
-        call.set_receiver_exact(target.receiver_exact);
+        call.set_receiver_exact(target.receiver_exact());
         return match (target.body)(&mut call) {
             Err(e) if e == UNIMPLEMENTED => native_fallthrough(vm, target.identity, args),
             res => res,
@@ -494,9 +494,9 @@ pub fn invoke_native_target<const PROFILING: bool>(vm: &mut Vm, target: &crate::
     }
 
     let route_started = PROFILING.then(std::time::Instant::now);
-    let expected = target.expected_args as usize;
-    let count_ok = args.len() == expected || (target.allow_short_args && args.len() + 1 == expected);
-    if target.expected_args == u32::MAX || target.generation != vm.cache_tag || !count_ok {
+    let expected = target.expected_args() as usize;
+    let count_ok = args.len() == expected || (target.allow_short_args() && args.len() + 1 == expected);
+    if target.expected_args() == u32::MAX || target.generation != vm.cache_tag || !count_ok {
         return invoke_native(vm, target.class, target.method, target.shorty, target.sig, target.is_static, args);
     }
 
@@ -508,7 +508,7 @@ pub fn invoke_native_target<const PROFILING: bool>(vm: &mut Vm, target: &crate::
             if target.receiver_class_id != 0 {
                 // The callsite or callback guard already matched
                 // this receiver class id at resolution.
-                receiver_exact = target.receiver_exact;
+                receiver_exact = target.receiver_exact();
             } else {
                 let class_id = vm.heap.class_id(receiver_id);
                 receiver_exact = class_id != 0 && class_id == target.declaring_class_id;

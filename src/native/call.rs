@@ -81,6 +81,16 @@ impl<'a, 'b> NativeCall<'a, 'b> {
     }
 
     #[inline(always)]
+    pub fn with_state(vm: &'a mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Self {
+        Self {
+            vm,
+            identity,
+            args,
+            state,
+        }
+    }
+
+    #[inline(always)]
     pub fn class_name(&self) -> &'b str {
         self.identity.class
     }

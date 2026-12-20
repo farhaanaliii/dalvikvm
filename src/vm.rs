@@ -3993,22 +3993,49 @@ impl InlineTarget {
 pub struct NativeTarget {
     pub(crate) body: crate::native::NativeBodyFn,
     pub(crate) identity: &'static crate::native::NativeIdentity<'static>,
-    pub(crate) exact_body: bool,
-    // Resolution-time dispatch proof. expected_args is u32::MAX
+    // Resolution-time dispatch proof packed in one word so a hit
+    // loads it once: expected arg count in the low half (0xffff
     // when the reference did not prevalidate, and such calls always
-    // take full validation with its exact errors. The identity
+    // take full validation with its exact errors), then exact-body,
+    // receiver-exact and allow-short-args bits. The identity
     // generation is the resolving Vm cache_tag (unique per Vm,
     // advanced by add_dex), so a proof is never reused under a
     // different dex set.
-    pub(crate) expected_args: u32,
-    pub(crate) allow_short_args: bool,
+    pub(crate) proof: u32,
     // Polymorphic sites pin the receiver class id proven at
     // resolution; the callsite guard already matches that id. Zero
     // means unpinned (static or invokespecial), where receiver_ok
     // caches the last class id that passed the receiver check.
     pub(crate) receiver_class_id: u32,
-    pub(crate) receiver_exact: bool,
     pub(crate) receiver_ok: std::sync::atomic::AtomicU64,
+}
+
+pub const PROOF_UNPROVEN: u32 = 0xffff;
+pub const PROOF_EXACT_BODY: u32 = 1 << 16;
+pub const PROOF_RECEIVER_EXACT: u32 = 1 << 17;
+pub const PROOF_ALLOW_SHORT_ARGS: u32 = 1 << 18;
+
+impl NativeTarget {
+    #[inline(always)]
+    pub fn expected_args(&self) -> u32 {
+        let expected = self.proof & 0xffff;
+        if expected == PROOF_UNPROVEN { u32::MAX } else { expected }
+    }
+
+    #[inline(always)]
+    pub fn exact_body(&self) -> bool {
+        self.proof & PROOF_EXACT_BODY != 0
+    }
+
+    #[inline(always)]
+    pub fn receiver_exact(&self) -> bool {
+        self.proof & PROOF_RECEIVER_EXACT != 0
+    }
+
+    #[inline(always)]
+    pub fn allow_short_args(&self) -> bool {
+        self.proof & PROOF_ALLOW_SHORT_ARGS != 0
+    }
 }
 
 impl std::ops::Deref for NativeTarget {
