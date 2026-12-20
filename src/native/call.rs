@@ -2,7 +2,7 @@ use crate::vm::Vm;
 
 use super::common;
 
-pub type NativeBodyFn = for<'a, 'b> fn(&mut NativeCall<'a, 'b>) -> Result<Option<u64>, String>;
+pub type NativeBodyFn = for<'a, 'b> fn(&'a mut Vm, &'b NativeIdentity<'b>, &'b [u32], u64) -> Result<Option<u64>, String>;
 
 // Package bodies return this sentinel when no arm implements the
 // identity; invocation then runs the shared fallthrough defaults.

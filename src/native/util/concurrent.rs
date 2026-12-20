@@ -750,7 +750,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("java/util/concurrent/atomic/AtomicReference", crate::vm::METHOD_GET) => Some(atomic_reference_get(ctx)),
+        ("java/util/concurrent/atomic/AtomicReference", crate::vm::METHOD_GET) => Some(atomic_reference_get(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
 
         ("java/util/concurrent/atomic/AtomicReference", "set")
         | ("java/util/concurrent/atomic/AtomicReference", "lazySet") => {
@@ -778,7 +778,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/concurrent/atomic/AtomicReference", "compareAndSet")
         | ("java/util/concurrent/atomic/AtomicReference", "weakCompareAndSet") => {
-            Some(atomic_reference_compare_and_set(ctx))
+            Some(atomic_reference_compare_and_set(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state))
         }
 
         ("java/util/concurrent/Executors", "newWorkStealingPool")
@@ -1758,7 +1758,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 // Direct-dispatch bodies: the generic arm and the direct table
 // both call these, so there is one implementation per method.
 
-pub(crate) fn atomic_reference_get(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn atomic_reference_get<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
+        let call = &mut call_owned;
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -1771,7 +1773,9 @@ pub(crate) fn atomic_reference_get(call: &mut crate::native::call::NativeCall) -
 
 }
 
-pub(crate) fn atomic_reference_set(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn atomic_reference_set<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
+        let call = &mut call_owned;
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -1785,7 +1789,9 @@ pub(crate) fn atomic_reference_set(call: &mut crate::native::call::NativeCall) -
 
 }
 
-pub(crate) fn atomic_reference_get_and_set(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn atomic_reference_get_and_set<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
+        let call = &mut call_owned;
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -1802,7 +1808,9 @@ pub(crate) fn atomic_reference_get_and_set(call: &mut crate::native::call::Nativ
 
 }
 
-pub(crate) fn atomic_reference_compare_and_set(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn atomic_reference_compare_and_set<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+        let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
+        let call = &mut call_owned;
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);

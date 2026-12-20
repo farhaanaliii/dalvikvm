@@ -3,7 +3,7 @@
 //! prefix so they cannot collide with helpers in other test files.
 
 use dalvikvm::native::bodies::registered_body;
-use dalvikvm::native::{invoke_native, NativeCall, NativeIdentity};
+use dalvikvm::native::{invoke_native, NativeIdentity};
 use dalvikvm::vm::{intern_class_name, ArrayData, DalvikObject, InstanceFields, ResolvedMethodTarget, Vm};
 
 fn differential_instance(vm: &mut Vm, class_desc: &str, fields: &[(&str, u32)]) -> u32 {
@@ -34,7 +34,7 @@ fn differential_body(
     args: &[u32],
 ) -> Result<Option<u64>, String> {
     let body = registered_body(class, method, Some(sig), Some(is_static)).expect("registered body exists");
-    body(&mut NativeCall::new(vm, &NativeIdentity::new(class, method, "", Some(sig), is_static), args))
+    body(vm, &NativeIdentity::new(class, method, "", Some(sig), is_static), args, 0)
 }
 
 fn differential_invoke(
