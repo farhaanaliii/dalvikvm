@@ -4006,7 +4006,7 @@ impl<'a> CallArgs<'a> {
 
 fn bake_native(vm: &Vm, nat_class: &str, method: &str, shorty: &str, sig: Option<&str>, is_static: bool, pinned_receiver: Option<(&str, u32)>) -> crate::vm::NativeTarget {
     let clean = crate::native::common::clean_class_name(nat_class);
-    let (body, mut expected_args, allow_short_args) = crate::native::registered_native_dispatch(clean, method, sig, is_static);
+    let (body, mut expected_args, allow_short_args, exact_body) = crate::native::registered_native_dispatch(clean, method, sig, is_static);
     let mut receiver_class_id = 0;
     if let Some((_actual_class, receiver_id)) = pinned_receiver {
         if !is_static {
@@ -4030,6 +4030,7 @@ fn bake_native(vm: &Vm, nat_class: &str, method: &str, shorty: &str, sig: Option
         shorty: crate::vm::intern_string(shorty),
         sig: sig.map(crate::vm::intern_string),
         body,
+        exact_body,
         is_static,
         expected_args,
         allow_short_args,
@@ -4114,7 +4115,9 @@ fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, VmErr
         }
 
         InlineTarget::Native(target) => {
-            vm.update_top_pc(call.frame.pc);
+            if !target.exact_body {
+                vm.update_top_pc(call.frame.pc);
+            }
             let mut args_buf = [0u32; 5];
             match crate::native::invoke_native_target(vm, target, call.args.as_slice(&mut args_buf)) {
                 Ok(res) => {
@@ -4220,7 +4223,9 @@ fn dispatch_hit<const PROFILING: bool>(vm: &mut Vm, dex: &DexFile, caller_pre: &
         _ => {
             // SAFETY: payload came from kind_payload of a Native target leaked for the process lifetime.
             let target = unsafe { &*(payload as *const crate::vm::NativeTarget) };
-            vm.update_top_pc(frame.pc);
+            if !target.exact_body {
+                vm.update_top_pc(frame.pc);
+            }
 
             let mut args_buf = [0u32; 5];
             match crate::native::invoke_native_target(vm, target, args.as_slice(&mut args_buf)) {

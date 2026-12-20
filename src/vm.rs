@@ -3997,6 +3997,7 @@ pub struct NativeTarget {
     pub(crate) shorty: &'static str,
     pub(crate) sig: Option<&'static str>,
     pub(crate) body: crate::native::NativeBodyFn,
+    pub(crate) exact_body: bool,
     pub(crate) is_static: bool,
     // Resolution-time dispatch proof. expected_args is u32::MAX
     // when the reference did not prevalidate, and such calls always

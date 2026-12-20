@@ -118,11 +118,15 @@ fn package_body(clean_class: &str) -> NativeBodyFn {
 }
 
 pub fn resolve_native_body(clean_class: &str, method_name: &str, sig: Option<&str>, is_static: bool) -> NativeBodyFn {
+    resolve_native_body_exact(clean_class, method_name, sig, is_static).0
+}
+
+fn resolve_native_body_exact(clean_class: &str, method_name: &str, sig: Option<&str>, is_static: bool) -> (NativeBodyFn, bool) {
     if let Some(body) = bodies::registered_body(clean_class, method_name, sig, Some(is_static)) {
-        return body;
+        return (body, true);
     }
 
-    package_body(clean_class)
+    (package_body(clean_class), false)
 }
 
 pub fn is_native_class(class_name: &str) -> bool {
@@ -427,33 +431,34 @@ pub fn invoke_native(
 // static-ness. A reference that fails any of it bakes expected_args
 // as u32::MAX and keeps taking full validation, so forged
 // references keep their exact errors.
-pub(crate) fn registered_native_dispatch(clean_class: &str, method_name: &str, sig: Option<&str>, is_static: bool) -> (NativeBodyFn, u32, bool) {
-    let body = resolve_native_body(clean_class, method_name, sig, is_static);
+pub(crate) fn registered_native_dispatch(clean_class: &str, method_name: &str, sig: Option<&str>, is_static: bool) -> (NativeBodyFn, u32, bool, bool) {
+    let (body, exact_body) = resolve_native_body_exact(clean_class, method_name, sig, is_static);
     let Some(sig) = sig else {
-        return (body, u32::MAX, false);
+        return (body, u32::MAX, false, exact_body);
     };
 
     let Some(slots) = sig_param_slots(sig) else {
-        return (body, u32::MAX, false);
+        return (body, u32::MAX, false, exact_body);
     };
 
     if crate::vm::validate_native_dispatch(clean_class, method_name, Some(sig), is_static).is_err() {
-        return (body, u32::MAX, false);
+        return (body, u32::MAX, false, exact_body);
     }
 
     if let Some((want_static, overloads)) = sensitive_overload(clean_class, method_name) {
         if is_static != want_static || !overloads.contains(&sig) {
-            return (body, u32::MAX, false);
+            return (body, u32::MAX, false, exact_body);
         }
     }
 
-    (body, (slots + usize::from(!is_static)) as u32, varargs_omitted(sig) || slots == 0)
+    (body, (slots + usize::from(!is_static)) as u32, varargs_omitted(sig) || slots == 0, exact_body)
 }
 
 pub(crate) fn receiver_proven_at_bake(vm: &Vm, clean_class: &str, receiver_id: u32) -> bool {
     receiver_id != 0 && receiver_belongs_to(vm, receiver_id, clean_class)
 }
 
+#[inline(always)]
 pub fn invoke_native_target(vm: &mut Vm, target: &crate::vm::NativeTarget, args: &[u32]) -> Result<Option<u64>, String> {
     let route_started = vm.profiling.then(std::time::Instant::now);
     let expected = target.expected_args as usize;
@@ -497,6 +502,7 @@ pub fn invoke_native_target(vm: &mut Vm, target: &crate::vm::NativeTarget, args:
     invoke_native_body(vm, clean_class, target.method, target.shorty, target.sig, target.is_static, args, target.body, target.declaring_class_id, receiver_exact, route_started)
 }
 
+#[inline(always)]
 fn invoke_native_body(
     vm: &mut Vm,
     clean_class: &str,
@@ -537,6 +543,19 @@ fn invoke_native_body(
         return res;
     }
 
+    native_fallthrough(vm, clean_class, method_name, shorty, sig, is_static, args)
+}
+
+#[cold]
+fn native_fallthrough(
+    vm: &mut Vm,
+    clean_class: &str,
+    method_name: &str,
+    shorty: &str,
+    sig: Option<&str>,
+    is_static: bool,
+    args: &[u32],
+) -> Result<Option<u64>, String> {
     if vm.profiling {
         vm.profiler.native_fallthroughs += 1;
     }
