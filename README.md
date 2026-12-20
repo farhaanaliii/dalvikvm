@@ -84,7 +84,7 @@ flowchart LR
     A["DEX"] --> B["DEX Parser & MUTF-8 Decoder"]
     B --> C["Predecoder & Inline Cache"]
     C --> D["Register Interpreter (16-bit)"]
-    D --> E["DirectNative Dispatch"]
+    D --> E["Resolved Native Target"]
     E --> F["Pure Rust Native Kernel"]
 ```
 
@@ -93,8 +93,8 @@ flowchart LR
 ### 1. Monomorphic & Polymorphic Inline Caching
 Virtual and interface invocations in object-oriented bytecode are traditionally bottlenecked by virtual method table lookups. dalvikvm embeds static and polymorphic inline caches directly into the predecoded instruction stream, resolving target methods on the first invocation and executing subsequent calls without repeating the name and signature lookup.
 
-### 2. DirectNative Dispatch & Zero-Copy Arrays
-High-frequency runtime calls (`System.arraycopy`, `Math.*`, `Object.*`, `Enum.*`, and `StringBuilder.append`) bypass standard interpreter call frame construction. Primitives are dispatched directly via native Rust function pointers, and array operations are performed through zero-copy memory slices.
+### 2. One Native Route & Zero-Copy Arrays
+Every native method resolves once to a target carrying its one registered body. Invocation runs that body through a single ABI with no registry lookup, no route discovery, and no second fallback path, and array operations are performed through zero-copy memory slices.
 
 ### 3. Native Memory-Backed Collections
 Core `java.util` data structures (`HashMap`, `TreeMap`, `LinkedHashMap`, `HashSet`, `TreeSet`, and `EnumSet`) are backed directly by native Rust collection state rather than simulated Dalvik heap objects. Bucket indices and incremental write-drift healing provide Java-compatible hashing with native hash table execution speeds.

@@ -1,3 +1,4 @@
+use super::call::NativeBodyFn;
 use crate::vm::{DalvikObject, Vm};
 
 
@@ -28,10 +29,10 @@ pub(crate) fn check_receiver(vm: &Vm, this_id: u32, classes: &[&str]) -> Result<
     Err("java.lang.IncompatibleClassChangeError".to_string())
 }
 
-pub type DirectNativeFn = fn(&mut Vm, &[u32]) -> Result<Option<u64>, String>;
 
-pub fn find_direct_native(clean_class: &str, method_name: &str, sig: Option<&str>, is_static: Option<bool>) -> Option<DirectNativeFn> {
-    let entry: Option<(bool, DirectNativeFn)> = match (clean_class, method_name) {
+
+pub fn registered_body(clean_class: &str, method_name: &str, sig: Option<&str>, is_static: Option<bool>) -> Option<NativeBodyFn> {
+    let entry: Option<(bool, NativeBodyFn)> = match (clean_class, method_name) {
         ("java/lang/Object", "<init>") if matches!(sig, None | Some("()V")) => Some((false, super::lang::object_init)),
         ("java/lang/Object", "getClass") if matches!(sig, None | Some("()Ljava/lang/Class;")) => Some((false, super::lang::object_get_class)),
 

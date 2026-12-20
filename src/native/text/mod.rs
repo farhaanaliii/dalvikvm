@@ -1,6 +1,6 @@
 use super::common::{field_u32, format_java_double, set_field};
 use crate::vm::java_string_hash;
-use super::context::NativeContext;
+use super::call::NativeCall;
 use super::util::{civil_from_days, days_from_civil, iana_offsets_at};
 use crate::interp::invoke_instance_method;
 use crate::vm::{ArrayData, DalvikObject, Vm};
@@ -763,7 +763,7 @@ fn make_date(vm: &mut Vm, ms: i64) -> u32 {
     vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name("Ljava/util/Date;"), fields: fields.into() })
 }
 
-fn append_to_buffer(ctx: &mut NativeContext, sb_id: u32, text: &str) {
+fn append_to_buffer(ctx: &mut NativeCall, sb_id: u32, text: &str) {
     let cur = match ctx.vm.heap.get(sb_id) {
         Some(DalvikObject::Instance { fields, .. }) => {
             let vid = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0);
@@ -776,7 +776,7 @@ fn append_to_buffer(ctx: &mut NativeContext, sb_id: u32, text: &str) {
     set_field(ctx.vm, sb_id, crate::vm::FIELD_VALUE, new_id);
 }
 
-fn alloc_with_pattern(ctx: &mut NativeContext, class_name: &str, pattern: &str) -> u32 {
+fn alloc_with_pattern(ctx: &mut NativeCall, class_name: &str, pattern: &str) -> u32 {
     let pid = ctx.vm.heap.alloc_string(pattern);
     let mut fields = crate::hash::InternalMap::default();
     fields.insert(crate::vm::FIELD_PATTERN.to_string(), pid);
@@ -1429,7 +1429,7 @@ fn mf_format(vm: &mut Vm, pattern: &str, args: &[u32], mf_id: u32) -> Result<Str
     Ok(out)
 }
 
-fn is_buffer_form(ctx: &NativeContext) -> bool {
+fn is_buffer_form(ctx: &NativeCall) -> bool {
     if ctx.sig_has_param("Ljava/lang/StringBuffer;") {
         return true;
     }
@@ -1456,7 +1456,7 @@ fn receiver_class(vm: &Vm, id: u32) -> String {
     }
 }
 
-pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     let class = ctx.class;
     let method = ctx.method;
     match (class, method) {

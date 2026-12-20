@@ -3781,7 +3781,7 @@ pub struct Vm {
     pub(crate) method_cache: InternalMap<u64, Vec<(&'static str, &'static str, &'static str, Option<&'static str>, Option<bool>, ResolvedMethodTarget)>>,
     pub(crate) mega_cache: InternalMap<u64, (u64, &'static crate::opcode::CallsiteEntry)>,
     pub(crate) callback_cache: InternalMap<u64, Vec<CallbackEntry>>,
-    pub(crate) callback_direct: Vec<Option<CallbackEntry>>,
+    pub(crate) callback_slots: Vec<Option<CallbackEntry>>,
     pub(crate) type_compat_cache: std::cell::RefCell<InternalMap<u64, Vec<(String, String, bool)>>>,
     pub(crate) receiver_belongs_cache: std::cell::RefCell<InternalMap<u64, Vec<(String, String, bool)>>>,
     pub open_files: InternalMap<u32, std::fs::File>,
@@ -3853,14 +3853,12 @@ pub struct VmProfiler {
     pub tiny_reject: [u64; 20],
     pub tiny_invokes: u64,
     pub tiny_invoke_executions: u64,
-    pub direct_native_invocations: u64,
-    pub generic_native_invocations: u64,
+    pub native_target_invocations: u64,
     pub native_fallthroughs: u64,
-    pub native_route_ns: u64,
+    pub native_setup_ns: u64,
     pub native_body_ns: u64,
     pub native_timed_calls: u64,
     pub callback_invocations: u64,
-    pub callback_direct_hits: u64,
     pub callback_native_calls: u64,
     pub callback_dex_calls: u64,
     pub resolve_method_calls: u64,
@@ -3882,14 +3880,12 @@ impl Default for VmProfiler {
             tiny_reject: [0; 20],
             tiny_invokes: 0,
             tiny_invoke_executions: 0,
-            direct_native_invocations: 0,
-            generic_native_invocations: 0,
+            native_target_invocations: 0,
             native_fallthroughs: 0,
-            native_route_ns: 0,
+            native_setup_ns: 0,
             native_body_ns: 0,
             native_timed_calls: 0,
             callback_invocations: 0,
-            callback_direct_hits: 0,
             callback_native_calls: 0,
             callback_dex_calls: 0,
             resolve_method_calls: 0,
@@ -3914,7 +3910,6 @@ pub enum ResolvedMethodTarget {
         code: Arc<CodeItem>,
         proto: Arc<ProtoId>,
     },
-    DirectNative(crate::native::DirectNativeFn),
     Native(&'static str),
     NotFound,
 }
@@ -3923,7 +3918,6 @@ impl std::fmt::Debug for ResolvedMethodTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ResolvedMethodTarget::Dex { .. } => write!(f, "Dex"),
-            ResolvedMethodTarget::DirectNative(_) => write!(f, "DirectNative"),
             ResolvedMethodTarget::Native(s) => write!(f, "Native({})", s),
             ResolvedMethodTarget::NotFound => write!(f, "NotFound"),
         }
@@ -3972,53 +3966,51 @@ pub struct DexTarget {
 #[derive(Clone, Copy)]
 pub enum InlineTarget {
     Dex(&'static DexTarget),
-    DirectNative(crate::native::DirectNativeFn),
-    Native(&'static NativeBaked),
+    Native(&'static NativeTarget),
 }
 
 const _: () = assert!(std::mem::size_of::<InlineTarget>() == 16);
 
 pub const TARGET_DEX: u8 = 0;
 
-pub const TARGET_DIRECT: u8 = 1;
-
-pub const TARGET_NATIVE: u8 = 2;
+pub const TARGET_NATIVE: u8 = 1;
 
 impl InlineTarget {
     #[inline(always)]
     pub fn kind_payload(self) -> (u8, usize) {
         match self {
             InlineTarget::Dex(t) => (TARGET_DEX, t as *const DexTarget as usize),
-            InlineTarget::DirectNative(f) => (TARGET_DIRECT, f as usize),
-            InlineTarget::Native(b) => (TARGET_NATIVE, b as *const NativeBaked as usize),
+            InlineTarget::Native(b) => (TARGET_NATIVE, b as *const NativeTarget as usize),
         }
     }
 }
 
-pub struct NativeBaked {
+// One resolved native target: canonical declaring identity, the
+// one registered body for that identity, and the validation proof
+// established at resolution. Invocation performs no registry
+// lookup and no route discovery; it checks the proof, builds a
+// NativeCall, and runs body.
+pub struct NativeTarget {
     pub(crate) class: &'static str,
+    pub(crate) declaring_class_id: u32,
     pub(crate) method: &'static str,
     pub(crate) shorty: &'static str,
     pub(crate) sig: Option<&'static str>,
-    pub(crate) handler: Option<crate::native::NativeHandlerFn>,
-    pub(crate) sub: u8,
+    pub(crate) body: crate::native::NativeBodyFn,
     pub(crate) is_static: bool,
-    // Bake-time dispatch proof. expected_args is u32::MAX when the
-    // reference did not prevalidate, and such calls always take the
-    // full validation path with its exact errors. generation is the
-    // baking Vm cache_tag (unique per Vm, advanced by add_dex), so a
-    // proof is never reused under a different dex set.
-    pub(crate) direct: Option<crate::native::DirectNativeFn>,
+    // Resolution-time dispatch proof. expected_args is u32::MAX
+    // when the reference did not prevalidate, and such calls always
+    // take full validation with its exact errors. generation is the
+    // resolving Vm cache_tag (unique per Vm, advanced by add_dex),
+    // so a proof is never reused under a different dex set.
     pub(crate) expected_args: u32,
     pub(crate) allow_short_args: bool,
     pub(crate) generation: u64,
-    // Polymorphic sites pin the receiver class id proven at bake
-    // time; the callsite guard already matches that id. Zero means
-    // unpinned (static or invokespecial), where receiver_ok caches
-    // the last class id that passed the full receiver check, packed
-    // as (class_id << 1) | direct_exact.
+    // Polymorphic sites pin the receiver class id proven at
+    // resolution; the callsite guard already matches that id. Zero
+    // means unpinned (static or invokespecial), where receiver_ok
+    // caches the last class id that passed the receiver check.
     pub(crate) receiver_class_id: u32,
-    pub(crate) direct_exact: bool,
     pub(crate) receiver_ok: std::sync::atomic::AtomicU64,
 }
 
@@ -4026,16 +4018,14 @@ impl std::fmt::Debug for InlineTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             InlineTarget::Dex(_)  => write!(f, "Dex"),
-            InlineTarget::DirectNative(_) => write!(f, "DirectNative"),
-            InlineTarget::Native(baked) => write!(f, "Native({})", baked.class),
+            InlineTarget::Native(target) => write!(f, "Native({})", target.class),
         }
     }
 }
 
 #[derive(Clone)]
 pub enum CallbackTarget {
-    Direct(crate::native::DirectNativeFn),
-    Native(&'static str, Option<crate::native::NativeHandlerFn>, u8),
+    Native(&'static NativeTarget),
     Dex {
         dex: Arc<DexFile>,
         code: Arc<CodeItem>,
@@ -4533,7 +4523,7 @@ impl Vm {
             method_cache: InternalMap::default(),
             mega_cache: InternalMap::default(),
             callback_cache: InternalMap::default(),
-            callback_direct: vec![None; 1024],
+            callback_slots: vec![None; 1024],
             type_compat_cache: std::cell::RefCell::new(InternalMap::default()),
             receiver_belongs_cache: std::cell::RefCell::new(InternalMap::default()),
             open_files: InternalMap::default(),
@@ -7305,13 +7295,11 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
             }
         }
         eprintln!("    Native Calls:        {}", self.profiler.native_invocations);
-        eprintln!("      Direct Native:       {}", self.profiler.direct_native_invocations);
-        eprintln!("      Generic Native:    {}", self.profiler.generic_native_invocations);
+        eprintln!("      Native Target:     {}", self.profiler.native_target_invocations);
         eprintln!("      Native Fallthrough:{}", self.profiler.native_fallthroughs);
-        eprintln!("      Native Route ns:     {} over {} timed calls", self.profiler.native_route_ns, self.profiler.native_timed_calls);
+        eprintln!("      Native Setup ns:     {} over {} timed calls", self.profiler.native_setup_ns, self.profiler.native_timed_calls);
         eprintln!("      Native Body ns:      {}", self.profiler.native_body_ns);
         eprintln!("    Callback Calls:      {}", self.profiler.callback_invocations);
-        eprintln!("      Callback Direct:     {}", self.profiler.callback_direct_hits);
         eprintln!("      Callback Native:   {}", self.profiler.callback_native_calls);
         eprintln!("      Callback Dex:      {}", self.profiler.callback_dex_calls);
         eprintln!("    resolve_method Calls:{}", self.profiler.resolve_method_calls);
@@ -7359,7 +7347,7 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
         self.static_resolved_slots.clear();
         self.callback_cache.clear();
 
-        for slot in self.callback_direct.iter_mut() { *slot = None; }
+        for slot in self.callback_slots.iter_mut() { *slot = None; }
         self.key_override_cache.clear();
         self.key_override_by_id.clear();
 
@@ -7812,26 +7800,10 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
             }
 
             if eligible {
-                let res = ResolvedMethodTarget::DirectNative(crate::native::lang::object_equals);
+                let res = ResolvedMethodTarget::Native(intern_class_name("Ljava/lang/Object;"));
                 cache_insert!(res.clone());
                 return res;
             }
-        }
-
-        let clean = crate::native::common::clean_class_name(class_name);
-        let direct_fn = crate::native::direct::find_direct_native(clean, method_name, signature, is_static)
-            .or_else(|| {
-                if crate::native::common::clean_class_name(target_class) == "java/lang/Enum" {
-                    crate::native::direct::find_direct_native("java/lang/Enum", method_name, signature, is_static)
-                } else {
-                    None
-                }
-            });
-
-        if let Some(direct_fn) = direct_fn {
-            let res = ResolvedMethodTarget::DirectNative(direct_fn);
-            cache_insert!(res.clone());
-            return res;
         }
 
         if crate::native::is_native_class(class_name) {

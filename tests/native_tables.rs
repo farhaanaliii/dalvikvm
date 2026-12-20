@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 // Known native classes and their parents live in one typed registry
-// (src/native/registry.rs). The Cloneable list and the direct-dispatch
+// (src/native/registry.rs). The Cloneable list and the registered-body
 // table still name classes separately, and they drifted before
 // (Cloneable named classes the registry did not know), so this test
 // scans the sources and pins those tables to the registry.
@@ -84,10 +84,10 @@ fn cloneable_classes_are_registered() {
 }
 
 #[test]
-fn direct_dispatch_classes_are_registered() {
+fn registered_body_classes_are_registered() {
     let reg: BTreeSet<String> = registry().into_iter().collect();
-    let text = source("src/native/direct.rs");
-    let body = section(&text, "fn find_direct_native", "\n}\n");
+    let text = source("src/native/bodies.rs");
+    let body = section(&text, "fn registered_body", "\n}\n");
     let mut classes = BTreeSet::new();
     for line in body.lines() {
         let line = line.trim_start();
@@ -97,9 +97,9 @@ fn direct_dispatch_classes_are_registered() {
             }
         }
     }
-    assert!(classes.len() > 30, "direct scan found only {}", classes.len());
+    assert!(classes.len() > 30, "registered body scan found only {}", classes.len());
     let missing: Vec<&String> = classes.iter().filter(|n| !reg.contains(*n)).collect();
-    assert!(missing.is_empty(), "direct dispatch names unregistered classes: {:?}", missing);
+    assert!(missing.is_empty(), "registered bodies name unregistered classes: {:?}", missing);
 }
 
 #[test]

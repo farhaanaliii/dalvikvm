@@ -2,9 +2,11 @@
 
 ## [Unreleased]
 
-- `ByteBuffer.put`, `putShort`, `putInt`, `putLong`, and `ShortBuffer.put` (relative and absolute) now take the direct-dispatch path, sharing extracted bodies with the generic handler arms. Profile showed 94,048 `ShortBuffer.put` and 89,872 `ByteBuffer.put` generic calls in the D8 stage.
+- Native dispatch is now one route. Resolution chooses the declaring identity, registration maps it to exactly one body (an exact registered body or the package body), and the resolved native target carries that body plus its validation proof. Invocation runs the body through the single `NativeCall` ABI with no registry lookup and no route discovery. The direct-versus-generic split, receiver-exact gate, and handler routing are deleted. Collection, map, set, list, deque, and iterator bodies absorbed the dex callback, view sync, and unmodifiable fallbacks the old second route carried, so subclass and view receivers keep their semantics through the same body.
 
-- `Arrays.copyOf` (two-argument overloads) now takes the direct-dispatch path, sharing the extracted `arrays_copy_of` body with the generic handler arm. Profile at the stream slice showed 57,965 generic calls in the D8 stage.
+- `ByteBuffer.put`, `putShort`, `putInt`, `putLong`, and `ShortBuffer.put` (relative and absolute) now run as registered bodies through the one native route. Profile showed 94,048 `ShortBuffer.put` and 89,872 `ByteBuffer.put` generic calls in the D8 stage.
+
+- `Arrays.copyOf` (two-argument overloads) now runs as a registered body through the one native route. Profile at the stream slice showed 57,965 generic calls in the D8 stage.
 
 - `java.util.stream` and `Spliterator` handler arms (103 arms, 1603 lines) moved out of the giant `java.util` invoke match into a cold helper (`stream_invoke`), dispatched at the end of the hot match so shared `Stream`/`BaseStream`/`Collection` arms keep priority. Invoke is now about 5,776 lines. No body changed.
 
@@ -14,17 +16,14 @@
 
 - `java.util.Calendar`, `GregorianCalendar`, `Date`, and `TimeZone` handler arms (26 arms, 544 lines) moved out of the giant `java.util` invoke match into a cold helper (`calendar_invoke`), so the hot match carries one dispatch arm. No body changed; unknown methods still fall through to `None`.
 
-- More general direct-dispatch shortcuts: `Integer`
+- More registered bodies: `Integer`
   `numberOfLeadingZeros`, `numberOfTrailingZeros`, `bitCount`, and
   `highestOneBit`; `IdentityHashMap` and `ConcurrentHashMap`
   `containsKey`; `LinkedList` and `ArrayDeque` `getFirst` and
   `getLast`; `LinkedList.remove()`; `TreeSet` and
   `ConcurrentSkipListSet` no-arg constructors; `EnumSet` and
   `ConcurrentSkipListSet` `size` and `isEmpty`. Each shares the
-  existing generic handler body. Callback and baked dispatch also
-  take the direct body for `Object.equals` and `Object.hashCode`
-  when pinned resolution already chose `Object` as the declaring
-  class, so no override exists for that receiver.
+  existing package body.
 
 - The next eight repeated method names are named once as
   `METHOD_*` constants beside the first tier: `get`, `remove`,
@@ -33,7 +32,7 @@
   (an HTTP request method in a net test) keeps its literal.
 
 - `Integer.compare`, `Byte.compare`, and `Short.compare` handler
-  arms now call the shared `integer_compare` direct-dispatch body
+  arms now call the shared `integer_compare` registered body
   instead of repeating it. The bodies were identical (same arg
   slots, same `i32` comparison).
 

@@ -3,9 +3,9 @@ use base64::prelude::*;
 use crate::vm::{ArrayData, DalvikObject};
 
 use super::super::common::{to_i8_vec, to_u8_vec};
-use super::super::context::NativeContext;
+use super::super::call::NativeCall;
 
-fn codec_flags(ctx: &NativeContext) -> (bool, bool, bool) {
+fn codec_flags(ctx: &NativeCall) -> (bool, bool, bool) {
     let this_id = ctx.this();
     match ctx.vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => (
@@ -17,7 +17,7 @@ fn codec_flags(ctx: &NativeContext) -> (bool, bool, bool) {
     }
 }
 
-fn make_codec(ctx: &mut NativeContext, class_name: &str, url: u32, pad: u32, mime: u32) -> u32 {
+fn make_codec(ctx: &mut NativeCall, class_name: &str, url: u32, pad: u32, mime: u32) -> u32 {
     let mut fields = crate::hash::InternalMap::default();
     fields.insert(crate::vm::FIELD_URL.to_string(), url);
     fields.insert("pad".to_string(), pad);
@@ -37,7 +37,7 @@ fn encode_engine(url: bool, pad: bool) -> &'static base64::engine::general_purpo
     }
 }
 
-fn encode_with_flags(ctx: &NativeContext, data: &[u8]) -> String {
+fn encode_with_flags(ctx: &NativeCall, data: &[u8]) -> String {
     let (url, pad, mime) = codec_flags(ctx);
     let encoded = encode_engine(url, pad).encode(data);
     if !mime {
@@ -77,7 +77,7 @@ fn encode_with_flags(ctx: &NativeContext, data: &[u8]) -> String {
     out
 }
 
-fn decode_with_flags(ctx: &NativeContext, data: &[u8]) -> Result<Vec<u8>, String> {
+fn decode_with_flags(ctx: &NativeCall, data: &[u8]) -> Result<Vec<u8>, String> {
     let (url, pad, mime) = codec_flags(ctx);
     let result = if mime {
         let filtered: Vec<u8> = data.iter().copied().filter(|b| b.is_ascii_alphanumeric() || *b == b'+' || *b == b'/' || *b == b'=').collect();
@@ -89,7 +89,7 @@ fn decode_with_flags(ctx: &NativeContext, data: &[u8]) -> Result<Vec<u8>, String
     result.map_err(|e| format!("java.lang.IllegalArgumentException: {}", e))
 }
 
-pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     match (ctx.class, ctx.method) {
         ("java/util/Base64", "getEncoder") => {
             let id = make_codec(ctx, "Ljava/util/Base64$Encoder;", 0, 1, 0);

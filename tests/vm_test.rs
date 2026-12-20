@@ -457,26 +457,36 @@ fn quoted_strings(text: &str) -> Vec<String> {
     out
 }
 
-fn handler_route(path: &std::path::Path) -> Option<u8> {
+fn package_body_id(path: &std::path::Path) -> Option<usize> {
     let text = path.to_string_lossy().replace('\\', "/");
     let marker = "src/native/";
     let rel = &text[text.find(marker)? + marker.len()..];
     let top = rel.split('/').next()?;
-    match top {
-        "lang" | "lang.rs" => Some(1),
-        "util" | "util.rs" => Some(2),
-        "io" | "io.rs" => Some(3),
-        "nio" | "nio.rs" => Some(4),
-        "security" | "security.rs" => Some(5),
-        "net" | "net.rs" => Some(6),
-        "text" | "text.rs" => Some(7),
-        "math" | "math.rs" => Some(8),
-        _ => None,
-    }
+    let representative = match rel {
+        "lang/reflect.rs" => "java/lang/reflect/Array",
+        "lang/string.rs" => "java/lang/String",
+        "lang/primitives.rs" => "java/lang/Integer",
+        "util/base64.rs" => "java/util/Base64",
+        "util/zip.rs" => "java/util/zip/ZipFile",
+        "util/concurrent.rs" => "java/util/concurrent/CountDownLatch",
+        "io/file.rs" => "java/io/File",
+        _ => match top {
+        "lang" | "lang.rs" => "java/lang/Object",
+        "util" | "util.rs" => "java/util/HashMap",
+        "io" | "io.rs" => "java/io/InputStream",
+        "nio" | "nio.rs" => "java/nio/ByteBuffer",
+        "security" | "security.rs" => "java/security/MessageDigest",
+        "net" | "net.rs" => "java/net/Socket",
+        "text" | "text.rs" => "java/text/Format",
+        "math" | "math.rs" => "java/math/BigInteger",
+        _ => return None,
+        }
+    };
+    Some(dalvikvm::native::resolve_native_body(representative, "noSuchMethod", None, false) as usize)
 }
 
 #[test]
-fn native_handler_arms_are_reachable_through_the_route_table() {
+fn native_package_arms_are_reachable_through_registration() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     source_files(&root.join("src/native"), &mut files);
@@ -485,7 +495,7 @@ fn native_handler_arms_are_reachable_through_the_route_table() {
     let mut unreachable = Vec::new();
 
     for (path, text) in &texts {
-        let Some(file_route) = handler_route(path) else { continue };
+        let Some(file_body) = package_body_id(path) else { continue };
         let strings = quoted_strings(text);
         for pair in strings.windows(2) {
             let (class, method) = (&pair[0], &pair[1]);
@@ -501,17 +511,17 @@ fn native_handler_arms_are_reachable_through_the_route_table() {
             if !text.contains(&arm) {
                 continue;
             }
-            let route = dalvikvm::native::native_route(class) & 0x0f;
-            if route == file_route {
+            let body = dalvikvm::native::resolve_native_body(class, "noSuchMethod", None, false) as usize;
+            if body == file_body {
                 continue;
             }
-            // Cross-handler arms are reachable only when the routed
-            // handler delegates the same pair, or native.rs routes the
-            // class to this handler explicitly (java/lang/Iterable).
-            let delegated = texts.iter().any(|(other_path, other_text)| handler_route(other_path) == Some(route) && other_text.contains(&arm));
+            // Cross-package arms are reachable only when the registered
+            // package body delegates the same pair, or native.rs names
+            // the class explicitly (java/lang/Iterable).
+            let delegated = texts.iter().any(|(other_path, other_text)| package_body_id(other_path) == Some(body) && other_text.contains(&arm));
             let explicit = native_rs.contains(&format!("\"{}\"", class));
             if !delegated && !explicit {
-                unreachable.push(format!("{} {}.{} routes to {} but is implemented in {}", path.display(), class, method, route, file_route));
+                unreachable.push(format!("{} {}.{} registers elsewhere but is implemented in this package", path.display(), class, method));
             }
         }
     }
@@ -533,7 +543,11 @@ fn native_registry_and_parent_tables_agree() {
     let unique: std::collections::BTreeSet<&String> = names.iter().collect();
     assert_eq!(names.len(), unique.len(), "registry names must not duplicate");
     for name in &names {
-        assert_ne!(dalvikvm::native::native_route(name) & 0x0f, 0, "registry class {name} has no native route");
+        assert_ne!(
+            dalvikvm::native::resolve_native_body(name, "noSuchMethod", None, false) as usize,
+            dalvikvm::native::resolve_native_body("com/example/Main", "noSuchMethod", None, false) as usize,
+            "registry class {name} resolves to the unimplemented body"
+        );
     }
 
     for name in quoted_strings(body) {

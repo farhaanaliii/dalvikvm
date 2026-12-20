@@ -7,7 +7,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use crate::native::common::{field_u32, set_field, to_i8_vec, to_u8_vec};
-use crate::native::context::NativeContext;
+use crate::native::call::NativeCall;
 use crate::vm::{ArrayData, DalvikObject, Vm};
 
 // Handles live in guest-visible fields, so they must be unguessable
@@ -1285,7 +1285,7 @@ fn inet_address_ip(vm: &Vm, this_id: u32) -> Option<IpAddr> {
     }
 }
 
-fn inet_ip(ctx: &NativeContext, this_id: u32) -> Option<IpAddr> {
+fn inet_ip(ctx: &NativeCall, this_id: u32) -> Option<IpAddr> {
     inet_address_ip(ctx.vm, this_id)
 }
 
@@ -1776,7 +1776,7 @@ fn parse_charset(name: &str) -> Result<TextCharset, String> {
     }
 }
 
-fn charset_name_arg(ctx: &NativeContext, idx: usize) -> Result<TextCharset, String> {
+fn charset_name_arg(ctx: &NativeCall, idx: usize) -> Result<TextCharset, String> {
     let id = ctx.arg(idx);
     if id == 0 {
         return Err("java.lang.NullPointerException".to_string());
@@ -1993,7 +1993,7 @@ fn close_socket_object(vm: &mut Vm, this_id: u32) {
     }
 }
 
-pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     let clean = crate::native::common::clean_class_name(ctx.class);
     match (clean, ctx.method) {
         ("java/net/InetAddress", "getByName")
@@ -2438,7 +2438,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/net/URI", "<init>") => {
             let this_id = ctx.this();
-            let opt_string = |ctx: &NativeContext, idx: usize| -> Option<String> {
+            let opt_string = |ctx: &NativeCall, idx: usize| -> Option<String> {
                 if ctx.arg(idx) == 0 {
                     None
                 } else {
@@ -4277,7 +4277,7 @@ mod tests {
     use super::*;
 
     fn call(vm: &mut Vm, class: &str, method: &str, shorty: &str, sig: Option<&str>, is_static: bool, args: &[u32]) -> Result<Option<u64>, String> {
-        let mut ctx = NativeContext::new(vm, class, method, shorty, sig, is_static, args);
+        let mut ctx = NativeCall::new(vm, class, method, shorty, sig, is_static, args);
         invoke(&mut ctx).expect("native arm must be handled")
     }
 

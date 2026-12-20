@@ -2881,11 +2881,12 @@ fn test_native_dispatch_receiver_spoofing() {
     let inet4 = alloc_instance(&mut vm, "Ljava/net/Inet4Address;");
     assert!(invoke_native(&mut vm, "java/net/InetAddress", "isLoopbackAddress", "Z", None, false, &[inet4]).is_ok());
 
-    let direct_put = dalvikvm::native::direct::find_direct_native("java/util/HashMap", "put", Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"), Some(false)).unwrap();
-    assert!(direct_put(&mut vm, &[fake, key, value]).is_err());
-    assert!(direct_put(&mut vm, &[linked, key, value]).is_ok());
-    assert!(dalvikvm::native::direct::find_direct_native("java/lang/String", "length", Some("(I)I"), Some(false)).is_none());
-    assert!(dalvikvm::native::direct::find_direct_native("java/lang/String", "length", Some("()I"), Some(false)).is_some());
+    let put_body = dalvikvm::native::bodies::registered_body("java/util/HashMap", "put", Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"), Some(false)).unwrap();
+    let put_sig = Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;");
+    assert!(put_body(&mut dalvikvm::native::NativeCall::new(&mut vm, "java/util/HashMap", "put", "", put_sig, false, &[fake, key, value])).unwrap().is_err());
+    assert!(put_body(&mut dalvikvm::native::NativeCall::new(&mut vm, "java/util/HashMap", "put", "", put_sig, false, &[linked, key, value])).unwrap().is_ok());
+    assert!(dalvikvm::native::bodies::registered_body("java/lang/String", "length", Some("(I)I"), Some(false)).is_none());
+    assert!(dalvikvm::native::bodies::registered_body("java/lang/String", "length", Some("()I"), Some(false)).is_some());
 }
 
 #[test]

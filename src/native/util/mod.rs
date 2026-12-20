@@ -4,10 +4,10 @@ pub mod zip;
 
 use crate::interp::{invoke_instance_method, invoke_instance_method_sig};
 use crate::native::invoke_native;
-use super::direct::{check_receiver, is_unmodifiable_receiver, resolve_view_id, ARRAY_LIST_RECEIVERS, BIT_SET_RECEIVERS, DEQUE_RECEIVERS, LIST_RECEIVERS, MAP_RECEIVERS, SET_RECEIVERS};
+use super::bodies::{check_receiver, is_unmodifiable_receiver, resolve_view_id, ARRAY_LIST_RECEIVERS, BIT_SET_RECEIVERS, DEQUE_RECEIVERS, LIST_RECEIVERS, MAP_RECEIVERS, SET_RECEIVERS};
 use crate::vm::{ArrayData, CollState, DalvikObject, InstanceFields, NativeResource, Vm};
 use super::common::{coll_equals, coll_hash, get_file_path, object_hash, objects_equal};
-use super::context::NativeContext;
+use super::call::NativeCall;
 use crate::native::common::clean_class_name;
 
 // The map family for the shared isEmpty/clear implementations. One
@@ -33,7 +33,7 @@ const MAP_CLASSES: &[&str] = &[
     "java/util/jar/Attributes",
 ];
 
-fn map_is_empty(ctx: &mut NativeContext) -> Result<Option<u64>, String> {
+fn map_is_empty(ctx: &mut NativeCall) -> Result<Option<u64>, String> {
     let this_id = ctx.this();
     if is_dex_map_receiver(ctx.vm, this_id) {
         let entry_set = invoke_instance_method(ctx.vm, this_id, "entrySet", &[])? as u32;
@@ -53,7 +53,7 @@ fn map_is_empty(ctx: &mut NativeContext) -> Result<Option<u64>, String> {
     Ok(Some(if ctx.vm.map_size(this_id) == 0 { 1 } else { 0 }))
 }
 
-fn map_clear(ctx: &mut NativeContext) -> Result<Option<u64>, String> {
+fn map_clear(ctx: &mut NativeCall) -> Result<Option<u64>, String> {
     let this_id = ctx.this();
     if is_empty_collection(ctx.vm, ctx.raw_this()) {
         return Ok(None);
@@ -1045,9 +1045,33 @@ fn is_empty_collection(vm: &Vm, id: u32) -> bool {
     }
 }
 
-fn check_modifiable(ctx: &NativeContext) -> Option<String> {
+fn check_modifiable(ctx: &NativeCall) -> Option<String> {
     if is_unmodifiable(ctx.vm, ctx.raw_this()) || is_unmodifiable(ctx.vm, ctx.this()) {
         return Some("java.lang.UnsupportedOperationException".to_string());
+    }
+
+    None
+}
+
+fn sync_collection_receiver(vm: &mut Vm, raw_id: u32) {
+    match keyset_backing_map(vm, raw_id) {
+        Some(map_id) => keyset_sync_from_backing(vm, raw_id, map_id),
+        None => map_view_sync(vm, raw_id),
+    }
+}
+
+fn dex_collection_size(vm: &mut Vm, this_id: u32) -> Option<u64> {
+    let class_name = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { class_name, fields, .. }) => {
+            if fields.coll.is_some() {
+                return None;
+            }
+            *class_name
+        }
+        _ => return None,
+    };
+    if !class_name.starts_with("Ljava/util/") && has_dex_method(vm, this_id, crate::vm::METHOD_SIZE) {
+        return invoke_instance_method(vm, this_id, crate::vm::METHOD_SIZE, &[]).ok();
     }
 
     None
@@ -1905,12 +1929,6 @@ fn map_view_sync_rebuild(vm: &mut Vm, this_id: u32) {
     stamp_view(vm, this_id, map_id);
 }
 
-fn keyset_sync_from_map(vm: &mut Vm, this_id: u32) {
-    if let Some(map_id) = keyset_backing_map(vm, this_id) {
-        keyset_sync_from_backing(vm, this_id, map_id);
-    }
-}
-
 fn keyset_sync_from_backing(vm: &mut Vm, this_id: u32, map_id: u32) {
     if view_stamp_matches(vm, this_id, map_id) {
         return;
@@ -2027,7 +2045,7 @@ fn map_view_sync(vm: &mut Vm, this_id: u32) {
 
 #[cold]
 #[inline(never)]
-fn manifest_invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+fn manifest_invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     match ctx.method {
     "<init>" => {
         let this_id = ctx.this();
@@ -2281,7 +2299,7 @@ fn manifest_invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String
 
 #[cold]
 #[inline(never)]
-fn uuid_invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+fn uuid_invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     match ctx.method {
     "<init>" => {
         let this_id = ctx.this();
@@ -2436,7 +2454,7 @@ fn uuid_invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
 #[cold]
 #[inline(never)]
-fn regex_invoke(clean: &str, ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+fn regex_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     match (clean, ctx.method) {
         ("java/util/regex/Pattern", "compile") => {
             let regex_id = ctx.arg(0);
@@ -3104,7 +3122,7 @@ fn regex_invoke(clean: &str, ctx: &mut NativeContext) -> Option<Result<Option<u6
 
 #[cold]
 #[inline(never)]
-fn optional_invoke(clean: &str, ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+fn optional_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     match (clean, ctx.method) {
         ("java/util/Optional", "empty") => {
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -3441,7 +3459,7 @@ fn optional_invoke(clean: &str, ctx: &mut NativeContext) -> Option<Result<Option
 
 #[cold]
 #[inline(never)]
-fn calendar_invoke(clean: &str, ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     match (clean, ctx.method) {
         ("java/util/Date", "<init>") => {
             let this_id = ctx.this();
@@ -3993,7 +4011,7 @@ fn calendar_invoke(clean: &str, ctx: &mut NativeContext) -> Option<Result<Option
 
 #[cold]
 #[inline(never)]
-fn locale_invoke(clean: &str, ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+fn locale_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     match (clean, ctx.method) {
         ("java/util/Locale", "<init>") => {
             let this_id = ctx.this();
@@ -4078,7 +4096,7 @@ fn locale_invoke(clean: &str, ctx: &mut NativeContext) -> Option<Result<Option<u
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/ResourceBundle", "getString") | ("java/util/ResourceBundle", "getObject") => Some(resource_bundle_get_object(ctx.vm, ctx.args)),
+        ("java/util/ResourceBundle", "getString") | ("java/util/ResourceBundle", "getObject") => resource_bundle_get_object(ctx),
 
         ("java/util/ResourceBundle", "getKeys") => {
             let this_id = ctx.this();
@@ -4105,9 +4123,9 @@ fn locale_invoke(clean: &str, ctx: &mut NativeContext) -> Option<Result<Option<u
             Some(Ok(Some(enum_id as u64)))
         }
 
-        ("java/util/ResourceBundle$KeyEnumeration", "hasMoreElements") => Some(key_enumeration_has_more(ctx.vm, ctx.args)),
+        ("java/util/ResourceBundle$KeyEnumeration", "hasMoreElements") => key_enumeration_has_more(ctx),
 
-        ("java/util/ResourceBundle$KeyEnumeration", "nextElement") => Some(key_enumeration_next(ctx.vm, ctx.args)),
+        ("java/util/ResourceBundle$KeyEnumeration", "nextElement") => key_enumeration_next(ctx),
 
         _ => None,
     }
@@ -4115,7 +4133,7 @@ fn locale_invoke(clean: &str, ctx: &mut NativeContext) -> Option<Result<Option<u
 
 #[cold]
 #[inline(never)]
-fn jar_invoke(clean: &str, ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+fn jar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     match (clean, ctx.method) {
         ("java/util/jar/Attributes", "<init>") => {
             let this_id = ctx.this();
@@ -4189,7 +4207,7 @@ fn jar_invoke(clean: &str, ctx: &mut NativeContext) -> Option<Result<Option<u64>
 
 #[cold]
 #[inline(never)]
-fn random_invoke(clean: &str, ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+fn random_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     match (clean, ctx.method) {
         ("android/util/Log", "v") => {
             let tr_id = if ctx.args.len() >= 3 { Some(ctx.arg(2)) } else { None };
@@ -4404,7 +4422,7 @@ fn random_invoke(clean: &str, ctx: &mut NativeContext) -> Option<Result<Option<u
 
 #[cold]
 #[inline(never)]
-fn stream_invoke(clean: &str, ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+fn stream_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     match (clean, ctx.method) {
         ("java/util/stream/Stream", "filter") => {
             let this_id = ctx.this();
@@ -6013,7 +6031,7 @@ fn stream_invoke(clean: &str, ctx: &mut NativeContext) -> Option<Result<Option<u
     }
 }
 
-pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
+pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, String>> {
     if ctx.class == "java/util/concurrent/ConcurrentHashMap$KeySetView" && ctx.method == "getMap" {
         let this_id = ctx.raw_this();
         return Some(Ok(keyset_backing_map(ctx.vm, this_id).map(|id| id as u64)));
@@ -6741,7 +6759,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
                 return Some(Err(e));
             }
 
-            Some(map_compute_if_absent(ctx.vm, &[ctx.this(), ctx.arg(1), ctx.arg(2)]))
+            map_compute_if_absent(&mut ctx.with_args(&[ctx.this(), ctx.arg(1), ctx.arg(2)]))
         }
 
         ("java/util/concurrent/ConcurrentHashMap", "computeIfPresent")
@@ -6973,7 +6991,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         | ("java/util/NavigableMap", "putIfAbsent")
         | ("java/util/AbstractMap", "putIfAbsent")
         | ("java/util/Map", "putIfAbsent") => {
-            Some(map_put_if_absent(ctx.vm, &[ctx.this(), ctx.arg(1), ctx.arg(2)]))
+            map_put_if_absent(&mut ctx.with_args(&[ctx.this(), ctx.arg(1), ctx.arg(2)]))
         }
 
         ("java/util/Optional", _) | ("java/util/OptionalInt", _) | ("java/util/OptionalLong", _) | ("java/util/OptionalDouble", _) => return optional_invoke(clean, ctx),
@@ -7089,11 +7107,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(0)))
         }
 
-        ("java/util/Collections", "emptyList") => Some(empty_list(ctx.vm, ctx.args)),
+        ("java/util/Collections", "emptyList") => empty_list(ctx),
 
-        ("java/util/Collections", "emptySet") => Some(empty_set(ctx.vm, ctx.args)),
+        ("java/util/Collections", "emptySet") => empty_set(ctx),
 
-        ("java/util/Collections", "emptyMap") => Some(empty_map(ctx.vm, ctx.args)),
+        ("java/util/Collections", "emptyMap") => empty_map(ctx),
 
         ("java/util/Collections", "unmodifiableList")
         | ("java/util/Collections", "unmodifiableSet")
@@ -7352,11 +7370,11 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/util/AbstractMap$SimpleImmutableEntry", "getKey")
         | ("java/util/AbstractMap$SimpleEntry", "getKey")
-        | ("java/util/Map$Entry", "getKey") => Some(entry_get_key(ctx.vm, ctx.args)),
+        | ("java/util/Map$Entry", "getKey") => entry_get_key(ctx),
 
         ("java/util/AbstractMap$SimpleImmutableEntry", "getValue")
         | ("java/util/AbstractMap$SimpleEntry", "getValue")
-        | ("java/util/Map$Entry", "getValue") => Some(entry_get_value(ctx.vm, ctx.args)),
+        | ("java/util/Map$Entry", "getValue") => entry_get_value(ctx),
 
         ("java/util/AbstractMap$SimpleImmutableEntry", "setValue") => {
             Some(Err("java.lang.UnsupportedOperationException".to_string()))
@@ -9186,27 +9204,27 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
         }
 
         ("java/util/Iterator", crate::vm::METHOD_HAS_NEXT) | ("java/util/ListIterator", crate::vm::METHOD_HAS_NEXT) => {
-            Some(iterator_has_next(ctx.vm, &[ctx.this()]))
+            iterator_has_next(&mut ctx.with_args(&[ctx.this()]))
         }
 
         ("java/util/Iterator", crate::vm::METHOD_NEXT) | ("java/util/ListIterator", crate::vm::METHOD_NEXT) => {
-            Some(iterator_next(ctx.vm, &[ctx.this()]))
+            iterator_next(&mut ctx.with_args(&[ctx.this()]))
         }
 
         ("java/util/Iterator", "hasPrevious") | ("java/util/ListIterator", "hasPrevious") => {
-            Some(iterator_has_previous(ctx.vm, &[ctx.this()]))
+            iterator_has_previous(&mut ctx.with_args(&[ctx.this()]))
         }
 
         ("java/util/Iterator", "previous") | ("java/util/ListIterator", "previous") => {
-            Some(iterator_previous(ctx.vm, &[ctx.this()]))
+            iterator_previous(&mut ctx.with_args(&[ctx.this()]))
         }
 
         ("java/util/Iterator", "previousIndex") | ("java/util/ListIterator", "previousIndex") => {
-            Some(iterator_previous_index(ctx.vm, &[ctx.this()]))
+            iterator_previous_index(&mut ctx.with_args(&[ctx.this()]))
         }
 
         ("java/util/Iterator", "nextIndex") | ("java/util/ListIterator", "nextIndex") => {
-            Some(iterator_next_index(ctx.vm, &[ctx.this()]))
+            iterator_next_index(&mut ctx.with_args(&[ctx.this()]))
         }
 
         ("java/util/Iterator", "set") | ("java/util/ListIterator", "set") => {
@@ -9489,7 +9507,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_void())
         }
 
-        ("java/util/BitSet", crate::vm::METHOD_GET) => Some(bit_set_get(ctx.vm, ctx.args)),
+        ("java/util/BitSet", crate::vm::METHOD_GET) => bit_set_get(ctx),
 
         ("java/util/BitSet", "set") => {
             let this_id = ctx.this();
@@ -10135,7 +10153,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/Collections", "newSetFromMap") => Some(new_set_from_map(ctx.vm, &[ctx.arg(0)])),
+        ("java/util/Collections", "newSetFromMap") => new_set_from_map(&mut ctx.with_args(&[ctx.arg(0)])),
 
         ("java/util/List", "sort")
         | ("java/util/ArrayList", "sort")
@@ -10866,7 +10884,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/Arrays", "asList") => Some(arrays_as_list(ctx.vm, ctx.args)),
+        ("java/util/Arrays", "asList") => arrays_as_list(ctx),
 
         ("java/util/Arrays", "stream") => {
             let arr_id = ctx.this();
@@ -11076,9 +11094,9 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(result as u32 as u64)))
         }
 
-        ("java/util/Objects", crate::vm::METHOD_HASH_CODE) => Some(objects_hash_code(ctx.vm, ctx.args)),
+        ("java/util/Objects", crate::vm::METHOD_HASH_CODE) => objects_hash_code(ctx),
 
-        ("java/util/Objects", crate::vm::METHOD_EQUALS) => Some(objects_equals(ctx.vm, ctx.args)),
+        ("java/util/Objects", crate::vm::METHOD_EQUALS) => objects_equals(ctx),
 
         ("java/util/Objects", "deepEquals") => {
             let a = ctx.arg(0);
@@ -11086,12 +11104,12 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(ctx.ok_bool(crate::native::common::objects_deep_equal(ctx.vm, a, b)))
         }
 
-        ("java/util/Objects", "isNull") => Some(objects_is_null(ctx.vm, ctx.args)),
-        ("java/util/Objects", "nonNull") => Some(objects_non_null(ctx.vm, ctx.args)),
+        ("java/util/Objects", "isNull") => objects_is_null(ctx),
+        ("java/util/Objects", "nonNull") => objects_non_null(ctx),
 
         ("java/util/Objects", "requireNonNull") => {
             if ctx.sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") || (ctx.sig.is_none() && ctx.args.len() == 1) {
-                return Some(objects_require_non_null(ctx.vm, ctx.args));
+                return objects_require_non_null(ctx);
             }
 
             let obj_id = ctx.arg(0);
@@ -11166,7 +11184,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(result as u32 as u64)))
         }
 
-        ("java/util/Arrays", crate::vm::METHOD_EQUALS) => Some(arrays_equals(ctx.vm, ctx.args)),
+        ("java/util/Arrays", crate::vm::METHOD_EQUALS) => arrays_equals(ctx),
 
         ("java/util/Arrays", "deepEquals") => {
             let a_id = ctx.this();
@@ -11177,7 +11195,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
 
         ("java/util/Arrays", crate::vm::METHOD_HASH_CODE) | ("java/util/Arrays", "deepHashCode") => {
             if ctx.method == crate::vm::METHOD_HASH_CODE && matches!(ctx.sig, None | Some("([Ljava/lang/Object;)I") | Some("([Z)I") | Some("([B)I") | Some("([C)I") | Some("([S)I") | Some("([I)I") | Some("([J)I") | Some("([F)I") | Some("([D)I")) {
-                return Some(arrays_hash_code(ctx.vm, ctx.args));
+                return arrays_hash_code(ctx);
             }
 
             let arr_id = ctx.this();
@@ -11278,7 +11296,7 @@ pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, St
             Some(Ok(Some(hash as u64)))
         }
 
-        ("java/util/Arrays", "copyOf") => Some(arrays_copy_of(ctx.vm, ctx.args)),
+        ("java/util/Arrays", "copyOf") => arrays_copy_of(ctx),
 
         ("java/util/Arrays", "fill") => {
             let arr_id = ctx.arg(0);
@@ -11770,7 +11788,10 @@ pub(crate) fn iterator_state(vm: &Vm, this_id: u32) -> Option<(Option<u32>, u32,
     }
 }
 
-pub(crate) fn iterator_has_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn iterator_has_next(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let Some((delegate, target_id, cursor, descending)) = iterator_state(vm, this_id) else {
         return Ok(Some(0));
@@ -11787,9 +11808,14 @@ pub(crate) fn iterator_has_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>
     let size = vm.heap.coll_len(target_id).unwrap_or(0) as u32;
 
     Ok(Some(if cursor < size { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn iterator_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn iterator_next(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let Some((delegate, target_id, cursor, descending)) = iterator_state(vm, this_id) else {
         return Err("java.util.NoSuchElementException".to_string());
@@ -11831,9 +11857,14 @@ pub(crate) fn iterator_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, St
     }
 
     Ok(Some(val as u64))
+
+    })())
 }
 
-pub(crate) fn iterator_has_previous(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn iterator_has_previous(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
 
     let cursor = match vm.heap.get(this_id) {
@@ -11842,9 +11873,14 @@ pub(crate) fn iterator_has_previous(vm: &mut Vm, args: &[u32]) -> Result<Option<
     };
 
     Ok(Some(if cursor > 0 { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn iterator_previous(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn iterator_previous(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
 
     let (_, target_id, cursor, _) = match vm.heap.get(this_id) {
@@ -11868,9 +11904,14 @@ pub(crate) fn iterator_previous(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>
     }
 
     Err("java.util.NoSuchElementException".to_string())
+
+    })())
 }
 
-pub(crate) fn iterator_previous_index(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn iterator_previous_index(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
 
     match vm.heap.get(this_id) {
@@ -11881,38 +11922,66 @@ pub(crate) fn iterator_previous_index(vm: &mut Vm, args: &[u32]) -> Result<Optio
         }
         _ => Ok(Some((-1i32) as u32 as u64)),
     }
+
+    })())
 }
 
-pub(crate) fn iterator_next_index(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn iterator_next_index(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
 
     match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.iterator_state().2 as u64)),
         _ => Ok(Some(0)),
     }
+
+    })())
 }
 
-pub(crate) fn collection_iterator(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn collection_iterator(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
+    sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
-    if keyset_backing_map(vm, this_id).is_some() {
-        keyset_sync_from_map(vm, this_id);
-    }
-    map_view_sync(vm, this_id);
     let start_cursor = if args.len() > 1 { args[1] } else { 0 };
 
     let backed = vm.heap.coll_is_backed(this_id) || matches!(vm.heap.get(this_id), Some(DalvikObject::Array { .. }));
 
+    if !backed && !has_dex_method(vm, this_id, crate::vm::METHOD_ITERATOR) {
+        let size = invoke_instance_method(vm, this_id, crate::vm::METHOD_SIZE, &[])? as u32;
+        let mut snap_fields = crate::vm::InstanceFields::default();
+        snap_fields.set_coll_len(size as usize);
+        for i in 0..size {
+            let value = invoke_instance_method(vm, this_id, crate::vm::METHOD_GET, &[i])? as u32;
+            snap_fields.set_elem(i as usize, value);
+        }
+
+        let snap_id = vm.heap.alloc(DalvikObject::Instance {
+            class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
+            fields: snap_fields,
+        });
+        let id = vm.heap.alloc_with_class_id(DalvikObject::Instance {
+            class_name: crate::vm::iterator_class_name(),
+            fields: InstanceFields::iterator(snap_id, start_cursor, 0, is_unmodifiable(vm, raw_id)),
+        }, crate::vm::iterator_class_id());
+        return Ok(Some(id as u64));
+    }
+
     if !backed {
-        let class_name = match vm.heap.get(raw_id) {
-            Some(DalvikObject::Instance { class_name, .. }) => *class_name,
-            _ => return Ok(Some(0)),
-        };
+        let delegate = invoke_instance_method(vm, this_id, crate::vm::METHOD_ITERATOR, &[])? as u32;
+        for _ in 0..start_cursor {
+            invoke_instance_method(vm, delegate, crate::vm::METHOD_NEXT, &[])?;
+        }
 
-        let clean = crate::native::common::clean_class_name(&class_name).to_string();
-        let sig = if args.len() > 1 { "(I)Ljava/util/ListIterator;" } else { "()Ljava/util/Iterator;" };
-
-        return crate::native::invoke_native(vm, &clean, if args.len() > 1 { "listIterator" } else { crate::vm::METHOD_ITERATOR }, "", Some(sig), false, args);
+        let id = vm.heap.alloc_with_class_id(DalvikObject::Instance {
+            class_name: crate::vm::iterator_class_name(),
+            fields: InstanceFields::iterator(0, start_cursor, delegate, is_unmodifiable(vm, raw_id)),
+        }, crate::vm::iterator_class_id());
+        return Ok(Some(id as u64));
     }
 
     let unmodifiable = match vm.heap.get(raw_id) {
@@ -11930,9 +11999,14 @@ pub(crate) fn collection_iterator(vm: &mut Vm, args: &[u32]) -> Result<Option<u6
     }, crate::vm::iterator_class_id());
 
     Ok(Some(id as u64))
+
+    })())
 }
 
-pub(crate) fn bit_set_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn bit_set_get(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
     if (args.get(1).copied().unwrap_or(0) as i32) < 0 {
         return Err("java.lang.IndexOutOfBoundsException".to_string());
@@ -11959,9 +12033,14 @@ pub(crate) fn bit_set_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Stri
     }
 
     Ok(Some(0))
+
+    })())
 }
 
-pub(crate) fn unmodifiable_list(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn unmodifiable_list(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let src = args.first().copied().unwrap_or(0);
     if !matches!(vm.heap.get(src), Some(DalvikObject::Instance { .. })) {
         return Ok(Some(src as u64));
@@ -11974,17 +12053,22 @@ pub(crate) fn unmodifiable_list(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>
     vm.heap.set_object_flag(id, 4);
 
     Ok(Some(id as u64))
+
+    })())
 }
 
 pub(crate) fn backing_is_native_list(vm: &Vm, backing_id: u32) -> bool {
     vm.heap.coll_is_backed(backing_id)
 }
 
-pub(crate) fn unmodifiable_list_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn unmodifiable_list_size(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let backing_id = resolve_view_id(vm, this_id);
     if backing_is_native_list(vm, backing_id) {
-        return array_list_size(vm, args);
+        return array_list_size(call).unwrap();
     }
 
     if backing_id == this_id {
@@ -11992,17 +12076,25 @@ pub(crate) fn unmodifiable_list_size(vm: &mut Vm, args: &[u32]) -> Result<Option
     }
 
     Ok(Some(crate::interp::invoke_instance_method(vm, backing_id, crate::vm::METHOD_SIZE, &[])?))
+
+    })())
 }
 
-pub(crate) fn unmodifiable_list_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    Ok(Some(if unmodifiable_list_size(vm, args)? == Some(0) { 1 } else { 0 }))
+pub(crate) fn unmodifiable_list_is_empty(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+    Ok(Some(if unmodifiable_list_size(call).unwrap()? == Some(0) { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn unmodifiable_list_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn unmodifiable_list_get(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let backing_id = resolve_view_id(vm, this_id);
     if backing_is_native_list(vm, backing_id) {
-        return array_list_get(vm, args);
+        return array_list_get(call).unwrap();
     }
 
     if backing_id == this_id {
@@ -12012,25 +12104,51 @@ pub(crate) fn unmodifiable_list_get(vm: &mut Vm, args: &[u32]) -> Result<Option<
     let idx = args.get(1).copied().unwrap_or(0);
 
     Ok(Some(crate::interp::invoke_instance_method(vm, backing_id, crate::vm::METHOD_GET, &[idx])?))
+
+    })())
 }
 
-pub(crate) fn array_list_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    map_view_sync(vm, this_id);
+pub(crate) fn array_list_size(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
+    let raw_id = args.first().copied().unwrap_or(0);
+    sync_collection_receiver(vm, raw_id);
+    let this_id = resolve_view_id(vm, raw_id);
     if vm.heap.coll_is_set(this_id) {
         return Ok(Some(vm.set_size(this_id) as u64));
     }
 
-    Ok(Some(vm.heap.coll_len(this_id).unwrap_or(0) as u64))
+    if let Some(len) = vm.heap.coll_len(this_id) {
+        return Ok(Some(len as u64));
+    }
+
+    if let Some(size) = dex_collection_size(vm, this_id) {
+        return Ok(Some(size));
+    }
+
+    Ok(Some(0))
+
+    })())
 }
 
-pub(crate) fn array_list_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    Ok(Some(if array_list_size(vm, args)? == Some(0) { 1 } else { 0 }))
+pub(crate) fn array_list_is_empty(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+    Ok(Some(if array_list_size(call).unwrap()? == Some(0) { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn array_list_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn array_list_get(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
     let idx = args.get(1).copied().unwrap_or(0);
+    if !collection_is_backed(vm, this_id) && has_dex_method(vm, this_id, crate::vm::METHOD_GET) {
+        return Ok(Some(invoke_instance_method(vm, this_id, crate::vm::METHOD_GET, &[idx])?));
+    }
+
     if let Some(size) = vm.heap.coll_len(this_id) {
         if idx as usize >= size {
             return Err(format!("java.lang.IndexOutOfBoundsException: Index {} out of bounds for length {}", idx, size));
@@ -12040,86 +12158,161 @@ pub(crate) fn array_list_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, S
     }
 
     Ok(Some(0))
+
+    })())
 }
 
-pub(crate) fn hash_map_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn hash_map_size(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    if is_dex_map_receiver(vm, this_id) {
+        return Ok(Some(dex_map_entries(vm, this_id)?.len() as u64));
+    }
+
     Ok(Some(vm.map_size(this_id) as u64))
+
+    })())
 }
 
-pub(crate) fn hash_map_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    Ok(Some(if hash_map_size(vm, args)? == Some(0) { 1 } else { 0 }))
+pub(crate) fn hash_map_is_empty(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+    Ok(Some(if hash_map_size(call).unwrap()? == Some(0) { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn hash_map_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn hash_map_get(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    let key_id = args.get(1).copied().unwrap_or(0);
+    let key_id = map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0));
+    if is_dex_map_receiver(vm, this_id) {
+        return Ok(Some(dex_map_find(vm, this_id, key_id)?.unwrap_or(0) as u64));
+    }
 
     Ok(Some(vm.map_get(this_id, key_id).unwrap_or(0) as u64))
+
+    })())
 }
 
-pub(crate) fn hash_map_contains_key(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn hash_map_contains_key(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    let key_id = args.get(1).copied().unwrap_or(0);
+    let key_id = map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0));
+    if is_dex_map_receiver(vm, this_id) {
+        return Ok(Some(if dex_map_find(vm, this_id, key_id)?.is_some() { 1 } else { 0 }));
+    }
 
     Ok(Some(if vm.map_contains_key(this_id, key_id) { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn hash_set_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    if keyset_backing_map(vm, this_id).is_some() {
-        keyset_sync_from_map(vm, this_id);
+pub(crate) fn hash_set_size(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
+    let raw_id = args.first().copied().unwrap_or(0);
+    sync_collection_receiver(vm, raw_id);
+    let this_id = resolve_view_id(vm, raw_id);
+    if !vm.heap.coll_is_backed(this_id) {
+        if let Some(size) = dex_collection_size(vm, this_id) {
+            return Ok(Some(size));
+        }
     }
-    map_view_sync(vm, this_id);
 
     Ok(Some(vm.set_size(this_id) as u64))
+
+    })())
 }
 
-pub(crate) fn hash_set_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    Ok(Some(if hash_set_size(vm, args)? == Some(0) { 1 } else { 0 }))
+pub(crate) fn hash_set_is_empty(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+    Ok(Some(if hash_set_size(call).unwrap()? == Some(0) { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn hash_set_contains(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    if keyset_backing_map(vm, this_id).is_some() {
-        keyset_sync_from_map(vm, this_id);
-    }
+pub(crate) fn hash_set_contains(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
+    let raw_id = args.first().copied().unwrap_or(0);
+    sync_collection_receiver(vm, raw_id);
+    let this_id = resolve_view_id(vm, raw_id);
 
     let elem_id = args.get(1).copied().unwrap_or(0);
     let found = vm.set_contains(this_id, elem_id);
 
     Ok(Some(if found { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn map_get_raw(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    let key_id = args.get(1).copied().unwrap_or(0);
+pub(crate) fn map_get_raw(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    let key_id = map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0));
+    if is_dex_map_receiver(vm, this_id) {
+        return Ok(Some(dex_map_find(vm, this_id, key_id)?.unwrap_or(0) as u64));
+    }
 
     Ok(Some(vm.map_get(this_id, key_id).unwrap_or(0) as u64))
+
+    })())
 }
 
-pub(crate) fn map_get_or_default(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    let key_id = args.get(1).copied().unwrap_or(0);
+pub(crate) fn map_get_or_default(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    let key_id = map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0));
     let default_val = args.get(2).copied().unwrap_or(0);
+    if is_dex_map_receiver(vm, this_id) {
+        return Ok(Some(dex_map_find(vm, this_id, key_id)?.unwrap_or(default_val) as u64));
+    }
 
     Ok(Some(vm.map_get(this_id, key_id).unwrap_or(default_val) as u64))
+
+    })())
 }
 
-pub(crate) fn map_put(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, this_id, MAP_RECEIVERS)?;
-    if is_unmodifiable_receiver(vm, this_id) {
+pub(crate) fn map_put(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
+    let raw_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, raw_id, MAP_RECEIVERS)?;
+    let this_id = resolve_view_id(vm, raw_id);
+    if is_unmodifiable(vm, raw_id) || is_unmodifiable(vm, this_id) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
-    let key_id = args.get(1).copied().unwrap_or(0);
+    let key_id = map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0));
     let val_id = args.get(2).copied().unwrap_or(0);
+    if is_dex_map_receiver(vm, this_id) {
+        let old = dex_map_get(vm, this_id, key_id)?;
+        dex_map_put(vm, this_id, key_id, val_id)?;
+        return Ok(Some(old as u64));
+    }
 
     Ok(Some(vm.map_put(this_id, key_id, val_id).unwrap_or(0) as u64))
+
+    })())
 }
 
-pub(crate) fn map_put_if_absent(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn map_put_if_absent(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let key_id = args.get(1).copied().unwrap_or(0);
     let val_id = args.get(2).copied().unwrap_or(0);
@@ -12135,9 +12328,14 @@ pub(crate) fn map_put_if_absent(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>
     }
 
     Ok(Some(vm.map_put_if_absent(this_id, key_id, val_id).unwrap_or(0) as u64))
+
+    })())
 }
 
-pub(crate) fn map_compute_if_absent(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn map_compute_if_absent(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     if is_unmodifiable(vm, this_id) {
         return Err("java.lang.UnsupportedOperationException".to_string());
@@ -12168,47 +12366,62 @@ pub(crate) fn map_compute_if_absent(vm: &mut Vm, args: &[u32]) -> Result<Option<
     }
 
     Ok(Some(new_val as u64))
+
+    })())
 }
 
-pub(crate) fn hash_set_add(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, this_id, SET_RECEIVERS)?;
-    if is_unmodifiable_receiver(vm, this_id) {
+pub(crate) fn hash_set_add(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
+    let raw_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, raw_id, SET_RECEIVERS)?;
+    sync_collection_receiver(vm, raw_id);
+    let this_id = resolve_view_id(vm, raw_id);
+    if is_unmodifiable(vm, raw_id) || is_unmodifiable(vm, this_id) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
     let elem_id = args.get(1).copied().unwrap_or(0);
-    if elem_id == 0 {
-        let class_name = match vm.heap.get(this_id) {
-            Some(DalvikObject::Instance { class_name, .. }) => super::common::clean_class_name(class_name).to_string(),
-            _ => String::new(),
-        };
-        if matches!(class_name.as_str(), "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet" | "java/util/EnumSet") {
-            return Err("java.lang.NullPointerException".to_string());
-        }
+    let declaring = call.class;
+    if elem_id == 0 && matches!(declaring, "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet" | "java/util/EnumSet") {
+        return Err("java.lang.NullPointerException".to_string());
     }
 
-    keyset_sync_from_map(vm, this_id);
     let added = vm.set_add(this_id, elem_id);
+    if matches!(declaring, "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") && !vm.heap.coll(this_id).map_or(false, |coll| coll.sorted) {
+        let comp_id = match vm.heap.get(this_id) {
+            Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_COMPARATOR).copied().unwrap_or(0),
+            _ => 0,
+        };
+        sort_list(vm, this_id, comp_id)?;
+    }
+
     if added {
         keyset_sync_add(vm, this_id, elem_id);
     }
 
     Ok(Some(if added { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn hash_set_remove(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, this_id, SET_RECEIVERS)?;
-    if is_empty_collection(vm, this_id) {
+pub(crate) fn hash_set_remove(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
+    let raw_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, raw_id, SET_RECEIVERS)?;
+    if is_empty_collection(vm, raw_id) {
         return Ok(Some(0));
     }
 
-    if is_unmodifiable_receiver(vm, this_id) {
+    sync_collection_receiver(vm, raw_id);
+    let this_id = resolve_view_id(vm, raw_id);
+    if is_unmodifiable(vm, raw_id) || is_unmodifiable(vm, this_id) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
-    keyset_sync_from_map(vm, this_id);
     let elem_id = args.get(1).copied().unwrap_or(0);
     let removed = vm.set_remove(this_id, elem_id);
     if removed {
@@ -12216,6 +12429,8 @@ pub(crate) fn hash_set_remove(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, 
     }
 
     Ok(Some(if removed { 1 } else { 0 }))
+
+    })())
 }
 
 pub(crate) fn list_append(vm: &mut Vm, this_id: u32, item_id: u32) {
@@ -12225,36 +12440,72 @@ pub(crate) fn list_append(vm: &mut Vm, this_id: u32, item_id: u32) {
     }
 }
 
-pub(crate) fn array_list_add(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, this_id, ARRAY_LIST_RECEIVERS)?;
-    if is_unmodifiable_receiver(vm, this_id) {
+pub(crate) fn array_list_add(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
+    let raw_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, raw_id, ARRAY_LIST_RECEIVERS)?;
+    sync_collection_receiver(vm, raw_id);
+    let this_id = resolve_view_id(vm, raw_id);
+    if is_unmodifiable(vm, raw_id) || is_unmodifiable(vm, this_id) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
-    list_append(vm, this_id, args.get(1).copied().unwrap_or(0));
+    let item_id = args.get(1).copied().unwrap_or(0);
+    if vm.heap.coll_is_set(this_id) {
+        return Ok(Some(if vm.set_add(this_id, item_id) { 1 } else { 0 }));
+    }
+
+    list_append(vm, this_id, item_id);
     Ok(Some(1))
+
+    })())
 }
 
-pub(crate) fn list_add(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
-    list_append(vm, this_id, args.get(1).copied().unwrap_or(0));
+pub(crate) fn list_add(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
+    let raw_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, raw_id, DEQUE_RECEIVERS)?;
+    sync_collection_receiver(vm, raw_id);
+    let this_id = resolve_view_id(vm, raw_id);
+    if is_unmodifiable(vm, raw_id) || is_unmodifiable(vm, this_id) {
+        return Err("java.lang.UnsupportedOperationException".to_string());
+    }
+
+    let item_id = args.get(1).copied().unwrap_or(0);
+    if vm.heap.coll_is_set(this_id) {
+        return Ok(Some(if vm.set_add(this_id, item_id) { 1 } else { 0 }));
+    }
+
+    list_append(vm, this_id, item_id);
 
     Ok(Some(1))
+
+    })())
 }
 
 
 
-pub(crate) fn list_add_last(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn list_add_last(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
     list_append(vm, this_id, args.get(1).copied().unwrap_or(0));
 
     Ok(None)
+
+    })())
 }
 
-pub(crate) fn list_remove_last(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn list_remove_last(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
     if let Some(coll) = vm.heap.coll_mut(this_id) {
@@ -12264,9 +12515,14 @@ pub(crate) fn list_remove_last(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>,
     }
 
     Ok(Some(0))
+
+    })())
 }
 
-pub(crate) fn list_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn list_init(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, LIST_RECEIVERS)?;
     if is_unmodifiable_receiver(vm, this_id) {
@@ -12278,17 +12534,27 @@ pub(crate) fn list_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String
     }
 
     Ok(None)
+
+    })())
 }
 
-pub(crate) fn map_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn map_init(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, MAP_RECEIVERS)?;
     vm.ensure_map(this_id);
 
     Ok(None)
+
+    })())
 }
 
-pub(crate) fn arrays_copy_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn arrays_copy_of(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let src_id = args.first().copied().unwrap_or(0);
     let new_len_i32 = args.get(1).copied().unwrap_or(0) as i32;
     if new_len_i32 < 0 {
@@ -12366,9 +12632,14 @@ pub(crate) fn arrays_copy_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, S
     } else {
         Ok(Some(0))
     }
+
+    })())
 }
 
-pub(crate) fn arrays_as_list(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn arrays_as_list(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let arr_id = args.first().copied().unwrap_or(0);
     let mut fields = InstanceFields::default();
     if let Some(DalvikObject::Array { data: ArrayData::Object(obj_ids), .. }) = vm.heap.get(arr_id) {
@@ -12383,9 +12654,14 @@ pub(crate) fn arrays_as_list(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, S
     });
 
     Ok(Some(id as u64))
+
+    })())
 }
 
-pub(crate) fn new_set_from_map(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn new_set_from_map(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let map_id = args.first().copied().unwrap_or(0);
     if map_id == 0 {
         return Err("java.lang.NullPointerException".to_string());
@@ -12425,56 +12701,102 @@ pub(crate) fn new_set_from_map(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>,
         stamp_view(vm, id, map_id);
     }
     Ok(Some(id as u64))
+
+    })())
 }
 
-pub(crate) fn entry_get_key(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn entry_get_key(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.entry_parts().0 as u64)),
         _ => Ok(Some(0)),
     }
+
+    })())
 }
 
-pub(crate) fn entry_get_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn entry_get_value(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.value_field() as u64)),
         _ => Ok(Some(0)),
     }
+
+    })())
 }
 
-pub(crate) fn map_remove(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, this_id, MAP_RECEIVERS)?;
-    if is_empty_collection(vm, this_id) {
+pub(crate) fn map_remove(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
+    let raw_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, raw_id, MAP_RECEIVERS)?;
+    if is_empty_collection(vm, raw_id) {
         return Ok(Some(0));
     }
 
-    if is_unmodifiable_receiver(vm, this_id) {
+    sync_collection_receiver(vm, raw_id);
+    let this_id = resolve_view_id(vm, raw_id);
+    if is_unmodifiable(vm, raw_id) || is_unmodifiable(vm, this_id) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
-    let key_id = args.get(1).copied().unwrap_or(0);
+    let key_id = map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0));
+    if is_dex_map_receiver(vm, this_id) {
+        return Ok(Some(dex_map_remove_entry(vm, this_id, key_id)? as u64));
+    }
+
     Ok(Some(vm.map_remove(this_id, key_id).unwrap_or(0) as u64))
+
+    })())
 }
 
-pub(crate) fn noop_init(_vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn noop_init(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let _args = call.args;
     Ok(None)
+
+    })())
 }
 
-pub(crate) fn empty_list(vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn empty_list(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let _args = call.args;
     Ok(Some(vm.get_static_field("Ljava/util/Collections;", "EMPTY_LIST")))
+
+    })())
 }
 
-pub(crate) fn empty_set(vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn empty_set(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let _args = call.args;
     Ok(Some(vm.get_static_field("Ljava/util/Collections;", "EMPTY_SET")))
+
+    })())
 }
 
-pub(crate) fn empty_map(vm: &mut Vm, _args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn empty_map(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let _args = call.args;
     Ok(Some(vm.get_static_field("Ljava/util/Collections;", "EMPTY_MAP")))
+
+    })())
 }
 
-pub(crate) fn bit_set_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn bit_set_init(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, BIT_SET_RECEIVERS)?;
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
@@ -12482,17 +12804,30 @@ pub(crate) fn bit_set_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Str
     }
 
     Ok(None)
+
+    })())
 }
 
-pub(crate) fn list_clear(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    check_receiver(vm, this_id, LIST_RECEIVERS)?;
-    if is_empty_collection(vm, this_id) {
+pub(crate) fn list_clear(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
+    let raw_id = args.first().copied().unwrap_or(0);
+    check_receiver(vm, raw_id, LIST_RECEIVERS)?;
+    if is_empty_collection(vm, raw_id) {
         return Ok(None);
     }
 
-    if is_unmodifiable_receiver(vm, this_id) {
+    sync_collection_receiver(vm, raw_id);
+    let this_id = resolve_view_id(vm, raw_id);
+    if is_unmodifiable(vm, raw_id) || is_unmodifiable(vm, this_id) {
         return Err("java.lang.UnsupportedOperationException".to_string());
+    }
+
+    if call.class.contains("Set") || vm.heap.coll_is_set(this_id) {
+        vm.set_clear(this_id);
+        map_view_sync_rebuild(vm, this_id);
+        return Ok(None);
     }
 
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
@@ -12500,9 +12835,14 @@ pub(crate) fn list_clear(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Strin
     }
 
     Ok(None)
+
+    })())
 }
 
-pub(crate) fn list_remove_first(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn list_remove_first(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
@@ -12515,9 +12855,14 @@ pub(crate) fn list_remove_first(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>
     }
 
     Ok(Some(0))
+
+    })())
 }
 
-pub(crate) fn set_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn set_init(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, SET_RECEIVERS)?;
     if is_unmodifiable_receiver(vm, this_id) {
@@ -12528,40 +12873,70 @@ pub(crate) fn set_init(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String>
         coll.elems.clear();
     }
     Ok(None)
+
+    })())
 }
 
-pub(crate) fn objects_is_null(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn objects_is_null(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     Ok(Some(if args.first().copied().unwrap_or(0) == 0 { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn objects_non_null(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn objects_non_null(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     Ok(Some(if args.first().copied().unwrap_or(0) != 0 { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn objects_require_non_null(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn objects_require_non_null(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     let obj = args.first().copied().unwrap_or(0);
     if obj == 0 {
         return Err("java.lang.NullPointerException: ".to_string());
     }
 
     Ok(Some(obj as u64))
+
+    })())
 }
 
-pub(crate) fn objects_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn objects_equals(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let a = args.first().copied().unwrap_or(0);
     let b = args.get(1).copied().unwrap_or(0);
 
     Ok(Some(if crate::native::common::objects_equal(vm, a, b) { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn objects_hash_code(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn objects_hash_code(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let obj = args.first().copied().unwrap_or(0);
     let h = if obj == 0 { 0 } else { crate::native::common::object_hash(vm, obj) };
 
     Ok(Some(h as u64))
+
+    })())
 }
 
-pub(crate) fn arrays_hash_code(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn arrays_hash_code(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let arr_id = args.first().copied().unwrap_or(0);
     if arr_id == 0 {
         return Ok(Some(0));
@@ -12583,24 +12958,39 @@ pub(crate) fn arrays_hash_code(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>,
     };
 
     Ok(Some(hash as u32 as u64))
+
+    })())
 }
 
-pub(crate) fn arrays_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn arrays_equals(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let a_id = args.first().copied().unwrap_or(0);
     let b_id = args.get(1).copied().unwrap_or(0);
     let eq = crate::native::common::arrays_equal(vm, a_id, b_id);
 
     Ok(Some(if eq { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn collection_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    if keyset_backing_map(vm, this_id).is_some() {
-        keyset_sync_from_map(vm, this_id);
-    }
+pub(crate) fn collection_size(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
+    let raw_id = args.first().copied().unwrap_or(0);
+    sync_collection_receiver(vm, raw_id);
+    let this_id = resolve_view_id(vm, raw_id);
+    if call.class.contains("Set") || vm.heap.coll_is_set(this_id) {
+        if vm.heap.coll_is_backed(this_id) {
+            return Ok(Some(vm.set_size(this_id) as u64));
+        }
 
-    map_view_sync(vm, this_id);
-    if vm.heap.coll_is_set(this_id) {
+        if let Some(size) = dex_collection_size(vm, this_id) {
+            return Ok(Some(size));
+        }
+
         return Ok(Some(vm.set_size(this_id) as u64));
     }
 
@@ -12608,10 +12998,23 @@ pub(crate) fn collection_size(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, 
         return Ok(Some(len as u64));
     }
 
-    Ok(Some(vm.map_size(this_id) as u64))
+    if let Some(size) = dex_collection_size(vm, this_id) {
+        return Ok(Some(size));
+    }
+
+    if matches!(call.class, "java/util/Map" | "java/util/Queue" | "java/util/Deque") && is_dex_map_receiver(vm, this_id) {
+        return Ok(Some(dex_map_entries(vm, this_id)?.len() as u64));
+    }
+
+    Ok(Some(0))
+
+    })())
 }
 
-pub(crate) fn resource_bundle_get_object(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn resource_bundle_get_object(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let key_id = args.get(1).copied().unwrap_or(0);
     let key = vm.heap.get_string(key_id).unwrap_or("").to_string();
@@ -12628,6 +13031,8 @@ pub(crate) fn resource_bundle_get_object(vm: &mut Vm, args: &[u32]) -> Result<Op
     }
 
     Ok(Some(val_id as u64))
+
+    })())
 }
 
 fn key_enumeration_state(vm: &Vm, args: &[u32]) -> (u32, usize, usize) {
@@ -12645,13 +13050,21 @@ fn key_enumeration_state(vm: &Vm, args: &[u32]) -> (u32, usize, usize) {
     (elements_id, cursor, len)
 }
 
-pub(crate) fn key_enumeration_has_more(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn key_enumeration_has_more(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let (_, cursor, len) = key_enumeration_state(vm, args);
 
     Ok(Some(if cursor < len { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn key_enumeration_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn key_enumeration_next(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let (elements_id, cursor, _) = key_enumeration_state(vm, args);
     let item = match vm.heap.get(elements_id) {
@@ -12669,27 +13082,46 @@ pub(crate) fn key_enumeration_next(vm: &mut Vm, args: &[u32]) -> Result<Option<u
         }
         None => Err("java.util.NoSuchElementException".to_string()),
     }
+
+    })())
 }
 
-pub(crate) fn collection_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    Ok(Some(if collection_size(vm, args)? == Some(0) { 1 } else { 0 }))
+pub(crate) fn collection_is_empty(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+    Ok(Some(if collection_size(call).unwrap()? == Some(0) { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn deque_poll_first(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    list_remove_first(vm, args)
+pub(crate) fn deque_poll_first(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+    list_remove_first(call).unwrap()
+
+    })())
 }
 
-pub(crate) fn deque_poll_last(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    list_remove_last(vm, args)
+pub(crate) fn deque_poll_last(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+    list_remove_last(call).unwrap()
+
+    })())
 }
 
-pub(crate) fn deque_peek_first(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn deque_peek_first(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
     check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
     Ok(Some(vm.heap.coll_get(this_id, 0).unwrap_or(0) as u64))
+
+    })())
 }
 
-pub(crate) fn deque_peek_last(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn deque_peek_last(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
     check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
     let len = vm.heap.coll_len(this_id).unwrap_or(0);
@@ -12698,9 +13130,14 @@ pub(crate) fn deque_peek_last(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, 
     }
 
     Ok(Some(vm.heap.coll_get(this_id, len - 1).unwrap_or(0) as u64))
+
+    })())
 }
 
-pub(crate) fn bit_set_set(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn bit_set_set(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
     check_receiver(vm, this_id, BIT_SET_RECEIVERS)?;
     let from = args.get(1).copied().unwrap_or(0) as i32;
@@ -12715,9 +13152,14 @@ pub(crate) fn bit_set_set(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, Stri
 
     bit_set_write(vm, this_id, from as usize, args.get(2).copied().unwrap_or(0) != 0);
     Ok(None)
+
+    })())
 }
 
-pub(crate) fn bit_set_set_range(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn bit_set_set_range(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
     check_receiver(vm, this_id, BIT_SET_RECEIVERS)?;
     let from = args.get(1).copied().unwrap_or(0) as i32;
@@ -12735,6 +13177,8 @@ pub(crate) fn bit_set_set_range(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>
     }
 
     Ok(None)
+
+    })())
 }
 
 fn bit_set_write(vm: &mut Vm, this_id: u32, bit_idx: usize, value: bool) {

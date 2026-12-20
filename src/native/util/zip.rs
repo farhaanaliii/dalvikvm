@@ -5,7 +5,7 @@ use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, 
 use crate::vm::{ArrayData, DalvikObject, NativeResource};
 
 use super::super::common::{get_file_path, get_file_path_id, to_i8_vec};
-use super::super::context::NativeContext;
+use super::super::call::NativeCall;
 
 const MAX_ZIP_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_ZIP_ENTRIES: usize = 1_000_000;
@@ -15,7 +15,7 @@ fn insert_entry_time(fields: &mut crate::hash::InternalMap<String, u32>, mod_tim
     fields.insert(crate::vm::FIELD_TIME_HIGH.to_string(), ((mod_time_ms as u64) >> 32) as u32);
 }
 
-fn zip_closed(ctx: &NativeContext, id: u32) -> bool {
+fn zip_closed(ctx: &NativeCall, id: u32) -> bool {
     match ctx.vm.heap.get(id) {
         Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_CLOSED).copied().unwrap_or(0) != 0,
         _ => false,
@@ -30,7 +30,7 @@ fn check_zip_range(off: u32, len: u32, total: usize) -> Result<(usize, usize), S
     Ok((off as usize, len as usize))
 }
 
-fn entry_long(ctx: &NativeContext, id: u32, low_key: &str, high_key: &str) -> u64 {
+fn entry_long(ctx: &NativeCall, id: u32, low_key: &str, high_key: &str) -> u64 {
     match ctx.vm.heap.get(id) {
         Some(DalvikObject::Instance { fields, .. }) => match fields.get(low_key) {
             Some(&low) => (low as u64) | ((fields.get(high_key).copied().unwrap_or(0) as u64) << 32),
@@ -40,7 +40,7 @@ fn entry_long(ctx: &NativeContext, id: u32, low_key: &str, high_key: &str) -> u6
     }
 }
 
-fn set_entry_long(ctx: &mut NativeContext, id: u32, low_key: &str, high_key: &str, value: u64) {
+fn set_entry_long(ctx: &mut NativeCall, id: u32, low_key: &str, high_key: &str, value: u64) {
     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(id) {
         fields.insert(low_key.to_string(), value as u32);
         fields.insert(high_key.to_string(), (value >> 32) as u32);
@@ -65,7 +65,7 @@ fn dos_to_epoch_millis(dt: zip::DateTime) -> i64 {
     secs * 1000
 }
 
-pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     match (ctx.class, ctx.method) {
         ("java/util/zip/ZipFile", "<init>") => {
             let this_id = ctx.this();

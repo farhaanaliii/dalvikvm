@@ -5,11 +5,11 @@ use rsa::traits::PublicKeyParts;
 
 use crate::vm::{ArrayData, DalvikObject, NativeResource};
 use super::common::{to_i8_vec, to_u8_vec};
-use super::context::NativeContext;
+use super::call::NativeCall;
 
 mod digest_state;
 
-pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     let clean = crate::native::common::clean_class_name(ctx.class);
     match (clean, ctx.method) {
         ("java/security/KeyFactory", "getInstance") => {
@@ -2373,7 +2373,7 @@ struct CipherArgs {
 // in commit_byte_buffer_input after the call has succeeded, so a
 // ShortBufferException or IllegalBlockSizeException does not consume
 // the caller's input.
-fn unpack_cipher_args(ctx: &NativeContext, is_final: bool) -> CipherArgs {
+fn unpack_cipher_args(ctx: &NativeCall, is_final: bool) -> CipherArgs {
     if ctx.args.len() == 3 {
         if let Some((input, limit)) = peek_byte_buffer_bytes(ctx.vm, ctx.arg(1)) {
             return CipherArgs { input, input_buffer: Some((ctx.arg(1), limit)), output: CipherOutput::IntoBuffer(ctx.arg(2)) };

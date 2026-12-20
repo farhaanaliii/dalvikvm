@@ -208,12 +208,12 @@ fn callback_key(class_id: u32, method_name: &str, signature: Option<&str>) -> u6
 }
 
 #[inline(always)]
-fn callback_direct_idx(class_id: u32, method_name: &str) -> usize {
+fn callback_cache_idx(class_id: u32, method_name: &str) -> usize {
     ((method_name.as_ptr() as usize >> 4) ^ (class_id as usize).wrapping_mul(0x9e3779b1)) & 1023
 }
 
 fn callback_lookup(vm: &Vm, class_id: u32, method_name: &str, signature: Option<&str>) -> Option<&'static crate::vm::CallbackTarget> {
-    if let Some(entry) = &vm.callback_direct[callback_direct_idx(class_id, method_name)] {
+    if let Some(entry) = &vm.callback_slots[callback_cache_idx(class_id, method_name)] {
         if entry.class_id == class_id && std::ptr::eq(&*entry.method, method_name) && entry.signature.as_deref() == signature {
             return Some(entry.target);
         }
@@ -242,8 +242,8 @@ fn callback_insert(vm: &mut Vm, class_id: u32, method_name: &str, signature: Opt
         target: Box::leak(Box::new(target)),
     };
 
-    let idx = callback_direct_idx(class_id, method_name);
-    vm.callback_direct[idx] = Some(entry.clone());
+    let idx = callback_cache_idx(class_id, method_name);
+    vm.callback_slots[idx] = Some(entry.clone());
     vm.callback_cache.entry(key).or_default().push(entry);
 }
 
@@ -256,25 +256,13 @@ pub fn invoke_instance_method(
     invoke_instance_method_sig(vm, this_id, method_name, args, None)
 }
 
-fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::CallbackTarget, method_name: &str, signature: Option<&str>, args_len: usize, full_args: &[u32]) -> Option<Result<u64, VmError>> {
+fn execute_callback_target(vm: &mut Vm, target: &'static crate::vm::CallbackTarget, method_name: &str, _signature: Option<&str>, args_len: usize, full_args: &[u32]) -> Option<Result<u64, VmError>> {
     match target {
-        crate::vm::CallbackTarget::Direct(f) => {
-            let f = *f;
-            if vm.profiling {
-                vm.profiler.callback_direct_hits += 1;
-            }
-            Some(match f(vm, full_args) {
-                Ok(Some(v)) => Ok(v),
-                Ok(None) => Ok(0),
-                Err(e) => Err(e.into()),
-            })
-        }
-
-        crate::vm::CallbackTarget::Native(nat_class, handler, sub) => {
+        crate::vm::CallbackTarget::Native(native_target) => {
             if vm.profiling {
                 vm.profiler.callback_native_calls += 1;
             }
-            Some(match crate::native::invoke_native_handled(vm, nat_class, method_name, "", signature, false, full_args, *handler, *sub) {
+            Some(match crate::native::invoke_native_target(vm, native_target, full_args) {
                 Ok(Some(v)) => Ok(v),
                 Ok(None) => Ok(0),
                 Err(e) => Err(e.into()),
@@ -515,41 +503,15 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
         }
     }
 
-    let clean = crate::native::common::clean_class_name(&class_name);
-    if let Some(f) = crate::native::direct::find_direct_native(clean, method_name, signature, Some(false)) {
-        callback_insert(vm, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Direct(f));
-        if vm.profiling {
-            vm.profiler.callback_direct_hits += 1;
-        }
-
-        match f(vm, full_args) {
-            Ok(Some(v)) => return Ok(v),
-            Ok(None) => return Ok(0),
-            Err(e) => return Err(e.into()),
-        }
-    }
-
     match vm.resolve_method_target(&class_name, &class_name, method_name, signature, Some(false)) {
         crate::vm::ResolvedMethodTarget::Native(nat_class) => {
             if vm.profiling {
                 vm.profiler.callback_native_calls += 1;
             }
-            let nat_clean = crate::native::common::clean_class_name(&nat_class);
-            if direct_subclass_safe(nat_clean, method_name) {
-                if let Some(f) = crate::native::direct::find_direct_native(nat_clean, method_name, signature, Some(false)) {
-                    callback_insert(vm, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Direct(f));
-                    return match f(vm, full_args) {
-                        Ok(Some(v)) => Ok(v),
-                        Ok(None) => Ok(0),
-                        Err(e) => Err(e.into()),
-                    };
-                }
-            }
+            let native_target = Box::leak(Box::new(bake_native(vm, nat_class, method_name, "", signature, false, Some((&class_name, this_id)))));
+            callback_insert(vm, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Native(native_target));
 
-            let route = crate::native::native_route(nat_clean);
-            callback_insert(vm, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Native(nat_class, crate::native::native_handler(route), route >> 4));
-
-            match crate::native::invoke_native_routed(vm, &nat_class, method_name, "", signature, false, full_args, route) {
+            match crate::native::invoke_native_target(vm, native_target, full_args) {
                 Ok(Some(v)) => return Ok(v),
                 Ok(None) => return Ok(0),
                 Err(e) => return Err(e.into()),
@@ -4042,33 +4004,18 @@ impl<'a> CallArgs<'a> {
     }
 }
 
-fn direct_subclass_safe(clean: &str, method: &str) -> bool {
-    // Pinned polymorphic resolution already chose this native declaring
-    // class for the receiver, so no dex or native override exists for
-    // that receiver class. These bodies are the grouped generic arm
-    // implementation for subclass receivers too.
-    matches!(
-        (clean, method),
-        ("java/lang/Object", crate::vm::METHOD_EQUALS)
-            | ("java/lang/Object", crate::vm::METHOD_HASH_CODE)
-    )
-}
-
-fn bake_native(vm: &Vm, nat_class: &str, method: &str, shorty: &str, sig: Option<&str>, is_static: bool, pinned_receiver: Option<(&str, u32)>) -> crate::vm::NativeBaked {
+fn bake_native(vm: &Vm, nat_class: &str, method: &str, shorty: &str, sig: Option<&str>, is_static: bool, pinned_receiver: Option<(&str, u32)>) -> crate::vm::NativeTarget {
     let clean = crate::native::common::clean_class_name(nat_class);
-    let route = crate::native::native_route(clean);
-    let (direct, mut expected_args, allow_short_args) = crate::native::baked_native_dispatch(clean, method, sig, is_static);
+    let (body, mut expected_args, allow_short_args) = crate::native::registered_native_dispatch(clean, method, sig, is_static);
     let mut receiver_class_id = 0;
-    let mut direct_exact = is_static;
-    if let Some((actual_class, receiver_id)) = pinned_receiver {
+    if let Some((_actual_class, receiver_id)) = pinned_receiver {
         if !is_static {
             // The polymorphic callsite guard pins this receiver class
             // id, so proving this receiver once proves every hit. A
             // receiver that fails, or carries no class id, bakes no
-            // proof and keeps the full validation path.
+            // proof and keeps full validation.
             if crate::native::receiver_proven_at_bake(vm, clean, receiver_id) {
                 receiver_class_id = vm.heap.class_id(receiver_id);
-                direct_exact = crate::native::common::clean_class_name(actual_class) == clean || direct_subclass_safe(clean, method);
             }
             if receiver_class_id == 0 {
                 expected_args = u32::MAX;
@@ -4076,20 +4023,18 @@ fn bake_native(vm: &Vm, nat_class: &str, method: &str, shorty: &str, sig: Option
         }
     }
 
-    crate::vm::NativeBaked {
+    crate::vm::NativeTarget {
         class: crate::vm::intern_class_name(clean),
+        declaring_class_id: crate::vm::intern_class_id(&format!("L{};", clean)),
         method: crate::vm::intern_string(method),
         shorty: crate::vm::intern_string(shorty),
         sig: sig.map(crate::vm::intern_string),
-        handler: crate::native::native_handler(route),
-        sub: route >> 4,
+        body,
         is_static,
-        direct,
         expected_args,
         allow_short_args,
         generation: vm.cache_tag,
         receiver_class_id,
-        direct_exact,
         receiver_ok: std::sync::atomic::AtomicU64::new(0),
     }
 }
@@ -4168,31 +4113,10 @@ fn execute_target(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, VmErr
             }
         }
 
-        InlineTarget::DirectNative(func) => {
-            if vm.profiling {
-                vm.profiler.native_invocations += 1;
-                vm.profiler.direct_native_invocations += 1;
-            }
-
-            let mut args_buf = [0u32; 5];
-            match (func)(vm, call.args.as_slice(&mut args_buf)) {
-                Ok(res) => {
-                    if let Some(val) = res {
-                        vm.return_val = val;
-                    }
-                    Ok(None)
-                }
-                Err(err) => native_error_target(vm, call, err, true)
-            }
-        }
-
-        InlineTarget::Native(baked) => {
-            if vm.profiling {
-                vm.profiler.generic_native_invocations += 1;
-            }
+        InlineTarget::Native(target) => {
             vm.update_top_pc(call.frame.pc);
             let mut args_buf = [0u32; 5];
-            match crate::native::invoke_native_baked(vm, baked, call.args.as_slice(&mut args_buf)) {
+            match crate::native::invoke_native_target(vm, target, call.args.as_slice(&mut args_buf)) {
                 Ok(res) => {
                     if let Some(val) = res {
                         vm.return_val = val;
@@ -4293,39 +4217,13 @@ fn dispatch_hit<const PROFILING: bool>(vm: &mut Vm, dex: &DexFile, caller_pre: &
             }
         }
 
-        crate::vm::TARGET_DIRECT => {
-            // SAFETY: payload came from kind_payload of a DirectNativeFn function pointer.
-            let func: crate::native::DirectNativeFn = unsafe { std::mem::transmute(payload) };
-            if PROFILING {
-                vm.profiler.native_invocations += 1;
-                vm.profiler.direct_native_invocations += 1;
-            }
-
-            let mut args_buf = [0u32; 5];
-            match (func)(vm, args.as_slice(&mut args_buf)) {
-                Ok(res) => {
-                    if let Some(val) = res {
-                        vm.return_val = val;
-                    }
-                    Ok(None)
-                }
-                Err(err) => {
-                    let target = InlineTarget::DirectNative(func);
-                    native_error_target(vm, &TargetCall { dex, caller_pre, frame, target: &target, actual_class, target_method, args }, err, true)
-                }
-            }
-        }
-
         _ => {
             // SAFETY: payload came from kind_payload of a Native target leaked for the process lifetime.
-            let baked = unsafe { &*(payload as *const crate::vm::NativeBaked) };
-            if PROFILING {
-                vm.profiler.generic_native_invocations += 1;
-            }
+            let target = unsafe { &*(payload as *const crate::vm::NativeTarget) };
             vm.update_top_pc(frame.pc);
 
             let mut args_buf = [0u32; 5];
-            match crate::native::invoke_native_baked(vm, baked, args.as_slice(&mut args_buf)) {
+            match crate::native::invoke_native_target(vm, target, args.as_slice(&mut args_buf)) {
                 Ok(res) => {
                     if let Some(val) = res {
                         vm.return_val = val;
@@ -4333,7 +4231,7 @@ fn dispatch_hit<const PROFILING: bool>(vm: &mut Vm, dex: &DexFile, caller_pre: &
                     Ok(None)
                 }
                 Err(err) => {
-                    let target = InlineTarget::Native(baked);
+                    let target = InlineTarget::Native(target);
                     native_error_target(vm, &TargetCall { dex, caller_pre, frame, target: &target, actual_class, target_method, args }, err, false)
                 }
             }
@@ -4558,9 +4456,6 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
             crate::vm::ResolvedMethodTarget::Dex { dex: d, code: c, proto: p } => {
                 Some(bake_dex_target(vm, d, c, p)?)
             }
-            crate::vm::ResolvedMethodTarget::DirectNative(func) => {
-                Some(InlineTarget::DirectNative(func))
-            }
             crate::vm::ResolvedMethodTarget::Native(nat_class) => {
                 Some(InlineTarget::Native(Box::leak(Box::new(bake_native(vm, &nat_class, target_method, shorty, target_sig, is_static, None)))))
             }
@@ -4612,9 +4507,6 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
     let inline_target = match resolved {
         crate::vm::ResolvedMethodTarget::Dex { dex: d, code: c, proto: p } => {
             Some(bake_dex_target(vm, d, c, p)?)
-        }
-        crate::vm::ResolvedMethodTarget::DirectNative(func) => {
-            Some(InlineTarget::DirectNative(func))
         }
         crate::vm::ResolvedMethodTarget::Native(nat_class) => {
             Some(InlineTarget::Native(Box::leak(Box::new(bake_native(vm, &nat_class, target_method, shorty, target_sig, is_static, Some((actual_class, call_args.get(0).unwrap_or(0))))))))

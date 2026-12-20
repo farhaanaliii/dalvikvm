@@ -2,7 +2,7 @@ pub mod file;
 
 use crate::vm::{ArrayData, DalvikObject, Vm};
 use super::common::{format_arg, get_file_path};
-use super::context::NativeContext;
+use super::call::NativeCall;
 
 pub(crate) fn resolve_wrapped_stream(vm: &Vm, this_id: u32) -> (u32, Option<u32>) {
     let mut stream_id = this_id;
@@ -772,7 +772,7 @@ fn deliver_text(vm: &mut Vm, id: u32, text: &str) -> Result<(), String> {
     Err("java.io.IOException: unsupported stream type (wrapper cycle)".to_string())
 }
 
-pub(crate) fn parse_byte_arg(ctx: &NativeContext) -> Result<Vec<u8>, String> {
+pub(crate) fn parse_byte_arg(ctx: &NativeCall) -> Result<Vec<u8>, String> {
     if ctx.args.len() >= 4 {
         let arr_id = ctx.arg(1);
         let total = match ctx.vm.heap.get(arr_id) {
@@ -804,7 +804,7 @@ pub(crate) fn parse_byte_arg(ctx: &NativeContext) -> Result<Vec<u8>, String> {
     Err("java.lang.UnsupportedOperationException".to_string())
 }
 
-fn writer_text(ctx: &NativeContext) -> Result<String, String> {
+fn writer_text(ctx: &NativeCall) -> Result<String, String> {
     match ctx.sig {
         Some("(I)V") => return Ok(char::from_u32(ctx.arg(1)).map(|c| c.to_string()).unwrap_or_default()),
         Some("([C)V") => {
@@ -877,7 +877,7 @@ fn writer_text(ctx: &NativeContext) -> Result<String, String> {
     Ok(format_arg(ctx.vm, ctx.shorty, ctx.rest_args(1)))
 }
 
-fn append_text(ctx: &mut NativeContext) -> Result<String, String> {
+fn append_text(ctx: &mut NativeCall) -> Result<String, String> {
     match ctx.sig {
         Some(s) if s.starts_with("(C)") => Ok(char::from_u32(ctx.arg(1)).map(|c| c.to_string()).unwrap_or_default()),
         Some(s) if s.contains("CharSequence;II") => {
@@ -903,13 +903,13 @@ fn append_text(ctx: &mut NativeContext) -> Result<String, String> {
     }
 }
 
-fn set_trouble(ctx: &mut NativeContext, this_id: u32) {
+fn set_trouble(ctx: &mut NativeCall, this_id: u32) {
     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
         fields.insert("trouble".to_string(), 1);
     }
 }
 
-fn dos_write(ctx: &mut NativeContext, bytes: &[u8]) -> Result<(), String> {
+fn dos_write(ctx: &mut NativeCall, bytes: &[u8]) -> Result<(), String> {
     let this_id = ctx.this();
     check_node_open(ctx.vm, this_id)?;
     let out_id = match ctx.vm.heap.get(this_id) {
@@ -940,7 +940,7 @@ fn write_utf_bytes(text: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn isr_fill(ctx: &mut NativeContext, this_id: u32) -> Result<(u32, usize, usize), String> {
+fn isr_fill(ctx: &mut NativeCall, this_id: u32) -> Result<(u32, usize, usize), String> {
     let (units_id, dpos, eof, in_id, charset_name, own_buf) = match ctx.vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => {
             let cs = fields.get(crate::vm::FIELD_CHARSET).copied().unwrap_or(0);
@@ -999,7 +999,7 @@ fn isr_fill(ctx: &mut NativeContext, this_id: u32) -> Result<(u32, usize, usize)
     Ok((units_id, dpos, units_len))
 }
 
-fn dis_read_bytes(ctx: &mut NativeContext, n: usize) -> Result<Vec<u8>, String> {
+fn dis_read_bytes(ctx: &mut NativeCall, n: usize) -> Result<Vec<u8>, String> {
     let this_id = ctx.this();
     let mut out = Vec::with_capacity(n);
 
@@ -1013,7 +1013,7 @@ fn dis_read_bytes(ctx: &mut NativeContext, n: usize) -> Result<Vec<u8>, String> 
     Ok(out)
 }
 
-fn bulk_read_stream(ctx: &mut NativeContext, this_id: u32) -> Result<Option<u64>, String> {
+fn bulk_read_stream(ctx: &mut NativeCall, this_id: u32) -> Result<Option<u64>, String> {
     if ctx.args.len() == 1 {
         return match read_stream_byte(ctx.vm, this_id)? {
             Some(b) if b >= 0 => Ok(Some(b as u64)),
@@ -1053,7 +1053,7 @@ fn bulk_read_stream(ctx: &mut NativeContext, this_id: u32) -> Result<Option<u64>
     Ok(Some(n as u64))
 }
 
-pub fn invoke(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
+pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, String>> {
     if sub == 1 {
         if let Some(res) = file::invoke(ctx) {
             return Some(res);

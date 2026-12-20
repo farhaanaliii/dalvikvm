@@ -2,15 +2,20 @@ use crate::vm::Vm;
 
 use super::common;
 
-// Argument and overload contract: guest dispatch is validated
-// against the method-reference signature before routing, so handlers
-// may read fixed arg slots. Internal native-to-native and direct-call
-// embedders pass sig: None and may omit trailing args; arg() then
-// defaults a missing slot to 0 instead of panicking. Overload
-// discrimination is sig-primary (sig_is / sig_has_param, exact
-// descriptor tokens); shorty and args.len() are fallbacks for the
-// sig-None path only, since shorty collapses reference types to L.
-pub struct NativeContext<'a, 'b> {
+pub type NativeBodyFn = for<'a, 'b> fn(&mut NativeCall<'a, 'b>) -> Option<Result<Option<u64>, String>>;
+
+// The one native invocation ABI. Registration resolves a canonical
+// declaring class, method, signature and static-ness to one body;
+// invocation carries that identity plus the receiver and argument
+// words. Guest dispatch is validated against the method-reference
+// signature before the body runs, so bodies may read fixed arg
+// slots. Internal native-to-native and direct-call embedders pass
+// sig: None and may omit trailing args; arg() then defaults a
+// missing slot to 0 instead of panicking. Overload discrimination
+// is sig-primary (sig_is / sig_has_param, exact descriptor tokens);
+// shorty and args.len() are fallbacks for the sig-None path only,
+// since shorty collapses reference types to L.
+pub struct NativeCall<'a, 'b> {
     pub vm: &'a mut Vm,
     pub class: &'b str,
     pub method: &'b str,
@@ -18,10 +23,12 @@ pub struct NativeContext<'a, 'b> {
     pub sig: Option<&'b str>,
     pub is_static: bool,
     pub args: &'b [u32],
+    pub declaring_class_id: u32,
+    pub generation: u64,
     pub view_target: u32,
 }
 
-impl<'a, 'b> NativeContext<'a, 'b> {
+impl<'a, 'b> NativeCall<'a, 'b> {
     #[inline(always)]
     pub fn new(
         vm: &'a mut Vm,
@@ -40,6 +47,8 @@ impl<'a, 'b> NativeContext<'a, 'b> {
             sig,
             is_static,
             args,
+            declaring_class_id: 0,
+            generation: 0,
             view_target: 0,
         }
     }
@@ -50,6 +59,21 @@ impl<'a, 'b> NativeContext<'a, 'b> {
     }
 
     #[inline]
+    pub fn with_args<'c>(&'c mut self, args: &'c [u32]) -> NativeCall<'c, 'c> {
+        NativeCall {
+            vm: &mut *self.vm,
+            class: self.class,
+            method: self.method,
+            shorty: self.shorty,
+            sig: self.sig,
+            is_static: self.is_static,
+            args,
+            declaring_class_id: self.declaring_class_id,
+            generation: self.generation,
+            view_target: self.view_target,
+        }
+    }
+
     pub fn this(&self) -> u32 {
         if self.view_target != 0 {
             return self.view_target;

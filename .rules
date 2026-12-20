@@ -94,12 +94,12 @@ src/interp.rs        register interpreter: dispatch, invoke resolution,
                      exception handling, class initialization
 src/vm.rs            heap, objects, field storage, class registry, GC,
                      monitors, ZIP directory cache, inline caches, Vm
-src/native.rs        native dispatch routing by class-name prefix
+src/native.rs        native registration: declaring identity to one body
 src/native/          class-library natives, split by Java package:
   common.rs          shared helpers, object equality/hashing
-  context.rs         NativeContext: argument access, return helpers
-  direct.rs          DirectNative table: hot natives dispatched without a frame;
-                     bodies live in the package modules below
+  call.rs            NativeCall: the one native invocation ABI
+  bodies.rs          registered-body table: exact declaring identities
+                     mapped to bodies in the package modules below
   registry.rs        typed native class table: every known native
                      class with its direct parents; gates Class.forName
                      and feeds hierarchy walks
@@ -144,8 +144,7 @@ drive-by refactor. A split needs its own justification and its own A/B.
 
 Execution pipeline: DEX bytes -> parsed tables (`DexFile`) -> predecoded
 instruction stream with baked caches (`PredecodedCode`) -> register
-interpreter -> either dex bytecode, a native Rust implementation, or a
-DirectNative shortcut for hot calls.
+interpreter -> either dex bytecode or a resolved native target.
 
 ### DEX parsing (`src/dex.rs`)
 
@@ -296,19 +295,24 @@ DirectNative shortcut for hot calls.
 
 ### Natives (`src/native.rs`, `src/native/`)
 
-- Dispatch is routed by class-name prefix (`native_route`,
-  `native_handler`) into per-package handlers. `invoke_native` is the
-  general entry; `invoke_native_routed` / `invoke_native_handled` are
-  the baked-route direct entries. Adding a native means wiring it into
-  the right package handler and making sure the route table actually
-  reaches it; an implemented-but-unrouted native looks exactly like an
+- One native route. Resolution chooses the declaring identity
+  (class, method, signature, static-ness); registration
+  (`resolve_native_body`) maps that identity to exactly one body,
+  either an exact registered body from `src/native/bodies.rs` or the
+  package body for the declaring class. The resolved `NativeTarget`
+  carries the body and its validation proof, and invocation runs the
+  body through `NativeCall` with no registry lookup and no route
+  discovery. There is no direct-versus-generic split and no fallback
+  route. Adding a native means implementing its body in the right
+  package module and making sure registration reaches it; an
+  implemented-but-unregistered native looks exactly like an
   unimplemented one.
 - Some classes are native-override classes (`is_native_override_class`):
   the native implementation wins even if dex bytecode for the class is
   present. Others (`is_native_class`) are native only when no dex
   definition exists. Putting a class in the wrong set changes dispatch
   for every program that bundles its own copy.
-- Argument convention: `NativeContext` exposes args as `u32` words;
+- Argument convention: `NativeCall` exposes args as `u32` words;
   wide args (`long`/`double`) consume two slots, low word first
   (`arg_u64`). `this` is arg 0 for instance methods. Shorty and
   signature strings describe the method; overload resolution must match
@@ -318,17 +322,14 @@ DirectNative shortcut for hot calls.
   the `u64`), `Ok(None)` for void, `Err(String)` for a thrown Java
   exception. Use the `ok_val` / `ok_void` / `ok_bool` / `ok_string`
   helpers instead of hand-rolling.
-- DirectNative (`src/native/direct.rs`) is a dispatch table only: it
-  points hot methods (`System.arraycopy`, `Math.*`, `Object.*`,
-  `StringBuilder.append`, enum helpers, and similar) at bodies in
-  their package modules, dispatched without building a call frame.
-  There is one body per method with a plain name; the generic native
-  arm delegates to it or generic exact-signature dispatch runs it, so
-  the two entries cannot drift. Table entries carry their real
-  static-ness and forged static/instance references are rejected at
-  bake time. A DirectNative entry must be behaviorally identical to
-  the general native path, including bounds checks and exception
-  types. If it cannot be, it does not belong in DirectNative.
+- Registered bodies (`src/native/bodies.rs`) are a registration
+  table only: exact declaring identities point at bodies in their
+  package modules. There is one body per method with a plain name.
+  A body must be correct for every valid receiver of its declaring
+  identity, including dex subclasses, views, and interface-default
+  receivers, because no second route exists to catch the cases it
+  misses. Table entries carry their real static-ness and forged
+  static/instance references are rejected during validation.
 - Unimplemented natives are tracked and reported
   (`report_unimplemented_native`, `UnimplementedNativeInfo`), deduplicated
   so a hot missing method does not flood output. Never silence that
@@ -441,10 +442,10 @@ Say `java.lang.Math.clamp`-style coverage is missing and the unimplemented
 report names it. The full path, using the existing `Math.min` arm in
 `src/native/lang/mod.rs` as the shape to copy:
 
-1. Find the package handler. `java/lang/*` routes to
-   `src/native/lang/mod.rs`; confirm the route in `native_route`
-   (`src/native.rs`) reaches that handler for the class. A new package
-   prefix needs a route entry, not just a handler arm.
+1. Find the package body. `java/lang/*` registers to
+   `src/native/lang/mod.rs`; confirm `resolve_native_body`
+   (`src/native.rs`) reaches that body for the class. A new package
+   prefix needs a registration entry, not just a match arm.
 2. Add the match arm keyed on `(class, method)`, then branch on
    `ctx.shorty` for overloads. Shorty starts with the return type, then
    parameter types: `III` is `int (int, int)`, `DDD` is
@@ -458,10 +459,11 @@ report names it. The full path, using the existing `Math.min` arm in
    `None` means "not handled here" and falls through to the
    unimplemented report; never return `None` for a method you claim to
    implement.
-4. Decide DirectNative separately. Only add a `src/native/direct.rs` table
-   entry, pointing at the package-module body from step 2, if the
-   method is hot. Never write a second body for the direct entry.
-   Most new natives do not need one.
+4. Decide registration separately. Only add a `src/native/bodies.rs`
+   entry, pointing at the package-module body from step 2, when the
+   method needs its own exact body instead of the package match.
+   Never write a second body for the same identity. Most new natives
+   do not need one.
 5. Update `COMPATIBILITY.md` in the same commit if the implemented
    surface changed.
 6. Prove it with a behavior fixture (below) that prints the result,
@@ -588,7 +590,7 @@ before it lands:
 - A cached invoke hit does not allocate, does not hash or compare
   name/signature strings, and does not re-resolve the target. Guard is
   receiver class identity (interned id) plus cache generation.
-- Tiny-method and DirectNative hits run frameless from the dispatch site:
+- Tiny-method and native-target hits run frameless from the dispatch site:
   no call frame, no intermediate target-call record, no argument-vector
   copy beyond the register words themselves.
 - Allocating an instance or array does not clone class or field name
@@ -628,7 +630,7 @@ before it lands:
 - Flattened cache descriptors: callsite/static entries store kind plus
   payload inline instead of an enum that must be loaded and matched
   through a dispatch layer; every cached target kind (tiny, general
-  dex, DirectNative, generic native) dispatches from the hit site.
+  dex, native target) dispatches from the hit site.
 - Monomorphic shortcut cell in front of polymorphic invoke caches: one
   pointer load plus class check for the common single-receiver site.
 - Allocation-count reduction over allocation recycling: not allocating
@@ -679,7 +681,7 @@ or slower. Retrying needs a profile showing the bottleneck moved:
 ### Interpreter model notes
 
 - This is a hybrid interpreter: predecoding, inline caches, tiny plans,
-  and DirectNative shortcuts, with no JIT. Starting JIT work needs
+  and resolved native targets, with no JIT. Starting JIT work needs
   maintainer approval first (see Boundaries); do not add a JIT, a
   transpiler, or native-code emission as a "performance fix".
 - Guest threads are serialized by the global interpreter lock (see

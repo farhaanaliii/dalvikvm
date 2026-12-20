@@ -1,6 +1,6 @@
 use crate::native::common::{clean_class_name, format_arg, to_i8_vec};
-use crate::native::context::NativeContext;
-use crate::native::direct::{check_receiver, BUILDER_RECEIVERS};
+use crate::native::call::NativeCall;
+use crate::native::bodies::{check_receiver, BUILDER_RECEIVERS};
 use crate::vm::{ArrayData, DalvikObject, NativeResource, Vm};
 
 #[derive(Clone)]
@@ -705,7 +705,7 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
     Ok(out)
 }
 
-fn builder_string(ctx: &NativeContext, this_id: u32) -> String {
+fn builder_string(ctx: &NativeCall, this_id: u32) -> String {
     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
         if let Some(&str_id) = fields.get(crate::vm::FIELD_VALUE) {
             return ctx.vm.heap.get_string(str_id).unwrap_or("").to_string();
@@ -715,14 +715,14 @@ fn builder_string(ctx: &NativeContext, this_id: u32) -> String {
     String::new()
 }
 
-fn set_builder_string(ctx: &mut NativeContext, this_id: u32, s: &str) {
+fn set_builder_string(ctx: &mut NativeCall, this_id: u32, s: &str) {
     set_builder_string_owned(ctx, this_id, s.to_string());
 }
 
 // The one place builder state is stored: attach the layout first so
 // insert lands in the declared slot when one exists, and drop any
 // stale extra entry so the declared value cannot be shadowed.
-fn set_builder_string_owned(ctx: &mut NativeContext, this_id: u32, s: String) {
+fn set_builder_string_owned(ctx: &mut NativeCall, this_id: u32, s: String) {
     let str_id = ctx.vm.heap.alloc_string_owned(s);
     ctx.vm.attach_layout(this_id);
 
@@ -732,11 +732,11 @@ fn set_builder_string_owned(ctx: &mut NativeContext, this_id: u32, s: String) {
     }
 }
 
-fn builder_units(ctx: &NativeContext, this_id: u32) -> Vec<u16> {
+fn builder_units(ctx: &NativeCall, this_id: u32) -> Vec<u16> {
     builder_string(ctx, this_id).encode_utf16().collect()
 }
 
-fn set_builder_units(ctx: &mut NativeContext, this_id: u32, units: &[u16]) {
+fn set_builder_units(ctx: &mut NativeCall, this_id: u32, units: &[u16]) {
     let s = String::from_utf16_lossy(units);
     set_builder_string_owned(ctx, this_id, s);
 }
@@ -751,7 +751,7 @@ fn char_array_text(data: &ArrayData) -> Option<String> {
 
 // Object-to-text conversion shared by append and insert. The native
 // toString fallback is append-only, matching the previous arms.
-fn builder_object_text(ctx: &mut NativeContext, obj_id: u32, fallback_shorty: &str, rest_args: &[u32], native_fallback: bool) -> String {
+fn builder_object_text(ctx: &mut NativeCall, obj_id: u32, fallback_shorty: &str, rest_args: &[u32], native_fallback: bool) -> String {
     if obj_id == 0 {
         return "null".to_string();
     }
@@ -787,7 +787,7 @@ fn builder_object_text(ctx: &mut NativeContext, obj_id: u32, fallback_shorty: &s
     format_arg(ctx.vm, fallback_shorty, rest_args)
 }
 
-fn builder_subrange_text(ctx: &mut NativeContext, rest_args: &[u32]) -> Result<String, String> {
+fn builder_subrange_text(ctx: &mut NativeCall, rest_args: &[u32]) -> Result<String, String> {
     let obj_id = rest_args.first().copied().unwrap_or(0);
     let start = rest_args.get(1).copied().unwrap_or(0) as i32;
     let end = rest_args.get(2).copied().unwrap_or(0) as i32;
@@ -796,7 +796,7 @@ fn builder_subrange_text(ctx: &mut NativeContext, rest_args: &[u32]) -> Result<S
     Ok(String::from_utf16_lossy(&units))
 }
 
-fn char_sequence_units(ctx: &mut NativeContext, obj_id: u32) -> Vec<u16> {
+fn char_sequence_units(ctx: &mut NativeCall, obj_id: u32) -> Vec<u16> {
     if obj_id == 0 {
         return "null".encode_utf16().collect();
     }
@@ -826,7 +826,7 @@ fn char_sequence_units(ctx: &mut NativeContext, obj_id: u32) -> Vec<u16> {
     Vec::new()
 }
 
-fn subrange_units(ctx: &mut NativeContext, obj_id: u32, start: i32, end: i32) -> Result<Vec<u16>, String> {
+fn subrange_units(ctx: &mut NativeCall, obj_id: u32, start: i32, end: i32) -> Result<Vec<u16>, String> {
     let units = char_sequence_units(ctx, obj_id);
     if start < 0 || start > end || end < 0 || end as usize > units.len() {
         return Err(format!("java.lang.IndexOutOfBoundsException: start {}, end {}, length {}", start, end, units.len()));
@@ -901,7 +901,7 @@ fn offset_by_code_points(units: &[u16], index: i32, offset: i32) -> Result<i32, 
 // the interpreter bloats the hot string match around it.
 #[cold]
 #[inline(never)]
-fn char_sequence_is_empty(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+fn char_sequence_is_empty(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     let this_id = ctx.arg(0);
     if this_id == 0 {
         return Some(Err("java.lang.NullPointerException".to_string()));
@@ -917,7 +917,7 @@ fn char_sequence_is_empty(ctx: &mut NativeContext) -> Option<Result<Option<u64>,
     }
 }
 
-pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     let clean = clean_class_name(ctx.class);
     match (clean, ctx.method) {
         ("java/lang/StringBuilder", "<init>") | ("java/lang/StringBuffer", "<init>") => {
@@ -1039,7 +1039,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(this_id as u64))
         }
 
-        ("java/lang/StringBuilder", "length") | ("java/lang/StringBuffer", "length") => Some(string_builder_length(ctx.vm, ctx.args)),
+        ("java/lang/StringBuilder", "length") | ("java/lang/StringBuffer", "length") => string_builder_length(ctx),
 
         ("java/lang/StringBuilder", crate::vm::METHOD_IS_EMPTY) | ("java/lang/StringBuffer", crate::vm::METHOD_IS_EMPTY) => {
             let this_id = ctx.arg(0);
@@ -1178,7 +1178,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(capacity as u64))
         }
 
-        ("java/lang/StringBuilder", crate::vm::METHOD_TO_STRING) | ("java/lang/StringBuffer", crate::vm::METHOD_TO_STRING) => Some(string_builder_to_string(ctx.vm, ctx.args)),
+        ("java/lang/StringBuilder", crate::vm::METHOD_TO_STRING) | ("java/lang/StringBuffer", crate::vm::METHOD_TO_STRING) => string_builder_to_string(ctx),
 
         ("java/lang/StringBuilder", "appendCodePoint") | ("java/lang/StringBuffer", "appendCodePoint") => {
             let this_id = ctx.arg(0);
@@ -1693,7 +1693,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/String", crate::vm::METHOD_TO_STRING) => Some(string_to_string(ctx.vm, ctx.args)),
+        ("java/lang/String", crate::vm::METHOD_TO_STRING) => string_to_string(ctx),
 
         ("java/lang/String", "intern") => {
             // Interned strings are GC roots for the life of the Vm, so
@@ -1802,19 +1802,19 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/lang/String", "length") => Some(string_length(ctx.vm, ctx.args)),
+        ("java/lang/String", "length") => string_length(ctx),
 
-        ("java/lang/String", "charAt") => Some(string_char_at(ctx.vm, ctx.args)),
+        ("java/lang/String", "charAt") => string_char_at(ctx),
 
-        ("java/lang/String", "codePointAt") => Some(string_code_point_at(ctx.vm, ctx.args)),
+        ("java/lang/String", "codePointAt") => string_code_point_at(ctx),
 
-        ("java/lang/String", crate::vm::METHOD_EQUALS) => Some(string_equals(ctx.vm, ctx.args)),
+        ("java/lang/String", crate::vm::METHOD_EQUALS) => string_equals(ctx),
 
-        ("java/lang/String", crate::vm::METHOD_HASH_CODE) => Some(string_hash_code(ctx.vm, ctx.args)),
+        ("java/lang/String", crate::vm::METHOD_HASH_CODE) => string_hash_code(ctx),
 
-        ("java/lang/String", crate::vm::METHOD_IS_EMPTY) => Some(string_is_empty(ctx.vm, ctx.args)),
+        ("java/lang/String", crate::vm::METHOD_IS_EMPTY) => string_is_empty(ctx),
 
-        ("java/lang/String", "startsWith") => Some(string_starts_with(ctx.vm, ctx.args)),
+        ("java/lang/String", "startsWith") => string_starts_with(ctx),
 
         ("java/lang/String", "regionMatches") => {
             let this_id = ctx.arg(0);
@@ -1859,9 +1859,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(matches))
         }
 
-        ("java/lang/String", "endsWith") => Some(string_ends_with(ctx.vm, ctx.args)),
+        ("java/lang/String", "endsWith") => string_ends_with(ctx),
 
-        ("java/lang/String", "substring") => Some(string_substring(ctx.vm, ctx.args)),
+        ("java/lang/String", "substring") => string_substring(ctx),
 
         ("java/lang/String", "getBytes") => {
             let this_id = ctx.arg(0);
@@ -2092,14 +2092,14 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(s.contains(target)))
         }
 
-        ("java/lang/String", "equalsIgnoreCase") => Some(string_equals_ignore_case(ctx.vm, ctx.args)),
+        ("java/lang/String", "equalsIgnoreCase") => string_equals_ignore_case(ctx),
 
         ("java/lang/String", crate::vm::METHOD_COMPARE_TO) => {
             if ctx.arg(1) == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
 
-            Some(string_compare_to(ctx.vm, ctx.args))
+            string_compare_to(ctx)
         }
 
         ("java/lang/String", "compareToIgnoreCase") => {
@@ -2217,7 +2217,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(arr_id as u64))
         }
 
-        ("java/lang/String", "toCharArray") => Some(string_to_char_array(ctx.vm, ctx.args)),
+        ("java/lang/String", "toCharArray") => string_to_char_array(ctx),
 
         _ => None,
     }
@@ -2226,7 +2226,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 // Direct-dispatch bodies: the generic arm and the direct table
 // both call these, so there is one implementation per method.
 
-pub(crate) fn string_to_char_array(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_to_char_array(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let chars: Vec<u16> = vm.heap.get_string(this_id).unwrap_or("").encode_utf16().collect();
     let arr_id = vm.heap.alloc(DalvikObject::Array {
@@ -2235,16 +2238,26 @@ pub(crate) fn string_to_char_array(vm: &mut Vm, args: &[u32]) -> Result<Option<u
     });
 
     Ok(Some(arr_id as u64))
+
+    })())
 }
 
-pub(crate) fn string_length(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_length(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let len = vm.heap.string_len_ascii(this_id).map(|meta| meta.0).unwrap_or(0);
 
     Ok(Some(len as u64))
+
+    })())
 }
 
-pub(crate) fn string_char_at(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_char_at(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let idx = args.get(1).copied().unwrap_or(0) as i32;
     if idx > 64 && vm.heap.string_ascii_cached(this_id).is_none() {
@@ -2265,9 +2278,14 @@ pub(crate) fn string_char_at(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, S
         Some(unit) => Ok(Some(unit as u64)),
         None => Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx)),
     }
+
+    })())
 }
 
-pub(crate) fn string_code_point_at(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_code_point_at(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let idx = args.get(1).copied().unwrap_or(0) as i32;
     if idx > 64 && vm.heap.string_ascii_cached(this_id).is_none() {
@@ -2300,9 +2318,14 @@ pub(crate) fn string_code_point_at(vm: &mut Vm, args: &[u32]) -> Result<Option<u
     }
 
     Ok(Some(first as u64))
+
+    })())
 }
 
-pub(crate) fn string_starts_with(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_starts_with(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let prefix_id = args.get(1).copied().unwrap_or(0);
     let offset = args.get(2).copied().unwrap_or(0) as i32;
@@ -2330,6 +2353,8 @@ pub(crate) fn string_starts_with(vm: &mut Vm, args: &[u32]) -> Result<Option<u64
     };
 
     Ok(Some(if matches { 1 } else { 0 }))
+
+    })())
 }
 
 pub(crate) fn utf16_index(s: &str, byte_idx: usize) -> i32 {
@@ -2366,7 +2391,10 @@ pub(crate) fn byte_index_for_utf16(s: &str, utf16_idx: i32) -> Option<usize> {
     if count == utf16_idx as usize { Some(s.len()) } else { None }
 }
 
-pub(crate) fn string_index_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_index_of(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let s = vm.heap.get_string(this_id).unwrap_or("");
     let from = if args.len() > 2 { args[2] as i32 } else { 0 };
@@ -2385,9 +2413,14 @@ pub(crate) fn string_index_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, 
     let idx = found.map(|b| utf16_index(s, b)).unwrap_or(-1);
 
     Ok(Some(idx as u32 as u64))
+
+    })())
 }
 
-pub(crate) fn string_last_index_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_last_index_of(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let s = vm.heap.get_string(this_id).unwrap_or("");
     let target_id = args.get(1).copied().unwrap_or(0);
@@ -2411,9 +2444,14 @@ pub(crate) fn string_last_index_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u
     let idx = found.map(|b| utf16_index(s, b)).unwrap_or(-1);
 
     Ok(Some(idx as u32 as u64))
+
+    })())
 }
 
-pub(crate) fn string_contains(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_contains(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let target_id = args.get(1).copied().unwrap_or(0);
     let found = match (vm.heap.get_string(this_id), vm.heap.get_string(target_id)) {
@@ -2422,9 +2460,14 @@ pub(crate) fn string_contains(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, 
     };
 
     Ok(Some(if found { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn string_compare_to(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_compare_to(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let a_id = args.first().copied().unwrap_or(0);
     let b_id = args.get(1).copied().unwrap_or(0);
     let a_ascii = vm.heap.string_len_ascii(a_id).map(|m| m.1).unwrap_or(false);
@@ -2468,9 +2511,14 @@ pub(crate) fn string_compare_to(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>
     };
 
     Ok(Some(cmp as u32 as u64))
+
+    })())
 }
 
-pub(crate) fn string_equals_ignore_case(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_equals_ignore_case(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let a_id = args.first().copied().unwrap_or(0);
     let b_id = args.get(1).copied().unwrap_or(0);
     let eq = match (vm.heap.get_string(a_id), vm.heap.get_string(b_id)) {
@@ -2479,9 +2527,14 @@ pub(crate) fn string_equals_ignore_case(vm: &mut Vm, args: &[u32]) -> Result<Opt
     };
 
     Ok(Some(if eq { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn string_ends_with(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_ends_with(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let suffix_id = args.get(1).copied().unwrap_or(0);
     let matches = match (
@@ -2493,9 +2546,14 @@ pub(crate) fn string_ends_with(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>,
     };
 
     Ok(Some(if matches { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn string_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_equals(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let a_id = args.first().copied().unwrap_or(0);
     let b_id = args.get(1).copied().unwrap_or(0);
     if a_id == b_id {
@@ -2514,28 +2572,48 @@ pub(crate) fn string_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, St
     };
 
     Ok(Some(if eq { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn string_is_empty(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_is_empty(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let empty = vm.heap.get_string(this_id).map(|s| s.is_empty()).unwrap_or(true);
 
     Ok(Some(if empty { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn string_hash_code(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_hash_code(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let h = vm.heap.string_meta(this_id).map(|meta| meta.1 as u32).unwrap_or(0);
 
     Ok(Some(h as u64))
+
+    })())
 }
 
-pub(crate) fn string_to_string(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_to_string(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     Ok(Some(this_id as u64))
+
+    })())
 }
 
-pub(crate) fn string_builder_length(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_builder_length(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let str_id = match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => fields.value_field(),
@@ -2545,9 +2623,14 @@ pub(crate) fn string_builder_length(vm: &mut Vm, args: &[u32]) -> Result<Option<
     let len = vm.heap.string_len_ascii(str_id).map(|meta| meta.0 as usize).unwrap_or(0);
 
     Ok(Some(len as u64))
+
+    })())
 }
 
-pub(crate) fn string_builder_to_string(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_builder_to_string(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let value_id = builder_value_id(vm, this_id);
     let text = if value_id != 0 {
@@ -2559,6 +2642,8 @@ pub(crate) fn string_builder_to_string(vm: &mut Vm, args: &[u32]) -> Result<Opti
     let result_id = vm.heap.alloc_string_owned(text);
 
     Ok(Some(result_id as u64))
+
+    })())
 }
 
 pub(crate) fn builder_value_id(vm: &Vm, this_id: u32) -> u32 {
@@ -2591,7 +2676,10 @@ pub(crate) fn set_builder_value(vm: &mut Vm, this_id: u32, new_str_id: u32) {
     }
 }
 
-pub(crate) fn string_builder_append_string(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_builder_append_string(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, BUILDER_RECEIVERS)?;
     if this_id == 0 {
@@ -2621,9 +2709,14 @@ pub(crate) fn string_builder_append_string(vm: &mut Vm, args: &[u32]) -> Result<
     set_builder_value(vm, this_id, new_str_id);
 
     Ok(Some(this_id as u64))
+
+    })())
 }
 
-pub(crate) fn string_builder_append_char(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_builder_append_char(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, BUILDER_RECEIVERS)?;
     if this_id == 0 {
@@ -2644,6 +2737,8 @@ pub(crate) fn string_builder_append_char(vm: &mut Vm, args: &[u32]) -> Result<Op
     set_builder_value(vm, this_id, new_str_id);
 
     Ok(Some(this_id as u64))
+
+    })())
 }
 
 pub(crate) fn append_builder_text(vm: &mut Vm, this_id: u32, text: &str) -> Result<Option<u64>, String> {
@@ -2663,7 +2758,10 @@ pub(crate) fn append_builder_text(vm: &mut Vm, this_id: u32, text: &str) -> Resu
     Ok(Some(this_id as u64))
 }
 
-pub(crate) fn string_builder_append_int(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_builder_append_int(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, BUILDER_RECEIVERS)?;
     let value = args.get(1).copied().unwrap_or(0) as i32;
@@ -2671,9 +2769,14 @@ pub(crate) fn string_builder_append_int(vm: &mut Vm, args: &[u32]) -> Result<Opt
     let text = format_int(value as i64, &mut buf);
 
     append_builder_text(vm, this_id, text)
+
+    })())
 }
 
-pub(crate) fn string_builder_append_long(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_builder_append_long(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, BUILDER_RECEIVERS)?;
     let low = args.get(1).copied().unwrap_or(0) as u64;
@@ -2683,14 +2786,21 @@ pub(crate) fn string_builder_append_long(vm: &mut Vm, args: &[u32]) -> Result<Op
     let text = format_int(value, &mut buf);
 
     append_builder_text(vm, this_id, text)
+
+    })())
 }
 
-pub(crate) fn string_builder_append_bool(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_builder_append_bool(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, BUILDER_RECEIVERS)?;
     let value = args.get(1).copied().unwrap_or(0) != 0;
 
     append_builder_text(vm, this_id, if value { "true" } else { "false" })
+
+    })())
 }
 
 pub(crate) fn format_int(value: i64, buf: &mut [u8]) -> &str {
@@ -2714,7 +2824,10 @@ pub(crate) fn format_int(value: i64, buf: &mut [u8]) -> &str {
     std::str::from_utf8(&buf[pos..]).unwrap_or("0")
 }
 
-pub(crate) fn string_index_of_char(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_index_of_char(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let s = vm.heap.get_string(this_id).unwrap_or("");
     let from = if args.len() > 2 { args[2] as i32 } else { 0 };
@@ -2728,9 +2841,14 @@ pub(crate) fn string_index_of_char(vm: &mut Vm, args: &[u32]) -> Result<Option<u
     let idx = found.map(|b| utf16_index(s, b)).unwrap_or(-1);
 
     Ok(Some(idx as u32 as u64))
+
+    })())
 }
 
-pub(crate) fn string_last_index_of_char(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_last_index_of_char(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let s = vm.heap.get_string(this_id).unwrap_or("");
     let limit_byte = if args.len() > 2 {
@@ -2749,9 +2867,14 @@ pub(crate) fn string_last_index_of_char(vm: &mut Vm, args: &[u32]) -> Result<Opt
     let idx = found.map(|b| utf16_index(s, b)).unwrap_or(-1);
 
     Ok(Some(idx as u32 as u64))
+
+    })())
 }
 
-pub(crate) fn string_substring(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn string_substring(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     if this_id == 0 {
         return Err("java.lang.NullPointerException".to_string());
@@ -2778,4 +2901,6 @@ pub(crate) fn string_substring(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>,
 
     let id = vm.heap.alloc_string_owned(String::from_utf16_lossy(&units[start as usize..end as usize]));
     Ok(Some(id as u64))
+
+    })())
 }

@@ -1,5 +1,5 @@
 use crate::interp::execute_method;
-use crate::native::context::NativeContext;
+use crate::native::call::NativeCall;
 use crate::vm::{ArrayData, DalvikObject, Vm};
 use crate::native::common::clean_class_name;
 
@@ -501,7 +501,7 @@ fn check_field_receiver(vm: &Vm, dclass: &str, mods: u32, obj_id: u32) -> Option
     }
 }
 
-fn set_accessible_flag(ctx: &mut NativeContext) {
+fn set_accessible_flag(ctx: &mut NativeCall) {
     let this_id = ctx.this();
     let flag = ctx.arg(1);
 
@@ -510,7 +510,7 @@ fn set_accessible_flag(ctx: &mut NativeContext) {
     }
 }
 
-fn accessible_flag(ctx: &NativeContext) -> u64 {
+fn accessible_flag(ctx: &NativeCall) -> u64 {
     let this_id = ctx.this();
 
     match ctx.vm.heap.get(this_id) {
@@ -617,7 +617,7 @@ const MODIFIERS: &[(&str, u32, &str)] = &[
     ("isInterface", 0x0200, "interface"),
 ];
 
-fn field_access(ctx: &NativeContext, obj_id: u32) -> Result<(String, String, String, u32), String> {
+fn field_access(ctx: &NativeCall, obj_id: u32) -> Result<(String, String, String, u32), String> {
     let (fname, dclass, type_desc, mods) = field_info(ctx.vm, ctx.this());
     if protected_native_access(ctx.vm, &fname, &dclass, obj_id) {
         return Err(format!("java.lang.IllegalAccessException: field {} is native state", fname));
@@ -630,7 +630,7 @@ fn field_access(ctx: &NativeContext, obj_id: u32) -> Result<(String, String, Str
     Ok((fname, dclass, type_desc, mods))
 }
 
-fn field_read(ctx: &mut NativeContext, obj_id: u32) -> Result<(String, u32, u32), String> {
+fn field_read(ctx: &mut NativeCall, obj_id: u32) -> Result<(String, u32, u32), String> {
     let (fname, dclass, type_desc, mods) = field_access(ctx, obj_id)?;
     let (low, high) = read_field_val(ctx.vm, obj_id, &fname, &dclass, mods);
 
@@ -661,7 +661,7 @@ fn box_field_value(vm: &mut Vm, type_desc: &str, low: u32, high: u32) -> u64 {
     vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name(class_name), fields: f.into() }) as u64
 }
 
-pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     let clean = clean_class_name(ctx.class);
     if clean == "java/lang/reflect/Modifier" {
         let m = ctx.arg(0);

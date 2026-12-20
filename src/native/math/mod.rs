@@ -1,6 +1,6 @@
 use num_bigint::{BigInt, Sign};
 use num_traits::ToPrimitive;
-use crate::native::context::NativeContext;
+use crate::native::call::NativeCall;
 use crate::vm::{ArrayData, DalvikObject, Vm};
 
 fn get_bytes(vm: &Vm, arr_id: u32) -> Vec<u8> {
@@ -976,7 +976,7 @@ fn bigdecimal_from_f64(d: f64) -> Result<(BigInt, i32), String> {
     Ok((if negative { -unscaled } else { unscaled }, scale))
 }
 
-pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     let clean = crate::native::common::clean_class_name(ctx.class);
     match (clean, ctx.method) {
         ("java/math/BigInteger", "<init>") => {
@@ -2067,7 +2067,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     }
 }
 
-fn finish_mc(ctx: &NativeContext, unscaled: &BigInt, scale: i32) -> Result<(BigInt, i32), String> {
+fn finish_mc(ctx: &NativeCall, unscaled: &BigInt, scale: i32) -> Result<(BigInt, i32), String> {
     if ctx.sig.unwrap_or("").contains("MathContext") {
         let mc_id = ctx.arg(ctx.args.len() - 1);
         let (p, m) = math_context_of(ctx.vm, mc_id);

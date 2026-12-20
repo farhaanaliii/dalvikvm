@@ -1,10 +1,10 @@
 use crate::interp::invoke_instance_method;
-use crate::native::direct::{check_receiver, ATOMIC_REFERENCE_RECEIVERS};
-use crate::vm::{CollKind, ConditionOutcome, DalvikObject, Vm};
+use crate::native::bodies::{check_receiver, ATOMIC_REFERENCE_RECEIVERS};
+use crate::vm::{CollKind, ConditionOutcome, DalvikObject};
 
-use super::super::context::NativeContext;
+use super::super::call::NativeCall;
 
-fn lock_receiver(ctx: &NativeContext) -> Result<u32, String> {
+fn lock_receiver(ctx: &NativeCall) -> Result<u32, String> {
     let this_id = ctx.this();
     if this_id == 0 {
         return Err("java.lang.NullPointerException".to_string());
@@ -13,7 +13,7 @@ fn lock_receiver(ctx: &NativeContext) -> Result<u32, String> {
     Ok(this_id)
 }
 
-fn receiver_class(ctx: &NativeContext, this_id: u32) -> String {
+fn receiver_class(ctx: &NativeCall, this_id: u32) -> String {
     match ctx.vm.heap.get(this_id) {
         Some(DalvikObject::Instance { class_name, .. }) => super::super::common::clean_class_name(class_name).replace('/', "."),
         _ => ctx.class.replace('/', "."),
@@ -26,7 +26,7 @@ fn receiver_class(ctx: &NativeContext, this_id: u32) -> String {
 // matching the JDK call order. A forged non-TimeUnit argument is a
 // ClassCastException instead of a read of whatever ordinal field the
 // object happens to carry.
-fn time_unit_duration(ctx: &NativeContext, timeout: i64, unit_id: u32) -> Result<std::time::Duration, String> {
+fn time_unit_duration(ctx: &NativeCall, timeout: i64, unit_id: u32) -> Result<std::time::Duration, String> {
     if unit_id == 0 {
         return Err("java.lang.NullPointerException".to_string());
     }
@@ -54,7 +54,7 @@ fn time_unit_duration(ctx: &NativeContext, timeout: i64, unit_id: u32) -> Result
     Ok(std::time::Duration::from_nanos(nanos))
 }
 
-fn thread_list(ctx: &mut NativeContext, thread_ids: &[u32]) -> u64 {
+fn thread_list(ctx: &mut NativeCall, thread_ids: &[u32]) -> u64 {
     let mut fields = crate::vm::InstanceFields::default();
     for (index, thread_id) in thread_ids.iter().enumerate() {
         fields.set_elem(index, *thread_id);
@@ -69,21 +69,21 @@ fn thread_list(ctx: &mut NativeContext, thread_ids: &[u32]) -> u64 {
     id as u64
 }
 
-fn executor_is_shutdown(ctx: &NativeContext) -> bool {
+fn executor_is_shutdown(ctx: &NativeCall) -> bool {
     match ctx.vm.heap.get(ctx.this()) {
         Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_SHUTDOWN).copied().unwrap_or(0) != 0,
         _ => false,
     }
 }
 
-fn executor_mark_shutdown(ctx: &mut NativeContext) {
+fn executor_mark_shutdown(ctx: &mut NativeCall) {
     let this_id = ctx.this();
     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
         fields.insert(crate::vm::FIELD_SHUTDOWN.to_string(), 1);
     }
 }
 
-pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     match (ctx.class, ctx.method) {
         ("java/util/concurrent/TimeUnit", "toNanos")
         | ("java/util/concurrent/TimeUnit", "toMicros")
@@ -750,7 +750,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("java/util/concurrent/atomic/AtomicReference", crate::vm::METHOD_GET) => Some(atomic_reference_get(ctx.vm, ctx.args)),
+        ("java/util/concurrent/atomic/AtomicReference", crate::vm::METHOD_GET) => atomic_reference_get(ctx),
 
         ("java/util/concurrent/atomic/AtomicReference", "set")
         | ("java/util/concurrent/atomic/AtomicReference", "lazySet") => {
@@ -778,7 +778,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/concurrent/atomic/AtomicReference", "compareAndSet")
         | ("java/util/concurrent/atomic/AtomicReference", "weakCompareAndSet") => {
-            Some(atomic_reference_compare_and_set(ctx.vm, ctx.args))
+            atomic_reference_compare_and_set(ctx)
         }
 
         ("java/util/concurrent/Executors", "newWorkStealingPool")
@@ -1758,7 +1758,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 // Direct-dispatch bodies: the generic arm and the direct table
 // both call these, so there is one implementation per method.
 
-pub(crate) fn atomic_reference_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn atomic_reference_get(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let val = match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => fields.value_field(),
@@ -1766,9 +1769,14 @@ pub(crate) fn atomic_reference_get(vm: &mut Vm, args: &[u32]) -> Result<Option<u
     };
 
     Ok(Some(val as u64))
+
+    })())
 }
 
-pub(crate) fn atomic_reference_set(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn atomic_reference_set(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, ATOMIC_REFERENCE_RECEIVERS)?;
     let val = args.get(1).copied().unwrap_or(0);
@@ -1777,9 +1785,14 @@ pub(crate) fn atomic_reference_set(vm: &mut Vm, args: &[u32]) -> Result<Option<u
     }
 
     Ok(None)
+
+    })())
 }
 
-pub(crate) fn atomic_reference_get_and_set(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn atomic_reference_get_and_set(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, ATOMIC_REFERENCE_RECEIVERS)?;
     let val = args.get(1).copied().unwrap_or(0);
@@ -1791,9 +1804,14 @@ pub(crate) fn atomic_reference_get_and_set(vm: &mut Vm, args: &[u32]) -> Result<
     }
 
     Ok(Some(old as u64))
+
+    })())
 }
 
-pub(crate) fn atomic_reference_compare_and_set(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn atomic_reference_compare_and_set(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, ATOMIC_REFERENCE_RECEIVERS)?;
     let expect = args.get(1).copied().unwrap_or(0);
@@ -1808,4 +1826,6 @@ pub(crate) fn atomic_reference_compare_and_set(vm: &mut Vm, args: &[u32]) -> Res
     }
 
     Ok(Some(if swapped { 1 } else { 0 }))
+
+    })())
 }

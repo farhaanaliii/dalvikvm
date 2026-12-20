@@ -1,6 +1,6 @@
 pub mod common;
-pub mod context;
-pub mod direct;
+pub mod call;
+pub mod bodies;
 pub mod io;
 pub mod lang;
 pub mod math;
@@ -12,59 +12,118 @@ pub mod text;
 pub mod util;
 
 pub use common::objects_equal;
-pub use direct::DirectNativeFn;
+pub use call::{NativeBodyFn, NativeCall};
 
-pub type NativeHandlerFn = for<'a, 'b> fn(&mut NativeContext<'a, 'b>, u8) -> Option<Result<Option<u64>, String>>;
 
-fn lang_handler(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
-    lang::invoke(ctx, sub).or_else(|| if ctx.class == "java/lang/Iterable" { util::invoke(ctx, 0) } else { None })
+use crate::vm::{ArrayData, DalvikObject, Vm};
+
+fn lang_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    lang::invoke(call, 0).or_else(|| if call.class == "java/lang/Iterable" { util::invoke(call, 0) } else { None })
 }
 
-fn util_handler(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
-    util::invoke(ctx, sub)
+fn lang_reflect_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    lang::invoke(call, 1)
 }
 
-fn io_handler(ctx: &mut NativeContext, sub: u8) -> Option<Result<Option<u64>, String>> {
-    io::invoke(ctx, sub)
+fn lang_string_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    lang::invoke(call, 2)
 }
 
-fn nio_handler(ctx: &mut NativeContext, _sub: u8) -> Option<Result<Option<u64>, String>> {
-    nio::invoke(ctx)
+fn lang_primitives_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    lang::invoke(call, 3)
 }
 
-fn security_handler(ctx: &mut NativeContext, _sub: u8) -> Option<Result<Option<u64>, String>> {
-    security::invoke(ctx)
+fn util_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    util::invoke(call, 0)
 }
 
-fn net_handler(ctx: &mut NativeContext, _sub: u8) -> Option<Result<Option<u64>, String>> {
-    net::invoke(ctx)
+fn util_base64_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    util::invoke(call, 1)
 }
 
-fn text_handler(ctx: &mut NativeContext, _sub: u8) -> Option<Result<Option<u64>, String>> {
-    text::invoke(ctx)
+fn util_zip_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    util::invoke(call, 2)
 }
 
-fn math_handler(ctx: &mut NativeContext, _sub: u8) -> Option<Result<Option<u64>, String>> {
-    math::invoke(ctx)
+fn util_concurrent_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    util::invoke(call, 3)
 }
 
-pub fn native_handler(route: u8) -> Option<NativeHandlerFn> {
-    match route & 0x0f {
-        1 => Some(lang_handler),
-        2 => Some(util_handler),
-        3 => Some(io_handler),
-        4 => Some(nio_handler),
-        5 => Some(security_handler),
-        6 => Some(net_handler),
-        7 => Some(text_handler),
-        8 => Some(math_handler),
-        _ => None,
+fn io_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    io::invoke(call, 0)
+}
+
+fn io_file_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    io::invoke(call, 1)
+}
+
+fn nio_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    nio::invoke(call)
+}
+
+fn security_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    security::invoke(call)
+}
+
+fn net_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    net::invoke(call)
+}
+
+fn text_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    text::invoke(call)
+}
+
+fn math_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    math::invoke(call)
+}
+
+fn unimplemented_body(_call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    None
+}
+
+// Registration-time body selection. This runs once when a native
+// target is resolved, never on the invocation hot path. Exact
+// registered bodies win for their declaring identity; every other
+// native identity resolves to its package body. Both are the same
+// NativeBodyFn ABI and the resolved target carries the one body.
+fn package_body(clean_class: &str) -> NativeBodyFn {
+    if let Some(rest) = clean_class.strip_prefix("java/") {
+        return match rest.as_bytes().first() {
+            Some(b'l') if rest.starts_with("lang/reflect/") => lang_reflect_body,
+            Some(b'l') if matches!(clean_class, "java/lang/String" | "java/lang/StringBuilder" | "java/lang/StringBuffer" | "java/lang/AbstractStringBuilder" | "java/lang/CharSequence") => lang_string_body,
+            Some(b'l') if matches!(clean_class, "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Double" | "java/lang/Float" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Short") => lang_primitives_body,
+            Some(b'l') if rest.starts_with("lang/") => lang_body,
+            Some(b'u') if clean_class.starts_with("java/util/Base64") || clean_class == "java/util/StringTokenizer" || clean_class == "java/util/logging/Logger" => util_base64_body,
+            Some(b'u') if rest.starts_with("util/zip/") => util_zip_body,
+            Some(b'u') if rest.starts_with("util/concurrent/") && !matches!(clean_class, "java/util/concurrent/ConcurrentHashMap" | "java/util/concurrent/ConcurrentHashMap$KeySetView" | "java/util/concurrent/ConcurrentLinkedQueue" | "java/util/concurrent/ConcurrentSkipListSet" | "java/util/concurrent/ConcurrentSkipListMap") => util_concurrent_body,
+            Some(b'u') if rest.starts_with("util/") => util_body,
+            Some(b'i') if matches!(clean_class, "java/io/File" | "java/io/FileInputStream" | "java/io/FileOutputStream" | "java/io/RandomAccessFile") => io_file_body,
+            Some(b'i') if rest.starts_with("io/") => io_body,
+            Some(b'n') if rest.starts_with("nio/") => nio_body,
+            Some(b's') if rest.starts_with("security/") => security_body,
+            Some(b'n') if rest.starts_with("net/") => net_body,
+            Some(b't') if rest.starts_with("text/") => text_body,
+            Some(b'm') if rest.starts_with("math/") => math_body,
+            _ => unimplemented_body,
+        };
+    }
+
+    match clean_class.as_bytes().first() {
+        Some(b'a') if clean_class.starts_with("android/") => util_body,
+        Some(b'j') if clean_class.starts_with("javax/lang/model/") => lang_body,
+        Some(b'j') if clean_class.starts_with("javax/") => security_body,
+        Some(b's') if clean_class.starts_with("sun/net/") => net_body,
+        _ => unimplemented_body,
     }
 }
 
-use context::NativeContext;
+pub fn resolve_native_body(clean_class: &str, method_name: &str, sig: Option<&str>, is_static: bool) -> NativeBodyFn {
+    if let Some(body) = bodies::registered_body(clean_class, method_name, sig, Some(is_static)) {
+        return body;
+    }
 
-use crate::vm::{ArrayData, DalvikObject, Vm};
+    package_body(clean_class)
+}
 
 pub fn is_native_class(class_name: &str) -> bool {
     let clean = common::clean_class_name(class_name);
@@ -97,69 +156,6 @@ pub fn is_native_override_class(class_name: &str) -> bool {
             | "java/text/FieldPosition"
             | "java/text/ParsePosition")
 }
-
-pub fn native_route(clean_class: &str) -> u8 {
-    let top = if let Some(rest) = clean_class.strip_prefix("java/") {
-        match rest.as_bytes().first() {
-            Some(b'l') if rest.starts_with("lang/") => 1,
-            Some(b'u') if rest.starts_with("util/") => 2,
-            Some(b'i') if rest.starts_with("io/") => 3,
-            Some(b'n') if rest.starts_with("nio/") => 4,
-            Some(b's') if rest.starts_with("security/") => 5,
-            Some(b'n') if rest.starts_with("net/") => 6,
-            Some(b't') if rest.starts_with("text/") => 7,
-            Some(b'm') if rest.starts_with("math/") => 8,
-            _ => 0,
-        }
-    } else {
-        match clean_class.as_bytes().first() {
-            Some(b'a') if clean_class.starts_with("android/") => 2,
-            Some(b'j') if clean_class.starts_with("javax/lang/model/") => 1,
-            Some(b'j') if clean_class.starts_with("javax/") => 5,
-            Some(b's') if clean_class.starts_with("sun/net/") => 6,
-            _ => 0,
-        }
-    };
-
-    let sub = match top {
-        1 => {
-            if clean_class.starts_with("java/lang/reflect/") {
-                1
-            } else if matches!(clean_class, "java/lang/String" | "java/lang/StringBuilder" | "java/lang/StringBuffer" | "java/lang/AbstractStringBuilder" | "java/lang/CharSequence") {
-                2
-            } else if matches!(clean_class, "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Double" | "java/lang/Float" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Short") {
-                3
-            } else {
-                0
-            }
-        }
-
-        2 => {
-            if clean_class.starts_with("java/util/Base64") || clean_class == "java/util/StringTokenizer" || clean_class == "java/util/logging/Logger" {
-                1
-            } else if clean_class.starts_with("java/util/zip/") {
-                2
-            } else if clean_class.starts_with("java/util/concurrent/") && !matches!(clean_class, "java/util/concurrent/ConcurrentHashMap" | "java/util/concurrent/ConcurrentHashMap$KeySetView" | "java/util/concurrent/ConcurrentLinkedQueue" | "java/util/concurrent/ConcurrentSkipListSet" | "java/util/concurrent/ConcurrentSkipListMap") {
-                3
-            } else {
-                0
-            }
-        }
-
-        3 => {
-            if matches!(clean_class, "java/io/File" | "java/io/FileInputStream" | "java/io/FileOutputStream" | "java/io/RandomAccessFile") {
-                1
-            } else {
-                0
-            }
-        }
-
-        _ => 0,
-    };
-
-    top | (sub << 4)
-}
-
 
 // Guest-originated dispatch carries the method-reference signature.
 // Handlers match on (class, method) and read fixed arg slots, so a
@@ -410,205 +406,8 @@ pub fn invoke_native(
     is_static: bool,
     args: &[u32],
 ) -> Result<Option<u64>, String> {
-    let route = native_route(common::clean_class_name(class_name));
-    invoke_native_routed(vm, class_name, method_name, shorty, sig, is_static, args, route)
-}
-
-pub fn invoke_native_routed(
-    vm: &mut Vm,
-    class_name: &str,
-    method_name: &str,
-    shorty: &str,
-    sig: Option<&str>,
-    is_static: bool,
-    args: &[u32],
-    route: u8,
-) -> Result<Option<u64>, String> {
-    invoke_native_handled(vm, class_name, method_name, shorty, sig, is_static, args, native_handler(route), route >> 4)
-}
-
-fn direct_receiver_matches(vm: &Vm, clean_class: &str, is_static: bool, args: &[u32]) -> bool {
-    if is_static {
-        return true;
-    }
-
-    let receiver_id = args.first().copied().unwrap_or(0);
-    if receiver_id == 0 {
-        return true;
-    }
-
-    // Interface callsites reach native-backed receivers whose class
-    // is a concrete JDK collection or iterator. Dex subclasses are
-    // excluded by class name, so an overriding dex size, isEmpty,
-    // hasNext or next keeps its own dispatch. Object callsites stay
-    // exact-only: a subclass equals or hashCode override must win.
-    if matches!(clean_class, "java/util/Iterator" | "java/util/ListIterator") {
-        return match vm.heap.get(receiver_id) {
-            Some(DalvikObject::Instance { class_name, fields, .. }) => {
-                matches!(common::clean_class_name(class_name), "java/util/Iterator" | "java/util/ListIterator")
-                    && (fields.iterator_state().0.is_some() || fields.iterator_state().1 != 0)
-            }
-            _ => false,
-        };
-    }
-
-    if matches!(clean_class, "java/util/Collection" | "java/util/Set" | "java/util/List" | "java/util/Queue" | "java/util/Deque" | "java/util/Map" | "java/lang/Iterable") {
-        return match vm.heap.get(receiver_id) {
-            Some(DalvikObject::Instance { class_name, fields, .. }) => {
-                matches!(
-                    common::clean_class_name(class_name),
-                    "java/util/ArrayList"
-                        | "java/util/LinkedList"
-                        | "java/util/HashSet"
-                        | "java/util/LinkedHashSet"
-                        | "java/util/TreeSet"
-                        | "java/util/ArrayDeque"
-                        | "java/util/HashMap"
-                        | "java/util/LinkedHashMap"
-                        | "java/util/TreeMap"
-                        | "java/util/IdentityHashMap"
-                        | "java/util/concurrent/ConcurrentHashMap"
-                        | "java/util/concurrent/ConcurrentSkipListSet"
-                        | "java/util/concurrent/ConcurrentSkipListMap"
-                        | "java/util/Collections$EmptyList"
-                        | "java/util/Collections$EmptySet"
-                        | "java/util/Collections$EmptyMap"
-                        | "java/util/Collections$SingletonList"
-                        | "java/util/Collections$SingletonSet"
-                        | "java/util/Collections$SingletonMap"
-                        | "java/util/Collections$UnmodifiableList"
-                        | "java/util/Collections$UnmodifiableSet"
-                        | "java/util/Collections$UnmodifiableMap"
-                        | "java/util/Collections$UnmodifiableCollection"
-                        | "java/util/Collections$SynchronizedList"
-                        | "java/util/Collections$SynchronizedSet"
-                        | "java/util/Collections$SynchronizedMap"
-                        | "java/util/Collections$SynchronizedCollection"
-                ) && (fields.coll.is_some() || fields.view_target().is_some())
-            }
-            _ => false,
-        };
-    }
-
-    match vm.heap.get(receiver_id) {
-        Some(DalvikObject::Instance { class_name, .. }) => common::clean_class_name(class_name) == clean_class,
-        Some(DalvikObject::String(_)) => clean_class == "java/lang/String",
-        Some(DalvikObject::Class(_)) => clean_class == "java/lang/Class",
-        Some(DalvikObject::Array { element_type, .. }) => {
-            clean_class.len() == element_type.len() + 1 && clean_class.starts_with('[') && &clean_class[1..] == &**element_type
-        }
-        _ => false,
-    }
-}
-
-// Static half of generic native validation, resolved once at bake
-// time: signature slots, overload table, sensitive-overload table,
-// and the direct body for an exact receiver. Everything here depends
-// only on class, method, signature and static-ness. A reference that
-// fails any of it bakes expected_args as u32::MAX and keeps taking
-// the full path, so forged references keep their exact errors.
-pub(crate) fn baked_native_dispatch(clean_class: &str, method_name: &str, sig: Option<&str>, is_static: bool) -> (Option<DirectNativeFn>, u32, bool) {
-    let Some(sig) = sig else {
-        return (None, u32::MAX, false);
-    };
-
-    let Some(slots) = sig_param_slots(sig) else {
-        return (None, u32::MAX, false);
-    };
-
-    if crate::vm::validate_native_dispatch(clean_class, method_name, Some(sig), is_static).is_err() {
-        return (None, u32::MAX, false);
-    }
-
-    if let Some((want_static, overloads)) = sensitive_overload(clean_class, method_name) {
-        if is_static != want_static || !overloads.contains(&sig) {
-            return (None, u32::MAX, false);
-        }
-    }
-
-    // Collection iterator creation stays on the generic arm, matching
-    // invoke_native_handled: its direct body falls back to generic
-    // dispatch for non-backed receivers.
-    let direct = if method_name != crate::vm::METHOD_ITERATOR && method_name != "listIterator" {
-        direct::find_direct_native(clean_class, method_name, Some(sig), Some(is_static))
-    } else {
-        None
-    };
-
-    (direct, (slots + usize::from(!is_static)) as u32, varargs_omitted(sig) || slots == 0)
-}
-
-pub(crate) fn receiver_proven_at_bake(vm: &Vm, clean_class: &str, receiver_id: u32) -> bool {
-    receiver_id != 0 && receiver_belongs_to(vm, receiver_id, clean_class)
-}
-
-pub fn invoke_native_baked(vm: &mut Vm, baked: &crate::vm::NativeBaked, args: &[u32]) -> Result<Option<u64>, String> {
-    let route_started = vm.profiling.then(std::time::Instant::now);
-    let expected = baked.expected_args as usize;
-    let count_ok = args.len() == expected || (baked.allow_short_args && args.len() + 1 == expected);
-    if baked.expected_args == u32::MAX || baked.generation != vm.cache_tag || !count_ok {
-        return invoke_native_handled(vm, baked.class, baked.method, baked.shorty, baked.sig, baked.is_static, args, baked.handler, baked.sub);
-    }
-
-    let clean_class = common::clean_class_name(baked.class);
-    let mut direct_exact = baked.direct_exact;
-    if !baked.is_static {
-        let receiver_id = args.first().copied().unwrap_or(0);
-        if receiver_id == 0 {
-            // Parity with validate_dispatch and direct_receiver_matches,
-            // which both let a null receiver reach the handler body.
-            direct_exact = true;
-        } else if baked.receiver_class_id != 0 {
-            if vm.heap.class_id(receiver_id) != baked.receiver_class_id {
-                return invoke_native_handled(vm, baked.class, baked.method, baked.shorty, baked.sig, baked.is_static, args, baked.handler, baked.sub);
-            }
-        } else {
-            let class_id = vm.heap.class_id(receiver_id);
-            let cached = baked.receiver_ok.load(std::sync::atomic::Ordering::Relaxed);
-            if class_id != 0 && cached >> 1 == class_id as u64 {
-                direct_exact = cached & 1 != 0;
-            } else {
-                if !receiver_belongs_to(vm, receiver_id, clean_class) {
-                    return Err(format!(
-                        "java.lang.IncompatibleClassChangeError: {}.{} receiver is not a {}",
-                        clean_class.replace('/', "."),
-                        baked.method,
-                        clean_class.replace('/', ".")
-                    ));
-                }
-
-                direct_exact = direct_receiver_matches(vm, clean_class, false, args);
-                if class_id != 0 {
-                    baked.receiver_ok.store(((class_id as u64) << 1) | direct_exact as u64, std::sync::atomic::Ordering::Relaxed);
-                }
-            }
-        }
-    }
-
-    if direct_exact {
-        if let Some(func) = baked.direct {
-            return invoke_timed_body(vm, route_started, |vm| func(vm, args));
-        }
-    }
-
-    invoke_native_validated(vm, clean_class, baked.method, baked.shorty, baked.sig, baked.is_static, args, baked.handler, baked.sub, route_started)
-}
-
-pub fn invoke_native_handled(
-    vm: &mut Vm,
-    class_name: &str,
-    method_name: &str,
-    shorty: &str,
-    sig: Option<&str>,
-    is_static: bool,
-    args: &[u32],
-    handler: Option<NativeHandlerFn>,
-    sub: u8,
-) -> Result<Option<u64>, String> {
     let route_started = vm.profiling.then(std::time::Instant::now);
     let clean_class = common::clean_class_name(class_name);
-    // With a signature, validate_dispatch performs the stricter
-    // receiver check below; running both walks the hierarchy twice.
     if sig.is_none() && !is_static {
         let receiver_id = args.first().copied().unwrap_or(0);
         if receiver_id != 0 && !receiver_matches_native_class(vm, clean_class, receiver_id) {
@@ -617,41 +416,85 @@ pub fn invoke_native_handled(
     }
     validate_dispatch(vm, clean_class, method_name, sig, is_static, args)?;
 
-    // Exact-signature generic calls run the same body as direct
-    // dispatch, so the two entries cannot drift. Collection
-    // iterator creation stays on the generic arm: its direct body
-    // falls back to generic dispatch for non-backed receivers.
-    // Instance calls only take the direct body when the receiver
-    // class is exactly the declaring class; subclass, view and
-    // dex receivers keep the grouped generic arm, which delegates
-    // to the same body where one exists.
-    if let Some(sig) = sig {
-        if method_name != crate::vm::METHOD_ITERATOR && method_name != "listIterator" {
-            if let Some(func) = direct::find_direct_native(clean_class, method_name, Some(sig), Some(is_static)) {
-                if direct_receiver_matches(vm, clean_class, is_static, args) {
-                    return invoke_timed_body(vm, route_started, |vm| func(vm, args));
+    let body = resolve_native_body(clean_class, method_name, sig, is_static);
+    invoke_native_body(vm, clean_class, method_name, shorty, sig, is_static, args, body, 0, route_started)
+}
+
+// Static half of native validation, resolved once when the target
+// is baked: signature slots, overload table, sensitive-overload
+// table, and the one registered body for the declaring identity.
+// Everything here depends only on class, method, signature and
+// static-ness. A reference that fails any of it bakes expected_args
+// as u32::MAX and keeps taking full validation, so forged
+// references keep their exact errors.
+pub(crate) fn registered_native_dispatch(clean_class: &str, method_name: &str, sig: Option<&str>, is_static: bool) -> (NativeBodyFn, u32, bool) {
+    let body = resolve_native_body(clean_class, method_name, sig, is_static);
+    let Some(sig) = sig else {
+        return (body, u32::MAX, false);
+    };
+
+    let Some(slots) = sig_param_slots(sig) else {
+        return (body, u32::MAX, false);
+    };
+
+    if crate::vm::validate_native_dispatch(clean_class, method_name, Some(sig), is_static).is_err() {
+        return (body, u32::MAX, false);
+    }
+
+    if let Some((want_static, overloads)) = sensitive_overload(clean_class, method_name) {
+        if is_static != want_static || !overloads.contains(&sig) {
+            return (body, u32::MAX, false);
+        }
+    }
+
+    (body, (slots + usize::from(!is_static)) as u32, varargs_omitted(sig) || slots == 0)
+}
+
+pub(crate) fn receiver_proven_at_bake(vm: &Vm, clean_class: &str, receiver_id: u32) -> bool {
+    receiver_id != 0 && receiver_belongs_to(vm, receiver_id, clean_class)
+}
+
+pub fn invoke_native_target(vm: &mut Vm, target: &crate::vm::NativeTarget, args: &[u32]) -> Result<Option<u64>, String> {
+    let route_started = vm.profiling.then(std::time::Instant::now);
+    let expected = target.expected_args as usize;
+    let count_ok = args.len() == expected || (target.allow_short_args && args.len() + 1 == expected);
+    if target.expected_args == u32::MAX || target.generation != vm.cache_tag || !count_ok {
+        return invoke_native(vm, target.class, target.method, target.shorty, target.sig, target.is_static, args);
+    }
+
+    let clean_class = common::clean_class_name(target.class);
+    if !target.is_static {
+        let receiver_id = args.first().copied().unwrap_or(0);
+        if receiver_id != 0 {
+            if target.receiver_class_id != 0 {
+                if vm.heap.class_id(receiver_id) != target.receiver_class_id {
+                    return invoke_native(vm, target.class, target.method, target.shorty, target.sig, target.is_static, args);
+                }
+            } else {
+                let class_id = vm.heap.class_id(receiver_id);
+                let cached = target.receiver_ok.load(std::sync::atomic::Ordering::Relaxed);
+                if class_id == 0 || cached != class_id as u64 {
+                    if !receiver_belongs_to(vm, receiver_id, clean_class) {
+                        return Err(format!(
+                            "java.lang.IncompatibleClassChangeError: {}.{} receiver is not a {}",
+                            clean_class.replace('/', "."),
+                            target.method,
+                            clean_class.replace('/', ".")
+                        ));
+                    }
+
+                    if class_id != 0 {
+                        target.receiver_ok.store(class_id as u64, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
             }
         }
     }
 
-    invoke_native_validated(vm, clean_class, method_name, shorty, sig, is_static, args, handler, sub, route_started)
+    invoke_native_body(vm, clean_class, target.method, target.shorty, target.sig, target.is_static, args, target.body, target.declaring_class_id, route_started)
 }
 
-fn invoke_timed_body(vm: &mut Vm, route_started: Option<std::time::Instant>, body: impl FnOnce(&mut Vm) -> Result<Option<u64>, String>) -> Result<Option<u64>, String> {
-    let Some(route_started) = route_started else {
-        return body(vm);
-    };
-
-    vm.profiler.native_route_ns += route_started.elapsed().as_nanos() as u64;
-    vm.profiler.native_timed_calls += 1;
-    let body_started = std::time::Instant::now();
-    let result = body(vm);
-    vm.profiler.native_body_ns += body_started.elapsed().as_nanos() as u64;
-    result
-}
-
-fn invoke_native_validated(
+fn invoke_native_body(
     vm: &mut Vm,
     clean_class: &str,
     method_name: &str,
@@ -659,27 +502,27 @@ fn invoke_native_validated(
     sig: Option<&str>,
     is_static: bool,
     args: &[u32],
-    handler: Option<NativeHandlerFn>,
-    sub: u8,
+    body: NativeBodyFn,
+    declaring_class_id: u32,
     route_started: Option<std::time::Instant>,
 ) -> Result<Option<u64>, String> {
     if vm.profiling {
         vm.profiler.native_invocations += 1;
+        vm.profiler.native_target_invocations += 1;
         *vm.profiler.native_counts.entry((clean_class.to_string(), method_name.to_string())).or_default() += 1;
     }
 
     if let Some(route_started) = route_started {
-        vm.profiler.native_route_ns += route_started.elapsed().as_nanos() as u64;
+        vm.profiler.native_setup_ns += route_started.elapsed().as_nanos() as u64;
         vm.profiler.native_timed_calls += 1;
     }
 
     let body_started = route_started.map(|_| std::time::Instant::now());
     let result = {
-        let mut ctx = NativeContext::new(vm, clean_class, method_name, shorty, sig, is_static, args);
-        match handler {
-            Some(handler) => handler(&mut ctx, sub),
-            None => None,
-        }
+        let mut call = NativeCall::new(vm, clean_class, method_name, shorty, sig, is_static, args);
+        call.declaring_class_id = declaring_class_id;
+        call.generation = call.vm.cache_tag;
+        body(&mut call)
     };
     if let Some(body_started) = body_started {
         vm.profiler.native_body_ns += body_started.elapsed().as_nanos() as u64;
@@ -696,9 +539,9 @@ fn invoke_native_validated(
     match method_name {
         "<init>" => Ok(None),
 
-        crate::vm::METHOD_HASH_CODE => lang::object_hash_code(vm, args),
+        crate::vm::METHOD_HASH_CODE => lang::object_hash_code(&mut NativeCall::new(vm, clean_class, method_name, shorty, sig, is_static, args)).unwrap(),
 
-        crate::vm::METHOD_EQUALS => lang::object_equals(vm, args),
+        crate::vm::METHOD_EQUALS => lang::object_equals(&mut NativeCall::new(vm, clean_class, method_name, shorty, sig, is_static, args)).unwrap(),
 
         "wait" => {
             let this_id = args.first().copied().unwrap_or(0);
@@ -762,7 +605,7 @@ fn invoke_native_validated(
             Ok(Some(id as u64))
         }
 
-        "getClass" => lang::object_get_class(vm, args),
+        "getClass" => lang::object_get_class(&mut NativeCall::new(vm, clean_class, method_name, shorty, sig, is_static, args)).unwrap(),
 
         "ordinal" => {
             let this_id = args.first().copied().unwrap_or(0);

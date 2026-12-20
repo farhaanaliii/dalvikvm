@@ -2,15 +2,15 @@ use std::path::Path;
 
 use crate::vm::{ArrayData, DalvikObject};
 use super::super::common::{field_u32 as vm_field_u32, get_file_path, set_field as vm_set_field, to_i8_vec};
-use super::super::context::NativeContext;
+use super::super::call::NativeCall;
 
 const MAX_SLURP_BYTES: u64 = 512 * 1024 * 1024;
 
-fn field_u32(ctx: &NativeContext, id: u32, name: &str) -> u32 {
+fn field_u32(ctx: &NativeCall, id: u32, name: &str) -> u32 {
     vm_field_u32(ctx.vm, id, name)
 }
 
-fn set_field(ctx: &mut NativeContext, id: u32, name: &str, value: u32) {
+fn set_field(ctx: &mut NativeCall, id: u32, name: &str, value: u32) {
     vm_set_field(ctx.vm, id, name, value)
 }
 
@@ -273,7 +273,7 @@ fn can_access(path: &str, write: bool) -> bool {
     }
 }
 
-pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     match (ctx.class, ctx.method) {
         ("java/io/RandomAccessFile", "<init>") => {
             let this_id = ctx.this();

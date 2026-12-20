@@ -1,4 +1,4 @@
-use crate::native::context::NativeContext;
+use crate::native::call::NativeCall;
 use crate::vm::{DalvikObject, InstanceFields, Vm};
 use crate::native::common::clean_class_name;
 
@@ -238,7 +238,7 @@ fn float_to_hex_string(v: f32) -> String {
     format!("{}0x1.{}p{}", sign, frac, exp - 127)
 }
 
-fn parse_int_input(ctx: &NativeContext) -> Result<(String, u32), String> {
+fn parse_int_input(ctx: &NativeCall) -> Result<(String, u32), String> {
     let s_id = ctx.arg(0);
     if s_id == 0 {
         return Err("java.lang.NumberFormatException: Cannot parse null string".to_string());
@@ -256,16 +256,16 @@ fn number_format_error(s: &str) -> String {
     format!("java.lang.NumberFormatException: For input string: \"{}\"", s)
 }
 
-pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     let clean = clean_class_name(ctx.class);
     match (clean, ctx.method) {
         ("java/lang/Boolean", crate::vm::METHOD_EQUALS) | ("java/lang/Byte", crate::vm::METHOD_EQUALS) | ("java/lang/Character", crate::vm::METHOD_EQUALS) | ("java/lang/Short", crate::vm::METHOD_EQUALS) | ("java/lang/Integer", crate::vm::METHOD_EQUALS) | ("java/lang/Long", crate::vm::METHOD_EQUALS) | ("java/lang/Float", crate::vm::METHOD_EQUALS) | ("java/lang/Double", crate::vm::METHOD_EQUALS) => {
-            Some(wrapper_equals(ctx.vm, ctx.args))
+            wrapper_equals(ctx)
         }
 
-        ("java/lang/Double", "isNaN") => Some(double_is_nan(ctx.vm, ctx.args)),
+        ("java/lang/Double", "isNaN") => double_is_nan(ctx),
 
-        ("java/lang/Double", "isInfinite") => Some(double_is_infinite(ctx.vm, ctx.args)),
+        ("java/lang/Double", "isInfinite") => double_is_infinite(ctx),
 
         ("java/lang/Double", "doubleToRawLongBits") | ("java/lang/Double", "doubleToLongBits") | ("java/lang/Double", "longBitsToDouble") => {
             Some(ctx.ok_val(ctx.arg_u64(0)))
@@ -323,11 +323,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(val.signum().to_bits()))
         }
 
-        ("java/lang/Double", "doubleValue") => Some(long_long_value(ctx.vm, ctx.args)),
+        ("java/lang/Double", "doubleValue") => long_long_value(ctx),
 
-        ("java/lang/Float", "isNaN") => Some(float_is_nan(ctx.vm, ctx.args)),
+        ("java/lang/Float", "isNaN") => float_is_nan(ctx),
 
-        ("java/lang/Float", "isInfinite") => Some(float_is_infinite(ctx.vm, ctx.args)),
+        ("java/lang/Float", "isInfinite") => float_is_infinite(ctx),
 
         ("java/lang/Float", "floatToRawIntBits") | ("java/lang/Float", "floatToIntBits") | ("java/lang/Float", "intBitsToFloat") => {
             let bits = ctx.arg(0);
@@ -385,7 +385,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(val.signum().to_bits() as u64))
         }
 
-        ("java/lang/Float", "floatValue") => Some(wrapper_value(ctx.vm, ctx.args)),
+        ("java/lang/Float", "floatValue") => wrapper_value(ctx),
 
         ("java/lang/Integer", crate::vm::METHOD_VALUE_OF) => {
             let val = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
@@ -406,9 +406,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/Integer", "intValue") => Some(integer_int_value(ctx.vm, ctx.args)),
+        ("java/lang/Integer", "intValue") => integer_int_value(ctx),
 
-        ("java/lang/Integer", "parseInt") => Some(integer_parse_int(ctx.vm, ctx.args)),
+        ("java/lang/Integer", "parseInt") => integer_parse_int(ctx),
 
         ("java/lang/Integer", "min") => {
             Some(ctx.ok_val(ctx.arg_i32(0).min(ctx.arg_i32(1)) as u32 as u64))
@@ -444,13 +444,13 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_string(&s))
         }
 
-        ("java/lang/Integer", "numberOfLeadingZeros") => Some(integer_number_of_leading_zeros(ctx.vm, ctx.args)),
+        ("java/lang/Integer", "numberOfLeadingZeros") => integer_number_of_leading_zeros(ctx),
 
-        ("java/lang/Integer", "numberOfTrailingZeros") => Some(integer_number_of_trailing_zeros(ctx.vm, ctx.args)),
+        ("java/lang/Integer", "numberOfTrailingZeros") => integer_number_of_trailing_zeros(ctx),
 
-        ("java/lang/Integer", "bitCount") => Some(integer_bit_count(ctx.vm, ctx.args)),
+        ("java/lang/Integer", "bitCount") => integer_bit_count(ctx),
 
-        ("java/lang/Integer", "highestOneBit") => Some(integer_highest_one_bit(ctx.vm, ctx.args)),
+        ("java/lang/Integer", "highestOneBit") => integer_highest_one_bit(ctx),
 
         ("java/lang/Integer", "lowestOneBit") => {
             let val = ctx.arg_i32(0);
@@ -459,9 +459,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(res as u64))
         }
 
-        ("java/lang/Integer", "rotateLeft") => Some(integer_rotate_left(ctx.vm, ctx.args)),
+        ("java/lang/Integer", "rotateLeft") => integer_rotate_left(ctx),
 
-        ("java/lang/Integer", "rotateRight") => Some(integer_rotate_right(ctx.vm, ctx.args)),
+        ("java/lang/Integer", "rotateRight") => integer_rotate_right(ctx),
 
         ("java/lang/Integer", "reverse") => {
             let val = ctx.arg(0);
@@ -514,9 +514,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_string(&val.to_string()))
         }
 
-        ("java/lang/Integer", crate::vm::METHOD_COMPARE_TO) => Some(integer_compare_to(ctx.vm, ctx.args)),
+        ("java/lang/Integer", crate::vm::METHOD_COMPARE_TO) => integer_compare_to(ctx),
 
-        ("java/lang/Integer", "compare") | ("java/lang/Byte", "compare") | ("java/lang/Short", "compare") => Some(integer_compare(ctx.vm, ctx.args)),
+        ("java/lang/Integer", "compare") | ("java/lang/Byte", "compare") | ("java/lang/Short", "compare") => integer_compare(ctx),
 
         ("java/lang/Long", crate::vm::METHOD_COMPARE_TO) => {
             let read = |vm: &crate::vm::Vm, id: u32| -> i64 {
@@ -538,7 +538,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
         }
 
-        ("java/lang/Long", "compare") => Some(long_compare(ctx.vm, ctx.args)),
+        ("java/lang/Long", "compare") => long_compare(ctx),
 
         ("java/lang/Byte", crate::vm::METHOD_COMPARE_TO) => {
             let this_id = ctx.arg(0);
@@ -588,7 +588,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
         }
 
-        ("java/lang/Character", "compare") => Some(character_compare(ctx.vm, ctx.args)),
+        ("java/lang/Character", "compare") => character_compare(ctx),
 
         ("java/lang/Boolean", crate::vm::METHOD_COMPARE_TO) => {
             let this_id = ctx.arg(0);
@@ -606,7 +606,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val((a.cmp(&b) as i32) as u32 as u64))
         }
 
-        ("java/lang/Boolean", "compare") => Some(boolean_compare(ctx.vm, ctx.args)),
+        ("java/lang/Boolean", "compare") => boolean_compare(ctx),
 
         ("java/lang/Float", crate::vm::METHOD_COMPARE_TO) => {
             let read = |vm: &crate::vm::Vm, id: u32| -> f32 {
@@ -622,7 +622,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val((float_compare(a, b)) as u32 as u64))
         }
 
-        ("java/lang/Float", "compare") => Some(float_compare_static(ctx.vm, ctx.args)),
+        ("java/lang/Float", "compare") => float_compare_static(ctx),
 
         ("java/lang/Double", crate::vm::METHOD_COMPARE_TO) => {
             let read = |vm: &crate::vm::Vm, id: u32| -> f64 {
@@ -644,7 +644,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val((double_compare(a, b)) as u32 as u64))
         }
 
-        ("java/lang/Double", "compare") => Some(double_compare_static(ctx.vm, ctx.args)),
+        ("java/lang/Double", "compare") => double_compare_static(ctx),
 
         ("java/lang/Long", "numberOfLeadingZeros") => {
             let val = ctx.arg_u64(0);
@@ -679,9 +679,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(res))
         }
 
-        ("java/lang/Long", "rotateLeft") => Some(long_rotate_left(ctx.vm, ctx.args)),
+        ("java/lang/Long", "rotateLeft") => long_rotate_left(ctx),
 
-        ("java/lang/Long", "rotateRight") => Some(long_rotate_right(ctx.vm, ctx.args)),
+        ("java/lang/Long", "rotateRight") => long_rotate_right(ctx),
 
         ("java/lang/Long", "reverse") => {
             let val = ctx.arg_u64(0);
@@ -773,7 +773,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/Long", "longValue") => Some(long_long_value(ctx.vm, ctx.args)),
+        ("java/lang/Long", "longValue") => long_long_value(ctx),
 
         ("java/lang/Long", "parseLong") => {
             let (s, radix) = match parse_int_input(ctx) {
@@ -819,7 +819,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/Boolean", "booleanValue") => Some(wrapper_value(ctx.vm, ctx.args)),
+        ("java/lang/Boolean", "booleanValue") => wrapper_value(ctx),
 
         ("java/lang/Boolean", "parseBoolean") => {
             let s_id = ctx.arg(0);
@@ -869,7 +869,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/Byte", "byteValue") => Some(byte_byte_value(ctx.vm, ctx.args)),
+        ("java/lang/Byte", "byteValue") => byte_byte_value(ctx),
 
         ("java/lang/Byte", "parseByte") => {
             let (s, radix) = match parse_int_input(ctx) {
@@ -937,7 +937,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/Short", "shortValue") => Some(short_short_value(ctx.vm, ctx.args)),
+        ("java/lang/Short", "shortValue") => short_short_value(ctx),
 
         ("java/lang/Short", "parseShort") => {
             let (s, radix) = match parse_int_input(ctx) {
@@ -971,9 +971,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_string(&val.to_string()))
         }
 
-        ("java/lang/Character", "charCount") => Some(character_char_count(ctx.vm, ctx.args)),
+        ("java/lang/Character", "charCount") => character_char_count(ctx),
 
-        ("java/lang/Character", "isDigit") => Some(character_is_digit(ctx.vm, ctx.args)),
+        ("java/lang/Character", "isDigit") => character_is_digit(ctx),
 
         ("java/lang/Character", "isLetter") => {
             let cp = ctx.arg(0);
@@ -1304,9 +1304,9 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(result))
         }
 
-        ("java/lang/Character", crate::vm::METHOD_VALUE_OF) => Some(character_value_of(ctx.vm, ctx.args)),
+        ("java/lang/Character", crate::vm::METHOD_VALUE_OF) => character_value_of(ctx),
 
-        ("java/lang/Character", "charValue") => Some(character_char_value(ctx.vm, ctx.args)),
+        ("java/lang/Character", "charValue") => character_char_value(ctx),
 
         ("java/lang/Character", crate::vm::METHOD_TO_STRING) => {
             if ctx.shorty == "L" || ctx.shorty.is_empty() {
@@ -1348,96 +1348,189 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 // Direct-dispatch bodies: the generic arm and the direct table
 // both call these, so there is one implementation per method.
 
-pub(crate) fn double_is_nan(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn double_is_nan(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     let bits = (args.first().copied().unwrap_or(0) as u64) | ((args.get(1).copied().unwrap_or(0) as u64) << 32);
     Ok(Some(if f64::from_bits(bits).is_nan() { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn double_is_infinite(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn double_is_infinite(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     let bits = (args.first().copied().unwrap_or(0) as u64) | ((args.get(1).copied().unwrap_or(0) as u64) << 32);
     Ok(Some(if f64::from_bits(bits).is_infinite() { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn float_is_nan(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn float_is_nan(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     Ok(Some(if f32::from_bits(args.first().copied().unwrap_or(0)).is_nan() { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn float_is_infinite(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn float_is_infinite(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     Ok(Some(if f32::from_bits(args.first().copied().unwrap_or(0)).is_infinite() { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn integer_rotate_left(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn integer_rotate_left(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     Ok(Some(args.first().copied().unwrap_or(0).rotate_left(args.get(1).copied().unwrap_or(0)) as u64))
+
+    })())
 }
 
-pub(crate) fn integer_rotate_right(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn integer_rotate_right(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     Ok(Some(args.first().copied().unwrap_or(0).rotate_right(args.get(1).copied().unwrap_or(0)) as u64))
+
+    })())
 }
 
-pub(crate) fn long_rotate_left(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn long_rotate_left(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     let bits = (args.first().copied().unwrap_or(0) as u64) | ((args.get(1).copied().unwrap_or(0) as u64) << 32);
     Ok(Some(bits.rotate_left(args.get(2).copied().unwrap_or(0))))
+
+    })())
 }
 
-pub(crate) fn long_rotate_right(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn long_rotate_right(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     let bits = (args.first().copied().unwrap_or(0) as u64) | ((args.get(1).copied().unwrap_or(0) as u64) << 32);
     Ok(Some(bits.rotate_right(args.get(2).copied().unwrap_or(0))))
+
+    })())
 }
 
-pub(crate) fn integer_compare(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn integer_compare(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     let a = args.first().copied().unwrap_or(0) as i32;
     let b = args.get(1).copied().unwrap_or(0) as i32;
     Ok(Some((a.cmp(&b) as i32) as u32 as u64))
+
+    })())
 }
 
-pub(crate) fn long_compare(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn long_compare(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     let a = ((args.first().copied().unwrap_or(0) as u64) | ((args.get(1).copied().unwrap_or(0) as u64) << 32)) as i64;
     let b = ((args.get(2).copied().unwrap_or(0) as u64) | ((args.get(3).copied().unwrap_or(0) as u64) << 32)) as i64;
     Ok(Some((a.cmp(&b) as i32) as u32 as u64))
+
+    })())
 }
 
-pub(crate) fn boolean_compare(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn boolean_compare(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     let a = args.first().copied().unwrap_or(0) != 0;
     let b = args.get(1).copied().unwrap_or(0) != 0;
     Ok(Some((a.cmp(&b) as i32) as u32 as u64))
+
+    })())
 }
 
-pub(crate) fn character_compare(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn character_compare(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     let a = args.first().copied().unwrap_or(0) as u16;
     let b = args.get(1).copied().unwrap_or(0) as u16;
     Ok(Some((a.cmp(&b) as i32) as u32 as u64))
+
+    })())
 }
 
-pub(crate) fn float_compare_static(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn float_compare_static(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     let a = f32::from_bits(args.first().copied().unwrap_or(0));
     let b = f32::from_bits(args.get(1).copied().unwrap_or(0));
     Ok(Some(float_compare(a, b) as u32 as u64))
+
+    })())
 }
 
-pub(crate) fn double_compare_static(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn double_compare_static(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     let a = f64::from_bits((args.first().copied().unwrap_or(0) as u64) | ((args.get(1).copied().unwrap_or(0) as u64) << 32));
     let b = f64::from_bits((args.get(2).copied().unwrap_or(0) as u64) | ((args.get(3).copied().unwrap_or(0) as u64) << 32));
     Ok(Some(double_compare(a, b) as u32 as u64))
+
+    })())
 }
 
-pub(crate) fn integer_number_of_leading_zeros(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn integer_number_of_leading_zeros(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     Ok(Some(args.first().copied().unwrap_or(0).leading_zeros() as u64))
+
+    })())
 }
 
-pub(crate) fn integer_number_of_trailing_zeros(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn integer_number_of_trailing_zeros(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     Ok(Some(args.first().copied().unwrap_or(0).trailing_zeros() as u64))
+
+    })())
 }
 
-pub(crate) fn integer_bit_count(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn integer_bit_count(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     Ok(Some(args.first().copied().unwrap_or(0).count_ones() as u64))
+
+    })())
 }
 
-pub(crate) fn integer_highest_one_bit(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn integer_highest_one_bit(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     let val = args.first().copied().unwrap_or(0);
     Ok(Some(if val == 0 { 0 } else { 1u32 << (31 - val.leading_zeros()) } as u64))
+
+    })())
 }
 
-pub(crate) fn integer_parse_int(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn integer_parse_int(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let s_id = args.first().copied().unwrap_or(0);
     if s_id == 0 {
         return Err("java.lang.NumberFormatException: Cannot parse null string".to_string());
@@ -1453,14 +1546,24 @@ pub(crate) fn integer_parse_int(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>
         Ok(val) => Ok(Some(val as u32 as u64)),
         Err(_) => Err(number_format_error(s)),
     }
+
+    })())
 }
 
-pub(crate) fn integer_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn integer_value_of(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let val = args.first().copied().unwrap_or(0);
     Ok(Some(vm.heap.integer_value_of(val) as u64))
+
+    })())
 }
 
-pub(crate) fn integer_compare_to(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn integer_compare_to(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let a = match vm.heap.get(args.first().copied().unwrap_or(0)) {
         Some(DalvikObject::Instance { fields, .. }) => fields.value_field() as i32,
         _ => 0,
@@ -1472,13 +1575,20 @@ pub(crate) fn integer_compare_to(vm: &mut Vm, args: &[u32]) -> Result<Option<u64
     };
 
     Ok(Some((a.cmp(&b) as i32) as u32 as u64))
+
+    })())
 }
 
-pub(crate) fn integer_int_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn integer_int_value(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     match vm.heap.get(args.first().copied().unwrap_or(0)) {
         Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.value_field() as u64)),
         _ => Ok(Some(0)),
     }
+
+    })())
 }
 
 pub(crate) fn wrapper_value_of(vm: &mut Vm, class: &'static str, low: u32, high: Option<u32>, cacheable: bool) -> Result<Option<u64>, String> {
@@ -1502,53 +1612,96 @@ pub(crate) fn wrapper_value_of(vm: &mut Vm, class: &'static str, low: u32, high:
     Ok(Some(id as u64))
 }
 
-pub(crate) fn long_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn long_value_of(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let low = args.first().copied().unwrap_or(0);
     let high = args.get(1).copied().unwrap_or(0);
     let bits = (low as u64) | ((high as u64) << 32);
 
     wrapper_value_of(vm, "Ljava/lang/Long;", low, Some(high), (-128..=127).contains(&(bits as i64)))
+
+    })())
 }
 
-pub(crate) fn boolean_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn boolean_value_of(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let val = if args.first().copied().unwrap_or(0) != 0 { 1 } else { 0 };
     wrapper_value_of(vm, "Ljava/lang/Boolean;", val, None, true)
+
+    })())
 }
 
-pub(crate) fn byte_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn byte_value_of(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let val = (args.first().copied().unwrap_or(0) as i8 as u8) as u32;
     wrapper_value_of(vm, "Ljava/lang/Byte;", val, None, true)
+
+    })())
 }
 
-pub(crate) fn short_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn short_value_of(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let val = (args.first().copied().unwrap_or(0) as i16 as u16) as u32;
     wrapper_value_of(vm, "Ljava/lang/Short;", val, None, val <= 127 || val >= 65408)
+
+    })())
 }
 
-pub(crate) fn character_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn character_value_of(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let val = args.first().copied().unwrap_or(0);
     wrapper_value_of(vm, "Ljava/lang/Character;", val, None, val <= 127)
+
+    })())
 }
 
-pub(crate) fn float_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn float_value_of(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     wrapper_value_of(vm, "Ljava/lang/Float;", args.first().copied().unwrap_or(0), None, false)
+
+    })())
 }
 
-pub(crate) fn double_value_of(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn double_value_of(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let low = args.first().copied().unwrap_or(0);
     let high = args.get(1).copied().unwrap_or(0);
 
     wrapper_value_of(vm, "Ljava/lang/Double;", low, Some(high), false)
+
+    })())
 }
 
-pub(crate) fn wrapper_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn wrapper_value(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     match vm.heap.get(args.first().copied().unwrap_or(0)) {
         Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.value_field() as u64)),
         _ => Ok(Some(0)),
     }
+
+    })())
 }
 
-pub(crate) fn wrapper_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn wrapper_equals(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let a_id = args.first().copied().unwrap_or(0);
     let b_id = args.get(1).copied().unwrap_or(0);
     if a_id == b_id {
@@ -1579,42 +1732,72 @@ pub(crate) fn wrapper_equals(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, S
     };
 
     Ok(Some(if eq { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn long_long_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn long_long_value(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     match vm.heap.get(args.first().copied().unwrap_or(0)) {
         Some(DalvikObject::Instance { fields, .. }) => Ok(Some(fields.wrapper_wide())),
         _ => Ok(Some(0)),
     }
+
+    })())
 }
 
-pub(crate) fn byte_byte_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn byte_byte_value(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     match vm.heap.get(args.first().copied().unwrap_or(0)) {
         Some(DalvikObject::Instance { fields, .. }) => Ok(Some((fields.value_field() as u8) as u64)),
         _ => Ok(Some(0)),
     }
+
+    })())
 }
 
-pub(crate) fn short_short_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn short_short_value(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     match vm.heap.get(args.first().copied().unwrap_or(0)) {
         Some(DalvikObject::Instance { fields, .. }) => Ok(Some((fields.value_field() as i16 as u16) as u64)),
         _ => Ok(Some(0)),
     }
+
+    })())
 }
 
-pub(crate) fn character_char_value(vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn character_char_value(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     match vm.heap.get(args.first().copied().unwrap_or(0)) {
         Some(DalvikObject::Instance { fields, .. }) => Ok(Some((fields.value_field() as u16) as u64)),
         _ => Ok(Some(0)),
     }
+
+    })())
 }
 
-pub(crate) fn character_char_count(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn character_char_count(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     let cp = args.first().copied().unwrap_or(0);
     Ok(Some(if cp >= 0x10000 { 2 } else { 1 }))
+
+    })())
 }
 
-pub(crate) fn character_is_digit(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn character_is_digit(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     let cp = args.first().copied().unwrap_or(0);
     let b = if cp <= 127 {
         (cp as u8).is_ascii_digit()
@@ -1623,9 +1806,14 @@ pub(crate) fn character_is_digit(_vm: &mut Vm, args: &[u32]) -> Result<Option<u6
     };
 
     Ok(Some(if b { 1 } else { 0 }))
+
+    })())
 }
 
-pub(crate) fn character_is_whitespace(_vm: &mut Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn character_is_whitespace(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let _vm = &mut *call.vm;
+        let args = call.args;
     let cp = args.first().copied().unwrap_or(0);
     let b = if cp <= 127 {
         (cp as u8).is_ascii_whitespace()
@@ -1634,4 +1822,6 @@ pub(crate) fn character_is_whitespace(_vm: &mut Vm, args: &[u32]) -> Result<Opti
     };
 
     Ok(Some(if b { 1 } else { 0 }))
+
+    })())
 }

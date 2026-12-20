@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::vm::{ArrayData, DalvikObject, NativeResource};
 use super::common::{format_arg, get_file_path, to_i8_vec};
-use super::context::NativeContext;
+use super::call::NativeCall;
 
 fn alloc_path(vm: &mut crate::vm::Vm, path_str: &str) -> u32 {
     let path_id = vm.heap.alloc_string(path_str);
@@ -328,7 +328,7 @@ fn set_buf_position(vm: &mut crate::vm::Vm, id: u32, position: u32) {
     }
 }
 
-fn read_shorts(ctx: &NativeContext, state: BufState, index: u32, count: usize) -> Vec<i16> {
+fn read_shorts(ctx: &NativeCall, state: BufState, index: u32, count: usize) -> Vec<i16> {
     let mut values = Vec::with_capacity(count);
     if state.short_backed == 1 {
         if let Some(DalvikObject::Array { data: ArrayData::Short(s), .. }) = ctx.vm.heap.get(state.arr) {
@@ -509,7 +509,7 @@ fn uri_to_path_str(uri: &str) -> Result<String, String> {
     percent_decode(path_part)
 }
 
-fn option_names(ctx: &NativeContext, arg_index: usize) -> Result<Vec<String>, String> {
+fn option_names(ctx: &NativeCall, arg_index: usize) -> Result<Vec<String>, String> {
     if ctx.args.len() <= arg_index {
         return Ok(Vec::new());
     }
@@ -599,14 +599,14 @@ fn read_file_capped(path: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn buffer_field(ctx: &NativeContext, id: u32, name: &str) -> u32 {
+fn buffer_field(ctx: &NativeCall, id: u32, name: &str) -> u32 {
     match ctx.vm.heap.get(id) {
         Some(DalvikObject::Instance { fields, .. }) => fields.get(name).copied().unwrap_or(0),
         _ => 0,
     }
 }
 
-fn option_named(ctx: &NativeContext, name: &str) -> bool {
+fn option_named(ctx: &NativeCall, name: &str) -> bool {
     ctx.args.iter().any(|&a| {
         if let Some(DalvikObject::Array { data: ArrayData::Object(ids), .. }) = ctx.vm.heap.get(a) {
             return ids.iter().any(|&oid| {
@@ -624,7 +624,7 @@ fn option_named(ctx: &NativeContext, name: &str) -> bool {
     })
 }
 
-pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
+pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     match (ctx.class, ctx.method) {
         ("java/nio/ByteBuffer", "allocate") | ("java/nio/ByteBuffer", "allocateDirect") => {
             let cap_i32 = ctx.arg(0) as i32;
@@ -915,11 +915,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             if ctx.shorty == "LIS" {
-                return Some(short_buffer_put_absolute(ctx.vm, ctx.args));
+                return short_buffer_put_absolute(ctx);
             }
 
             if ctx.shorty == "LS" {
-                return Some(short_buffer_put(ctx.vm, ctx.args));
+                return short_buffer_put(ctx);
             }
 
             let src_id = ctx.arg(1);
@@ -1068,7 +1068,7 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
                 Some(Ok(Some(this_id as u64)))
             } else {
-                Some(buffer_position(ctx.vm, ctx.args))
+                buffer_position(ctx)
             }
         }
 
@@ -1091,15 +1091,15 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
 
                 Some(Ok(Some(this_id as u64)))
             } else {
-                Some(buffer_limit(ctx.vm, ctx.args))
+                buffer_limit(ctx)
             }
         }
 
-        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "capacity") => Some(buffer_capacity(ctx.vm, ctx.args)),
+        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "capacity") => buffer_capacity(ctx),
 
-        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "remaining") => Some(buffer_remaining(ctx.vm, ctx.args)),
+        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "remaining") => buffer_remaining(ctx),
 
-        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "hasRemaining") => Some(buffer_has_remaining(ctx.vm, ctx.args)),
+        ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "hasRemaining") => buffer_has_remaining(ctx),
 
         ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "rewind")
         | ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "flip") => {
@@ -1211,11 +1211,11 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
             }
 
             if ctx.shorty == "LIB" {
-                return Some(byte_buffer_put_byte_absolute(ctx.vm, ctx.args));
+                return byte_buffer_put_byte_absolute(ctx);
             }
 
             if ctx.shorty == "LB" {
-                return Some(byte_buffer_put_byte(ctx.vm, ctx.args));
+                return byte_buffer_put_byte(ctx);
             }
 
             let src_id = ctx.arg(1);
@@ -1291,12 +1291,12 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
         | ("java/nio/ByteBuffer", "putLong") => {
             let absolute = matches!(ctx.shorty, "LIS" | "LII" | "LIJ");
             Some(match (ctx.method, absolute) {
-                ("putShort", false) => byte_buffer_put_width::<2, false>(ctx.vm, ctx.args),
-                ("putShort", true) => byte_buffer_put_width::<2, true>(ctx.vm, ctx.args),
-                ("putInt", false) => byte_buffer_put_width::<4, false>(ctx.vm, ctx.args),
-                ("putInt", true) => byte_buffer_put_width::<4, true>(ctx.vm, ctx.args),
-                (_, false) => byte_buffer_put_width::<8, false>(ctx.vm, ctx.args),
-                (_, true) => byte_buffer_put_width::<8, true>(ctx.vm, ctx.args),
+                ("putShort", false) => byte_buffer_put_width::<2, false>(ctx).unwrap(),
+                ("putShort", true) => byte_buffer_put_width::<2, true>(ctx).unwrap(),
+                ("putInt", false) => byte_buffer_put_width::<4, false>(ctx).unwrap(),
+                ("putInt", true) => byte_buffer_put_width::<4, true>(ctx).unwrap(),
+                (_, false) => byte_buffer_put_width::<8, false>(ctx).unwrap(),
+                (_, true) => byte_buffer_put_width::<8, true>(ctx).unwrap(),
             })
         }
 
@@ -2808,7 +2808,10 @@ pub fn invoke(ctx: &mut NativeContext) -> Option<Result<Option<u64>, String>> {
     }
 }
 
-pub(crate) fn byte_buffer_put_byte(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn byte_buffer_put_byte(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let state = match buf_state(vm, this_id) {
         Some(state) => state,
@@ -2830,9 +2833,14 @@ pub(crate) fn byte_buffer_put_byte(vm: &mut crate::vm::Vm, args: &[u32]) -> Resu
 
     set_buf_position(vm, this_id, state.position + 1);
     Ok(Some(this_id as u64))
+
+    })())
 }
 
-pub(crate) fn byte_buffer_put_byte_absolute(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn byte_buffer_put_byte_absolute(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let state = match buf_state(vm, this_id) {
         Some(state) => state,
@@ -2853,9 +2861,14 @@ pub(crate) fn byte_buffer_put_byte_absolute(vm: &mut crate::vm::Vm, args: &[u32]
     }
 
     Ok(Some(this_id as u64))
+
+    })())
 }
 
-pub(crate) fn byte_buffer_put_width<const WIDTH: u32, const ABSOLUTE: bool>(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn byte_buffer_put_width<const WIDTH: u32, const ABSOLUTE: bool>(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let state = match buf_state(vm, this_id) {
         Some(state) => state,
@@ -2897,9 +2910,14 @@ pub(crate) fn byte_buffer_put_width<const WIDTH: u32, const ABSOLUTE: bool>(vm: 
     }
 
     Ok(Some(this_id as u64))
+
+    })())
 }
 
-pub(crate) fn short_buffer_put(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn short_buffer_put(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let state = match buf_state(vm, this_id) {
         Some(state) => state,
@@ -2914,9 +2932,14 @@ pub(crate) fn short_buffer_put(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<O
     write_shorts(vm, state, state.position, &[args.get(1).copied().unwrap_or(0) as i16]);
     set_buf_position(vm, this_id, state.position + 1);
     Ok(Some(this_id as u64))
+
+    })())
 }
 
-pub(crate) fn short_buffer_put_absolute(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn short_buffer_put_absolute(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let state = match buf_state(vm, this_id) {
         Some(state) => state,
@@ -2930,9 +2953,14 @@ pub(crate) fn short_buffer_put_absolute(vm: &mut crate::vm::Vm, args: &[u32]) ->
     let index = check_absolute(args.get(1).copied().unwrap_or(0) as i32, state.limit, 1)?;
     write_shorts(vm, state, index, &[args.get(2).copied().unwrap_or(0) as i16]);
     Ok(Some(this_id as u64))
+
+    })())
 }
 
-pub(crate) fn buffer_remaining(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn buffer_remaining(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
         let pos = fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0);
@@ -2941,37 +2969,57 @@ pub(crate) fn buffer_remaining(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<O
     }
 
     Ok(Some(0))
+
+    })())
 }
 
-pub(crate) fn buffer_has_remaining(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
-    Ok(Some(if buffer_remaining(vm, args)? == Some(0) { 0 } else { 1 }))
+pub(crate) fn buffer_has_remaining(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+    Ok(Some(if buffer_remaining(call).unwrap()? == Some(0) { 0 } else { 1 }))
+
+    })())
 }
 
-pub(crate) fn buffer_capacity(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn buffer_capacity(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
         return Ok(Some(fields.get(crate::vm::FIELD_CAPACITY).copied().unwrap_or(0) as u64));
     }
 
     Ok(Some(0))
+
+    })())
 }
 
-pub(crate) fn buffer_position(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn buffer_position(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
         return Ok(Some(fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0) as u64));
     }
 
     Ok(Some(0))
+
+    })())
 }
 
-pub(crate) fn buffer_limit(vm: &mut crate::vm::Vm, args: &[u32]) -> Result<Option<u64>, String> {
+pub(crate) fn buffer_limit(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
+    Some((|| {
+        let vm = &mut *call.vm;
+        let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
         return Ok(Some(fields.get(crate::vm::FIELD_LIMIT).copied().unwrap_or(0) as u64));
     }
 
     Ok(Some(0))
+
+    })())
 }
 
 #[cfg(test)]
