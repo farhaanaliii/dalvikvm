@@ -12,7 +12,7 @@ pub mod text;
 pub mod util;
 
 pub use common::objects_equal;
-pub use call::{NativeBodyFn, NativeCall};
+pub use call::{NativeBodyFn, NativeCall, NativeIdentity};
 
 
 use crate::vm::{ArrayData, DalvikObject, Vm};
@@ -421,7 +421,9 @@ pub fn invoke_native(
     validate_dispatch(vm, clean_class, method_name, sig, is_static, args)?;
 
     let body = resolve_native_body(clean_class, method_name, sig, is_static);
-    invoke_native_body(vm, clean_class, method_name, shorty, sig, is_static, args, body, 0, false, route_started)
+    let mut identity = NativeIdentity::new(clean_class, method_name, shorty, sig, is_static);
+    identity.generation = vm.cache_tag;
+    invoke_native_body(vm, &identity, args, body, false, route_started)
 }
 
 // Static half of native validation, resolved once when the target
@@ -499,27 +501,22 @@ pub fn invoke_native_target(vm: &mut Vm, target: &crate::vm::NativeTarget, args:
         }
     }
 
-    invoke_native_body(vm, clean_class, target.method, target.shorty, target.sig, target.is_static, args, target.body, target.declaring_class_id, receiver_exact, route_started)
+    invoke_native_body(vm, &target.identity, args, target.body, receiver_exact, route_started)
 }
 
 #[inline(always)]
 fn invoke_native_body(
     vm: &mut Vm,
-    clean_class: &str,
-    method_name: &str,
-    shorty: &str,
-    sig: Option<&str>,
-    is_static: bool,
+    identity: &NativeIdentity,
     args: &[u32],
     body: NativeBodyFn,
-    declaring_class_id: u32,
     receiver_exact: bool,
     route_started: Option<std::time::Instant>,
 ) -> Result<Option<u64>, String> {
     if vm.profiling {
         vm.profiler.native_invocations += 1;
         vm.profiler.native_target_invocations += 1;
-        *vm.profiler.native_counts.entry((clean_class.to_string(), method_name.to_string())).or_default() += 1;
+        *vm.profiler.native_counts.entry((identity.class.to_string(), identity.method.to_string())).or_default() += 1;
     }
 
     if let Some(route_started) = route_started {
@@ -529,9 +526,7 @@ fn invoke_native_body(
 
     let body_started = route_started.map(|_| std::time::Instant::now());
     let result = {
-        let mut call = NativeCall::new(vm, clean_class, method_name, shorty, sig, is_static, args);
-        call.declaring_class_id = declaring_class_id;
-        call.generation = call.vm.cache_tag;
+        let mut call = NativeCall::new(vm, identity, args);
         call.receiver_exact = receiver_exact;
         body(&mut call)
     };
@@ -543,19 +538,19 @@ fn invoke_native_body(
         return res;
     }
 
-    native_fallthrough(vm, clean_class, method_name, shorty, sig, is_static, args)
+    native_fallthrough(vm, identity, args)
 }
 
 #[cold]
 fn native_fallthrough(
     vm: &mut Vm,
-    clean_class: &str,
-    method_name: &str,
-    shorty: &str,
-    sig: Option<&str>,
-    is_static: bool,
+    identity: &NativeIdentity,
     args: &[u32],
 ) -> Result<Option<u64>, String> {
+    let clean_class = identity.class;
+    let method_name = identity.method;
+    let shorty = identity.shorty;
+    let sig = identity.sig;
     if vm.profiling {
         vm.profiler.native_fallthroughs += 1;
     }
@@ -563,9 +558,9 @@ fn native_fallthrough(
     match method_name {
         "<init>" => Ok(None),
 
-        crate::vm::METHOD_HASH_CODE => lang::object_hash_code(&mut NativeCall::new(vm, clean_class, method_name, shorty, sig, is_static, args)).unwrap(),
+        crate::vm::METHOD_HASH_CODE => lang::object_hash_code(&mut NativeCall::new(vm, identity, args)).unwrap(),
 
-        crate::vm::METHOD_EQUALS => lang::object_equals(&mut NativeCall::new(vm, clean_class, method_name, shorty, sig, is_static, args)).unwrap(),
+        crate::vm::METHOD_EQUALS => lang::object_equals(&mut NativeCall::new(vm, identity, args)).unwrap(),
 
         "wait" => {
             let this_id = args.first().copied().unwrap_or(0);
@@ -629,7 +624,7 @@ fn native_fallthrough(
             Ok(Some(id as u64))
         }
 
-        "getClass" => lang::object_get_class(&mut NativeCall::new(vm, clean_class, method_name, shorty, sig, is_static, args)).unwrap(),
+        "getClass" => lang::object_get_class(&mut NativeCall::new(vm, identity, args)).unwrap(),
 
         "ordinal" => {
             let this_id = args.first().copied().unwrap_or(0);

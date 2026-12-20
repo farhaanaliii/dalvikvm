@@ -6046,7 +6046,7 @@ fn stream_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Option<u64>
 }
 
 pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, String>> {
-    if ctx.class == "java/util/concurrent/ConcurrentHashMap$KeySetView" && ctx.method == "getMap" {
+    if ctx.class_name() == "java/util/concurrent/ConcurrentHashMap$KeySetView" && ctx.method == "getMap" {
         let this_id = ctx.raw_this();
         return Some(Ok(keyset_backing_map(ctx.vm, this_id).map(|id| id as u64)));
     }
@@ -6059,7 +6059,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         }
     }
 
-    let (class, may_view) = match ctx.class {
+    let (class, may_view) = match ctx.class_name() {
         "java/util/concurrent/ConcurrentHashMap$KeySetView" => ("java/util/Set", false),
         "java/util/Collections$UnmodifiableList" | "java/util/Collections$SynchronizedList" | "java/util/Arrays$ArrayList" | "java/util/Collections$EmptyList" | "java/util/Collections$SingletonList" | "java/util/AbstractList$SubList" | "java/util/AbstractList$RandomAccessSubList" | "java/util/ImmutableCollections$List12" | "java/util/ImmutableCollections$ListN" | "java/util/ImmutableCollections$AbstractImmutableList" => ("java/util/List", true),
         "java/util/Collections$UnmodifiableSet" | "java/util/Collections$SynchronizedSet" | "java/util/Collections$EmptySet" | "java/util/Collections$SingletonSet" | "java/util/ImmutableCollections$Set12" | "java/util/ImmutableCollections$SetN" | "java/util/ImmutableCollections$AbstractImmutableSet" => ("java/util/Set", true),
@@ -6069,11 +6069,11 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         "java/util/Collections$UnmodifiableNavigableSet" | "java/util/Collections$SynchronizedNavigableSet" => ("java/util/NavigableSet", true),
         "java/util/Collections$UnmodifiableSortedMap" | "java/util/Collections$SynchronizedSortedMap" => ("java/util/SortedMap", true),
         "java/util/Collections$UnmodifiableNavigableMap" | "java/util/Collections$SynchronizedNavigableMap" => ("java/util/NavigableMap", true),
-        "java/util/List" | "java/util/Set" | "java/util/Map" | "java/util/Collection" | "java/util/SortedSet" | "java/util/NavigableSet" | "java/util/SortedMap" | "java/util/NavigableMap" | "java/lang/Iterable" => (ctx.class, true),
+        "java/util/List" | "java/util/Set" | "java/util/Map" | "java/util/Collection" | "java/util/SortedSet" | "java/util/NavigableSet" | "java/util/SortedMap" | "java/util/NavigableMap" | "java/lang/Iterable" => (ctx.class_name(), true),
         other => (other, false),
     };
 
-    ctx.class = class;
+    ctx.class_override = Some(class);
     if may_view && !ctx.is_static {
         let target = resolve_view(ctx.vm, ctx.raw_this());
         if target != ctx.raw_this() {
@@ -6091,7 +6091,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         };
     }
 
-    let clean = crate::native::common::clean_class_name(ctx.class);
+    let clean = crate::native::common::clean_class_name(ctx.class_name());
     if MAP_CLASSES.contains(&clean) {
         match ctx.method {
             crate::vm::METHOD_IS_EMPTY => return Some(map_is_empty(ctx)),
@@ -7626,14 +7626,14 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             }
 
             let item_id = ctx.arg(1);
-            if item_id == 0 && matches!(ctx.class, "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet" | "java/util/EnumSet") {
+            if item_id == 0 && matches!(ctx.class_name(), "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet" | "java/util/EnumSet") {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
 
-            let is_set = ctx.class.contains("Set") || ctx.vm.heap.coll_is_set(this_id);
+            let is_set = ctx.class_name().contains("Set") || ctx.vm.heap.coll_is_set(this_id);
             if is_set {
                 let added = ctx.vm.set_add(this_id, item_id);
-                if matches!(ctx.class, "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") && !ctx.vm.heap.coll(this_id).map_or(false, |coll| coll.sorted) {
+                if matches!(ctx.class_name(), "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") && !ctx.vm.heap.coll(this_id).map_or(false, |coll| coll.sorted) {
                     let comp_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                         fields.get(crate::vm::FIELD_COMPARATOR).copied().unwrap_or(0)
                     } else {
@@ -7656,7 +7656,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 fields.push_elem(item_id);
             }
 
-            if matches!(ctx.class, "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") {
+            if matches!(ctx.class_name(), "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") {
                 let comp_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                     fields.get(crate::vm::FIELD_COMPARATOR).copied().unwrap_or(0)
                 } else {
@@ -7683,7 +7683,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 fields.set_coll_len((0) as usize);
             }
 
-            let comparator_ctor = matches!(ctx.class, "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet")
+            let comparator_ctor = matches!(ctx.class_name(), "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet")
                 && ctx.args.len() > 1
                 && (ctx.sig_has_param("Ljava/util/Comparator;")
                     || (ctx.sig.is_none()
@@ -7774,7 +7774,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                         }
                     }
 
-                    if matches!(ctx.class, "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") {
+                    if matches!(ctx.class_name(), "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") {
                         for val in items_to_add {
                             if val == 0 {
                                 return Some(Err("java.lang.NullPointerException".to_string()));
@@ -8062,7 +8062,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 _ => String::new(),
             };
 
-            let template_add_all = matches!(ctx.class, "java/util/Collection" | "java/util/AbstractCollection" | "java/util/AbstractSet" | "java/util/Set");
+            let template_add_all = matches!(ctx.class_name(), "java/util/Collection" | "java/util/AbstractCollection" | "java/util/AbstractSet" | "java/util/Set");
             if insert_idx.is_none() && template_add_all && !receiver_class.starts_with("java/") && !ctx.vm.heap.coll_is_set(this_id) {
                 let mut changed = false;
                 for item in items_to_add {
@@ -8079,7 +8079,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 return Some(Ok(Some(if changed { 1 } else { 0 })));
             }
 
-            let is_set = ctx.class.contains("Set") || ctx.vm.heap.coll_is_set(this_id);
+            let is_set = ctx.class_name().contains("Set") || ctx.vm.heap.coll_is_set(this_id);
             if is_set {
                 let mut changed = false;
                 for item in items_to_add {
@@ -8088,7 +8088,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                     }
                 }
 
-                if matches!(ctx.class, "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") && !ctx.vm.heap.coll(this_id).map_or(false, |coll| coll.sorted) {
+                if matches!(ctx.class_name(), "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") && !ctx.vm.heap.coll(this_id).map_or(false, |coll| coll.sorted) {
                     let comp_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                         fields.get(crate::vm::FIELD_COMPARATOR).copied().unwrap_or(0)
                     } else {
@@ -8134,7 +8134,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 }
             }
 
-            if matches!(ctx.class, "java/util/PriorityQueue" | "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") {
+            if matches!(ctx.class_name(), "java/util/PriorityQueue" | "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") {
                 let comp_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                     fields.get(crate::vm::FIELD_COMPARATOR).copied().unwrap_or(0)
                 } else {
@@ -8262,7 +8262,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         | ("java/util/PriorityQueue", "contains") => {
             let this_id = ctx.this();
             let target_id = ctx.arg(1);
-            if ctx.class.contains("Set") || ctx.vm.heap.coll_is_set(this_id) {
+            if ctx.class_name().contains("Set") || ctx.vm.heap.coll_is_set(this_id) {
                 let contains = ctx.vm.set_contains(this_id, target_id);
                 return Some(Ok(Some(if contains { 1 } else { 0 })));
             }
@@ -8428,15 +8428,15 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         | ("java/util/AbstractMap", crate::vm::METHOD_HASH_CODE)
         | ("java/util/concurrent/ConcurrentHashMap", crate::vm::METHOD_HASH_CODE) => {
             let this_id = ctx.this();
-            if ctx.class.contains("Map") || ctx.class.contains("Hashtable") || ctx.class.contains("Properties") {
+            if ctx.class_name().contains("Map") || ctx.class_name().contains("Hashtable") || ctx.class_name().contains("Properties") {
                 ctx.vm.ensure_map(this_id);
-            } else if ctx.class.contains("Set") {
+            } else if ctx.class_name().contains("Set") {
                 ctx.vm.ensure_set(this_id);
             }
 
             let hash = match coll_hash(&ctx.vm.heap, this_id) {
                 Some(hash) => hash,
-                None if ctx.class.contains("Map") || ctx.class.contains("Hashtable") || ctx.class.contains("Properties") => {
+                None if ctx.class_name().contains("Map") || ctx.class_name().contains("Hashtable") || ctx.class_name().contains("Properties") => {
                     let entries = match source_map_entries(ctx.vm, ctx.raw_this()) {
                         Ok(entries) => entries,
                         Err(e) => return Some(Err(e)),
@@ -8444,7 +8444,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
                     entries.iter().fold(0i32, |h, &(k, v)| h.wrapping_add((crate::native::common::object_hash(ctx.vm, k) ^ crate::native::common::object_hash(ctx.vm, v)) as i32)) as u32
                 }
-                None if ctx.class.contains("Set") => {
+                None if ctx.class_name().contains("Set") => {
                     get_collection_items(ctx.vm, ctx.raw_this()).iter().fold(0i32, |h, &e| h.wrapping_add(crate::native::common::object_hash(ctx.vm, e) as i32)) as u32
                 }
                 None => {
@@ -8563,7 +8563,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         | ("java/util/PriorityQueue", crate::vm::METHOD_SIZE)
         | ("java/util/concurrent/ConcurrentLinkedQueue", crate::vm::METHOD_SIZE) => {
             let this_id = ctx.this();
-            if ctx.class.contains("Set") || ctx.vm.heap.coll_is_set(this_id) {
+            if ctx.class_name().contains("Set") || ctx.vm.heap.coll_is_set(this_id) {
                 return Some(Ok(Some(ctx.vm.set_size(this_id) as u64)));
             }
 
@@ -8613,7 +8613,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 return Some(Err(e));
             }
 
-            if !is_index && (ctx.class.contains("Set") || ctx.vm.heap.coll_is_set(this_id)) {
+            if !is_index && (ctx.class_name().contains("Set") || ctx.vm.heap.coll_is_set(this_id)) {
                 let removed = ctx.vm.set_remove(this_id, arg1);
                 if removed {
                     keyset_sync_remove(ctx.vm, this_id, arg1);
@@ -8894,7 +8894,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         | ("java/util/PriorityQueue", crate::vm::METHOD_IS_EMPTY)
         | ("java/util/concurrent/ConcurrentLinkedQueue", crate::vm::METHOD_IS_EMPTY) => {
             let this_id = ctx.this();
-            if ctx.class.contains("Set") || ctx.vm.heap.coll_is_set(this_id) {
+            if ctx.class_name().contains("Set") || ctx.vm.heap.coll_is_set(this_id) {
                 return Some(Ok(Some(if ctx.vm.set_size(this_id) == 0 { 1 } else { 0 })));
             }
 
@@ -8938,7 +8938,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 return Some(Err(e));
             }
 
-            if ctx.class.contains("Set") || ctx.vm.heap.coll_is_set(this_id) {
+            if ctx.class_name().contains("Set") || ctx.vm.heap.coll_is_set(this_id) {
                 ctx.vm.set_clear(this_id);
                 map_view_sync_rebuild(ctx.vm, this_id);
                 return Some(Ok(None));
@@ -12204,7 +12204,7 @@ pub(crate) fn hash_map_get(call: &mut crate::native::call::NativeCall) -> Option
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    let key_id = if call.receiver_exact && call.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
+    let key_id = if call.receiver_exact && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
     if !call.receiver_exact && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(dex_map_find(vm, this_id, key_id)?.unwrap_or(0) as u64));
     }
@@ -12219,7 +12219,7 @@ pub(crate) fn hash_map_contains_key(call: &mut crate::native::call::NativeCall) 
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    let key_id = if call.receiver_exact && call.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
+    let key_id = if call.receiver_exact && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
     if !call.receiver_exact && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(if dex_map_find(vm, this_id, key_id)?.is_some() { 1 } else { 0 }));
     }
@@ -12275,7 +12275,7 @@ pub(crate) fn map_get_raw(call: &mut crate::native::call::NativeCall) -> Option<
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    let key_id = if call.receiver_exact && call.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
+    let key_id = if call.receiver_exact && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
     if !call.receiver_exact && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(dex_map_find(vm, this_id, key_id)?.unwrap_or(0) as u64));
     }
@@ -12290,7 +12290,7 @@ pub(crate) fn map_get_or_default(call: &mut crate::native::call::NativeCall) -> 
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    let key_id = if call.receiver_exact && call.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
+    let key_id = if call.receiver_exact && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
     let default_val = args.get(2).copied().unwrap_or(0);
     if !call.receiver_exact && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(dex_map_find(vm, this_id, key_id)?.unwrap_or(default_val) as u64));
@@ -12312,7 +12312,7 @@ pub(crate) fn map_put(call: &mut crate::native::call::NativeCall) -> Option<Resu
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
-    let key_id = if call.receiver_exact && call.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
+    let key_id = if call.receiver_exact && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
     let val_id = args.get(2).copied().unwrap_or(0);
     if !call.receiver_exact && is_dex_map_receiver(vm, this_id) {
         let old = dex_map_get(vm, this_id, key_id)?;
@@ -12399,7 +12399,7 @@ pub(crate) fn hash_set_add(call: &mut crate::native::call::NativeCall) -> Option
     }
 
     let elem_id = args.get(1).copied().unwrap_or(0);
-    let declaring = call.class;
+    let declaring = call.identity.class;
     if elem_id == 0 && matches!(declaring, "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet" | "java/util/EnumSet") {
         return Err("java.lang.NullPointerException".to_string());
     }
@@ -12763,7 +12763,7 @@ pub(crate) fn map_remove(call: &mut crate::native::call::NativeCall) -> Option<R
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
-    let key_id = if call.receiver_exact && call.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
+    let key_id = if call.receiver_exact && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
     if !call.receiver_exact && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(dex_map_remove_entry(vm, this_id, key_id)? as u64));
     }
@@ -12840,7 +12840,7 @@ pub(crate) fn list_clear(call: &mut crate::native::call::NativeCall) -> Option<R
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
-    if call.class.contains("Set") || vm.heap.coll_is_set(this_id) {
+    if call.identity.class.contains("Set") || vm.heap.coll_is_set(this_id) {
         vm.set_clear(this_id);
         map_view_sync_rebuild(vm, this_id);
         return Ok(None);
@@ -12998,7 +12998,7 @@ pub(crate) fn collection_size(call: &mut crate::native::call::NativeCall) -> Opt
     let raw_id = args.first().copied().unwrap_or(0);
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
-    if call.class.contains("Set") || vm.heap.coll_is_set(this_id) {
+    if call.identity.class.contains("Set") || vm.heap.coll_is_set(this_id) {
         if vm.heap.coll_is_backed(this_id) {
             return Ok(Some(vm.set_size(this_id) as u64));
         }
@@ -13022,7 +13022,7 @@ pub(crate) fn collection_size(call: &mut crate::native::call::NativeCall) -> Opt
         }
     }
 
-    if matches!(call.class, "java/util/Map" | "java/util/Queue" | "java/util/Deque") && is_dex_map_receiver(vm, this_id) {
+    if matches!(call.identity.class, "java/util/Map" | "java/util/Queue" | "java/util/Deque") && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(dex_map_entries(vm, this_id)?.len() as u64));
     }
 

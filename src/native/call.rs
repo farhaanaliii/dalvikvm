@@ -4,6 +4,34 @@ use super::common;
 
 pub type NativeBodyFn = for<'a, 'b> fn(&mut NativeCall<'a, 'b>) -> Option<Result<Option<u64>, String>>;
 
+// Canonical declaring identity of a native method. A resolved
+// target owns one identity and every invocation borrows it, so the
+// hot path copies a pointer instead of the identity fields.
+#[derive(Clone, Copy)]
+pub struct NativeIdentity<'b> {
+    pub class: &'b str,
+    pub method: &'b str,
+    pub shorty: &'b str,
+    pub sig: Option<&'b str>,
+    pub is_static: bool,
+    pub declaring_class_id: u32,
+    pub generation: u64,
+}
+
+impl<'b> NativeIdentity<'b> {
+    pub fn new(class: &'b str, method: &'b str, shorty: &'b str, sig: Option<&'b str>, is_static: bool) -> Self {
+        Self {
+            class: common::clean_class_name(class),
+            method,
+            shorty,
+            sig,
+            is_static,
+            declaring_class_id: 0,
+            generation: 0,
+        }
+    }
+}
+
 // The one native invocation ABI. Registration resolves a canonical
 // declaring class, method, signature and static-ness to one body;
 // invocation carries that identity plus the receiver and argument
@@ -17,45 +45,41 @@ pub type NativeBodyFn = for<'a, 'b> fn(&mut NativeCall<'a, 'b>) -> Option<Result
 // since shorty collapses reference types to L.
 pub struct NativeCall<'a, 'b> {
     pub vm: &'a mut Vm,
-    pub class: &'b str,
-    pub method: &'b str,
-    pub shorty: &'b str,
-    pub sig: Option<&'b str>,
-    pub is_static: bool,
+    pub identity: &'b NativeIdentity<'b>,
     pub args: &'b [u32],
-    pub declaring_class_id: u32,
-    pub generation: u64,
     pub view_target: u32,
     // Receiver class is exactly the declaring class, proven by the
     // resolved target. Bodies use it to skip dex-receiver and
     // wrapper checks that only a subclass or view receiver can need.
     pub receiver_exact: bool,
+    pub class_override: Option<&'b str>,
+}
+
+impl<'a, 'b> std::ops::Deref for NativeCall<'a, 'b> {
+    type Target = NativeIdentity<'b>;
+
+    #[inline(always)]
+    fn deref(&self) -> &NativeIdentity<'b> {
+        self.identity
+    }
 }
 
 impl<'a, 'b> NativeCall<'a, 'b> {
     #[inline(always)]
-    pub fn new(
-        vm: &'a mut Vm,
-        class: &'b str,
-        method: &'b str,
-        shorty: &'b str,
-        sig: Option<&'b str>,
-        is_static: bool,
-        args: &'b [u32],
-    ) -> Self {
+    pub fn new(vm: &'a mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32]) -> Self {
         Self {
             vm,
-            class: common::clean_class_name(class),
-            method,
-            shorty,
-            sig,
-            is_static,
+            identity,
             args,
-            declaring_class_id: 0,
-            generation: 0,
             view_target: 0,
             receiver_exact: false,
+            class_override: None,
         }
+    }
+
+    #[inline(always)]
+    pub fn class_name(&self) -> &'b str {
+        self.class_override.unwrap_or(self.identity.class)
     }
 
     #[inline]
@@ -67,16 +91,11 @@ impl<'a, 'b> NativeCall<'a, 'b> {
     pub fn with_args<'c>(&'c mut self, args: &'c [u32]) -> NativeCall<'c, 'c> {
         NativeCall {
             vm: &mut *self.vm,
-            class: self.class,
-            method: self.method,
-            shorty: self.shorty,
-            sig: self.sig,
-            is_static: self.is_static,
+            identity: self.identity,
             args,
-            declaring_class_id: self.declaring_class_id,
-            generation: self.generation,
             view_target: self.view_target,
             receiver_exact: self.receiver_exact,
+            class_override: self.class_override,
         }
     }
 

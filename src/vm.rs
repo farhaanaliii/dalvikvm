@@ -3991,28 +3991,32 @@ impl InlineTarget {
 // lookup and no route discovery; it checks the proof, builds a
 // NativeCall, and runs body.
 pub struct NativeTarget {
-    pub(crate) class: &'static str,
-    pub(crate) declaring_class_id: u32,
-    pub(crate) method: &'static str,
-    pub(crate) shorty: &'static str,
-    pub(crate) sig: Option<&'static str>,
+    pub(crate) identity: crate::native::NativeIdentity<'static>,
     pub(crate) body: crate::native::NativeBodyFn,
     pub(crate) exact_body: bool,
-    pub(crate) is_static: bool,
     // Resolution-time dispatch proof. expected_args is u32::MAX
     // when the reference did not prevalidate, and such calls always
-    // take full validation with its exact errors. generation is the
-    // resolving Vm cache_tag (unique per Vm, advanced by add_dex),
-    // so a proof is never reused under a different dex set.
+    // take full validation with its exact errors. The identity
+    // generation is the resolving Vm cache_tag (unique per Vm,
+    // advanced by add_dex), so a proof is never reused under a
+    // different dex set.
     pub(crate) expected_args: u32,
     pub(crate) allow_short_args: bool,
-    pub(crate) generation: u64,
     // Polymorphic sites pin the receiver class id proven at
     // resolution; the callsite guard already matches that id. Zero
     // means unpinned (static or invokespecial), where receiver_ok
     // caches the last class id that passed the receiver check.
     pub(crate) receiver_class_id: u32,
     pub(crate) receiver_ok: std::sync::atomic::AtomicU64,
+}
+
+impl std::ops::Deref for NativeTarget {
+    type Target = crate::native::NativeIdentity<'static>;
+
+    #[inline(always)]
+    fn deref(&self) -> &crate::native::NativeIdentity<'static> {
+        &self.identity
+    }
 }
 
 impl std::fmt::Debug for InlineTarget {

@@ -4277,7 +4277,8 @@ mod tests {
     use super::*;
 
     fn call(vm: &mut Vm, class: &str, method: &str, shorty: &str, sig: Option<&str>, is_static: bool, args: &[u32]) -> Result<Option<u64>, String> {
-        let mut ctx = NativeCall::new(vm, class, method, shorty, sig, is_static, args);
+        let identity = crate::native::NativeIdentity::new(class, method, shorty, sig, is_static);
+        let mut ctx = NativeCall::new(vm, &identity, args);
         invoke(&mut ctx).expect("native arm must be handled")
     }
 

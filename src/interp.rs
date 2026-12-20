@@ -508,7 +508,7 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
             if vm.profiling {
                 vm.profiler.callback_native_calls += 1;
             }
-            let native_target = Box::leak(Box::new(bake_native(vm, nat_class, method_name, "", signature, false, Some((&class_name, this_id)))));
+            let native_target = Box::leak(Box::new(bake_native_expected(vm, nat_class, method_name, "", signature, false, Some((&class_name, this_id)), signature.is_none().then_some(full_args.len() as u32))));
             callback_insert(vm, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Native(native_target));
 
             match crate::native::invoke_native_target(vm, native_target, full_args) {
@@ -4005,6 +4005,10 @@ impl<'a> CallArgs<'a> {
 }
 
 fn bake_native(vm: &Vm, nat_class: &str, method: &str, shorty: &str, sig: Option<&str>, is_static: bool, pinned_receiver: Option<(&str, u32)>) -> crate::vm::NativeTarget {
+    bake_native_expected(vm, nat_class, method, shorty, sig, is_static, pinned_receiver, None)
+}
+
+fn bake_native_expected(vm: &Vm, nat_class: &str, method: &str, shorty: &str, sig: Option<&str>, is_static: bool, pinned_receiver: Option<(&str, u32)>, expected_override: Option<u32>) -> crate::vm::NativeTarget {
     let clean = crate::native::common::clean_class_name(nat_class);
     let (body, mut expected_args, allow_short_args, exact_body) = crate::native::registered_native_dispatch(clean, method, sig, is_static);
     let mut receiver_class_id = 0;
@@ -4019,22 +4023,26 @@ fn bake_native(vm: &Vm, nat_class: &str, method: &str, shorty: &str, sig: Option
             }
             if receiver_class_id == 0 {
                 expected_args = u32::MAX;
+            } else if let Some(expected) = expected_override {
+                expected_args = expected;
             }
         }
     }
 
     crate::vm::NativeTarget {
-        class: crate::vm::intern_class_name(clean),
-        declaring_class_id: crate::vm::intern_class_id(&format!("L{};", clean)),
-        method: crate::vm::intern_string(method),
-        shorty: crate::vm::intern_string(shorty),
-        sig: sig.map(crate::vm::intern_string),
+        identity: crate::native::NativeIdentity {
+            class: crate::vm::intern_class_name(clean),
+            method: crate::vm::intern_string(method),
+            shorty: crate::vm::intern_string(shorty),
+            sig: sig.map(crate::vm::intern_string),
+            is_static,
+            declaring_class_id: crate::vm::intern_class_id(&format!("L{};", clean)),
+            generation: vm.cache_tag,
+        },
         body,
         exact_body,
-        is_static,
         expected_args,
         allow_short_args,
-        generation: vm.cache_tag,
         receiver_class_id,
         receiver_ok: std::sync::atomic::AtomicU64::new(0),
     }

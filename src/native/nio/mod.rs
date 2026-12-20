@@ -1105,7 +1105,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/nio/Buffer" | "java/nio/ByteBuffer" | "java/nio/ShortBuffer" | "java/nio/IntBuffer", "flip") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                if ctx.method == "flip" {
+                if ctx.identity.method == "flip" {
                     let pos = fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0);
                     fields.insert(crate::vm::FIELD_LIMIT.to_string(), pos);
                 }
