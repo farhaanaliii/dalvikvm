@@ -460,6 +460,24 @@ pub(crate) fn receiver_proven_at_bake(vm: &Vm, clean_class: &str, receiver_id: u
     receiver_id != 0 && receiver_belongs_to(vm, receiver_id, clean_class)
 }
 
+// Dispatch-hit and fresh-resolution invocation. The callsite guard
+// already matched receiver class and generation, and resolution
+// validated the reference signature, so only the unproven-target
+// marker needs checking before the body runs.
+#[inline(always)]
+pub fn invoke_native_proven(vm: &mut Vm, target: &crate::vm::NativeTarget, args: &[u32]) -> Result<Option<u64>, String> {
+    if target.expected_args == u32::MAX {
+        return invoke_native(vm, target.class, target.method, target.shorty, target.sig, target.is_static, args);
+    }
+
+    let mut call = NativeCall::new(vm, &target.identity, args);
+    call.set_receiver_exact(target.receiver_exact);
+    match (target.body)(&mut call) {
+        Err(e) if e == UNIMPLEMENTED => native_fallthrough(vm, &target.identity, args),
+        res => res,
+    }
+}
+
 #[inline(always)]
 pub fn invoke_native_target<const PROFILING: bool>(vm: &mut Vm, target: &crate::vm::NativeTarget, args: &[u32]) -> Result<Option<u64>, String> {
     if !PROFILING

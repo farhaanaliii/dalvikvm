@@ -4128,7 +4128,7 @@ fn execute_target<const PROFILING: bool>(vm: &mut Vm, call: &TargetCall) -> Resu
                 vm.update_top_pc(call.frame.pc);
             }
             let mut args_buf = [0u32; 5];
-            match crate::native::invoke_native_target::<PROFILING>(vm, target, call.args.as_slice(&mut args_buf)) {
+            match if PROFILING { crate::native::invoke_native_target::<true>(vm, target, call.args.as_slice(&mut args_buf)) } else { crate::native::invoke_native_proven(vm, target, call.args.as_slice(&mut args_buf)) } {
                 Ok(res) => {
                     if let Some(val) = res {
                         vm.return_val = val;
@@ -4237,7 +4237,7 @@ fn dispatch_hit<const PROFILING: bool>(vm: &mut Vm, dex: &DexFile, caller_pre: &
             }
 
             let mut args_buf = [0u32; 5];
-            match crate::native::invoke_native_target::<PROFILING>(vm, target, args.as_slice(&mut args_buf)) {
+            match if PROFILING { crate::native::invoke_native_target::<true>(vm, target, args.as_slice(&mut args_buf)) } else { crate::native::invoke_native_proven(vm, target, args.as_slice(&mut args_buf)) } {
                 Ok(res) => {
                     if let Some(val) = res {
                         vm.return_val = val;
