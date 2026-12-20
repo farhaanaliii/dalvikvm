@@ -5691,12 +5691,24 @@ impl Vm {
                             0
                         };
 
-                        for (name, &child) in fields.iter() {
-                            if weak_referent != 0 && name == "java/lang/ref/referent" {
-                                continue;
+                        if weak_referent == 0 {
+                            match &fields.extra {
+                                ExtraFields::Empty => {}
+                                ExtraFields::One(_, child) => push!(*child, &mut stack, &mut marked),
+                                ExtraFields::Many(map) => {
+                                    for &child in map.values() {
+                                        push!(child, &mut stack, &mut marked);
+                                    }
+                                }
                             }
+                        } else {
+                            for (name, &child) in fields.iter() {
+                                if name == "java/lang/ref/referent" {
+                                    continue;
+                                }
 
-                            push!(child, &mut stack, &mut marked);
+                                push!(child, &mut stack, &mut marked);
+                            }
                         }
 
                         let referent_slot = if weak_referent != 0 {
