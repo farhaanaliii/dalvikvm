@@ -34,7 +34,7 @@ fn differential_body(
     args: &[u32],
 ) -> Result<Option<u64>, String> {
     let body = registered_body(class, method, Some(sig), Some(is_static)).expect("registered body exists");
-    body(&mut NativeCall::new(vm, &NativeIdentity::new(class, method, "", Some(sig), is_static), args)).unwrap()
+    body(&mut NativeCall::new(vm, &NativeIdentity::new(class, method, "", Some(sig), is_static), args))
 }
 
 fn differential_invoke(

@@ -1039,7 +1039,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(this_id as u64))
         }
 
-        ("java/lang/StringBuilder", "length") | ("java/lang/StringBuffer", "length") => string_builder_length(ctx),
+        ("java/lang/StringBuilder", "length") | ("java/lang/StringBuffer", "length") => Some(string_builder_length(ctx)),
 
         ("java/lang/StringBuilder", crate::vm::METHOD_IS_EMPTY) | ("java/lang/StringBuffer", crate::vm::METHOD_IS_EMPTY) => {
             let this_id = ctx.arg(0);
@@ -1178,7 +1178,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(capacity as u64))
         }
 
-        ("java/lang/StringBuilder", crate::vm::METHOD_TO_STRING) | ("java/lang/StringBuffer", crate::vm::METHOD_TO_STRING) => string_builder_to_string(ctx),
+        ("java/lang/StringBuilder", crate::vm::METHOD_TO_STRING) | ("java/lang/StringBuffer", crate::vm::METHOD_TO_STRING) => Some(string_builder_to_string(ctx)),
 
         ("java/lang/StringBuilder", "appendCodePoint") | ("java/lang/StringBuffer", "appendCodePoint") => {
             let this_id = ctx.arg(0);
@@ -1693,7 +1693,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/String", crate::vm::METHOD_TO_STRING) => string_to_string(ctx),
+        ("java/lang/String", crate::vm::METHOD_TO_STRING) => Some(string_to_string(ctx)),
 
         ("java/lang/String", "intern") => {
             // Interned strings are GC roots for the life of the Vm, so
@@ -1802,19 +1802,19 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/lang/String", "length") => string_length(ctx),
+        ("java/lang/String", "length") => Some(string_length(ctx)),
 
-        ("java/lang/String", "charAt") => string_char_at(ctx),
+        ("java/lang/String", "charAt") => Some(string_char_at(ctx)),
 
-        ("java/lang/String", "codePointAt") => string_code_point_at(ctx),
+        ("java/lang/String", "codePointAt") => Some(string_code_point_at(ctx)),
 
-        ("java/lang/String", crate::vm::METHOD_EQUALS) => string_equals(ctx),
+        ("java/lang/String", crate::vm::METHOD_EQUALS) => Some(string_equals(ctx)),
 
-        ("java/lang/String", crate::vm::METHOD_HASH_CODE) => string_hash_code(ctx),
+        ("java/lang/String", crate::vm::METHOD_HASH_CODE) => Some(string_hash_code(ctx)),
 
-        ("java/lang/String", crate::vm::METHOD_IS_EMPTY) => string_is_empty(ctx),
+        ("java/lang/String", crate::vm::METHOD_IS_EMPTY) => Some(string_is_empty(ctx)),
 
-        ("java/lang/String", "startsWith") => string_starts_with(ctx),
+        ("java/lang/String", "startsWith") => Some(string_starts_with(ctx)),
 
         ("java/lang/String", "regionMatches") => {
             let this_id = ctx.arg(0);
@@ -1859,9 +1859,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(matches))
         }
 
-        ("java/lang/String", "endsWith") => string_ends_with(ctx),
+        ("java/lang/String", "endsWith") => Some(string_ends_with(ctx)),
 
-        ("java/lang/String", "substring") => string_substring(ctx),
+        ("java/lang/String", "substring") => Some(string_substring(ctx)),
 
         ("java/lang/String", "getBytes") => {
             let this_id = ctx.arg(0);
@@ -2092,14 +2092,14 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(s.contains(target)))
         }
 
-        ("java/lang/String", "equalsIgnoreCase") => string_equals_ignore_case(ctx),
+        ("java/lang/String", "equalsIgnoreCase") => Some(string_equals_ignore_case(ctx)),
 
         ("java/lang/String", crate::vm::METHOD_COMPARE_TO) => {
             if ctx.arg(1) == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
 
-            string_compare_to(ctx)
+            Some(string_compare_to(ctx))
         }
 
         ("java/lang/String", "compareToIgnoreCase") => {
@@ -2217,7 +2217,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(arr_id as u64))
         }
 
-        ("java/lang/String", "toCharArray") => string_to_char_array(ctx),
+        ("java/lang/String", "toCharArray") => Some(string_to_char_array(ctx)),
 
         _ => None,
     }
@@ -2226,8 +2226,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 // Direct-dispatch bodies: the generic arm and the direct table
 // both call these, so there is one implementation per method.
 
-pub(crate) fn string_to_char_array(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_to_char_array(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2239,11 +2238,9 @@ pub(crate) fn string_to_char_array(call: &mut crate::native::call::NativeCall) -
 
     Ok(Some(arr_id as u64))
 
-    })())
 }
 
-pub(crate) fn string_length(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_length(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2251,11 +2248,9 @@ pub(crate) fn string_length(call: &mut crate::native::call::NativeCall) -> Optio
 
     Ok(Some(len as u64))
 
-    })())
 }
 
-pub(crate) fn string_char_at(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_char_at(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2279,11 +2274,9 @@ pub(crate) fn string_char_at(call: &mut crate::native::call::NativeCall) -> Opti
         None => Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx)),
     }
 
-    })())
 }
 
-pub(crate) fn string_code_point_at(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_code_point_at(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2319,11 +2312,9 @@ pub(crate) fn string_code_point_at(call: &mut crate::native::call::NativeCall) -
 
     Ok(Some(first as u64))
 
-    })())
 }
 
-pub(crate) fn string_starts_with(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_starts_with(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2354,7 +2345,6 @@ pub(crate) fn string_starts_with(call: &mut crate::native::call::NativeCall) -> 
 
     Ok(Some(if matches { 1 } else { 0 }))
 
-    })())
 }
 
 pub(crate) fn utf16_index(s: &str, byte_idx: usize) -> i32 {
@@ -2391,8 +2381,7 @@ pub(crate) fn byte_index_for_utf16(s: &str, utf16_idx: i32) -> Option<usize> {
     if count == utf16_idx as usize { Some(s.len()) } else { None }
 }
 
-pub(crate) fn string_index_of(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_index_of(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2414,11 +2403,9 @@ pub(crate) fn string_index_of(call: &mut crate::native::call::NativeCall) -> Opt
 
     Ok(Some(idx as u32 as u64))
 
-    })())
 }
 
-pub(crate) fn string_last_index_of(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_last_index_of(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2445,11 +2432,9 @@ pub(crate) fn string_last_index_of(call: &mut crate::native::call::NativeCall) -
 
     Ok(Some(idx as u32 as u64))
 
-    })())
 }
 
-pub(crate) fn string_contains(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_contains(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2461,11 +2446,9 @@ pub(crate) fn string_contains(call: &mut crate::native::call::NativeCall) -> Opt
 
     Ok(Some(if found { 1 } else { 0 }))
 
-    })())
 }
 
-pub(crate) fn string_compare_to(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_compare_to(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let a_id = args.first().copied().unwrap_or(0);
@@ -2512,11 +2495,9 @@ pub(crate) fn string_compare_to(call: &mut crate::native::call::NativeCall) -> O
 
     Ok(Some(cmp as u32 as u64))
 
-    })())
 }
 
-pub(crate) fn string_equals_ignore_case(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_equals_ignore_case(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let a_id = args.first().copied().unwrap_or(0);
@@ -2528,11 +2509,9 @@ pub(crate) fn string_equals_ignore_case(call: &mut crate::native::call::NativeCa
 
     Ok(Some(if eq { 1 } else { 0 }))
 
-    })())
 }
 
-pub(crate) fn string_ends_with(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_ends_with(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2547,11 +2526,9 @@ pub(crate) fn string_ends_with(call: &mut crate::native::call::NativeCall) -> Op
 
     Ok(Some(if matches { 1 } else { 0 }))
 
-    })())
 }
 
-pub(crate) fn string_equals(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_equals(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let a_id = args.first().copied().unwrap_or(0);
@@ -2573,11 +2550,9 @@ pub(crate) fn string_equals(call: &mut crate::native::call::NativeCall) -> Optio
 
     Ok(Some(if eq { 1 } else { 0 }))
 
-    })())
 }
 
-pub(crate) fn string_is_empty(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_is_empty(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2585,11 +2560,9 @@ pub(crate) fn string_is_empty(call: &mut crate::native::call::NativeCall) -> Opt
 
     Ok(Some(if empty { 1 } else { 0 }))
 
-    })())
 }
 
-pub(crate) fn string_hash_code(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_hash_code(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2597,21 +2570,17 @@ pub(crate) fn string_hash_code(call: &mut crate::native::call::NativeCall) -> Op
 
     Ok(Some(h as u64))
 
-    })())
 }
 
-pub(crate) fn string_to_string(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_to_string(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     Ok(Some(this_id as u64))
 
-    })())
 }
 
-pub(crate) fn string_builder_length(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_builder_length(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2624,11 +2593,9 @@ pub(crate) fn string_builder_length(call: &mut crate::native::call::NativeCall) 
 
     Ok(Some(len as u64))
 
-    })())
 }
 
-pub(crate) fn string_builder_to_string(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_builder_to_string(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2643,7 +2610,6 @@ pub(crate) fn string_builder_to_string(call: &mut crate::native::call::NativeCal
 
     Ok(Some(result_id as u64))
 
-    })())
 }
 
 pub(crate) fn builder_value_id(vm: &Vm, this_id: u32) -> u32 {
@@ -2676,8 +2642,7 @@ pub(crate) fn set_builder_value(vm: &mut Vm, this_id: u32, new_str_id: u32) {
     }
 }
 
-pub(crate) fn string_builder_append_string(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_builder_append_string(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2710,11 +2675,9 @@ pub(crate) fn string_builder_append_string(call: &mut crate::native::call::Nativ
 
     Ok(Some(this_id as u64))
 
-    })())
 }
 
-pub(crate) fn string_builder_append_char(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_builder_append_char(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2738,7 +2701,6 @@ pub(crate) fn string_builder_append_char(call: &mut crate::native::call::NativeC
 
     Ok(Some(this_id as u64))
 
-    })())
 }
 
 pub(crate) fn append_builder_text(vm: &mut Vm, this_id: u32, text: &str) -> Result<Option<u64>, String> {
@@ -2758,8 +2720,7 @@ pub(crate) fn append_builder_text(vm: &mut Vm, this_id: u32, text: &str) -> Resu
     Ok(Some(this_id as u64))
 }
 
-pub(crate) fn string_builder_append_int(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_builder_append_int(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2770,11 +2731,9 @@ pub(crate) fn string_builder_append_int(call: &mut crate::native::call::NativeCa
 
     append_builder_text(vm, this_id, text)
 
-    })())
 }
 
-pub(crate) fn string_builder_append_long(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_builder_append_long(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2787,11 +2746,9 @@ pub(crate) fn string_builder_append_long(call: &mut crate::native::call::NativeC
 
     append_builder_text(vm, this_id, text)
 
-    })())
 }
 
-pub(crate) fn string_builder_append_bool(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_builder_append_bool(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2800,7 +2757,6 @@ pub(crate) fn string_builder_append_bool(call: &mut crate::native::call::NativeC
 
     append_builder_text(vm, this_id, if value { "true" } else { "false" })
 
-    })())
 }
 
 pub(crate) fn format_int(value: i64, buf: &mut [u8]) -> &str {
@@ -2824,8 +2780,7 @@ pub(crate) fn format_int(value: i64, buf: &mut [u8]) -> &str {
     std::str::from_utf8(&buf[pos..]).unwrap_or("0")
 }
 
-pub(crate) fn string_index_of_char(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_index_of_char(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2842,11 +2797,9 @@ pub(crate) fn string_index_of_char(call: &mut crate::native::call::NativeCall) -
 
     Ok(Some(idx as u32 as u64))
 
-    })())
 }
 
-pub(crate) fn string_last_index_of_char(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_last_index_of_char(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2868,11 +2821,9 @@ pub(crate) fn string_last_index_of_char(call: &mut crate::native::call::NativeCa
 
     Ok(Some(idx as u32 as u64))
 
-    })())
 }
 
-pub(crate) fn string_substring(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn string_substring(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2902,5 +2853,4 @@ pub(crate) fn string_substring(call: &mut crate::native::call::NativeCall) -> Op
     let id = vm.heap.alloc_string_owned(String::from_utf16_lossy(&units[start as usize..end as usize]));
     Ok(Some(id as u64))
 
-    })())
 }

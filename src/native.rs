@@ -12,73 +12,73 @@ pub mod text;
 pub mod util;
 
 pub use common::objects_equal;
-pub use call::{NativeBodyFn, NativeCall, NativeIdentity};
+pub use call::{NativeBodyFn, NativeCall, NativeIdentity, UNIMPLEMENTED};
 
 
 use crate::vm::{ArrayData, DalvikObject, Vm};
 
-fn lang_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
-    lang::invoke(call, 0).or_else(|| if call.class == "java/lang/Iterable" { util::invoke(call, 0) } else { None })
+fn lang_body(call: &mut NativeCall) -> Result<Option<u64>, String> {
+    (lang::invoke(call, 0).or_else(|| if call.class == "java/lang/Iterable" { util::invoke(call, 0) } else { None })).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn lang_reflect_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
-    lang::invoke(call, 1)
+fn lang_reflect_body(call: &mut NativeCall) -> Result<Option<u64>, String> {
+    (lang::invoke(call, 1)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn lang_string_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
-    lang::invoke(call, 2)
+fn lang_string_body(call: &mut NativeCall) -> Result<Option<u64>, String> {
+    (lang::invoke(call, 2)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn lang_primitives_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
-    lang::invoke(call, 3)
+fn lang_primitives_body(call: &mut NativeCall) -> Result<Option<u64>, String> {
+    (lang::invoke(call, 3)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn util_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
-    util::invoke(call, 0)
+fn util_body(call: &mut NativeCall) -> Result<Option<u64>, String> {
+    (util::invoke(call, 0)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn util_base64_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
-    util::invoke(call, 1)
+fn util_base64_body(call: &mut NativeCall) -> Result<Option<u64>, String> {
+    (util::invoke(call, 1)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn util_zip_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
-    util::invoke(call, 2)
+fn util_zip_body(call: &mut NativeCall) -> Result<Option<u64>, String> {
+    (util::invoke(call, 2)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn util_concurrent_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
-    util::invoke(call, 3)
+fn util_concurrent_body(call: &mut NativeCall) -> Result<Option<u64>, String> {
+    (util::invoke(call, 3)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn io_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
-    io::invoke(call, 0)
+fn io_body(call: &mut NativeCall) -> Result<Option<u64>, String> {
+    (io::invoke(call, 0)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn io_file_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
-    io::invoke(call, 1)
+fn io_file_body(call: &mut NativeCall) -> Result<Option<u64>, String> {
+    (io::invoke(call, 1)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn nio_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
-    nio::invoke(call)
+fn nio_body(call: &mut NativeCall) -> Result<Option<u64>, String> {
+    (nio::invoke(call)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn security_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
-    security::invoke(call)
+fn security_body(call: &mut NativeCall) -> Result<Option<u64>, String> {
+    (security::invoke(call)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn net_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
-    net::invoke(call)
+fn net_body(call: &mut NativeCall) -> Result<Option<u64>, String> {
+    (net::invoke(call)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn text_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
-    text::invoke(call)
+fn text_body(call: &mut NativeCall) -> Result<Option<u64>, String> {
+    (text::invoke(call)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn math_body(call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
-    math::invoke(call)
+fn math_body(call: &mut NativeCall) -> Result<Option<u64>, String> {
+    (math::invoke(call)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn unimplemented_body(_call: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
-    None
+fn unimplemented_body(_call: &mut NativeCall) -> Result<Option<u64>, String> {
+    Err(UNIMPLEMENTED.to_string())
 }
 
 // Registration-time body selection. This runs once when a native
@@ -470,8 +470,8 @@ pub fn invoke_native_target<const PROFILING: bool>(vm: &mut Vm, target: &crate::
         let mut call = NativeCall::new(vm, &target.identity, args);
         call.receiver_exact = target.receiver_exact;
         return match (target.body)(&mut call) {
-            Some(res) => res,
-            None => native_fallthrough(vm, &target.identity, args),
+            Err(e) if e == UNIMPLEMENTED => native_fallthrough(vm, &target.identity, args),
+            res => res,
         };
     }
 
@@ -546,11 +546,10 @@ fn invoke_native_body<const PROFILING: bool>(
         vm.profiler.native_body_ns += body_started.elapsed().as_nanos() as u64;
     }
 
-    if let Some(res) = result {
-        return res;
+    match result {
+        Err(e) if e == UNIMPLEMENTED => native_fallthrough(vm, identity, args),
+        res => res,
     }
-
-    native_fallthrough(vm, identity, args)
 }
 
 #[cold]
@@ -570,9 +569,9 @@ fn native_fallthrough(
     match method_name {
         "<init>" => Ok(None),
 
-        crate::vm::METHOD_HASH_CODE => lang::object_hash_code(&mut NativeCall::new(vm, identity, args)).unwrap(),
+        crate::vm::METHOD_HASH_CODE => lang::object_hash_code(&mut NativeCall::new(vm, identity, args)),
 
-        crate::vm::METHOD_EQUALS => lang::object_equals(&mut NativeCall::new(vm, identity, args)).unwrap(),
+        crate::vm::METHOD_EQUALS => lang::object_equals(&mut NativeCall::new(vm, identity, args)),
 
         "wait" => {
             let this_id = args.first().copied().unwrap_or(0);
@@ -636,7 +635,7 @@ fn native_fallthrough(
             Ok(Some(id as u64))
         }
 
-        "getClass" => lang::object_get_class(&mut NativeCall::new(vm, identity, args)).unwrap(),
+        "getClass" => lang::object_get_class(&mut NativeCall::new(vm, identity, args)),
 
         "ordinal" => {
             let this_id = args.first().copied().unwrap_or(0);

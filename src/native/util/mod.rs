@@ -4110,7 +4110,7 @@ fn locale_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Option<u64>
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/ResourceBundle", "getString") | ("java/util/ResourceBundle", "getObject") => resource_bundle_get_object(ctx),
+        ("java/util/ResourceBundle", "getString") | ("java/util/ResourceBundle", "getObject") => Some(resource_bundle_get_object(ctx)),
 
         ("java/util/ResourceBundle", "getKeys") => {
             let this_id = ctx.this();
@@ -4137,9 +4137,9 @@ fn locale_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Option<u64>
             Some(Ok(Some(enum_id as u64)))
         }
 
-        ("java/util/ResourceBundle$KeyEnumeration", "hasMoreElements") => key_enumeration_has_more(ctx),
+        ("java/util/ResourceBundle$KeyEnumeration", "hasMoreElements") => Some(key_enumeration_has_more(ctx)),
 
-        ("java/util/ResourceBundle$KeyEnumeration", "nextElement") => key_enumeration_next(ctx),
+        ("java/util/ResourceBundle$KeyEnumeration", "nextElement") => Some(key_enumeration_next(ctx)),
 
         _ => None,
     }
@@ -6773,7 +6773,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 return Some(Err(e));
             }
 
-            map_compute_if_absent(&mut ctx.with_args(&[ctx.this(), ctx.arg(1), ctx.arg(2)]))
+            Some(map_compute_if_absent(&mut ctx.with_args(&[ctx.this(), ctx.arg(1), ctx.arg(2)])))
         }
 
         ("java/util/concurrent/ConcurrentHashMap", "computeIfPresent")
@@ -7005,7 +7005,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         | ("java/util/NavigableMap", "putIfAbsent")
         | ("java/util/AbstractMap", "putIfAbsent")
         | ("java/util/Map", "putIfAbsent") => {
-            map_put_if_absent(&mut ctx.with_args(&[ctx.this(), ctx.arg(1), ctx.arg(2)]))
+            Some(map_put_if_absent(&mut ctx.with_args(&[ctx.this(), ctx.arg(1), ctx.arg(2)])))
         }
 
         ("java/util/Optional", _) | ("java/util/OptionalInt", _) | ("java/util/OptionalLong", _) | ("java/util/OptionalDouble", _) => return optional_invoke(clean, ctx),
@@ -7121,11 +7121,11 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(Ok(Some(0)))
         }
 
-        ("java/util/Collections", "emptyList") => empty_list(ctx),
+        ("java/util/Collections", "emptyList") => Some(empty_list(ctx)),
 
-        ("java/util/Collections", "emptySet") => empty_set(ctx),
+        ("java/util/Collections", "emptySet") => Some(empty_set(ctx)),
 
-        ("java/util/Collections", "emptyMap") => empty_map(ctx),
+        ("java/util/Collections", "emptyMap") => Some(empty_map(ctx)),
 
         ("java/util/Collections", "unmodifiableList")
         | ("java/util/Collections", "unmodifiableSet")
@@ -7384,11 +7384,11 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
         ("java/util/AbstractMap$SimpleImmutableEntry", "getKey")
         | ("java/util/AbstractMap$SimpleEntry", "getKey")
-        | ("java/util/Map$Entry", "getKey") => entry_get_key(ctx),
+        | ("java/util/Map$Entry", "getKey") => Some(entry_get_key(ctx)),
 
         ("java/util/AbstractMap$SimpleImmutableEntry", "getValue")
         | ("java/util/AbstractMap$SimpleEntry", "getValue")
-        | ("java/util/Map$Entry", "getValue") => entry_get_value(ctx),
+        | ("java/util/Map$Entry", "getValue") => Some(entry_get_value(ctx)),
 
         ("java/util/AbstractMap$SimpleImmutableEntry", "setValue") => {
             Some(Err("java.lang.UnsupportedOperationException".to_string()))
@@ -9218,27 +9218,27 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         }
 
         ("java/util/Iterator", crate::vm::METHOD_HAS_NEXT) | ("java/util/ListIterator", crate::vm::METHOD_HAS_NEXT) => {
-            iterator_has_next(&mut ctx.with_args(&[ctx.this()]))
+            Some(iterator_has_next(&mut ctx.with_args(&[ctx.this()])))
         }
 
         ("java/util/Iterator", crate::vm::METHOD_NEXT) | ("java/util/ListIterator", crate::vm::METHOD_NEXT) => {
-            iterator_next(&mut ctx.with_args(&[ctx.this()]))
+            Some(iterator_next(&mut ctx.with_args(&[ctx.this()])))
         }
 
         ("java/util/Iterator", "hasPrevious") | ("java/util/ListIterator", "hasPrevious") => {
-            iterator_has_previous(&mut ctx.with_args(&[ctx.this()]))
+            Some(iterator_has_previous(&mut ctx.with_args(&[ctx.this()])))
         }
 
         ("java/util/Iterator", "previous") | ("java/util/ListIterator", "previous") => {
-            iterator_previous(&mut ctx.with_args(&[ctx.this()]))
+            Some(iterator_previous(&mut ctx.with_args(&[ctx.this()])))
         }
 
         ("java/util/Iterator", "previousIndex") | ("java/util/ListIterator", "previousIndex") => {
-            iterator_previous_index(&mut ctx.with_args(&[ctx.this()]))
+            Some(iterator_previous_index(&mut ctx.with_args(&[ctx.this()])))
         }
 
         ("java/util/Iterator", "nextIndex") | ("java/util/ListIterator", "nextIndex") => {
-            iterator_next_index(&mut ctx.with_args(&[ctx.this()]))
+            Some(iterator_next_index(&mut ctx.with_args(&[ctx.this()])))
         }
 
         ("java/util/Iterator", "set") | ("java/util/ListIterator", "set") => {
@@ -9521,7 +9521,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(ctx.ok_void())
         }
 
-        ("java/util/BitSet", crate::vm::METHOD_GET) => bit_set_get(ctx),
+        ("java/util/BitSet", crate::vm::METHOD_GET) => Some(bit_set_get(ctx)),
 
         ("java/util/BitSet", "set") => {
             let this_id = ctx.this();
@@ -10167,7 +10167,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/Collections", "newSetFromMap") => new_set_from_map(&mut ctx.with_args(&[ctx.arg(0)])),
+        ("java/util/Collections", "newSetFromMap") => Some(new_set_from_map(&mut ctx.with_args(&[ctx.arg(0)]))),
 
         ("java/util/List", "sort")
         | ("java/util/ArrayList", "sort")
@@ -10898,7 +10898,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/Arrays", "asList") => arrays_as_list(ctx),
+        ("java/util/Arrays", "asList") => Some(arrays_as_list(ctx)),
 
         ("java/util/Arrays", "stream") => {
             let arr_id = ctx.this();
@@ -11108,9 +11108,9 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(Ok(Some(result as u32 as u64)))
         }
 
-        ("java/util/Objects", crate::vm::METHOD_HASH_CODE) => objects_hash_code(ctx),
+        ("java/util/Objects", crate::vm::METHOD_HASH_CODE) => Some(objects_hash_code(ctx)),
 
-        ("java/util/Objects", crate::vm::METHOD_EQUALS) => objects_equals(ctx),
+        ("java/util/Objects", crate::vm::METHOD_EQUALS) => Some(objects_equals(ctx)),
 
         ("java/util/Objects", "deepEquals") => {
             let a = ctx.arg(0);
@@ -11118,12 +11118,12 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(ctx.ok_bool(crate::native::common::objects_deep_equal(ctx.vm, a, b)))
         }
 
-        ("java/util/Objects", "isNull") => objects_is_null(ctx),
-        ("java/util/Objects", "nonNull") => objects_non_null(ctx),
+        ("java/util/Objects", "isNull") => Some(objects_is_null(ctx)),
+        ("java/util/Objects", "nonNull") => Some(objects_non_null(ctx)),
 
         ("java/util/Objects", "requireNonNull") => {
             if ctx.sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") || (ctx.sig.is_none() && ctx.args.len() == 1) {
-                return objects_require_non_null(ctx);
+                return Some(objects_require_non_null(ctx));
             }
 
             let obj_id = ctx.arg(0);
@@ -11198,7 +11198,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(Ok(Some(result as u32 as u64)))
         }
 
-        ("java/util/Arrays", crate::vm::METHOD_EQUALS) => arrays_equals(ctx),
+        ("java/util/Arrays", crate::vm::METHOD_EQUALS) => Some(arrays_equals(ctx)),
 
         ("java/util/Arrays", "deepEquals") => {
             let a_id = ctx.this();
@@ -11209,7 +11209,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
         ("java/util/Arrays", crate::vm::METHOD_HASH_CODE) | ("java/util/Arrays", "deepHashCode") => {
             if ctx.method == crate::vm::METHOD_HASH_CODE && matches!(ctx.sig, None | Some("([Ljava/lang/Object;)I") | Some("([Z)I") | Some("([B)I") | Some("([C)I") | Some("([S)I") | Some("([I)I") | Some("([J)I") | Some("([F)I") | Some("([D)I")) {
-                return arrays_hash_code(ctx);
+                return Some(arrays_hash_code(ctx));
             }
 
             let arr_id = ctx.this();
@@ -11310,7 +11310,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(Ok(Some(hash as u64)))
         }
 
-        ("java/util/Arrays", "copyOf") => arrays_copy_of(ctx),
+        ("java/util/Arrays", "copyOf") => Some(arrays_copy_of(ctx)),
 
         ("java/util/Arrays", "fill") => {
             let arr_id = ctx.arg(0);
@@ -11802,8 +11802,7 @@ pub(crate) fn iterator_state(vm: &Vm, this_id: u32) -> Option<(Option<u32>, u32,
     }
 }
 
-pub(crate) fn iterator_has_next(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn iterator_has_next(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -11823,11 +11822,9 @@ pub(crate) fn iterator_has_next(call: &mut crate::native::call::NativeCall) -> O
 
     Ok(Some(if cursor < size { 1 } else { 0 }))
 
-    })())
 }
 
-pub(crate) fn iterator_next(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn iterator_next(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -11872,11 +11869,9 @@ pub(crate) fn iterator_next(call: &mut crate::native::call::NativeCall) -> Optio
 
     Ok(Some(val as u64))
 
-    })())
 }
 
-pub(crate) fn iterator_has_previous(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn iterator_has_previous(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -11888,11 +11883,9 @@ pub(crate) fn iterator_has_previous(call: &mut crate::native::call::NativeCall) 
 
     Ok(Some(if cursor > 0 { 1 } else { 0 }))
 
-    })())
 }
 
-pub(crate) fn iterator_previous(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn iterator_previous(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -11919,11 +11912,9 @@ pub(crate) fn iterator_previous(call: &mut crate::native::call::NativeCall) -> O
 
     Err("java.util.NoSuchElementException".to_string())
 
-    })())
 }
 
-pub(crate) fn iterator_previous_index(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn iterator_previous_index(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -11937,11 +11928,9 @@ pub(crate) fn iterator_previous_index(call: &mut crate::native::call::NativeCall
         _ => Ok(Some((-1i32) as u32 as u64)),
     }
 
-    })())
 }
 
-pub(crate) fn iterator_next_index(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn iterator_next_index(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -11951,11 +11940,9 @@ pub(crate) fn iterator_next_index(call: &mut crate::native::call::NativeCall) ->
         _ => Ok(Some(0)),
     }
 
-    })())
 }
 
-pub(crate) fn collection_iterator(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn collection_iterator(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
@@ -12014,11 +12001,9 @@ pub(crate) fn collection_iterator(call: &mut crate::native::call::NativeCall) ->
 
     Ok(Some(id as u64))
 
-    })())
 }
 
-pub(crate) fn bit_set_get(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn bit_set_get(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
@@ -12048,11 +12033,9 @@ pub(crate) fn bit_set_get(call: &mut crate::native::call::NativeCall) -> Option<
 
     Ok(Some(0))
 
-    })())
 }
 
-pub(crate) fn unmodifiable_list(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn unmodifiable_list(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let src = args.first().copied().unwrap_or(0);
@@ -12068,21 +12051,19 @@ pub(crate) fn unmodifiable_list(call: &mut crate::native::call::NativeCall) -> O
 
     Ok(Some(id as u64))
 
-    })())
 }
 
 pub(crate) fn backing_is_native_list(vm: &Vm, backing_id: u32) -> bool {
     vm.heap.coll_is_backed(backing_id)
 }
 
-pub(crate) fn unmodifiable_list_size(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn unmodifiable_list_size(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let backing_id = resolve_view_id(vm, this_id);
     if backing_is_native_list(vm, backing_id) {
-        return array_list_size(call).unwrap();
+        return array_list_size(call);
     }
 
     if backing_id == this_id {
@@ -12091,24 +12072,20 @@ pub(crate) fn unmodifiable_list_size(call: &mut crate::native::call::NativeCall)
 
     Ok(Some(crate::interp::invoke_instance_method(vm, backing_id, crate::vm::METHOD_SIZE, &[])?))
 
-    })())
 }
 
-pub(crate) fn unmodifiable_list_is_empty(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
-    Ok(Some(if unmodifiable_list_size(call).unwrap()? == Some(0) { 1 } else { 0 }))
+pub(crate) fn unmodifiable_list_is_empty(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+    Ok(Some(if unmodifiable_list_size(call)? == Some(0) { 1 } else { 0 }))
 
-    })())
 }
 
-pub(crate) fn unmodifiable_list_get(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn unmodifiable_list_get(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
     let backing_id = resolve_view_id(vm, this_id);
     if backing_is_native_list(vm, backing_id) {
-        return array_list_get(call).unwrap();
+        return array_list_get(call);
     }
 
     if backing_id == this_id {
@@ -12119,11 +12096,9 @@ pub(crate) fn unmodifiable_list_get(call: &mut crate::native::call::NativeCall) 
 
     Ok(Some(crate::interp::invoke_instance_method(vm, backing_id, crate::vm::METHOD_GET, &[idx])?))
 
-    })())
 }
 
-pub(crate) fn array_list_size(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn array_list_size(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
@@ -12145,18 +12120,14 @@ pub(crate) fn array_list_size(call: &mut crate::native::call::NativeCall) -> Opt
 
     Ok(Some(0))
 
-    })())
 }
 
-pub(crate) fn array_list_is_empty(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
-    Ok(Some(if array_list_size(call).unwrap()? == Some(0) { 1 } else { 0 }))
+pub(crate) fn array_list_is_empty(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+    Ok(Some(if array_list_size(call)? == Some(0) { 1 } else { 0 }))
 
-    })())
 }
 
-pub(crate) fn array_list_get(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn array_list_get(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
@@ -12175,11 +12146,9 @@ pub(crate) fn array_list_get(call: &mut crate::native::call::NativeCall) -> Opti
 
     Ok(Some(0))
 
-    })())
 }
 
-pub(crate) fn hash_map_size(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn hash_map_size(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
@@ -12189,18 +12158,14 @@ pub(crate) fn hash_map_size(call: &mut crate::native::call::NativeCall) -> Optio
 
     Ok(Some(vm.map_size(this_id) as u64))
 
-    })())
 }
 
-pub(crate) fn hash_map_is_empty(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
-    Ok(Some(if hash_map_size(call).unwrap()? == Some(0) { 1 } else { 0 }))
+pub(crate) fn hash_map_is_empty(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+    Ok(Some(if hash_map_size(call)? == Some(0) { 1 } else { 0 }))
 
-    })())
 }
 
-pub(crate) fn hash_map_get(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn hash_map_get(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
@@ -12211,11 +12176,9 @@ pub(crate) fn hash_map_get(call: &mut crate::native::call::NativeCall) -> Option
 
     Ok(Some(vm.map_get(this_id, key_id).unwrap_or(0) as u64))
 
-    })())
 }
 
-pub(crate) fn hash_map_contains_key(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn hash_map_contains_key(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
@@ -12226,11 +12189,9 @@ pub(crate) fn hash_map_contains_key(call: &mut crate::native::call::NativeCall) 
 
     Ok(Some(if vm.map_contains_key(this_id, key_id) { 1 } else { 0 }))
 
-    })())
 }
 
-pub(crate) fn hash_set_size(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn hash_set_size(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
@@ -12238,18 +12199,14 @@ pub(crate) fn hash_set_size(call: &mut crate::native::call::NativeCall) -> Optio
     let this_id = resolve_view_id(vm, raw_id);
     Ok(Some(vm.set_size(this_id) as u64))
 
-    })())
 }
 
-pub(crate) fn hash_set_is_empty(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
-    Ok(Some(if hash_set_size(call).unwrap()? == Some(0) { 1 } else { 0 }))
+pub(crate) fn hash_set_is_empty(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+    Ok(Some(if hash_set_size(call)? == Some(0) { 1 } else { 0 }))
 
-    })())
 }
 
-pub(crate) fn hash_set_contains(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn hash_set_contains(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
@@ -12261,11 +12218,9 @@ pub(crate) fn hash_set_contains(call: &mut crate::native::call::NativeCall) -> O
 
     Ok(Some(if found { 1 } else { 0 }))
 
-    })())
 }
 
-pub(crate) fn map_get_raw(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn map_get_raw(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
@@ -12276,11 +12231,9 @@ pub(crate) fn map_get_raw(call: &mut crate::native::call::NativeCall) -> Option<
 
     Ok(Some(vm.map_get(this_id, key_id).unwrap_or(0) as u64))
 
-    })())
 }
 
-pub(crate) fn map_get_or_default(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn map_get_or_default(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
@@ -12292,11 +12245,9 @@ pub(crate) fn map_get_or_default(call: &mut crate::native::call::NativeCall) -> 
 
     Ok(Some(vm.map_get(this_id, key_id).unwrap_or(default_val) as u64))
 
-    })())
 }
 
-pub(crate) fn map_put(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn map_put(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
@@ -12320,11 +12271,9 @@ pub(crate) fn map_put(call: &mut crate::native::call::NativeCall) -> Option<Resu
 
     Ok(Some(vm.map_put(this_id, key_id, val_id).unwrap_or(0) as u64))
 
-    })())
 }
 
-pub(crate) fn map_put_if_absent(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn map_put_if_absent(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -12343,11 +12292,9 @@ pub(crate) fn map_put_if_absent(call: &mut crate::native::call::NativeCall) -> O
 
     Ok(Some(vm.map_put_if_absent(this_id, key_id, val_id).unwrap_or(0) as u64))
 
-    })())
 }
 
-pub(crate) fn map_compute_if_absent(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn map_compute_if_absent(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -12381,11 +12328,9 @@ pub(crate) fn map_compute_if_absent(call: &mut crate::native::call::NativeCall) 
 
     Ok(Some(new_val as u64))
 
-    })())
 }
 
-pub(crate) fn hash_set_add(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn hash_set_add(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
@@ -12421,11 +12366,9 @@ pub(crate) fn hash_set_add(call: &mut crate::native::call::NativeCall) -> Option
 
     Ok(Some(if added { 1 } else { 0 }))
 
-    })())
 }
 
-pub(crate) fn hash_set_remove(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn hash_set_remove(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
@@ -12452,7 +12395,6 @@ pub(crate) fn hash_set_remove(call: &mut crate::native::call::NativeCall) -> Opt
 
     Ok(Some(if removed { 1 } else { 0 }))
 
-    })())
 }
 
 pub(crate) fn list_append(vm: &mut Vm, this_id: u32, item_id: u32) {
@@ -12462,8 +12404,7 @@ pub(crate) fn list_append(vm: &mut Vm, this_id: u32, item_id: u32) {
     }
 }
 
-pub(crate) fn array_list_add(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn array_list_add(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
@@ -12486,11 +12427,9 @@ pub(crate) fn array_list_add(call: &mut crate::native::call::NativeCall) -> Opti
     list_append(vm, this_id, item_id);
     Ok(Some(1))
 
-    })())
 }
 
-pub(crate) fn list_add(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn list_add(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
@@ -12514,13 +12453,11 @@ pub(crate) fn list_add(call: &mut crate::native::call::NativeCall) -> Option<Res
 
     Ok(Some(1))
 
-    })())
 }
 
 
 
-pub(crate) fn list_add_last(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn list_add_last(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -12533,11 +12470,9 @@ pub(crate) fn list_add_last(call: &mut crate::native::call::NativeCall) -> Optio
 
     Ok(None)
 
-    })())
 }
 
-pub(crate) fn list_remove_last(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn list_remove_last(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -12554,11 +12489,9 @@ pub(crate) fn list_remove_last(call: &mut crate::native::call::NativeCall) -> Op
 
     Ok(Some(0))
 
-    })())
 }
 
-pub(crate) fn list_init(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn list_init(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -12577,11 +12510,9 @@ pub(crate) fn list_init(call: &mut crate::native::call::NativeCall) -> Option<Re
 
     Ok(None)
 
-    })())
 }
 
-pub(crate) fn map_init(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn map_init(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -12594,11 +12525,9 @@ pub(crate) fn map_init(call: &mut crate::native::call::NativeCall) -> Option<Res
 
     Ok(None)
 
-    })())
 }
 
-pub(crate) fn arrays_copy_of(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn arrays_copy_of(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let src_id = args.first().copied().unwrap_or(0);
@@ -12679,11 +12608,9 @@ pub(crate) fn arrays_copy_of(call: &mut crate::native::call::NativeCall) -> Opti
         Ok(Some(0))
     }
 
-    })())
 }
 
-pub(crate) fn arrays_as_list(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn arrays_as_list(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let arr_id = args.first().copied().unwrap_or(0);
@@ -12701,11 +12628,9 @@ pub(crate) fn arrays_as_list(call: &mut crate::native::call::NativeCall) -> Opti
 
     Ok(Some(id as u64))
 
-    })())
 }
 
-pub(crate) fn new_set_from_map(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn new_set_from_map(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let map_id = args.first().copied().unwrap_or(0);
@@ -12748,11 +12673,9 @@ pub(crate) fn new_set_from_map(call: &mut crate::native::call::NativeCall) -> Op
     }
     Ok(Some(id as u64))
 
-    })())
 }
 
-pub(crate) fn entry_get_key(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn entry_get_key(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -12761,11 +12684,9 @@ pub(crate) fn entry_get_key(call: &mut crate::native::call::NativeCall) -> Optio
         _ => Ok(Some(0)),
     }
 
-    })())
 }
 
-pub(crate) fn entry_get_value(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn entry_get_value(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -12774,11 +12695,9 @@ pub(crate) fn entry_get_value(call: &mut crate::native::call::NativeCall) -> Opt
         _ => Ok(Some(0)),
     }
 
-    })())
 }
 
-pub(crate) fn map_remove(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn map_remove(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
@@ -12804,47 +12723,37 @@ pub(crate) fn map_remove(call: &mut crate::native::call::NativeCall) -> Option<R
 
     Ok(Some(vm.map_remove(this_id, key_id).unwrap_or(0) as u64))
 
-    })())
 }
 
-pub(crate) fn noop_init(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn noop_init(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let _args = call.args;
     Ok(None)
 
-    })())
 }
 
-pub(crate) fn empty_list(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn empty_list(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let _args = call.args;
     Ok(Some(vm.get_static_field("Ljava/util/Collections;", "EMPTY_LIST")))
 
-    })())
 }
 
-pub(crate) fn empty_set(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn empty_set(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let _args = call.args;
     Ok(Some(vm.get_static_field("Ljava/util/Collections;", "EMPTY_SET")))
 
-    })())
 }
 
-pub(crate) fn empty_map(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn empty_map(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let _args = call.args;
     Ok(Some(vm.get_static_field("Ljava/util/Collections;", "EMPTY_MAP")))
 
-    })())
 }
 
-pub(crate) fn bit_set_init(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn bit_set_init(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -12859,11 +12768,9 @@ pub(crate) fn bit_set_init(call: &mut crate::native::call::NativeCall) -> Option
 
     Ok(None)
 
-    })())
 }
 
-pub(crate) fn list_clear(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn list_clear(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
@@ -12894,11 +12801,9 @@ pub(crate) fn list_clear(call: &mut crate::native::call::NativeCall) -> Option<R
 
     Ok(None)
 
-    })())
 }
 
-pub(crate) fn list_remove_first(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn list_remove_first(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -12918,11 +12823,9 @@ pub(crate) fn list_remove_first(call: &mut crate::native::call::NativeCall) -> O
 
     Ok(Some(0))
 
-    })())
 }
 
-pub(crate) fn set_init(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn set_init(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -12940,29 +12843,23 @@ pub(crate) fn set_init(call: &mut crate::native::call::NativeCall) -> Option<Res
     }
     Ok(None)
 
-    })())
 }
 
-pub(crate) fn objects_is_null(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn objects_is_null(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     Ok(Some(if args.first().copied().unwrap_or(0) == 0 { 1 } else { 0 }))
 
-    })())
 }
 
-pub(crate) fn objects_non_null(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn objects_non_null(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     Ok(Some(if args.first().copied().unwrap_or(0) != 0 { 1 } else { 0 }))
 
-    })())
 }
 
-pub(crate) fn objects_require_non_null(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn objects_require_non_null(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     let obj = args.first().copied().unwrap_or(0);
@@ -12972,11 +12869,9 @@ pub(crate) fn objects_require_non_null(call: &mut crate::native::call::NativeCal
 
     Ok(Some(obj as u64))
 
-    })())
 }
 
-pub(crate) fn objects_equals(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn objects_equals(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let a = args.first().copied().unwrap_or(0);
@@ -12984,11 +12879,9 @@ pub(crate) fn objects_equals(call: &mut crate::native::call::NativeCall) -> Opti
 
     Ok(Some(if crate::native::common::objects_equal(vm, a, b) { 1 } else { 0 }))
 
-    })())
 }
 
-pub(crate) fn objects_hash_code(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn objects_hash_code(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let obj = args.first().copied().unwrap_or(0);
@@ -12996,11 +12889,9 @@ pub(crate) fn objects_hash_code(call: &mut crate::native::call::NativeCall) -> O
 
     Ok(Some(h as u64))
 
-    })())
 }
 
-pub(crate) fn arrays_hash_code(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn arrays_hash_code(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let arr_id = args.first().copied().unwrap_or(0);
@@ -13025,11 +12916,9 @@ pub(crate) fn arrays_hash_code(call: &mut crate::native::call::NativeCall) -> Op
 
     Ok(Some(hash as u32 as u64))
 
-    })())
 }
 
-pub(crate) fn arrays_equals(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn arrays_equals(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let a_id = args.first().copied().unwrap_or(0);
@@ -13038,11 +12927,9 @@ pub(crate) fn arrays_equals(call: &mut crate::native::call::NativeCall) -> Optio
 
     Ok(Some(if eq { 1 } else { 0 }))
 
-    })())
 }
 
-pub(crate) fn collection_size(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn collection_size(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let raw_id = args.first().copied().unwrap_or(0);
@@ -13068,11 +12955,9 @@ pub(crate) fn collection_size(call: &mut crate::native::call::NativeCall) -> Opt
 
     Ok(Some(0))
 
-    })())
 }
 
-pub(crate) fn resource_bundle_get_object(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn resource_bundle_get_object(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -13092,7 +12977,6 @@ pub(crate) fn resource_bundle_get_object(call: &mut crate::native::call::NativeC
 
     Ok(Some(val_id as u64))
 
-    })())
 }
 
 fn key_enumeration_state(vm: &Vm, args: &[u32]) -> (u32, usize, usize) {
@@ -13110,19 +12994,16 @@ fn key_enumeration_state(vm: &Vm, args: &[u32]) -> (u32, usize, usize) {
     (elements_id, cursor, len)
 }
 
-pub(crate) fn key_enumeration_has_more(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn key_enumeration_has_more(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let (_, cursor, len) = key_enumeration_state(vm, args);
 
     Ok(Some(if cursor < len { 1 } else { 0 }))
 
-    })())
 }
 
-pub(crate) fn key_enumeration_next(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn key_enumeration_next(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -13143,32 +13024,24 @@ pub(crate) fn key_enumeration_next(call: &mut crate::native::call::NativeCall) -
         None => Err("java.util.NoSuchElementException".to_string()),
     }
 
-    })())
 }
 
-pub(crate) fn collection_is_empty(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
-    Ok(Some(if collection_size(call).unwrap()? == Some(0) { 1 } else { 0 }))
+pub(crate) fn collection_is_empty(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+    Ok(Some(if collection_size(call)? == Some(0) { 1 } else { 0 }))
 
-    })())
 }
 
-pub(crate) fn deque_poll_first(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
-    list_remove_first(call).unwrap()
+pub(crate) fn deque_poll_first(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+    list_remove_first(call)
 
-    })())
 }
 
-pub(crate) fn deque_poll_last(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
-    list_remove_last(call).unwrap()
+pub(crate) fn deque_poll_last(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+    list_remove_last(call)
 
-    })())
 }
 
-pub(crate) fn deque_peek_first(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn deque_peek_first(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
@@ -13179,11 +13052,9 @@ pub(crate) fn deque_peek_first(call: &mut crate::native::call::NativeCall) -> Op
     }
     Ok(Some(vm.heap.coll_get(this_id, 0).unwrap_or(0) as u64))
 
-    })())
 }
 
-pub(crate) fn deque_peek_last(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn deque_peek_last(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
@@ -13199,11 +13070,9 @@ pub(crate) fn deque_peek_last(call: &mut crate::native::call::NativeCall) -> Opt
 
     Ok(Some(vm.heap.coll_get(this_id, len - 1).unwrap_or(0) as u64))
 
-    })())
 }
 
-pub(crate) fn bit_set_set(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn bit_set_set(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
@@ -13225,11 +13094,9 @@ pub(crate) fn bit_set_set(call: &mut crate::native::call::NativeCall) -> Option<
     bit_set_write(vm, this_id, from as usize, args.get(2).copied().unwrap_or(0) != 0);
     Ok(None)
 
-    })())
 }
 
-pub(crate) fn bit_set_set_range(call: &mut crate::native::call::NativeCall) -> Option<Result<Option<u64>, String>> {
-    Some((|| {
+pub(crate) fn bit_set_set_range(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
@@ -13254,7 +13121,6 @@ pub(crate) fn bit_set_set_range(call: &mut crate::native::call::NativeCall) -> O
 
     Ok(None)
 
-    })())
 }
 
 fn bit_set_write(vm: &mut Vm, this_id: u32, bit_idx: usize, value: bool) {

@@ -2,7 +2,12 @@ use crate::vm::Vm;
 
 use super::common;
 
-pub type NativeBodyFn = for<'a, 'b> fn(&mut NativeCall<'a, 'b>) -> Option<Result<Option<u64>, String>>;
+pub type NativeBodyFn = for<'a, 'b> fn(&mut NativeCall<'a, 'b>) -> Result<Option<u64>, String>;
+
+// Package bodies return this sentinel when no arm implements the
+// identity; invocation then runs the shared fallthrough defaults.
+// Exact registered bodies never return it.
+pub const UNIMPLEMENTED: &str = "\0dalvikvm-unimplemented";
 
 // Canonical declaring identity of a native method. A resolved
 // target owns one identity and every invocation borrows it, so the
