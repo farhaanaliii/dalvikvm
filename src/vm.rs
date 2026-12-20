@@ -3841,6 +3841,7 @@ pub struct Vm {
     pub(crate) mega_cache: InternalMap<u64, (u64, &'static crate::opcode::CallsiteEntry)>,
     pub(crate) callback_cache: InternalMap<u64, Vec<CallbackEntry>>,
     pub(crate) callback_slots: Vec<Option<CallbackEntry>>,
+    coll_meta_cache: InternalMap<(usize, usize), u8>,
     pub(crate) type_compat_cache: std::cell::RefCell<InternalMap<u64, Vec<(String, String, bool)>>>,
     pub(crate) receiver_belongs_cache: std::cell::RefCell<InternalMap<u64, Vec<(String, String, bool)>>>,
     pub open_files: InternalMap<u32, std::fs::File>,
@@ -4621,6 +4622,7 @@ impl Vm {
             mega_cache: InternalMap::default(),
             callback_cache: InternalMap::default(),
             callback_slots: vec![None; 1024],
+            coll_meta_cache: InternalMap::default(),
             type_compat_cache: std::cell::RefCell::new(InternalMap::default()),
             receiver_belongs_cache: std::cell::RefCell::new(InternalMap::default()),
             open_files: InternalMap::default(),
@@ -5920,6 +5922,53 @@ impl Vm {
         }
     }
 
+    fn coll_class_meta(&mut self, class_name: &'static str) -> u8 {
+        let key = (class_name.as_ptr() as usize, class_name.len());
+        if let Some(meta) = self.coll_meta_cache.get(&key) {
+            return *meta;
+        }
+
+        let mut meta = 0u8;
+        if class_name.contains("IdentityHashMap") {
+            meta |= 1;
+        }
+        if class_name.contains("TreeMap") || class_name.contains("ConcurrentSkipListMap") {
+            meta |= 4;
+        }
+        if class_name.contains("EnumMap") {
+            meta |= 8;
+        }
+        if class_name.contains("TreeSet") || class_name.contains("ConcurrentSkipListSet") {
+            meta |= 16;
+        }
+        if class_name.contains("EnumSet") {
+            meta |= 32;
+        }
+        let mut current = class_name.to_string();
+        loop {
+            if current == "Ljava/util/WeakHashMap;" {
+                meta |= 2;
+                break;
+            }
+            let next = self.dex_files.iter().find_map(|dex| {
+                dex.find_class(current.as_str()).and_then(|def| {
+                    if def.superclass_idx == 0 || def.superclass_idx == 0xffffffff {
+                        None
+                    } else {
+                        dex.get_type_name(def.superclass_idx).map(|name| name.to_string())
+                    }
+                })
+            });
+            match next {
+                Some(name) if name != current => current = name,
+                _ => break,
+            }
+        }
+
+        self.coll_meta_cache.insert(key, meta);
+        meta
+    }
+
     pub fn ensure_map(&mut self, id: ObjectId) {
         if let Some(coll) = self.heap.coll(id) {
             if coll.ensured && coll.kind == CollKind::Map && !coll.hashes_dirty && coll.entry_hashes.len() == coll.keys.len() {
@@ -5955,40 +6004,16 @@ impl Vm {
                 coll.comparator = comparator;
             }
         } else {
-            coll.is_identity = class_name.contains("IdentityHashMap");
-            coll.weak_keys = {
-                let mut current = class_name.to_string();
-                let mut found = false;
-                loop {
-                    if current == "Ljava/util/WeakHashMap;" {
-                        found = true;
-                        break;
-                    }
-                    let next = self.dex_files.iter().find_map(|dex| {
-                        dex.find_class(current.as_str()).and_then(|def| {
-                            if def.superclass_idx == 0 || def.superclass_idx == 0xffffffff {
-                                None
-                            } else {
-                                dex.get_type_name(def.superclass_idx).map(|name| name.to_string())
-                            }
-                        })
-                    });
-                    match next {
-                        Some(name) if name != current => current = name,
-                        _ => break,
-                    }
-                }
-                found
-            };
-
-            if class_name.contains("TreeMap") || class_name.contains("ConcurrentSkipListMap") {
+            let meta = self.coll_class_meta(class_name);
+            coll.is_identity = meta & 1 != 0;
+            coll.weak_keys = meta & 2 != 0;
+            if meta & 4 != 0 {
                 coll.sorted = true;
                 if comparator != 0 {
                     coll.comparator = comparator;
                 }
             }
-
-            if class_name.contains("EnumMap") {
+            if meta & 8 != 0 {
                 coll.sorted = true;
                 coll.enum_keys = true;
             }
@@ -6091,14 +6116,14 @@ impl Vm {
                 coll.is_identity = true;
             }
 
-            if sorted_set || class_name.contains("TreeSet") || class_name.contains("ConcurrentSkipListSet") {
+            let meta = self.coll_class_meta(class_name);
+            if sorted_set || meta & 16 != 0 {
                 coll.sorted = true;
                 if comparator != 0 {
                     coll.comparator = comparator;
                 }
             }
-
-            if class_name.contains("EnumSet") {
+            if meta & 32 != 0 {
                 coll.sorted = true;
                 coll.enum_keys = true;
             }
@@ -7447,6 +7472,7 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
         self.mega_cache.clear();
         self.static_resolved_slots.clear();
         self.callback_cache.clear();
+        self.coll_meta_cache.clear();
 
         for slot in self.callback_slots.iter_mut() { *slot = None; }
         self.key_override_cache.clear();
