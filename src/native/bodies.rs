@@ -254,6 +254,11 @@ pub fn registered_body(clean_class: &str, method_name: &str, sig: Option<&str>, 
 
         ("java/util/BitSet", crate::vm::METHOD_GET) if sig == Some("(I)Z") => Some((false, super::util::bit_set_get)),
 
+        ("java/util/List", crate::vm::METHOD_FOR_EACH) | ("java/util/ArrayList", crate::vm::METHOD_FOR_EACH) | ("java/util/Set", crate::vm::METHOD_FOR_EACH) | ("java/util/Collection", crate::vm::METHOD_FOR_EACH) | ("java/util/AbstractCollection", crate::vm::METHOD_FOR_EACH) | ("java/util/AbstractList", crate::vm::METHOD_FOR_EACH) | ("java/util/AbstractSet", crate::vm::METHOD_FOR_EACH) | ("java/lang/Iterable", crate::vm::METHOD_FOR_EACH) | ("java/util/ArrayDeque", crate::vm::METHOD_FOR_EACH) | ("java/util/LinkedList", crate::vm::METHOD_FOR_EACH) | ("java/util/Deque", crate::vm::METHOD_FOR_EACH) | ("java/util/Queue", crate::vm::METHOD_FOR_EACH) if sig == Some("(Ljava/util/function/Consumer;)V") => Some((false, super::util::collection_for_each)),
+        ("java/util/List", "sort") | ("java/util/ArrayList", "sort") | ("java/util/AbstractList", "sort") | ("java/util/LinkedList", "sort") | ("java/util/Vector", "sort") if sig == Some("(Ljava/util/Comparator;)V") => Some((false, super::util::list_sort)),
+        ("java/util/function/Function$AndThen", "apply") if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::function_and_then_apply)),
+        ("java/util/function/Function$Identity", "apply") if sig == Some("(Ljava/lang/Object;)Ljava/lang/Object;") => Some((false, super::util::function_identity_apply)),
+
         ("java/util/Collections", "unmodifiableList") if sig == Some("(Ljava/util/List;)Ljava/util/List;") => Some((true, super::util::unmodifiable_list)),
 
         ("java/util/Collections$UnmodifiableList", crate::vm::METHOD_SIZE) if sig == Some("()I") => Some((false, super::util::unmodifiable_list_size)),

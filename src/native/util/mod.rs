@@ -12004,6 +12004,62 @@ pub(crate) fn collection_iterator(call: &mut crate::native::call::NativeCall) ->
 
 }
 
+pub(crate) fn collection_for_each(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+    let vm = &mut *call.vm;
+    let args = call.args;
+    let raw_id = args.first().copied().unwrap_or(0);
+    let consumer_id = args.get(1).copied().unwrap_or(0);
+    if consumer_id == 0 {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+
+    sync_collection_receiver(vm, raw_id);
+    let this_id = resolve_view_id(vm, raw_id);
+    if let Some(items) = vm.heap.coll_elems(this_id) {
+        let checkpoint = vm.pin_checkpoint();
+        for &item in &items {
+            vm.pin_root(item);
+        }
+        let mut result = Ok(());
+        for &item in &items {
+            if let Err(e) = invoke_instance_method(vm, consumer_id, crate::vm::METHOD_ACCEPT, &[item]) {
+                result = Err(e);
+                break;
+            }
+        }
+        vm.unpin_to(checkpoint);
+        return result.map(|()| None);
+    }
+
+    let iter_id = invoke_instance_method(vm, raw_id, crate::vm::METHOD_ITERATOR, &[])? as u32;
+    iterator_for_each(vm, iter_id, consumer_id).map(|()| None)
+}
+
+pub(crate) fn list_sort(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+    let vm = &mut *call.vm;
+    let args = call.args;
+    let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    let comp_id = args.get(1).copied().unwrap_or(0);
+    sort_list(vm, this_id, comp_id).map(|()| None)
+}
+
+pub(crate) fn function_and_then_apply(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+    let vm = &mut *call.vm;
+    let args = call.args;
+    let this_id = args.first().copied().unwrap_or(0);
+    let (first_id, after_id) = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => (fields.get(crate::vm::FIELD_FIRST).copied().unwrap_or(0), fields.get(crate::vm::FIELD_AFTER).copied().unwrap_or(0)),
+        _ => (0, 0),
+    };
+    let arg0 = args.get(1).copied().unwrap_or(0);
+    let mid = invoke_instance_method(vm, first_id, "apply", &[arg0])? as u32;
+    Ok(Some(invoke_instance_method(vm, after_id, "apply", &[mid])?))
+}
+
+pub(crate) fn function_identity_apply(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+    Ok(Some(call.args.get(1).copied().unwrap_or(0) as u64))
+}
+
 pub(crate) fn bit_set_get(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
