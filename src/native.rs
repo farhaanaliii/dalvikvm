@@ -462,6 +462,19 @@ pub(crate) fn receiver_proven_at_bake(vm: &Vm, clean_class: &str, receiver_id: u
 
 #[inline(always)]
 pub fn invoke_native_target<const PROFILING: bool>(vm: &mut Vm, target: &crate::vm::NativeTarget, args: &[u32]) -> Result<Option<u64>, String> {
+    if !PROFILING
+        && target.generation == vm.cache_tag
+        && (args.len() as u32 == target.expected_args || (target.allow_short_args && args.len() as u32 + 1 == target.expected_args))
+        && (target.is_static || target.receiver_class_id != 0)
+    {
+        let mut call = NativeCall::new(vm, &target.identity, args);
+        call.receiver_exact = target.receiver_exact;
+        return match (target.body)(&mut call) {
+            Some(res) => res,
+            None => native_fallthrough(vm, &target.identity, args),
+        };
+    }
+
     let route_started = PROFILING.then(std::time::Instant::now);
     let expected = target.expected_args as usize;
     let count_ok = args.len() == expected || (target.allow_short_args && args.len() + 1 == expected);
