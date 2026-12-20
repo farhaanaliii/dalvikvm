@@ -4128,7 +4128,19 @@ fn execute_target<const PROFILING: bool>(vm: &mut Vm, call: &TargetCall) -> Resu
                 vm.update_top_pc(call.frame.pc);
             }
             let mut args_buf = [0u32; 5];
-            match if PROFILING { crate::native::invoke_native_target::<true>(vm, target, call.args.as_slice(&mut args_buf)) } else { crate::native::invoke_native_proven(vm, target, call.args.as_slice(&mut args_buf)) } {
+            match if PROFILING {
+                crate::native::invoke_native_target::<true>(vm, target, call.args.as_slice(&mut args_buf))
+            } else if target.expected_args == u32::MAX {
+                crate::native::invoke_native(vm, target.class, target.method, target.shorty, target.sig, target.is_static, call.args.as_slice(&mut args_buf))
+            } else {
+                let args = call.args.as_slice(&mut args_buf);
+                let mut native_call = crate::native::NativeCall::new(vm, target.identity, args);
+                native_call.set_receiver_exact(target.receiver_exact);
+                match (target.body)(&mut native_call) {
+                    Err(e) if e == crate::native::UNIMPLEMENTED => crate::native::native_fallthrough(vm, target.identity, args),
+                    res => res,
+                }
+            } {
                 Ok(res) => {
                     if let Some(val) = res {
                         vm.return_val = val;
@@ -4237,7 +4249,19 @@ fn dispatch_hit<const PROFILING: bool>(vm: &mut Vm, dex: &DexFile, caller_pre: &
             }
 
             let mut args_buf = [0u32; 5];
-            match if PROFILING { crate::native::invoke_native_target::<true>(vm, target, args.as_slice(&mut args_buf)) } else { crate::native::invoke_native_proven(vm, target, args.as_slice(&mut args_buf)) } {
+            match if PROFILING {
+                crate::native::invoke_native_target::<true>(vm, target, args.as_slice(&mut args_buf))
+            } else if target.expected_args == u32::MAX {
+                crate::native::invoke_native(vm, target.class, target.method, target.shorty, target.sig, target.is_static, args.as_slice(&mut args_buf))
+            } else {
+                let args = args.as_slice(&mut args_buf);
+                let mut native_call = crate::native::NativeCall::new(vm, target.identity, args);
+                native_call.set_receiver_exact(target.receiver_exact);
+                match (target.body)(&mut native_call) {
+                    Err(e) if e == crate::native::UNIMPLEMENTED => crate::native::native_fallthrough(vm, target.identity, args),
+                    res => res,
+                }
+            } {
                 Ok(res) => {
                     if let Some(val) = res {
                         vm.return_val = val;

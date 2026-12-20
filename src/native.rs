@@ -571,7 +571,7 @@ fn invoke_native_body<const PROFILING: bool>(
 }
 
 #[cold]
-fn native_fallthrough(
+pub(crate) fn native_fallthrough(
     vm: &mut Vm,
     identity: &NativeIdentity,
     args: &[u32],
