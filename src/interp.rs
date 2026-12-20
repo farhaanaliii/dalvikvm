@@ -4042,7 +4042,7 @@ fn bake_native_expected(vm: &Vm, nat_class: &str, method: &str, shorty: &str, si
         body,
         proof: (if expected_args == u32::MAX { crate::vm::PROOF_UNPROVEN } else { expected_args })
             | if exact_body { crate::vm::PROOF_EXACT_BODY } else { 0 }
-            | if (exact_body && (is_static || (method == "<init>" && clean != "java/lang/Object"))) || (receiver_class_id != 0 && receiver_class_id == crate::vm::intern_class_id(&format!("L{};", clean))) { crate::vm::PROOF_NO_DEX_CHECK } else { 0 }
+            | if receiver_class_id != 0 && receiver_class_id == crate::vm::intern_class_id(&format!("L{};", clean)) { crate::vm::PROOF_RECEIVER_EXACT } else { 0 }
             | if allow_short_args { crate::vm::PROOF_ALLOW_SHORT_ARGS } else { 0 },
         receiver_class_id,
         receiver_ok: std::sync::atomic::AtomicU64::new(0),
@@ -4135,7 +4135,7 @@ fn execute_target<const PROFILING: bool>(vm: &mut Vm, call: &TargetCall) -> Resu
                 crate::native::invoke_native(vm, target.class, target.method, target.shorty, target.sig, target.is_static, call.args.as_slice(&mut args_buf))
             } else {
                 let args = call.args.as_slice(&mut args_buf);
-                match (target.body)(vm, target.identity, args, (proof as u64 & crate::vm::PROOF_NO_DEX_CHECK as u64) << 15) {
+                match (target.body)(vm, target.identity, args, (proof as u64 & crate::vm::PROOF_RECEIVER_EXACT as u64) << 15) {
                     Err(e) if proof & crate::vm::PROOF_EXACT_BODY == 0 && e == crate::native::UNIMPLEMENTED => crate::native::native_fallthrough(vm, target.identity, args),
                     res => res,
                 }

@@ -3981,11 +3981,11 @@ impl InlineTarget {
         match self {
             InlineTarget::Dex(t) => (TARGET_DEX, t as *const DexTarget as usize),
             // NativeTarget is 8-aligned, so the low payload bits
-            // carry the hit proof: exact body, no-dex-check and
+            // carry the hit proof: exact body, receiver exact and
             // unproven. A hit reads them without loading proof.
             InlineTarget::Native(b) => (TARGET_NATIVE, b as *const NativeTarget as usize
                 | if b.exact_body() { 1 } else { 0 }
-                | if b.no_dex_check() { 2 } else { 0 }
+                | if b.receiver_exact() { 2 } else { 0 }
                 | if b.expected_args() == u32::MAX { 4 } else { 0 }),
         }
     }
@@ -4003,7 +4003,7 @@ pub struct NativeTarget {
     // loads it once: expected arg count in the low half (0xffff
     // when the reference did not prevalidate, and such calls always
     // take full validation with its exact errors), then exact-body,
-    // no-dex-check and allow-short-args bits. The identity
+    // receiver-exact and allow-short-args bits. The identity
     // generation is the resolving Vm cache_tag (unique per Vm,
     // advanced by add_dex), so a proof is never reused under a
     // different dex set.
@@ -4018,7 +4018,7 @@ pub struct NativeTarget {
 
 pub const PROOF_UNPROVEN: u32 = 0xffff;
 pub const PROOF_EXACT_BODY: u32 = 1 << 16;
-pub const PROOF_NO_DEX_CHECK: u32 = 1 << 17;
+pub const PROOF_RECEIVER_EXACT: u32 = 1 << 17;
 pub const PROOF_ALLOW_SHORT_ARGS: u32 = 1 << 18;
 
 impl NativeTarget {
@@ -4034,8 +4034,8 @@ impl NativeTarget {
     }
 
     #[inline(always)]
-    pub fn no_dex_check(&self) -> bool {
-        self.proof & PROOF_NO_DEX_CHECK != 0
+    pub fn receiver_exact(&self) -> bool {
+        self.proof & PROOF_RECEIVER_EXACT != 0
     }
 
     #[inline(always)]

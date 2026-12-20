@@ -53,16 +53,10 @@ pub struct NativeCall<'a, 'b> {
     pub identity: &'b NativeIdentity<'b>,
     pub args: &'b [u32],
     // Packed per-call state: view target id in the low half, and
-    // the no-dex-check proof bit above it. The proof means the body
-    // may skip dex-receiver and wrapper checks. It is baked only
-    // for: static exact bodies (no receiver), constructor exact
-    // bodies whose receiver check is meaningless, exact-instance
-    // bodies with a pinned receiver of exactly the declaring
-    // class, and receiver-dispatch bodies resolved that way. It
-    // is never derived from a concrete native receiver alone: a
-    // dex subclass can still override. Object.<init> carries no
-    // exact-receiver claim, and getClass keeps its null check and
-    // runtime-class read regardless of proof.
+    // the receiver-exact proof bit above it. Receiver exact means
+    // the receiver class is exactly the declaring class, proven by
+    // the resolved target; bodies use it to skip dex-receiver and
+    // wrapper checks that only a subclass or view receiver can need.
     pub state: u64,
 }
 
@@ -102,12 +96,12 @@ impl<'a, 'b> NativeCall<'a, 'b> {
     }
 
     #[inline(always)]
-    pub fn no_dex_check(&self) -> bool {
+    pub fn receiver_exact(&self) -> bool {
         self.state >> 32 & 1 != 0
     }
 
     #[inline(always)]
-    pub fn set_no_dex_check(&mut self, exact: bool) {
+    pub fn set_receiver_exact(&mut self, exact: bool) {
         if exact {
             self.state |= 1 << 32;
         }
