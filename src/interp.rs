@@ -4949,6 +4949,10 @@ fn hierarchy_reaches_object(vm: &Vm, actual: &str) -> bool {
 }
 
 pub(crate) fn is_type_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
+    if actual.as_ptr() == target.as_ptr() && actual.len() == target.len() {
+        return true;
+    }
+
     if actual == target {
         return true;
     }
@@ -4956,15 +4960,16 @@ pub(crate) fn is_type_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
     let key_hash = {
         fn sample(s: &str) -> u64 {
             let bytes = s.as_bytes();
-            let mut buf = [0u8; 8];
-            let head = bytes.len().min(8);
-            buf[..head].copy_from_slice(&bytes[..head]);
-            let mut word = u64::from_le_bytes(buf);
-            if bytes.len() > 8 {
-                buf.copy_from_slice(&bytes[bytes.len() - 8..]);
-                word ^= u64::from_le_bytes(buf).rotate_left(23);
+            if bytes.len() >= 8 {
+                // SAFETY: len >= 8, so the head word and the tail word ending at len are both inside the slice.
+                let head = unsafe { u64::from_le(bytes.as_ptr().cast::<u64>().read_unaligned()) };
+                let tail = unsafe { u64::from_le(bytes.as_ptr().add(bytes.len() - 8).cast::<u64>().read_unaligned()) };
+                return (head ^ tail.rotate_left(23)) ^ (bytes.len() as u64).wrapping_mul(0x9e3779b97f4a7c15);
             }
-            word ^ (bytes.len() as u64).wrapping_mul(0x9e3779b97f4a7c15)
+
+            let mut buf = [0u8; 8];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            u64::from_le_bytes(buf) ^ (bytes.len() as u64).wrapping_mul(0x9e3779b97f4a7c15)
         }
 
         (sample(actual) ^ sample(target).rotate_left(31)).wrapping_mul(0xbf58476d1ce4e5b9)
