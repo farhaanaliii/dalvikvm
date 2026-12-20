@@ -65,13 +65,15 @@ Verify and sign Android application packages using pure Rust cryptography (RSA, 
 dalvikvm -cp apksigner.dex com.android.apksigner.ApkSignerTool sign --key debug.pk8 --cert debug.x509.pem app.apk
 ```
 
-### 4. Eclipse Java Compiler, dex form (`ecj.dex`)
-Compile Java source code directly into class files on headless environments with a dex-packaged ECJ build, the same dex form as D8, R8, and apksigner above. ECJ also reads its parser tables and message bundles as classpath resources, so its resources directory goes on the classpath next to `ecj.dex` (a bare `ecj.dex` without resources fails honestly):
+### 4. Eclipse Java Compiler (dex form)
+Compile Java source code directly into class files on headless environments. The `ecj.jar` below is not the normal ECJ jar: it is ECJ dexed and packaged as a jar containing `classes.dex`, the same trick Android toolchains use so tools can run under `dalvikvm` in Termux. D8 and apksigner are packaged the same way in some toolchains. The dex inside is what runs:
 
 ```bash
-dalvikvm -cp ecj.dex:ecj-resources org.eclipse.jdt.internal.compiler.batch.Main -version
-dalvikvm -cp ecj.dex:ecj-resources org.eclipse.jdt.internal.compiler.batch.Main -1.8 -cp android.jar -d build/ src/
+dalvikvm -cp ecj.jar org.eclipse.jdt.internal.compiler.batch.Main -version
+dalvikvm -cp ecj.jar org.eclipse.jdt.internal.compiler.batch.Main -1.8 -cp android.jar -d build/ src/
 ```
+
+Why a jar here, when D8 and R8 above are bare dex? A jar is a zip container, and this one carries two things together: `classes.dex`, the code dalvikvm runs, and ECJ's parser tables and message bundles, which ECJ reads as classpath resources at runtime. Resource lookup finds them inside the same jar, so one file is enough. A bare `.dex` is code only, resources are stripped out during dexing, so a bare `ecj.dex` needs its resources directory next to it on the classpath or it fails. D8 and R8 need no such thing: their main path reads no classpath resources, so bare `d8.dex` and `r8.dex` are the normal form. A normal JVM `.jar` of `.class` files will not run; a jar or apk only works when it contains `classes.dex`, because the dex inside is what runs.
 
 ## Architecture
 
@@ -140,14 +142,14 @@ Execute the `main` entry point from a `.dex` file:
 dalvikvm -cp classes.dex com.example.Main
 ```
 
-An `.apk` works too, but only because of the dex inside it. Tools such as ECJ, D8, R8, and apksigner run in dex form (`ecj.dex`, `d8.dex`, `r8.dex`, `apksigner.dex`). A normal Java `.jar` of JVM `.class` files will not run:
+An `.apk` works too, but only because of the dex inside it. Tools such as D8, R8, and apksigner run in dex form (`d8.dex`, `r8.dex`, `apksigner.dex`), and ECJ runs from `ecj.jar`, a jar container holding `classes.dex` plus the parser and message resources ECJ reads from the classpath. A normal Java `.jar` of JVM `.class` files will not run:
 
 ```bash
 # Executing classes.dex directly out of an APK
 dalvikvm -cp app.apk com.example.Main arg1 arg2
 
-# ECJ in dex form, with its resources directory
-dalvikvm -cp ecj.dex:ecj-resources org.eclipse.jdt.internal.compiler.batch.Main -version
+# ECJ from its jar container: classes.dex plus resources in one file
+dalvikvm -cp ecj.jar org.eclipse.jdt.internal.compiler.batch.Main -version
 ```
 
 Pass system properties directly to the runtime:
