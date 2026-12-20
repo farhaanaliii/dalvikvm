@@ -4135,8 +4135,8 @@ fn execute_target<const PROFILING: bool>(vm: &mut Vm, call: &TargetCall) -> Resu
                 crate::native::invoke_native(vm, target.class, target.method, target.shorty, target.sig, target.is_static, call.args.as_slice(&mut args_buf))
             } else {
                 let args = call.args.as_slice(&mut args_buf);
-                let native_call = crate::native::NativeCall::with_state(vm, target.identity, args, (proof as u64 & crate::vm::PROOF_RECEIVER_EXACT as u64) << 15);
-                match (target.body)(native_call) {
+                let mut native_call = crate::native::NativeCall::with_state(vm, target.identity, args, (proof as u64 & crate::vm::PROOF_RECEIVER_EXACT as u64) << 15);
+                match (target.body)(&mut native_call) {
                     Err(e) if proof & crate::vm::PROOF_EXACT_BODY == 0 && e == crate::native::UNIMPLEMENTED => crate::native::native_fallthrough(vm, target.identity, args),
                     res => res,
                 }
@@ -4256,8 +4256,8 @@ fn dispatch_hit<const PROFILING: bool>(vm: &mut Vm, dex: &DexFile, caller_pre: &
                 crate::native::invoke_native(vm, target.class, target.method, target.shorty, target.sig, target.is_static, args.as_slice(&mut args_buf))
             } else {
                 let args = args.as_slice(&mut args_buf);
-                let native_call = crate::native::NativeCall::with_state(vm, target.identity, args, (proof as u64 & crate::vm::PROOF_RECEIVER_EXACT as u64) << 15);
-                match (target.body)(native_call) {
+                let mut native_call = crate::native::NativeCall::with_state(vm, target.identity, args, (proof as u64 & crate::vm::PROOF_RECEIVER_EXACT as u64) << 15);
+                match (target.body)(&mut native_call) {
                     Err(e) if proof & crate::vm::PROOF_EXACT_BODY == 0 && e == crate::native::UNIMPLEMENTED => crate::native::native_fallthrough(vm, target.identity, args),
                     res => res,
                 }

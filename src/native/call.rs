@@ -2,7 +2,7 @@ use crate::vm::Vm;
 
 use super::common;
 
-pub type NativeBodyFn = for<'a, 'b> fn(NativeCall<'a, 'b>) -> Result<Option<u64>, String>;
+pub type NativeBodyFn = for<'a, 'b> fn(&mut NativeCall<'a, 'b>) -> Result<Option<u64>, String>;
 
 // Package bodies return this sentinel when no arm implements the
 // identity; invocation then runs the shared fallthrough defaults.
@@ -87,16 +87,6 @@ impl<'a, 'b> NativeCall<'a, 'b> {
             identity,
             args,
             state,
-        }
-    }
-
-    #[inline(always)]
-    pub fn reborrow(&mut self) -> NativeCall<'_, 'b> {
-        NativeCall {
-            vm: &mut *self.vm,
-            identity: self.identity,
-            args: self.args,
-            state: self.state,
         }
     }
 

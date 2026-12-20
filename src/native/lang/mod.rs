@@ -219,7 +219,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
     }
 
     match (clean, ctx.method) {
-        ("java/lang/Object", "<init>") | ("java/lang/Object", "<clinit>") => Some(object_init(ctx.reborrow())),
+        ("java/lang/Object", "<init>") | ("java/lang/Object", "<clinit>") => Some(object_init(ctx)),
 
         ("java/lang/Package", "getName") => {
             let this_id = ctx.arg(0);
@@ -247,7 +247,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(ctx.ok_val(id as u64))
         }
 
-        ("java/lang/Object", crate::vm::METHOD_HASH_CODE) => Some(object_hash_code(ctx.reborrow())),
+        ("java/lang/Object", crate::vm::METHOD_HASH_CODE) => Some(object_hash_code(ctx)),
 
         ("java/lang/Object", crate::vm::METHOD_EQUALS) | ("java/lang/Class", crate::vm::METHOD_EQUALS) => {
             let a = ctx.arg(0);
@@ -256,7 +256,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(ctx.ok_bool(a == b))
         }
 
-        ("java/lang/Object", "getClass") => Some(object_get_class(ctx.reborrow())),
+        ("java/lang/Object", "getClass") => Some(object_get_class(ctx)),
 
         ("java/lang/Object", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.arg(0);
@@ -1712,11 +1712,11 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(ctx.ok_void())
         }
 
-        ("java/lang/Enum", "ordinal") | ("javax/lang/model/SourceVersion", "ordinal") => Some(enum_ordinal(ctx.reborrow())),
+        ("java/lang/Enum", "ordinal") | ("javax/lang/model/SourceVersion", "ordinal") => Some(enum_ordinal(ctx)),
 
-        ("java/lang/Enum", "name") | ("java/lang/Enum", crate::vm::METHOD_TO_STRING) | ("javax/lang/model/SourceVersion", "name") | ("javax/lang/model/SourceVersion", crate::vm::METHOD_TO_STRING) => Some(enum_name(ctx.reborrow())),
+        ("java/lang/Enum", "name") | ("java/lang/Enum", crate::vm::METHOD_TO_STRING) | ("javax/lang/model/SourceVersion", "name") | ("javax/lang/model/SourceVersion", crate::vm::METHOD_TO_STRING) => Some(enum_name(ctx)),
 
-        ("java/lang/Enum", crate::vm::METHOD_COMPARE_TO) | ("javax/lang/model/SourceVersion", crate::vm::METHOD_COMPARE_TO) => Some(enum_compare_to(ctx.reborrow())),
+        ("java/lang/Enum", crate::vm::METHOD_COMPARE_TO) | ("javax/lang/model/SourceVersion", crate::vm::METHOD_COMPARE_TO) => Some(enum_compare_to(ctx)),
 
         ("java/lang/Enum", crate::vm::METHOD_VALUE_OF) => {
             let class_id = ctx.arg(0);
@@ -1776,11 +1776,11 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(ctx.ok_val(val))
         }
 
-        ("java/lang/System", "currentTimeMillis") => Some(system_current_time_millis(ctx.reborrow())),
+        ("java/lang/System", "currentTimeMillis") => Some(system_current_time_millis(ctx)),
 
-        ("java/lang/System", "nanoTime") => Some(system_nano_time(ctx.reborrow())),
+        ("java/lang/System", "nanoTime") => Some(system_nano_time(ctx)),
 
-        ("java/lang/System", "identityHashCode") => Some(system_identity_hash_code(ctx.reborrow())),
+        ("java/lang/System", "identityHashCode") => Some(system_identity_hash_code(ctx)),
 
         ("java/lang/System", "lineSeparator") => {
             let sep = ctx.vm.properties["line.separator"].clone();
@@ -1834,7 +1834,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
         ("java/lang/Runtime", "exit") | ("java/lang/Runtime", "halt") => guest_exit(ctx, ctx.arg_i32(1)),
 
-        ("java/lang/System", "arraycopy") => Some(system_arraycopy(ctx.reborrow())),
+        ("java/lang/System", "arraycopy") => Some(system_arraycopy(ctx)),
 
         ("java/lang/System", "getenv") => {
             if ctx.args.len() > 1 {
@@ -2296,31 +2296,31 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         }
 
         ("java/lang/Math", "min") | ("java/lang/StrictMath", "min") => {
-            if ctx.shorty.starts_with("III") { Some(math_min_int(ctx.reborrow())) }
-            else if ctx.shorty.starts_with("FFF") { Some(math_min_float(ctx.reborrow())) }
-            else if ctx.shorty.starts_with("DDD") { Some(math_min_double(ctx.reborrow())) }
-            else { Some(math_min_long(ctx.reborrow())) }
+            if ctx.shorty.starts_with("III") { Some(math_min_int(ctx)) }
+            else if ctx.shorty.starts_with("FFF") { Some(math_min_float(ctx)) }
+            else if ctx.shorty.starts_with("DDD") { Some(math_min_double(ctx)) }
+            else { Some(math_min_long(ctx)) }
         }
 
         ("java/lang/Math", "max") | ("java/lang/StrictMath", "max") => {
-            if ctx.shorty.starts_with("III") { Some(math_max_int(ctx.reborrow())) }
-            else if ctx.shorty.starts_with("FFF") { Some(math_max_float(ctx.reborrow())) }
-            else if ctx.shorty.starts_with("DDD") { Some(math_max_double(ctx.reborrow())) }
-            else { Some(math_max_long(ctx.reborrow())) }
+            if ctx.shorty.starts_with("III") { Some(math_max_int(ctx)) }
+            else if ctx.shorty.starts_with("FFF") { Some(math_max_float(ctx)) }
+            else if ctx.shorty.starts_with("DDD") { Some(math_max_double(ctx)) }
+            else { Some(math_max_long(ctx)) }
         }
 
         ("java/lang/Math", "abs") | ("java/lang/StrictMath", "abs") => {
-            if ctx.shorty.starts_with("II") { Some(math_abs_int(ctx.reborrow())) }
-            else if ctx.shorty.starts_with("FF") { Some(math_abs_float(ctx.reborrow())) }
-            else if ctx.shorty.starts_with("DD") { Some(math_abs_double(ctx.reborrow())) }
-            else { Some(math_abs_long(ctx.reborrow())) }
+            if ctx.shorty.starts_with("II") { Some(math_abs_int(ctx)) }
+            else if ctx.shorty.starts_with("FF") { Some(math_abs_float(ctx)) }
+            else if ctx.shorty.starts_with("DD") { Some(math_abs_double(ctx)) }
+            else { Some(math_abs_long(ctx)) }
         }
 
-        ("java/lang/Math", "sqrt") => Some(math_sqrt(ctx.reborrow())),
+        ("java/lang/Math", "sqrt") => Some(math_sqrt(ctx)),
 
-        ("java/lang/Math", "ceil") => Some(math_ceil(ctx.reborrow())),
+        ("java/lang/Math", "ceil") => Some(math_ceil(ctx)),
 
-        ("java/lang/Math", "floor") | ("java/lang/StrictMath", "floor") => Some(math_floor(ctx.reborrow())),
+        ("java/lang/Math", "floor") | ("java/lang/StrictMath", "floor") => Some(math_floor(ctx)),
 
         ("java/lang/Math", "pow") | ("java/lang/StrictMath", "pow") => {
             let a = f64::from_bits(ctx.arg_u64(0));
@@ -2330,8 +2330,8 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         }
 
         ("java/lang/Math", "round") | ("java/lang/StrictMath", "round") => {
-            if ctx.shorty.starts_with("IF") || ctx.args.len() == 1 { Some(math_round_float(ctx.reborrow())) }
-            else { Some(math_round_double(ctx.reborrow())) }
+            if ctx.shorty.starts_with("IF") || ctx.args.len() == 1 { Some(math_round_float(ctx)) }
+            else { Some(math_round_double(ctx)) }
         }
 
         ("java/lang/Math", "sin") | ("java/lang/StrictMath", "sin") => {
@@ -2803,7 +2803,7 @@ fn class_assignable(vm: &Vm, from: &str, to: &str) -> bool {
 // Direct-dispatch bodies: the generic arm and the direct table
 // both call these, so there is one implementation per method.
 
-pub(crate) fn object_equals(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn object_equals(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     let a = args.first().copied().unwrap_or(0);
@@ -2817,21 +2817,21 @@ pub(crate) fn object_equals(call: crate::native::call::NativeCall) -> Result<Opt
 
 }
 
-pub(crate) fn object_hash_code(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn object_hash_code(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     Ok(Some(args.first().copied().unwrap_or(0) as u64))
 
 }
 
-pub(crate) fn object_init(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn object_init(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let _args = call.args;
     Ok(None)
 
 }
 
-pub(crate) fn object_get_class(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn object_get_class(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -2857,7 +2857,7 @@ pub(crate) fn object_get_class(call: crate::native::call::NativeCall) -> Result<
 
 }
 
-pub(crate) fn math_min_int(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn math_min_int(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     let a = args.first().copied().unwrap_or(0) as i32;
@@ -2867,7 +2867,7 @@ pub(crate) fn math_min_int(call: crate::native::call::NativeCall) -> Result<Opti
 
 }
 
-pub(crate) fn math_max_int(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn math_max_int(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     let a = args.first().copied().unwrap_or(0) as i32;
@@ -2877,7 +2877,7 @@ pub(crate) fn math_max_int(call: crate::native::call::NativeCall) -> Result<Opti
 
 }
 
-pub(crate) fn math_abs_int(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn math_abs_int(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     let a = args.first().copied().unwrap_or(0) as i32;
@@ -2940,28 +2940,28 @@ pub(crate) fn java_max_f32(a: f32, b: f32) -> f32 {
     if a > b { a } else { b }
 }
 
-pub(crate) fn math_min_long(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn math_min_long(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     Ok(Some(arg_i64(args, 0).min(arg_i64(args, 2)) as u64))
 
 }
 
-pub(crate) fn math_max_long(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn math_max_long(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     Ok(Some(arg_i64(args, 0).max(arg_i64(args, 2)) as u64))
 
 }
 
-pub(crate) fn math_abs_long(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn math_abs_long(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     Ok(Some(arg_i64(args, 0).wrapping_abs() as u64))
 
 }
 
-pub(crate) fn math_min_float(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn math_min_float(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     let a = f32::from_bits(args.first().copied().unwrap_or(0));
@@ -2971,7 +2971,7 @@ pub(crate) fn math_min_float(call: crate::native::call::NativeCall) -> Result<Op
 
 }
 
-pub(crate) fn math_max_float(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn math_max_float(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     let a = f32::from_bits(args.first().copied().unwrap_or(0));
@@ -2981,7 +2981,7 @@ pub(crate) fn math_max_float(call: crate::native::call::NativeCall) -> Result<Op
 
 }
 
-pub(crate) fn math_abs_float(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn math_abs_float(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     let a = f32::from_bits(args.first().copied().unwrap_or(0));
@@ -2989,49 +2989,49 @@ pub(crate) fn math_abs_float(call: crate::native::call::NativeCall) -> Result<Op
 
 }
 
-pub(crate) fn math_min_double(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn math_min_double(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     Ok(Some(java_min_f64(arg_f64(args, 0), arg_f64(args, 2)).to_bits()))
 
 }
 
-pub(crate) fn math_max_double(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn math_max_double(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     Ok(Some(java_max_f64(arg_f64(args, 0), arg_f64(args, 2)).to_bits()))
 
 }
 
-pub(crate) fn math_abs_double(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn math_abs_double(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     Ok(Some(arg_f64(args, 0).abs().to_bits()))
 
 }
 
-pub(crate) fn math_sqrt(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn math_sqrt(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     Ok(Some(arg_f64(args, 0).sqrt().to_bits()))
 
 }
 
-pub(crate) fn math_ceil(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn math_ceil(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     Ok(Some(arg_f64(args, 0).ceil().to_bits()))
 
 }
 
-pub(crate) fn math_floor(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn math_floor(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     Ok(Some(arg_f64(args, 0).floor().to_bits()))
 
 }
 
-pub(crate) fn math_round_float(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn math_round_float(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     let a = f32::from_bits(args.first().copied().unwrap_or(0));
@@ -3041,7 +3041,7 @@ pub(crate) fn math_round_float(call: crate::native::call::NativeCall) -> Result<
 
 }
 
-pub(crate) fn math_round_double(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn math_round_double(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     let a = arg_f64(args, 0);
@@ -3051,14 +3051,14 @@ pub(crate) fn math_round_double(call: crate::native::call::NativeCall) -> Result
 
 }
 
-pub(crate) fn system_identity_hash_code(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn system_identity_hash_code(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let args = call.args;
     Ok(Some(args.first().copied().unwrap_or(0) as u64))
 
 }
 
-pub(crate) fn system_current_time_millis(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn system_current_time_millis(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let _args = call.args;
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
@@ -3066,7 +3066,7 @@ pub(crate) fn system_current_time_millis(call: crate::native::call::NativeCall) 
 
 }
 
-pub(crate) fn system_nano_time(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn system_nano_time(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let _vm = &mut *call.vm;
         let _args = call.args;
     let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
@@ -3074,7 +3074,7 @@ pub(crate) fn system_nano_time(call: crate::native::call::NativeCall) -> Result<
 
 }
 
-pub(crate) fn system_arraycopy(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn system_arraycopy(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let src_id = args.first().copied().unwrap_or(0);
@@ -3088,7 +3088,7 @@ pub(crate) fn system_arraycopy(call: crate::native::call::NativeCall) -> Result<
 
 }
 
-pub(crate) fn enum_compare_to(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn enum_compare_to(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let a_id = args.first().copied().unwrap_or(0);
@@ -3107,7 +3107,7 @@ pub(crate) fn enum_compare_to(call: crate::native::call::NativeCall) -> Result<O
 
 }
 
-pub(crate) fn enum_name(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn enum_name(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);
@@ -3120,7 +3120,7 @@ pub(crate) fn enum_name(call: crate::native::call::NativeCall) -> Result<Option<
 
 }
 
-pub(crate) fn enum_ordinal(call: crate::native::call::NativeCall) -> Result<Option<u64>, String> {
+pub(crate) fn enum_ordinal(call: &mut crate::native::call::NativeCall) -> Result<Option<u64>, String> {
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = args.first().copied().unwrap_or(0);

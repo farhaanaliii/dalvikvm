@@ -2883,8 +2883,8 @@ fn test_native_dispatch_receiver_spoofing() {
 
     let put_body = dalvikvm::native::bodies::registered_body("java/util/HashMap", "put", Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"), Some(false)).unwrap();
     let put_sig = Some("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;");
-    assert!(put_body(dalvikvm::native::NativeCall::new(&mut vm, &dalvikvm::native::NativeIdentity::new("java/util/HashMap", "put", "", put_sig, false), &[fake, key, value])).is_err());
-    assert!(put_body(dalvikvm::native::NativeCall::new(&mut vm, &dalvikvm::native::NativeIdentity::new("java/util/HashMap", "put", "", put_sig, false), &[linked, key, value])).is_ok());
+    assert!(put_body(&mut dalvikvm::native::NativeCall::new(&mut vm, &dalvikvm::native::NativeIdentity::new("java/util/HashMap", "put", "", put_sig, false), &[fake, key, value])).is_err());
+    assert!(put_body(&mut dalvikvm::native::NativeCall::new(&mut vm, &dalvikvm::native::NativeIdentity::new("java/util/HashMap", "put", "", put_sig, false), &[linked, key, value])).is_ok());
     assert!(dalvikvm::native::bodies::registered_body("java/lang/String", "length", Some("(I)I"), Some(false)).is_none());
     assert!(dalvikvm::native::bodies::registered_body("java/lang/String", "length", Some("()I"), Some(false)).is_some());
 }
