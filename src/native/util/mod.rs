@@ -7019,88 +7019,29 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
             let from = from_i32 as usize;
             let to = to_i32 as usize;
-            if let Some(DalvikObject::Array { element_type, data }) = ctx.vm.heap.get(arr_id).cloned()
-            {
+            fn ranged<T: Copy>(values: &[T], from: usize, len: usize, zero: T) -> Vec<T> {
+                let mut out = vec![zero; len];
+                let take = values.len().saturating_sub(from).min(len);
+                out[..take].copy_from_slice(&values[from..from + take]);
+                out
+            }
+
+            if let Some(DalvikObject::Array { element_type, data }) = ctx.vm.heap.get(arr_id) {
+                let elem_type = *element_type;
                 let len = to.saturating_sub(from);
                 let new_data = match data {
-                    ArrayData::Byte(v) => {
-                        let mut nv = vec![0i8; len];
-                        for i in 0..len {
-                            if from + i < v.len() { nv[i] = v[from + i]; }
-                        }
-
-                        ArrayData::Byte(nv)
-                    }
-                    ArrayData::Char(v) => {
-                        let mut nv = vec![0u16; len];
-                        for i in 0..len {
-                            if from + i < v.len() { nv[i] = v[from + i]; }
-                        }
-
-                        ArrayData::Char(nv)
-                    }
-                    ArrayData::Short(v) => {
-                        let mut nv = vec![0i16; len];
-                        for i in 0..len {
-                            if from + i < v.len() { nv[i] = v[from + i]; }
-                        }
-
-                        ArrayData::Short(nv)
-                    }
-                    ArrayData::Int(v) => {
-                        let mut nv = vec![0i32; len];
-                        for i in 0..len {
-                            if from + i < v.len() { nv[i] = v[from + i]; }
-                        }
-
-                        ArrayData::Int(nv)
-                    }
-                    ArrayData::Long(v) => {
-                        let mut nv = vec![0i64; len];
-                        for i in 0..len {
-                            if from + i < v.len() { nv[i] = v[from + i]; }
-                        }
-
-                        ArrayData::Long(nv)
-                    }
-                    ArrayData::Float(v) => {
-                        let mut nv = vec![0.0f32; len];
-                        for i in 0..len {
-                            if from + i < v.len() { nv[i] = v[from + i]; }
-                        }
-
-                        ArrayData::Float(nv)
-                    }
-                    ArrayData::Double(v) => {
-                        let mut nv = vec![0.0f64; len];
-                        for i in 0..len {
-                            if from + i < v.len() { nv[i] = v[from + i]; }
-                        }
-
-                        ArrayData::Double(nv)
-                    }
-                    ArrayData::Boolean(v) => {
-                        let mut nv = vec![0u8; len];
-                        for i in 0..len {
-                            if from + i < v.len() { nv[i] = v[from + i]; }
-                        }
-
-                        ArrayData::Boolean(nv)
-                    }
-                    ArrayData::Object(v) => {
-                        let mut nv = vec![0u32; len];
-                        for i in 0..len {
-                            if from + i < v.len() { nv[i] = v[from + i]; }
-                        }
-
-                        ArrayData::Object(nv)
-                    }
+                    ArrayData::Byte(v) => ArrayData::Byte(ranged(v, from, len, 0)),
+                    ArrayData::Char(v) => ArrayData::Char(ranged(v, from, len, 0)),
+                    ArrayData::Short(v) => ArrayData::Short(ranged(v, from, len, 0)),
+                    ArrayData::Int(v) => ArrayData::Int(ranged(v, from, len, 0)),
+                    ArrayData::Long(v) => ArrayData::Long(ranged(v, from, len, 0)),
+                    ArrayData::Float(v) => ArrayData::Float(ranged(v, from, len, 0.0)),
+                    ArrayData::Double(v) => ArrayData::Double(ranged(v, from, len, 0.0)),
+                    ArrayData::Boolean(v) => ArrayData::Boolean(ranged(v, from, len, 0)),
+                    ArrayData::Object(v) => ArrayData::Object(ranged(v, from, len, 0)),
                 };
 
-                let id = ctx
-                    .vm
-                    .heap
-                    .alloc(DalvikObject::Array { element_type, data: new_data });
+                let id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: elem_type, data: new_data });
                 return Some(Ok(Some(id as u64)));
             }
 
@@ -12428,6 +12369,13 @@ pub(crate) fn map_init<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::n
 }
 
 pub(crate) fn arrays_copy_of<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+    fn resized<T: Copy>(values: &[T], new_len: usize, zero: T) -> Vec<T> {
+        let mut out = vec![zero; new_len];
+        let take = values.len().min(new_len);
+        out[..take].copy_from_slice(&values[..take]);
+        out
+    }
+
     let src_id = args.first().copied().unwrap_or(0);
     let new_len_i32 = args.get(1).copied().unwrap_or(0) as i32;
     if new_len_i32 < 0 {
@@ -12443,51 +12391,15 @@ pub(crate) fn arrays_copy_of<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b c
         Some(DalvikObject::Array { element_type, data }) => {
             let elem_type = *element_type;
             let new_data = match data {
-                ArrayData::Byte(v) => {
-                    let mut n = v.clone();
-                    n.resize(new_len, 0);
-                    ArrayData::Byte(n)
-                }
-                ArrayData::Char(v) => {
-                    let mut n = v.clone();
-                    n.resize(new_len, 0);
-                    ArrayData::Char(n)
-                }
-                ArrayData::Short(v) => {
-                    let mut n = v.clone();
-                    n.resize(new_len, 0);
-                    ArrayData::Short(n)
-                }
-                ArrayData::Int(v) => {
-                    let mut n = v.clone();
-                    n.resize(new_len, 0);
-                    ArrayData::Int(n)
-                }
-                ArrayData::Long(v) => {
-                    let mut n = v.clone();
-                    n.resize(new_len, 0);
-                    ArrayData::Long(n)
-                }
-                ArrayData::Float(v) => {
-                    let mut n = v.clone();
-                    n.resize(new_len, 0.0);
-                    ArrayData::Float(n)
-                }
-                ArrayData::Double(v) => {
-                    let mut n = v.clone();
-                    n.resize(new_len, 0.0);
-                    ArrayData::Double(n)
-                }
-                ArrayData::Boolean(v) => {
-                    let mut n = v.clone();
-                    n.resize(new_len, 0);
-                    ArrayData::Boolean(n)
-                }
-                ArrayData::Object(v) => {
-                    let mut n = v.clone();
-                    n.resize(new_len, 0);
-                    ArrayData::Object(n)
-                }
+                ArrayData::Byte(v) => ArrayData::Byte(resized(v, new_len, 0)),
+                ArrayData::Char(v) => ArrayData::Char(resized(v, new_len, 0)),
+                ArrayData::Short(v) => ArrayData::Short(resized(v, new_len, 0)),
+                ArrayData::Int(v) => ArrayData::Int(resized(v, new_len, 0)),
+                ArrayData::Long(v) => ArrayData::Long(resized(v, new_len, 0)),
+                ArrayData::Float(v) => ArrayData::Float(resized(v, new_len, 0.0)),
+                ArrayData::Double(v) => ArrayData::Double(resized(v, new_len, 0.0)),
+                ArrayData::Boolean(v) => ArrayData::Boolean(resized(v, new_len, 0)),
+                ArrayData::Object(v) => ArrayData::Object(resized(v, new_len, 0)),
             };
 
             Some(DalvikObject::Array {
