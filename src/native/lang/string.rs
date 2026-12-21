@@ -2337,20 +2337,20 @@ pub(crate) fn string_starts_with<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &
 
 }
 
-pub(crate) fn utf16_index(s: &str, byte_idx: usize) -> i32 {
-    if s.is_ascii() {
+pub(crate) fn utf16_index(s: &str, byte_idx: usize, ascii: bool) -> i32 {
+    if ascii {
         byte_idx as i32
     } else {
         s[..byte_idx].encode_utf16().count() as i32
     }
 }
 
-pub(crate) fn byte_index_for_utf16(s: &str, utf16_idx: i32) -> Option<usize> {
+pub(crate) fn byte_index_for_utf16(s: &str, utf16_idx: i32, ascii: bool) -> Option<usize> {
     if utf16_idx < 0 {
         return None;
     }
 
-    if s.is_ascii() {
+    if ascii {
         return if (utf16_idx as usize) <= s.len() { Some(utf16_idx as usize) } else { None };
     }
 
@@ -2373,9 +2373,11 @@ pub(crate) fn byte_index_for_utf16(s: &str, utf16_idx: i32) -> Option<usize> {
 
 pub(crate) fn string_index_of<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    let ascii = vm.heap.string_ascii_cached(this_id);
     let s = vm.heap.get_string(this_id).unwrap_or("");
+    let ascii = ascii.unwrap_or_else(|| s.is_ascii());
     let from = if args.len() > 2 { args[2] as i32 } else { 0 };
-    let from_byte = match byte_index_for_utf16(s, from.max(0)) {
+    let from_byte = match byte_index_for_utf16(s, from.max(0), ascii) {
         Some(b) => b,
         None => return Ok(Some((-1i32) as u32 as u64)),
     };
@@ -2387,7 +2389,7 @@ pub(crate) fn string_index_of<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b 
         None => None,
     };
 
-    let idx = found.map(|b| utf16_index(s, b)).unwrap_or(-1);
+    let idx = found.map(|b| utf16_index(s, b, ascii)).unwrap_or(-1);
 
     Ok(Some(idx as u32 as u64))
 
@@ -2395,7 +2397,9 @@ pub(crate) fn string_index_of<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b 
 
 pub(crate) fn string_last_index_of<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    let ascii = vm.heap.string_ascii_cached(this_id);
     let s = vm.heap.get_string(this_id).unwrap_or("");
+    let ascii = ascii.unwrap_or_else(|| s.is_ascii());
     let target_id = args.get(1).copied().unwrap_or(0);
     let limit_byte = if args.len() > 2 {
         let from = args[2] as i32;
@@ -2403,7 +2407,7 @@ pub(crate) fn string_last_index_of<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity:
             return Ok(Some((-1i32) as u32 as u64));
         }
 
-        byte_index_for_utf16(s, from).unwrap_or(s.len())
+        byte_index_for_utf16(s, from, ascii).unwrap_or(s.len())
     } else {
         s.len()
     };
@@ -2414,7 +2418,7 @@ pub(crate) fn string_last_index_of<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity:
         None => None,
     };
 
-    let idx = found.map(|b| utf16_index(s, b)).unwrap_or(-1);
+    let idx = found.map(|b| utf16_index(s, b, ascii)).unwrap_or(-1);
 
     Ok(Some(idx as u32 as u64))
 
@@ -2742,16 +2746,18 @@ pub(crate) fn format_int(value: i64, buf: &mut [u8]) -> &str {
 
 pub(crate) fn string_index_of_char<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    let ascii = vm.heap.string_ascii_cached(this_id);
     let s = vm.heap.get_string(this_id).unwrap_or("");
+    let ascii = ascii.unwrap_or_else(|| s.is_ascii());
     let from = if args.len() > 2 { args[2] as i32 } else { 0 };
-    let from_byte = match byte_index_for_utf16(s, from.max(0)) {
+    let from_byte = match byte_index_for_utf16(s, from.max(0), ascii) {
         Some(b) => b,
         None => return Ok(Some((-1i32) as u32 as u64)),
     };
 
     let code = args.get(1).copied().unwrap_or(0);
     let found = char::from_u32(code).and_then(|ch| s[from_byte..].find(ch).map(|i| i + from_byte));
-    let idx = found.map(|b| utf16_index(s, b)).unwrap_or(-1);
+    let idx = found.map(|b| utf16_index(s, b, ascii)).unwrap_or(-1);
 
     Ok(Some(idx as u32 as u64))
 
@@ -2759,21 +2765,23 @@ pub(crate) fn string_index_of_char<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity:
 
 pub(crate) fn string_last_index_of_char<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
+    let ascii = vm.heap.string_ascii_cached(this_id);
     let s = vm.heap.get_string(this_id).unwrap_or("");
+    let ascii = ascii.unwrap_or_else(|| s.is_ascii());
     let limit_byte = if args.len() > 2 {
         let from = args[2] as i32;
         if from < 0 {
             return Ok(Some((-1i32) as u32 as u64));
         }
 
-        byte_index_for_utf16(s, from).unwrap_or(s.len())
+        byte_index_for_utf16(s, from, ascii).unwrap_or(s.len())
     } else {
         s.len()
     };
 
     let code = args.get(1).copied().unwrap_or(0);
     let found = char::from_u32(code).and_then(|ch| s[..limit_byte.min(s.len())].rfind(ch));
-    let idx = found.map(|b| utf16_index(s, b)).unwrap_or(-1);
+    let idx = found.map(|b| utf16_index(s, b, ascii)).unwrap_or(-1);
 
     Ok(Some(idx as u32 as u64))
 
