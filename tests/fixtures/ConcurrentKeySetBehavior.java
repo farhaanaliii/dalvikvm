@@ -1,5 +1,6 @@
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 public class ConcurrentKeySetBehavior {
     public static void main(String[] args) {
         ConcurrentHashMap.KeySetView<String, Boolean> set = ConcurrentHashMap.newKeySet();
@@ -23,5 +24,10 @@ public class ConcurrentKeySetBehavior {
         Set<Integer> big = ConcurrentHashMap.newKeySet(100);
         big.add(7);
         System.out.println(big.contains(7));
+        ConcurrentLinkedQueue<String> queue = new ConcurrentLinkedQueue<String>();
+        System.out.println("queue offer=" + queue.offer("a") + " add=" + queue.add("b")
+            + " poll=" + queue.poll() + " size=" + queue.size());
+        try { queue.offer(null); System.out.println("queue offer null accepted"); }
+        catch (NullPointerException e) { System.out.println("queue offer null npe"); }
     }
 }

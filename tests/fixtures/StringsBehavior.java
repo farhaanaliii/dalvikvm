@@ -46,5 +46,9 @@ public class StringsBehavior {
         System.out.println("sb-append-null: " + new StringBuilder().append((String) null));
         System.out.println("sb-capacity: " + (new StringBuilder("abc").capacity() >= 16));
         System.out.println("sb-toString: " + sb);
+        System.out.println("subSequence: " + "android:allowBackup,android:label".subSequence(8, 19));
+        System.out.println("subSequence-empty: [" + "abc".subSequence(2, 2) + "]");
+        t("subSequence-oob", () -> System.out.println("subSequence-oob: " + "abc".subSequence(2, 9)));
+        t("subSequence-rev", () -> System.out.println("subSequence-rev: " + "abc".subSequence(2, 1)));
     }
 }

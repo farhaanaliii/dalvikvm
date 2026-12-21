@@ -7758,9 +7758,14 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         ("java/util/ArrayDeque", "offer")
         | ("java/util/ArrayDeque", "offerLast")
         | ("java/util/LinkedList", "offer")
-        | ("java/util/LinkedList", "offerLast") => {
+        | ("java/util/LinkedList", "offerLast")
+        | ("java/util/concurrent/ConcurrentLinkedQueue", "offer") => {
             let this_id = ctx.this();
             let item_id = ctx.arg(1);
+
+            if item_id == 0 && ctx.class_name() != "java/util/LinkedList" {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 let size = fields.coll_len() as u32;
                 fields.set_elem((size) as usize, item_id);

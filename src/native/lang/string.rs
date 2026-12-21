@@ -1943,7 +1943,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/String", "endsWith") => Some(string_ends_with(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
 
-        ("java/lang/String", "substring") => Some(string_substring(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
+        ("java/lang/String", "substring") | ("java/lang/String", "subSequence") => Some(string_substring(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
 
         ("java/lang/String", "getBytes") => {
             let this_id = ctx.arg(0);

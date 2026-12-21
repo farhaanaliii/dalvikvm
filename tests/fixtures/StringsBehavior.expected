@@ -38,3 +38,7 @@ sb-reverse: cba
 sb-append-null: null
 sb-capacity: true
 sb-toString: abcdef
+subSequence: allowBackup
+subSequence-empty: []
+subSequence-oob threw StringIndexOutOfBoundsException
+subSequence-rev threw StringIndexOutOfBoundsException
