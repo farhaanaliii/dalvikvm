@@ -6321,45 +6321,45 @@ impl Vm {
             };
         }
 
-        let nums = match (self.heap.get(a), self.heap.get(b)) {
-            (Some(DalvikObject::Instance { class_name: ca, fields: fa }), Some(DalvikObject::Instance { class_name: cb, fields: fb })) if ca == cb => {
-                match crate::native::common::clean_class_name(ca) {
-                    "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Short" | "java/lang/Integer" => {
-                        let x = fa.get(FIELD_VALUE).copied().unwrap_or(0);
-                        let y = fb.get(FIELD_VALUE).copied().unwrap_or(0);
-                        let (sx, sy) = match crate::native::common::clean_class_name(ca) {
-                            "java/lang/Byte" => (x as u8 as i8 as i64, y as u8 as i8 as i64),
-                            "java/lang/Short" => (x as u16 as i16 as i64, y as u16 as i16 as i64),
-                            "java/lang/Character" => (x as i64, y as i64),
+        let class_id = self.heap.class_id(a);
+        let nums = if class_id != 0 && class_id == self.heap.class_id(b) {
+            static WRAPPER_IDS: std::sync::OnceLock<[u32; 8]> = std::sync::OnceLock::new();
+            let ids = WRAPPER_IDS.get_or_init(|| [
+                intern_class_id("Ljava/lang/Boolean;"),
+                intern_class_id("Ljava/lang/Byte;"),
+                intern_class_id("Ljava/lang/Character;"),
+                intern_class_id("Ljava/lang/Short;"),
+                intern_class_id("Ljava/lang/Integer;"),
+                intern_class_id("Ljava/lang/Long;"),
+                intern_class_id("Ljava/lang/Float;"),
+                intern_class_id("Ljava/lang/Double;"),
+            ]);
+            let kind = ids.iter().position(|&id| id == class_id);
+
+            match (kind, self.heap.get(a), self.heap.get(b)) {
+                (Some(kind), Some(DalvikObject::Instance { fields: fa, .. }), Some(DalvikObject::Instance { fields: fb, .. })) => match kind {
+                    0..=4 => {
+                        let x = fa.value_field();
+                        let y = fb.value_field();
+                        let (sx, sy) = match kind {
+                            1 => (x as u8 as i8 as i64, y as u8 as i8 as i64),
+                            3 => (x as u16 as i16 as i64, y as u16 as i16 as i64),
+                            2 => (x as i64, y as i64),
                             _ => (x as i32 as i64, y as i32 as i64),
                         };
 
                         Some(sx.cmp(&sy))
                     }
 
-                    "java/lang/Long" => {
-                        let x = (fa.get(FIELD_VALUE).copied().unwrap_or(0) as u64) | ((fa.get(FIELD_VALUE_HIGH).copied().unwrap_or(0) as u64) << 32);
-                        let y = (fb.get(FIELD_VALUE).copied().unwrap_or(0) as u64) | ((fb.get(FIELD_VALUE_HIGH).copied().unwrap_or(0) as u64) << 32);
-                        Some((x as i64).cmp(&(y as i64)))
-                    }
+                    5 => Some((fa.wrapper_wide() as i64).cmp(&(fb.wrapper_wide() as i64))),
+                    6 => Some(crate::native::common::java_float_cmp(f32::from_bits(fa.value_field()), f32::from_bits(fb.value_field()))),
+                    _ => Some(crate::native::common::java_double_cmp(f64::from_bits(fa.wrapper_wide()), f64::from_bits(fb.wrapper_wide()))),
+                },
 
-                    "java/lang/Float" => {
-                        let x = f32::from_bits(fa.get(FIELD_VALUE).copied().unwrap_or(0));
-                        let y = f32::from_bits(fb.get(FIELD_VALUE).copied().unwrap_or(0));
-                        Some(crate::native::common::java_float_cmp(x, y))
-                    }
-
-                    "java/lang/Double" => {
-                        let x = f64::from_bits((fa.get(FIELD_VALUE).copied().unwrap_or(0) as u64) | ((fa.get(FIELD_VALUE_HIGH).copied().unwrap_or(0) as u64) << 32));
-                        let y = f64::from_bits((fb.get(FIELD_VALUE).copied().unwrap_or(0) as u64) | ((fb.get(FIELD_VALUE_HIGH).copied().unwrap_or(0) as u64) << 32));
-                        Some(crate::native::common::java_double_cmp(x, y))
-                    }
-
-                    _ => None,
-                }
+                _ => None,
             }
-
-            _ => None,
+        } else {
+            None
         };
 
         if let Some(ord) = nums {
