@@ -54,6 +54,11 @@ fn views_behavior() {
 }
 
 #[test]
+fn map_wrapper_key_behavior() {
+    check("MapWrapperKeyBehavior");
+}
+
+#[test]
 fn big_math_behavior() {
     check("BigMathBehavior");
 }

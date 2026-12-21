@@ -56,6 +56,19 @@ pub fn java_double_cmp(a: f64, b: f64) -> Ordering {
     }
 }
 
+// Java Float.floatToIntBits / Double.doubleToLongBits: every NaN
+// payload canonicalizes to one bit pattern, so NaN keys hash and
+// compare equal. Raw bits keep the payload.
+#[inline]
+pub fn java_float_bits(v: f32) -> u32 {
+    if v.is_nan() { 0x7fc0_0000 } else { v.to_bits() }
+}
+
+#[inline]
+pub fn java_double_bits(v: f64) -> u64 {
+    if v.is_nan() { 0x7ff8_0000_0000_0000 } else { v.to_bits() }
+}
+
 #[inline]
 pub fn clean_class_name(s: &str) -> &str {
     let s = s.strip_prefix('L').unwrap_or(s);
@@ -770,8 +783,8 @@ pub fn object_deep_hash(vm: &Vm, id: u32) -> u32 {
             ArrayData::Int(i) => i.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v)) as u32,
             ArrayData::Long(l) => l.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add((v ^ ((v as u64 >> 32) as i64)) as i32)) as u32,
             ArrayData::Boolean(b) => b.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(if v != 0 { 1231 } else { 1237 })) as u32,
-            ArrayData::Float(f) => f.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v.to_bits() as i32)) as u32,
-            ArrayData::Double(d) => d.iter().fold(1i32, |r, &v| { let bits = v.to_bits(); r.wrapping_mul(31).wrapping_add((bits ^ (bits >> 32)) as i32) }) as u32,
+            ArrayData::Float(f) => f.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(java_float_bits(v) as i32)) as u32,
+            ArrayData::Double(d) => d.iter().fold(1i32, |r, &v| { let bits = java_double_bits(v); r.wrapping_mul(31).wrapping_add((bits ^ (bits >> 32)) as i32) }) as u32,
             ArrayData::Object(objs) => objs.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(object_deep_hash(vm, v) as i32)) as u32,
         },
         _ => object_hash(vm, id),
@@ -1335,8 +1348,8 @@ pub fn object_hash_heap(heap: &Heap, id: u32) -> u32 {
     object_hash_depth(heap, id, 0)
 }
 
-fn wrapper_class_ids() -> &'static [u32; 7] {
-    static IDS: std::sync::OnceLock<[u32; 7]> = std::sync::OnceLock::new();
+fn wrapper_class_ids() -> &'static [u32; 9] {
+    static IDS: std::sync::OnceLock<[u32; 9]> = std::sync::OnceLock::new();
     IDS.get_or_init(|| [
         crate::vm::intern_class_id("Ljava/lang/String;"),
         crate::vm::intern_class_id("Ljava/lang/Integer;"),
@@ -1345,6 +1358,8 @@ fn wrapper_class_ids() -> &'static [u32; 7] {
         crate::vm::intern_class_id("Ljava/lang/Byte;"),
         crate::vm::intern_class_id("Ljava/lang/Long;"),
         crate::vm::intern_class_id("Ljava/lang/Boolean;"),
+        crate::vm::intern_class_id("Ljava/lang/Float;"),
+        crate::vm::intern_class_id("Ljava/lang/Double;"),
     ])
 }
 
@@ -1381,9 +1396,9 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
             ArrayData::Short(s) => s.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(x as i32)) as u32,
             ArrayData::Int(i) => i.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(x)) as u32,
             ArrayData::Long(l) => l.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add((x ^ (x >> 32)) as i32)) as u32,
-            ArrayData::Float(f) => f.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(x.to_bits() as i32)) as u32,
+            ArrayData::Float(f) => f.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(java_float_bits(x) as i32)) as u32,
             ArrayData::Double(d) => d.iter().fold(0i32, |acc, &x| {
-                let bits = x.to_bits();
+                let bits = java_double_bits(x);
                 acc.wrapping_mul(31).wrapping_add((bits ^ (bits >> 32)) as i32)
             }) as u32,
             ArrayData::Boolean(b) => b.iter().fold(0i32, |acc, &x| acc.wrapping_mul(31).wrapping_add(if x != 0 { 1231 } else { 1237 })) as u32,
@@ -1454,13 +1469,26 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
             let cid = heap.class_id(id);
             let ids = wrapper_class_ids();
 
+            if matches!(clean_class_name(class_name), "java/util/AbstractMap$SimpleEntry" | "java/util/AbstractMap$SimpleImmutableEntry") {
+                let (entry_key, entry_value, _) = fields.entry_parts();
+                return object_hash_depth(heap, entry_key, depth + 1) ^ object_hash_depth(heap, entry_value, depth + 1);
+            }
+
             if cid == ids[0] {
                 if let Some(vid) = value {
                     return object_hash_depth(heap, vid, depth + 1);
                 }
-            } else if cid == ids[1] || cid == ids[2] || cid == ids[3] || cid == ids[4] {
+            } else if cid == ids[1] || cid == ids[2] {
                 if let Some(v) = value {
                     return v;
+                }
+            } else if cid == ids[3] {
+                if let Some(v) = value {
+                    return (v as u16 as i16 as i32) as u32;
+                }
+            } else if cid == ids[4] {
+                if let Some(v) = value {
+                    return (v as u8 as i8 as i32) as u32;
                 }
             } else if cid == ids[5] {
                 if let Some(low) = value {
@@ -1470,6 +1498,16 @@ fn object_hash_depth(heap: &Heap, id: u32, depth: usize) -> u32 {
             } else if cid == ids[6] {
                 if let Some(v) = value {
                     return if v != 0 { 1231 } else { 1237 };
+                }
+            } else if cid == ids[7] {
+                if let Some(v) = value {
+                    return java_float_bits(f32::from_bits(v));
+                }
+            } else if cid == ids[8] {
+                if let Some(low) = value {
+                    let high = fields.slot_value(layout.and_then(|l| l.value_high_slot), crate::vm::FIELD_VALUE_HIGH).unwrap_or(0);
+                    let bits = java_double_bits(f64::from_bits(low as u64 | ((high as u64) << 32)));
+                    return (bits ^ (bits >> 32)) as u32;
                 }
             }
 

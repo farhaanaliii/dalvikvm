@@ -1859,6 +1859,24 @@ fn stamp_view(vm: &mut Vm, this_id: u32, map_id: u32) {
     }
 }
 
+// Map views do not support add: entrySet, keySet and values throw
+// UnsupportedOperationException. A set backed by a map through
+// Collections.newSetFromMap is not a map view and does support add.
+fn is_map_view_no_add(vm: &Vm, this_id: u32) -> bool {
+    if keyset_backing_map(vm, this_id).is_some() {
+        return false;
+    }
+
+    match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { fields, .. }) => {
+            fields.get(crate::vm::FIELD_ENTRYSET_VIEW).copied().unwrap_or(0) != 0
+                || fields.get(crate::vm::FIELD_KEYSET_VIEW).copied().unwrap_or(0) != 0
+                || fields.get(crate::vm::FIELD_VALUES_VIEW).copied().unwrap_or(0) != 0
+        }
+        _ => false,
+    }
+}
+
 // Callers of the three sync-to-map helpers have already brought
 // the set contents up to date (a sync from the map, then the set
 // mutation), so after the map catches up both sides agree and the
@@ -7579,6 +7597,9 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             }
 
             let item_id = ctx.arg(1);
+            if is_map_view_no_add(ctx.vm, this_id) {
+                return Some(Err("java.lang.UnsupportedOperationException".to_string()));
+            }
             if item_id == 0 && matches!(ctx.class_name(), "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet" | "java/util/EnumSet") {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
@@ -8504,6 +8525,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 let removed = ctx.vm.set_remove(this_id, arg1);
                 if removed {
                     keyset_sync_remove(ctx.vm, this_id, arg1);
+                    map_view_sync_rebuild(ctx.vm, this_id);
                 }
 
                 return Some(Ok(Some(if removed { 1 } else { 0 })));
@@ -8537,16 +8559,24 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             }
 
             if let Some(idx) = remove_idx {
-                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                    let size = fields.coll_len() as u32 as usize;
-                    let removed = fields.elem_ref((idx) as usize).copied().unwrap_or(0);
-                    for j in idx..size.saturating_sub(1) {
-                        let next = fields.elem_ref((j + 1) as usize).copied().unwrap_or(0);
-                        fields.set_elem((j) as usize, next);
-                    }
+                let removed = match ctx.vm.heap.get_mut(this_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => {
+                        let size = fields.coll_len() as u32 as usize;
+                        let removed = fields.elem_ref((idx) as usize).copied().unwrap_or(0);
+                        for j in idx..size.saturating_sub(1) {
+                            let next = fields.elem_ref((j + 1) as usize).copied().unwrap_or(0);
+                            fields.set_elem((j) as usize, next);
+                        }
 
-                    fields.remove_elem((size - 1) as usize);
-                    fields.set_coll_len((size.saturating_sub(1) as u32) as usize);
+                        fields.remove_elem((size - 1) as usize);
+                        fields.set_coll_len((size.saturating_sub(1) as u32) as usize);
+                        Some(removed)
+                    }
+                    _ => None,
+                };
+
+                if let Some(removed) = removed {
+                    map_view_sync_rebuild(ctx.vm, this_id);
                     if is_index {
                         return Some(Ok(Some(removed as u64)));
                     } else {
@@ -11063,7 +11093,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                     ArrayData::Float(f) => {
                         let mut res: i32 = 1;
                         for &v in f {
-                            res = res.wrapping_mul(31).wrapping_add(v.to_bits() as i32);
+                            res = res.wrapping_mul(31).wrapping_add(crate::native::common::java_float_bits(v) as i32);
                         }
 
                         res as u32
@@ -11071,7 +11101,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                     ArrayData::Double(d) => {
                         let mut res: i32 = 1;
                         for &v in d {
-                            let bits = v.to_bits();
+                            let bits = crate::native::common::java_double_bits(v);
                             let elem_hash = (bits ^ (bits >> 32)) as i32;
                             res = res.wrapping_mul(31).wrapping_add(elem_hash);
                         }
@@ -12199,6 +12229,9 @@ pub(crate) fn hash_set_add<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crat
 
     let elem_id = args.get(1).copied().unwrap_or(0);
     let declaring = call.identity.class;
+    if is_map_view_no_add(vm, this_id) {
+        return Err("java.lang.UnsupportedOperationException".to_string());
+    }
     if elem_id == 0 && matches!(declaring, "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet" | "java/util/EnumSet") {
         return Err("java.lang.NullPointerException".to_string());
     }
@@ -12245,6 +12278,7 @@ pub(crate) fn hash_set_remove<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b c
     let removed = vm.set_remove(this_id, elem_id);
     if removed {
         keyset_sync_remove(vm, this_id, elem_id);
+        map_view_sync_rebuild(vm, this_id);
     }
 
     Ok(Some(if removed { 1 } else { 0 }))
@@ -12781,8 +12815,8 @@ pub(crate) fn arrays_hash_code<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b
             ArrayData::Int(ints) => ints.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v)),
             ArrayData::Long(l) => l.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add((v ^ ((v as u64 >> 32) as i64)) as i32)),
             ArrayData::Boolean(bools) => bools.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(if v != 0 { 1231 } else { 1237 })),
-            ArrayData::Float(f) => f.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v.to_bits() as i32)),
-            ArrayData::Double(d) => d.iter().fold(1i32, |r, &v| { let bits = v.to_bits(); r.wrapping_mul(31).wrapping_add((bits ^ (bits >> 32)) as i32) }),
+            ArrayData::Float(f) => f.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(crate::native::common::java_float_bits(v) as i32)),
+            ArrayData::Double(d) => d.iter().fold(1i32, |r, &v| { let bits = crate::native::common::java_double_bits(v); r.wrapping_mul(31).wrapping_add((bits ^ (bits >> 32)) as i32) }),
             ArrayData::Object(objs) => objs.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(crate::native::common::object_hash(vm, v) as i32)),
         },
         _ => 0,

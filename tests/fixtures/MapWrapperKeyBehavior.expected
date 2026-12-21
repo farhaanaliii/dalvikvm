@@ -1,0 +1,35 @@
+float nan map get: f
+float nan map size: 1 get: g
+float nan set contains: true add dup: false size: 1
+double nan map get: d
+double nan set contains: true add dup: false size: 1
+tree float nan get: f
+tree float nan size: 1
+tree double nan get: d
+tree double nan size: 1
+tree float set contains: true add dup: false
+float zero size: 2 pos: pos neg: neg
+double zero size: 2 pos: pos neg: neg
+byte map get: b size: 1
+short map get: s size: 1
+entrySet size: 3 hash eq map: true
+entry: a=1
+entry: b=2
+entry: c=3
+entrySet contains b=2: true
+entrySet contains b=9: false
+entrySet remove b=2: true map: {a=1, c=3}
+entrySet after map put: [a=1, c=3, d=4] size: 3
+after iterator remove: map {a=1, d=4} entrySet [a=1, d=4]
+entrySet equals other: true hash eq: true
+entrySet containsAll other: true
+after clear: map {} size: 0
+hashmap entrySet contains x: true
+hashmap entrySet remove x: true map: {y=20}
+null entrySet contains: true
+null value entrySet contains: true
+null entrySet remove: true map: {k=null}
+entrySet add: UnsupportedOperationException
+keySet add: UnsupportedOperationException
+keySet remove p: true map: {q=2}
+values remove 2: true map: {}

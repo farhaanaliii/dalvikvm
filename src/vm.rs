@@ -6417,9 +6417,16 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
         if let Some(kind) = wrapper_kind(self.heap.class_id(key)) {
             return match kind {
                 0 => if fields.value_field() != 0 { 1231 } else { 1237 },
-                5 | 7 => {
+                1 => (fields.value_field() as u8 as i8 as i32) as u32,
+                3 => (fields.value_field() as u16 as i16 as i32) as u32,
+                5 => {
                     let wide = fields.wrapper_wide();
                     (wide ^ (wide >> 32)) as u32
+                }
+                6 => crate::native::common::java_float_bits(f32::from_bits(fields.value_field())),
+                7 => {
+                    let bits = crate::native::common::java_double_bits(f64::from_bits(fields.wrapper_wide()));
+                    (bits ^ (bits >> 32)) as u32
                 }
                 _ => fields.value_field(),
             };
@@ -6454,16 +6461,16 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
             return false;
         }
         let class_id = self.heap.class_id(a);
-        if class_id != 0 && class_id == self.heap.class_id(b) {
-            if let Some(kind) = wrapper_kind(class_id) {
-                if let (Some(DalvikObject::Instance { fields: fa, .. }), Some(DalvikObject::Instance { fields: fb, .. })) = (self.heap.get(a), self.heap.get(b)) {
-                    return if kind == 5 || kind == 7 {
-                        fa.wrapper_wide() == fb.wrapper_wide()
-                    } else {
-                        fa.value_field() == fb.value_field()
-                    };
-                }
-            }
+        if class_id != 0 && class_id == self.heap.class_id(b)
+            && let Some(kind) = wrapper_kind(class_id)
+            && let (Some(DalvikObject::Instance { fields: fa, .. }), Some(DalvikObject::Instance { fields: fb, .. })) = (self.heap.get(a), self.heap.get(b))
+        {
+            return match kind {
+                5 => fa.wrapper_wide() == fb.wrapper_wide(),
+                6 => crate::native::common::java_float_bits(f32::from_bits(fa.value_field())) == crate::native::common::java_float_bits(f32::from_bits(fb.value_field())),
+                7 => crate::native::common::java_double_bits(f64::from_bits(fa.wrapper_wide())) == crate::native::common::java_double_bits(f64::from_bits(fb.wrapper_wide())),
+                _ => fa.value_field() == fb.value_field(),
+            };
         }
         if let (Some(DalvikObject::String(x)), Some(DalvikObject::String(y))) = (self.heap.get(a), self.heap.get(b)) {
             return x == y;
@@ -6474,6 +6481,22 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
         if matches!(self.heap.get(a), Some(DalvikObject::Instance { .. })) {
             let (_, eq_overridden, kind) = self.key_overrides_for(a);
 
+            if kind == 1 {
+                let entry_parts = |id: ObjectId| match self.heap.get(id) {
+                    Some(DalvikObject::Instance { class_name, fields })
+                        if matches!(crate::native::common::clean_class_name(class_name), "java/util/AbstractMap$SimpleEntry" | "java/util/AbstractMap$SimpleImmutableEntry") =>
+                    {
+                        let (k, v, _) = fields.entry_parts();
+                        Some((k, v))
+                    }
+                    _ => None,
+                };
+
+                return match (entry_parts(a), entry_parts(b)) {
+                    (Some((ak, av)), Some((bk, bv))) => self.key_equals(ak, bk) && self.key_equals(av, bv),
+                    _ => false,
+                };
+            }
             if kind == 2 {
                 return crate::native::common::objects_equal_heap(&self.heap, a, b);
             }
