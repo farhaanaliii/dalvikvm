@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Fixed `Writer.append` for `OutputStreamWriter`, `FileWriter`,
+  `BufferedWriter`, and `PrintWriter` receivers. All three overloads
+  now reach the writer body instead of falling through unimplemented,
+  which previously let a program exit successfully with empty output.
+
 ## [0.1.0-beta.2] - 2026-12-21
 
 Second beta, still a prerelease, not stable. Since beta.1: XML support

@@ -1,0 +1,23 @@
+osw same: true
+osw: [hello world!nullnu]
+osw bounds end: java.lang.StringIndexOutOfBoundsException
+osw bounds order: java.lang.StringIndexOutOfBoundsException
+osw bounds negative: java.lang.StringIndexOutOfBoundsException
+osw bounds null: java.lang.StringIndexOutOfBoundsException
+osw closed append: java.io.IOException
+osw closed append char: java.io.IOException
+fw same: true
+fw: [file-text!null] delete=true
+bw same: true
+bw: [buffered text!null]
+bw closed append: java.io.IOException
+sw same: true
+sw: [string writer!nullll]
+sw bounds: java.lang.StringIndexOutOfBoundsException
+sw after close: [string writer!nullllafter-close]
+pw same: true
+pw: [print writer!null] error=false
+pw bounds: java.lang.StringIndexOutOfBoundsException
+pw after close: [print writer!null] error=true
+writer same: true
+writer closed append: java.io.IOException

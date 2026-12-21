@@ -84,6 +84,11 @@ fn io_behavior() {
 }
 
 #[test]
+fn writer_append_behavior() {
+    check("WriterAppendBehavior");
+}
+
+#[test]
 fn regex_behavior() {
     check("RegexBehavior");
 }

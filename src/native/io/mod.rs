@@ -985,23 +985,29 @@ fn writer_text(ctx: &NativeCall) -> Result<String, String> {
     Ok(format_arg(ctx.vm, ctx.shorty, ctx.rest_args(1)))
 }
 
+fn append_subsequence_text(ctx: &mut NativeCall) -> Result<String, String> {
+    let full = char_sequence_text(ctx.vm, ctx.arg(1));
+    let units: Vec<u16> = full.encode_utf16().collect();
+    let (start, end) = check_append_range(ctx.arg(2), ctx.arg(3), units.len()).map_err(|e| {
+        let string_backed = ctx.arg(1) == 0 || ctx.vm.heap.get_string(ctx.arg(1)).is_some() || matches!(clean_class_name(ctx.vm, ctx.arg(1)), "java/lang/StringBuilder" | "java/lang/StringBuffer");
+
+        if string_backed {
+            "java.lang.StringIndexOutOfBoundsException".to_string()
+        } else {
+            e
+        }
+    })?;
+
+    Ok(String::from_utf16_lossy(&units[start..end]))
+}
+
 fn append_text(ctx: &mut NativeCall) -> Result<String, String> {
     match ctx.sig {
         Some(s) if s.starts_with("(C)") => Ok(char::from_u32(ctx.arg(1)).map(|c| c.to_string()).unwrap_or_default()),
-        Some(s) if s.contains("CharSequence;II") => {
-            let full = char_sequence_text(ctx.vm, ctx.arg(1));
-            let units: Vec<u16> = full.encode_utf16().collect();
-            let (start, end) = check_append_range(ctx.arg(2), ctx.arg(3), units.len())?;
-
-            Ok(String::from_utf16_lossy(&units[start..end]))
-        }
+        Some(s) if s.contains("CharSequence;II") => append_subsequence_text(ctx),
         _ => {
             if ctx.args.len() >= 4 {
-                let full = char_sequence_text(ctx.vm, ctx.arg(1));
-                let units: Vec<u16> = full.encode_utf16().collect();
-                let (start, end) = check_append_range(ctx.arg(2), ctx.arg(3), units.len())?;
-
-                Ok(String::from_utf16_lossy(&units[start..end]))
+                append_subsequence_text(ctx)
             } else if ctx.shorty.contains('C') && ctx.args.len() == 2 && ctx.vm.heap.get_string(ctx.arg(1)).is_none() && !matches!(ctx.vm.heap.get(ctx.arg(1)), Some(DalvikObject::Instance { .. })) {
                 Ok(char::from_u32(ctx.arg(1)).map(|c| c.to_string()).unwrap_or_default())
             } else {
@@ -2766,7 +2772,12 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(deliver_text(ctx.vm, this_id, &text).map(|_| None))
         }
 
-        ("java/io/StringWriter", "append") | ("java/io/Writer", "append") => {
+        ("java/io/Writer", "append")
+        | ("java/io/StringWriter", "append")
+        | ("java/io/OutputStreamWriter", "append")
+        | ("java/io/FileWriter", "append")
+        | ("java/io/BufferedWriter", "append")
+        | ("java/io/PrintWriter", "append") => {
             let this_id = ctx.this();
             let text = match append_text(ctx) {
                 Ok(t) => t,
@@ -2775,6 +2786,10 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
             match deliver_text(ctx.vm, this_id, &text) {
                 Ok(()) => Some(Ok(Some(this_id as u64))),
+                Err(_) if clean_class_name(ctx.vm, this_id) == "java/io/PrintWriter" => {
+                    set_trouble(ctx, this_id);
+                    Some(Ok(Some(this_id as u64)))
+                }
                 Err(e) => Some(Err(e)),
             }
         }
