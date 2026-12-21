@@ -10,7 +10,7 @@ A single Rust binary that executes dex bytecode on Windows and Linux, runs dex-p
 [![Rust](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](https://www.rust-lang.org)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey.svg)](#)
 [![Spec](https://img.shields.io/badge/spec-DEX%20035%20%7C%20037%20%7C%20038%20%7C%20039-brightgreen.svg)](#)
-[![Tests](https://img.shields.io/badge/tests-426%20passed%20%7C%200%20failed-success.svg)](#)
+[![Tests](https://img.shields.io/badge/tests-439%20passed%20%7C%200%20failed-success.svg)](#)
 [![Version](https://img.shields.io/badge/version-0.1.0--beta.1-blue.svg)](#)
 
 </div>
@@ -33,16 +33,17 @@ dalvikvm is an independent Dalvik execution engine written from scratch in Rust.
 > [!NOTE]
 > dalvikvm is a headless bytecode execution engine built for developer tooling, command-line binaries, backend utilities, and test harnesses. It executes Dalvik dex via standard entry points. A `.jar` or `.apk` on the classpath is only a container: the `classes.dex` inside it is what loads and runs. A normal Java `.jar` full of JVM `.class` files does not run here, that still needs a JVM. It is not an interactive Android OS GUI emulator or display server.
 
-| Characteristic | Traditional JVM / Android Runtime | dalvikvm (Rust) |
-| :--- | :--- | :--- |
-| Runtime Requirement | Full JRE/JDK (300MB+) or Android Emulator (GBs) | Standalone single binary (7.1 MB, measured) |
-| Cold Startup Time | 400ms - 1.2s | ~6 ms (measured) |
-| Host Environment | Requires Java or Android OS installation | Bare-metal Windows and Linux |
-| Cryptography & I/O | Host JNI / OpenSSL / Native bindings | Pure Rust cryptography |
+| Characteristic | dalvikvm |
+| :--- | :--- |
+| Runtime | Standalone single binary, about 7.1 MB measured |
+| Startup | About 6 ms for `-version`, median of 5 runs |
+| Host | Windows and Linux, no JDK or Android install |
+| Execution | Register interpreter, no JIT, guest threads serialized by a global lock |
+| Class library | Implemented as native Rust code, coverage is partial, see [COMPATIBILITY.md](COMPATIBILITY.md) |
 
 ## Real-World Showcases
 
-The large workloads dalvikvm is tested against are dex-packaged developer tools: ECJ, D8, R8, and apksigner. ECJ compiles Java, D8 dexes classes, R8 shrinks and optimizes with a keep rule, and apksigner signs and verifies APKs. A full Android app build was proven end to end: ECJ compiled 383 classes, D8 and R8 each produced a dex, and both APKs signed and verified (v1, v2, and v3). The R8 full-app dex is valid but not byte-identical to the host JVM output; shrinking and renaming decisions differ (610 classes against 617 on the host). Other tools may still hit unimplemented natives and fail by name.
+The large workloads dalvikvm is tested against are dex-packaged developer tools: ECJ, D8, R8, apksigner, and manifest-merger. The exact versions tested, what was proven, and the limits for each are in the [supported tools matrix](COMPATIBILITY.md#supported-tools). ECJ compiles Java, D8 dexes classes, R8 shrinks and optimizes with a keep rule, and apksigner signs and verifies APKs. A full Android app build was proven end to end: ECJ compiled 383 classes, D8 and R8 each produced a dex, and both APKs signed and verified (v1, v2, and v3). The R8 full-app dex is valid but not byte-identical to the host JVM output; shrinking and renaming decisions differ (610 classes against 617 on the host). Manifest-merger 32.5.3 merges manifests with output byte-identical to the JVM oracle on the tested inputs. Other tools, and other versions of these tools, may still hit unimplemented natives and fail by name.
 
 ### 1. D8, dex form (`d8.dex`)
 Compile Java bytecode to Dalvik DEX format with a dex-packaged D8 build:
@@ -148,10 +149,10 @@ flowchart LR
 Virtual and interface invocations in object-oriented bytecode are traditionally bottlenecked by virtual method table lookups. dalvikvm embeds static and polymorphic inline caches directly into the predecoded instruction stream, resolving target methods on the first invocation and executing subsequent calls without repeating the name and signature lookup.
 
 ### 2. One Native Route & Zero-Copy Arrays
-Every native method resolves once to a target carrying its one registered body. Invocation runs that body through a single ABI with no registry lookup, no route discovery, and no second fallback path, and array operations are performed through zero-copy memory slices.
+Every native method resolves once to a target carrying its one registered body. Invocation runs that body through a single ABI with no registry lookup, no route discovery, and no second fallback path, and array operations work on memory slices where the semantics allow it.
 
 ### 3. Native Memory-Backed Collections
-Core `java.util` data structures (`HashMap`, `TreeMap`, `LinkedHashMap`, `HashSet`, `TreeSet`, and `EnumSet`) are backed directly by native Rust collection state rather than simulated Dalvik heap objects. Bucket indices and incremental write-drift healing provide Java-compatible hashing with native hash table execution speeds.
+Core `java.util` data structures (`HashMap`, `TreeMap`, `LinkedHashMap`, `HashSet`, `TreeSet`, and `EnumSet`) are backed directly by native Rust collection state rather than simulated Dalvik heap objects. Bucket indices are maintained on write so lookups stay indexed instead of scanning.
 
 ### 4. Dense Instance Slot Indexing & In-Memory ZIP Cache
 32-bit instance fields utilize dense slot storage to eliminate hash map lookups on field access. ZIP central directories of archives that contain dex (`.apk` files) are parsed once and cached in memory, and entry data is shared rather than copied per read across class loading and resource lookups.
@@ -162,18 +163,18 @@ Core `java.util` data structures (`HashMap`, `TreeMap`, `LinkedHashMap`, `HashSe
 
 Prebuilt beta archives are attached to the prerelease on the
 [GitHub releases page](https://github.com/farhaanaliii/dalvikvm/releases):
-`dalvikvm-v0.1.0-beta.1-linux-x64.tar.gz`,
-`dalvikvm-v0.1.0-beta.1-linux-arm64.tar.gz`, and
-`dalvikvm-v0.1.0-beta.1-windows-x64.zip`, each with a matching
+`dalvikvm-v0.1.0-beta.2-linux-x64.tar.gz`,
+`dalvikvm-v0.1.0-beta.2-linux-arm64.tar.gz`, and
+`dalvikvm-v0.1.0-beta.2-windows-x64.zip`, each with a matching
 `.sha256` file. Verify the checksum before running the binary:
 
 ```bash
-sha256sum -c dalvikvm-v0.1.0-beta.1-linux-x64.tar.gz.sha256
-tar -xzf dalvikvm-v0.1.0-beta.1-linux-x64.tar.gz
-./dalvikvm-v0.1.0-beta.1-linux-x64/dalvikvm --version
+sha256sum -c dalvikvm-v0.1.0-beta.2-linux-x64.tar.gz.sha256
+tar -xzf dalvikvm-v0.1.0-beta.2-linux-x64.tar.gz
+./dalvikvm-v0.1.0-beta.2-linux-x64/dalvikvm --version
 ```
 
-On Windows, compare `(Get-FileHash .\dalvikvm-v0.1.0-beta.1-windows-x64.zip).Hash`
+On Windows, compare `(Get-FileHash .\dalvikvm-v0.1.0-beta.2-windows-x64.zip).Hash`
 against the contents of the `.sha256` file, then extract the zip and run
 `dalvikvm.exe --version` from the extracted folder. A beta is a prerelease:
 it is not marked as the latest stable release, and the known gaps below apply.
@@ -316,15 +317,15 @@ The `examples/` directory shows the API end to end:
 - `embed_dex` - build a tiny dex in Rust code and run it, no dex file involved: `cargo run --release --example embed_dex`
 - `invoke_method` - call methods on a code-built dex from Rust, read `int` and `String` results back, and see Java exceptions surface as Rust errors: `cargo run --release --example invoke_method`
 
-## JDK Parity & Verification
+## Testing
 
-dalvikvm maintains rigorous behavioral fidelity against the OpenJDK. The test suite includes 426 automated tests consisting of unit assertions, integration flows, security regression suites, and 69 end-to-end behavioral test programs that diff dalvikvm standard output directly against reference executions from the OpenJDK:
+Behavior fixtures diff dalvikvm output against a real JDK, byte for byte. That is proof for the covered programs, not full JDK parity. The suite has 439 tests, including 76 behavior fixtures, unit and integration tests, and hostile-input security regression suites:
 
 ```bash
 cargo test --release --tests
 ```
 
-Test categories verified against reference JDK output include:
+Fixture coverage includes:
 - Arbitrary-precision mathematics (`BigInteger`, `BigDecimal`, `MathContext`)
 - Cryptographic ciphers, hashes, and secure random number generators
 - Concurrency, monitors, latches, and atomic primitives
@@ -358,7 +359,9 @@ The release binary is about 7.1 MB, and `dalvikvm -version` starts in ~6 ms (med
 - `HashMap` iteration order is insertion order, which can differ from OpenJDK's order; the Java specification does not specify an iteration order for `HashMap`.
 - JDK breadth is thin outside the tested programs. Unimplemented native methods fail by name (see `--report-unimplemented`). ECJ, D8, R8, and apksigner work on the workloads above; that is not a promise that every tool or every input works.
 - Single-threaded interpreter, no JIT, headless only. Cryptography coverage is narrower than a full JDK.
-- Performance is not fixed yet. In the latest gate on a quiet Linux VM (release profile, medians, each step timed separately), ECJ took 2.868s against 2.931s for the previous main, D8 took 21.747s against 21.691s (inside run-to-run spread, no proven loss), and apksigner sign was flat at 0.127s. R8 on the full app took about 88s at `-Xmx96m`; R8 does whole-program shrinking and optimization, and this interpreter has no JIT, so it stays far behind a host JVM there. Closing the remaining speed gap is the main blocker for a stable release.
+- Performance is not fixed yet. In the latest gate on a quiet Linux VM (release profile, interleaved pairs, each step timed separately), ECJ took 3.107s, D8 took 22.571s, and apksigner sign took 0.141s. R8 on the full app took about 88s at `-Xmx96m`. This interpreter has no JIT and guest threads run one at a time, so whole-program tools stay far behind a host JVM or ART there.
+- XML support covers DOM, SAX, and identity serialization. XPath, XSLT stylesheet compilation, DTD and Schema validation, and XInclude are not implemented and fail visibly. External entities are never fetched.
+- Cryptography is narrow: AES ECB/CBC, HMAC, and RSA PKCS#1 v1.5. No GCM, ECDSA, or PSS. See [COMPATIBILITY.md](COMPATIBILITY.md) for the exact surface.
 
 ## Author
 

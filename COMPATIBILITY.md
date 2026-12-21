@@ -9,6 +9,26 @@ package works. If a program hits something unimplemented, the VM says
 so by name instead of faking a result. That error is the honest
 answer, and a bug report with a small repro is welcome.
 
+## Supported tools
+
+These dex-packaged developer tools are the supported workload. The
+versions below are the ones actually tested; other versions and other
+tools may work, but they are not promised and can fail by name on an
+unimplemented native.
+
+| Tool | Version tested | Proven | Limits |
+| :--- | :--- | :--- | :--- |
+| ECJ | 3.27.0 | Compiles Java to class files; 383-class app compile, output identical in gate runs | Needs the `ecj.jar` container form (classes.dex plus parser and message resources), or bare dex with its resources directory on the classpath |
+| D8 | 8.2.47 | Dexes classes; gate dex output byte-identical across runs | Slow, no JIT; see README benchmarks |
+| R8 | 8.2.47 | Shrinks and optimizes with a keep rule; full-app dex valid, signs and verifies | Output is not byte-identical to host JVM output, shrinking decisions differ; about 88s on the full app at `-Xmx96m` |
+| apksigner | 0.9 dex form | Signs and verifies APKs, v1, v2, and v3 | Bare dex without its help resources cannot print help; signing itself works |
+| manifest-merger | 32.5.3 | Merges manifests, output byte-identical to the JVM oracle on tested inputs | XML gaps below apply: no XPath, XSLT, validation, or XInclude |
+
+Everything else is explicitly out of scope for now: no JNI, no Android
+framework, no GUI, headless only. This is not a JDK or ART replacement.
+New surface is added when a supported tool needs it, not to chase
+general JDK breadth.
+
 ## What is covered
 
 Work so far has mostly been driven by real programs, so coverage is
@@ -69,7 +89,7 @@ deep where those programs needed it and thin elsewhere:
 
 Behavior fixtures in `tests/fixtures/` are small Java programs run
 both on dalvikvm and on a real JDK, with output diffed byte for byte.
-There are 75 of them, 438 tests in total across all suites. See
+There are 76 of them, 439 tests in total across all suites. See
 `tests/README.md` for how the tiers work.
 
 That testing catches a lot, but it is not proof of full JDK parity.
