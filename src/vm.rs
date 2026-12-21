@@ -2765,6 +2765,11 @@ impl Heap {
     }
 
     #[inline(always)]
+    pub fn string_len_hash_cached(&self, id: ObjectId) -> Option<(u32, Option<i32>)> {
+        self.string_meta_slot(id).map(|meta| (meta.0, if meta.3 { Some(meta.1) } else { None }))
+    }
+
+    #[inline(always)]
     pub fn string_hash_cached(&self, id: ObjectId) -> Option<i32> {
         self.string_meta_slot(id).filter(|meta| meta.3).map(|meta| meta.1)
     }

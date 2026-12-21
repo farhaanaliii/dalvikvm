@@ -2608,6 +2608,12 @@ pub(crate) fn string_equals<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b cr
         return Ok(Some(1));
     }
 
+    if let (Some(a), Some(b)) = (vm.heap.string_len_hash_cached(a_id), vm.heap.string_len_hash_cached(b_id)) {
+        if a.0 != b.0 || (a.1.is_some() && b.1.is_some() && a.1 != b.1) {
+            return Ok(Some(0));
+        }
+    }
+
     let eq = match (vm.heap.get_string(a_id), vm.heap.get_string(b_id)) {
         (Some(a), Some(b)) => a == b,
         _ => false,
