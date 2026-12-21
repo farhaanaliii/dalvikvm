@@ -3636,6 +3636,42 @@ fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Option<u6
             Some(ctx.ok_bool(get_ms(this_id) == get_ms(other_id)))
         }
 
+        ("java/util/Date", "clone") => {
+            let this_id = ctx.this();
+            let copied = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.clone(),
+                _ => crate::vm::InstanceFields::default(),
+            };
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/Date;"),
+                fields: copied,
+            });
+            Some(ctx.ok_val(id as u64))
+        }
+
+        ("java/util/Date", crate::vm::METHOD_TO_STRING) => {
+            let this_id = ctx.this();
+            let ms = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    let low = fields.get(crate::vm::FIELD_TIME_LOW).copied().unwrap_or(0) as u64;
+                    let high = fields.get(crate::vm::FIELD_TIME_HIGH).copied().unwrap_or(0) as u64;
+                    (low | (high << 32)) as i64
+                }
+                _ => 0,
+            };
+            let p = cal_parts(ms, 0);
+            let dow_names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+            let month_names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+            let text = format!(
+                "{} {} {:02} {:02}:{:02}:{:02} UTC {}",
+                dow_names[((p.dow - 1) % 7) as usize],
+                month_names[(p.month % 12) as usize],
+                p.day, p.hour, p.min, p.sec, p.year
+            );
+            let id = ctx.vm.heap.alloc_string(&text);
+            Some(ctx.ok_val(id as u64))
+        }
+
         ("java/util/Calendar", "getInstance") | ("java/util/GregorianCalendar", "getInstance") => {
             let ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -8266,6 +8302,169 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             }
 
             Some(Ok(Some(0)))
+        }
+
+        ("java/util/Vector", "elementAt") => {
+            let this_id = ctx.this();
+            let idx = ctx.arg(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let size = fields.coll_len() as u32;
+                if idx >= size {
+                    return Some(Err(format!("java.lang.ArrayIndexOutOfBoundsException: {} >= {}", idx, size)));
+                }
+                let val = fields.elem_ref(idx as usize).copied().unwrap_or(0);
+                return Some(Ok(Some(val as u64)));
+            }
+            Some(Ok(Some(0)))
+        }
+
+        ("java/util/Vector", "firstElement") | ("java/util/Vector", "lastElement") => {
+            let this_id = ctx.this();
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let size = fields.coll_len();
+                if size == 0 {
+                    return Some(Err("java.util.NoSuchElementException".to_string()));
+                }
+                let idx = if ctx.method == "firstElement" { 0 } else { size - 1 };
+                let val = fields.elem_ref(idx).copied().unwrap_or(0);
+                return Some(Ok(Some(val as u64)));
+            }
+            Some(Ok(Some(0)))
+        }
+
+        ("java/util/Vector", "addElement") => {
+            let this_id = ctx.this();
+            let elem = ctx.arg(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let size = fields.coll_len();
+                fields.set_elem(size, elem);
+                fields.set_coll_len(size + 1);
+            }
+            Some(Ok(None))
+        }
+
+        ("java/util/Vector", "insertElementAt") => {
+            let this_id = ctx.this();
+            let elem = ctx.arg(1);
+            let idx = ctx.arg(2) as usize;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let size = fields.coll_len();
+                if idx > size {
+                    return Some(Err(format!("java.lang.ArrayIndexOutOfBoundsException: {} > {}", idx, size)));
+                }
+                for i in (idx..size).rev() {
+                    let val = fields.elem_ref(i).copied().unwrap_or(0);
+                    fields.set_elem(i + 1, val);
+                }
+                fields.set_elem(idx, elem);
+                fields.set_coll_len(size + 1);
+            }
+            Some(Ok(None))
+        }
+
+        ("java/util/Vector", "removeElementAt") => {
+            let this_id = ctx.this();
+            let idx = ctx.arg(1) as usize;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let size = fields.coll_len();
+                if idx >= size {
+                    return Some(Err(format!("java.lang.ArrayIndexOutOfBoundsException: {} >= {}", idx, size)));
+                }
+                for i in idx..size - 1 {
+                    let val = fields.elem_ref(i + 1).copied().unwrap_or(0);
+                    fields.set_elem(i, val);
+                }
+                fields.set_coll_len(size - 1);
+            }
+            Some(Ok(None))
+        }
+
+        ("java/util/Vector", "setElementAt") => {
+            let this_id = ctx.this();
+            let elem = ctx.arg(1);
+            let idx = ctx.arg(2);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let size = fields.coll_len() as u32;
+                if idx >= size {
+                    return Some(Err(format!("java.lang.ArrayIndexOutOfBoundsException: {} >= {}", idx, size)));
+                }
+                fields.set_elem(idx as usize, elem);
+            }
+            Some(Ok(None))
+        }
+
+        ("java/util/Vector", "removeElement") => {
+            let this_id = ctx.this();
+            let elem = ctx.arg(1);
+            let mut removed = false;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let size = fields.coll_len();
+                for idx in 0..size {
+                    if fields.elem_ref(idx).copied().unwrap_or(0) == elem {
+                        for i in idx..size - 1 {
+                            let val = fields.elem_ref(i + 1).copied().unwrap_or(0);
+                            fields.set_elem(i, val);
+                        }
+                        fields.set_coll_len(size - 1);
+                        removed = true;
+                        break;
+                    }
+                }
+            }
+            Some(Ok(Some(if removed { 1 } else { 0 })))
+        }
+
+        ("java/util/Stack", "push") => {
+            let this_id = ctx.this();
+            let elem = ctx.arg(1);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let size = fields.coll_len();
+                fields.set_elem(size, elem);
+                fields.set_coll_len(size + 1);
+            }
+            Some(Ok(Some(elem as u64)))
+        }
+
+        ("java/util/Stack", "pop") | ("java/util/Stack", "peek") => {
+            let this_id = ctx.this();
+            let is_pop = ctx.method == "pop";
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                let size = fields.coll_len();
+                if size == 0 {
+                    return Some(Err("java.util.EmptyStackException".to_string()));
+                }
+                let val = fields.elem_ref(size - 1).copied().unwrap_or(0);
+                if is_pop {
+                    fields.set_coll_len(size - 1);
+                }
+                return Some(Ok(Some(val as u64)));
+            }
+            Some(Ok(Some(0)))
+        }
+
+        ("java/util/Stack", "empty") => {
+            let this_id = ctx.this();
+            let empty = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.coll_len() == 0,
+                _ => true,
+            };
+            Some(Ok(Some(if empty { 1 } else { 0 })))
+        }
+
+        ("java/util/Stack", "search") => {
+            let this_id = ctx.this();
+            let elem = ctx.arg(1);
+            let mut result = -1i32;
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let size = fields.coll_len();
+                for idx in (0..size).rev() {
+                    if fields.elem_ref(idx).copied().unwrap_or(0) == elem {
+                        result = (size - idx) as i32;
+                        break;
+                    }
+                }
+            }
+            Some(Ok(Some(result as u32 as u64)))
         }
 
         ("java/util/List", "set")

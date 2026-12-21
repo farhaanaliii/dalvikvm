@@ -1,0 +1,7 @@
+empty=true
+peek=b search a=2 search z=-1
+pop=b size=1
+empty pop rejected
+vector=[x, y, z] elementAt=y first=x last=z
+vector2=[Y, z] removeElement=true left=[Y]
+date=Thu Jan 01 00:00:01 UTC 1970 clone=Thu Jan 01 00:00:01 UTC 1970 equal=true

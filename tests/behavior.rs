@@ -119,6 +119,11 @@ fn text_grouping_behavior() {
 }
 
 #[test]
+fn util_legacy_behavior() {
+    check("UtilLegacyBehavior");
+}
+
+#[test]
 fn regex_behavior() {
     check("RegexBehavior");
 }
