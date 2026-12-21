@@ -2786,25 +2786,59 @@ pub(crate) fn string_substring<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b
     }
 
     let start = args.get(1).copied().unwrap_or(0) as i32;
-    let src = vm.heap.get_string(this_id).unwrap_or("").to_string();
-    if src.is_ascii() {
+    let ascii = vm.heap.string_ascii_cached(this_id);
+    let src = vm.heap.get_string(this_id).unwrap_or("");
+    if ascii.unwrap_or_else(|| src.is_ascii()) {
         let len = src.len() as i32;
         let end = if args.len() > 2 { args[2] as i32 } else { len };
         if start < 0 || end > len || start > end {
             return Err(format!("java.lang.StringIndexOutOfBoundsException: begin {}, end {}, length {}", start, end, len));
         }
 
-        let id = vm.heap.alloc_string_owned(src[start as usize..end as usize].to_string());
+        let text = src[start as usize..end as usize].to_string();
+        let id = vm.heap.alloc_string_owned(text);
         return Ok(Some(id as u64));
     }
 
-    let units: Vec<u16> = src.encode_utf16().collect();
-    let end = if args.len() > 2 { args[2] as i32 } else { units.len() as i32 };
-    if start < 0 || end > units.len() as i32 || start > end {
-        return Err(format!("java.lang.StringIndexOutOfBoundsException: begin {}, end {}, length {}", start, end, units.len()));
+    let len = vm.heap.string_len_cached(this_id).map(|len| len as i32).unwrap_or_else(|| src.encode_utf16().count() as i32);
+    let end = if args.len() > 2 { args[2] as i32 } else { len };
+    if start < 0 || end > len || start > end {
+        return Err(format!("java.lang.StringIndexOutOfBoundsException: begin {}, end {}, length {}", start, end, len));
     }
 
-    let id = vm.heap.alloc_string_owned(String::from_utf16_lossy(&units[start as usize..end as usize]));
+    let mut units = 0i32;
+    let mut start_byte = None;
+    let mut end_byte = None;
+    for (byte, ch) in src.char_indices() {
+        if units == start {
+            start_byte = Some(byte);
+        }
+        if units == end {
+            end_byte = Some(byte);
+        }
+
+        units += ch.len_utf16() as i32;
+        if units > end {
+            break;
+        }
+    }
+
+    if units == start {
+        start_byte = Some(src.len());
+    }
+    if units == end {
+        end_byte = Some(src.len());
+    }
+
+    let text = match (start_byte, end_byte) {
+        (Some(start_byte), Some(end_byte)) => src[start_byte..end_byte].to_string(),
+        _ => {
+            let units: Vec<u16> = src.encode_utf16().collect();
+            String::from_utf16_lossy(&units[start as usize..end as usize])
+        }
+    };
+
+    let id = vm.heap.alloc_string_owned(text);
     Ok(Some(id as u64))
 
 }
