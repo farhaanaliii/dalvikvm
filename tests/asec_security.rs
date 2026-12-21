@@ -188,7 +188,7 @@ fn asec_counting_class(builder: &mut DexBuilder, desc: &str, superclass: &str) {
     clinit.extend_from_slice(&add_int_lit8(0, 0, 1));
     clinit.extend_from_slice(&sput(0, count_idx));
     clinit.push(return_void());
-    builder.add_class(desc, Some(superclass), &[], vec![count_idx], vec![
+    builder.add_class_with_static_fields(desc, Some(superclass), &[], vec![count_idx], vec![
         MethodSpec { method_idx: clinit_idx, code: CodeSpec::new(1, 0, clinit) },
         MethodSpec { method_idx: touch_idx, code: CodeSpec::new(0, 0, vec![return_void()]) },
     ]);
@@ -262,7 +262,7 @@ fn asec_clinit_recursive_active_use_returns() {
     clinit.push(const4(0, 5));
     clinit.extend_from_slice(&sput(0, count_idx));
     clinit.push(return_void());
-    builder.add_class("LSelf;", Some("Ljava/lang/Object;"), &[], vec![count_idx], vec![
+    builder.add_class_with_static_fields("LSelf;", Some("Ljava/lang/Object;"), &[], vec![count_idx], vec![
         MethodSpec { method_idx: clinit_idx, code: CodeSpec::new(1, 0, clinit) },
         MethodSpec { method_idx: touch_idx, code: CodeSpec::new(0, 0, vec![return_void()]) },
     ]);
@@ -297,7 +297,7 @@ fn asec_clinit_concurrent_initializer_waits_and_runs_once() {
     clinit.extend_from_slice(&sput(1, count_idx));
     clinit.push(monitor_exit(0));
     clinit.push(return_void());
-    builder.add_class("LSlow;", Some("Ljava/lang/Object;"), &[], vec![count_idx], vec![
+    builder.add_class_with_static_fields("LSlow;", Some("Ljava/lang/Object;"), &[], vec![count_idx], vec![
         MethodSpec { method_idx: clinit_idx, code: CodeSpec::new(2, 0, clinit) },
         MethodSpec { method_idx: touch_idx, code: CodeSpec::new(0, 0, vec![return_void()]) },
     ]);
@@ -354,7 +354,7 @@ fn asec_spin_vm() -> (Box<Vm>, Arc<DexFile>) {
     let mut stop_insns = vec![const4(0, 1)];
     stop_insns.extend_from_slice(&sput(0, stop_idx));
     stop_insns.push(return_void());
-    builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], vec![stop_idx, count_a_idx, count_b_idx], vec![
+    builder.add_class_with_static_fields("LMain;", Some("Ljava/lang/Object;"), &[], vec![stop_idx, count_a_idx, count_b_idx], vec![
         MethodSpec { method_idx: spin_a, code: CodeSpec::new(1, 0, {
             let mut insns = Vec::new();
             insns.extend_from_slice(&sget(0, stop_idx));

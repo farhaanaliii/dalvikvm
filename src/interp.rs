@@ -2641,14 +2641,16 @@ fn sget_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCo
 
     let (decl_cls, field_name, found) = resolve_static_field(vm, dex, field_idx)?;
     ensure_class_initialized_vm_error(vm, decl_cls)?;
-    let val = if found { vm.get_static_field_resolved(decl_cls, field_name) } else { vm.get_static_field(decl_cls, field_name) };
+    if !found {
+        return Err(format!(
+            "java.lang.NoSuchFieldError: dalvikvm: unimplemented static field {}.{}",
+            decl_cls.trim_start_matches('L').trim_end_matches(';').replace('/', "."),
+            field_name
+        ).into());
+    }
+    let val = vm.get_static_field_resolved(decl_cls, field_name);
     {
         let slot = vm.static_slot_id(decl_cls, field_name);
-        if !found {
-            if let Some(entry) = vm.static_slots.get_mut(slot as usize) {
-                *entry = val;
-            }
-        }
 
         if let Some(cell) = dex.static_field_slots.get(field_idx as usize) {
             cell.store(slot, std::sync::atomic::Ordering::Relaxed);
@@ -2692,11 +2694,14 @@ fn sput_value_cold(vm: &mut Vm, dex: &DexFile, pre: &crate::opcode::PredecodedCo
 
     let (decl_cls, field_name, found) = resolve_static_field(vm, dex, field_idx)?;
     ensure_class_initialized_vm_error(vm, decl_cls)?;
-    if found {
-        vm.set_static_field_resolved(decl_cls, field_name, val);
-    } else {
-        vm.set_static_field(decl_cls, field_name, val);
+    if !found {
+        return Err(format!(
+            "java.lang.NoSuchFieldError: dalvikvm: unimplemented static field {}.{}",
+            decl_cls.trim_start_matches('L').trim_end_matches(';').replace('/', "."),
+            field_name
+        ).into());
     }
+    vm.set_static_field_resolved(decl_cls, field_name, val);
 
     let slot = vm.static_slot_id(decl_cls, field_name);
     if let Some(entry) = vm.static_slots.get_mut(slot as usize) {
@@ -4138,7 +4143,7 @@ fn execute_target<const PROFILING: bool>(vm: &mut Vm, call: &TargetCall) -> Resu
             } else {
                 let args = call.args.as_slice(&mut args_buf);
                 match (target.body)(vm, target.identity, args, (proof as u64 & crate::vm::PROOF_RECEIVER_EXACT as u64) << 15) {
-                    Err(e) if proof & crate::vm::PROOF_EXACT_BODY == 0 && e == crate::native::UNIMPLEMENTED => crate::native::native_fallthrough(vm, target.identity, args),
+                    Err(e) if e == crate::native::UNIMPLEMENTED => crate::native::native_fallthrough(vm, target.identity, args),
                     res => res,
                 }
             } {
@@ -4257,7 +4262,7 @@ fn dispatch_hit<const PROFILING: bool>(vm: &mut Vm, dex: &DexFile, caller_pre: &
             } else {
                 let args = args.as_slice(&mut args_buf);
                 match (target.body)(vm, target.identity, args, (payload as u64 & 2) << 31) {
-                    Err(e) if payload & 1 == 0 && e == crate::native::UNIMPLEMENTED => crate::native::native_fallthrough(vm, target.identity, args),
+                    Err(e) if e == crate::native::UNIMPLEMENTED => crate::native::native_fallthrough(vm, target.identity, args),
                     res => res,
                 }
             } {

@@ -9,6 +9,21 @@ package works. If a program hits something unimplemented, the VM says
 so by name instead of faking a result. That error is the honest
 answer, and a bug report with a small repro is welcome.
 
+Failure semantics for missing surface are exact, never silent success:
+
+- An unimplemented native method, constructor, or interface default
+  with no body throws `java.lang.UnsatisfiedLinkError` naming the
+  class, method, and full signature. It never returns null, 0, or
+  void success.
+- A missing static field throws `java.lang.NoSuchFieldError` naming
+  the class and field.
+- A failing class initializer surfaces as
+  `ExceptionInInitializerError`, and the class stays erroneous.
+- `--report-unimplemented` still records and summarizes every hit.
+- The allowlist of intentional silent exceptions is empty. Any future
+  entry is one exact method identity with a stated reason, listed
+  here, and still counted in the report.
+
 ## Supported tools
 
 These dex-packaged developer tools are the supported workload. The

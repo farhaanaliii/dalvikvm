@@ -4,7 +4,7 @@
 // without one external entities are skipped and reported through
 // skippedEntity, exactly the secure-processing posture.
 
-use crate::interp::invoke_instance_method_sig;
+use crate::interp::{invoke_instance_method_sig, is_instance_of};
 use crate::native::call::NativeCall;
 use crate::native::common::{field_u32, get_file_path, set_field, string_arg};
 use crate::vm::{intern_class_name, ArrayData, DalvikObject, InstanceFields, Vm};
@@ -623,23 +623,25 @@ fn resolve_external_entity(vm: &mut Vm, resolver: u32, public_id: Option<&str>, 
 
     // EntityResolver2 resolvers get the four-argument call, like
     // the JDK; plain EntityResolver implementations only have the
-    // two-argument method.
-    let result = match invoke_instance_method_sig(
-        vm,
-        resolver,
-        "resolveEntity",
-        &[name_id, public, 0, system],
-        Some("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lorg/xml/sax/InputSource;"),
-    ) {
-        Ok(result) => result as u32,
-        Err(error) if error.contains("NoSuchMethodError") => invoke_instance_method_sig(
+    // two-argument method. Decide by type, not by catching a
+    // missing-method error: the four-argument default on a plain
+    // resolver is not an implemented native.
+    let result = if is_instance_of(vm, resolver, "Lorg/xml/sax/ext/EntityResolver2;") {
+        invoke_instance_method_sig(
+            vm,
+            resolver,
+            "resolveEntity",
+            &[name_id, public, 0, system],
+            Some("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lorg/xml/sax/InputSource;"),
+        )? as u32
+    } else {
+        invoke_instance_method_sig(
             vm,
             resolver,
             "resolveEntity",
             &[public, system],
             Some("(Ljava/lang/String;Ljava/lang/String;)Lorg/xml/sax/InputSource;"),
-        )? as u32,
-        Err(error) => return Err(error),
+        )? as u32
     };
 
     if result == 0 {
@@ -1239,7 +1241,7 @@ pub(crate) fn invoke(ctx: &mut NativeCall) -> NativeResult {
             Some(Ok(None))
         }
         ("javax/xml/parsers/FactoryConfigurationError", "getException") => ret_id(field_u32(vm, this, F_EXCEPTION)),
-        ("org/xml/sax/helpers/DefaultHandler", _) | ("org/xml/sax/helpers/DefaultHandler2", _) | ("org/xml/sax/ext/DefaultHandler2", _) => {
+        ("org/xml/sax/helpers/DefaultHandler", _) | ("org/xml/sax/ext/DefaultHandler2", _) => {
             invoke_default_handler(ctx, this, &method, &args)
         }
         ("org/xml/sax/helpers/AttributesImpl", _) | ("org/xml/sax/helpers/Attributes2Impl", _)

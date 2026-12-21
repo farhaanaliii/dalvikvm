@@ -4696,7 +4696,30 @@ impl Vm {
             set_static("Ljava/nio/charset/StandardCharsets;", field, id as u64);
         }
 
-        for (field, language, country) in [("US", "en", "US"), ("ROOT", "", "")] {
+        for (field, language, country) in [
+            ("ENGLISH", "en", ""),
+            ("FRENCH", "fr", ""),
+            ("GERMAN", "de", ""),
+            ("ITALIAN", "it", ""),
+            ("JAPANESE", "ja", ""),
+            ("KOREAN", "ko", ""),
+            ("CHINESE", "zh", ""),
+            ("SIMPLIFIED_CHINESE", "zh", "CN"),
+            ("TRADITIONAL_CHINESE", "zh", "TW"),
+            ("FRANCE", "fr", "FR"),
+            ("GERMANY", "de", "DE"),
+            ("ITALY", "it", "IT"),
+            ("JAPAN", "ja", "JP"),
+            ("KOREA", "ko", "KR"),
+            ("CHINA", "zh", "CN"),
+            ("PRC", "zh", "CN"),
+            ("TAIWAN", "zh", "TW"),
+            ("UK", "en", "GB"),
+            ("US", "en", "US"),
+            ("CANADA", "en", "CA"),
+            ("CANADA_FRENCH", "fr", "CA"),
+            ("ROOT", "", ""),
+        ] {
             let mut fields = crate::hash::InternalMap::default();
             fields.insert("language".to_string(), heap.alloc_string(language));
             fields.insert("country".to_string(), heap.alloc_string(country));
@@ -8597,6 +8620,13 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
             if !class_found {
                 if self.static_fields.get(desc.as_ref()).map_or(false, |m| m.contains_key(field_name)) {
                     return Some(desc.into_owned());
+                }
+
+                // Native class: inherited static fields live under
+                // the declaring ancestor, walk registry parents.
+                let clean = desc.trim_start_matches('L').trim_end_matches(';');
+                for parent in crate::native::common::native_parents(clean) {
+                    queue.push_back(Cow::Owned(format!("L{};", parent)));
                 }
             }
         }

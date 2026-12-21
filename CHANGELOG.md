@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- Unimplemented natives now fail visibly instead of succeeding
+  silently. A missing method, constructor, or interface default
+  throws `UnsatisfiedLinkError` naming class, method, and signature;
+  a missing static field throws `NoSuchFieldError`; inherited
+  natives resolve to the declaring ancestor body. The silent
+  exception allowlist is empty. `--report-unimplemented` recording
+  and summary are unchanged.
 - Fixed `Writer.append` for `OutputStreamWriter`, `FileWriter`,
   `BufferedWriter`, and `PrintWriter` receivers. All three overloads
   now reach the writer body instead of falling through unimplemented,

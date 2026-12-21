@@ -654,9 +654,18 @@ fn ancestor_identities(clean_class: &str) -> Vec<&'static str> {
 }
 
 fn ancestor_body_result(vm: &mut Vm, identity: &NativeIdentity, args: &[u32]) -> Option<Result<Option<u64>, String>> {
-    if matches!(identity.method, "<init>" | "<clinit>") {
+    if identity.method == "<clinit>" {
         return None;
     }
+
+    // Constructors retry ancestors only through the loop below,
+    // which requires the ancestor arm to handle the exact same
+    // signature. That models the super(...) call with identical
+    // arguments initializing inherited state, for example
+    // Properties() through Hashtable() and IOException(String)
+    // through Exception(String). A subclass constructor whose
+    // semantics differ needs its own arm; no same-signature
+    // ancestor arm means visible failure, never silent success.
 
     for ancestor in ancestor_identities(identity.class) {
         // Object arms for these names are plainer than the fallthrough
@@ -682,6 +691,34 @@ fn ancestor_body_result(vm: &mut Vm, identity: &NativeIdentity, args: &[u32]) ->
     None
 }
 
+// Intentional optional-probe exceptions to visible failure. Empty:
+// Stage 1 found no harmless probe in supported tools. A future entry
+// is one exact identity (class, method, signature, is_static) with a
+// reason here and a COMPATIBILITY.md entry, still counted in the
+// --report-unimplemented summary. No package-wide or name-only entry.
+const UNIMPLEMENTED_ALLOWLIST: &[(&str, &str, &str, bool)] = &[];
+
+fn unimplemented_error(vm: &mut Vm, identity: &NativeIdentity) -> Result<Option<u64>, String> {
+    vm.report_unimplemented_native(identity.class, identity.method, identity.sig, identity.shorty);
+
+    let allowlisted = identity.sig.map_or(false, |sig| {
+        UNIMPLEMENTED_ALLOWLIST.iter().any(|(class, method, allow_sig, is_static)| {
+            *class == identity.class && *method == identity.method && *allow_sig == sig && *is_static == identity.is_static
+        })
+    });
+    if allowlisted {
+        let ret = identity.shorty.chars().next().unwrap_or('V');
+        return if ret == 'V' { Ok(None) } else { Ok(Some(0)) };
+    }
+
+    Err(format!(
+        "java.lang.UnsatisfiedLinkError: dalvikvm: unimplemented native {}.{}{}",
+        identity.class.replace('/', "."),
+        identity.method,
+        identity.sig.unwrap_or(identity.shorty)
+    ))
+}
+
 #[cold]
 pub(crate) fn native_fallthrough(
     vm: &mut Vm,
@@ -690,8 +727,6 @@ pub(crate) fn native_fallthrough(
 ) -> Result<Option<u64>, String> {
     let clean_class = identity.class;
     let method_name = identity.method;
-    let shorty = identity.shorty;
-    let sig = identity.sig;
     if vm.profiling {
         vm.profiler.native_fallthroughs += 1;
     }
@@ -701,7 +736,11 @@ pub(crate) fn native_fallthrough(
     }
 
     match method_name {
-        "<init>" => Ok(None),
+        // Constructors and class initializers fail like any other
+        // unimplemented native. Static-init failure reaches guest
+        // code wrapped in ExceptionInInitializerError by class-init
+        // machinery, and the class stays erroneous after it.
+        "<init>" | "<clinit>" => unimplemented_error(vm, identity),
 
         crate::vm::METHOD_HASH_CODE => lang::object_hash_code(vm, identity, args, 0),
 
@@ -779,13 +818,7 @@ pub(crate) fn native_fallthrough(
                 }
             }
 
-            let ret = shorty.chars().next().unwrap_or('V');
-
-            if ret == 'V' {
-                Ok(None)
-            } else {
-                Ok(Some(0))
-            }
+            unimplemented_error(vm, identity)
         }
 
         "values" => {
@@ -799,23 +832,9 @@ pub(crate) fn native_fallthrough(
                 return Ok(Some(id as u64));
             }
 
-            let ret = shorty.chars().next().unwrap_or('V');
-
-            if ret == 'V' {
-                Ok(None)
-            } else {
-                Ok(Some(0))
-            }
+            unimplemented_error(vm, identity)
         }
 
-        _ => {
-            vm.report_unimplemented_native(&clean_class, method_name, sig, shorty);
-            let ret = shorty.chars().next().unwrap_or('V');
-            if ret == 'V' {
-                Ok(None)
-            } else {
-                Ok(Some(0))
-            }
-        }
+        _ => unimplemented_error(vm, identity),
     }
 }

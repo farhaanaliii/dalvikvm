@@ -3738,7 +3738,21 @@ fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Option<u6
             Some(ctx.ok_val(id as u64))
         }
 
+        ("java/util/TimeZone", "setDefault") => {
+            let zone = ctx.arg(0);
+            ctx.vm.set_static_field("Ljava/util/TimeZone;", "defaultZone", zone as u64);
+            Some(ctx.ok_void())
+        }
+
         ("java/util/TimeZone", "getDefault") => {
+            let stored = ctx.vm.get_static_field("Ljava/util/TimeZone;", "defaultZone") as u32;
+            if stored != 0 {
+                if let Some(crate::vm::DalvikObject::Instance { class_name, fields }) = ctx.vm.heap.get(stored).cloned() {
+                    let id = ctx.vm.heap.alloc(crate::vm::DalvikObject::Instance { class_name, fields });
+                    return Some(ctx.ok_val(id as u64));
+                }
+            }
+
             let sid = ctx.vm.heap.alloc_string("GMT");
             let mut fields = crate::hash::InternalMap::default();
             fields.insert(crate::vm::FIELD_TZ_ID.to_string(), sid);
@@ -3946,6 +3960,47 @@ fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Option<u6
 
                 if ctx.args.len() >= 7 {
                     sec = ctx.arg(6);
+                }
+            }
+
+            let new_ms = cal_parts_to_ms(ctx.vm, this_id, year, month, day, hour, min, sec, millis, off);
+            cal_store_millis(ctx.vm, this_id, new_ms);
+            Some(ctx.ok_void())
+        }
+
+        ("java/util/Calendar", "clear") | ("java/util/GregorianCalendar", "clear") => {
+            // Millis-based model: clearing resets to epoch defaults,
+            // clear(field) resets that one component to its epoch
+            // value. Later set calls overwrite components as usual.
+            let this_id = ctx.this();
+            let ms = cal_get_millis(ctx.vm, this_id);
+            let (off, _, _) = cal_effective_offset(ctx.vm, this_id, ms);
+            let p = cal_parts(ms, off);
+            let (mut year, mut month, mut day, mut hour, mut min, mut sec, mut millis) =
+                (p.year, p.month, p.day, p.hour, p.min, p.sec, p.millis);
+
+            if ctx.args.len() == 1 {
+                year = 1970;
+                month = 0;
+                day = 1;
+                hour = 0;
+                min = 0;
+                sec = 0;
+                millis = 0;
+            } else {
+                match ctx.arg(1) {
+                    1 => year = 1970,
+                    2 => month = 0,
+                    5 => day = 1,
+                    6 => {
+                        month = 0;
+                        day = 1;
+                    }
+                    9 | 10 | 11 => hour = 0,
+                    12 => min = 0,
+                    13 => sec = 0,
+                    14 => millis = 0,
+                    _ => {}
                 }
             }
 

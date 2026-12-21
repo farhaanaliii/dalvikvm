@@ -49,6 +49,7 @@ pub struct ClassSpec {
     pub superclass: Option<String>,
     pub interfaces: Vec<String>,
     pub field_idxs: Vec<u32>,
+    pub static_field_idxs: Vec<u32>,
     pub methods: Vec<MethodSpec>,
 }
 
@@ -174,8 +175,14 @@ impl DexBuilder {
             superclass: superclass.map(|s| s.to_string()),
             interfaces: interfaces.iter().map(|s| s.to_string()).collect(),
             field_idxs,
+            static_field_idxs: Vec::new(),
             methods,
         });
+    }
+
+    pub fn add_class_with_static_fields(&mut self, desc: &str, superclass: Option<&str>, interfaces: &[&str], static_field_idxs: Vec<u32>, methods: Vec<MethodSpec>) {
+        self.add_class(desc, superclass, interfaces, Vec::new(), methods);
+        self.classes.last_mut().unwrap().static_field_idxs = static_field_idxs;
     }
 
     pub fn add_interface(&mut self, desc: &str) {
@@ -302,10 +309,19 @@ impl DexBuilder {
         let mut class_data_offsets = Vec::new();
         for (class_idx, class) in self.classes.iter().enumerate() {
             let mut blob = Vec::new();
-            uleb(0, &mut blob);
+            uleb(class.static_field_idxs.len() as u32, &mut blob);
             uleb(class.field_idxs.len() as u32, &mut blob);
             uleb(class.methods.len() as u32, &mut blob);
             uleb(0, &mut blob);
+
+            let mut static_field_idxs = class.static_field_idxs.clone();
+            static_field_idxs.sort_unstable();
+            let mut last = 0u32;
+            for field_idx in static_field_idxs {
+                uleb(field_idx - last, &mut blob);
+                uleb(0x9, &mut blob);
+                last = field_idx;
+            }
 
             let mut field_idxs = class.field_idxs.clone();
             field_idxs.sort_unstable();
