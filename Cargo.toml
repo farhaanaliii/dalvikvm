@@ -28,7 +28,7 @@ crc32fast = "1.4"
 regex = "1.13.2"
 rsa = { version = "0.9", features = ["sha2", "sha1"] }
 aes = "0.9"
-num-bigint = "0.4"
+num-bigint = "0.5"
 num-traits = "0.2"
 flate2 = "1.1"
 chrono-tz = "0.10.4"
