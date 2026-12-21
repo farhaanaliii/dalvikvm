@@ -124,6 +124,11 @@ fn util_legacy_behavior() {
 }
 
 #[test]
+fn stream_primitive_behavior() {
+    check("StreamPrimitiveBehavior");
+}
+
+#[test]
 fn regex_behavior() {
     check("RegexBehavior");
 }

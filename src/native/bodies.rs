@@ -217,9 +217,9 @@ pub fn registered_body(clean_class: &str, method_name: &str, sig: Option<&str>, 
         ("java/util/LinkedHashSet", "<init>") | ("java/util/HashSet", "<init>") if matches!(sig, Some("()V") | Some("(I)V") | Some("(IF)V")) => Some((false, super::util::set_init)),
 
         ("java/util/Iterator", crate::vm::METHOD_HAS_NEXT) | ("java/util/ListIterator", crate::vm::METHOD_HAS_NEXT) if sig.is_none() || sig == Some("()Z") => Some((false, super::util::iterator_has_next)),
-        ("java/util/Iterator", crate::vm::METHOD_NEXT) | ("java/util/ListIterator", crate::vm::METHOD_NEXT) if sig.is_none() || sig == Some("()Ljava/lang/Object;") => Some((false, super::util::iterator_next)),
+        ("java/util/Iterator", crate::vm::METHOD_NEXT) | ("java/util/ListIterator", crate::vm::METHOD_NEXT) if sig.is_none() || sig.map_or(false, |s| s.starts_with("()L")) => Some((false, super::util::iterator_next)),
         ("java/util/Iterator", "hasPrevious") | ("java/util/ListIterator", "hasPrevious") if sig.is_none() || sig == Some("()Z") => Some((false, super::util::iterator_has_previous)),
-        ("java/util/Iterator", "previous") | ("java/util/ListIterator", "previous") if sig.is_none() || sig == Some("()Ljava/lang/Object;") => Some((false, super::util::iterator_previous)),
+        ("java/util/Iterator", "previous") | ("java/util/ListIterator", "previous") if sig.is_none() || sig.map_or(false, |s| s.starts_with("()L")) => Some((false, super::util::iterator_previous)),
         ("java/util/Iterator", "previousIndex") | ("java/util/ListIterator", "previousIndex") if sig.is_none() || sig == Some("()I") => Some((false, super::util::iterator_previous_index)),
         ("java/util/Iterator", "nextIndex") | ("java/util/ListIterator", "nextIndex") if sig.is_none() || sig == Some("()I") => Some((false, super::util::iterator_next_index)),
 

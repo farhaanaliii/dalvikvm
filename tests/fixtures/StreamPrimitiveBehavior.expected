@@ -1,0 +1,8 @@
+int it=7,8 hasNext=true next=9
+long it=5000000000,6
+double it=1.5,2.5
+parallel before=false
+parallel after=true
+sequential after=false sum=3.0
+int parallel=true sum=3
+stream parallel=true
