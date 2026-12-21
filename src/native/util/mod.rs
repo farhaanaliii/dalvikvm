@@ -6377,6 +6377,65 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(0)))
         }
 
+        ("java/util/AbstractQueue", "remove") | ("java/util/AbstractQueue", "element")
+        | ("java/util/AbstractQueue", "peek") => {
+            let this_id = ctx.this();
+            if ctx.method == "remove" && ctx.args.len() > 1 {
+                // Collection.remove(Object) on a queue.
+                let elem = ctx.arg(1);
+                let mut removed = false;
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    let size = fields.coll_len();
+                    for idx in 0..size {
+                        if fields.elem_ref(idx).copied().unwrap_or(0) == elem {
+                            for i in idx + 1..size {
+                                let next = fields.elem_ref(i).copied().unwrap_or(0);
+                                fields.set_elem(i - 1, next);
+                            }
+                            fields.remove_elem(size - 1);
+                            fields.set_coll_len(size - 1);
+                            removed = true;
+                            break;
+                        }
+                    }
+                }
+                return Some(Ok(Some(if removed { 1 } else { 0 })));
+            }
+            let head = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    if fields.coll_len() == 0 {
+                        None
+                    } else {
+                        Some(fields.elem_ref(0).copied().unwrap_or(0))
+                    }
+                }
+                _ => None,
+            };
+            match head {
+                None => {
+                    if ctx.method == "peek" {
+                        Some(Ok(Some(0)))
+                    } else {
+                        Some(Err("java.util.NoSuchElementException".to_string()))
+                    }
+                }
+                Some(val) => {
+                    if ctx.method == "remove" {
+                        if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                            let size = fields.coll_len();
+                            for i in 1..size {
+                                let next = fields.elem_ref(i).copied().unwrap_or(0);
+                                fields.set_elem(i - 1, next);
+                            }
+                            fields.remove_elem(size - 1);
+                            fields.set_coll_len(size - 1);
+                        }
+                    }
+                    Some(Ok(Some(val as u64)))
+                }
+            }
+        }
+
         ("android/util/Log", _) | ("java/util/Random", _) => return random_invoke(clean, ctx),
 
         ("java/util/regex/Pattern", _) | ("java/util/regex/Matcher", _) => return regex_invoke(clean, ctx),
@@ -8868,7 +8927,6 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
         | ("java/util/AbstractCollection", crate::vm::METHOD_REMOVE)
         | ("java/util/AbstractList", crate::vm::METHOD_REMOVE)
         | ("java/util/AbstractSet", crate::vm::METHOD_REMOVE)
-        | ("java/util/AbstractQueue", crate::vm::METHOD_REMOVE)
         | ("java/util/List", crate::vm::METHOD_REMOVE)
         | ("java/util/ArrayList", crate::vm::METHOD_REMOVE)
         | ("java/util/Vector", crate::vm::METHOD_REMOVE)

@@ -1,0 +1,10 @@
+peek=x element=x
+remove=x size=1
+removeObject=true empty=true
+empty remove rejected
+done before=false
+done after=true get=5
+runnable get=done-result
+cancel=true isCancelled=true isDone=true
+common same=true shutdown=false parallelismPositive=true
+submitted=42

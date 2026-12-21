@@ -805,7 +805,8 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/ExecutorService", "execute")
         | ("java/util/concurrent/AbstractExecutorService", "execute")
         | ("java/util/concurrent/ThreadPoolExecutor", "execute")
-        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "execute") => {
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "execute")
+        | ("java/util/concurrent/ForkJoinPool", "execute") => {
             if executor_is_shutdown(ctx) {
                 return Some(Err("java.util.concurrent.RejectedExecutionException: executor is shut down".to_string()));
             }
@@ -1218,7 +1219,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/ExecutorService", "isTerminated")
         | ("java/util/concurrent/AbstractExecutorService", "isTerminated")
         | ("java/util/concurrent/ThreadPoolExecutor", "isTerminated")
-        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "isTerminated") => {
+        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "isTerminated")
+        | ("java/util/concurrent/ForkJoinPool", "isShutdown")
+        | ("java/util/concurrent/ForkJoinPool", "isTerminated") => {
             Some(Ok(Some(if executor_is_shutdown(ctx) { 1 } else { 0 })))
         }
 
@@ -1619,18 +1622,160 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             })
         }
 
+        ("java/util/concurrent/ForkJoinPool", "commonPool") => {
+            let existing = ctx.vm.get_static_field("Ljava/util/concurrent/ForkJoinPool;", "commonPool");
+            if existing != 0 {
+                return Some(Ok(Some(existing)));
+            }
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/concurrent/ForkJoinPool;"),
+                fields: crate::hash::InternalMap::default().into(),
+            });
+            ctx.vm.set_static_field("Ljava/util/concurrent/ForkJoinPool;", "commonPool", id as u64);
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/util/concurrent/ForkJoinPool", "getParallelism") => {
+            Some(Ok(Some(1)))
+        }
+
+        ("java/util/concurrent/ForkJoinPool", "<init>") => Some(Ok(None)),
+
+        ("java/util/concurrent/FutureTask", "<init>") => {
+            let this_id = ctx.this();
+            let task_id = ctx.arg(1);
+            if task_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let is_callable = ctx.sig.map_or(false, |sig| sig.contains("Callable"));
+            let preset_result = if ctx.args.len() > 2 { Some(ctx.arg(2)) } else { None };
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("task".to_string(), task_id);
+                fields.insert("taskIsCallable".to_string(), if is_callable { 1 } else { 0 });
+                if let Some(result) = preset_result {
+                    fields.insert("result".to_string(), result);
+                }
+            }
+            Some(Ok(None))
+        }
+
+        ("java/util/concurrent/FutureTask", "run") => {
+            let this_id = ctx.this();
+            let (task_id, is_callable, done) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get("task").copied().unwrap_or(0),
+                    fields.get("taskIsCallable").copied().unwrap_or(0) != 0,
+                    fields.get(crate::vm::FIELD_DONE).copied().unwrap_or(0) != 0,
+                ),
+                _ => (0, false, true),
+            };
+            if done || task_id == 0 {
+                return Some(Ok(None));
+            }
+            let outcome = if is_callable {
+                invoke_instance_method(ctx.vm, task_id, "call", &[])
+            } else {
+                invoke_instance_method(ctx.vm, task_id, "run", &[]).map(|_| {
+                    match ctx.vm.heap.get(this_id) {
+                        Some(DalvikObject::Instance { fields, .. }) => fields.get("result").copied().unwrap_or(0) as u64,
+                        _ => 0,
+                    }
+                })
+            };
+            match outcome {
+                Ok(value) => {
+                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                        fields.insert("result".to_string(), value as u32);
+                        fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
+                    }
+                    Some(Ok(None))
+                }
+                Err(e) => {
+                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                        fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
+                    }
+                    Some(Err(e))
+                }
+            }
+        }
+
         ("java/util/concurrent/Future", crate::vm::METHOD_GET)
         | ("java/util/concurrent/FutureTask", crate::vm::METHOD_GET) => {
             let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                return Some(Ok(Some(fields.get("result").copied().unwrap_or(0) as u64)));
+            let (done, cancelled, result, task_id, is_callable) = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get(crate::vm::FIELD_DONE).copied().unwrap_or(0) != 0,
+                    fields.get("cancelled").copied().unwrap_or(0) != 0,
+                    fields.get("result").copied().unwrap_or(0),
+                    fields.get("task").copied().unwrap_or(0),
+                    fields.get("taskIsCallable").copied().unwrap_or(0) != 0,
+                ),
+                _ => (true, false, 0, 0, false),
+            };
+            if cancelled {
+                return Some(Err("java.util.concurrent.CancellationException".to_string()));
             }
-
-            Some(Ok(Some(0)))
+            if done {
+                return Some(Ok(Some(result as u64)));
+            }
+            if task_id != 0 {
+                // Synchronous execution model: a get on an unrun task
+                // runs it here instead of blocking forever.
+                let outcome = if is_callable {
+                    invoke_instance_method(ctx.vm, task_id, "call", &[])
+                } else {
+                    invoke_instance_method(ctx.vm, task_id, "run", &[]).map(|_| result as u64)
+                };
+                return match outcome {
+                    Ok(value) => {
+                        if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                            fields.insert("result".to_string(), value as u32);
+                            fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
+                        }
+                        Some(Ok(Some(value)))
+                    }
+                    Err(e) => Some(Err(e)),
+                };
+            }
+            Some(Ok(Some(result as u64)))
         }
 
         ("java/util/concurrent/Future", "isDone")
-        | ("java/util/concurrent/FutureTask", "isDone") => Some(Ok(Some(1))),
+        | ("java/util/concurrent/FutureTask", "isDone") => {
+            let done = match ctx.vm.heap.get(ctx.this()) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get(crate::vm::FIELD_DONE).copied().unwrap_or(0) != 0
+                        || fields.get("cancelled").copied().unwrap_or(0) != 0
+                }
+                _ => true,
+            };
+            Some(Ok(Some(if done { 1 } else { 0 })))
+        }
+
+        ("java/util/concurrent/Future", "cancel")
+        | ("java/util/concurrent/FutureTask", "cancel") => {
+            let this_id = ctx.this();
+            let done = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_DONE).copied().unwrap_or(0) != 0,
+                _ => true,
+            };
+            if done {
+                return Some(Ok(Some(0)));
+            }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("cancelled".to_string(), 1);
+            }
+            Some(Ok(Some(1)))
+        }
+
+        ("java/util/concurrent/Future", "isCancelled")
+        | ("java/util/concurrent/FutureTask", "isCancelled") => {
+            let cancelled = match ctx.vm.heap.get(ctx.this()) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("cancelled").copied().unwrap_or(0) != 0,
+                _ => false,
+            };
+            Some(Ok(Some(if cancelled { 1 } else { 0 })))
+        }
 
         ("java/util/concurrent/CountDownLatch", "<init>") => {
             let this_id = ctx.this();

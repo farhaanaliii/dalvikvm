@@ -129,6 +129,11 @@ fn stream_primitive_behavior() {
 }
 
 #[test]
+fn concurrent_behavior() {
+    check("ConcurrentBehavior");
+}
+
+#[test]
 fn regex_behavior() {
     check("RegexBehavior");
 }
