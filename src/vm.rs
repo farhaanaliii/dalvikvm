@@ -363,6 +363,21 @@ pub fn string_class_id() -> u32 {
     *ID.get_or_init(|| intern_class_id("Ljava/lang/String;"))
 }
 
+// Boolean, Byte, Character, Short, Integer, Long, Float, Double.
+pub(crate) fn wrapper_class_ids() -> &'static [u32; 8] {
+    static IDS: std::sync::OnceLock<[u32; 8]> = std::sync::OnceLock::new();
+    IDS.get_or_init(|| [
+        intern_class_id("Ljava/lang/Boolean;"),
+        intern_class_id("Ljava/lang/Byte;"),
+        intern_class_id("Ljava/lang/Character;"),
+        intern_class_id("Ljava/lang/Short;"),
+        intern_class_id("Ljava/lang/Integer;"),
+        intern_class_id("Ljava/lang/Long;"),
+        intern_class_id("Ljava/lang/Float;"),
+        intern_class_id("Ljava/lang/Double;"),
+    ])
+}
+
 pub fn intern_class_name(name: &str) -> &'static str {
     let idx = intern_cache_idx(name);
     if let Some(stored) = CLASS_INTERN_CACHE.with(|cache| {
@@ -6323,18 +6338,7 @@ impl Vm {
 
         let class_id = self.heap.class_id(a);
         let nums = if class_id != 0 && class_id == self.heap.class_id(b) {
-            static WRAPPER_IDS: std::sync::OnceLock<[u32; 8]> = std::sync::OnceLock::new();
-            let ids = WRAPPER_IDS.get_or_init(|| [
-                intern_class_id("Ljava/lang/Boolean;"),
-                intern_class_id("Ljava/lang/Byte;"),
-                intern_class_id("Ljava/lang/Character;"),
-                intern_class_id("Ljava/lang/Short;"),
-                intern_class_id("Ljava/lang/Integer;"),
-                intern_class_id("Ljava/lang/Long;"),
-                intern_class_id("Ljava/lang/Float;"),
-                intern_class_id("Ljava/lang/Double;"),
-            ]);
-            let kind = ids.iter().position(|&id| id == class_id);
+            let kind = wrapper_class_ids().iter().position(|&id| id == class_id);
 
             match (kind, self.heap.get(a), self.heap.get(b)) {
                 (Some(kind), Some(DalvikObject::Instance { fields: fa, .. }), Some(DalvikObject::Instance { fields: fb, .. })) => match kind {
@@ -6381,8 +6385,20 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
         if let Some((_, hash, _)) = self.heap.string_meta(key) {
             return hash as u32;
         }
-        if !matches!(self.heap.get(key), Some(DalvikObject::Instance { .. })) {
-            return crate::native::common::object_hash_heap(&self.heap, key);
+        let fields = match self.heap.get(key) {
+            Some(DalvikObject::Instance { fields, .. }) => fields,
+            _ => return crate::native::common::object_hash_heap(&self.heap, key),
+        };
+
+        if let Some(kind) = wrapper_class_ids().iter().position(|&id| id == self.heap.class_id(key)) {
+            return match kind {
+                0 => if fields.value_field() != 0 { 1231 } else { 1237 },
+                5 | 7 => {
+                    let wide = fields.wrapper_wide();
+                    (wide ^ (wide >> 32)) as u32
+                }
+                _ => fields.value_field(),
+            };
         }
 
         let (hash_overridden, _, kind) = self.key_overrides_for(key);
@@ -6412,6 +6428,18 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
         }
         if a == 0 || b == 0 {
             return false;
+        }
+        let class_id = self.heap.class_id(a);
+        if class_id != 0 && class_id == self.heap.class_id(b) {
+            if let Some(kind) = wrapper_class_ids().iter().position(|&id| id == class_id) {
+                if let (Some(DalvikObject::Instance { fields: fa, .. }), Some(DalvikObject::Instance { fields: fb, .. })) = (self.heap.get(a), self.heap.get(b)) {
+                    return if kind == 5 || kind == 7 {
+                        fa.wrapper_wide() == fb.wrapper_wide()
+                    } else {
+                        fa.value_field() == fb.value_field()
+                    };
+                }
+            }
         }
         if let (Some(DalvikObject::String(x)), Some(DalvikObject::String(y))) = (self.heap.get(a), self.heap.get(b)) {
             return x == y;
