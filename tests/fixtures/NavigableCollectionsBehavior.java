@@ -29,6 +29,33 @@ public class NavigableCollectionsBehavior {
         System.out.println("mapNav=" + map.lowerKey(5) + " " + map.floorKey(4) + " " + map.ceilingKey(4) + " " + map.higherKey(3));
         System.out.println("mapRanges=" + map.headMap(5) + " " + map.tailMap(3) + " " + map.subMap(1, 5));
 
+        System.out.println("descending=" + map.descendingMap() + " first=" + map.descendingMap().firstKey()
+            + " last=" + map.descendingMap().lastKey() + " get=" + map.descendingMap().get(3)
+            + " comparatorNull=" + (map.comparator() == null)
+            + " descendingComparatorNull=" + (map.descendingMap().comparator() == null));
+        java.util.NavigableMap<Integer, String> descending = map.descendingMap();
+        descending.put(4, "d");
+        descending.put(0, "z");
+        System.out.println("descendingPut=" + descending + " remove=" + descending.remove(4) + " " + descending);
+        System.out.println("liveOriginal=" + map);
+        map.put(6, "f");
+        System.out.println("liveDescending=" + descending + " first=" + descending.firstKey());
+        descending.remove(6);
+        System.out.println("liveAfterRemove=" + map);
+        System.out.println("descendingDescending=" + descending.descendingMap()
+            + " comparatorNull=" + (descending.descendingMap().comparator() == null));
+        TreeMap<String, Integer> byLength = new TreeMap<>(Comparator.comparingInt(String::length));
+        byLength.put("a", 1);
+        byLength.put("ccc", 3);
+        byLength.put("bb", 2);
+        System.out.println("customDescending=" + byLength.descendingMap()
+            + " back=" + byLength.descendingMap().descendingMap());
+        List<Integer> numbers = new ArrayList<>(List.of(1, 3, 2));
+        numbers.sort(Comparator.<Integer>naturalOrder().reversed());
+        System.out.println("reversedComparator=" + numbers);
+        numbers.sort(Collections.reverseOrder());
+        System.out.println("collectionsReverseOrder=" + numbers);
+
         ConcurrentSkipListMap<Integer, String> skipMap = new ConcurrentSkipListMap<>(map);
         skipMap.put(2, "b");
         System.out.println("skipMap=" + skipMap + " " + skipMap.firstKey() + " " + skipMap.lastKey());

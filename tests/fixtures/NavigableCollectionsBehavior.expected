@@ -4,7 +4,16 @@ navigable=3 5 5 7
 ranges=[1, 3] [5, 7] [3, 5]
 mapNav=3 3 5 5
 mapRanges={1=a, 3=c} {3=c, 5=e} {1=a, 3=c}
-skipMap={1=a, 2=b, 3=c, 5=e} 1 5
+descending={5=e, 3=c, 1=a} first=5 last=1 get=c comparatorNull=true descendingComparatorNull=false
+descendingPut={5=e, 4=d, 3=c, 1=a, 0=z} remove=d {5=e, 3=c, 1=a, 0=z}
+liveOriginal={0=z, 1=a, 3=c, 5=e}
+liveDescending={6=f, 5=e, 3=c, 1=a, 0=z} first=6
+liveAfterRemove={0=z, 1=a, 3=c, 5=e}
+descendingDescending={0=z, 1=a, 3=c, 5=e} comparatorNull=true
+customDescending={ccc=3, bb=2, a=1} back={a=1, bb=2, ccc=3}
+reversedComparator=[3, 2, 1]
+collectionsReverseOrder=[3, 2, 1]
+skipMap={0=z, 1=a, 2=b, 3=c, 5=e} 0 5
 rotate=[d, a, b, c]
 disjoint=true
 subListIndex=1

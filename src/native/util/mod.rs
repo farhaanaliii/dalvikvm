@@ -1965,6 +1965,7 @@ fn map_view_sync_rebuild(vm: &mut Vm, this_id: u32) {
         }
     }
     stamp_view(vm, this_id, map_id);
+    write_descending_view(vm, map_id);
 }
 
 fn keyset_sync_from_backing(vm: &mut Vm, this_id: u32, map_id: u32) {
@@ -6069,7 +6070,73 @@ fn stream_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Option<u64>
     }
 }
 
+
+fn descending_view_owner(vm: &Vm, id: u32) -> Option<(u32, bool)> {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => {
+            let owner = fields.get("descending_owner").copied().unwrap_or(0);
+            if owner == 0 {
+                None
+            } else {
+                Some((owner, fields.get("descending_reversed").copied().unwrap_or(0) != 0))
+            }
+        }
+        _ => None,
+    }
+}
+
+// A descendingMap view is live: refresh its contents from the
+// backing map before each operation and write mutations back after.
+// The view keeps its own reversed comparator, so ordering, firstKey
+// and navigation run through the ordinary sorted-map arms.
+fn sync_descending_view(vm: &mut Vm, view_id: u32) {
+    let Some((owner, reversed)) = descending_view_owner(vm, view_id) else {
+        return;
+    };
+
+    vm.ensure_map(owner);
+    let mut pairs = vm.heap.map_entries(owner);
+    if reversed {
+        pairs.reverse();
+    }
+
+    vm.map_clear(view_id);
+    for (key, value) in pairs {
+        vm.map_put(view_id, key, value);
+    }
+}
+
+fn write_descending_view(vm: &mut Vm, view_id: u32) {
+    let Some((owner, _)) = descending_view_owner(vm, view_id) else {
+        return;
+    };
+
+    vm.ensure_map(view_id);
+    let pairs = vm.heap.map_entries(view_id);
+    vm.map_clear(owner);
+    for (key, value) in pairs {
+        vm.map_put(owner, key, value);
+    }
+}
+
 pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, String>> {
+    let raw_id = ctx.raw_this();
+    let is_descending_view = !ctx.is_static && descending_view_owner(ctx.vm, raw_id).is_some();
+
+    if is_descending_view {
+        sync_descending_view(ctx.vm, raw_id);
+    }
+
+    let result = invoke_inner(ctx, sub);
+
+    if is_descending_view && matches!(ctx.method, "put" | "putAll" | "putIfAbsent" | "remove" | "clear" | "replace" | "replaceAll" | "compute" | "computeIfAbsent" | "computeIfPresent" | "merge" | "pollFirstEntry" | "pollLastEntry") {
+        write_descending_view(ctx.vm, raw_id);
+    }
+
+    result
+}
+
+fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, String>> {
     if ctx.class_name() == "java/util/concurrent/ConcurrentHashMap$KeySetView" && ctx.method == "getMap" {
         let this_id = ctx.raw_this();
         return Some(Ok(keyset_backing_map(ctx.vm, this_id).map(|id| id as u64)));
@@ -10310,6 +10377,85 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(Ok(Some(result as u64)))
         }
 
+        ("java/util/TreeMap", "comparator")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "comparator")
+        | ("java/util/NavigableMap", "comparator")
+        | ("java/util/SortedMap", "comparator") => {
+            let this_id = ctx.this();
+            let comp_id = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_COMPARATOR).copied().unwrap_or(0),
+                _ => 0,
+            };
+
+            Some(Ok(Some(comp_id as u64)))
+        }
+
+        ("java/util/TreeMap", "descendingMap")
+        | ("java/util/concurrent/ConcurrentSkipListMap", "descendingMap")
+        | ("java/util/NavigableMap", "descendingMap") => {
+            let this_id = ctx.this();
+            ctx.vm.ensure_map(this_id);
+            let (mut pairs, comp_id, class_name) = match (ctx.vm.heap.coll(this_id), ctx.vm.heap.get(this_id)) {
+                (Some(coll), Some(DalvikObject::Instance { class_name, .. })) => (
+                    coll.keys.iter().copied().zip(coll.vals.iter().copied()).collect::<Vec<_>>(),
+                    coll.comparator(),
+                    *class_name,
+                ),
+                _ => (Vec::new(), 0, "Ljava/util/TreeMap;"),
+            };
+
+            let (owner_id, reversed) = match descending_view_owner(ctx.vm, this_id) {
+                Some((owner, was_reversed)) => (owner, !was_reversed),
+                None => (this_id, true),
+            };
+
+            if reversed {
+                pairs.reverse();
+            }
+
+            let comp_class = match ctx.vm.heap.get(comp_id) {
+                Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+                _ => "",
+            };
+            let reversed_comp = if comp_id == 0 {
+                ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: crate::vm::intern_class_name("Ljava/util/Comparator$ReverseOrder;"),
+                    fields: crate::hash::InternalMap::default().into(),
+                })
+            } else if comp_class == "Ljava/util/Comparator$ReverseOrder;" {
+                match ctx.vm.heap.get(comp_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_FIRST).copied().unwrap_or(0),
+                    _ => 0,
+                }
+            } else {
+                let mut fields = crate::hash::InternalMap::default();
+                fields.insert(crate::vm::FIELD_FIRST.to_string(), comp_id);
+                ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: crate::vm::intern_class_name("Ljava/util/Comparator$ReverseOrder;"),
+                    fields: fields.into(),
+                })
+            };
+
+            let mut fields = InstanceFields::default();
+            if reversed_comp != 0 {
+                fields.extra.insert(crate::vm::FIELD_COMPARATOR.to_string(), reversed_comp);
+            }
+
+            fields.extra.insert("descending_owner".to_string(), owner_id);
+            fields.extra.insert("descending_reversed".to_string(), u32::from(reversed));
+
+            let descending_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name(class_name),
+                fields,
+            });
+
+            for (key, value) in pairs {
+                ctx.vm.map_put(descending_id, key, value);
+            }
+
+            Some(Ok(Some(descending_id as u64)))
+        }
+
         ("java/util/TreeMap", "headMap")
         | ("java/util/TreeMap", "tailMap")
         | ("java/util/concurrent/ConcurrentSkipListMap", "tailMap")
@@ -10464,10 +10610,61 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(Ok(Some(comp_id as u64)))
         }
 
-        ("java/util/Comparator", "reverseOrder") => {
+        ("java/util/Comparator", "reverseOrder") | ("java/util/Collections", "reverseOrder") => {
+            let wrapped = if ctx.args.len() > 1 { ctx.arg(1) } else { 0 };
+            let mut fields = crate::hash::InternalMap::default();
+            if wrapped != 0 {
+                fields.insert(crate::vm::FIELD_FIRST.to_string(), wrapped);
+            }
+
             let comp_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/Comparator$ReverseOrder;"),
-                fields: crate::hash::InternalMap::default().into(),
+                fields: fields.into(),
+            });
+
+            Some(Ok(Some(comp_id as u64)))
+        }
+
+        ("java/util/Comparator", "reversed")
+        | ("java/util/Comparator$Comparing", "reversed")
+        | ("java/util/Comparator$NaturalOrder", "reversed")
+        | ("java/util/Comparator$ReverseOrder", "reversed")
+        | ("java/util/Comparator$ThenComparing", "reversed") => {
+            let this_id = ctx.this();
+            let this_class = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+                _ => "",
+            };
+
+            if this_class == "Ljava/util/Comparator$NaturalOrder;" {
+                let comp_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: crate::vm::intern_class_name("Ljava/util/Comparator$ReverseOrder;"),
+                    fields: crate::hash::InternalMap::default().into(),
+                });
+                return Some(Ok(Some(comp_id as u64)));
+            }
+
+            if this_class == "Ljava/util/Comparator$ReverseOrder;" {
+                let wrapped = match ctx.vm.heap.get(this_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_FIRST).copied().unwrap_or(0),
+                    _ => 0,
+                };
+                if wrapped != 0 {
+                    return Some(Ok(Some(wrapped as u64)));
+                }
+
+                let comp_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: crate::vm::intern_class_name("Ljava/util/Comparator$NaturalOrder;"),
+                    fields: crate::hash::InternalMap::default().into(),
+                });
+                return Some(Ok(Some(comp_id as u64)));
+            }
+
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert(crate::vm::FIELD_FIRST.to_string(), this_id);
+            let comp_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/Comparator$ReverseOrder;"),
+                fields: fields.into(),
             });
 
             Some(Ok(Some(comp_id as u64)))
@@ -10581,7 +10778,11 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         ("java/util/Comparator$ReverseOrder", "compare") => {
             let a = ctx.arg(1);
             let b = ctx.arg(2);
-            let cmp = compare_objects(ctx.vm, 0, b, a);
+            let wrapped = match ctx.vm.heap.get(ctx.this()) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_FIRST).copied().unwrap_or(0),
+                _ => 0,
+            };
+            let cmp = compare_objects(ctx.vm, wrapped, b, a);
             let res = match cmp {
                 std::cmp::Ordering::Less => -1i32,
                 std::cmp::Ordering::Equal => 0i32,
@@ -11968,6 +12169,7 @@ pub(crate) fn hash_map_size<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b cra
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    sync_descending_view(vm, this_id);
     if !(call.state >> 32 & 1 != 0) && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(dex_map_entries(vm, this_id)?.len() as u64));
     }
@@ -11989,6 +12191,7 @@ pub(crate) fn hash_map_get<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crat
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    sync_descending_view(vm, this_id);
     let key_id = if (call.state >> 32 & 1 != 0) && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
     if !(call.state >> 32 & 1 != 0) && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(dex_map_find(vm, this_id, key_id)?.unwrap_or(0) as u64));
@@ -12004,6 +12207,7 @@ pub(crate) fn hash_map_contains_key<'a, 'b>(vm: &'a mut crate::vm::Vm, identity:
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    sync_descending_view(vm, this_id);
     let key_id = if (call.state >> 32 & 1 != 0) && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
     if !(call.state >> 32 & 1 != 0) && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(if dex_map_find(vm, this_id, key_id)?.is_some() { 1 } else { 0 }));
@@ -12046,6 +12250,7 @@ pub(crate) fn map_get_raw<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    sync_descending_view(vm, this_id);
     let key_id = if (call.state >> 32 & 1 != 0) && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
     if !(call.state >> 32 & 1 != 0) && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(dex_map_find(vm, this_id, key_id)?.unwrap_or(0) as u64));
@@ -12061,6 +12266,7 @@ pub(crate) fn map_get_or_default<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'
         let vm = &mut *call.vm;
         let args = call.args;
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
+    sync_descending_view(vm, this_id);
     let key_id = if (call.state >> 32 & 1 != 0) && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
     let default_val = args.get(2).copied().unwrap_or(0);
     if !(call.state >> 32 & 1 != 0) && is_dex_map_receiver(vm, this_id) {
@@ -12087,6 +12293,7 @@ pub(crate) fn map_put<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::na
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
+    sync_descending_view(vm, this_id);
     let key_id = if (call.state >> 32 & 1 != 0) && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
     let val_id = args.get(2).copied().unwrap_or(0);
     if !(call.state >> 32 & 1 != 0) && is_dex_map_receiver(vm, this_id) {
@@ -12095,7 +12302,9 @@ pub(crate) fn map_put<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::na
         return Ok(Some(old as u64));
     }
 
-    Ok(Some(vm.map_put(this_id, key_id, val_id).unwrap_or(0) as u64))
+    let old = vm.map_put(this_id, key_id, val_id).unwrap_or(0);
+    write_descending_view(vm, this_id);
+    Ok(Some(old as u64))
 
 }
 
@@ -12118,7 +12327,10 @@ pub(crate) fn map_put_if_absent<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b
         return Ok(Some(old as u64));
     }
 
-    Ok(Some(vm.map_put_if_absent(this_id, key_id, val_id).unwrap_or(0) as u64))
+    sync_descending_view(vm, this_id);
+    let old = vm.map_put_if_absent(this_id, key_id, val_id).unwrap_or(0);
+    write_descending_view(vm, this_id);
+    Ok(Some(old as u64))
 
 }
 
@@ -12130,6 +12342,7 @@ pub(crate) fn map_compute_if_absent<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity
 
     let key_id = args.get(1).copied().unwrap_or(0);
     let func_id = args.get(2).copied().unwrap_or(0);
+    sync_descending_view(vm, this_id);
     let dex_receiver = is_dex_map_receiver(vm, this_id);
     let existing = if dex_receiver {
         let v = dex_map_get(vm, this_id, key_id)?;
@@ -12149,6 +12362,7 @@ pub(crate) fn map_compute_if_absent<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity
             dex_map_put(vm, this_id, key_id, new_val)?;
         } else {
             vm.map_put(this_id, key_id, new_val);
+            write_descending_view(vm, this_id);
         }
     }
 
@@ -12525,12 +12739,15 @@ pub(crate) fn map_remove<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate:
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
 
+    sync_descending_view(vm, this_id);
     let key_id = if (call.state >> 32 & 1 != 0) && call.identity.class != "java/util/jar/Attributes" { args.get(1).copied().unwrap_or(0) } else { map_key_for_receiver(vm, this_id, args.get(1).copied().unwrap_or(0)) };
     if !(call.state >> 32 & 1 != 0) && is_dex_map_receiver(vm, this_id) {
         return Ok(Some(dex_map_remove_entry(vm, this_id, key_id)? as u64));
     }
 
-    Ok(Some(vm.map_remove(this_id, key_id).unwrap_or(0) as u64))
+    let removed = vm.map_remove(this_id, key_id).unwrap_or(0);
+    write_descending_view(vm, this_id);
+    Ok(Some(removed as u64))
 
 }
 
@@ -12760,6 +12977,7 @@ pub(crate) fn collection_size<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b c
     let raw_id = args.first().copied().unwrap_or(0);
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
+    sync_descending_view(vm, this_id);
     if call.identity.class.contains("Set") || vm.heap.coll_is_set(this_id) {
         return Ok(Some(vm.set_size(this_id) as u64));
     }
