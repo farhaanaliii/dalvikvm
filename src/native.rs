@@ -108,6 +108,12 @@ fn math_body<'a, 'b>(vm: &'a mut Vm, identity: &'b NativeIdentity<'b>, args: &'b
     (math::invoke(call)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
+fn xml_body<'a, 'b>(vm: &'a mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+    let mut call_owned = NativeCall::with_state(vm, identity, args, state);
+    let call = &mut call_owned;
+    (xml::invoke(call)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
+}
+
 fn unimplemented_body<'a, 'b>(_vm: &'a mut Vm, _identity: &'b NativeIdentity<'b>, _args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Err(UNIMPLEMENTED.to_string())
 }
@@ -142,7 +148,9 @@ fn package_body(clean_class: &str) -> NativeBodyFn {
     match clean_class.as_bytes().first() {
         Some(b'a') if clean_class.starts_with("android/") => util_body,
         Some(b'j') if clean_class.starts_with("javax/lang/model/") => lang_body,
+        Some(b'j') if clean_class.starts_with("javax/xml/") => xml_body,
         Some(b'j') if clean_class.starts_with("javax/") => security_body,
+        Some(b'o') if clean_class.starts_with("org/w3c/dom/") || clean_class.starts_with("org/xml/sax/") => xml_body,
         Some(b's') if clean_class.starts_with("sun/net/") => net_body,
         _ => unimplemented_body,
     }
@@ -164,6 +172,7 @@ pub fn is_native_class(class_name: &str) -> bool {
     let clean = common::clean_class_name(class_name);
     match clean.as_bytes().first() {
         Some(b'j') => (clean.starts_with("java/") && !clean.starts_with("java/text/")) || clean.starts_with("javax/"),
+        Some(b'o') => clean.starts_with("org/w3c/dom/") || clean.starts_with("org/xml/sax/"),
         Some(b'a') => clean.starts_with("android/"),
         Some(b's') => clean.starts_with("sun/"),
         Some(b'c') => clean.starts_with("com/sun/"),

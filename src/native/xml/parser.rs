@@ -53,6 +53,7 @@ pub struct XmlAttribute {
     pub namespace_uri: Option<String>,
     pub value: String,
     pub specified: bool,
+    pub is_id: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -93,7 +94,8 @@ enum EntityKind {
 struct AttlistDefault {
     element: String,
     qname: String,
-    value: String,
+    value: Option<String>,
+    is_id: bool,
 }
 
 struct Parser {
@@ -1019,10 +1021,12 @@ impl Parser {
             };
 
             sub.skip_whitespace();
+            let mut is_id = false;
             if sub.peek() == Some('(') {
                 sub.skip_parenthesized()?;
             } else {
-                let _ = sub.read_name();
+                let type_name = sub.read_name().unwrap_or_default();
+                is_id = type_name == "ID";
                 sub.skip_whitespace();
                 if sub.peek() == Some('(') {
                     sub.skip_parenthesized()?;
@@ -1031,6 +1035,7 @@ impl Parser {
 
             sub.skip_whitespace();
             if sub.eat("#REQUIRED") || sub.eat("#IMPLIED") {
+                self.attlist_defaults.push(AttlistDefault { element: element.clone(), qname, value: None, is_id });
                 continue;
             }
 
@@ -1041,7 +1046,9 @@ impl Parser {
             if sub.peek() == Some('"') || sub.peek() == Some('\'') {
                 let mut stack = Vec::new();
                 let value = sub.read_attribute_value(&mut stack).unwrap_or_default();
-                self.attlist_defaults.push(AttlistDefault { element: element.clone(), qname, value });
+                self.attlist_defaults.push(AttlistDefault { element: element.clone(), qname, value: Some(value), is_id });
+            } else {
+                self.attlist_defaults.push(AttlistDefault { element: element.clone(), qname, value: None, is_id });
             }
         }
     }
@@ -1138,8 +1145,11 @@ impl Parser {
 
         // DTD attribute defaults for attributes not specified.
         for default in self.attlist_defaults.clone() {
-            if default.element == qname && !raw_attributes.iter().any(|(name, _, _, _, _)| name == &default.qname) {
-                raw_attributes.push((default.qname.clone(), default.value.clone(), tag_line, tag_column, false));
+            if default.element == qname
+                && let Some(value) = &default.value
+                && !raw_attributes.iter().any(|(name, _, _, _, _)| name == &default.qname)
+            {
+                raw_attributes.push((default.qname.clone(), value.clone(), tag_line, tag_column, false));
             }
         }
 
@@ -1156,6 +1166,7 @@ impl Parser {
                 return Err(self.error_at(format!("duplicate attribute '{}' in namespace '{}'", local, uri), attr_line, attr_column));
             }
 
+            let is_id = self.attlist_defaults.iter().any(|d| d.element == qname && d.qname == attr_name && d.is_id);
             attributes.push(XmlAttribute {
                 qname: attr_name,
                 prefix: attr_prefix,
@@ -1163,6 +1174,7 @@ impl Parser {
                 namespace_uri: attr_uri,
                 value,
                 specified,
+                is_id,
             });
         }
 
