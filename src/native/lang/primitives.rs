@@ -1696,7 +1696,7 @@ pub(crate) fn wrapper_equals<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b c
 
 }
 
-pub(crate) fn wrapper_hash_code<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn wrapper_hash_code(vm: &mut crate::vm::Vm, _identity: &crate::native::call::NativeIdentity, args: &[u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let hash = match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { class_name, fields }) => match &**class_name {
