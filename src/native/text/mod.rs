@@ -1875,6 +1875,23 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_void())
         }
 
+        ("java/text/NumberFormat", "setGroupingUsed") => {
+            let this_id = ctx.this();
+            set_field(ctx.vm, this_id, "groupingUsed", if ctx.arg(1) != 0 { 2 } else { 1 });
+            Some(ctx.ok_void())
+        }
+
+        ("java/text/NumberFormat", "isGroupingUsed") => {
+            let this_id = ctx.this();
+            let stored = field_u32(ctx.vm, this_id, "groupingUsed");
+            let used = if stored != 0 {
+                stored == 2
+            } else {
+                parse_df_pattern(&pattern_of(ctx.vm, this_id, "#,##0.###")).grouping
+            };
+            Some(ctx.ok_bool(used))
+        }
+
         ("java/text/NumberFormat", "getInstance") | ("java/text/NumberFormat", "getNumberInstance") => {
             let id = alloc_with_pattern(ctx, "Ljava/text/DecimalFormat;", "#,##0.###");
             Some(ctx.ok_val(id as u64))
@@ -2021,7 +2038,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
             if rcv_class.contains("DecimalFormat") || class == "java/text/NumberFormat" || class == "java/text/DecimalFormat" {
                 let pattern = pattern_of(ctx.vm, this_id, "#,##0.###");
-                let pat = parse_df_pattern(&pattern);
+                let mut pat = parse_df_pattern(&pattern);
+                let grouping_stored = field_u32(ctx.vm, this_id, "groupingUsed");
+                if grouping_stored != 0 {
+                    pat.grouping = grouping_stored == 2 && pat.grouping;
+                }
                 let s = if ctx.sig.map_or(false, |s| s.starts_with("(D")) {
                     df_format_double(&pat, f64::from_bits(ctx.arg_u64(1)))
                 } else if ctx.sig.map_or(false, |s| s.starts_with("(F")) {

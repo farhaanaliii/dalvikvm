@@ -114,6 +114,11 @@ fn throwable_behavior() {
 }
 
 #[test]
+fn text_grouping_behavior() {
+    check("TextGroupingBehavior");
+}
+
+#[test]
 fn regex_behavior() {
     check("RegexBehavior");
 }

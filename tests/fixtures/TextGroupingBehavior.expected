@@ -1,0 +1,6 @@
+default grouping=true format=1,234,567
+off grouping=false format=1234567
+on grouping=true format=1,234,567
+plain grouping=false format=1234567.50
+plain on format=1234567.50
+nf format=1234567
