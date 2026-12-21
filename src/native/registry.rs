@@ -623,6 +623,7 @@ static NATIVE_CLASSES: &[NativeClass] = &[
     NativeClass { name: "java/util/concurrent/TimeoutException", parents: &["java/lang/Exception"], hash: registry_hash("java/util/concurrent/TimeoutException") },
     NativeClass { name: "java/util/concurrent/atomic/AtomicIntegerArray", parents: &["java/lang/Object", "java/io/Serializable"], hash: registry_hash("java/util/concurrent/atomic/AtomicIntegerArray") },
     NativeClass { name: "java/util/concurrent/BrokenBarrierException", parents: &["java/lang/Exception"], hash: registry_hash("java/util/concurrent/BrokenBarrierException") },
+    NativeClass { name: "java/io/Console", parents: &["java/lang/Object", "java/io/Flushable"], hash: registry_hash("java/io/Console") },
     NativeClass { name: "java/util/function/IntFunction", parents: &[], hash: registry_hash("java/util/function/IntFunction") },
     NativeClass { name: "java/nio/channels/ReadableByteChannel", parents: &["java/nio/channels/Channel"], hash: registry_hash("java/nio/channels/ReadableByteChannel") },
     NativeClass { name: "java/util/stream/IntStream$Builder", parents: &["java/util/function/IntConsumer"], hash: registry_hash("java/util/stream/IntStream$Builder") },

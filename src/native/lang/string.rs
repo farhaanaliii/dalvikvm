@@ -299,6 +299,23 @@ fn hex_format_a(v: f64, precision: Option<usize>) -> String {
     format!("{}.{}p{}", ip, frac, exp_part)
 }
 
+// Shared varargs formatting for String.format and Console.format/printf:
+// one Formatter implementation, so the two surfaces cannot drift.
+pub(crate) fn format_varargs(vm: &mut Vm, fmt_id: u32, varargs_id: u32) -> Result<String, String> {
+    let fmt_str = match vm.heap.get_string(fmt_id) {
+        Some(s) => s.to_string(),
+        None => return Err("java.lang.NullPointerException".to_string()),
+    };
+    let mut fmt_args: Vec<FmtArg> = Vec::new();
+    if let Some(DalvikObject::Array { data: ArrayData::Object(obj_ids), .. }) = vm.heap.get(varargs_id) {
+        let ids = obj_ids.clone();
+        for oid in ids {
+            fmt_args.push(classify_format_arg(vm, oid));
+        }
+    }
+    java_format(&fmt_str, &fmt_args)
+}
+
 fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
     let chars: Vec<char> = fmt.chars().collect();
     let mut out = String::new();
@@ -1811,17 +1828,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 (ctx.arg(0), ctx.args.get(1).copied().unwrap_or(0))
             };
 
-            let fmt_str = ctx.vm.heap.get_string(fmt_id).unwrap_or("").to_string();
-            let mut fmt_args: Vec<FmtArg> = Vec::new();
-
-            if let Some(DalvikObject::Array { data: ArrayData::Object(obj_ids), .. }) = ctx.vm.heap.get(varargs_id) {
-                let ids = obj_ids.clone();
-                for oid in ids {
-                    fmt_args.push(classify_format_arg(ctx.vm, oid));
-                }
-            }
-
-            let formatted = match java_format(&fmt_str, &fmt_args) {
+            let formatted = match format_varargs(ctx.vm, fmt_id, varargs_id) {
                 Ok(f) => f,
                 Err(e) => return Some(Err(e)),
             };

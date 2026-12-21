@@ -164,6 +164,30 @@ fn dex_class_chain(vm: &Vm, class_desc: &str, declared_only: bool) -> Vec<String
     chain
 }
 
+// Split a method signature into parameter descriptors and the return
+// descriptor, for reflection metadata on native methods.
+fn parse_sig_params_ret(sig: &str) -> (Vec<String>, String) {
+    let bytes = sig.as_bytes();
+    let mut params = Vec::new();
+    let mut i = 1usize;
+    while i < bytes.len() && bytes[i] != b')' {
+        let start = i;
+        while i < bytes.len() && bytes[i] == b'[' {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b'L' {
+            while i < bytes.len() && bytes[i] != b';' {
+                i += 1;
+            }
+            i += 1;
+        } else {
+            i += 1;
+        }
+        params.push(sig[start..i].to_string());
+    }
+    (params, sig[i + 1..].to_string())
+}
+
 fn normalize_resource_path(path: &str) -> Option<String> {
     let cleaned = path.replace('\\', "/");
     let mut parts: Vec<&str> = Vec::new();
@@ -677,6 +701,46 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
                 if exact_found {
                     break;
+                }
+            }
+
+            // Native classes have no dex method table, so reflection
+            // metadata comes from the native overload table. Without
+            // this, getDeclaredMethod("encoding") on Console invented
+            // a public void method and reflective invoke dispatched
+            // the wrong signature, which is how a reflective probe
+            // reached the unimplemented fallthrough.
+            if !exact_found {
+                let clean = clean_class_name(&class_desc).to_string();
+                if let Some((is_static, overloads)) = crate::vm::native_method_overloads(&clean, &method_name) {
+                    // Console.encoding is private static native in the
+                    // JDK; every other table entry here is public.
+                    let is_private = clean == "java/io/Console" && method_name == "encoding";
+                    if is_private && !declared_only {
+                        return Some(Err(format!("java.lang.NoSuchMethodException: {}.{}", class_desc, method_name)));
+                    }
+                    if declared_only || !is_private {
+                        for sig in overloads {
+                            let (cand_params, cand_ret) = parse_sig_params_ret(sig);
+                            let is_exact = match &want_params {
+                                Some(want) => *want == cand_params,
+                                None => true,
+                            };
+                            if is_exact {
+                                exact_found = true;
+                                ret_desc = cand_ret;
+                                param_types = cand_params.iter().map(|ptype| ctx.vm.heap.get_or_create_class_object(ptype)).collect();
+                                access_flags = if is_private {
+                                    0x0002 | 0x0008 | 0x0100
+                                } else if is_static {
+                                    0x0001 | 0x0008
+                                } else {
+                                    0x0001
+                                };
+                                break;
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1878,6 +1942,25 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             }
 
             Some(ctx.ok_val(0))
+        }
+
+        // The unique console instance, or null when standard input
+        // or output is not a terminal, exactly the JDK contract.
+        // Password callers fall back to System.in on null.
+        ("java/lang/System", "console") => {
+            if !crate::native::io::console_is_terminal() {
+                return Some(ctx.ok_val(0));
+            }
+            let existing = ctx.vm.get_static_field("Ljava/io/Console;", "cons");
+            if existing != 0 {
+                return Some(ctx.ok_val(existing));
+            }
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/io/Console;"),
+                fields: crate::hash::InternalMap::default().into(),
+            });
+            ctx.vm.set_static_field("Ljava/io/Console;", "cons", id as u64);
+            Some(ctx.ok_val(id as u64))
         }
 
         ("java/lang/System", "getSecurityManager") => Some(ctx.ok_val(0)),

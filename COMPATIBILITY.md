@@ -62,8 +62,11 @@ deep where those programs needed it and thin elsewhere:
 - `java.text`: date, number, message, and choice formatting.
 - `java.io` and `java.nio`: files, streams, readers and writers,
   buffers with correct byte order on views, charset encode/decode,
-  and `java.nio.file` basics including `Path.of` and
-  `Files.readString`/`writeString`/`lines`.
+  `System.console()` with the host terminal state (null when piped,
+  UTF-8 charset, reflective `Console.encoding()`), and
+  `java.nio.file` basics including `Path.of` and
+  `Files.readString`/`writeString`/`lines`. `Console.readPassword`
+  reads a line but does not disable terminal echo.
 - `java.net`: URL, HttpURLConnection (including chunked and
   fixed-length streaming modes), sockets, ServerSocket with backlog
   and accept timeout, InetAddress.

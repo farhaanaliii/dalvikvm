@@ -89,6 +89,11 @@ fn writer_append_behavior() {
 }
 
 #[test]
+fn console_behavior() {
+    check("ConsoleBehavior");
+}
+
+#[test]
 fn identity_resolution_behavior() {
     check("IdentityResolutionBehavior");
 }

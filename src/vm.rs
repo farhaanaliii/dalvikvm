@@ -4356,6 +4356,17 @@ pub fn native_method_overloads(clean_class: &str, method_name: &str) -> Option<(
 
         ("java/lang/System", "arraycopy") => (true, &["(Ljava/lang/Object;ILjava/lang/Object;II)V"][..]),
 
+        ("java/lang/System", "console") => (true, &["()Ljava/io/Console;"][..]),
+        ("java/io/Console", "encoding") => (true, &["()Ljava/lang/String;"][..]),
+        ("java/io/Console", "charset") => (false, &["()Ljava/nio/charset/Charset;"][..]),
+        ("java/io/Console", "isTerminal") => (false, &["()Z"][..]),
+        ("java/io/Console", "writer") => (false, &["()Ljava/io/PrintWriter;"][..]),
+        ("java/io/Console", "reader") => (false, &["()Ljava/io/Reader;"][..]),
+        ("java/io/Console", "format") | ("java/io/Console", "printf") => (false, &["(Ljava/lang/String;[Ljava/lang/Object;)Ljava/io/Console;"][..]),
+        ("java/io/Console", "readLine") => (false, &["()Ljava/lang/String;", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;"][..]),
+        ("java/io/Console", "readPassword") => (false, &["()[C", "(Ljava/lang/String;[Ljava/lang/Object;)[C"][..]),
+        ("java/io/Console", "flush") => (false, &["()V"][..]),
+
         ("java/util/Arrays", METHOD_EQUALS) => (true, &["([Z[Z)Z", "([B[B)Z", "([C[C)Z", "([S[S)Z", "([I[I)Z", "([J[J)Z", "([F[F)Z", "([D[D)Z", "([Ljava/lang/Object;[Ljava/lang/Object;)Z"][..]),
 
         ("java/io/File", "delete") | ("java/io/File", "exists") | ("java/io/File", "mkdir") | ("java/io/File", "mkdirs") | ("java/io/File", "createNewFile") => (false, &["()Z"][..]),
@@ -4572,9 +4583,11 @@ impl Vm {
             fields: err_fields.into(),
         });
 
+        let mut in_fields = crate::hash::InternalMap::default();
+        in_fields.insert("stdin".to_string(), 1);
         let in_id = heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/io/InputStream;"),
-            fields: crate::hash::InternalMap::default().into(),
+            fields: in_fields.into(),
         });
 
         for cls in &["Ljava/lang/System;"] {

@@ -184,6 +184,22 @@ pub(crate) fn read_stream_byte(vm: &mut Vm, id: u32) -> Result<Option<i32>, Stri
         return Ok(Some(-1));
     }
 
+    // System.in is the host standard input, marked at VM creation.
+    // Reading it is a plain host read, one byte at a time so a later
+    // Console line read sees the bytes this read did not consume.
+    if matches!(vm.heap.get(id), Some(DalvikObject::Instance { fields, .. }) if fields.get("stdin").copied().unwrap_or(0) != 0) {
+        if stream_closed(vm, id) {
+            return Ok(Some(-1));
+        }
+        use std::io::Read;
+        let mut byte = [0u8; 1];
+        return match std::io::stdin().read(&mut byte) {
+            Ok(0) => Ok(Some(-1)),
+            Ok(_) => Ok(Some(byte[0] as i32)),
+            Err(e) => Err(format!("java.io.IOException: {}", e)),
+        };
+    }
+
     let mut cur = id;
     for _ in 0..64 {
         let clean = check_node_open(vm, cur)?;
@@ -1330,6 +1346,89 @@ fn bulk_read_stream(ctx: &mut NativeCall, this_id: u32) -> Result<Option<u64>, S
     Ok(Some(n as u64))
 }
 
+// Console state is the host terminal state, nothing invented: a
+// console exists only when standard input and standard output are
+// both terminals, matching the JDK istty check behind
+// System.console(). The console charset is this VM's fixed UTF-8
+// (file.encoding, and what PrintStream writes), on every host.
+pub(crate) fn console_is_terminal() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+pub(crate) fn console_charset_name(vm: &Vm) -> String {
+    vm.properties.get("file.encoding").cloned().unwrap_or_else(|| "UTF-8".to_string())
+}
+
+fn console_write_text(vm: &mut Vm, text: &str) {
+    if let Some(buf) = &mut vm.stdout_buffer {
+        buf.push_str(text);
+    } else {
+        use std::io::Write;
+        print!("{}", text);
+        let _ = std::io::stdout().flush();
+    }
+}
+
+// One line from host standard input, byte at a time so no buffered
+// reader swallows bytes a later System.in read should see. Returns
+// None at end of stream before any byte, like the JDK. The line
+// terminator (LF, CRLF, or CR) is not part of the result; the byte
+// after a lone CR is kept in the console pushback field.
+fn console_read_line(vm: &mut Vm, this_id: u32) -> Result<Option<String>, String> {
+    use std::io::Read;
+    let mut bytes: Vec<u8> = Vec::new();
+    loop {
+        let pending = match vm.heap.get(this_id) {
+            Some(DalvikObject::Instance { fields, .. }) => fields.get("pushback").copied().unwrap_or(0),
+            _ => 0,
+        };
+        let byte = if pending != 0 {
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                fields.insert("pushback".to_string(), 0);
+            }
+            (pending - 1) as u8
+        } else {
+            let mut buf = [0u8; 1];
+            match std::io::stdin().read(&mut buf) {
+                Ok(0) => {
+                    if bytes.is_empty() {
+                        return Ok(None);
+                    }
+                    break;
+                }
+                Ok(_) => buf[0],
+                Err(e) => return Err(format!("java.io.IOException: {}", e)),
+            }
+        };
+        if byte == b'\n' {
+            break;
+        }
+        if byte == b'\r' {
+            let mut buf = [0u8; 1];
+            if let Ok(1) = std::io::stdin().read(&mut buf) {
+                if buf[0] != b'\n' {
+                    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
+                        fields.insert("pushback".to_string(), buf[0] as u32 + 1);
+                    }
+                }
+            }
+            break;
+        }
+        bytes.push(byte);
+    }
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+fn console_prompt(ctx: &mut NativeCall) -> Result<(), String> {
+    // readLine/readPassword prompt overloads: format, write, flush.
+    if ctx.args.len() > 2 {
+        let text = crate::native::lang::string::format_varargs(ctx.vm, ctx.arg(1), ctx.arg(2))?;
+        console_write_text(ctx.vm, &text);
+    }
+    Ok(())
+}
+
 pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, String>> {
     if sub == 1 {
         if let Some(res) = file::invoke(ctx) {
@@ -1338,6 +1437,144 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
     }
 
     match (ctx.class, ctx.method) {
+        // Private static native in the JDK, probed reflectively by
+        // password prompts. OpenJDK on Unix returns null
+        // (console encoding is the default charset) and on Windows a
+        // code page name. This VM's console is UTF-8 on every host,
+        // so the charset name is the honest answer here; a caller
+        // maps it to the same UTF-8 it would take from the default.
+        ("java/io/Console", "encoding") => {
+            let name = console_charset_name(ctx.vm);
+            let id = ctx.vm.heap.alloc_string(&name);
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/io/Console", "charset") => {
+            let utf8 = ctx.vm.get_static_field("Ljava/nio/charset/StandardCharsets;", "UTF_8");
+            if utf8 != 0 && console_charset_name(ctx.vm).eq_ignore_ascii_case("UTF-8") {
+                return Some(Ok(Some(utf8)));
+            }
+            let name = console_charset_name(ctx.vm);
+            let name_id = ctx.vm.heap.alloc_string(&name);
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert(crate::vm::FIELD_NAME.to_string(), name_id);
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/nio/charset/Charset;"),
+                fields: fields.into(),
+            });
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/io/Console", "isTerminal") => Some(ctx.ok_bool(console_is_terminal())),
+
+        ("java/io/Console", "writer") => {
+            let this_id = ctx.this();
+            let existing = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("pw").copied().unwrap_or(0),
+                _ => 0,
+            };
+            if existing != 0 {
+                return Some(Ok(Some(existing as u64)));
+            }
+            let out_id = ctx.vm.get_static_field("Ljava/lang/System;", crate::vm::FIELD_OUT) as u32;
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert(crate::vm::FIELD_OUT.to_string(), out_id);
+            let writer_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/io/PrintWriter;"),
+                fields: fields.into(),
+            });
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("pw".to_string(), writer_id);
+            }
+            Some(Ok(Some(writer_id as u64)))
+        }
+
+        ("java/io/Console", "reader") => {
+            let this_id = ctx.this();
+            let existing = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get("reader").copied().unwrap_or(0),
+                _ => 0,
+            };
+            if existing != 0 {
+                return Some(Ok(Some(existing as u64)));
+            }
+            let in_id = ctx.vm.get_static_field("Ljava/lang/System;", crate::vm::FIELD_IN) as u32;
+            let charset_id = ctx.vm.heap.alloc_string("UTF8");
+            let units_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("C"),
+                data: ArrayData::Char(Vec::new()),
+            });
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert(crate::vm::FIELD_IN.to_string(), in_id);
+            fields.insert(crate::vm::FIELD_CHARSET.to_string(), charset_id);
+            fields.insert("units".to_string(), units_id);
+            fields.insert("dpos".to_string(), 0);
+            fields.insert("eof".to_string(), 0);
+            let reader_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/io/InputStreamReader;"),
+                fields: fields.into(),
+            });
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert("reader".to_string(), reader_id);
+            }
+            Some(Ok(Some(reader_id as u64)))
+        }
+
+        ("java/io/Console", "format") | ("java/io/Console", "printf") => {
+            let this_id = ctx.this();
+            match crate::native::lang::string::format_varargs(ctx.vm, ctx.arg(1), ctx.arg(2)) {
+                Ok(text) => {
+                    console_write_text(ctx.vm, &text);
+                    Some(Ok(Some(this_id as u64)))
+                }
+                Err(e) => Some(Err(e)),
+            }
+        }
+
+        ("java/io/Console", "readLine") => {
+            let this_id = ctx.this();
+            if let Err(e) = console_prompt(ctx) {
+                return Some(Err(e));
+            }
+            match console_read_line(ctx.vm, this_id) {
+                Ok(Some(line)) => {
+                    let id = ctx.vm.heap.alloc_string_owned(line);
+                    Some(Ok(Some(id as u64)))
+                }
+                Ok(None) => Some(Ok(Some(0))),
+                Err(e) => Some(Err(e)),
+            }
+        }
+
+        // Echo is not disabled: this VM has no termios control, so a
+        // password typed at a terminal stays visible, the same as the
+        // System.in fallback callers use without a console. The
+        // limit is stated in COMPATIBILITY.md, not hidden.
+        ("java/io/Console", "readPassword") => {
+            let this_id = ctx.this();
+            if let Err(e) = console_prompt(ctx) {
+                return Some(Err(e));
+            }
+            match console_read_line(ctx.vm, this_id) {
+                Ok(Some(line)) => {
+                    let units: Vec<u16> = line.encode_utf16().collect();
+                    let id = ctx.vm.heap.alloc(DalvikObject::Array {
+                        element_type: crate::vm::intern_class_name("C"),
+                        data: ArrayData::Char(units),
+                    });
+                    Some(Ok(Some(id as u64)))
+                }
+                Ok(None) => Some(Ok(Some(0))),
+                Err(e) => Some(Err(e)),
+            }
+        }
+
+        ("java/io/Console", "flush") => {
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
+            Some(Ok(None))
+        }
+
         ("java/io/PrintStream", "println") | ("java/io/PrintWriter", "println") => {
             let this_id = ctx.this();
             let is_err = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
