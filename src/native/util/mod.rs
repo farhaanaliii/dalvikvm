@@ -7289,6 +7289,35 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(id as u64)))
         }
 
+        ("java/util/Collections", "list") => {
+            let enumeration = ctx.this();
+            if enumeration == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let mut elems = Vec::new();
+            loop {
+                match invoke_instance_method(ctx.vm, enumeration, "hasMoreElements", &[]) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(e) => return Some(Err(e)),
+                }
+                match invoke_instance_method(ctx.vm, enumeration, "nextElement", &[]) {
+                    Ok(elem) => elems.push(elem as u32),
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+            let mut fields = crate::vm::InstanceFields::default();
+            fields.set_coll_len(elems.len());
+            for (index, elem) in elems.into_iter().enumerate() {
+                fields.set_elem(index, elem);
+            }
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
+                fields,
+            });
+            Some(Ok(Some(id as u64)))
+        }
+
         ("java/util/Collections", "singletonList") => {
             let item = ctx.this();
             let mut fields = crate::vm::InstanceFields::default();

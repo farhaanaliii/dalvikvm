@@ -94,6 +94,11 @@ fn identity_resolution_behavior() {
 }
 
 #[test]
+fn zip_stream_behavior() {
+    check("ZipStreamBehavior");
+}
+
+#[test]
 fn regex_behavior() {
     check("RegexBehavior");
 }

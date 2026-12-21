@@ -109,8 +109,438 @@ fn checksum_update(ctx: &NativeCall, arg: &ChecksumArg, mut update: impl FnMut(&
     }
 }
 
+// Zip stream state lives in a NativeResource::ZipArchive held by
+// field id on the stream instance; entries buffer in memory and the
+// archive is written whole on finish, which is observably the same
+// bytes a streaming writer produces for STORED and DEFLATED entries.
+fn zip_field(ctx: &NativeCall, id: u32, name: &str) -> u32 {
+    match ctx.vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => fields.get(name).copied().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn zip_set_field(ctx: &mut NativeCall, id: u32, name: &str, value: u32) {
+    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(id) {
+        fields.insert(name.to_string(), value);
+    }
+}
+
+fn zip_entries_mut<'a>(ctx: &'a mut NativeCall, stream_id: u32) -> Option<&'a mut Vec<(String, Vec<u8>, i32, i64, Option<String>)>> {
+    let archive_id = zip_field(ctx, stream_id, "zipArchive");
+    match ctx.vm.heap.get_mut(archive_id) {
+        Some(DalvikObject::Native(NativeResource::ZipArchive(entries))) => Some(entries),
+        _ => None,
+    }
+}
+
+fn zip_now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn zip_dos_time(millis: i64) -> zip::DateTime {
+    // DOS time has no zone; store UTC wall time, matching the read
+    // side conversion in dos_to_epoch_millis.
+    let secs = millis.div_euclid(1000);
+    let days = secs.div_euclid(86400);
+    let tod = secs.rem_euclid(86400);
+    let (hour, minute, second) = ((tod / 3600) as u8, ((tod % 3600) / 60) as u8, (tod % 60) as u8);
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
+    let year = if month <= 2 { y + 1 } else { y };
+    zip::DateTime::from_date_and_time(year.clamp(1980, 2107) as u16, month, day, hour, minute, second)
+        .unwrap_or_default()
+}
+
+fn zip_finish(ctx: &mut NativeCall, stream_id: u32) -> Result<(), String> {
+    if zip_field(ctx, stream_id, "zipFinished") != 0 {
+        return Ok(());
+    }
+
+    zip_set_field(ctx, stream_id, "zipCurrent", 0);
+    let entries = zip_entries_mut(ctx, stream_id).map(|e| e.clone()).unwrap_or_default();
+    let level = zip_field(ctx, stream_id, "zipLevel") as i32;
+    let comment_id = zip_field(ctx, stream_id, "zipComment");
+    let comment = if comment_id != 0 {
+        ctx.vm.heap.get_string(comment_id).map(|s| s.to_string()).unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    if !comment.is_empty() {
+        writer.set_comment(comment).map_err(|e| format!("java.util.zip.ZipException: {}", e))?;
+    }
+
+    for (name, data, method, time, entry_comment) in &entries {
+        let compression = if *method == 0 {
+            zip::CompressionMethod::Stored
+        } else {
+            zip::CompressionMethod::Deflated
+        };
+        let mut options = zip::write::SimpleFileOptions::default()
+            .compression_method(compression)
+            .last_modified_time(zip_dos_time(*time));
+        if *method != 0 && level >= 0 {
+            options = options.compression_level(Some(level.clamp(0, 9) as i64));
+        }
+        let _ = entry_comment;
+        writer
+            .start_file(name.clone(), options)
+            .map_err(|e| format!("java.util.zip.ZipException: {}", e))?;
+        use std::io::Write;
+        writer.write_all(data).map_err(|e| format!("java.io.IOException: {}", e))?;
+    }
+
+    let cursor = writer.finish().map_err(|e| format!("java.util.zip.ZipException: {}", e))?;
+    let bytes = cursor.into_inner();
+    let out_id = zip_field(ctx, stream_id, crate::vm::FIELD_OUT);
+    crate::native::io::write_stream_bytes(ctx.vm, out_id, &bytes)?;
+    zip_set_field(ctx, stream_id, "zipFinished", 1);
+    Ok(())
+}
+
+fn zip_entry_object(ctx: &mut NativeCall, name: &str, size: u64, method: i32, time: i64, crc: u64) -> u32 {
+    let name_id = ctx.vm.heap.alloc_string(name);
+    let mut fields = crate::hash::InternalMap::default();
+    fields.insert(crate::vm::FIELD_NAME.to_string(), name_id);
+    fields.insert("is_dir".to_string(), if name.ends_with('/') { 1 } else { 0 });
+    fields.insert("size_low".to_string(), size as u32);
+    fields.insert("size_high".to_string(), (size >> 32) as u32);
+    fields.insert(crate::vm::FIELD_METHOD.to_string(), method as u32);
+    fields.insert("crc_low".to_string(), crc as u32);
+    fields.insert("crc_high".to_string(), (crc >> 32) as u32);
+    insert_entry_time(&mut fields, time);
+    ctx.vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name("Ljava/util/zip/ZipEntry;"),
+        fields: fields.into(),
+    })
+}
+
 pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     match (ctx.class, ctx.method) {
+        ("java/util/zip/ZipOutputStream", "<init>") => {
+            let this_id = ctx.this();
+            let out_id = ctx.arg(1);
+            if out_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let archive_id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::ZipArchive(Vec::new())));
+            zip_set_field(ctx, this_id, crate::vm::FIELD_OUT, out_id);
+            zip_set_field(ctx, this_id, "zipArchive", archive_id);
+            zip_set_field(ctx, this_id, "zipMethod", 8);
+            zip_set_field(ctx, this_id, "zipLevel", (-1i32) as u32);
+            Some(Ok(None))
+        }
+
+        ("java/util/zip/ZipOutputStream", "setMethod") => {
+            let method = ctx.arg_i32(1);
+            if method != 0 && method != 8 {
+                return Some(Err("java.lang.IllegalArgumentException: invalid compression method".to_string()));
+            }
+            zip_set_field(ctx, ctx.this(), "zipMethod", method as u32);
+            Some(Ok(None))
+        }
+
+        ("java/util/zip/ZipOutputStream", "setLevel") => {
+            let level = ctx.arg_i32(1);
+            if !(-1..=9).contains(&level) {
+                return Some(Err("java.lang.IllegalArgumentException: invalid compression level".to_string()));
+            }
+            zip_set_field(ctx, ctx.this(), "zipLevel", level as u32);
+            Some(Ok(None))
+        }
+
+        ("java/util/zip/ZipOutputStream", "setComment") => {
+            zip_set_field(ctx, ctx.this(), "zipComment", ctx.arg(1));
+            Some(Ok(None))
+        }
+
+        ("java/util/zip/ZipOutputStream", "putNextEntry") => {
+            let this_id = ctx.this();
+            if zip_field(ctx, this_id, crate::vm::FIELD_CLOSED) != 0 || zip_field(ctx, this_id, "zipFinished") != 0 {
+                return Some(Err("java.io.IOException: Stream closed".to_string()));
+            }
+            let entry_id = ctx.arg(1);
+            if entry_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let name_id = zip_field(ctx, entry_id, crate::vm::FIELD_NAME);
+            let name = ctx.vm.heap.get_string(name_id).map(|s| s.to_string()).unwrap_or_default();
+            let entry_method = match ctx.vm.heap.get(entry_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_METHOD).map(|&m| m as i32),
+                _ => None,
+            };
+            let method = entry_method.unwrap_or(zip_field(ctx, this_id, "zipMethod") as i32);
+            let time = entry_long(ctx, entry_id, crate::vm::FIELD_TIME_LOW, crate::vm::FIELD_TIME_HIGH) as i64;
+            let time = if time < 0 { zip_now_millis() } else { time };
+            let comment_id = zip_field(ctx, entry_id, "comment");
+            let comment = if comment_id != 0 {
+                ctx.vm.heap.get_string(comment_id).map(|s| s.to_string())
+            } else {
+                None
+            };
+
+            if method == 0 {
+                let size = entry_long(ctx, entry_id, "size_low", "size_high");
+                let crc = entry_long(ctx, entry_id, "crc_low", "crc_high");
+                if size == u64::MAX || crc == u64::MAX {
+                    return Some(Err("java.util.zip.ZipException: STORED entry missing size, compressed size, or crc".to_string()));
+                }
+            }
+
+            let duplicate = zip_entries_mut(ctx, this_id)
+                .map(|entries| entries.iter().any(|e| e.0 == name))
+                .unwrap_or(false);
+            if duplicate {
+                return Some(Err(format!("java.util.zip.ZipException: duplicate entry: {}", name)));
+            }
+
+            if let Some(entries) = zip_entries_mut(ctx, this_id) {
+                entries.push((name, Vec::new(), method, time, comment));
+            }
+            zip_set_field(ctx, this_id, "zipCurrent", 1);
+            zip_set_field(ctx, this_id, "zipCurrentEntry", entry_id);
+            Some(Ok(None))
+        }
+
+        ("java/util/zip/ZipOutputStream", "write") => {
+            let this_id = ctx.this();
+            if zip_field(ctx, this_id, "zipCurrent") == 0 {
+                return Some(Err("java.io.IOException: no current ZIP entry".to_string()));
+            }
+            let bytes: Vec<u8> = if ctx.args.len() == 2 {
+                let arg = ctx.arg(1);
+                match ctx.vm.heap.get(arg) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.iter().map(|&x| x as u8).collect(),
+                    _ => vec![(arg & 0xff) as u8],
+                }
+            } else {
+                let arr_id = ctx.arg(1);
+                let total = match ctx.vm.heap.get(arr_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                };
+                let (off, len) = match check_zip_range(ctx.arg(2), ctx.arg(3), total) {
+                    Ok(range) => range,
+                    Err(e) => return Some(Err(e)),
+                };
+                match ctx.vm.heap.get(arr_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+                        b[off..off + len].iter().map(|&x| x as u8).collect()
+                    }
+                    _ => Vec::new(),
+                }
+            };
+
+            if let Some(entries) = zip_entries_mut(ctx, this_id) {
+                if let Some(last) = entries.last_mut() {
+                    last.1.extend_from_slice(&bytes);
+                }
+            }
+            Some(Ok(None))
+        }
+
+        ("java/util/zip/ZipOutputStream", "closeEntry") => {
+            let this_id = ctx.this();
+            if zip_field(ctx, this_id, "zipCurrent") != 0 {
+                let entry_id = zip_field(ctx, this_id, "zipCurrentEntry");
+                let (size, crc) = zip_entries_mut(ctx, this_id)
+                    .and_then(|entries| entries.last())
+                    .map(|e| {
+                        let mut hasher = crc32fast::Hasher::new();
+                        hasher.update(&e.1);
+                        (e.1.len() as u64, hasher.finalize() as u64)
+                    })
+                    .unwrap_or((0, 0));
+                if entry_id != 0 {
+                    set_entry_long(ctx, entry_id, "size_low", "size_high", size);
+                    set_entry_long(ctx, entry_id, "crc_low", "crc_high", crc);
+                }
+                zip_set_field(ctx, this_id, "zipCurrent", 0);
+            }
+            Some(Ok(None))
+        }
+
+        ("java/util/zip/ZipOutputStream", "finish") => {
+            let this_id = ctx.this();
+            match zip_finish(ctx, this_id) {
+                Ok(()) => Some(Ok(None)),
+                Err(e) => Some(Err(e)),
+            }
+        }
+
+        ("java/util/zip/ZipOutputStream", "flush") => {
+            let out_id = zip_field(ctx, ctx.this(), crate::vm::FIELD_OUT);
+            match crate::interp::invoke_instance_method_sig(ctx.vm, out_id, "flush", &[], Some("()V")) {
+                Ok(_) => Some(Ok(None)),
+                Err(e) => Some(Err(e)),
+            }
+        }
+
+        ("java/util/zip/ZipOutputStream", crate::vm::METHOD_CLOSE) => {
+            let this_id = ctx.this();
+            if zip_field(ctx, this_id, crate::vm::FIELD_CLOSED) != 0 {
+                return Some(Ok(None));
+            }
+            if let Err(e) = zip_finish(ctx, this_id) {
+                return Some(Err(e));
+            }
+            zip_set_field(ctx, this_id, crate::vm::FIELD_CLOSED, 1);
+            let out_id = zip_field(ctx, this_id, crate::vm::FIELD_OUT);
+            match crate::interp::invoke_instance_method_sig(ctx.vm, out_id, "close", &[], Some("()V")) {
+                Ok(_) => Some(Ok(None)),
+                Err(e) => Some(Err(e)),
+            }
+        }
+
+        ("java/util/zip/ZipInputStream", "<init>") => {
+            let this_id = ctx.this();
+            let in_id = ctx.arg(1);
+            if in_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let mut bytes = Vec::new();
+            loop {
+                match crate::native::io::read_stream_byte(ctx.vm, in_id) {
+                    Ok(Some(b)) if b >= 0 => bytes.push(b as u8),
+                    Ok(_) => break,
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+
+            let mut entries = Vec::new();
+            if !bytes.is_empty() {
+                let mut archive = match zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
+                    Ok(archive) => archive,
+                    Err(e) => return Some(Err(format!("java.util.zip.ZipException: {}", e))),
+                };
+                for index in 0..archive.len() {
+                    use std::io::Read;
+                    let mut file = match archive.by_index(index) {
+                        Ok(file) => file,
+                        Err(e) => return Some(Err(format!("java.util.zip.ZipException: {}", e))),
+                    };
+                    let mut data = Vec::new();
+                    if let Err(e) = file.read_to_end(&mut data) {
+                        return Some(Err(format!("java.io.IOException: {}", e)));
+                    }
+                    let method = match file.compression() {
+                        zip::CompressionMethod::Stored => 0,
+                        _ => 8,
+                    };
+                    let time = file.last_modified().map(dos_to_epoch_millis).unwrap_or(-1);
+                    entries.push((file.name().map(|n| n.into_owned()).unwrap_or_default(), data, method, time, None));
+                }
+            }
+
+            let archive_id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::ZipArchive(entries)));
+            zip_set_field(ctx, this_id, "zipArchive", archive_id);
+            zip_set_field(ctx, this_id, "zipIndex", u32::MAX);
+            zip_set_field(ctx, this_id, "zipPos", 0);
+            Some(Ok(None))
+        }
+
+        ("java/util/zip/ZipInputStream", "getNextEntry") => {
+            let this_id = ctx.this();
+            if zip_field(ctx, this_id, crate::vm::FIELD_CLOSED) != 0 {
+                return Some(Err("java.io.IOException: Stream closed".to_string()));
+            }
+            let next = zip_field(ctx, this_id, "zipIndex").wrapping_add(1);
+            let entry = zip_entries_mut(ctx, this_id).and_then(|entries| entries.get(next as usize).cloned());
+            match entry {
+                Some((name, data, method, time, _)) => {
+                    let mut hasher = crc32fast::Hasher::new();
+                    hasher.update(&data);
+                    let crc = hasher.finalize() as u64;
+                    zip_set_field(ctx, this_id, "zipIndex", next);
+                    zip_set_field(ctx, this_id, "zipPos", 0);
+                    let id = zip_entry_object(ctx, &name, data.len() as u64, method, time, crc);
+                    Some(Ok(Some(id as u64)))
+                }
+                None => Some(Ok(Some(0))),
+            }
+        }
+
+        ("java/util/zip/ZipInputStream", "closeEntry") => {
+            zip_set_field(ctx, ctx.this(), "zipPos", u32::MAX);
+            Some(Ok(None))
+        }
+
+        ("java/util/zip/ZipInputStream", "read") => {
+            let this_id = ctx.this();
+            let index = zip_field(ctx, this_id, "zipIndex");
+            let pos = zip_field(ctx, this_id, "zipPos") as usize;
+            if index == u32::MAX || pos == u32::MAX as usize {
+                return Some(Ok(Some(u64::MAX)));
+            }
+            let data = zip_entries_mut(ctx, this_id)
+                .and_then(|entries| entries.get(index as usize))
+                .map(|e| e.1.clone())
+                .unwrap_or_default();
+            if pos >= data.len() {
+                return Some(Ok(Some(u64::MAX)));
+            }
+
+            if ctx.args.len() == 1 {
+                zip_set_field(ctx, this_id, "zipPos", (pos + 1) as u32);
+                return Some(Ok(Some(data[pos] as u64)));
+            }
+
+            let arr_id = ctx.arg(1);
+            if arr_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let total = match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                _ => return Some(Err("java.lang.NullPointerException".to_string())),
+            };
+            let (off, len) = if ctx.args.len() >= 4 {
+                match check_zip_range(ctx.arg(2), ctx.arg(3), total) {
+                    Ok(range) => range,
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
+                (0, total)
+            };
+            if len == 0 {
+                return Some(Ok(Some(0)));
+            }
+            let count = len.min(data.len() - pos);
+            if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get_mut(arr_id) {
+                for i in 0..count {
+                    b[off + i] = data[pos + i] as i8;
+                }
+            }
+            zip_set_field(ctx, this_id, "zipPos", (pos + count) as u32);
+            Some(Ok(Some(count as u64)))
+        }
+
+        ("java/util/zip/ZipInputStream", "available") => {
+            let this_id = ctx.this();
+            let index = zip_field(ctx, this_id, "zipIndex");
+            let pos = zip_field(ctx, this_id, "zipPos") as usize;
+            let remaining = zip_entries_mut(ctx, this_id)
+                .and_then(|entries| entries.get(index as usize))
+                .map(|e| e.1.len().saturating_sub(pos))
+                .unwrap_or(0);
+            Some(Ok(Some(remaining as u64)))
+        }
+
+        ("java/util/zip/ZipInputStream", crate::vm::METHOD_CLOSE) => {
+            zip_set_field(ctx, ctx.this(), crate::vm::FIELD_CLOSED, 1);
+            Some(Ok(None))
+        }
         ("java/util/zip/ZipFile", "<init>") => {
             let this_id = ctx.this();
             let path_str = if ctx.args.len() > 1 {

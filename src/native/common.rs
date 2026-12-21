@@ -686,6 +686,10 @@ pub fn format_arg(vm: &Vm, shorty: &str, args: &[u32]) -> String {
                         format!("Inflater@{:x}", id)
                     }
 
+                    Some(DalvikObject::Native(NativeResource::ZipArchive(entries))) => {
+                        format!("ZipArchive(entries={})@{:x}", entries.len(), id)
+                    }
+
                     None => "null".to_string(),
                 }
             }

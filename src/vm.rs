@@ -221,6 +221,8 @@ pub enum NativeResource {
     Crc32(crc32fast::Hasher),
     Deflater(std::sync::Arc<std::sync::Mutex<flate2::Compress>>),
     Inflater(std::sync::Arc<std::sync::Mutex<flate2::Decompress>>),
+    // Zip stream entries: name, data, method, time millis, comment.
+    ZipArchive(Vec<(String, Vec<u8>, i32, i64, Option<String>)>),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1903,6 +1905,7 @@ fn approx_object_bytes(obj: &DalvikObject) -> usize {
             NativeResource::Stream(ids) | NativeResource::IntStream(ids) => ids.len() * 4,
             NativeResource::LongStream(ids) | NativeResource::DoubleStream(ids) => ids.len() * 8,
             NativeResource::Crc32(_) | NativeResource::Deflater(_) | NativeResource::Inflater(_) => 256,
+            NativeResource::ZipArchive(entries) => entries.iter().map(|e| e.0.len() + e.1.len() + 64).sum(),
         },
     }
 }

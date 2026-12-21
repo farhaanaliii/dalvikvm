@@ -1,0 +1,6 @@
+entry size=9 crc=2895475595
+zip magic=true
+hello.txt method=8 size=9 content=hello zip
+dir/stored.bin method=0 size=7 content=stored!
+zipfile size=1 a=true
+duplicate rejected: duplicate entry: x
