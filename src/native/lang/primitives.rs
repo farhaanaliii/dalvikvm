@@ -1,6 +1,6 @@
 use crate::native::call::NativeCall;
 use crate::vm::{DalvikObject, InstanceFields, Vm};
-use crate::native::common::clean_class_name;
+use crate::native::common::{clean_class_name, java_double_bits, java_float_bits};
 
 fn float_compare(a: f32, b: f32) -> i32 {
     if a < b {
@@ -263,12 +263,20 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(wrapper_equals(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state))
         }
 
+        ("java/lang/Boolean", crate::vm::METHOD_HASH_CODE) | ("java/lang/Byte", crate::vm::METHOD_HASH_CODE) | ("java/lang/Character", crate::vm::METHOD_HASH_CODE) | ("java/lang/Short", crate::vm::METHOD_HASH_CODE) | ("java/lang/Integer", crate::vm::METHOD_HASH_CODE) | ("java/lang/Long", crate::vm::METHOD_HASH_CODE) | ("java/lang/Float", crate::vm::METHOD_HASH_CODE) | ("java/lang/Double", crate::vm::METHOD_HASH_CODE) => {
+            Some(wrapper_hash_code(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state))
+        }
+
         ("java/lang/Double", "isNaN") => Some(double_is_nan(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
 
         ("java/lang/Double", "isInfinite") => Some(double_is_infinite(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
 
-        ("java/lang/Double", "doubleToRawLongBits") | ("java/lang/Double", "doubleToLongBits") | ("java/lang/Double", "longBitsToDouble") => {
+        ("java/lang/Double", "doubleToRawLongBits") | ("java/lang/Double", "longBitsToDouble") => {
             Some(ctx.ok_val(ctx.arg_u64(0)))
+        }
+
+        ("java/lang/Double", "doubleToLongBits") => {
+            Some(ctx.ok_val(java_double_bits(f64::from_bits(ctx.arg_u64(0)))))
         }
 
         ("java/lang/Double", crate::vm::METHOD_VALUE_OF) => {
@@ -329,9 +337,13 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/Float", "isInfinite") => Some(float_is_infinite(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
 
-        ("java/lang/Float", "floatToRawIntBits") | ("java/lang/Float", "floatToIntBits") | ("java/lang/Float", "intBitsToFloat") => {
+        ("java/lang/Float", "floatToRawIntBits") | ("java/lang/Float", "intBitsToFloat") => {
             let bits = ctx.arg(0);
             Some(ctx.ok_val(bits as u64))
+        }
+
+        ("java/lang/Float", "floatToIntBits") => {
+            Some(ctx.ok_val(java_float_bits(f32::from_bits(ctx.arg(0))) as u64))
         }
 
         ("java/lang/Float", crate::vm::METHOD_VALUE_OF) => {
@@ -1682,6 +1694,30 @@ pub(crate) fn wrapper_equals<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b c
 
     Ok(Some(if eq { 1 } else { 0 }))
 
+}
+
+pub(crate) fn wrapper_hash_code<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let hash = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { class_name, fields }) => match &**class_name {
+            "Ljava/lang/Boolean;" => if fields.value_field() != 0 { 1231 } else { 1237 },
+            "Ljava/lang/Byte;" => (fields.value_field() as u8 as i8 as i32) as u32,
+            "Ljava/lang/Short;" => (fields.value_field() as u16 as i16 as i32) as u32,
+            "Ljava/lang/Long;" => {
+                let wide = fields.wrapper_wide();
+                (wide ^ (wide >> 32)) as u32
+            }
+            "Ljava/lang/Float;" => java_float_bits(f32::from_bits(fields.value_field())),
+            "Ljava/lang/Double;" => {
+                let bits = java_double_bits(f64::from_bits(fields.wrapper_wide()));
+                (bits ^ (bits >> 32)) as u32
+            }
+            _ => fields.value_field(),
+        },
+        _ => 0,
+    };
+
+    Ok(Some(hash as u64))
 }
 
 pub(crate) fn long_long_value<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {

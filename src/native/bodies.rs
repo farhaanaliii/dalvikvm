@@ -190,6 +190,8 @@ pub fn registered_body(clean_class: &str, method_name: &str, sig: Option<&str>, 
 
         ("java/lang/Object", crate::vm::METHOD_HASH_CODE) | ("java/lang/Class", crate::vm::METHOD_HASH_CODE) if matches!(sig, None | Some("()I")) => Some((false, super::lang::object_hash_code)),
 
+        ("java/lang/Boolean", crate::vm::METHOD_HASH_CODE) | ("java/lang/Byte", crate::vm::METHOD_HASH_CODE) | ("java/lang/Character", crate::vm::METHOD_HASH_CODE) | ("java/lang/Short", crate::vm::METHOD_HASH_CODE) | ("java/lang/Integer", crate::vm::METHOD_HASH_CODE) | ("java/lang/Long", crate::vm::METHOD_HASH_CODE) | ("java/lang/Float", crate::vm::METHOD_HASH_CODE) | ("java/lang/Double", crate::vm::METHOD_HASH_CODE) if matches!(sig, None | Some("()I")) => Some((false, super::lang::primitives::wrapper_hash_code)),
+
         ("java/util/AbstractMap$SimpleEntry", "getKey") | ("java/util/AbstractMap$SimpleImmutableEntry", "getKey") if sig.is_none() || sig == Some("()Ljava/lang/Object;") => Some((false, super::util::entry_get_key)),
         ("java/util/AbstractMap$SimpleEntry", "getValue") | ("java/util/AbstractMap$SimpleImmutableEntry", "getValue") if sig.is_none() || sig == Some("()Ljava/lang/Object;") => Some((false, super::util::entry_get_value)),
 

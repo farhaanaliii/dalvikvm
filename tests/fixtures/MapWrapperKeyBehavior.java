@@ -53,6 +53,19 @@ public class MapWrapperKeyBehavior {
         sm.put(Short.valueOf((short) -1), "s");
         System.out.println("short map get: " + sm.get(Short.valueOf((short) -1)) + " size: " + sm.size());
 
+        System.out.println("float nan hash: " + f1.hashCode() + " " + f2.hashCode());
+        System.out.println("double nan hash: " + d1.hashCode() + " " + d2.hashCode());
+        System.out.println("byte hash: " + Byte.valueOf((byte) -1).hashCode() + " short hash: " + Short.valueOf((short) -1).hashCode());
+        System.out.println("char hash: " + Character.valueOf((char) 0xffff).hashCode());
+        System.out.println("int hash: " + Integer.valueOf(-7).hashCode() + " long hash: " + Long.valueOf(-7L).hashCode());
+        System.out.println("bool hash: " + Boolean.TRUE.hashCode() + " " + Boolean.FALSE.hashCode());
+        System.out.println("float hash: " + Float.valueOf(1.5f).hashCode() + " double hash: " + Double.valueOf(1.5).hashCode());
+        System.out.println("floatToIntBits nan: " + Integer.toHexString(Float.floatToIntBits(f2)) + " raw: " + Integer.toHexString(Float.floatToRawIntBits(f2)));
+        System.out.println("doubleToLongBits nan: " + Long.toHexString(Double.doubleToLongBits(d2)) + " raw: " + Long.toHexString(Double.doubleToRawLongBits(d2)));
+        System.out.println("objects hash byte: " + Objects.hashCode(Byte.valueOf((byte) -1)));
+        System.out.println("arrays hash float nan: " + Arrays.hashCode(new float[] {f2}));
+        System.out.println("arrays hash double nan: " + Arrays.hashCode(new double[] {d2}));
+
         Map<String, Integer> m = new LinkedHashMap<>();
         m.put("a", 1);
         m.put("b", 2);
