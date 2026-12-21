@@ -77,29 +77,70 @@ Why a jar here, when D8 and R8 above are bare dex? A jar is a zip container, and
 
 ## Architecture
 
-Raw DEX becomes parsed tables, then a predecoded instruction stream
-with baked caches, then register bytecode execution backed by native
-Rust state. There is no host JVM, no Android runtime, and no JIT.
+dalvikvm is a register interpreter with no JIT, no host JVM, and no
+Android runtime. Dex is parsed once, methods are predecoded with
+their caches baked in, and execution runs against native Rust state
+for the class library.
+
+### Execution pipeline
 
 ```mermaid
 flowchart LR
-    A[".dex, or classes.dex in a jar/apk"] --> B["parse"]
-    B --> C["predecode, bake caches"]
-    C --> D["register interpreter"]
-    D --> E["dex method"]
-    D --> F["native Rust body"]
-    F -. "callbacks" .-> D
+    CP["Classpath<br/>.dex, jar/apk, directory"] --> Load["Classpath loader<br/>ZIP directory cache"]
+    Load --> Dex["DexFile<br/>parsed tables (src/dex.rs)"]
+    Load --> Reg["Class registry<br/>interned class ids"]
+    Dex --> Pre["Predecode<br/>PredecodedCode (src/opcode.rs)"]
+    Pre --> Cache["Baked caches<br/>callsite, type, alloc, field"]
+    Cache --> Interp["Register interpreter<br/>(src/interp.rs)"]
+    Reg --> Interp
+    Interp --> DexM["Dex method<br/>register frame"]
+    Interp --> Target["Resolved native target<br/>body plus proof"]
+    Target --> Body["Native Rust body<br/>one NativeCall ABI"]
+    Body -. "callbacks: comparators,<br/>lambdas, toString" .-> Interp
+    DexM -. "nested invokes" .-> Interp
+    Interp --> Exc["Class init and<br/>exception handling"]
 ```
 
-- A callsite resolves once. Later calls check the receiver class and
-  run the baked target, with no name or signature lookup.
+- Parsing validates the dex tables up front, so malformed input
+  fails at load time instead of inside the interpreter.
+- Predecoding happens once per method. First execution resolves and
+  bakes targets into the instruction stream; later executions reuse
+  them.
+- Native bodies can call back into dex code, so the interpreter and
+  the class library re-enter each other several levels deep.
+
+### Runtime internals
+
+```mermaid
+flowchart LR
+    Invoke["Invoke site"] --> Check{"Receiver class<br/>matches cache?"}
+    Check -- "hit" --> Run["Baked target<br/>dex, tiny plan, or native"]
+    Check -- "miss" --> Resolve["Resolve once<br/>declaring identity"]
+    Resolve --> Register["Native registration<br/>exactly one body"]
+    Register --> Call["NativeCall<br/>no registry lookup"]
+    Resolve --> Run
+    Run --> Heap["Heap arena<br/>stable object ids"]
+    Call --> Heap
+    Heap --> Fields["Declared slots and<br/>native collection state"]
+    Heap --> GC["Mark-sweep GC<br/>statics, strings, stacks, monitors"]
+    Threads["Guest threads<br/>real host threads"] --> Gil["Global interpreter lock<br/>monitors, wait and notify"]
+    Gil --> Invoke
+    Gil -. "released while blocking,<br/>reacquired on wake" .-> Threads
+```
+
+- A cached invoke hit checks the receiver class and cache generation,
+  then runs the baked target. It does not allocate, hash, or compare
+  name and signature strings.
 - Native methods have one route: resolution picks the declaring
-  identity, registration maps it to one body, and the call runs that
-  body directly. There is no second fallback path.
-- Objects live in a heap arena with stable ids. A mark-sweep GC
-  traces from statics, interned strings, thread stacks, and monitors.
-- Guest threads are real host threads, serialized by a global
-  interpreter lock. Blocking calls release it.
+  identity, registration maps it to one body, and invocation runs
+  that body directly. There is no direct-versus-generic split and no
+  fallback path.
+- Objects keep stable ids for their whole life, which identity
+  operations depend on. Field storage is dense declared slots, with
+  native state behind the collection classes.
+- Guest threads run on real host threads but execute under the
+  global interpreter lock. Sleeping, waiting, and blocking I/O
+  release it and reacquire it before touching VM state again.
 
 ## Engineering Highlights
 
