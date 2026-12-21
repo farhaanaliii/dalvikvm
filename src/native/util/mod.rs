@@ -10683,7 +10683,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
         }
 
         ("java/util/Comparator", "reverseOrder") | ("java/util/Collections", "reverseOrder") => {
-            let wrapped = if ctx.args.len() > 1 { ctx.arg(1) } else { 0 };
+            let wrapped = if ctx.sig.map_or(false, |sig| sig.contains("Comparator")) { ctx.arg(0) } else { 0 };
             let mut fields = crate::hash::InternalMap::default();
             if wrapped != 0 {
                 fields.insert(crate::vm::FIELD_FIRST.to_string(), wrapped);
@@ -10697,16 +10697,56 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(comp_id as u64)))
         }
 
+        ("java/util/Comparator", "nullsFirst") | ("java/util/Comparator", "nullsLast") => {
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert(crate::vm::FIELD_FIRST.to_string(), ctx.arg(0));
+            fields.insert("null_first".to_string(), if ctx.method == "nullsFirst" { 1 } else { 0 });
+
+            let comp_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/Comparator$NullComparator;"),
+                fields: fields.into(),
+            });
+
+            Some(Ok(Some(comp_id as u64)))
+        }
+
         ("java/util/Comparator", "reversed")
         | ("java/util/Comparator$Comparing", "reversed")
         | ("java/util/Comparator$NaturalOrder", "reversed")
         | ("java/util/Comparator$ReverseOrder", "reversed")
-        | ("java/util/Comparator$ThenComparing", "reversed") => {
+        | ("java/util/Comparator$ThenComparing", "reversed")
+        | ("java/util/Comparator$NullComparator", "reversed") => {
             let this_id = ctx.this();
             let this_class = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { class_name, .. }) => *class_name,
                 _ => "",
             };
+
+            if this_class == "Ljava/util/Comparator$NullComparator;" {
+                let (wrapped, null_first) = match ctx.vm.heap.get(this_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => (
+                        fields.get(crate::vm::FIELD_FIRST).copied().unwrap_or(0),
+                        fields.get("null_first").copied().unwrap_or(0),
+                    ),
+                    _ => (0, 0),
+                };
+                let mut rev_fields = crate::hash::InternalMap::default();
+                if wrapped != 0 {
+                    rev_fields.insert(crate::vm::FIELD_FIRST.to_string(), wrapped);
+                }
+                let rev_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: crate::vm::intern_class_name("Ljava/util/Comparator$ReverseOrder;"),
+                    fields: rev_fields.into(),
+                });
+                let mut fields = crate::hash::InternalMap::default();
+                fields.insert(crate::vm::FIELD_FIRST.to_string(), rev_id);
+                fields.insert("null_first".to_string(), if null_first == 1 { 0 } else { 1 });
+                let comp_id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                    class_name: crate::vm::intern_class_name("Ljava/util/Comparator$NullComparator;"),
+                    fields: fields.into(),
+                });
+                return Some(Ok(Some(comp_id as u64)));
+            }
 
             if this_class == "Ljava/util/Comparator$NaturalOrder;" {
                 let comp_id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -10864,11 +10904,39 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(res as u32 as u64)))
         }
 
+        ("java/util/Comparator$NullComparator", "compare") => {
+            let a = ctx.arg(1);
+            let b = ctx.arg(2);
+            let (wrapped, null_first) = match ctx.vm.heap.get(ctx.this()) {
+                Some(DalvikObject::Instance { fields, .. }) => (
+                    fields.get(crate::vm::FIELD_FIRST).copied().unwrap_or(0),
+                    fields.get("null_first").copied().unwrap_or(0) == 1,
+                ),
+                _ => (0, true),
+            };
+            let res: i32 = if a == b {
+                0
+            } else if a == 0 {
+                if null_first { -1 } else { 1 }
+            } else if b == 0 {
+                if null_first { 1 } else { -1 }
+            } else {
+                match compare_objects(ctx.vm, wrapped, a, b) {
+                    std::cmp::Ordering::Less => -1,
+                    std::cmp::Ordering::Equal => 0,
+                    std::cmp::Ordering::Greater => 1,
+                }
+            };
+
+            Some(Ok(Some(res as u32 as u64)))
+        }
+
         ("java/util/Comparator", "thenComparing")
         | ("java/util/Comparator$Comparing", "thenComparing")
         | ("java/util/Comparator$NaturalOrder", "thenComparing")
         | ("java/util/Comparator$ReverseOrder", "thenComparing")
-        | ("java/util/Comparator$ThenComparing", "thenComparing") => {
+        | ("java/util/Comparator$ThenComparing", "thenComparing")
+        | ("java/util/Comparator$NullComparator", "thenComparing") => {
             let this_id = ctx.this();
             let other_arg = ctx.arg(1);
             let mut fields = crate::hash::InternalMap::default();

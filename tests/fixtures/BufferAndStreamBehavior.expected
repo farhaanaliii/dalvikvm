@@ -6,3 +6,9 @@ readNNegative=IllegalArgumentException
 charsetDecode=hello 5 e
 charsetEncode=[104, 105]
 decoder=hi
+charAlloc pos=4 cap=8 rem=4
+charFlip=hi!x get=h rest=i!x
+charGetArray=hi pos=2 abs=x
+charWrap=bcd q
+readerCharBuffer=4 hell
+readerCharBuffer2=4 o wo

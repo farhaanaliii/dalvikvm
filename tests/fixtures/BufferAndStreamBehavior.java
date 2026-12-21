@@ -1,5 +1,6 @@
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.io.StringReader;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.CharBuffer;
@@ -28,5 +29,25 @@ public class BufferAndStreamBehavior {
         System.out.println("charsetDecode=" + decoded + " " + decoded.length() + " " + decoded.charAt(1));
         System.out.println("charsetEncode=" + Arrays.toString(StandardCharsets.UTF_8.encode("hi").array()));
         System.out.println("decoder=" + StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(new byte[] {104, 105})));
+
+        CharBuffer allocated = CharBuffer.allocate(8);
+        allocated.put("hi").put('!').put(new char[] {'x', 'y'}, 0, 1);
+        System.out.println("charAlloc pos=" + allocated.position() + " cap=" + allocated.capacity() + " rem=" + allocated.remaining());
+        allocated.flip();
+        System.out.println("charFlip=" + allocated + " get=" + allocated.get() + " rest=" + allocated);
+        allocated.rewind();
+        char[] chars = new char[2];
+        allocated.get(chars);
+        System.out.println("charGetArray=" + new String(chars) + " pos=" + allocated.position() + " abs=" + allocated.get(3));
+        System.out.println("charWrap=" + CharBuffer.wrap("abcdef", 1, 4) + " " + CharBuffer.wrap(new char[] {'p', 'q'}, 1, 1));
+        CharBuffer readTarget = CharBuffer.allocate(4);
+        StringReader reader = new StringReader("hello world");
+        int first = reader.read(readTarget);
+        readTarget.flip();
+        System.out.println("readerCharBuffer=" + first + " " + readTarget);
+        readTarget.clear();
+        int second = reader.read(readTarget);
+        readTarget.flip();
+        System.out.println("readerCharBuffer2=" + second + " " + readTarget);
     }
 }

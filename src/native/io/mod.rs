@@ -2428,8 +2428,29 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 return Some(Err(e));
             }
 
+            // read(CharBuffer) writes into the buffer backing array at
+            // its position and advances the position by the count read.
+            let mut char_buffer_id = 0u32;
+            let mut char_buffer_pos = 0u32;
             let (dst_id, off, len) = if ctx.args.len() == 1 {
                 (0, 0, 1)
+            } else if ctx.sig.map_or(false, |sig| sig.contains("CharBuffer")) {
+                let buffer_id = ctx.arg(1);
+                let (hb, offset, pos, lim) = match ctx.vm.heap.get(buffer_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => (
+                        fields.get("hb").copied().or_else(|| fields.get(crate::vm::FIELD_ARRAY).copied()).unwrap_or(0),
+                        fields.get(crate::vm::FIELD_OFFSET).copied().or_else(|| fields.get("offset").copied()).unwrap_or(0),
+                        fields.get(crate::vm::FIELD_POSITION).copied().or_else(|| fields.get("position").copied()).unwrap_or(0),
+                        fields.get(crate::vm::FIELD_LIMIT).copied().or_else(|| fields.get("limit").copied()).unwrap_or(0),
+                    ),
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                };
+                if lim <= pos {
+                    return Some(Ok(Some(0)));
+                }
+                char_buffer_id = buffer_id;
+                char_buffer_pos = pos;
+                (hb, (offset + pos) as usize, (lim - pos) as usize)
             } else {
                 let dst_id = ctx.arg(1);
                 let total = match ctx.vm.heap.get(dst_id) {
@@ -2492,6 +2513,13 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("dpos".to_string(), (dpos + n) as u32);
+            }
+
+            if char_buffer_id != 0 {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(char_buffer_id) {
+                    fields.insert("position".to_string(), char_buffer_pos + n as u32);
+                    fields.insert(crate::vm::FIELD_POSITION.to_string(), char_buffer_pos + n as u32);
+                }
             }
 
             Some(Ok(Some(n as u64)))
@@ -2832,8 +2860,27 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 return Some(Err("java.io.IOException: Stream closed".to_string()));
             }
 
+            let mut char_buffer_id = 0u32;
+            let mut char_buffer_pos = 0u32;
             let (dst_id, off, len) = if ctx.args.len() == 1 {
                 (0, 0, 1)
+            } else if ctx.sig.map_or(false, |sig| sig.contains("CharBuffer")) {
+                let buffer_id = ctx.arg(1);
+                let (hb, offset, pos, lim) = match ctx.vm.heap.get(buffer_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => (
+                        fields.get("hb").copied().or_else(|| fields.get(crate::vm::FIELD_ARRAY).copied()).unwrap_or(0),
+                        fields.get(crate::vm::FIELD_OFFSET).copied().or_else(|| fields.get("offset").copied()).unwrap_or(0),
+                        fields.get(crate::vm::FIELD_POSITION).copied().or_else(|| fields.get("position").copied()).unwrap_or(0),
+                        fields.get(crate::vm::FIELD_LIMIT).copied().or_else(|| fields.get("limit").copied()).unwrap_or(0),
+                    ),
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                };
+                if lim <= pos {
+                    return Some(Ok(Some(0)));
+                }
+                char_buffer_id = buffer_id;
+                char_buffer_pos = pos;
+                (hb, (offset + pos) as usize, (lim - pos) as usize)
             } else {
                 let dst_id = ctx.arg(1);
                 let total = match ctx.vm.heap.get(dst_id) {
@@ -2891,6 +2938,13 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 fields.insert(crate::vm::FIELD_POS.to_string(), (pos + actual) as u32);
             }
 
+            if char_buffer_id != 0 {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(char_buffer_id) {
+                    fields.insert("position".to_string(), char_buffer_pos + actual as u32);
+                    fields.insert(crate::vm::FIELD_POSITION.to_string(), char_buffer_pos + actual as u32);
+                }
+            }
+
             Some(Ok(Some(actual as u64)))
         }
 
@@ -2940,8 +2994,27 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 return Some(Err("java.io.IOException: Stream closed".to_string()));
             }
 
+            let mut char_buffer_id = 0u32;
+            let mut char_buffer_pos = 0u32;
             let (dst_id, off, len) = if ctx.args.len() == 1 {
                 (0, 0, 1)
+            } else if ctx.sig.map_or(false, |sig| sig.contains("CharBuffer")) {
+                let buffer_id = ctx.arg(1);
+                let (hb, offset, pos, lim) = match ctx.vm.heap.get(buffer_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => (
+                        fields.get("hb").copied().or_else(|| fields.get(crate::vm::FIELD_ARRAY).copied()).unwrap_or(0),
+                        fields.get(crate::vm::FIELD_OFFSET).copied().or_else(|| fields.get("offset").copied()).unwrap_or(0),
+                        fields.get(crate::vm::FIELD_POSITION).copied().or_else(|| fields.get("position").copied()).unwrap_or(0),
+                        fields.get(crate::vm::FIELD_LIMIT).copied().or_else(|| fields.get("limit").copied()).unwrap_or(0),
+                    ),
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                };
+                if lim <= pos {
+                    return Some(Ok(Some(0)));
+                }
+                char_buffer_id = buffer_id;
+                char_buffer_pos = pos;
+                (hb, (offset + pos) as usize, (lim - pos) as usize)
             } else {
                 let dst_id = ctx.arg(1);
                 let total = match ctx.vm.heap.get(dst_id) {
@@ -3000,6 +3073,13 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                     fields.insert(crate::vm::FIELD_POS.to_string(), (pos + actual) as u32);
                 }
 
+                if char_buffer_id != 0 {
+                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(char_buffer_id) {
+                        fields.insert("position".to_string(), char_buffer_pos + actual as u32);
+                        fields.insert(crate::vm::FIELD_POSITION.to_string(), char_buffer_pos + actual as u32);
+                    }
+                }
+
                 return Some(Ok(Some(actual as u64)));
             }
 
@@ -3037,6 +3117,13 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("dpos".to_string(), (dpos + actual) as u32);
+            }
+
+            if char_buffer_id != 0 {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(char_buffer_id) {
+                    fields.insert("position".to_string(), char_buffer_pos + actual as u32);
+                    fields.insert(crate::vm::FIELD_POSITION.to_string(), char_buffer_pos + actual as u32);
+                }
             }
 
             Some(Ok(Some(actual as u64)))

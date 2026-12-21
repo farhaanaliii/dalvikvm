@@ -206,6 +206,7 @@ static NATIVE_CLASSES: &[NativeClass] = &[
     NativeClass { name: "org/w3c/dom/DOMErrorHandler", parents: &[], hash: registry_hash("org/w3c/dom/DOMErrorHandler") },
     NativeClass { name: "javax/crypto/BadPaddingException", parents: &["java/security/GeneralSecurityException"], hash: registry_hash("javax/crypto/BadPaddingException") },
     NativeClass { name: "java/util/Comparator$ReverseOrder", parents: &["java/lang/Object", "java/util/Comparator"], hash: registry_hash("java/util/Comparator$ReverseOrder") },
+    NativeClass { name: "java/util/Comparator$NullComparator", parents: &["java/lang/Object", "java/util/Comparator"], hash: registry_hash("java/util/Comparator$NullComparator") },
     NativeClass { name: "java/nio/CharBuffer", parents: &["java/nio/Buffer", "java/lang/CharSequence", "java/lang/Comparable"], hash: registry_hash("java/nio/CharBuffer") },
     NativeClass { name: "org/xml/sax/ext/EntityResolver2", parents: &["org/xml/sax/EntityResolver"], hash: registry_hash("org/xml/sax/ext/EntityResolver2") },
     NativeClass { name: "java/lang/reflect/Member", parents: &[], hash: registry_hash("java/lang/reflect/Member") },

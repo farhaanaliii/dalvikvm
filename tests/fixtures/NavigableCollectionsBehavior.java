@@ -66,5 +66,14 @@ public class NavigableCollectionsBehavior {
         System.out.println("disjoint=" + Collections.disjoint(List.of("a"), List.of("b")));
         System.out.println("subListIndex=" + Collections.indexOfSubList(List.of("a", "b", "c"), List.of("b", "c")));
         System.out.println("binarySearch=" + Arrays.binarySearch(new String[] {"a", "c", "e"}, "c") + " " + Arrays.binarySearch(new int[] {1, 3, 5}, 4));
+
+        Comparator<String> nullsFirst = Comparator.nullsFirst(Comparator.naturalOrder());
+        Comparator<String> nullsLast = Comparator.nullsLast(Comparator.reverseOrder());
+        System.out.println("nullsFirst=" + nullsFirst.compare(null, "a") + " " + nullsFirst.compare("a", null) + " " + nullsFirst.compare(null, null) + " " + nullsFirst.compare("b", "a"));
+        System.out.println("nullsLast=" + nullsLast.compare(null, "a") + " " + nullsLast.compare("a", null) + " " + nullsLast.compare("b", "a"));
+        System.out.println("nullsReversed=" + nullsFirst.reversed().compare(null, "a") + " " + nullsFirst.reversed().compare("b", "a"));
+        List<String> withNull = new ArrayList<>(Arrays.asList("b", null, "a"));
+        withNull.sort(nullsFirst);
+        System.out.println("nullsSorted=" + withNull);
     }
 }
