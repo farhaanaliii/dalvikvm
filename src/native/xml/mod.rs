@@ -4,6 +4,7 @@
 
 pub mod dom;
 pub mod parser;
+pub mod sax;
 
 pub use parser::{parse_xml_bytes, parse_xml_text, ParseOptions, XmlAttribute, XmlError, XmlEvent};
 
@@ -40,5 +41,5 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         return dom::invoke(ctx);
     }
 
-    None
+    sax::invoke(ctx)
 }

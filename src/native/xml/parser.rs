@@ -54,6 +54,7 @@ pub struct XmlAttribute {
     pub value: String,
     pub specified: bool,
     pub is_id: bool,
+    pub attr_type: String,
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +97,7 @@ struct AttlistDefault {
     qname: String,
     value: Option<String>,
     is_id: bool,
+    attr_type: String,
 }
 
 struct Parser {
@@ -1022,11 +1024,16 @@ impl Parser {
 
             sub.skip_whitespace();
             let mut is_id = false;
+            let mut attr_type = "CDATA".to_string();
             if sub.peek() == Some('(') {
+                attr_type = "ENUMERATION".to_string();
                 sub.skip_parenthesized()?;
             } else {
                 let type_name = sub.read_name().unwrap_or_default();
                 is_id = type_name == "ID";
+                if !type_name.is_empty() {
+                    attr_type = type_name;
+                }
                 sub.skip_whitespace();
                 if sub.peek() == Some('(') {
                     sub.skip_parenthesized()?;
@@ -1035,7 +1042,7 @@ impl Parser {
 
             sub.skip_whitespace();
             if sub.eat("#REQUIRED") || sub.eat("#IMPLIED") {
-                self.attlist_defaults.push(AttlistDefault { element: element.clone(), qname, value: None, is_id });
+                self.attlist_defaults.push(AttlistDefault { element: element.clone(), qname, value: None, is_id, attr_type: attr_type.clone() });
                 continue;
             }
 
@@ -1046,9 +1053,9 @@ impl Parser {
             if sub.peek() == Some('"') || sub.peek() == Some('\'') {
                 let mut stack = Vec::new();
                 let value = sub.read_attribute_value(&mut stack).unwrap_or_default();
-                self.attlist_defaults.push(AttlistDefault { element: element.clone(), qname, value: Some(value), is_id });
+                self.attlist_defaults.push(AttlistDefault { element: element.clone(), qname, value: Some(value), is_id, attr_type: attr_type.clone() });
             } else {
-                self.attlist_defaults.push(AttlistDefault { element: element.clone(), qname, value: None, is_id });
+                self.attlist_defaults.push(AttlistDefault { element: element.clone(), qname, value: None, is_id, attr_type: attr_type.clone() });
             }
         }
     }
@@ -1167,6 +1174,10 @@ impl Parser {
             }
 
             let is_id = self.attlist_defaults.iter().any(|d| d.element == qname && d.qname == attr_name && d.is_id);
+            let attr_type = self.attlist_defaults.iter()
+                .find(|d| d.element == qname && d.qname == attr_name)
+                .map(|d| d.attr_type.clone())
+                .unwrap_or_else(|| "CDATA".to_string());
             attributes.push(XmlAttribute {
                 qname: attr_name,
                 prefix: attr_prefix,
@@ -1175,6 +1186,7 @@ impl Parser {
                 value,
                 specified,
                 is_id,
+                attr_type,
             });
         }
 
