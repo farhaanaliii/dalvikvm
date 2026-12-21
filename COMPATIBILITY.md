@@ -79,7 +79,11 @@ deep where those programs needed it and thin elsewhere:
   buffering the whole message. `java.util.Base64` is covered under
   `java.util` above.
 - `java.util.concurrent`: atomics, CountDownLatch,
-  ConcurrentHashMap (including newKeySet views), ConcurrentLinkedQueue,
+  ConcurrentHashMap (including newKeySet views and the Map compute
+  family; recursive update from a remapping callback is rejected,
+  and compute atomicity holds under the interpreter lock except
+  when the callback blocks or is preempted, where a concurrent
+  update can be overwritten by the outer write), ConcurrentLinkedQueue,
   ConcurrentSkipListSet and ConcurrentSkipListMap, TimeUnit
   conversions, basic Semaphore and ArrayBlockingQueue (blocking
   acquire/put/take throw instead of blocking), synchronous

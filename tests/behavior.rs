@@ -94,6 +94,11 @@ fn console_behavior() {
 }
 
 #[test]
+fn map_compute_behavior() {
+    check("MapComputeBehavior");
+}
+
+#[test]
 fn identity_resolution_behavior() {
     check("IdentityResolutionBehavior");
 }

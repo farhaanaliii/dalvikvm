@@ -1,0 +1,55 @@
+HashMap compute absent=1 present=2 remove=null size=0
+LinkedHashMap compute absent=1 present=2 remove=null size=0
+WeakHashMap compute absent=1 present=2 remove=null size=0
+TreeMap compute absent=1 present=2 remove=null size=0
+IdentityHashMap compute absent=1 present=2 remove=null size=0
+ConcurrentHashMap compute absent=1 present=2 remove=null size=0
+ConcurrentSkipListMap compute absent=1 present=2 remove=null size=0
+Hashtable compute absent=1 present=2 remove=null size=0
+hashmap computeIfAbsent nullVal=7 get=7
+hashmap computeIfPresent nullVal=null get=null
+hashmap computeIfPresent absent=null
+hashmap compute nullVal=3
+hashmap merge nullVal=5
+hashmap compute nullFunc threw NullPointerException
+hashmap computeIfAbsent nullFunc absent threw NullPointerException
+hashmap computeIfAbsent nullFunc present threw NullPointerException
+hashmap computeIfPresent nullFunc absent threw NullPointerException
+hashmap merge nullVal threw NullPointerException
+hashmap merge nullFunc threw NullPointerException
+hashmap nullKey compute=1
+chm compute nullKey threw NullPointerException
+chm compute nullFunc threw NullPointerException
+chm computeIfAbsent nullKey threw NullPointerException
+chm computeIfAbsent nullFunc threw NullPointerException
+chm computeIfPresent nullKey threw NullPointerException
+chm merge nullKey threw NullPointerException
+chm merge nullVal threw NullPointerException
+chm merge nullFunc threw NullPointerException
+chm computeIfAbsent nullResult=null contains=false
+chm recursive compute threw IllegalStateException
+chm after recursive put get=null
+chm recursive computeIfAbsent threw IllegalStateException
+hashmap recursive computeIfAbsent modify threw ConcurrentModificationException
+hashmap after recursive modify other=2 r=null
+hashmap compute modify other threw ConcurrentModificationException
+hashmap after compute modify a=1 b=2
+hashmap compute throws threw IllegalStateException
+hashmap after throw a=1
+treemap compute nullKey threw NullPointerException
+hashtable compute nullKey threw NullPointerException
+hashtable compute nullResult=null size=0
+unmodifiable compute threw UnsupportedOperationException
+synchronized compute=1 get=1
+emptyMap compute threw UnsupportedOperationException
+singletonMap compute threw UnsupportedOperationException
+identity compute k2=2 size=2 k1=1 k2=2
+descending compute=10 backing=10
+descending computeIfPresent=20 backing=20
+descending merge=30 backing=30
+guest compute=1 get=1 remove=null size=0
+enummap compute=1 get=1
+enummap compute nullKey threw NullPointerException
+properties compute=v get=v
+attributes compute=1 get=1
+methodref computeIfAbsent=5

@@ -4004,6 +4004,11 @@ pub struct Vm {
     pub(crate) initialized_cache: Box<[Option<&'static str>; 512]>,
     pub enum_values: HashMap<String, Vec<ObjectId>>,
     pub(crate) parallel_streams: InternalSet<ObjectId>,
+    // Concurrent maps with a compute-family remapping callback in
+    // flight, as (map id, owning guest thread). A mutating call on
+    // the same map from the same thread is the recursive update the
+    // JDK rejects with IllegalStateException.
+    pub(crate) active_map_computes: Vec<(ObjectId, u64)>,
     pub call_stack: Vec<CallStackFrame>,
     pub(crate) has_synchronized_methods: bool,
     sync_method_cache: Vec<SyncMethodEntry>,
@@ -4823,6 +4828,7 @@ impl Vm {
             initialized_cache: Box::new(std::array::from_fn(|_| None)),
             enum_values,
             parallel_streams: InternalSet::default(),
+            active_map_computes: Vec::new(),
             call_stack: Vec::with_capacity(1024),
             has_synchronized_methods: false,
             sync_method_cache: vec![SyncMethodEntry::default(); 1024],

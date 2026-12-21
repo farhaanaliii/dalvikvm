@@ -6300,6 +6300,21 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 }
 
 fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, String>> {
+    // Recursive update of a concurrent map from its own compute
+    // callback: rejected before the mutation applies, as the JDK
+    // does. Reads stay legal. The guard is keyed by guest thread,
+    // so another thread updating during a blocking callback is not
+    // rejected here; see map_compute_family for that limit.
+    if !ctx.vm.active_map_computes.is_empty()
+        && matches!(ctx.method, "put" | "putAll" | "putIfAbsent" | "remove" | "clear" | "replace" | "replaceAll" | "compute" | "computeIfAbsent" | "computeIfPresent" | "merge")
+    {
+        let target = resolve_view(ctx.vm, ctx.raw_this());
+        let owner = ctx.vm.exec_owner;
+        if ctx.vm.active_map_computes.iter().any(|&(map_id, thread)| thread == owner && (map_id == target || map_id == ctx.raw_this())) {
+            return Some(Err("java.lang.IllegalStateException: Recursive update".to_string()));
+        }
+    }
+
     if ctx.class_name() == "java/util/concurrent/ConcurrentHashMap$KeySetView" && ctx.method == "getMap" {
         let this_id = ctx.raw_this();
         return Some(Ok(keyset_backing_map(ctx.vm, this_id).map(|id| id as u64)));
@@ -7044,142 +7059,20 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(set_id as u64)))
         }
 
-        ("java/util/concurrent/ConcurrentSkipListMap", "computeIfAbsent")
-        | ("java/util/EnumMap", "computeIfAbsent")
-        | ("java/util/SortedMap", "computeIfAbsent")
-        | ("java/util/NavigableMap", "computeIfAbsent")
-        | ("java/util/AbstractMap", "computeIfAbsent")
-        | ("java/util/Map", "computeIfAbsent") => {
-            if let Some(e) = check_modifiable(ctx) {
-                return Some(Err(e));
-            }
-
-            Some({ let delegate_args = [ctx.this(), ctx.arg(1), ctx.arg(2)]; map_compute_if_absent(&mut *ctx.vm, ctx.identity, &delegate_args, ctx.state) })
-        }
-
-        ("java/util/concurrent/ConcurrentHashMap", "computeIfPresent")
-        | ("java/util/HashMap", "computeIfPresent")
-        | ("java/util/IdentityHashMap", "computeIfPresent")
-        | ("java/util/WeakHashMap", "computeIfPresent")
-        | ("java/util/LinkedHashMap", "computeIfPresent")
-        | ("java/util/TreeMap", "computeIfPresent")
-        | ("java/util/concurrent/ConcurrentSkipListMap", "computeIfPresent")
-        | ("java/util/EnumMap", "computeIfPresent")
-        | ("java/util/SortedMap", "computeIfPresent")
-        | ("java/util/NavigableMap", "computeIfPresent")
-        | ("java/util/AbstractMap", "computeIfPresent")
-        | ("java/util/Map", "computeIfPresent") => {
-            if let Some(e) = check_modifiable(ctx) {
-                return Some(Err(e));
-            }
-
-            let this_id = ctx.this();
-            let key_id = ctx.arg(1);
-            let func_id = ctx.arg(2);
-
-            let dex_receiver = is_dex_map_receiver(ctx.vm, this_id);
-            let existing = if dex_receiver {
-                match dex_map_get(ctx.vm, this_id, key_id) {
-                    Ok(v) => (v != 0).then_some(v),
-                    Err(e) => return Some(Err(e)),
-                }
+        // The compute family: one shared body for every Map
+        // receiver identity resolution can produce. Concrete
+        // computeIfAbsent also has an exact registered body that
+        // delegates to the same implementation.
+        (class, method)
+            if matches!(method, "compute" | "computeIfAbsent" | "computeIfPresent" | "merge")
+                && matches!(class, "java/util/concurrent/ConcurrentHashMap" | "java/util/HashMap" | "java/util/IdentityHashMap" | "java/util/WeakHashMap" | "java/util/LinkedHashMap" | "java/util/TreeMap" | "java/util/concurrent/ConcurrentSkipListMap" | "java/util/EnumMap" | "java/util/Hashtable" | "java/util/Properties" | "java/security/Provider" | "java/util/jar/Attributes" | "java/util/SortedMap" | "java/util/NavigableMap" | "java/util/AbstractMap" | "java/util/Map") =>
+        {
+            let (key_id, val_id, func_id) = if ctx.method == "merge" {
+                (ctx.arg(1), ctx.arg(2), ctx.arg(3))
             } else {
-                ctx.vm.map_get(this_id, key_id)
+                (ctx.arg(1), 0, ctx.arg(2))
             };
-
-            if let Some(old_val) = existing {
-                if old_val != 0 {
-                    let new_val = match invoke_instance_method(ctx.vm, func_id, "apply", &[key_id, old_val]) {
-                        Ok(v) => v as u32,
-                        Err(e) => return Some(Err(e)),
-                    };
-
-                    if new_val != 0 {
-                        if dex_receiver {
-                            if let Err(e) = dex_map_put(ctx.vm, this_id, key_id, new_val) {
-                                return Some(Err(e));
-                            }
-                        } else {
-                            ctx.vm.map_put(this_id, key_id, new_val);
-                        }
-
-                        return Some(Ok(Some(new_val as u64)));
-                    } else {
-                        if dex_receiver {
-                            if let Err(e) = dex_map_remove(ctx.vm, this_id, key_id) {
-                                return Some(Err(e));
-                            }
-                        } else {
-                            ctx.vm.map_remove(this_id, key_id);
-                        }
-
-                        return Some(Ok(Some(0)));
-                    }
-                }
-            }
-
-            Some(Ok(Some(0)))
-        }
-
-        ("java/util/concurrent/ConcurrentHashMap", "merge")
-        | ("java/util/HashMap", "merge")
-        | ("java/util/IdentityHashMap", "merge")
-        | ("java/util/WeakHashMap", "merge")
-        | ("java/util/LinkedHashMap", "merge")
-        | ("java/util/TreeMap", "merge")
-        | ("java/util/concurrent/ConcurrentSkipListMap", "merge")
-        | ("java/util/EnumMap", "merge")
-        | ("java/util/SortedMap", "merge")
-        | ("java/util/NavigableMap", "merge")
-        | ("java/util/AbstractMap", "merge")
-        | ("java/util/Map", "merge") => {
-            if let Some(e) = check_modifiable(ctx) {
-                return Some(Err(e));
-            }
-
-            let this_id = ctx.this();
-            let key_id = ctx.arg(1);
-            let val_id = ctx.arg(2);
-            let func_id = ctx.arg(3);
-            let dex_receiver = is_dex_map_receiver(ctx.vm, this_id);
-            let old_val = if dex_receiver {
-                match dex_map_get(ctx.vm, this_id, key_id) {
-                    Ok(v) => v,
-                    Err(e) => return Some(Err(e)),
-                }
-            } else {
-                ctx.vm.map_get(this_id, key_id).unwrap_or(0)
-            };
-            let new_val = if old_val != 0 {
-                match invoke_instance_method(ctx.vm, func_id, "apply", &[old_val, val_id]) {
-                    Ok(v) => v as u32,
-                    Err(e) => return Some(Err(e)),
-                }
-            } else {
-                val_id
-            };
-
-            if new_val != 0 {
-                if dex_receiver {
-                    if let Err(e) = dex_map_put(ctx.vm, this_id, key_id, new_val) {
-                        return Some(Err(e));
-                    }
-                } else {
-                    ctx.vm.map_put(this_id, key_id, new_val);
-                }
-
-                Some(Ok(Some(new_val as u64)))
-            } else {
-                if dex_receiver {
-                    if let Err(e) = dex_map_remove(ctx.vm, this_id, key_id) {
-                        return Some(Err(e));
-                    }
-                } else {
-                    ctx.vm.map_remove(this_id, key_id);
-                }
-
-                Some(Ok(Some(0)))
-            }
+            Some(map_compute_family(ctx.vm, ctx.raw_this(), ctx.this(), ctx.method, key_id, val_id, func_id))
         }
 
         ("java/util/concurrent/ConcurrentHashMap", crate::vm::METHOD_FOR_EACH)
@@ -12811,6 +12704,20 @@ pub(crate) fn map_get_or_default<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'
 
 }
 
+// Recursive update of a concurrent map from its own compute
+// callback, rejected before the mutation applies. Exact registered
+// bodies bypass invoke_inner, so they call this directly.
+fn check_recursive_update(vm: &Vm, raw_id: u32, this_id: u32) -> Option<String> {
+    if vm.active_map_computes.is_empty() {
+        return None;
+    }
+    let owner = vm.exec_owner;
+    if vm.active_map_computes.iter().any(|&(map_id, thread)| thread == owner && (map_id == this_id || map_id == raw_id)) {
+        return Some("java.lang.IllegalStateException: Recursive update".to_string());
+    }
+    None
+}
+
 pub(crate) fn map_put<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
         let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
         let call = &mut call_owned;
@@ -12825,6 +12732,9 @@ pub(crate) fn map_put<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::na
     let this_id = resolve_view_id(vm, raw_id);
     if is_unmodifiable(vm, raw_id) || (this_id != raw_id && is_unmodifiable(vm, this_id)) {
         return Err("java.lang.UnsupportedOperationException".to_string());
+    }
+    if let Some(e) = check_recursive_update(vm, raw_id, this_id) {
+        return Err(e);
     }
 
     sync_descending_view(vm, this_id);
@@ -12850,6 +12760,9 @@ pub(crate) fn map_put_if_absent<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b
     let this_id = args.first().copied().unwrap_or(0);
     let key_id = args.get(1).copied().unwrap_or(0);
     let val_id = args.get(2).copied().unwrap_or(0);
+    if let Some(e) = check_recursive_update(vm, this_id, this_id) {
+        return Err(e);
+    }
 
     if !(call.state >> 32 & 1 != 0) && is_dex_map_receiver(vm, this_id) {
         let old = dex_map_get(vm, this_id, key_id)?;
@@ -12868,40 +12781,174 @@ pub(crate) fn map_put_if_absent<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b
 
 }
 
-pub(crate) fn map_compute_if_absent<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
-    let this_id = args.first().copied().unwrap_or(0);
-    if is_unmodifiable(vm, this_id) {
+// One body for the whole Map compute family, reached through
+// identity resolution for every registered Map receiver: HashMap,
+// LinkedHashMap, WeakHashMap, IdentityHashMap, TreeMap, EnumMap,
+// Hashtable and its subclasses, ConcurrentHashMap,
+// ConcurrentSkipListMap, jar Attributes, the Collections wrappers
+// (canonicalised to Map/SortedMap/NavigableMap by invoke_inner),
+// descending views, and dex guest maps through their own
+// get/put/remove. Receiver class, not declaring class, decides the
+// null rules, because a ConcurrentHashMap reached through the Map
+// interface still rejects null keys.
+//
+// Semantics, diffed against the JDK in MapComputeBehavior:
+// - A null remapping function is a NullPointerException in all
+//   four methods, present key or not. merge also rejects a null
+//   value argument. Concurrent and sorted-natural and Hashtable
+//   and EnumMap receivers reject a null key; HashMap family and
+//   guest maps accept it.
+// - compute passes the old value or null, a null result removes.
+// - computeIfAbsent computes when the key is absent or mapped to
+//   null, and does not store a null result.
+// - computeIfPresent computes only when the key is present with a
+//   non-null value; absent or mapped to null returns null without
+//   invoking the function, and a null result removes.
+// - merge stores the value when absent or mapped to null, else
+//   remaps old and given, and a null result removes.
+// - Exceptions from the callback propagate unchanged and the outer
+//   write does not happen.
+// - HashMap family: a callback that structurally modifies the map
+//   is a ConcurrentModificationException after it returns, and its
+//   own modification stays, matching the JDK modCount check.
+// - Concurrent family: a mutating call on the same map from the
+//   same guest thread during the callback is an
+//   IllegalStateException before it applies, matching the JDK
+//   recursive-update rejection. Atomicity shape, stated plainly:
+//   guest threads are serialised by the interpreter lock, so the
+//   read, callback, and write cannot interleave with another
+//   thread except when the callback blocks, sleeps, waits, or is
+//   preempted at a backedge checkpoint. In that window another
+//   thread can update the map and the outer write then wins; the
+//   JDK bin lock would have made the other update wait and win
+//   last. That ordering difference is the known limit, recorded
+//   in COMPATIBILITY.md.
+fn map_compute_family(vm: &mut Vm, raw_id: u32, this_id: u32, method: &str, key_id: u32, val_id: u32, func_id: u32) -> Result<Option<u64>, String> {
+    if let Some(e) = check_recursive_update(vm, raw_id, this_id) {
+        return Err(e);
+    }
+    if is_unmodifiable(vm, raw_id) || (this_id != raw_id && is_unmodifiable(vm, this_id)) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
-
-    let key_id = args.get(1).copied().unwrap_or(0);
-    let func_id = args.get(2).copied().unwrap_or(0);
-    sync_descending_view(vm, this_id);
-    let dex_receiver = is_dex_map_receiver(vm, this_id);
-    let existing = if dex_receiver {
-        let v = dex_map_get(vm, this_id, key_id)?;
-        (v != 0).then_some(v)
-    } else {
-        vm.map_get(this_id, key_id)
-    };
-
-    if let Some(val) = existing {
-        return Ok(Some(val as u64));
+    if func_id == 0 {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+    if method == "merge" && val_id == 0 {
+        return Err("java.lang.NullPointerException".to_string());
     }
 
-    let new_val = invoke_instance_method(vm, func_id, "apply", &[key_id])? as u32;
+    let receiver = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => clean_class_name(class_name).to_string(),
+        _ => String::new(),
+    };
+    let concurrent = matches!(receiver.as_str(), "java/util/concurrent/ConcurrentHashMap" | "java/util/concurrent/ConcurrentSkipListMap");
+    let null_key_rejected = concurrent || matches!(receiver.as_str(), "java/util/TreeMap" | "java/util/Hashtable" | "java/util/Properties" | "java/security/Provider" | "java/util/EnumMap");
+    if key_id == 0 && null_key_rejected {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+    let hash_family = matches!(receiver.as_str(), "java/util/HashMap" | "java/util/LinkedHashMap" | "java/util/WeakHashMap" | "java/util/IdentityHashMap" | "java/util/TreeMap" | "java/util/EnumMap");
+
+    sync_descending_view(vm, this_id);
+    let dex_receiver = is_dex_map_receiver(vm, this_id);
+    let store_key = map_key_for_receiver(vm, this_id, key_id);
+
+    // Present-with-null is distinct from absent: native state
+    // returns Some(0) for it, and a dex map is asked through
+    // containsKey because its get cannot tell the two apart.
+    let existing: Option<u32> = if dex_receiver {
+        let present = invoke_instance_method_sig(vm, this_id, "containsKey", &[key_id], Some("(Ljava/lang/Object;)Z"))? != 0;
+        if present {
+            Some(dex_map_get(vm, this_id, key_id)?)
+        } else {
+            None
+        }
+    } else {
+        vm.map_get(this_id, store_key)
+    };
+
+    let keys_before: Vec<u32> = if hash_family && !dex_receiver {
+        vm.heap.coll(this_id).map(|coll| coll.keys.clone()).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let owner = vm.exec_owner;
+    if concurrent {
+        vm.active_map_computes.push((this_id, owner));
+    }
+    let callback = (|| -> Result<Option<u32>, String> {
+        match method {
+            "compute" => Ok(Some(invoke_instance_method(vm, func_id, "apply", &[key_id, existing.unwrap_or(0)])? as u32)),
+            "computeIfAbsent" => {
+                if let Some(old) = existing {
+                    if old != 0 {
+                        return Ok(None);
+                    }
+                }
+                Ok(Some(invoke_instance_method(vm, func_id, "apply", &[key_id])? as u32))
+            }
+            "computeIfPresent" => {
+                match existing {
+                    Some(old) if old != 0 => Ok(Some(invoke_instance_method(vm, func_id, "apply", &[key_id, old])? as u32)),
+                    _ => Ok(None),
+                }
+            }
+            _ => {
+                // merge
+                match existing {
+                    Some(old) if old != 0 => Ok(Some(invoke_instance_method(vm, func_id, "apply", &[old, val_id])? as u32)),
+                    _ => Ok(Some(val_id)),
+                }
+            }
+        }
+    })();
+    if concurrent {
+        vm.active_map_computes.retain(|&(map_id, thread)| !(map_id == this_id && thread == owner));
+    }
+    let new_val = match callback? {
+        Some(v) => v,
+        None => {
+            // computeIfAbsent with a present value, or
+            // computeIfPresent with an absent key: no write.
+            return Ok(Some(existing.unwrap_or(0) as u64));
+        }
+    };
+
+    if hash_family && !dex_receiver {
+        let keys_after: Vec<u32> = vm.heap.coll(this_id).map(|coll| coll.keys.clone()).unwrap_or_default();
+        let mut before_sorted = keys_before.clone();
+        let mut after_sorted = keys_after.clone();
+        before_sorted.sort_unstable();
+        after_sorted.sort_unstable();
+        if before_sorted != after_sorted {
+            return Err("java.util.ConcurrentModificationException".to_string());
+        }
+    }
 
     if new_val != 0 {
         if dex_receiver {
             dex_map_put(vm, this_id, key_id, new_val)?;
         } else {
-            vm.map_put(this_id, key_id, new_val);
+            vm.map_put(this_id, store_key, new_val);
+            write_descending_view(vm, this_id);
+        }
+    } else if existing.is_some() {
+        if dex_receiver {
+            dex_map_remove(vm, this_id, key_id)?;
+        } else {
+            vm.map_remove(this_id, store_key);
             write_descending_view(vm, this_id);
         }
     }
 
     Ok(Some(new_val as u64))
+}
 
+pub(crate) fn map_compute_if_absent<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    let key_id = args.get(1).copied().unwrap_or(0);
+    let func_id = args.get(2).copied().unwrap_or(0);
+    map_compute_family(vm, this_id, this_id, "computeIfAbsent", key_id, 0, func_id)
 }
 
 pub(crate) fn hash_set_add<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
@@ -13271,6 +13318,9 @@ pub(crate) fn map_remove<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate:
     let this_id = resolve_view_id(vm, raw_id);
     if is_unmodifiable(vm, raw_id) || (this_id != raw_id && is_unmodifiable(vm, this_id)) {
         return Err("java.lang.UnsupportedOperationException".to_string());
+    }
+    if let Some(e) = check_recursive_update(vm, raw_id, this_id) {
+        return Err(e);
     }
 
     sync_descending_view(vm, this_id);
