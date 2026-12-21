@@ -325,6 +325,28 @@ fn set_buf_position(vm: &mut crate::vm::Vm, id: u32, position: u32) {
     }
 }
 
+fn copy_byte_range(vm: &mut crate::vm::Vm, src_id: u32, src_start: usize, dst_id: u32, dst_start: usize, len: usize) {
+    vm.heap.copy_byte_range(src_id, src_start, dst_id, dst_start, len);
+}
+
+fn read_short(ctx: &NativeCall, state: BufState, index: u32) -> i16 {
+    if state.short_backed == 1 {
+        return match ctx.vm.heap.get(state.arr) {
+            Some(DalvikObject::Array { data: ArrayData::Short(s), .. }) => s.get((state.offset + index) as usize).copied().unwrap_or(0),
+            _ => 0,
+        };
+    }
+
+    match ctx.vm.heap.get(state.arr) {
+        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+            let start = (state.offset + index * 2) as usize;
+            let bytes = [b.get(start).copied().unwrap_or(0) as u8, b.get(start + 1).copied().unwrap_or(0) as u8];
+            if state.le == 1 { i16::from_le_bytes(bytes) } else { i16::from_be_bytes(bytes) }
+        }
+        _ => 0,
+    }
+}
+
 fn read_shorts(ctx: &NativeCall, state: BufState, index: u32, count: usize) -> Vec<i16> {
     let mut values = Vec::with_capacity(count);
     if state.short_backed == 1 {
@@ -709,17 +731,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                     return Some(Err("java.nio.BufferUnderflowException".to_string()));
                 }
 
-                let src: Vec<i8> = match ctx.vm.heap.get(state.arr) {
-                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
-                        let start = (state.offset + state.position) as usize;
-                        b.get(start..start + length as usize).unwrap_or(&[]).to_vec()
-                    }
-                    _ => Vec::new(),
-                };
-
-                if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = ctx.vm.heap.get_mut(dst_id) {
-                    dst[dst_off as usize..dst_off as usize + src.len()].copy_from_slice(&src);
-                }
+                copy_byte_range(ctx.vm, state.arr, (state.offset + state.position) as usize, dst_id, dst_off as usize, length as usize);
 
                 set_buf_position(ctx.vm, this_id, state.position + length as u32);
                 return Some(Ok(Some(this_id as u64)));
@@ -746,20 +758,19 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 state.position
             };
 
-            let bytes: Vec<u8> = match ctx.vm.heap.get(state.arr) {
-                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
-                    let start = (state.offset + index) as usize;
-                    b.get(start..start + width as usize).unwrap_or(&[]).iter().map(|&x| x as u8).collect()
+            let mut padded = [0u8; 8];
+            if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(state.arr) {
+                let start = (state.offset + index) as usize;
+                if let Some(bytes) = b.get(start..start + width as usize) {
+                    for (dst, &byte) in padded.iter_mut().zip(bytes) {
+                        *dst = byte as u8;
+                    }
                 }
-                _ => Vec::new(),
-            };
+            }
 
             if !absolute {
                 set_buf_position(ctx.vm, this_id, state.position + width);
             }
-
-            let mut padded = [0u8; 8];
-            padded[..bytes.len()].copy_from_slice(&bytes);
             let raw = if state.le == 1 { u64::from_le_bytes(padded) } else { u64::from_be_bytes(padded) >> (64 - 8 * width) };
 
             let ret = match width {
@@ -892,7 +903,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 state.position
             };
 
-            let value = read_shorts(ctx, state, index, 1)[0];
+            let value = read_short(ctx, state, index);
             if !absolute {
                 set_buf_position(ctx.vm, this_id, state.position + 1);
             }
@@ -1236,15 +1247,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                     return Some(Err("java.nio.BufferOverflowException".to_string()));
                 }
 
-                let values: Vec<i8> = match ctx.vm.heap.get(src_id) {
-                    Some(DalvikObject::Array { data: ArrayData::Byte(src), .. }) => src[src_off as usize..src_off as usize + length as usize].to_vec(),
-                    _ => Vec::new(),
-                };
-
-                if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = ctx.vm.heap.get_mut(state.arr) {
-                    let start = (state.offset + state.position) as usize;
-                    dst[start..start + values.len()].copy_from_slice(&values);
-                }
+                copy_byte_range(ctx.vm, src_id, src_off as usize, state.arr, (state.offset + state.position) as usize, length as usize);
 
                 set_buf_position(ctx.vm, this_id, state.position + length as u32);
                 return Some(Ok(Some(this_id as u64)));
@@ -1264,18 +1267,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 return Some(Err("java.nio.BufferOverflowException".to_string()));
             }
 
-            let values: Vec<i8> = match ctx.vm.heap.get(src_state.arr) {
-                Some(DalvikObject::Array { data: ArrayData::Byte(src), .. }) => {
-                    let start = (src_state.offset + src_state.position) as usize;
-                    src.get(start..start + count as usize).unwrap_or(&[]).to_vec()
-                }
-                _ => Vec::new(),
-            };
-
-            if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = ctx.vm.heap.get_mut(state.arr) {
-                let start = (state.offset + state.position) as usize;
-                dst[start..start + values.len()].copy_from_slice(&values);
-            }
+            copy_byte_range(ctx.vm, src_state.arr, (src_state.offset + src_state.position) as usize, state.arr, (state.offset + state.position) as usize, count as usize);
 
             set_buf_position(ctx.vm, this_id, state.position + count);
             set_buf_position(ctx.vm, src_id, src_state.limit);

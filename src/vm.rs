@@ -2226,6 +2226,40 @@ impl Heap {
         }
     }
 
+    pub(crate) fn copy_byte_range(&mut self, src_id: ObjectId, src_pos: usize, dst_id: ObjectId, dst_pos: usize, length: usize) {
+        if src_id == dst_id {
+            if let Some(DalvikObject::Array { data: ArrayData::Byte(v), .. }) = self.get_mut(src_id) {
+                if src_pos.checked_add(length).is_some_and(|end| end <= v.len()) {
+                    v.copy_within(src_pos..src_pos + length, dst_pos);
+                }
+            }
+
+            return;
+        }
+
+        let (src_obj, dst_obj) = if src_id < dst_id {
+            if dst_id as usize >= self.objects.len() {
+                return;
+            }
+
+            let (left, right) = self.objects.split_at_mut(dst_id as usize);
+            (left.get(src_id as usize).and_then(|o| o.as_ref()), right.first_mut().and_then(|o| o.as_mut()))
+        } else {
+            if src_id as usize >= self.objects.len() {
+                return;
+            }
+
+            let (left, right) = self.objects.split_at_mut(src_id as usize);
+            (right.first().and_then(|o| o.as_ref()), left.get_mut(dst_id as usize).and_then(|o| o.as_mut()))
+        };
+
+        if let (Some(DalvikObject::Array { data: ArrayData::Byte(src), .. }), Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. })) = (src_obj, dst_obj) {
+            if src_pos.checked_add(length).is_some_and(|end| end <= src.len()) {
+                dst[dst_pos..dst_pos + length].copy_from_slice(&src[src_pos..src_pos + length]);
+            }
+        }
+    }
+
     pub fn arraycopy(
         &mut self,
         src_id: ObjectId,
