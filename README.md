@@ -82,161 +82,24 @@ with baked caches, then register bytecode execution backed by native
 Rust state. There is no host JVM, no Android runtime, and no JIT.
 
 ```mermaid
-flowchart TB
-    subgraph Inputs["Classpath inputs"]
-        DEX[".dex file"]
-        JAR[".jar / .apk<br/>classes.dex inside"]
-        RES["Classpath resources<br/>from the same archives"]
-    end
-
-    subgraph Loading["Classpath loading"]
-        CLI["CLI<br/>-cp, -D, -Xmx, main class"]
-        ZIP["ZIP directory cache<br/>parsed once, entries shared"]
-        ADD["add_dex<br/>new dex set, cache generation advances"]
-    end
-
-    subgraph Parsing["DEX parser"]
-        HDR["Header check<br/>035 / 037 / 038 / 039, Adler-32"]
-        TABLES["Tables<br/>strings, types, protos<br/>fields, methods, class defs"]
-        CODE["Code items<br/>registers, ins/outs, try/catch<br/>raw u16 instruction stream"]
-        MUTF["MUTF-8 strings<br/>annotations stay lenient"]
-    end
-
-    subgraph Predecode["Predecode, once per method"]
-        INSNS["DecodedInsn stream<br/>pc mapping, payload words clamped"]
-        CACHES["Baked cache cells<br/>static, mono, callsite<br/>type, alloc, field slots"]
-        TINY["TinyPlan<br/>small straight-line bodies<br/>frameless when proven identical"]
-    end
-
-    subgraph Execution["Register interpreter"]
-        REGS["u32 register words<br/>wide values in pairs, low first<br/>object refs are heap ids, 0 is null"]
-        LOOP["Dispatch loop<br/>predecoded opcodes<br/>GC poll on backedges and invokes"]
-        TARGETS["Resolved targets<br/>dex target or native target"]
-    end
-
-    DEX --> CLI
-    JAR --> ZIP
-    ZIP --> CLI
-    RES --> ZIP
-    CLI --> HDR
-    ADD --> TABLES
-    HDR --> TABLES
-    TABLES --> CODE
-    TABLES --> MUTF
-    CODE --> INSNS
-    INSNS --> CACHES
-    INSNS --> TINY
-    CACHES --> LOOP
-    TINY --> LOOP
-    REGS --> LOOP
-    LOOP --> TARGETS
-    TARGETS --> LOOP
+flowchart LR
+    A[".dex, or classes.dex in a jar/apk"] --> B["parse"]
+    B --> C["predecode, bake caches"]
+    C --> D["register interpreter"]
+    D --> E["dex method"]
+    D --> F["native Rust body"]
+    F -. "callbacks" .-> D
 ```
 
-### Invoke resolution
-
-Resolution happens once per callsite and receiver class. A cache hit
-checks receiver class identity and cache generation, then runs the
-baked target. It does not repeat the name and signature lookup.
-
-```mermaid
-flowchart TB
-    subgraph Kinds["Invoke kinds"]
-        STATIC["invoke-static<br/>class init, then target"]
-        DIRECT["invoke-direct<br/>constructors and private methods"]
-        VIRTUAL["invoke-virtual<br/>receiver runtime class"]
-        SUPER["invoke-super<br/>superclass implementation"]
-        IFACE["invoke-interface<br/>interface dispatch, defaults"]
-    end
-
-    subgraph Resolve["First call at a site"]
-        MISS["Cache miss"]
-        WALK["Hierarchy walk<br/>superclasses and interfaces<br/>dex overrides win"]
-        VALIDATE["Reference validation<br/>signature, static-ness<br/>receiver belongs to declaring class"]
-        BAKE["Bake target into the site<br/>static cell, mono cell,<br/>callsite cache, mega cache"]
-    end
-
-    subgraph Targets["One target shape per kind"]
-        DEX_T["DexTarget<br/>dex, code, proto, predecoded stream<br/>tiny plan when eligible"]
-        NAT_T["NativeTarget<br/>one body, canonical identity<br/>expected args, receiver proof<br/>generation"]
-    end
-
-    subgraph Native["One native route"]
-        REG["Registration, once<br/>declaring class, method<br/>signature, static-ness"]
-        EXACT["Exact registered body<br/>bodies.rs table"]
-        PKG["Package body<br/>lang, util, io, nio<br/>net, math, text, security"]
-        CALL["NativeCall ABI<br/>vm, identity, arg words<br/>view target, receiver-exact proof"]
-        FALL["Unimplemented identity<br/>reported, shared fallthrough<br/>defaults only where defined"]
-    end
-
-    STATIC --> MISS
-    DIRECT --> MISS
-    VIRTUAL --> MISS
-    SUPER --> MISS
-    IFACE --> MISS
-    MISS --> WALK
-    WALK --> VALIDATE
-    VALIDATE --> BAKE
-    BAKE --> DEX_T
-    BAKE --> NAT_T
-    REG --> EXACT
-    REG --> PKG
-    EXACT --> NAT_T
-    PKG --> NAT_T
-    NAT_T --> CALL
-    CALL --> FALL
-```
-
-Native bodies live in their package modules. Collections keep native
-`CollState` storage with bucket indices, while hashing and equality of
-keys still go through guest `hashCode` and `equals`. Sorting runs guest
-comparators through the same callback machinery as any other call.
-
-### Runtime state
-
-```mermaid
-flowchart TB
-    subgraph Heap["Heap and objects"]
-        ARENA["Heap arena<br/>stable ObjectId per object"]
-        FIELDS["Instance fields<br/>dense declared slots<br/>overflow storage, CollState"]
-        ARRAYS["Arrays and strings<br/>typed array data<br/>interned strings stay identical"]
-        CLASSES["Class registry<br/>interned class ids and names<br/>canonical Class objects"]
-    end
-
-    subgraph GC["Mark-sweep GC"]
-        ROOTS["Roots<br/>statics, interned strings<br/>thread registers and stacks<br/>monitors, weak refs, natives"]
-        MARK["Mark from roots<br/>reused mark buffers"]
-        SWEEP["Sweep the arena<br/>weak refs clear, queues notified"]
-    end
-
-    subgraph Threads["Threads and monitors"]
-        GIL["Guest threads on host threads<br/>serialized by the GIL"]
-        ARENAS["Per-thread register arenas<br/>no fresh Vec per call"]
-        MON["Re-entrant monitors<br/>hold count per thread<br/>wait releases, notify wakes"]
-        BLOCK["Blocking calls release the GIL<br/>sleep, yield, wait, blocking IO<br/>state restored on reacquire"]
-    end
-
-    subgraph Reentry["Callbacks, exceptions, class init"]
-        CB["Native to guest callbacks<br/>comparators, lambdas, equals<br/>hashCode, toString, iterators"]
-        EXC["Exceptions<br/>Java exception object plus<br/>Result channel to nearest catch"]
-        INIT["Class initialization<br/>exactly once, superclass first<br/>re-entry safe"]
-    end
-
-    ARENA --> FIELDS
-    ARENA --> ARRAYS
-    CLASSES --> ARENA
-    ROOTS --> MARK
-    MARK --> SWEEP
-    SWEEP --> ARENA
-    GIL --> ARENAS
-    GIL --> MON
-    MON --> BLOCK
-    BLOCK --> GIL
-    CB --> EXC
-    INIT --> CB
-    ARENAS --> ROOTS
-    MON --> ROOTS
-```
+- A callsite resolves once. Later calls check the receiver class and
+  run the baked target, with no name or signature lookup.
+- Native methods have one route: resolution picks the declaring
+  identity, registration maps it to one body, and the call runs that
+  body directly. There is no second fallback path.
+- Objects live in a heap arena with stable ids. A mark-sweep GC
+  traces from statics, interned strings, thread stacks, and monitors.
+- Guest threads are real host threads, serialized by a global
+  interpreter lock. Blocking calls release it.
 
 ## Engineering Highlights
 
