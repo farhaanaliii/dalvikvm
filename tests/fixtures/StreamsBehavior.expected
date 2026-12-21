@@ -50,4 +50,7 @@ opt-filter: short
 opt-orelseget: supplied
 opt-empty: fallback
 opt-nullable: true
+flatmap: [a, b, c]
+mapping: [amy, cy]
+mapping-set: 2
 done

@@ -936,12 +936,41 @@ fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> Result<u32,
         }));
     }
 
+    if &*collector_class == "Ljava/util/stream/Collectors$Mapping;" {
+        let (mapper, downstream) = match vm.heap.get(collector_id) {
+            Some(DalvikObject::Instance { fields, .. }) => (
+                fields.get("mapperFn").copied().unwrap_or(0),
+                fields.get("downstream").copied().unwrap_or(0),
+            ),
+            _ => (0, 0),
+        };
+
+        if mapper == 0 || downstream == 0 {
+            return Err("java.lang.NullPointerException".to_string());
+        }
+
+        let mut mapped = Vec::with_capacity(elems.len());
+        for &eid in elems {
+            mapped.push(invoke_instance_method(vm, mapper, "apply", &[eid])? as u32);
+        }
+
+        return apply_collector(vm, downstream, &mapped);
+    }
+
+    // Remaining collector is toSet: duplicates collapse by equality.
+    let mut unique: Vec<u32> = Vec::new();
+    for &eid in elems {
+        if !unique.iter().any(|&kept| stream_key_equal(vm, kept, eid)) {
+            unique.push(eid);
+        }
+    }
+
     let mut fields = crate::vm::InstanceFields::default();
-    for (i, eid) in elems.iter().enumerate() {
+    for (i, eid) in unique.iter().enumerate() {
         fields.set_elem((i) as usize, *eid);
     }
 
-    fields.set_coll_len((elems.len() as u32) as usize);
+    fields.set_coll_len((unique.len() as u32) as usize);
     Ok(vm.heap.alloc(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name("Ljava/util/HashSet;"),
         fields: fields,
@@ -4515,6 +4544,30 @@ fn stream_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Option<u64>
             Some(Ok(Some(id as u64)))
         }
 
+        ("java/util/stream/Stream", "flatMap") => {
+            let func_id = ctx.arg(1);
+            if func_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            let elems = stream_elems(ctx.vm, ctx.this());
+            let mut flattened = Vec::new();
+            for eid in elems {
+                let inner = match invoke_instance_method(ctx.vm, func_id, "apply", &[eid]) {
+                    Ok(r) => r as u32,
+                    Err(e) => return Some(Err(e)),
+                };
+
+                // A null stream from the mapper is an empty stream.
+                if inner != 0 {
+                    flattened.extend(stream_elems(ctx.vm, inner));
+                }
+            }
+
+            let id = alloc_stream(ctx.vm, flattened);
+            Some(Ok(Some(id as u64)))
+        }
+
         ("java/util/stream/Stream", "mapToLong") => {
             let this_id = ctx.this();
             let func_id = ctx.arg(1);
@@ -5064,6 +5117,25 @@ fn stream_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Option<u64>
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/stream/Collectors$ToMap;"),
+                fields: fields.into(),
+            });
+
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/util/stream/Collectors", "mapping") => {
+            let mapper = ctx.arg(0);
+            let downstream = ctx.arg(1);
+            if mapper == 0 || downstream == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert("mapperFn".to_string(), mapper);
+            fields.insert("downstream".to_string(), downstream);
+
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+                class_name: crate::vm::intern_class_name("Ljava/util/stream/Collectors$Mapping;"),
                 fields: fields.into(),
             });
 

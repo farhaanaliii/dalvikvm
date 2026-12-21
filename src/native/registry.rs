@@ -656,6 +656,7 @@ static NATIVE_CLASSES: &[NativeClass] = &[
     NativeClass { name: "java/util/ResourceBundle", parents: &["java/lang/Object"], hash: registry_hash("java/util/ResourceBundle") },
     NativeClass { name: "java/lang/IndexOutOfBoundsException", parents: &["java/lang/RuntimeException"], hash: registry_hash("java/lang/IndexOutOfBoundsException") },
     NativeClass { name: "java/util/stream/Collectors$Counting", parents: &["java/lang/Object", "java/util/stream/Collector"], hash: registry_hash("java/util/stream/Collectors$Counting") },
+    NativeClass { name: "java/util/stream/Collectors$Mapping", parents: &["java/lang/Object", "java/util/stream/Collector"], hash: registry_hash("java/util/stream/Collectors$Mapping") },
     NativeClass { name: "java/util/concurrent/locks/ReadWriteLock", parents: &[], hash: registry_hash("java/util/concurrent/locks/ReadWriteLock") },
     NativeClass { name: "java/lang/Long", parents: &["java/lang/Number", "java/lang/Comparable", "java/io/Serializable"], hash: registry_hash("java/lang/Long") },
     NativeClass { name: "java/net/URLConnection", parents: &["java/lang/Object"], hash: registry_hash("java/net/URLConnection") },

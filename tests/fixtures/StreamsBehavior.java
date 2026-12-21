@@ -67,6 +67,9 @@ public class StreamsBehavior {
         System.out.println("opt-orelseget: " + Optional.<String>empty().orElseGet(() -> "supplied"));
         System.out.println("opt-empty: " + Optional.empty().orElse("fallback"));
         System.out.println("opt-nullable: " + Optional.ofNullable("v").isPresent());
+        System.out.println("flatmap: " + Stream.of("a b", "c", "").flatMap(s -> s.isEmpty() ? null : Stream.of(s.split(" "))).collect(Collectors.toList()));
+        System.out.println("mapping: " + people.stream().collect(Collectors.groupingBy(p -> p.age >= 30 ? "senior" : "junior", Collectors.mapping(p -> p.name, Collectors.toList()))).get("senior"));
+        System.out.println("mapping-set: " + Stream.of("aa", "b", "cc").collect(Collectors.mapping(String::length, Collectors.toSet())).size());
         System.out.println("done");
     }
 
