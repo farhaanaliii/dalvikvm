@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.1.0-beta.2] - 2026-12-21
+
+Second beta, still a prerelease, not stable. Since beta.1: XML support
+(DOM, SAX, identity serialization) with manifest-merger 32.5.3 merging
+byte-identical to the JVM oracle on tested inputs, one native dispatch
+route replacing the direct/generic split, String, map, and io method
+work, and a supported-tools matrix in COMPATIBILITY.md stating exact
+tested versions and limits. Latest quiet Linux gate, steps separate:
+ECJ 3.107s, D8 22.571s, apksigner sign 0.141s. Known gaps: no JIT,
+guest threads serialized, XPath/XSLT/validation/XInclude missing,
+regex backreferences and lookarounds unsupported, crypto narrow.
+
 - XML support: a hand-written namespace-aware XML 1.0 parser core
   (elements, attributes, text, comments, CDATA, processing
   instructions, internal entities, DOCTYPE with ATTLIST defaults,
