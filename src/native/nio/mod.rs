@@ -289,42 +289,39 @@ impl BufState {
 
 fn buf_state(vm: &crate::vm::Vm, id: u32) -> Option<BufState> {
     match vm.heap.get(id) {
-        Some(DalvikObject::Instance { fields, .. }) => Some(BufState {
-            arr: fields.get(crate::vm::FIELD_ARRAY).copied().unwrap_or(0),
-            offset: fields.get(crate::vm::FIELD_OFFSET).copied().unwrap_or(0),
-            position: fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0),
-            limit: fields.get(crate::vm::FIELD_LIMIT).copied().unwrap_or(0),
-            capacity: fields.get(crate::vm::FIELD_CAPACITY).copied().unwrap_or(0),
-            le: fields.get(crate::vm::FIELD_LE).copied().unwrap_or(0),
-            direct: fields.get(crate::vm::FIELD_DIRECT).copied().unwrap_or(0),
-            readonly: fields.get(crate::vm::FIELD_READONLY).copied().unwrap_or(0),
-            short_backed: fields.get(crate::vm::FIELD_SHORT_BACKED).copied().unwrap_or(0),
-        }),
+        Some(DalvikObject::Instance { fields, .. }) => {
+            if let Some(slots) = fields.buffer_state() {
+                return Some(BufState { arr: slots[0], offset: slots[1], position: slots[2], limit: slots[3], capacity: slots[4], le: slots[5], direct: slots[6], readonly: slots[7], short_backed: slots[8] });
+            }
+
+            Some(BufState {
+                arr: fields.get(crate::vm::FIELD_ARRAY).copied().unwrap_or(0),
+                offset: fields.get(crate::vm::FIELD_OFFSET).copied().unwrap_or(0),
+                position: fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0),
+                limit: fields.get(crate::vm::FIELD_LIMIT).copied().unwrap_or(0),
+                capacity: fields.get(crate::vm::FIELD_CAPACITY).copied().unwrap_or(0),
+                le: fields.get(crate::vm::FIELD_LE).copied().unwrap_or(0),
+                direct: fields.get(crate::vm::FIELD_DIRECT).copied().unwrap_or(0),
+                readonly: fields.get(crate::vm::FIELD_READONLY).copied().unwrap_or(0),
+                short_backed: fields.get(crate::vm::FIELD_SHORT_BACKED).copied().unwrap_or(0),
+            })
+        }
         _ => None,
     }
 }
 
 fn alloc_buffer(vm: &mut crate::vm::Vm, class_name: &str, state: BufState) -> u32 {
-    let mut fields = crate::hash::InternalMap::default();
-    fields.insert(crate::vm::FIELD_ARRAY.to_string(), state.arr);
-    fields.insert(crate::vm::FIELD_OFFSET.to_string(), state.offset);
-    fields.insert(crate::vm::FIELD_POSITION.to_string(), state.position);
-    fields.insert(crate::vm::FIELD_LIMIT.to_string(), state.limit);
-    fields.insert(crate::vm::FIELD_CAPACITY.to_string(), state.capacity);
-    fields.insert(crate::vm::FIELD_LE.to_string(), state.le);
-    fields.insert(crate::vm::FIELD_DIRECT.to_string(), state.direct);
-    fields.insert(crate::vm::FIELD_READONLY.to_string(), state.readonly);
-    fields.insert(crate::vm::FIELD_SHORT_BACKED.to_string(), state.short_backed);
-
     vm.heap.alloc(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name(class_name),
-        fields: fields.into(),
+        fields: crate::vm::InstanceFields::buffer([state.arr, state.offset, state.position, state.limit, state.capacity, state.le, state.direct, state.readonly, state.short_backed]),
     })
 }
 
 fn set_buf_position(vm: &mut crate::vm::Vm, id: u32, position: u32) {
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(id) {
-        fields.insert(crate::vm::FIELD_POSITION.to_string(), position);
+        if !fields.set_buffer_position(position) {
+            fields.insert(crate::vm::FIELD_POSITION.to_string(), position);
+        }
     }
 }
 

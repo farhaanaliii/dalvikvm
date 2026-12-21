@@ -1346,6 +1346,44 @@ impl InstanceFields {
         Self { declared: DeclaredSlots::Inline { buf: [key, value, map_id, 0, 0, 0, 0], len: 3 }, extra: ExtraFields::Empty, layout: Some(Self::entry_layout()), coll: None }
     }
 
+    fn buffer_layout() -> &'static FieldLayout {
+        static LAYOUT: std::sync::OnceLock<FieldLayout> = std::sync::OnceLock::new();
+        LAYOUT.get_or_init(|| {
+            let mut name_slots = InternalMap::default();
+            for (slot, name) in [FIELD_ARRAY, FIELD_OFFSET, FIELD_POSITION, FIELD_LIMIT, FIELD_CAPACITY, FIELD_LE, FIELD_DIRECT, FIELD_READONLY, FIELD_SHORT_BACKED].into_iter().enumerate() {
+                name_slots.insert(Box::from(name), slot as u32);
+            }
+
+            FieldLayout::new(name_slots, 0, 9, vec![0b000000001])
+        })
+    }
+
+    pub fn buffer(state: [u32; 9]) -> Self {
+        Self { declared: DeclaredSlots::Heap(state.to_vec()), extra: ExtraFields::Empty, layout: Some(Self::buffer_layout()), coll: None }
+    }
+
+    #[inline(always)]
+    pub fn buffer_state(&self) -> Option<[u32; 9]> {
+        if !self.layout.is_some_and(|layout| std::ptr::eq(layout, Self::buffer_layout())) {
+            return None;
+        }
+
+        match &self.declared {
+            DeclaredSlots::Heap(slots) if slots.len() >= 9 => Some(slots[..9].try_into().unwrap()),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub fn set_buffer_position(&mut self, position: u32) -> bool {
+        if !self.layout.is_some_and(|layout| std::ptr::eq(layout, Self::buffer_layout())) {
+            return false;
+        }
+
+        self.set_declared(2, position);
+        true
+    }
+
     pub fn init_entry(&mut self, key: u32, value: u32) {
         let map_id = self.get("map_id").copied().unwrap_or(0);
         self.layout = Some(Self::entry_layout());
