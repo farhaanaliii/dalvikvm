@@ -3001,7 +3001,107 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         ("java/io/Reader", "read") => {
             let this_id = ctx.this();
             let clean = clean_class_name(ctx.vm, this_id);
+            if clean == "java/io/BufferedReader" {
+                // Share the readLine text position so read and
+                // readLine interleave on one stream position.
+                let in_id = match ctx.vm.heap.get(this_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_IN).copied().unwrap_or(0),
+                    _ => 0,
+                };
+                let mut curr_in = in_id;
+                while let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(curr_in) {
+                    if fields.contains_key("str") || fields.contains_key(crate::vm::FIELD_BUF) {
+                        break;
+                    }
+                    match fields.get(crate::vm::FIELD_IN) {
+                        Some(&next_in) if next_in != 0 && next_in != curr_in => curr_in = next_in,
+                        _ => break,
+                    }
+                }
+                let text = match ctx.vm.heap.get(curr_in) {
+                    Some(DalvikObject::Instance { fields, .. }) => {
+                        if let Some(&str_id) = fields.get("str") {
+                            ctx.vm.heap.get_string(str_id).map(|s| s.to_string())
+                        } else if let Some(&buf_id) = fields.get(crate::vm::FIELD_BUF) {
+                            match ctx.vm.heap.get(buf_id) {
+                                Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) => {
+                                    let count = fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(bytes.len() as u32) as usize;
+                                    let total = count.min(bytes.len());
+                                    let raw: Vec<u8> = bytes[..total].iter().map(|&b| b as u8).collect();
+                                    Some(String::from_utf8_lossy(&raw).to_string())
+                                }
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(full_text) = text {
+                    let pos = match ctx.vm.heap.get(this_id) {
+                        Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0) as usize,
+                        _ => 0,
+                    };
+                    if pos >= full_text.len() {
+                        return Some(Ok(Some(0xffffffff)));
+                    }
+                    let units: Vec<u16> = full_text[pos..].encode_utf16().collect();
+                    if ctx.args.len() == 1 {
+                        let consumed = full_text[pos..].chars().next().map(|c| c.len_utf8()).unwrap_or(0);
+                        if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                            fields.insert(crate::vm::FIELD_POS.to_string(), (pos + consumed) as u32);
+                        }
+                        return Some(Ok(Some(units[0] as u64)));
+                    }
+                    let dst_id = ctx.arg(1);
+                    let total = match ctx.vm.heap.get(dst_id) {
+                        Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => c.len(),
+                        _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                    };
+                    let (off, len) = if ctx.args.len() >= 4 {
+                        match check_stream_range(ctx.arg(2), ctx.arg(3), total) {
+                            Ok(v) => v,
+                            Err(e) => return Some(Err(e)),
+                        }
+                    } else {
+                        (0, total)
+                    };
+                    if len == 0 {
+                        return Some(Ok(Some(0)));
+                    }
+                    let actual = len.min(units.len());
+                    if let Some(DalvikObject::Array { data: ArrayData::Char(dst), .. }) = ctx.vm.heap.get_mut(dst_id) {
+                        dst[off..off + actual].copy_from_slice(&units[..actual]);
+                    }
+                    let mut consumed = 0usize;
+                    let mut units_used = 0usize;
+                    for c in full_text[pos..].chars() {
+                        if units_used >= actual {
+                            break;
+                        }
+                        units_used += c.len_utf16();
+                        consumed += c.len_utf8();
+                    }
+                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                        fields.insert(crate::vm::FIELD_POS.to_string(), (pos + consumed) as u32);
+                    }
+                    return Some(Ok(Some(actual as u64)));
+                }
+            }
             if clean != "java/io/StringReader" && clean != "java/io/InputStreamReader" && clean != "java/io/FileReader" {
+                // Filter readers delegate to the wrapped reader.
+                let in_id = match ctx.vm.heap.get(this_id) {
+                    Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_IN).copied().unwrap_or(0),
+                    _ => 0,
+                };
+                if in_id != 0 && in_id != this_id {
+                    let sig = ctx.sig.unwrap_or("()I");
+                    return match crate::interp::invoke_instance_method_sig(ctx.vm, in_id, "read", &ctx.args[1..], Some(sig)) {
+                        Ok(value) => Some(Ok(Some(value))),
+                        Err(e) => Some(Err(e)),
+                    };
+                }
                 return Some(Err(unsupported_stream_error(&clean)));
             }
 

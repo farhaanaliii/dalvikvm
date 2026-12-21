@@ -99,6 +99,11 @@ fn zip_stream_behavior() {
 }
 
 #[test]
+fn io_buffer_behavior() {
+    check("IoBufferBehavior");
+}
+
+#[test]
 fn regex_behavior() {
     check("RegexBehavior");
 }

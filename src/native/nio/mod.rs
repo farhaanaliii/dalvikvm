@@ -689,6 +689,121 @@ fn option_named(ctx: &NativeCall, name: &str) -> bool {
     })
 }
 
+
+fn typed_buffer_elem_size(class: &str) -> usize {
+    match class {
+        "java/nio/LongBuffer" | "java/nio/DoubleBuffer" => 8,
+        _ => 4,
+    }
+}
+
+fn read_typed_elem(ctx: &NativeCall, state: BufState, index: u32) -> u64 {
+    // Element size follows the receiver class through capacity in
+    // elements against the byte backing length.
+    let elem = if state.capacity > 0 {
+        match ctx.vm.heap.get(state.arr) {
+            Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+                if b.len() >= state.capacity as usize * 8 { 8 } else { 4 }
+            }
+            _ => 4,
+        }
+    } else {
+        4
+    };
+    match ctx.vm.heap.get(state.arr) {
+        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+            let start = (state.offset as usize) + index as usize * elem;
+            let mut value = 0u64;
+            for i in 0..elem {
+                let byte = b.get(start + i).copied().unwrap_or(0) as u8;
+                if state.le == 1 {
+                    value |= (byte as u64) << (8 * i);
+                } else {
+                    value = (value << 8) | byte as u64;
+                }
+            }
+            value
+        }
+        _ => 0,
+    }
+}
+
+fn write_typed_elem(vm: &mut crate::vm::Vm, state: BufState, index: u32, value: u64) {
+    let elem = match vm.heap.get(state.arr) {
+        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+            if state.capacity > 0 && b.len() >= state.capacity as usize * 8 { 8 } else { 4 }
+        }
+        _ => 4,
+    };
+    if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get_mut(state.arr) {
+        let start = (state.offset as usize) + index as usize * elem;
+        for i in 0..elem {
+            let shift = if state.le == 1 { 8 * i } else { 8 * (elem - 1 - i) };
+            if start + i < b.len() {
+                b[start + i] = (value >> shift) as u8 as i8;
+            }
+        }
+    }
+}
+
+fn typed_array_values(ctx: &NativeCall, arr_id: u32) -> Vec<u64> {
+    match ctx.vm.heap.get(arr_id) {
+        Some(DalvikObject::Array { data: ArrayData::Int(v), .. }) => v.iter().map(|&x| x as u32 as u64).collect(),
+        Some(DalvikObject::Array { data: ArrayData::Long(v), .. }) => v.iter().map(|&x| x as u64).collect(),
+        Some(DalvikObject::Array { data: ArrayData::Float(v), .. }) => v.iter().map(|x| x.to_bits() as u64).collect(),
+        Some(DalvikObject::Array { data: ArrayData::Double(v), .. }) => v.iter().map(|x| x.to_bits()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn typed_array_len(ctx: &NativeCall, arr_id: u32) -> usize {
+    match ctx.vm.heap.get(arr_id) {
+        Some(DalvikObject::Array { data, .. }) => data.len(),
+        _ => 0,
+    }
+}
+
+fn write_typed_array_elem(vm: &mut crate::vm::Vm, arr_id: u32, index: usize, value: u64) {
+    if let Some(DalvikObject::Array { data, .. }) = vm.heap.get_mut(arr_id) {
+        match data {
+            ArrayData::Int(v) => {
+                if index < v.len() {
+                    v[index] = value as u32 as i32;
+                }
+            }
+            ArrayData::Long(v) => {
+                if index < v.len() {
+                    v[index] = value as i64;
+                }
+            }
+            ArrayData::Float(v) => {
+                if index < v.len() {
+                    v[index] = f32::from_bits(value as u32);
+                }
+            }
+            ArrayData::Double(v) => {
+                if index < v.len() {
+                    v[index] = f64::from_bits(value);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn alloc_typed_array(vm: &mut crate::vm::Vm, class: &str, values: &[u64]) -> u32 {
+    let (element_type, data) = match class {
+        "java/nio/LongBuffer" => ("J", ArrayData::Long(values.iter().map(|&v| v as i64).collect())),
+        "java/nio/FloatBuffer" => ("F", ArrayData::Float(values.iter().map(|&v| f32::from_bits(v as u32)).collect())),
+        "java/nio/DoubleBuffer" => ("D", ArrayData::Double(values.iter().map(|&v| f64::from_bits(v)).collect())),
+        _ => ("I", ArrayData::Int(values.iter().map(|&v| v as u32 as i32).collect())),
+    };
+    vm.heap.alloc(DalvikObject::Array {
+        element_type: crate::vm::intern_class_name(element_type),
+        data,
+    })
+}
+
 pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     match (ctx.class, ctx.method) {
         ("java/nio/ByteBuffer", "allocate") | ("java/nio/ByteBuffer", "allocateDirect") => {
@@ -878,6 +993,244 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let id = alloc_buffer(ctx.vm, "Ljava/nio/ShortBuffer;", state);
 
             Some(Ok(Some(id as u64)))
+        }
+
+        ("java/nio/IntBuffer", "allocate")
+        | ("java/nio/LongBuffer", "allocate")
+        | ("java/nio/FloatBuffer", "allocate")
+        | ("java/nio/DoubleBuffer", "allocate") => {
+            let cap_i32 = ctx.arg_i32(0);
+            if cap_i32 < 0 {
+                return Some(Err("java.lang.IllegalArgumentException: Negative capacity".to_string()));
+            }
+            let elem = typed_buffer_elem_size(ctx.class);
+            if cap_i32 > MAX_BUFFER_BYTES / elem as i32 {
+                return Some(Err("java.lang.OutOfMemoryError: capacity too large".to_string()));
+            }
+            let cap = cap_i32 as u32;
+            let arr_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("B"),
+                data: ArrayData::Byte(vec![0i8; cap as usize * elem]),
+            });
+            let state = BufState { arr: arr_id, offset: 0, position: 0, limit: cap, capacity: cap, le: 0, direct: 0, readonly: 0, short_backed: 0 };
+            let class = format!("L{};", ctx.class);
+            let id = alloc_buffer(ctx.vm, &class, state);
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/nio/IntBuffer", "wrap")
+        | ("java/nio/LongBuffer", "wrap")
+        | ("java/nio/FloatBuffer", "wrap")
+        | ("java/nio/DoubleBuffer", "wrap") => {
+            let arr_id = ctx.arg(0);
+            if arr_id == 0 {
+                return Some(Err(npe()));
+            }
+            let values = typed_array_values(ctx, arr_id);
+            let len = values.len();
+            let (offset, length) = if ctx.args.len() >= 3 {
+                let off = ctx.arg_i32(1);
+                let length = ctx.arg_i32(2);
+                if let Err(e) = check_array_bounds(off, length, len) {
+                    return Some(Err(e));
+                }
+                (off as u32, length as u32)
+            } else {
+                (0, len as u32)
+            };
+            let elem = typed_buffer_elem_size(ctx.class);
+            let byte_arr = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("B"),
+                data: ArrayData::Byte(vec![0i8; len * elem]),
+            });
+            let state = BufState { arr: byte_arr, offset: 0, position: offset, limit: offset + length, capacity: len as u32, le: 0, direct: 0, readonly: 0, short_backed: 0 };
+            for (index, value) in values.iter().enumerate() {
+                write_typed_elem(ctx.vm, state, index as u32, *value);
+            }
+            let class = format!("L{};", ctx.class);
+            let id = alloc_buffer(ctx.vm, &class, state);
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/nio/IntBuffer", crate::vm::METHOD_GET)
+        | ("java/nio/LongBuffer", crate::vm::METHOD_GET)
+        | ("java/nio/FloatBuffer", crate::vm::METHOD_GET)
+        | ("java/nio/DoubleBuffer", crate::vm::METHOD_GET) => {
+            let this_id = ctx.this();
+            let state = match buf_state(ctx.vm, this_id) {
+                Some(state) => state,
+                None => return Some(Err(npe())),
+            };
+            if ctx.shorty.starts_with('L') {
+                let dst_id = ctx.arg(1);
+                if dst_id == 0 {
+                    return Some(Err(npe()));
+                }
+                let total = typed_array_len(ctx, dst_id);
+                let (off, len) = if ctx.args.len() >= 4 {
+                    match check_array_bounds(ctx.arg_i32(2), ctx.arg_i32(3), total) {
+                        Ok(()) => (ctx.arg(2) as usize, ctx.arg(3) as usize),
+                        Err(e) => return Some(Err(e)),
+                    }
+                } else {
+                    (0, total)
+                };
+                if len as u32 > state.remaining() {
+                    return Some(Err("java.nio.BufferUnderflowException".to_string()));
+                }
+                for i in 0..len {
+                    let value = read_typed_elem(ctx, state, state.position + i as u32);
+                    write_typed_array_elem(ctx.vm, dst_id, off + i, value);
+                }
+                set_buf_position(ctx.vm, this_id, state.position + len as u32);
+                return Some(Ok(Some(this_id as u64)));
+            }
+            let index = if ctx.args.len() >= 2 {
+                let index = ctx.arg_i32(1);
+                if index < 0 || index as u32 >= state.limit {
+                    return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+                }
+                index as u32
+            } else {
+                if state.remaining() == 0 {
+                    return Some(Err("java.nio.BufferUnderflowException".to_string()));
+                }
+                let index = state.position;
+                set_buf_position(ctx.vm, this_id, state.position + 1);
+                index
+            };
+            Some(Ok(Some(read_typed_elem(ctx, state, index))))
+        }
+
+        ("java/nio/IntBuffer", "put")
+        | ("java/nio/LongBuffer", "put")
+        | ("java/nio/FloatBuffer", "put")
+        | ("java/nio/DoubleBuffer", "put") => {
+            let this_id = ctx.this();
+            let state = match buf_state(ctx.vm, this_id) {
+                Some(state) => state,
+                None => return Some(Err(npe())),
+            };
+            if state.readonly == 1 {
+                return Some(Err(readonly_err()));
+            }
+            let sig = ctx.sig.unwrap_or("");
+            if sig.starts_with("([") {
+                let src_id = ctx.arg(1);
+                if src_id == 0 {
+                    return Some(Err(npe()));
+                }
+                let values = typed_array_values(ctx, src_id);
+                let (off, len) = if ctx.args.len() >= 4 {
+                    match check_array_bounds(ctx.arg_i32(2), ctx.arg_i32(3), values.len()) {
+                        Ok(()) => (ctx.arg(2) as usize, ctx.arg(3) as usize),
+                        Err(e) => return Some(Err(e)),
+                    }
+                } else {
+                    (0, values.len())
+                };
+                if len as u32 > state.remaining() {
+                    return Some(Err("java.nio.BufferOverflowException".to_string()));
+                }
+                for i in 0..len {
+                    write_typed_elem(ctx.vm, state, state.position + i as u32, values[off + i]);
+                }
+                set_buf_position(ctx.vm, this_id, state.position + len as u32);
+                return Some(Ok(Some(this_id as u64)));
+            }
+            if sig.starts_with("(Ljava/nio/") {
+                let src_id = ctx.arg(1);
+                let src_state = match buf_state(ctx.vm, src_id) {
+                    Some(state) => state,
+                    None => return Some(Err(npe())),
+                };
+                let count = src_state.remaining();
+                if count > state.remaining() {
+                    return Some(Err("java.nio.BufferOverflowException".to_string()));
+                }
+                for i in 0..count {
+                    let value = read_typed_elem(ctx, src_state, src_state.position + i);
+                    write_typed_elem(ctx.vm, state, state.position + i, value);
+                }
+                set_buf_position(ctx.vm, src_id, src_state.limit);
+                set_buf_position(ctx.vm, this_id, state.position + count);
+                return Some(Ok(Some(this_id as u64)));
+            }
+            let wide = typed_buffer_elem_size(ctx.class) == 8;
+            if ctx.args.len() >= 3 && !wide {
+                let index = ctx.arg_i32(1);
+                if index < 0 || index as u32 >= state.limit {
+                    return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+                }
+                write_typed_elem(ctx.vm, state, index as u32, ctx.arg(2) as u64);
+                return Some(Ok(Some(this_id as u64)));
+            }
+            if ctx.args.len() >= 4 && wide {
+                let index = ctx.arg_i32(1);
+                if index < 0 || index as u32 >= state.limit {
+                    return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+                }
+                write_typed_elem(ctx.vm, state, index as u32, ctx.arg_u64(2));
+                return Some(Ok(Some(this_id as u64)));
+            }
+            if state.remaining() == 0 {
+                return Some(Err("java.nio.BufferOverflowException".to_string()));
+            }
+            let value = if wide { ctx.arg_u64(1) } else { ctx.arg(1) as u64 };
+            write_typed_elem(ctx.vm, state, state.position, value);
+            set_buf_position(ctx.vm, this_id, state.position + 1);
+            Some(Ok(Some(this_id as u64)))
+        }
+
+        ("java/nio/IntBuffer", "array")
+        | ("java/nio/LongBuffer", "array")
+        | ("java/nio/FloatBuffer", "array")
+        | ("java/nio/DoubleBuffer", "array") => {
+            let this_id = ctx.this();
+            let state = match buf_state(ctx.vm, this_id) {
+                Some(state) => state,
+                None => return Some(Err(npe())),
+            };
+            if state.direct == 1 {
+                return Some(Err("java.lang.UnsupportedOperationException".to_string()));
+            }
+            if state.readonly == 1 {
+                return Some(Err(readonly_err()));
+            }
+            let values: Vec<u64> = (0..state.capacity).map(|i| read_typed_elem(ctx, state, i)).collect();
+            let id = alloc_typed_array(ctx.vm, ctx.class, &values);
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/nio/IntBuffer", "hasArray")
+        | ("java/nio/LongBuffer", "hasArray")
+        | ("java/nio/FloatBuffer", "hasArray")
+        | ("java/nio/DoubleBuffer", "hasArray") => {
+            let state = buf_state(ctx.vm, ctx.this());
+            let has = state.map(|s| s.direct == 0 && s.readonly == 0).unwrap_or(false);
+            Some(Ok(Some(if has { 1 } else { 0 })))
+        }
+
+        ("java/nio/IntBuffer", "arrayOffset")
+        | ("java/nio/LongBuffer", "arrayOffset")
+        | ("java/nio/FloatBuffer", "arrayOffset")
+        | ("java/nio/DoubleBuffer", "arrayOffset") => {
+            Some(Ok(Some(0)))
+        }
+
+        ("java/nio/IntBuffer", "isDirect")
+        | ("java/nio/LongBuffer", "isDirect")
+        | ("java/nio/FloatBuffer", "isDirect")
+        | ("java/nio/DoubleBuffer", "isDirect") => {
+            Some(Ok(Some(0)))
+        }
+
+        ("java/nio/IntBuffer", "isReadOnly")
+        | ("java/nio/LongBuffer", "isReadOnly")
+        | ("java/nio/FloatBuffer", "isReadOnly")
+        | ("java/nio/DoubleBuffer", "isReadOnly") => {
+            let state = buf_state(ctx.vm, ctx.this());
+            Some(Ok(Some(state.map(|s| s.readonly as u64).unwrap_or(0))))
         }
 
         ("java/nio/ByteBuffer", "asShortBuffer") => {

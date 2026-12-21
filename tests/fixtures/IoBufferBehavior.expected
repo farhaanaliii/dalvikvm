@@ -1,0 +1,14 @@
+br read=2:ab
+br single=c
+br line=def
+br line2=ghij
+br eof=-1
+ib cap=3 rem=3 get=10,30
+ib arr=[20, 30] pos=3
+lb rem=3 get=5,7000000000
+lb arr=[5, 42, 7000000000]
+fb get=1.5,-0.25
+db cap=2 get0=3.25 get1=-2.5
+db cleared rem=2 has=true
+negative rejected
+underflow rejected
