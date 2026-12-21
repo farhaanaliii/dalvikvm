@@ -2800,8 +2800,8 @@ fn class_assignable(vm: &Vm, from: &str, to: &str) -> bool {
     crate::interp::is_type_compatible(vm, from, to)
 }
 
-// Direct-dispatch bodies: the generic arm and the direct table
-// both call these, so there is one implementation per method.
+// Registered native bodies: registration resolves each declaring
+// identity to exactly one of these through the one native route.
 
 pub(crate) fn object_equals<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
         let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);

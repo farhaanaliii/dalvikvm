@@ -1755,8 +1755,8 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     }
 }
 
-// Direct-dispatch bodies: the generic arm and the direct table
-// both call these, so there is one implementation per method.
+// Registered native bodies: registration resolves each declaring
+// identity to exactly one of these through the one native route.
 
 pub(crate) fn atomic_reference_get<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);

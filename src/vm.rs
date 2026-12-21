@@ -7910,11 +7910,11 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
         }
 
         // No dex code backs this reference, so it can only reach a
-        // native or direct-native handler. For tabled methods a
-        // signature that is not a real overload is a forged
+        // native body through the one native route. For registered
+        // methods a signature that is not a real overload is a forged
         // reference (typically invoke-static smuggling the receiver
         // in as a fake first parameter, or extra args a fixed-slot
-        // handler would silently ignore); resolve it to NotFound so
+        // body would silently ignore); resolve it to NotFound so
         // the caller raises NoSuchMethodError instead of dispatching.
         // The declaring class may arrive as either the receiver class
         // or the reference target class, so check both. A missing

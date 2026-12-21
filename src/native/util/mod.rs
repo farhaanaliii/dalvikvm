@@ -11569,8 +11569,8 @@ pub fn enum_constants(vm: &mut Vm, class_id: u32) -> Result<Vec<u32>, String> {
     Ok(constants)
 }
 
-// Direct-dispatch bodies: the generic arm and the direct table
-// both call these, so there is one implementation per method.
+// Registered native bodies: registration resolves each declaring
+// identity to exactly one of these through the one native route.
 
 #[inline(always)]
 pub(crate) fn iterator_state(vm: &Vm, this_id: u32) -> Option<(Option<u32>, u32, u32, bool)> {

@@ -317,7 +317,7 @@ fn differential_exact_sig_dispatches_registered_body() {
     );
 
     // A subclass receiver declared as its superclass keeps the
-    // grouped generic arm and still works.
+    // package body through the one native route and still works.
     let linked_id = differential_instance(&mut vm, "Ljava/util/LinkedHashMap;", &[]);
     assert_eq!(differential_invoke(&mut vm, "java/util/HashMap", "put", Some(put_sig), false, &[linked_id, key_id, val_id]), Ok(Some(0)));
     assert_eq!(
@@ -325,7 +325,7 @@ fn differential_exact_sig_dispatches_registered_body() {
         Ok(Some(val_id as u64))
     );
 
-    // Collection iterator creation stays generic and terminates.
+    // Collection iterator creation uses the one native route and terminates.
     let list_id = differential_instance(&mut vm, "Ljava/util/ArrayList;", &[]);
     let iter_id = differential_invoke(&mut vm, "java/util/ArrayList", "iterator", Some("()Ljava/util/Iterator;"), false, &[list_id])
         .unwrap()
