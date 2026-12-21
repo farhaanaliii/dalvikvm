@@ -363,6 +363,30 @@ pub fn string_class_id() -> u32 {
     *ID.get_or_init(|| intern_class_id("Ljava/lang/String;"))
 }
 
+#[inline(always)]
+pub(crate) fn wrapper_kind(class_id: u32) -> Option<usize> {
+    let ids = wrapper_class_ids();
+    if class_id == ids[4] {
+        Some(4)
+    } else if class_id == ids[5] {
+        Some(5)
+    } else if class_id == ids[0] {
+        Some(0)
+    } else if class_id == ids[1] {
+        Some(1)
+    } else if class_id == ids[2] {
+        Some(2)
+    } else if class_id == ids[3] {
+        Some(3)
+    } else if class_id == ids[6] {
+        Some(6)
+    } else if class_id == ids[7] {
+        Some(7)
+    } else {
+        None
+    }
+}
+
 // Boolean, Byte, Character, Short, Integer, Long, Float, Double.
 pub(crate) fn wrapper_class_ids() -> &'static [u32; 8] {
     static IDS: std::sync::OnceLock<[u32; 8]> = std::sync::OnceLock::new();
@@ -6338,7 +6362,7 @@ impl Vm {
 
         let class_id = self.heap.class_id(a);
         let nums = if class_id != 0 && class_id == self.heap.class_id(b) {
-            let kind = wrapper_class_ids().iter().position(|&id| id == class_id);
+            let kind = wrapper_kind(class_id);
 
             match (kind, self.heap.get(a), self.heap.get(b)) {
                 (Some(kind), Some(DalvikObject::Instance { fields: fa, .. }), Some(DalvikObject::Instance { fields: fb, .. })) => match kind {
@@ -6390,7 +6414,7 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
             _ => return crate::native::common::object_hash_heap(&self.heap, key),
         };
 
-        if let Some(kind) = wrapper_class_ids().iter().position(|&id| id == self.heap.class_id(key)) {
+        if let Some(kind) = wrapper_kind(self.heap.class_id(key)) {
             return match kind {
                 0 => if fields.value_field() != 0 { 1231 } else { 1237 },
                 5 | 7 => {
@@ -6431,7 +6455,7 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
         }
         let class_id = self.heap.class_id(a);
         if class_id != 0 && class_id == self.heap.class_id(b) {
-            if let Some(kind) = wrapper_class_ids().iter().position(|&id| id == class_id) {
+            if let Some(kind) = wrapper_kind(class_id) {
                 if let (Some(DalvikObject::Instance { fields: fa, .. }), Some(DalvikObject::Instance { fields: fb, .. })) = (self.heap.get(a), self.heap.get(b)) {
                     return if kind == 5 || kind == 7 {
                         fa.wrapper_wide() == fb.wrapper_wide()
