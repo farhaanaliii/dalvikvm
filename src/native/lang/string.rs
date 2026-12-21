@@ -2233,13 +2233,24 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(cmp as u32 as u64))
         }
 
-        ("java/lang/String", "chars") | ("java/lang/String", "codePoints") => {
+        ("java/lang/String", "chars") | ("java/lang/String", "codePoints") | ("java/lang/CharSequence", "chars") | ("java/lang/CharSequence", "codePoints") => {
             let this_id = ctx.arg(0);
-            let text = ctx.vm.heap.get_string(this_id).unwrap_or("").to_string();
+            if this_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
+            let units = char_sequence_units(ctx, this_id);
             let vals: Vec<u32> = if ctx.method == "chars" {
-                text.encode_utf16().map(|unit| unit as u32).collect()
+                units.iter().map(|unit| *unit as u32).collect()
             } else {
-                text.chars().map(|c| c as u32).collect()
+                let mut points = Vec::with_capacity(units.len());
+                let mut index = 0;
+                while index < units.len() {
+                    points.push(code_point_at_units(&units, index));
+                    index += if is_high_surrogate(units[index]) && index + 1 < units.len() && is_low_surrogate(units[index + 1]) { 2 } else { 1 };
+                }
+
+                points
             };
 
             let id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::IntStream(vals)));

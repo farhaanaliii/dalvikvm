@@ -89,6 +89,11 @@ fn writer_append_behavior() {
 }
 
 #[test]
+fn identity_resolution_behavior() {
+    check("IdentityResolutionBehavior");
+}
+
+#[test]
 fn regex_behavior() {
     check("RegexBehavior");
 }

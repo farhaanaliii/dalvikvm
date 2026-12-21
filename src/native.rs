@@ -602,6 +602,86 @@ fn invoke_native_body<const PROFILING: bool>(
     }
 }
 
+// Declaring-ancestor resolution: dispatch identity is the receiver
+// or reference class, but the arm that implements an inherited
+// method is keyed on the ancestor that declares it. When the
+// identity class has no arm, walk registry parents in Java dispatch
+// order (superclass chain first, then interfaces) and run the first
+// ancestor body that handles the method, receiver unchanged. One
+// body, one route; the retry only runs on the cold miss path.
+// Constructors are excluded: their semantics are exact-class and an
+// ancestor constructor arm takes different arguments.
+fn ancestor_identities(clean_class: &str) -> Vec<&'static str> {
+    let mut chain: Vec<&'static str> = Vec::new();
+    let mut curr = clean_class;
+    for _ in 0..32 {
+        let parents = common::native_parents(curr);
+        let Some(&superclass) = parents.first() else {
+            break;
+        };
+
+        if chain.contains(&superclass) {
+            break;
+        }
+
+        chain.push(superclass);
+        curr = superclass;
+    }
+
+    let mut ordered = chain.clone();
+    let mut queue: Vec<&'static str> = Vec::new();
+    for class in std::iter::once(clean_class).chain(chain.iter().copied()) {
+        for parent in common::native_parents(class).iter().skip(1) {
+            queue.push(parent);
+        }
+    }
+
+    let mut index = 0;
+    while index < queue.len() {
+        let iface = queue[index];
+        index += 1;
+        if ordered.contains(&iface) {
+            continue;
+        }
+
+        ordered.push(iface);
+        for parent in common::native_parents(iface) {
+            queue.push(parent);
+        }
+    }
+
+    ordered
+}
+
+fn ancestor_body_result(vm: &mut Vm, identity: &NativeIdentity, args: &[u32]) -> Option<Result<Option<u64>, String>> {
+    if matches!(identity.method, "<init>" | "<clinit>") {
+        return None;
+    }
+
+    for ancestor in ancestor_identities(identity.class) {
+        // Object arms for these names are plainer than the fallthrough
+        // Object semantics below, which know receiver-specific forms
+        // such as Attributes$Name.toString. Non-Object ancestors
+        // still win, they carry the real override.
+        if ancestor == "java/lang/Object"
+            && matches!(identity.method, crate::vm::METHOD_HASH_CODE | crate::vm::METHOD_EQUALS | crate::vm::METHOD_TO_STRING | "getClass" | "wait" | "notify" | "notifyAll")
+        {
+            continue;
+        }
+
+        let body = resolve_native_body(ancestor, identity.method, identity.sig, identity.is_static);
+        let mut ancestor_identity = *identity;
+        ancestor_identity.class = ancestor;
+        ancestor_identity.declaring_class_id = 0;
+        match body(vm, &ancestor_identity, args, 0) {
+            Err(e) if e == UNIMPLEMENTED => continue,
+            res => return Some(res),
+        }
+    }
+
+    None
+}
+
 #[cold]
 pub(crate) fn native_fallthrough(
     vm: &mut Vm,
@@ -614,6 +694,10 @@ pub(crate) fn native_fallthrough(
     let sig = identity.sig;
     if vm.profiling {
         vm.profiler.native_fallthroughs += 1;
+    }
+
+    if let Some(res) = ancestor_body_result(vm, identity, args) {
+        return res;
     }
 
     match method_name {

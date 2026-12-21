@@ -1,0 +1,15 @@
+fileWriterEncoding=true
+fileReaderEncoding=true
+fileReaderRead=104
+charBufferHasRemaining=true
+charBufferIsEmpty=true
+timeUnitName=SECONDS
+timeUnitCompare=true
+decimalFormatInstance=true
+choiceFormatInstance=true
+propertiesEntrySet=1
+stringBuilderChars=195
+emptySeqIsEmpty=true
+abstractListStream=3
+arrayListClone=[1, 2]
+hashMapClone={a=1}

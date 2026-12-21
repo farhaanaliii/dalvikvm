@@ -8203,6 +8203,9 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
                 ("java/util/Map", "replaceAll", "(Ljava/util/function/BiFunction;)V"),
                 ("java/util/Iterator", "forEachRemaining", "(Ljava/util/function/Consumer;)V"),
                 ("java/util/Comparator", "thenComparing", "(Ljava/util/Comparator;)Ljava/util/Comparator;"),
+                ("java/lang/CharSequence", METHOD_IS_EMPTY, "()Z"),
+                ("java/lang/CharSequence", "chars", "()Ljava/util/stream/IntStream;"),
+                ("java/lang/CharSequence", "codePoints", "()Ljava/util/stream/IntStream;"),
             ];
 
             let mut iface_queue: Vec<String> = Vec::new();
