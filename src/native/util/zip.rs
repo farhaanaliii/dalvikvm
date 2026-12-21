@@ -65,6 +65,50 @@ fn dos_to_epoch_millis(dt: zip::DateTime) -> i64 {
     secs * 1000
 }
 
+enum ChecksumArg {
+    One(u8),
+    Array { id: u32, off: usize, len: usize },
+    Empty,
+}
+
+fn checksum_arg(ctx: &NativeCall) -> Result<ChecksumArg, String> {
+    if ctx.args.len() == 2 {
+        let arg = ctx.arg(1);
+        return Ok(match ctx.vm.heap.get(arg) {
+            Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => ChecksumArg::Array { id: arg, off: 0, len: b.len() },
+            _ => ChecksumArg::One((arg & 0xff) as u8),
+        });
+    }
+
+    if ctx.args.len() >= 4 {
+        let arr_id = ctx.arg(1);
+        let total = match ctx.vm.heap.get(arr_id) {
+            Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+            _ => return Err("java.lang.NullPointerException".to_string()),
+        };
+
+        let (off, len) = check_zip_range(ctx.arg(2), ctx.arg(3), total)?;
+        return Ok(ChecksumArg::Array { id: arr_id, off, len });
+    }
+
+    Ok(ChecksumArg::Empty)
+}
+
+fn checksum_update(ctx: &NativeCall, arg: &ChecksumArg, mut update: impl FnMut(&[u8])) {
+    match arg {
+        ChecksumArg::One(byte) => update(&[*byte]),
+        ChecksumArg::Empty => {}
+        ChecksumArg::Array { id, off, len } => {
+            if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(*id) {
+                let bytes = &b[*off..*off + *len];
+                // SAFETY: i8 and u8 have the same size, alignment, and valid bit patterns; the cast only reinterprets the guest bytes for the checksum.
+                let unsigned: &[u8] = unsafe { std::slice::from_raw_parts(bytes.as_ptr() as *const u8, bytes.len()) };
+                update(unsigned);
+            }
+        }
+    }
+}
+
 pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     match (ctx.class, ctx.method) {
         ("java/util/zip/ZipFile", "<init>") => {
@@ -580,39 +624,19 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 fields.get("native").copied().unwrap_or(0)
             } else { 0 };
 
-            let bytes_to_add: Vec<u8> = if ctx.args.len() == 2 {
-                let arg = ctx.arg(1);
-                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(arg) {
-                    b.iter().map(|&x| x as u8).collect()
-                } else {
-                    vec![(arg & 0xff) as u8]
-                }
-            } else if ctx.args.len() >= 4 {
-                let arr_id = ctx.arg(1);
-                let off = ctx.arg(2) as usize;
-                let len = ctx.arg(3) as usize;
-
-                let total = match ctx.vm.heap.get(arr_id) {
-                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
-                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
-                };
-
-                let (off, len) = match check_zip_range(off as u32, len as u32, total) {
-                    Ok(v) => v,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(arr_id) {
-                    b[off..off + len].iter().map(|&x| x as u8).collect()
-                } else {
-                    Vec::new()
-                }
-            } else {
-                Vec::new()
+            let mut hasher = match ctx.vm.heap.get(native_id) {
+                Some(DalvikObject::Native(NativeResource::Crc32(hasher))) => hasher.clone(),
+                _ => return Some(Ok(None)),
             };
 
-            if let Some(DalvikObject::Native(NativeResource::Crc32(hasher))) = ctx.vm.heap.get_mut(native_id) {
-                hasher.update(&bytes_to_add);
+            let arg = match checksum_arg(ctx) {
+                Ok(arg) => arg,
+                Err(e) => return Some(Err(e)),
+            };
+
+            checksum_update(ctx, &arg, |chunk| hasher.update(chunk));
+            if let Some(DalvikObject::Native(NativeResource::Crc32(stored))) = ctx.vm.heap.get_mut(native_id) {
+                *stored = hasher;
             }
 
             Some(Ok(None))
@@ -656,44 +680,24 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/zip/Adler32", "update") => {
             let this_id = ctx.this();
-            let bytes_to_add: Vec<u8> = if ctx.args.len() == 2 {
-                let arg = ctx.arg(1);
-                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(arg) {
-                    b.iter().map(|&x| x as u8).collect()
-                } else {
-                    vec![(arg & 0xff) as u8]
-                }
-            } else if ctx.args.len() >= 4 {
-                let arr_id = ctx.arg(1);
-                let off = ctx.arg(2) as usize;
-                let len = ctx.arg(3) as usize;
-
-                let total = match ctx.vm.heap.get(arr_id) {
-                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
-                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
-                };
-
-                let (off, len) = match check_zip_range(off as u32, len as u32, total) {
-                    Ok(v) => v,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(arr_id) {
-                    b[off..off + len].iter().map(|&x| x as u8).collect()
-                } else {
-                    Vec::new()
-                }
-            } else {
-                Vec::new()
+            let arg = match checksum_arg(ctx) {
+                Ok(arg) => arg,
+                Err(e) => return Some(Err(e)),
             };
 
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                let a = fields.get("a").copied().unwrap_or(1);
-                let b = fields.get("b").copied().unwrap_or(0);
-                let (a, b) = crate::dex::adler32_update(a, b, &bytes_to_add);
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                let mut a = fields.get("a").copied().unwrap_or(1);
+                let mut b = fields.get("b").copied().unwrap_or(0);
+                checksum_update(ctx, &arg, |chunk| {
+                    let next = crate::dex::adler32_update(a, b, chunk);
+                    a = next.0;
+                    b = next.1;
+                });
 
-                fields.insert("a".to_string(), a);
-                fields.insert("b".to_string(), b);
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    fields.insert("a".to_string(), a);
+                    fields.insert("b".to_string(), b);
+                }
             }
 
             Some(Ok(None))
