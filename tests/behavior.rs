@@ -104,6 +104,11 @@ fn io_buffer_behavior() {
 }
 
 #[test]
+fn enum_behavior() {
+    check("EnumBehavior");
+}
+
+#[test]
 fn regex_behavior() {
     check("RegexBehavior");
 }

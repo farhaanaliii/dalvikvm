@@ -672,6 +672,16 @@ fn ancestor_body_result(vm: &mut Vm, identity: &NativeIdentity, args: &[u32]) ->
         // Object semantics below, which know receiver-specific forms
         // such as Attributes$Name.toString. Non-Object ancestors
         // still win, they carry the real override.
+        // Enum.valueOf(Class, String) must not serve the synthetic
+        // subclass valueOf(String) with shifted arguments; the
+        // fallthrough resolves that against the identity class.
+        if ancestor == "java/lang/Enum"
+            && identity.method == "valueOf"
+            && identity.sig.map_or(false, |sig| sig.starts_with("(Ljava/lang/String;)"))
+        {
+            continue;
+        }
+
         if ancestor == "java/lang/Object"
             && matches!(identity.method, crate::vm::METHOD_HASH_CODE | crate::vm::METHOD_EQUALS | crate::vm::METHOD_TO_STRING | "getClass" | "wait" | "notify" | "notifyAll")
         {
@@ -832,6 +842,29 @@ pub(crate) fn native_fallthrough(
                 return Ok(Some(id as u64));
             }
 
+            unimplemented_error(vm, identity)
+        }
+
+        "valueOf" if identity.sig.map_or(false, |sig| sig.starts_with("(Ljava/lang/String;)")) => {
+            // Synthetic enum valueOf(String) on a seeded JDK enum:
+            // resolve the constant on the identity class itself.
+            let name_id = args.first().copied().unwrap_or(0);
+            if name_id == 0 {
+                return Err("java.lang.NullPointerException".to_string());
+            }
+            let name = vm.heap.get_string(name_id).unwrap_or("").to_string();
+            let desc = format!("L{};", clean_class);
+            let val = vm.get_static_field(&desc, &name);
+            if val != 0 {
+                return Ok(Some(val));
+            }
+            if vm.enum_values.contains_key(&desc) {
+                return Err(format!(
+                    "java.lang.IllegalArgumentException: No enum constant {}.{}",
+                    clean_class.replace('/', "."),
+                    name
+                ));
+            }
             unimplemented_error(vm, identity)
         }
 

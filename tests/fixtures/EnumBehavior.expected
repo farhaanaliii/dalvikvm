@@ -1,0 +1,8 @@
+state=RUNNABLE ordinal=1
+states=[NEW, RUNNABLE, BLOCKED, WAITING, TIMED_WAITING, TERMINATED]
+stateValueOf=WAITING
+timeUnit=SECONDS ordinal=3
+rounding=HALF_UP
+enumValueOf=MINUTES
+bad rejected: No enum constant java.util.concurrent.TimeUnit.FORTNIGHTS
+null rejected
