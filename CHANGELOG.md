@@ -19,6 +19,22 @@
   XPath, XSLT stylesheet compilation, DTD and Schema validation, and
   XInclude are not implemented and fail visibly.
 
+- Gaps found running a large real-world dex program end to end:
+  SAX factory features now reach the parser and reader, the Xerces
+  `disallow-doctype-decl` and `load-external-dtd` features are
+  recognized with JDK defaults and the disallow fatal error, XML
+  exception `getMessage` and `toString` answer real messages, and
+  empty namespace URIs normalize to null. `TreeMap.descendingMap`
+  returns a live reversed view, `SortedMap.comparator` answers the
+  stored comparator, `Comparator.reversed`, `nullsFirst` and
+  `nullsLast` wrap arbitrary comparators, `Stream.flatMap` and
+  `Collectors.mapping` work, the `toSet` collector collapses
+  duplicates, `CharBuffer` gains allocate, wrap, get, put, append,
+  read, duplicate and slice, `Reader.read(CharBuffer)` advances the
+  buffer position, and `Reader` and `CharBuffer` carry their
+  `Readable` parents. Behavior fixtures for collections, streams,
+  buffers, strings and XML cover each fix against JDK 17 output.
+
 - Native dispatch is now one route. Resolution chooses the declaring identity, registration maps it to exactly one body (an exact registered body or the package body), and the resolved native target carries that body plus its validation proof. Invocation runs the body through the single `NativeCall` ABI with no registry lookup and no route discovery. The direct-versus-generic split, receiver-exact gate, and handler routing are deleted. Collection, map, set, list, deque, and iterator bodies absorbed the dex callback, view sync, and unmodifiable fallbacks the old second route carried, so subclass and view receivers keep their semantics through the same body.
 
 - `ByteBuffer.put`, `putShort`, `putInt`, `putLong`, and `ShortBuffer.put` (relative and absolute) now run as registered bodies through the one native route. Profile showed 94,048 `ShortBuffer.put` and 89,872 `ByteBuffer.put` generic calls in the D8 stage.
