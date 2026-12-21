@@ -1440,11 +1440,27 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                     }
                 } else if matches!(ctx.vm.heap.get(arg1), Some(DalvikObject::Instance { .. })) {
                     if crate::native::receiver_belongs_to(ctx.vm, arg1, "java/lang/Throwable") {
+                        // Throwable(Throwable): detail message is
+                        // the cause toString.
+                        let cause_text = match ctx.vm.heap.get(arg1) {
+                            Some(DalvikObject::Instance { class_name, fields }) => {
+                                let name = clean_class_name(class_name).replace('/', ".");
+                                let msg_id = fields.get(crate::vm::FIELD_DETAIL_MESSAGE).copied().unwrap_or(0);
+                                match ctx.vm.heap.get_string(msg_id) {
+                                    Some(msg) => format!("{}: {}", name, msg),
+                                    None => name,
+                                }
+                            }
+                            _ => String::new(),
+                        };
+                        let msg_id = ctx.vm.heap.alloc_string(&cause_text);
                         if let Some(DalvikObject::Instance { fields, .. }) =
                             ctx.vm.heap.get_mut(this_id)
                         {
                             fields.insert("cause".to_string(), arg1);
                             fields.insert("exception".to_string(), arg1);
+                            fields.insert("causeSet".to_string(), 1);
+                            fields.insert(crate::vm::FIELD_DETAIL_MESSAGE.to_string(), msg_id);
                         }
                     }
                 }
@@ -1459,6 +1475,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                         {
                             fields.insert("cause".to_string(), arg2);
                             fields.insert("exception".to_string(), arg2);
+                            fields.insert("causeSet".to_string(), 1);
                         }
                     }
                 }
@@ -1546,9 +1563,23 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             let this_id = ctx.arg(0);
             let cause_id = ctx.arg(1);
 
+            if cause_id == this_id {
+                return Some(Err("java.lang.IllegalArgumentException: Self-causation not permitted".to_string()));
+            }
+            let already_set = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => {
+                    fields.get("causeSet").copied().unwrap_or(0) != 0
+                        || fields.get("cause").copied().unwrap_or(0) != 0
+                }
+                _ => false,
+            };
+            if already_set {
+                return Some(Err("java.lang.IllegalStateException: Can't overwrite cause".to_string()));
+            }
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("cause".to_string(), cause_id);
                 fields.insert("exception".to_string(), cause_id);
+                fields.insert("causeSet".to_string(), 1);
             }
 
             Some(ctx.ok_val(this_id as u64))

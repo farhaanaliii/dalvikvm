@@ -2933,9 +2933,13 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/nio/file/NoSuchFileException", "<init>") => {
             let this_id = ctx.this();
             let file_id = ctx.arg(1);
+            let other_id = if ctx.args.len() > 2 { ctx.arg(2) } else { 0 };
+            let reason_id = if ctx.args.len() > 3 { ctx.arg(3) } else { 0 };
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("file".to_string(), file_id);
+                fields.insert("otherFile".to_string(), other_id);
+                fields.insert("reason".to_string(), reason_id);
             }
 
             Some(Ok(None))
@@ -2952,6 +2956,56 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             };
 
             Some(Ok(Some(file_id as u64)))
+        }
+
+        ("java/nio/file/FileSystemException", "getOtherFile") => {
+            let this_id = ctx.this();
+            let other_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("otherFile").copied().unwrap_or(0)
+            } else {
+                0
+            };
+            Some(Ok(Some(other_id as u64)))
+        }
+
+        ("java/nio/file/FileSystemException", "getReason") => {
+            let this_id = ctx.this();
+            let reason_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                fields.get("reason").copied().unwrap_or(0)
+            } else {
+                0
+            };
+            Some(Ok(Some(reason_id as u64)))
+        }
+
+        ("java/nio/file/FileSystemException", "getMessage") => {
+            let this_id = ctx.this();
+            let (file, other, reason) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
+                (
+                    fields.get("file").and_then(|&id| ctx.vm.heap.get_string(id)).map(|s| s.to_string()),
+                    fields.get("otherFile").and_then(|&id| ctx.vm.heap.get_string(id)).map(|s| s.to_string()),
+                    fields.get("reason").and_then(|&id| ctx.vm.heap.get_string(id)).map(|s| s.to_string()),
+                )
+            } else {
+                (None, None, None)
+            };
+            let mut message = file.unwrap_or_default();
+            if let Some(other) = other {
+                message.push_str(" -> ");
+                message.push_str(&other);
+            }
+            if let Some(reason) = reason {
+                if !message.is_empty() {
+                    message.push_str(": ");
+                }
+                message.push_str(&reason);
+            }
+            if message.is_empty() {
+                Some(Ok(Some(0)))
+            } else {
+                let id = ctx.vm.heap.alloc_string(&message);
+                Some(Ok(Some(id as u64)))
+            }
         }
 
         ("java/nio/charset/Charset", "defaultCharset") => {

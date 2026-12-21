@@ -109,6 +109,11 @@ fn enum_behavior() {
 }
 
 #[test]
+fn throwable_behavior() {
+    check("ThrowableBehavior");
+}
+
+#[test]
 fn regex_behavior() {
     check("RegexBehavior");
 }

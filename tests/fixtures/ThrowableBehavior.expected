@@ -1,0 +1,12 @@
+io message=disk full
+zip message=bad zip
+cause=disk full
+rt message=java.io.IOException: disk full cause=disk full
+bare message=null cause=null
+initCause=bad zip
+second initCause rejected
+fae file=/tmp/x message=/tmp/x
+ade file=/tmp/y other=/tmp/z reason=denied
+sax message=parse bad exception=disk full
+tce message=cfg bad locator=null
+toString=java.io.IOException: disk full
