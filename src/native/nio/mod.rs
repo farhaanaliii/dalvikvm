@@ -2970,6 +2970,90 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(this_id as u64)))
         }
 
+        ("java/nio/CharBuffer", "append") => {
+            // Appendable.append delegates to put; a null CharSequence
+            // appends the four characters "null".
+            let this_id = ctx.this();
+            let sig = ctx.sig.unwrap_or("");
+            let (hb, offset, pos, lim, _) = match char_buffer_state(ctx.vm, this_id) {
+                Some(state) => state,
+                None => return Some(Err(npe())),
+            };
+
+            let units: Vec<u16> = if sig.starts_with("(C)") {
+                vec![ctx.arg(1) as u16]
+            } else {
+                let src = ctx.arg(1);
+                let text = if src == 0 {
+                    "null".to_string()
+                } else if let Some(text) = ctx.vm.heap.get_string(src) {
+                    text.to_string()
+                } else if let Some((shb, soffset, spos, slim, _)) = char_buffer_state(ctx.vm, src) {
+                    match ctx.vm.heap.get(shb) {
+                        Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) => {
+                            String::from_utf16_lossy(&chars[(soffset + spos) as usize..(soffset + slim) as usize])
+                        }
+                        _ => return Some(Err(npe())),
+                    }
+                } else {
+                    return Some(Err(npe()));
+                };
+                let all: Vec<u16> = text.encode_utf16().collect();
+                if sig.contains("II") {
+                    let (start, end) = (ctx.arg(2) as i32, ctx.arg(3) as i32);
+                    if start < 0 || end < start || end > all.len() as i32 {
+                        return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+                    }
+                    all[start as usize..end as usize].to_vec()
+                } else {
+                    all
+                }
+            };
+
+            if units.len() as u32 > lim - pos {
+                return Some(Err("java.nio.BufferOverflowException".to_string()));
+            }
+            if let Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) = ctx.vm.heap.get_mut(hb) {
+                chars[(offset + pos) as usize..(offset + pos) as usize + units.len()].copy_from_slice(&units);
+            }
+            set_char_position(ctx.vm, this_id, pos + units.len() as u32);
+            Some(Ok(Some(this_id as u64)))
+        }
+
+        ("java/nio/CharBuffer", "read") => {
+            // Readable.read(CharBuffer): transfer remaining chars.
+            let this_id = ctx.this();
+            let target = ctx.arg(1);
+            if target == 0 {
+                return Some(Err(npe()));
+            }
+            let (hb, offset, pos, lim, _) = match char_buffer_state(ctx.vm, this_id) {
+                Some(state) => state,
+                None => return Some(Err(npe())),
+            };
+            let (thb, toffset, tpos, tlim, _) = match char_buffer_state(ctx.vm, target) {
+                Some(state) => state,
+                None => return Some(Err(npe())),
+            };
+            let remaining = lim - pos;
+            if remaining == 0 {
+                return Some(Ok(Some(0xffffffff)));
+            }
+            let n = remaining.min(tlim - tpos);
+            let slice: Vec<u16> = match ctx.vm.heap.get(hb) {
+                Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) => {
+                    chars[(offset + pos) as usize..(offset + pos + n) as usize].to_vec()
+                }
+                _ => Vec::new(),
+            };
+            if let Some(DalvikObject::Array { data: ArrayData::Char(chars), .. }) = ctx.vm.heap.get_mut(thb) {
+                chars[(toffset + tpos) as usize..(toffset + tpos + n) as usize].copy_from_slice(&slice);
+            }
+            set_char_position(ctx.vm, this_id, pos + n);
+            set_char_position(ctx.vm, target, tpos + n);
+            Some(Ok(Some(n as u64)))
+        }
+
         ("java/nio/CharBuffer", "duplicate") => {
             match char_buffer_state(ctx.vm, ctx.this()) {
                 Some((hb, offset, pos, lim, cap)) => {

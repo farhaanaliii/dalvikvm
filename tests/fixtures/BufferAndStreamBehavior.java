@@ -49,5 +49,6 @@ public class BufferAndStreamBehavior {
         int second = reader.read(readTarget);
         readTarget.flip();
         System.out.println("readerCharBuffer2=" + second + " " + readTarget);
+        System.out.println("readerReadable=" + (reader instanceof Readable) + " " + (readTarget instanceof Readable));
     }
 }

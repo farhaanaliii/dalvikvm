@@ -138,9 +138,11 @@ fn only_root_and_interface_classes_lack_parents() {
     let expected: Vec<&str> = vec![
         "android/os/Parcelable", "java/io/DataInput", "java/io/DataOutput",
         "java/io/FileFilter", "java/io/FilenameFilter", "java/io/Flushable",
-        "java/io/Serializable", "java/lang/AutoCloseable", "java/lang/CharSequence",
+        "java/io/Serializable", "java/lang/Appendable",
+        "java/lang/AutoCloseable", "java/lang/CharSequence",
         "java/lang/Cloneable", "java/lang/Comparable", "java/lang/Iterable",
-        "java/lang/Object", "java/lang/Runnable", "java/lang/Thread$UncaughtExceptionHandler",
+        "java/lang/Object", "java/lang/Readable",
+        "java/lang/Runnable", "java/lang/Thread$UncaughtExceptionHandler",
         "java/lang/annotation/Annotation", "java/lang/reflect/AnnotatedElement", "java/lang/reflect/Member",
         "java/lang/reflect/Type", "java/nio/file/CopyOption", "java/nio/file/OpenOption",
         "java/nio/file/Watchable", "java/security/Principal", "java/security/cert/X509Extension",

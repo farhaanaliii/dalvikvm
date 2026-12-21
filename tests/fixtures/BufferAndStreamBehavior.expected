@@ -12,3 +12,4 @@ charGetArray=hi pos=2 abs=x
 charWrap=bcd q
 readerCharBuffer=4 hell
 readerCharBuffer2=4 o wo
+readerReadable=true true
