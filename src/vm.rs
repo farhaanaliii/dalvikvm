@@ -2514,6 +2514,29 @@ impl Heap {
         id
     }
 
+    pub fn alloc_string_clone(&mut self, src_id: ObjectId) -> Option<ObjectId> {
+        let text = match self.get(src_id) {
+            Some(DalvikObject::String(s)) => s.clone(),
+            _ => return None,
+        };
+
+        let packed = self.string_meta.get(src_id as usize).copied().unwrap_or(0);
+        let id = self.alloc_with_class_id(DalvikObject::String(text), string_class_id());
+        if id != 0 {
+            self.string_meta[id as usize] = if packed != 0 {
+                packed
+            } else {
+                let meta = match self.get(id) {
+                    Some(DalvikObject::String(s)) => Self::string_meta_value(s),
+                    _ => (0, 0, true, true),
+                };
+                Self::pack_string_meta(meta)
+            };
+        }
+
+        Some(id)
+    }
+
     fn string_meta_value(s: &str) -> (u32, i32, bool, bool) {
         let bytes = s.as_bytes();
         let mut or_acc = 0u8;
@@ -2603,7 +2626,8 @@ impl Heap {
         }
 
         let mut resolved_src = src_id;
-        for _ in 0..32 {
+        let direct_src = matches!(self.get(src_id), Some(DalvikObject::String(_)));
+        for _ in 0..if direct_src { 0 } else { 32 } {
             match self.get(resolved_src) {
                 Some(DalvikObject::Instance { fields, .. }) if self.class_id(resolved_src) == string_class_id() => {
                     let vid = fields.get(FIELD_VALUE).copied().unwrap_or(0);

@@ -705,6 +705,44 @@ fn java_format(fmt: &str, args: &[FmtArg]) -> Result<String, String> {
     Ok(out)
 }
 
+fn utf16_slice_text(src: &str, ascii: bool, start: i32, end: i32) -> String {
+    if ascii {
+        return src[start as usize..end as usize].to_string();
+    }
+
+    let mut units = 0i32;
+    let mut start_byte = None;
+    let mut end_byte = None;
+    for (byte, ch) in src.char_indices() {
+        if units == start {
+            start_byte = Some(byte);
+        }
+        if units == end {
+            end_byte = Some(byte);
+        }
+
+        units += ch.len_utf16() as i32;
+        if units > end {
+            break;
+        }
+    }
+
+    if units == start {
+        start_byte = Some(src.len());
+    }
+    if units == end {
+        end_byte = Some(src.len());
+    }
+
+    match (start_byte, end_byte) {
+        (Some(start_byte), Some(end_byte)) => src[start_byte..end_byte].to_string(),
+        _ => {
+            let units: Vec<u16> = src.encode_utf16().collect();
+            String::from_utf16_lossy(&units[start as usize..end as usize])
+        }
+    }
+}
+
 fn builder_string(ctx: &NativeCall, this_id: u32) -> String {
     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
         if let Some(&str_id) = fields.get(crate::vm::FIELD_VALUE) {
@@ -791,8 +829,28 @@ fn builder_subrange_text(ctx: &mut NativeCall, rest_args: &[u32]) -> Result<Stri
     let obj_id = rest_args.first().copied().unwrap_or(0);
     let start = rest_args.get(1).copied().unwrap_or(0) as i32;
     let end = rest_args.get(2).copied().unwrap_or(0) as i32;
-    let units = subrange_units(ctx, obj_id, start, end)?;
+    let text_id = if ctx.vm.heap.get_string(obj_id).is_some() {
+        obj_id
+    } else {
+        match ctx.vm.heap.get(obj_id) {
+            Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0),
+            _ => 0,
+        }
+    };
 
+    if text_id != 0 {
+        if let Some(src) = ctx.vm.heap.get_string(text_id) {
+            let ascii = ctx.vm.heap.string_ascii_cached(text_id).unwrap_or_else(|| src.is_ascii());
+            let len = ctx.vm.heap.string_len_cached(text_id).map(|len| len as i32).unwrap_or_else(|| src.encode_utf16().count() as i32);
+            if start < 0 || start > end || end < 0 || end > len {
+                return Err(format!("java.lang.IndexOutOfBoundsException: start {}, end {}, length {}", start, end, len));
+            }
+
+            return Ok(utf16_slice_text(src, ascii, start, end));
+        }
+    }
+
+    let units = subrange_units(ctx, obj_id, start, end)?;
     Ok(String::from_utf16_lossy(&units))
 }
 
@@ -1290,13 +1348,16 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         ("java/lang/StringBuilder", "substring") | ("java/lang/StringBuffer", "substring") | ("java/lang/StringBuilder", "subSequence") | ("java/lang/StringBuffer", "subSequence") => {
             let this_id = ctx.arg(0);
             let start = ctx.arg(1) as i32;
-            let units = builder_units(ctx, this_id);
-            let end = if ctx.args.len() > 2 { ctx.arg(2) as i32 } else { units.len() as i32 };
+            let value_id = builder_value_id(ctx.vm, this_id);
+            let src = if value_id != 0 { ctx.vm.heap.get_string(value_id).unwrap_or("") } else { "" };
+            let ascii = ctx.vm.heap.string_ascii_cached(value_id).unwrap_or_else(|| src.is_ascii());
+            let len = ctx.vm.heap.string_len_cached(value_id).map(|len| len as i32).unwrap_or_else(|| src.encode_utf16().count() as i32);
+            let end = if ctx.args.len() > 2 { ctx.arg(2) as i32 } else { len };
 
-            if start < 0 || end < 0 || end as usize > units.len() || start > end {
-                return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: begin {}, end {}, length {}", start, end, units.len())));
+            if start < 0 || end < 0 || end > len || start > end {
+                return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: begin {}, end {}, length {}", start, end, len)));
             }
-            let s = String::from_utf16_lossy(&units[start as usize..end as usize]);
+            let s = utf16_slice_text(src, ascii, start, end);
             let str_id = ctx.vm.heap.alloc_string_owned(s);
 
             Some(ctx.ok_val(str_id as u64))
@@ -2574,13 +2635,17 @@ pub(crate) fn string_builder_length<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity
 pub(crate) fn string_builder_to_string<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let value_id = builder_value_id(vm, this_id);
-    let text = if value_id != 0 {
-        vm.heap.get_string(value_id).unwrap_or("").to_string()
-    } else {
-        String::new()
+    let result_id = match vm.heap.alloc_string_clone(value_id) {
+        Some(id) => id,
+        None => {
+            let text = if value_id != 0 {
+                vm.heap.get_string(value_id).unwrap_or("").to_string()
+            } else {
+                String::new()
+            };
+            vm.heap.alloc_string_owned(text)
+        }
     };
-
-    let result_id = vm.heap.alloc_string_owned(text);
 
     Ok(Some(result_id as u64))
 
@@ -2796,56 +2861,19 @@ pub(crate) fn string_substring<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b
     let start = args.get(1).copied().unwrap_or(0) as i32;
     let ascii = vm.heap.string_ascii_cached(this_id);
     let src = vm.heap.get_string(this_id).unwrap_or("");
-    if ascii.unwrap_or_else(|| src.is_ascii()) {
-        let len = src.len() as i32;
-        let end = if args.len() > 2 { args[2] as i32 } else { len };
-        if start < 0 || end > len || start > end {
-            return Err(format!("java.lang.StringIndexOutOfBoundsException: begin {}, end {}, length {}", start, end, len));
-        }
+    let ascii = ascii.unwrap_or_else(|| src.is_ascii());
+    let len = if ascii {
+        src.len() as i32
+    } else {
+        vm.heap.string_len_cached(this_id).map(|len| len as i32).unwrap_or_else(|| src.encode_utf16().count() as i32)
+    };
 
-        let text = src[start as usize..end as usize].to_string();
-        let id = vm.heap.alloc_string_owned(text);
-        return Ok(Some(id as u64));
-    }
-
-    let len = vm.heap.string_len_cached(this_id).map(|len| len as i32).unwrap_or_else(|| src.encode_utf16().count() as i32);
     let end = if args.len() > 2 { args[2] as i32 } else { len };
     if start < 0 || end > len || start > end {
         return Err(format!("java.lang.StringIndexOutOfBoundsException: begin {}, end {}, length {}", start, end, len));
     }
 
-    let mut units = 0i32;
-    let mut start_byte = None;
-    let mut end_byte = None;
-    for (byte, ch) in src.char_indices() {
-        if units == start {
-            start_byte = Some(byte);
-        }
-        if units == end {
-            end_byte = Some(byte);
-        }
-
-        units += ch.len_utf16() as i32;
-        if units > end {
-            break;
-        }
-    }
-
-    if units == start {
-        start_byte = Some(src.len());
-    }
-    if units == end {
-        end_byte = Some(src.len());
-    }
-
-    let text = match (start_byte, end_byte) {
-        (Some(start_byte), Some(end_byte)) => src[start_byte..end_byte].to_string(),
-        _ => {
-            let units: Vec<u16> = src.encode_utf16().collect();
-            String::from_utf16_lossy(&units[start as usize..end as usize])
-        }
-    };
-
+    let text = utf16_slice_text(src, ascii, start, end);
     let id = vm.heap.alloc_string_owned(text);
     Ok(Some(id as u64))
 
