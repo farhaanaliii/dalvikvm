@@ -107,15 +107,15 @@ fn test_unimplemented_interface_default_names_interface() {
 
     let res = invoke_native(
         &mut vm,
-        "java/util/concurrent/Future",
-        "cancel",
-        "Z",
-        Some("(Z)Z"),
+        "java/lang/Readable",
+        "read",
+        "I",
+        Some("(Ljava/nio/CharBuffer;)I"),
         false,
-        &[0, 1],
+        &[0, 0],
     );
     let err = res.expect_err("interface method with no arm must throw");
-    assert!(err.contains("java.util.concurrent.Future.cancel(Z)Z"), "{}", err);
+    assert!(err.contains("java.lang.Readable.read(Ljava/nio/CharBuffer;)I"), "{}", err);
 }
 
 #[test]
