@@ -215,6 +215,7 @@ static NATIVE_CLASSES: &[NativeClass] = &[
     NativeClass { name: "java/net/Proxy", parents: &["java/lang/Object"], hash: registry_hash("java/net/Proxy") },
     NativeClass { name: "java/nio/ByteBuffer", parents: &["java/nio/Buffer", "java/lang/Comparable"], hash: registry_hash("java/nio/ByteBuffer") },
     NativeClass { name: "java/util/stream/Stream", parents: &["java/util/stream/BaseStream"], hash: registry_hash("java/util/stream/Stream") },
+    NativeClass { name: "javax/xml/transform/SourceLocator", parents: &[], hash: registry_hash("javax/xml/transform/SourceLocator") },
     NativeClass { name: "org/w3c/dom/Document", parents: &["org/w3c/dom/Node"], hash: registry_hash("org/w3c/dom/Document") },
     NativeClass { name: "java/util/function/IntConsumer", parents: &[], hash: registry_hash("java/util/function/IntConsumer") },
     NativeClass { name: "java/util/stream/Collectors$Joining", parents: &["java/lang/Object", "java/util/stream/Collector"], hash: registry_hash("java/util/stream/Collectors$Joining") },

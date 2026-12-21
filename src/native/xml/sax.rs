@@ -104,7 +104,7 @@ fn io_exception(message: String) -> String {
     format!("java.io.IOException: {}", message)
 }
 
-fn read_input_stream(vm: &mut Vm, stream: u32) -> Result<Vec<u8>, String> {
+pub(crate) fn read_input_stream(vm: &mut Vm, stream: u32) -> Result<Vec<u8>, String> {
     if stream == 0 {
         return Err("java.lang.NullPointerException".to_string());
     }
@@ -142,7 +142,7 @@ fn read_input_stream(vm: &mut Vm, stream: u32) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn read_reader(vm: &mut Vm, reader: u32) -> Result<String, String> {
+pub(crate) fn read_reader(vm: &mut Vm, reader: u32) -> Result<String, String> {
     if reader == 0 {
         return Err("java.lang.NullPointerException".to_string());
     }
@@ -188,7 +188,7 @@ pub(crate) struct SourceData {
     pub encoding: Option<String>,
 }
 
-fn read_system_id(system_id: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn read_system_id(system_id: &str) -> Result<Vec<u8>, String> {
     let path = if let Some(rest) = system_id.strip_prefix("file:") {
         let rest = rest.strip_prefix("//").unwrap_or(rest);
         if rest.starts_with('/') || !rest.contains('/') {
@@ -209,7 +209,7 @@ fn read_system_id(system_id: &str) -> Result<Vec<u8>, String> {
     std::fs::read(&path).map_err(|e| io_exception(format!("{} ({})", path, e)))
 }
 
-fn source_from_input_source(vm: &mut Vm, source: u32) -> Result<SourceData, String> {
+pub(crate) fn source_from_input_source(vm: &mut Vm, source: u32) -> Result<SourceData, String> {
     if source == 0 {
         return Err("java.lang.NullPointerException".to_string());
     }
@@ -276,7 +276,7 @@ fn report_fatal(vm: &mut Vm, error_handler: u32, error: &XmlError, public_id: Op
     message
 }
 
-fn new_attributes(vm: &mut Vm, class: &str, attributes: &[XmlAttribute], namespace_aware: bool) -> u32 {
+pub(crate) fn new_attributes(vm: &mut Vm, class: &str, attributes: &[XmlAttribute], namespace_aware: bool) -> u32 {
     let id = alloc(vm, class);
     set_attributes_data(vm, id, attributes, namespace_aware);
     id

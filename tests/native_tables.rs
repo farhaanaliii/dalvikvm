@@ -161,6 +161,7 @@ fn only_root_and_interface_classes_lack_parents() {
         "java/util/function/ToDoubleFunction", "java/util/function/ToIntFunction", "java/util/function/ToLongFunction",
         "java/util/regex/MatchResult", "java/util/stream/Collector", "java/util/zip/Checksum",
         "javax/security/auth/Destroyable",
+        "javax/xml/transform/SourceLocator",
         "org/w3c/dom/Node",
         "org/w3c/dom/NamedNodeMap",
         "org/w3c/dom/NodeList",

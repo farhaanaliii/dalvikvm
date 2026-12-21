@@ -5,6 +5,7 @@
 pub mod dom;
 pub mod parser;
 pub mod sax;
+pub mod transform;
 
 pub use parser::{parse_xml_bytes, parse_xml_text, ParseOptions, XmlAttribute, XmlError, XmlEvent};
 
@@ -39,6 +40,10 @@ pub(crate) fn preset_exception(vm: &mut Vm, class_desc: &str, fields: &[(&str, u
 pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     if ctx.class_name().starts_with("org/w3c/dom/") {
         return dom::invoke(ctx);
+    }
+
+    if ctx.class_name().starts_with("javax/xml/transform/") {
+        return transform::invoke(ctx);
     }
 
     sax::invoke(ctx)
