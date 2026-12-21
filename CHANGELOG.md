@@ -2,19 +2,7 @@
 
 ## [Unreleased]
 
-- Unimplemented natives now fail visibly instead of succeeding
-  silently. A missing method, constructor, or interface default
-  throws `UnsatisfiedLinkError` naming class, method, and signature;
-  a missing static field throws `NoSuchFieldError`; inherited
-  natives resolve to the declaring ancestor body. The silent
-  exception allowlist is empty. `--report-unimplemented` recording
-  and summary are unchanged.
-- Fixed `Writer.append` for `OutputStreamWriter`, `FileWriter`,
-  `BufferedWriter`, and `PrintWriter` receivers. All three overloads
-  now reach the writer body instead of falling through unimplemented,
-  which previously let a program exit successfully with empty output.
-
-## [0.1.0-beta.2] - 2026-12-21
+## [0.1.0-beta.2] - 2026-12-22
 
 Second beta, still a prerelease, not stable. Since beta.1: XML support
 (DOM, SAX, identity serialization) with manifest-merger 32.5.3 merging
@@ -25,6 +13,36 @@ tested versions and limits. Latest quiet Linux gate, steps separate:
 ECJ 3.107s, D8 22.571s, apksigner sign 0.141s. Known gaps: no JIT,
 guest threads serialized, XPath/XSLT/validation/XInclude missing,
 regex backreferences and lookarounds unsupported, crypto narrow.
+
+- Unimplemented natives now fail visibly instead of succeeding
+  silently. A missing method, constructor, or interface default
+  throws `UnsatisfiedLinkError` naming class, method, and signature;
+  a missing static field throws `NoSuchFieldError`; inherited
+  natives resolve to the declaring ancestor body, receiver unchanged.
+  The silent exception allowlist is empty.
+  `--report-unimplemented` recording and summary are unchanged.
+  Programs that relied on a missing native returning null, 0, or
+  void now stop with a named error instead of producing wrong or
+  empty output with a success exit.
+
+- Fixed `Writer.append` for `OutputStreamWriter`, `FileWriter`,
+  `BufferedWriter`, and `PrintWriter` receivers. All three overloads
+  now reach the writer body instead of falling through unimplemented,
+  which previously let manifest-merger's CLI exit successfully with
+  a 0-byte merged manifest. The CLI now writes output byte-identical
+  to the JVM oracle on tested inputs.
+
+- Proven missing bodies added where the visible-failure flip exposed
+  them, each with a JDK-diffed behavior fixture: zip streams, typed
+  buffers and `BufferedReader.read`, enum constants and `valueOf`,
+  throwable cause and message, text grouping, legacy util types,
+  primitive stream iterators, concurrent queue and `FutureTask`,
+  security providers, `Console` with real terminal state, and the
+  `Map.compute` family (`compute`, `computeIfAbsent`,
+  `computeIfPresent`, `merge`) for every registered Map receiver.
+  Dex subclasses of `Writer`, `Reader`, `InputStream`, and
+  `OutputStream` now receive base convenience calls through their
+  guest overrides.
 
 - XML support: a hand-written namespace-aware XML 1.0 parser core
   (elements, attributes, text, comments, CDATA, processing

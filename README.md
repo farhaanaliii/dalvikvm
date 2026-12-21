@@ -10,7 +10,7 @@ A single Rust binary that executes dex bytecode on Windows and Linux, runs dex-p
 [![Rust](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](https://www.rust-lang.org)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey.svg)](#)
 [![Spec](https://img.shields.io/badge/spec-DEX%20035%20%7C%20037%20%7C%20038%20%7C%20039-brightgreen.svg)](#)
-[![Tests](https://img.shields.io/badge/tests-439%20passed%20%7C%200%20failed-success.svg)](#)
+[![Tests](https://img.shields.io/badge/tests-457%20passed%20%7C%200%20failed-success.svg)](#)
 [![Version](https://img.shields.io/badge/version-0.1.0--beta.2-blue.svg)](#)
 
 </div>
@@ -319,7 +319,7 @@ The `examples/` directory shows the API end to end:
 
 ## Testing
 
-Behavior fixtures diff dalvikvm output against a real JDK, byte for byte. That is proof for the covered programs, not full JDK parity. The suite has 439 tests, including 76 behavior fixtures, unit and integration tests, and hostile-input security regression suites:
+Behavior fixtures diff dalvikvm output against a real JDK, byte for byte. That is proof for the covered programs, not full JDK parity. The suite has 457 tests, including 90 behavior fixtures, unit and integration tests, and hostile-input security regression suites:
 
 ```bash
 cargo test --release --tests
