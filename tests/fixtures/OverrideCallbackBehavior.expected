@@ -1,0 +1,7 @@
+writer append=hi calls=1
+writer write=hix calls=2
+reader single=104 calls=1
+reader transfer=5:hello calls=2
+input read=3:[10, 20, 30] calls=3
+input all=[10, 20, 30] calls=5
+output write=[1, 2, 3] calls=3

@@ -26,6 +26,60 @@ pub(crate) fn resolve_wrapped_stream(vm: &Vm, this_id: u32) -> (u32, Option<u32>
     (stream_id, None)
 }
 
+
+// Guest override callbacks: a dex subclass of Writer, Reader,
+// InputStream or OutputStream that overrides the core method must
+// receive calls made through the base-class convenience methods,
+// exactly as the JDK default implementations dispatch virtually.
+// The native arm for the core signature itself never callbacks:
+// reaching it with that signature means a super call, and the
+// override was already bypassed deliberately.
+fn dex_override(vm: &Vm, id: u32, name: &str, sig: &str) -> bool {
+    let class_name = match vm.heap.get(id) {
+        Some(DalvikObject::Instance { class_name, .. }) => *class_name,
+        _ => return false,
+    };
+    let desc = if class_name.starts_with('L') {
+        class_name.to_string()
+    } else {
+        format!("L{};", class_name)
+    };
+    if !vm.dex_files.iter().any(|dex| dex.find_class(&desc).is_some()) {
+        return false;
+    }
+    vm.find_method(&desc, name, Some(sig)).is_some()
+}
+
+fn writer_override_write(vm: &mut Vm, id: u32, text: &str) -> Result<(), String> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let len = units.len() as u32;
+    let arr_id = vm.heap.alloc(DalvikObject::Array {
+        element_type: crate::vm::intern_class_name("C"),
+        data: ArrayData::Char(units),
+    });
+    crate::interp::invoke_instance_method_sig(vm, id, "write", &[arr_id, 0, len], Some("([CII)V"))?;
+    Ok(())
+}
+
+fn reader_override_read(vm: &mut Vm, id: u32, dst_id: u32, off: usize, len: usize) -> Result<i32, String> {
+    if len == 0 {
+        return Ok(0);
+    }
+    let result = crate::interp::invoke_instance_method_sig(
+        vm,
+        id,
+        "read",
+        &[dst_id, off as u32, len as u32],
+        Some("([CII)I"),
+    )?;
+    Ok(result as u32 as i32)
+}
+
+fn input_override_read_byte(vm: &mut Vm, id: u32) -> Result<i32, String> {
+    let result = crate::interp::invoke_instance_method_sig(vm, id, "read", &[], Some("()I"))?;
+    Ok(result as u32 as i32)
+}
+
 fn stream_closed(vm: &Vm, id: u32) -> bool {
     match vm.heap.get(id) {
         Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_CLOSED).copied().unwrap_or(0) != 0,
@@ -1618,6 +1672,42 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 }
             }
 
+            if ctx.args.len() > 1 && dex_override(ctx.vm, this_id, "read", "()I") {
+                let dst_id = ctx.arg(1);
+                let dst_total = match ctx.vm.heap.get(dst_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                };
+                let (off, len) = if ctx.args.len() >= 4 {
+                    match check_stream_range(ctx.arg(2), ctx.arg(3), dst_total) {
+                        Ok(v) => v,
+                        Err(e) => return Some(Err(e)),
+                    }
+                } else {
+                    (0, dst_total)
+                };
+                if len == 0 {
+                    return Some(Ok(Some(0)));
+                }
+                let mut count = 0usize;
+                while count < len {
+                    match input_override_read_byte(ctx.vm, this_id) {
+                        Ok(b) if b >= 0 => {
+                            if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = ctx.vm.heap.get_mut(dst_id) {
+                                dst[off + count] = b as i8;
+                            }
+                            count += 1;
+                        }
+                        Ok(_) => break,
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+                if count == 0 {
+                    return Some(Ok(Some(0xffffffff)));
+                }
+                return Some(Ok(Some(count as u64)));
+            }
+
             let mut slow = false;
             let mut cur = this_id;
             for _ in 0..64 {
@@ -1721,6 +1811,42 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
         (c, "readAllBytes") if c.ends_with("InputStream") => {
             let this_id = ctx.this();
+            if dex_override(ctx.vm, this_id, "read", "()I") {
+                // JDK readAllBytes reads in chunks through
+                // read(byte[], int, int), whose default loops the
+                // single-byte read; a partial chunk is followed by
+                // one more read that observes EOF.
+                let mut bytes: Vec<i8> = Vec::new();
+                loop {
+                    let mut chunk_count = 0usize;
+                    let mut hit_eof = false;
+                    while chunk_count < 8192 {
+                        match input_override_read_byte(ctx.vm, this_id) {
+                            Ok(b) if b >= 0 => {
+                                bytes.push(b as i8);
+                                chunk_count += 1;
+                            }
+                            Ok(_) => {
+                                hit_eof = true;
+                                break;
+                            }
+                            Err(e) => return Some(Err(e)),
+                        }
+                    }
+                    if hit_eof {
+                        if chunk_count > 0 {
+                            match input_override_read_byte(ctx.vm, this_id) {
+                                Ok(b) if b >= 0 => bytes.push(b as i8),
+                                Ok(_) => {}
+                                Err(e) => return Some(Err(e)),
+                            }
+                        }
+                        break;
+                    }
+                }
+                let id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("B"), data: ArrayData::Byte(bytes) });
+                return Some(Ok(Some(id as u64)));
+            }
             if is_unsupported_stream_class(c) || is_unsupported_stream_class(&clean_class_name(ctx.vm, this_id)) {
                 return Some(Err(unsupported_stream_error(c)));
             }
@@ -2003,6 +2129,24 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 Ok(arg) => arg,
                 Err(e) => return Some(Err(e)),
             };
+
+            if ctx.sig != Some("(I)V") && dex_override(ctx.vm, this_id, "write", "(I)V") {
+                let bytes: Vec<u8> = match arg {
+                    ByteArg::One(b) => vec![b],
+                    ByteArg::Array { id, off, len } => match ctx.vm.heap.get(id) {
+                        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+                            b[off..off + len].iter().map(|&x| x as u8).collect()
+                        }
+                        _ => Vec::new(),
+                    },
+                };
+                for byte in bytes {
+                    if let Err(e) = crate::interp::invoke_instance_method_sig(ctx.vm, this_id, "write", &[byte as u32], Some("(I)V")) {
+                        return Some(Err(e));
+                    }
+                }
+                return Some(Ok(None));
+            }
 
             if c == "java/io/ByteArrayOutputStream" {
                 let has_buf = matches!(ctx.vm.heap.get(this_id), Some(DalvikObject::Instance { fields, .. }) if fields.contains_key(crate::vm::FIELD_BUF));
@@ -2769,6 +2913,9 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 Err(e) => return Some(Err(e)),
             };
 
+            if ctx.sig != Some("([CII)V") && dex_override(ctx.vm, this_id, "write", "([CII)V") {
+                return Some(writer_override_write(ctx.vm, this_id, &text).map(|_| None));
+            }
             Some(deliver_text(ctx.vm, this_id, &text).map(|_| None))
         }
 
@@ -2784,6 +2931,12 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 Err(e) => return Some(Err(e)),
             };
 
+            if dex_override(ctx.vm, this_id, "write", "([CII)V") {
+                return match writer_override_write(ctx.vm, this_id, &text) {
+                    Ok(()) => Some(Ok(Some(this_id as u64))),
+                    Err(e) => Some(Err(e)),
+                };
+            }
             match deliver_text(ctx.vm, this_id, &text) {
                 Ok(()) => Some(Ok(Some(this_id as u64))),
                 Err(_) if clean_class_name(ctx.vm, this_id) == "java/io/PrintWriter" => {
@@ -2998,9 +3151,110 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(Ok(Some(1)))
         }
 
+        ("java/io/Reader", "transferTo") => {
+            let this_id = ctx.this();
+            let writer_id = ctx.arg(1);
+            if writer_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let buf_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("C"),
+                data: ArrayData::Char(vec![0; 8192]),
+            });
+            let mut total = 0u64;
+            loop {
+                let read_result = if dex_override(ctx.vm, this_id, "read", "([CII)I") {
+                    reader_override_read(ctx.vm, this_id, buf_id, 0, 8192)
+                } else {
+                    match crate::interp::invoke_instance_method_sig(ctx.vm, this_id, "read", &[buf_id, 0, 8192], Some("([CII)I")) {
+                        Ok(value) => Ok(value as u32 as i32),
+                        Err(e) => Err(e),
+                    }
+                };
+                let count = match read_result {
+                    Ok(count) => count,
+                    Err(e) => return Some(Err(e)),
+                };
+                if count < 0 {
+                    break;
+                }
+                if count == 0 {
+                    break;
+                }
+                if let Err(e) = crate::interp::invoke_instance_method_sig(ctx.vm, writer_id, "write", &[buf_id, 0, count as u32], Some("([CII)V")) {
+                    return Some(Err(e));
+                }
+                total += count as u64;
+            }
+            Some(Ok(Some(total)))
+        }
+
         ("java/io/Reader", "read") => {
             let this_id = ctx.this();
             let clean = clean_class_name(ctx.vm, this_id);
+            if ctx.sig != Some("([CII)I") && dex_override(ctx.vm, this_id, "read", "([CII)I") {
+                if ctx.args.len() == 1 {
+                    let buf_id = ctx.vm.heap.alloc(DalvikObject::Array {
+                        element_type: crate::vm::intern_class_name("C"),
+                        data: ArrayData::Char(vec![0; 1]),
+                    });
+                    return match reader_override_read(ctx.vm, this_id, buf_id, 0, 1) {
+                        Ok(count) if count > 0 => {
+                            let ch = match ctx.vm.heap.get(buf_id) {
+                                Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => c[0] as u64,
+                                _ => 0,
+                            };
+                            Some(Ok(Some(ch)))
+                        }
+                        Ok(_) => Some(Ok(Some(0xffffffff))),
+                        Err(e) => Some(Err(e)),
+                    };
+                }
+                if ctx.sig.map_or(false, |sig| sig.contains("CharBuffer")) {
+                    let buffer_id = ctx.arg(1);
+                    let (hb, offset, pos, lim) = match ctx.vm.heap.get(buffer_id) {
+                        Some(DalvikObject::Instance { fields, .. }) => (
+                            fields.get("hb").copied().or_else(|| fields.get(crate::vm::FIELD_ARRAY).copied()).unwrap_or(0),
+                            fields.get(crate::vm::FIELD_OFFSET).copied().or_else(|| fields.get("offset").copied()).unwrap_or(0),
+                            fields.get(crate::vm::FIELD_POSITION).copied().or_else(|| fields.get("position").copied()).unwrap_or(0),
+                            fields.get(crate::vm::FIELD_LIMIT).copied().or_else(|| fields.get("limit").copied()).unwrap_or(0),
+                        ),
+                        _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                    };
+                    if lim <= pos {
+                        return Some(Ok(Some(0)));
+                    }
+                    return match reader_override_read(ctx.vm, this_id, hb, (offset + pos) as usize, (lim - pos) as usize) {
+                        Ok(count) => {
+                            if count > 0 {
+                                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(buffer_id) {
+                                    fields.insert("position".to_string(), pos + count as u32);
+                                    fields.insert(crate::vm::FIELD_POSITION.to_string(), pos + count as u32);
+                                }
+                            }
+                            Some(Ok(Some(count as u32 as u64)))
+                        }
+                        Err(e) => Some(Err(e)),
+                    };
+                }
+                let dst_id = ctx.arg(1);
+                let total = match ctx.vm.heap.get(dst_id) {
+                    Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => c.len(),
+                    _ => return Some(Err("java.lang.NullPointerException".to_string())),
+                };
+                let (off, len) = if ctx.args.len() >= 4 {
+                    match check_stream_range(ctx.arg(2), ctx.arg(3), total) {
+                        Ok(v) => v,
+                        Err(e) => return Some(Err(e)),
+                    }
+                } else {
+                    (0, total)
+                };
+                return match reader_override_read(ctx.vm, this_id, dst_id, off, len) {
+                    Ok(count) => Some(Ok(Some(count as u32 as u64))),
+                    Err(e) => Some(Err(e)),
+                };
+            }
             if clean == "java/io/BufferedReader" {
                 // Share the readLine text position so read and
                 // readLine interleave on one stream position.

@@ -139,6 +139,11 @@ fn security_provider_behavior() {
 }
 
 #[test]
+fn override_callback_behavior() {
+    check("OverrideCallbackBehavior");
+}
+
+#[test]
 fn regex_behavior() {
     check("RegexBehavior");
 }
