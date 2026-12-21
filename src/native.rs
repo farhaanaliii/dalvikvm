@@ -10,6 +10,7 @@ pub mod registry;
 pub mod security;
 pub mod text;
 pub mod util;
+pub mod xml;
 
 pub use common::objects_equal;
 pub use call::{NativeBodyFn, NativeCall, NativeIdentity, UNIMPLEMENTED};
