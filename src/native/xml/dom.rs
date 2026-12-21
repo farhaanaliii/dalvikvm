@@ -251,6 +251,7 @@ pub(crate) fn create_element(vm: &mut Vm, doc: u32, qname: &str) -> Result<u32, 
 }
 
 pub(crate) fn create_element_ns(vm: &mut Vm, doc: u32, namespace_uri: Option<&str>, qname: &str) -> Result<u32, String> {
+    let namespace_uri = namespace_uri.filter(|uri| !uri.is_empty());
     let (prefix, local) = check_qname(vm, namespace_uri, qname)?;
     let id = alloc_node(vm, "org/w3c/dom/Element", ELEMENT_NODE, qname, doc);
     set_string_field(vm, id, F_PREFIX, prefix.as_deref());
@@ -274,6 +275,7 @@ pub(crate) fn create_attribute(vm: &mut Vm, doc: u32, qname: &str) -> Result<u32
 }
 
 pub(crate) fn create_attribute_ns(vm: &mut Vm, doc: u32, namespace_uri: Option<&str>, qname: &str) -> Result<u32, String> {
+    let namespace_uri = namespace_uri.filter(|uri| !uri.is_empty());
     let (prefix, local) = check_qname(vm, namespace_uri, qname)?;
     let id = create_attribute(vm, doc, qname)?;
     set_string_field(vm, id, F_PREFIX, prefix.as_deref());
@@ -905,7 +907,7 @@ pub fn build_document(vm: &mut Vm, events: &[XmlEvent], options: &DomBuildOption
                 set_string_field(vm, doc, F_ENCODING, encoding.as_deref());
                 set_field(vm, doc, F_STANDALONE, u32::from(*standalone));
             }
-            XmlEvent::Doctype { name, public_id, system_id, internal_subset, element_decls: decls, entities, notations } => {
+            XmlEvent::Doctype { name, public_id, system_id, internal_subset, element_decls: decls, entities, notations, .. } => {
                 element_decls = decls.clone();
                 let doctype = new_document_type(vm, name, public_id.as_deref(), system_id.as_deref(), doc);
                 set_string_field(vm, doctype, F_SUBSET, internal_subset.as_deref());
@@ -1086,6 +1088,7 @@ fn find_attribute(vm: &Vm, element: u32, qname: &str) -> u32 {
 }
 
 fn find_attribute_ns(vm: &Vm, element: u32, namespace_uri: Option<&str>, local: &str) -> u32 {
+    let namespace_uri = namespace_uri.filter(|uri| !uri.is_empty());
     attributes(vm, element).into_iter()
         .find(|&attr| {
             string_field(vm, attr, F_LOCAL).as_deref() == Some(local)
@@ -2203,7 +2206,7 @@ fn invoke_document(ctx: &mut NativeCall, this: u32, method: &str) -> NativeResul
             set_string_field(vm, node, F_NAME, Some(&qname));
             set_string_field(vm, node, F_PREFIX, prefix.as_deref());
             set_string_field(vm, node, F_LOCAL, local.as_deref());
-            set_string_field(vm, node, F_NS, namespace.as_deref());
+            set_string_field(vm, node, F_NS, namespace.as_deref().filter(|uri| !uri.is_empty()));
             copy_user_data(vm, node, node, 4);
             ret_id(node)
         }

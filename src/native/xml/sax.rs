@@ -523,10 +523,15 @@ const KNOWN_FEATURES: &[&str] = &[
     "use-entity-resolver2",
     "use-locator2",
     "use-attributes2",
+    "disallow-doctype-decl",
+    "load-external-dtd",
 ];
 
 fn feature_key(name: &str) -> Option<String> {
-    let short = name.strip_prefix("http://xml.org/sax/features/").unwrap_or(name);
+    let short = name.strip_prefix("http://xml.org/sax/features/")
+        .or_else(|| name.strip_prefix("http://apache.org/xml/features/"))
+        .map(|rest| rest.strip_prefix("nonvalidating/").unwrap_or(rest))
+        .unwrap_or(name);
     if KNOWN_FEATURES.contains(&short) {
         Some(short.to_string())
     } else {
@@ -548,7 +553,7 @@ fn get_feature(vm: &Vm, owner: u32, name: &str) -> Option<bool> {
         return Some(field_u32(vm, owner, &format!("xmlFeature:{}", key)) != 0);
     }
 
-    Some(matches!(key.as_str(), "resolve-dtd-uris" | "string-interning"))
+    Some(matches!(key.as_str(), "resolve-dtd-uris" | "string-interning" | "external-general-entities" | "external-parameter-entities" | "load-external-dtd"))
 }
 
 fn set_feature(vm: &mut Vm, owner: u32, name: &str, value: bool) -> Result<(), String> {
@@ -937,6 +942,20 @@ fn run_sax_parse(vm: &mut Vm, owner: u32, source: &SourceData) -> Result<(), Str
     };
 
     let (events, error, _) = parse_source_partial(source, options);
+
+    if get_feature(vm, owner, "disallow-doctype-decl").unwrap_or(false) {
+        for event in &events {
+            if let XmlEvent::Doctype { line, column, .. } = event {
+                let doctype_error = XmlError {
+                    message: "DOCTYPE is disallowed when the feature \"http://apache.org/xml/features/disallow-doctype-decl\" set to true.".to_string(),
+                    line: *line,
+                    column: *column,
+                };
+                return Err(report_fatal(vm, run.error_handler, &doctype_error, source.public_id.as_deref(), source.system_id.as_deref()));
+            }
+        }
+    }
+
     dispatch_events(vm, &run, &events, options)?;
 
     match error {
@@ -948,6 +967,14 @@ fn run_sax_parse(vm: &mut Vm, owner: u32, source: &SourceData) -> Result<(), Str
 fn copy_config(vm: &mut Vm, from: u32, to: u32) {
     for field in [F_NS_AWARE, F_VALIDATING, F_IGNORING_COMMENTS, F_IGNORING_WS, F_EXPAND_ENTITIES, F_COALESCING, F_XINCLUDE] {
         set_field(vm, to, field, field_u32(vm, from, field));
+    }
+
+    for feature in KNOWN_FEATURES {
+        for prefix in ["xmlFeatureSet:", "xmlFeature:"] {
+            let field = format!("{}{}", prefix, feature);
+            let value = field_u32(vm, from, &field);
+            set_field(vm, to, &field, value);
+        }
     }
 }
 
@@ -1212,7 +1239,7 @@ pub(crate) fn invoke(ctx: &mut NativeCall) -> NativeResult {
             Some(Ok(None))
         }
         ("javax/xml/parsers/FactoryConfigurationError", "getException") => ret_id(field_u32(vm, this, F_EXCEPTION)),
-        ("org/xml/sax/helpers/DefaultHandler", _) | ("org/xml/sax/helpers/DefaultHandler2", _) => {
+        ("org/xml/sax/helpers/DefaultHandler", _) | ("org/xml/sax/helpers/DefaultHandler2", _) | ("org/xml/sax/ext/DefaultHandler2", _) => {
             invoke_default_handler(ctx, this, &method, &args)
         }
         ("org/xml/sax/helpers/AttributesImpl", _) | ("org/xml/sax/helpers/Attributes2Impl", _)
@@ -1479,7 +1506,11 @@ fn init_exception(vm: &mut Vm, this: u32, args: &[u32], sig: Option<&str>) {
         }
         Some("(Ljava/lang/Exception;)V") | Some("(Ljava/lang/Throwable;)V") => {
             set_field(vm, this, F_EXCEPTION, arg(args, 1));
-            let message = string_field(vm, arg(args, 1), "detailMessage").unwrap_or_default();
+            let wrapped_class = class_of(vm, arg(args, 1)).replace('/', ".");
+            let message = match string_field(vm, arg(args, 1), "detailMessage") {
+                Some(text) => format!("{}: {}", wrapped_class, text),
+                None => wrapped_class,
+            };
             set_string_field(vm, this, "detailMessage", Some(&message));
         }
         Some("(Ljava/lang/String;Ljava/lang/Exception;)V") | Some("(Ljava/lang/String;Ljava/lang/Throwable;)V") => {

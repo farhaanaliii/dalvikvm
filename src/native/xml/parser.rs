@@ -75,7 +75,7 @@ pub struct XmlNotationDecl {
 #[derive(Debug, Clone)]
 pub enum XmlEvent {
     StartDocument { version: Option<String>, encoding: Option<String>, standalone: bool },
-    Doctype { name: String, public_id: Option<String>, system_id: Option<String>, internal_subset: Option<String>, element_decls: Vec<(String, String)>, entities: Vec<XmlEntityDecl>, notations: Vec<XmlNotationDecl> },
+    Doctype { name: String, public_id: Option<String>, system_id: Option<String>, internal_subset: Option<String>, element_decls: Vec<(String, String)>, entities: Vec<XmlEntityDecl>, notations: Vec<XmlNotationDecl>, line: i32, column: i32 },
     StartElement { qname: String, prefix: Option<String>, local_name: Option<String>, namespace_uri: Option<String>, attributes: Vec<XmlAttribute>, line: i32, column: i32 },
     EndElement { qname: String, prefix: Option<String>, local_name: Option<String>, namespace_uri: Option<String>, line: i32, column: i32 },
     Text { data: String, cdata: bool, line: i32, column: i32 },
@@ -727,6 +727,7 @@ impl Parser {
     }
 
     fn parse_doctype(&mut self) -> Result<String, XmlError> {
+        let (line, column) = (self.line, self.column + 9);
         self.expect("<!DOCTYPE")?;
         if !self.skip_whitespace() {
             return Err(self.error("expected whitespace after DOCTYPE"));
@@ -771,7 +772,7 @@ impl Parser {
             _ => XmlEntityDecl { name: entity_name.clone(), public_id: None, system_id: None, notation_name: None },
         }).collect();
         let notations = self.notations.clone();
-        self.events.push(XmlEvent::Doctype { name: name.clone(), public_id, system_id, internal_subset, element_decls, entities, notations });
+        self.events.push(XmlEvent::Doctype { name: name.clone(), public_id, system_id, internal_subset, element_decls, entities, notations, line, column });
 
         Ok(name)
     }

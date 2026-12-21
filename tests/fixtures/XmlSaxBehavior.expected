@@ -21,4 +21,17 @@ start root uri= local=root line=1 col=7 atts={}
 start child uri= local=child line=2 col=8 atts={}
 fatal handler line=2 col=10
 caught line=2 col=10
+sax message=sax-msg localized=sax-msg string=org.xml.sax.SAXException: sax-msg
+parse message=parse-msg string=org.xml.sax.SAXParseException; systemId: sys; lineNumber: 3; columnNumber: 4; parse-msg
+wrapped message=java.lang.Exception: inner string=org.xml.sax.SAXException: java.lang.Exception: inner
+java.lang.Exception: inner
+not recognized=org.xml.sax.SAXNotRecognizedException: nope
+config=javax.xml.parsers.ParserConfigurationException: cfg
+reader prefixes=true xmlns-uris=true
+xmlns attr uri=http://www.w3.org/2000/xmlns/ local=android q=xmlns:android
+prefix root atts=2
+feature defaults disallow=false loadExternalDtd=true externalGeneral=true
+feature set loadExternalDtd=false
+disallow fatal line=1 col=10
+disallow caught=DOCTYPE is disallowed when the feature "http://apache.org/xml/features/disallow-doctype-decl" set to true.
 attributes impl=1 a:label value index=0

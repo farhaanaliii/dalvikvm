@@ -18,4 +18,6 @@ doctype=root text=hello & bye default=auto specified=false
 entities=1
 ns items=1 all items=1 star=2
 non-ns local=null ns=null attrNS=[]
+empty ns element ns=null prefix=null local=manifest
+empty ns attr ns=null prefix=null local=package
 instanceof node=true element=true class=org.w3c.dom.Document

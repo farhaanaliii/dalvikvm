@@ -37,7 +37,74 @@ pub(crate) fn preset_exception(vm: &mut Vm, class_desc: &str, fields: &[(&str, u
     vm.caught_exception = Some(id);
 }
 
+const EXCEPTION_CLASSES: &[&str] = &[
+    "org/xml/sax/SAXException",
+    "org/xml/sax/SAXParseException",
+    "org/xml/sax/SAXNotRecognizedException",
+    "org/xml/sax/SAXNotSupportedException",
+    "javax/xml/parsers/ParserConfigurationException",
+    "javax/xml/parsers/FactoryConfigurationError",
+    "javax/xml/transform/TransformerException",
+    "javax/xml/transform/TransformerConfigurationException",
+    "org/w3c/dom/DOMException",
+];
+
+// Throwable message access for the XML exception classes. The dex
+// method reference names the XML subclass, so the java.lang body
+// never sees these calls; without this arm getMessage fell through
+// to the unimplemented null return and masked the real failure.
+fn invoke_exception_message(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    if !EXCEPTION_CLASSES.contains(&ctx.class_name()) {
+        return None;
+    }
+
+    let this = ctx.this();
+    let message = dom::string_field(ctx.vm, this, "detailMessage");
+
+    match ctx.method {
+        "getMessage" | "getLocalizedMessage" => {
+            let id = message.map(|text| ctx.vm.heap.alloc_string(&text)).unwrap_or(0);
+            Some(Ok(Some(id as u64)))
+        }
+        "toString" => {
+            let class = dom::class_of(ctx.vm, this).replace('/', ".");
+            let text = if class == "org.xml.sax.SAXParseException" {
+                let system = dom::string_field(ctx.vm, this, "xmlSystemId").unwrap_or_default();
+                let line = crate::native::common::field_u32(ctx.vm, this, "xmlLine") as i32;
+                let column = crate::native::common::field_u32(ctx.vm, this, "xmlColumn") as i32;
+                format!("{}; systemId: {}; lineNumber: {}; columnNumber: {}; {}", class, system, line, column, message.unwrap_or_default())
+            } else {
+                let base = match message {
+                    Some(text) => format!("{}: {}", class, text),
+                    None => class.clone(),
+                };
+
+                // SAXException.toString appends the wrapped exception
+                // on its own line when one is present.
+                let wrapped = crate::native::common::field_u32(ctx.vm, this, "xmlException");
+                if wrapped != 0 && class.starts_with("org.xml.sax.") {
+                    let wrapped_class = dom::class_of(ctx.vm, wrapped).replace('/', ".");
+                    let wrapped_text = match dom::string_field(ctx.vm, wrapped, "detailMessage") {
+                        Some(text) => format!("{}: {}", wrapped_class, text),
+                        None => wrapped_class,
+                    };
+                    format!("{}\n{}", base, wrapped_text)
+                } else {
+                    base
+                }
+            };
+            let id = ctx.vm.heap.alloc_string(&text);
+            Some(Ok(Some(id as u64)))
+        }
+        _ => None,
+    }
+}
+
 pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
+    if let Some(result) = invoke_exception_message(ctx) {
+        return Some(result);
+    }
+
     if ctx.class_name().starts_with("org/w3c/dom/") {
         return dom::invoke(ctx);
     }

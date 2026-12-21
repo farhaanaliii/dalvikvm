@@ -99,6 +99,61 @@ public class XmlSaxBehavior {
             System.out.println("caught line=" + e.getLineNumber() + " col=" + e.getColumnNumber());
         }
 
+        SAXException saxError = new SAXException("sax-msg");
+        System.out.println("sax message=" + saxError.getMessage() + " localized=" + saxError.getLocalizedMessage()
+            + " string=" + saxError.toString());
+        SAXParseException parseError = new SAXParseException("parse-msg", null, "sys", 3, 4);
+        System.out.println("parse message=" + parseError.getMessage() + " string=" + parseError.toString());
+        SAXException wrapped = new SAXException(new Exception("inner"));
+        System.out.println("wrapped message=" + wrapped.getMessage() + " string=" + wrapped.toString());
+        System.out.println("not recognized=" + new SAXNotRecognizedException("nope").toString());
+        System.out.println("config=" + new ParserConfigurationException("cfg").toString());
+
+        SAXParserFactory prefixFactory = SAXParserFactory.newInstance();
+        prefixFactory.setNamespaceAware(true);
+        prefixFactory.setFeature("http://xml.org/sax/features/namespace-prefixes", true);
+        prefixFactory.setFeature("http://xml.org/sax/features/xmlns-uris", true);
+        XMLReader prefixReader = prefixFactory.newSAXParser().getXMLReader();
+        System.out.println("reader prefixes=" + prefixReader.getFeature("http://xml.org/sax/features/namespace-prefixes")
+            + " xmlns-uris=" + prefixReader.getFeature("http://xml.org/sax/features/xmlns-uris"));
+        final int[] rootAtts = new int[1];
+        prefixReader.setContentHandler(new DefaultHandler() {
+            public void startElement(String uri, String local, String qName, Attributes atts) {
+                if (qName.equals("manifest")) {
+                    rootAtts[0] = atts.getLength();
+                    System.out.println("xmlns attr uri=" + atts.getURI(0) + " local=" + atts.getLocalName(0)
+                        + " q=" + atts.getQName(0));
+                }
+            }
+        });
+        prefixReader.parse(new InputSource(new StringReader(xml)));
+        System.out.println("prefix root atts=" + rootAtts[0]);
+
+        XMLReader secureReader = SAXParserFactory.newInstance().newSAXParser().getXMLReader();
+        System.out.println("feature defaults disallow="
+            + secureReader.getFeature("http://apache.org/xml/features/disallow-doctype-decl")
+            + " loadExternalDtd=" + secureReader.getFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd")
+            + " externalGeneral=" + secureReader.getFeature("http://xml.org/sax/features/external-general-entities"));
+        secureReader.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
+        secureReader.setFeature("http://xml.org/sax/features/external-general-entities", false);
+        secureReader.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+        System.out.println("feature set loadExternalDtd="
+            + secureReader.getFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd"));
+        secureReader.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        secureReader.setContentHandler(new DefaultHandler());
+        secureReader.setErrorHandler(new DefaultHandler() {
+            public void fatalError(SAXParseException e) {
+                System.out.println("disallow fatal line=" + e.getLineNumber() + " col=" + e.getColumnNumber());
+            }
+        });
+        try {
+            secureReader.parse(new InputSource(new StringReader(
+                "<!DOCTYPE root [<!ENTITY x \"y\">]><root>&x;</root>")));
+            System.out.println("doctype accepted");
+        } catch (SAXParseException e) {
+            System.out.println("disallow caught=" + e.getMessage());
+        }
+
         AttributesImpl atts = new AttributesImpl();
         atts.addAttribute("urn:a", "label", "a:label", "CDATA", "value");
         System.out.println("attributes impl=" + atts.getLength() + " " + atts.getQName(0)

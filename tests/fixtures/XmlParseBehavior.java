@@ -70,6 +70,14 @@ public class XmlParseBehavior {
         System.out.println("non-ns local=" + root4.getLocalName() + " ns=" + root4.getNamespaceURI()
             + " attrNS=[" + root4.getAttributeNS("http://schemas.android.com/apk/res/android", "minSdkVersion") + "]");
 
+        Document empty = DocumentBuilderFactory.newInstance().newDocumentBuilder().newDocument();
+        Element emptyNs = empty.createElementNS("", "manifest");
+        System.out.println("empty ns element ns=" + emptyNs.getNamespaceURI() + " prefix=" + emptyNs.getPrefix()
+            + " local=" + emptyNs.getLocalName());
+        Attr emptyAttr = empty.createAttributeNS("", "package");
+        System.out.println("empty ns attr ns=" + emptyAttr.getNamespaceURI() + " prefix=" + emptyAttr.getPrefix()
+            + " local=" + emptyAttr.getLocalName());
+
         System.out.println("instanceof node=" + (root instanceof Node) + " element=" + (root instanceof Element)
             + " class=" + Class.forName("org.w3c.dom.Document").getName());
     }
