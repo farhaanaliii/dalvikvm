@@ -126,7 +126,7 @@ fn zip_set_field(ctx: &mut NativeCall, id: u32, name: &str, value: u32) {
     }
 }
 
-fn zip_entries_mut<'a>(ctx: &'a mut NativeCall, stream_id: u32) -> Option<&'a mut Vec<(String, Vec<u8>, i32, i64, Option<String>)>> {
+fn zip_entries_mut(ctx: &mut NativeCall, stream_id: u32) -> Option<&mut Vec<(String, Vec<u8>, i32, i64, Option<String>)>> {
     let archive_id = zip_field(ctx, stream_id, "zipArchive");
     match ctx.vm.heap.get_mut(archive_id) {
         Some(DalvikObject::Native(NativeResource::ZipArchive(entries))) => Some(entries),
