@@ -1010,6 +1010,21 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         ("java/lang/StringBuilder", "append") | ("java/lang/StringBuffer", "append") => {
             let this_id = ctx.arg(0);
             let rest_args = if ctx.args.len() > 1 { ctx.rest_args(1) } else { &[] };
+            if ctx.sig_is(&["(Ljava/lang/CharSequence;)Ljava/lang/StringBuilder;", "(Ljava/lang/CharSequence;)Ljava/lang/StringBuffer;", "(Ljava/lang/Object;)Ljava/lang/StringBuilder;", "(Ljava/lang/Object;)Ljava/lang/StringBuffer;"]) {
+                let obj_id = rest_args.first().copied().unwrap_or(0);
+                let value_id = builder_value_id(ctx.vm, this_id);
+                if value_id != 0 && obj_id != 0 && ctx.vm.heap.get_string(obj_id).is_some() && ctx.vm.heap.append_to_string(value_id, obj_id) {
+                    return Some(ctx.ok_val(this_id as u64));
+                }
+
+                let obj_value_id = match ctx.vm.heap.get(obj_id) {
+                    Some(DalvikObject::Instance { class_name, fields }) if matches!(clean_class_name(class_name), "java/lang/StringBuilder" | "java/lang/StringBuffer") => fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0),
+                    _ => 0,
+                };
+                if value_id != 0 && obj_value_id != 0 && ctx.vm.heap.append_to_string(value_id, obj_value_id) {
+                    return Some(ctx.ok_val(this_id as u64));
+                }
+            }
 
             let append_str = if ctx.sig_is(&["([C)Ljava/lang/StringBuilder;", "([C)Ljava/lang/StringBuffer;"]) {
                 let arr_id = rest_args.first().copied().unwrap_or(0);
@@ -1043,19 +1058,8 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 format_arg(ctx.vm, ctx.shorty, rest_args)
             };
 
-            let value_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            let mut done = false;
-            if value_id != 0 {
-                if let Some(DalvikObject::String(s)) = ctx.vm.heap.get_mut(value_id) {
-                    s.push_str(&append_str);
-                    done = true;
-                }
-            }
-
+            let value_id = builder_value_id(ctx.vm, this_id);
+            let done = value_id != 0 && ctx.vm.heap.append_str_to_string(value_id, &append_str);
             if !done {
                 set_builder_string(ctx, this_id, &append_str);
             }
@@ -1101,7 +1105,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/StringBuilder", crate::vm::METHOD_IS_EMPTY) | ("java/lang/StringBuffer", crate::vm::METHOD_IS_EMPTY) => {
             let this_id = ctx.arg(0);
-            let empty = builder_units(ctx, this_id).is_empty();
+            let value_id = builder_value_id(ctx.vm, this_id);
+            let empty = match ctx.vm.heap.string_len_cached(value_id) {
+                Some(len) => len == 0,
+                None => builder_units(ctx, this_id).is_empty(),
+            };
 
             Some(ctx.ok_val(empty as u64))
         }
@@ -1158,9 +1166,22 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         ("java/lang/StringBuilder", "charAt") | ("java/lang/StringBuffer", "charAt") => {
             let this_id = ctx.arg(0);
             let index = ctx.arg(1) as i32;
-            let units = builder_units(ctx, this_id);
+            if index < 0 {
+                return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", index)));
+            }
 
-            if index < 0 || index as usize >= units.len() {
+            let value_id = builder_value_id(ctx.vm, this_id);
+            if let Some((len, true)) = ctx.vm.heap.string_len_ascii_cached(value_id) {
+                if index as u32 >= len {
+                    return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", index)));
+                }
+
+                let src = ctx.vm.heap.get_string(value_id).unwrap_or("");
+                return Some(ctx.ok_val(src.as_bytes()[index as usize] as u64));
+            }
+
+            let units = builder_units(ctx, this_id);
+            if index as usize >= units.len() {
                 return Some(Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", index)));
             }
 
