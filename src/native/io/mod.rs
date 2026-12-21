@@ -373,7 +373,36 @@ fn skip_stream(vm: &mut Vm, id: u32, n: i64) -> Result<u64, String> {
 // Throwing write path shared by streams and writers. PrintStream and
 // PrintWriter callers catch the error and set their trouble flag
 // instead, matching the JDK split.
+#[derive(Clone, Copy)]
+enum WriteSource<'a> {
+    Bytes(&'a [u8]),
+    Array { id: u32, off: usize, len: usize },
+}
+
+impl WriteSource<'_> {
+    fn len(&self) -> usize {
+        match self {
+            WriteSource::Bytes(bytes) => bytes.len(),
+            WriteSource::Array { len, .. } => *len,
+        }
+    }
+
+    fn materialize(&self, vm: &Vm) -> Vec<u8> {
+        match self {
+            WriteSource::Bytes(bytes) => bytes.to_vec(),
+            WriteSource::Array { id, off, len } => match vm.heap.get(*id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b[*off..*off + *len].iter().map(|&x| x as u8).collect(),
+                _ => Vec::new(),
+            },
+        }
+    }
+}
+
 pub(crate) fn write_stream_bytes(vm: &mut Vm, id: u32, bytes: &[u8]) -> Result<(), String> {
+    write_stream_source(vm, id, WriteSource::Bytes(bytes))
+}
+
+fn write_stream_source(vm: &mut Vm, id: u32, source: WriteSource) -> Result<(), String> {
     if id == 0 {
         return Err("java.lang.NullPointerException".to_string());
     }
@@ -411,8 +440,13 @@ pub(crate) fn write_stream_bytes(vm: &mut Vm, id: u32, bytes: &[u8]) -> Result<(
 
         match action {
             (0, handle) => {
-                let arr_id = vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("B"), data: ArrayData::Byte(bytes.iter().map(|&b| b as i8).collect()) });
-                let args = vec![0, arr_id, 0, bytes.len() as u32];
+                let args = match source {
+                    WriteSource::Array { id: arr_id, off, len } => vec![0, arr_id, off as u32, len as u32],
+                    WriteSource::Bytes(bytes) => {
+                        let arr_id = vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("B"), data: ArrayData::Byte(bytes.iter().map(|&b| b as i8).collect()) });
+                        vec![0, arr_id, 0, bytes.len() as u32]
+                    }
+                };
                 crate::native::net::write_socket_stream(vm, handle, &args)?;
 
                 return Ok(());
@@ -425,14 +459,37 @@ pub(crate) fn write_stream_bytes(vm: &mut Vm, id: u32, bytes: &[u8]) -> Result<(
                 };
 
                 let mut new_len = 0;
-                if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = vm.heap.get_mut(buf_id) {
-                    dst.truncate(count.min(dst.len()));
-                    dst.extend(bytes.iter().map(|&b| b as i8));
-                    new_len = dst.len() as u32;
+                match source {
+                    WriteSource::Array { id: src_id, off, len } if src_id != buf_id => {
+                        let base = match vm.heap.get_mut(buf_id) {
+                            Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) => {
+                                let base = count.min(dst.len());
+                                dst.truncate(base);
+                                dst.resize(base + len, 0);
+                                Some(base)
+                            }
+                            _ => None,
+                        };
+
+                        if let Some(base) = base {
+                            vm.heap.copy_byte_range(src_id, off, buf_id, base, len);
+                            new_len = (base + len) as u32;
+                        }
+                    }
+                    _ => {
+                        let bytes = source.materialize(vm);
+                        if let Some(DalvikObject::Array { data: ArrayData::Byte(dst), .. }) = vm.heap.get_mut(buf_id) {
+                            dst.truncate(count.min(dst.len()));
+                            // SAFETY: i8 and u8 have the same size, alignment, and valid bit patterns; the cast only reinterprets the source bytes for the copy.
+                            let signed: &[i8] = unsafe { std::slice::from_raw_parts(bytes.as_ptr() as *const i8, bytes.len()) };
+                            dst.extend_from_slice(signed);
+                            new_len = dst.len() as u32;
+                        }
+                    }
                 }
 
                 if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(cur) {
-                    fields.insert(crate::vm::FIELD_COUNT.to_string(), new_len);
+                    set_field_u32(fields, crate::vm::FIELD_COUNT, new_len);
                 }
 
                 return Ok(());
@@ -442,8 +499,9 @@ pub(crate) fn write_stream_bytes(vm: &mut Vm, id: u32, bytes: &[u8]) -> Result<(
                 let path = get_file_path(vm, cur).unwrap_or_default();
                 use std::io::Write;
 
+                let bytes = source.materialize(vm);
                 let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| format!("java.io.IOException: {}: {}", path, e))?;
-                f.write_all(bytes).map_err(|e| format!("java.io.IOException: {}: {}", path, e))?;
+                f.write_all(&bytes).map_err(|e| format!("java.io.IOException: {}: {}", path, e))?;
 
                 return Ok(());
             }
@@ -451,12 +509,13 @@ pub(crate) fn write_stream_bytes(vm: &mut Vm, id: u32, bytes: &[u8]) -> Result<(
             (4, is_err) => {
                 use std::io::Write;
 
+                let bytes = source.materialize(vm);
                 if let Some(buf) = &mut vm.stdout_buffer {
-                    buf.push_str(&String::from_utf8_lossy(bytes));
+                    buf.push_str(&String::from_utf8_lossy(&bytes));
                 } else if is_err == 1 {
-                    std::io::stderr().write_all(bytes).and_then(|_| std::io::stderr().flush()).map_err(|e| format!("java.io.IOException: {}", e))?;
+                    std::io::stderr().write_all(&bytes).and_then(|_| std::io::stderr().flush()).map_err(|e| format!("java.io.IOException: {}", e))?;
                 } else {
-                    std::io::stdout().write_all(bytes).and_then(|_| std::io::stdout().flush()).map_err(|e| format!("java.io.IOException: {}", e))?;
+                    std::io::stdout().write_all(&bytes).and_then(|_| std::io::stdout().flush()).map_err(|e| format!("java.io.IOException: {}", e))?;
                 }
 
                 return Ok(());
@@ -464,7 +523,7 @@ pub(crate) fn write_stream_bytes(vm: &mut Vm, id: u32, bytes: &[u8]) -> Result<(
 
             (3, next) => {
                 if next == 0 {
-                    if bytes.is_empty() && !matches!(clean, "java/io/FilterOutputStream" | "java/io/BufferedOutputStream" | "java/io/DataOutputStream") {
+                    if source.len() == 0 && !matches!(clean, "java/io/FilterOutputStream" | "java/io/BufferedOutputStream" | "java/io/DataOutputStream") {
                         return Ok(());
                     }
 
@@ -812,6 +871,47 @@ pub(crate) fn parse_byte_arg(ctx: &NativeCall) -> Result<Vec<u8>, String> {
     Err("java.lang.UnsupportedOperationException".to_string())
 }
 
+enum ByteArg {
+    One(u8),
+    Array { id: u32, off: usize, len: usize },
+}
+
+fn parse_byte_arg_source(ctx: &NativeCall) -> Result<ByteArg, String> {
+    if ctx.args.len() >= 4 {
+        let arr_id = ctx.arg(1);
+        let total = match ctx.vm.heap.get(arr_id) {
+            Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+            _ => return Err("java.lang.NullPointerException".to_string()),
+        };
+
+        let (off, len) = check_stream_range(ctx.arg(2), ctx.arg(3), total)?;
+        return Ok(ByteArg::Array { id: arr_id, off, len });
+    }
+
+    if ctx.args.len() == 2 {
+        let arr_id = ctx.arg(1);
+        let wants_array = ctx.sig.map(|s| s.contains("[B")).unwrap_or(false) || ctx.shorty.contains("[B") || ctx.shorty.contains('L');
+        let wants_int = ctx.sig == Some("(I)V") || ctx.shorty == "VI" || ctx.shorty == "II";
+        if wants_array || (!wants_int && matches!(ctx.vm.heap.get(arr_id), Some(DalvikObject::Array { data: ArrayData::Byte(_), .. }))) {
+            return match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => Ok(ByteArg::Array { id: arr_id, off: 0, len: b.len() }),
+                _ => Err("java.lang.NullPointerException".to_string()),
+            };
+        }
+
+        return Ok(ByteArg::One(arr_id as u8));
+    }
+
+    Err("java.lang.UnsupportedOperationException".to_string())
+}
+
+fn write_stream_byte_arg(vm: &mut Vm, id: u32, arg: ByteArg) -> Result<(), String> {
+    match arg {
+        ByteArg::One(byte) => write_stream_bytes(vm, id, &[byte]),
+        ByteArg::Array { id: arr_id, off, len } => write_stream_source(vm, id, WriteSource::Array { id: arr_id, off, len }),
+    }
+}
+
 fn writer_text(ctx: &NativeCall) -> Result<String, String> {
     match ctx.sig {
         Some("(I)V") => return Ok(char::from_u32(ctx.arg(1)).map(|c| c.to_string()).unwrap_or_default()),
@@ -918,6 +1018,17 @@ fn set_trouble(ctx: &mut NativeCall, this_id: u32) {
 }
 
 fn dos_write(ctx: &mut NativeCall, bytes: &[u8]) -> Result<(), String> {
+    dos_write_source(ctx, WriteSource::Bytes(bytes))
+}
+
+fn dos_write_byte_arg(ctx: &mut NativeCall, arg: ByteArg) -> Result<(), String> {
+    match arg {
+        ByteArg::One(byte) => dos_write(ctx, &[byte]),
+        ByteArg::Array { id, off, len } => dos_write_source(ctx, WriteSource::Array { id, off, len }),
+    }
+}
+
+fn dos_write_source(ctx: &mut NativeCall, source: WriteSource) -> Result<(), String> {
     let this_id = ctx.this();
     check_node_open(ctx.vm, this_id)?;
     let out_id = match ctx.vm.heap.get(this_id) {
@@ -925,11 +1036,11 @@ fn dos_write(ctx: &mut NativeCall, bytes: &[u8]) -> Result<(), String> {
         _ => 0,
     };
 
-    write_stream_bytes(ctx.vm, out_id, bytes)?;
+    write_stream_source(ctx.vm, out_id, source)?;
 
     if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
         let size = fields.get("size").copied().unwrap_or(0);
-        fields.insert("size".to_string(), size + bytes.len() as u32);
+        set_field_u32(fields, "size", size + source.len() as u32);
     }
 
     Ok(())
@@ -1801,12 +1912,12 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         }
 
         ("java/io/DataOutputStream", "write") => {
-            let bytes = match parse_byte_arg(ctx) {
-                Ok(b) => b,
+            let arg = match parse_byte_arg_source(ctx) {
+                Ok(arg) => arg,
                 Err(e) => return Some(Err(e)),
             };
 
-            Some(dos_write(ctx, &bytes).map(|_| None))
+            Some(dos_write_byte_arg(ctx, arg).map(|_| None))
         }
 
         ("java/io/DataOutputStream", "writeInt") => Some(dos_write(ctx, &(ctx.arg(1) as i32).to_be_bytes()).map(|_| None)),
@@ -1868,12 +1979,12 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
         ("java/io/PrintStream", "write") => {
             let this_id = ctx.this();
-            let bytes = match parse_byte_arg(ctx) {
-                Ok(b) => b,
+            let arg = match parse_byte_arg_source(ctx) {
+                Ok(arg) => arg,
                 Err(e) => return Some(Err(e)),
             };
 
-            if write_stream_bytes(ctx.vm, this_id, &bytes).is_err() {
+            if write_stream_byte_arg(ctx.vm, this_id, arg).is_err() {
                 set_trouble(ctx, this_id);
             }
 
@@ -1882,8 +1993,8 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
         (c, "write") if c.ends_with("OutputStream") => {
             let this_id = ctx.this();
-            let bytes = match parse_byte_arg(ctx) {
-                Ok(b) => b,
+            let arg = match parse_byte_arg_source(ctx) {
+                Ok(arg) => arg,
                 Err(e) => return Some(Err(e)),
             };
 
@@ -1898,7 +2009,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 }
             }
 
-            Some(write_stream_bytes(ctx.vm, this_id, &bytes).map(|_| None))
+            Some(write_stream_byte_arg(ctx.vm, this_id, arg).map(|_| None))
         }
 
         (c, "flush") if c.ends_with("OutputStream") || c.ends_with("Writer") => {
