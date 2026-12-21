@@ -7,7 +7,7 @@ pub mod parser;
 pub mod sax;
 pub mod transform;
 
-pub use parser::{parse_xml_bytes, parse_xml_text, ParseOptions, XmlAttribute, XmlError, XmlEvent};
+pub use parser::{parse_xml_bytes, parse_xml_bytes_partial, parse_xml_text, parse_xml_text_partial, ParseOptions, XmlAttribute, XmlError, XmlEvent};
 
 use crate::native::call::NativeCall;
 use crate::native::common::set_field;

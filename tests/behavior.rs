@@ -362,3 +362,33 @@ fn manifest_attributes_behavior() {
 fn dex_collection_delegation_behavior() {
     check("DexCollectionDelegationBehavior");
 }
+
+#[test]
+fn xml_parse_behavior() {
+    check("XmlParseBehavior");
+}
+
+#[test]
+fn xml_mutation_behavior() {
+    check("XmlMutationBehavior");
+}
+
+#[test]
+fn xml_sax_behavior() {
+    check("XmlSaxBehavior");
+}
+
+#[test]
+fn xml_serialize_behavior() {
+    check("XmlSerializeBehavior");
+}
+
+#[test]
+fn xml_error_behavior() {
+    check("XmlErrorBehavior");
+}
+
+#[test]
+fn xml_factory_behavior() {
+    check("XmlFactoryBehavior");
+}

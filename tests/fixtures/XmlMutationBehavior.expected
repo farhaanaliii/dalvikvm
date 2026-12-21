@@ -1,0 +1,21 @@
+live before=2
+live after=3 order=first,third,second
+siblings=first/second parent=true
+after remove=2 parent=null
+replaced=second now=replacement
+label=First plain=First has=true
+attr identity=true value=Changed
+after remove attr has=false owner=null
+text kids=2 content=hello world
+normalized kids=1
+split=hello| world whole=hello world
+clone same=false kids=2 kid same=false equal=true
+wrong doc code=4
+imported owner=true parent=true
+second root code=3
+orphan remove code=8
+self append code=3
+bad name code=5
+by id=true
+set text=only text kids=1
+fragment kids=0 root kids=5 last=frag-b

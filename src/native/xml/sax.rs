@@ -10,7 +10,7 @@ use crate::native::common::{field_u32, get_file_path, set_field, string_arg};
 use crate::vm::{intern_class_name, ArrayData, DalvikObject, InstanceFields, Vm};
 
 use super::dom::{build_document, class_of, new_document, set_string_field, string_field};
-use super::parser::{decode_with_encoding, parse_xml_bytes, parse_xml_text, ParseOptions, XmlAttribute, XmlError, XmlEvent};
+use super::parser::{decode_with_encoding, parse_xml_bytes_partial, parse_xml_text, parse_xml_text_partial, ParseOptions, XmlAttribute, XmlError, XmlEvent};
 use super::{preset_exception, DomBuildOptions};
 
 const F_PUBLIC: &str = "xmlPublicId";
@@ -240,21 +240,34 @@ pub(crate) fn source_from_input_source(vm: &mut Vm, source: u32) -> Result<Sourc
     }
 }
 
-fn parse_source(source: &SourceData, options: ParseOptions) -> Result<(Vec<XmlEvent>, Option<String>), XmlError> {
+fn parse_source_partial(
+    source: &SourceData,
+    options: ParseOptions,
+) -> (Vec<XmlEvent>, Option<XmlError>, Option<String>) {
     if let Some(text) = &source.text {
-        return Ok((parse_xml_text(text, options)?, source.encoding.clone()));
+        let (events, error) = parse_xml_text_partial(text, options);
+        return (events, error, source.encoding.clone());
     }
 
     let bytes = source.bytes.as_deref().unwrap_or(&[]);
     if let Some(encoding) = &source.encoding {
-        let text = decode_with_encoding(bytes, encoding)?;
-        return Ok((parse_xml_text(&text, options)?, Some(encoding.clone())));
+        return match decode_with_encoding(bytes, encoding) {
+            Ok(text) => {
+                let (events, error) = parse_xml_text_partial(&text, options);
+                (events, error, Some(encoding.clone()))
+            }
+            Err(error) => (Vec::new(), Some(error), Some(encoding.clone())),
+        };
     }
 
-    parse_xml_bytes(bytes, options)
+    parse_xml_bytes_partial(bytes, options)
 }
 
 fn report_fatal(vm: &mut Vm, error_handler: u32, error: &XmlError, public_id: Option<&str>, system_id: Option<&str>) -> String {
+    if let Some(encoding) = error.message.strip_prefix("unsupported XML encoding ") {
+        return format!("java.io.UnsupportedEncodingException: {}", encoding.trim_matches('\''));
+    }
+
     let message = sax_parse_exception(vm, error, public_id, system_id);
     let exception_id = vm.caught_exception.unwrap_or(0);
 
@@ -601,16 +614,30 @@ fn resolve_external_entity(vm: &mut Vm, resolver: u32, public_id: Option<&str>, 
 
     let public = string_id(vm, public_id);
     let system = string_id(vm, system_id);
-    let result = invoke_instance_method_sig(
+    let name_id = string_id(vm, Some(name));
+
+    // EntityResolver2 resolvers get the four-argument call, like
+    // the JDK; plain EntityResolver implementations only have the
+    // two-argument method.
+    let result = match invoke_instance_method_sig(
         vm,
         resolver,
         "resolveEntity",
-        &[public, system],
-        Some("(Ljava/lang/String;Ljava/lang/String;)Lorg/xml/sax/InputSource;"),
-    )? as u32;
+        &[name_id, public, 0, system],
+        Some("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lorg/xml/sax/InputSource;"),
+    ) {
+        Ok(result) => result as u32,
+        Err(error) if error.contains("NoSuchMethodError") => invoke_instance_method_sig(
+            vm,
+            resolver,
+            "resolveEntity",
+            &[public, system],
+            Some("(Ljava/lang/String;Ljava/lang/String;)Lorg/xml/sax/InputSource;"),
+        )? as u32,
+        Err(error) => return Err(error),
+    };
 
     if result == 0 {
-        let _ = name;
         return Ok(None);
     }
 
@@ -909,9 +936,12 @@ fn run_sax_parse(vm: &mut Vm, owner: u32, source: &SourceData) -> Result<(), Str
         system_id: source.system_id.clone(),
     };
 
-    match parse_source(source, options) {
-        Ok((events, _)) => dispatch_events(vm, &run, &events, options),
-        Err(error) => Err(report_fatal(vm, run.error_handler, &error, source.public_id.as_deref(), source.system_id.as_deref())),
+    let (events, error, _) = parse_source_partial(source, options);
+    dispatch_events(vm, &run, &events, options)?;
+
+    match error {
+        Some(error) => Err(report_fatal(vm, run.error_handler, &error, source.public_id.as_deref(), source.system_id.as_deref())),
+        None => Ok(()),
     }
 }
 
@@ -1093,8 +1123,9 @@ pub(crate) fn invoke(ctx: &mut NativeCall) -> NativeResult {
             let options = ParseOptions { namespace_aware, expand_entity_references: expand };
             let error_handler = field_u32(vm, this, F_ERROR_HANDLER);
 
-            match parse_source(&source, options) {
-                Ok((events, input_encoding)) => {
+            let (events, parse_error, input_encoding) = parse_source_partial(&source, options);
+            match parse_error {
+                None => {
                     let resolver = field_u32(vm, this, F_ENTITY_RESOLVER);
                     let events = match expand_external_entities(vm, events, resolver, options, 0) {
                         Ok(events) => events,
@@ -1111,7 +1142,7 @@ pub(crate) fn invoke(ctx: &mut NativeCall) -> NativeResult {
                     });
                     ret_id(doc)
                 }
-                Err(error) => Some(Err(report_fatal(vm, error_handler, &error, source.public_id.as_deref(), source.system_id.as_deref()))),
+                Some(error) => Some(Err(report_fatal(vm, error_handler, &error, source.public_id.as_deref(), source.system_id.as_deref()))),
             }
         }
         ("javax/xml/parsers/SAXParser", "getXMLReader") => ret_id(field_u32(vm, this, F_READER)),

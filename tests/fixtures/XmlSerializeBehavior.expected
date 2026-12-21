@@ -1,0 +1,20 @@
+roundtrip source=[<?xml version="1.0" encoding="UTF-8" standalone="no"?><manifest xmlns:android="urn:android" package="com.example"><uses-sdk android:minSdkVersion="21"/><application android:label="App &amp; &lt;Co&gt;">text</application></manifest>]
+reparsed min=21 label=App & <Co>
+omit=[<manifest xmlns:android="urn:android" package="com.example"><uses-sdk android:minSdkVersion="21"/><application android:label="App &amp; &lt;Co&gt;">text</application></manifest>]
+created=[<?xml version="1.0" encoding="UTF-8" standalone="no"?><android:root xmlns:android="urn:android" android:label="x"/>]
+indent=[<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<root>
+  <a>
+    <b/>
+  </a>
+  <c>text</c>
+</root>
+]
+doctype=[<!DOCTYPE root PUBLIC "-//Example//DTD Root//EN" "root.dtd">
+<root/>]
+cdata=[<root><script><![CDATA[a < b]]></script></root>]
+latin1 length=84 hasE9=true charRef=true
+text=[abc]
+stream to dom=root text=1
+stream to stream=[<?xml version="1.0" encoding="UTF-8"?><root a="1">x</root>]
+feature=true unknown=false

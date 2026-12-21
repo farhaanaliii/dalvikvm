@@ -1,0 +1,24 @@
+feature namespaces=true
+startDocument
+prefix android=urn:android
+start manifest uri= local=manifest line=1 col=61 atts={package=com.example}
+start uses-sdk uri= local=uses-sdk line=2 col=41 atts={android:minSdkVersion=21}
+end uses-sdk line=2 col=41
+comment [ note ]
+start application uri= local=application line=4 col=16 atts={}
+chars [label]
+end application line=4 col=35
+end manifest line=5 col=12
+end prefix android
+endDocument
+startDocument
+start root uri= local=root line=1 col=64 atts={}
+chars [resolved]
+end root line=1 col=74
+endDocument
+startDocument
+start root uri= local=root line=1 col=7 atts={}
+start child uri= local=child line=2 col=8 atts={}
+fatal handler line=2 col=10
+caught line=2 col=10
+attributes impl=1 a:label value index=0

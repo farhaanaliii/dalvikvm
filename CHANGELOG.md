@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+- XML support: a hand-written namespace-aware XML 1.0 parser core
+  (elements, attributes, text, comments, CDATA, processing
+  instructions, internal entities, DOCTYPE with ATTLIST defaults,
+  encoding declarations, line and column tracking) behind
+  `javax.xml.parsers`, `org.w3c.dom`, `org.xml.sax`, and
+  `javax.xml.transform` identity serialization. DOM nodes are heap
+  objects, so node identity, live NodeList and NamedNodeMap views,
+  mutation, clone, import and adopt work through the existing GC.
+  External entities and external DTD subsets are never fetched; an
+  EntityResolver may supply content, otherwise external entities are
+  skipped and reported. Entity expansion and nesting are bounded, and
+  malformed input throws SAXParseException with line and column.
+  Six behavior fixtures cover parse, mutation, SAX, serialization,
+  hostile input, and factory configuration against JDK 17 output.
+  XPath, XSLT stylesheet compilation, DTD and Schema validation, and
+  XInclude are not implemented and fail visibly.
+
 - Native dispatch is now one route. Resolution chooses the declaring identity, registration maps it to exactly one body (an exact registered body or the package body), and the resolved native target carries that body plus its validation proof. Invocation runs the body through the single `NativeCall` ABI with no registry lookup and no route discovery. The direct-versus-generic split, receiver-exact gate, and handler routing are deleted. Collection, map, set, list, deque, and iterator bodies absorbed the dex callback, view sync, and unmodifiable fallbacks the old second route carried, so subclass and view receivers keep their semantics through the same body.
 
 - `ByteBuffer.put`, `putShort`, `putInt`, `putLong`, and `ShortBuffer.put` (relative and absolute) now run as registered bodies through the one native route. Profile showed 94,048 `ShortBuffer.put` and 89,872 `ByteBuffer.put` generic calls in the D8 stage.

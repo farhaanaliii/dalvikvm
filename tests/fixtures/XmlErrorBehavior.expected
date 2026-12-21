@@ -1,0 +1,12 @@
+mismatch SAXParseException line=2
+unbound SAXParseException line=1
+duplicate SAXParseException line=1
+undefined entity SAXParseException line=1
+bad char ref SAXParseException line=1
+text after root SAXParseException line=1
+unclosed SAXParseException line=1
+bad encoding java.io.UnsupportedEncodingException
+external entity accepted text=[]
+recursive entity SAXParseException line=1
+entity expansion SAXParseException line=1
+deep 200 accepted text=[x]

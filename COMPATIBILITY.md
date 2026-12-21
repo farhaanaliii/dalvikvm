@@ -48,13 +48,28 @@ deep where those programs needed it and thin elsewhere:
   CompletableFuture and executor helpers, ReentrantLock with
   Condition.
 - `javax.lang.model`: SourceVersion constants and valueOf.
+- XML: `javax.xml.parsers` (DocumentBuilderFactory, DocumentBuilder,
+  SAXParserFactory, SAXParser), `org.w3c.dom` (Document, Element,
+  Attr, Text, Comment, CDATASection, DocumentType, live NodeList and
+  NamedNodeMap, real mutation, clone and import), `org.xml.sax`
+  (ContentHandler, Attributes, InputSource, Locator, lexical and
+  declaration handlers, DefaultHandler and DefaultHandler2), and
+  `javax.xml.transform` identity serialization (TransformerFactory,
+  Transformer, DOMSource, StreamSource, SAXSource, StreamResult,
+  DOMResult, SAXResult, OutputKeys). Parsing is namespace-aware when
+  configured, tracks line and column, and honors the factory flags
+  for comments, element-content whitespace, entity expansion and
+  coalescing. External entities and external DTD subsets are never
+  fetched; an EntityResolver may supply the content, otherwise
+  external entities are skipped. Entity expansion and element
+  nesting are bounded.
 - `android.util.Log`: the logging calls, routed to plain output.
 
 ## How it is tested
 
 Behavior fixtures in `tests/fixtures/` are small Java programs run
 both on dalvikvm and on a real JDK, with output diffed byte for byte.
-There are 69 of them, 426 tests in total across all suites. See
+There are 75 of them, 438 tests in total across all suites. See
 `tests/README.md` for how the tiers work.
 
 That testing catches a lot, but it is not proof of full JDK parity.
@@ -74,6 +89,11 @@ Plenty of methods have never been exercised by a real program yet.
   Cipher cannot encrypt with those keys here.
 - `HashMap` iterates in insertion order. The Java spec does not
   define an order, but it can differ from what a JDK prints.
+- XML limits: no XPath (`javax.xml.xpath` is not implemented), no
+  XSLT stylesheet compilation (identity transform only), no DTD
+  validation or XML Schema validation (the validating flag is stored
+  but no validation runs), and no XInclude processing. Attribute
+  order is document order, which can differ from a JDK print.
 - No JIT, and bytecode runs one thread at a time. Correctness first,
   speed second.
 - This is a headless bytecode runner, not an Android emulator. No

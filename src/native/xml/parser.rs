@@ -270,7 +270,6 @@ impl Parser {
     }
 
     fn read_reference(&mut self) -> Result<Reference, XmlError> {
-        let (line, column) = (self.line, self.column);
         self.expect("&")?;
 
         if self.eat("#x") || self.eat("#X") {
@@ -285,7 +284,7 @@ impl Parser {
             }
 
             self.expect(";")?;
-            return char_reference(&digits, 16).map(Reference::Char).ok_or_else(|| self.error_at("invalid character reference", line, column));
+            return char_reference(&digits, 16).map(Reference::Char).ok_or_else(|| self.error("invalid character reference"));
         }
 
         if self.eat("#") {
@@ -300,7 +299,7 @@ impl Parser {
             }
 
             self.expect(";")?;
-            return char_reference(&digits, 10).map(Reference::Char).ok_or_else(|| self.error_at("invalid character reference", line, column));
+            return char_reference(&digits, 10).map(Reference::Char).ok_or_else(|| self.error("invalid character reference"));
         }
 
         let name = self.read_name()?;
@@ -396,7 +395,7 @@ impl Parser {
             Some(EntityKind::External { .. }) => {
                 return Err(self.error_at(format!("external entity '&{};' cannot be referenced in an attribute value", name), line, column));
             }
-            None => return Err(self.error_at(format!("undefined entity '&{};'", name), line, column)),
+            None => return Err(self.error(format!("undefined entity '&{};'", name))),
         };
 
         self.count_expansion(replacement.chars().count())?;
@@ -1365,7 +1364,7 @@ impl Parser {
                             self.events.push(XmlEvent::EntityReference { name, external: true, line, column });
                             Ok(())
                         } else {
-                            Err(self.error_at(format!("undefined entity '&{};'", name), line, column))
+                            Err(self.error(format!("undefined entity '&{};'", name)))
                         }
                     }
                 }
@@ -1435,11 +1434,21 @@ impl Parser {
 }
 
 pub fn parse_xml_text(text: &str, options: ParseOptions) -> Result<Vec<XmlEvent>, XmlError> {
+    let (events, error) = parse_xml_text_partial(text, options);
+    match error {
+        Some(error) => Err(error),
+        None => Ok(events),
+    }
+}
+
+// Events parsed before a fatal error, for SAX consumers that must
+// deliver startElement callbacks before reporting the error.
+pub fn parse_xml_text_partial(text: &str, options: ParseOptions) -> (Vec<XmlEvent>, Option<XmlError>) {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut parser = Parser::fragment(text, options);
-    parser.parse_document()?;
+    let error = parser.parse_document().err();
 
-    Ok(parser.events)
+    (parser.events, error)
 }
 
 // Decode byte input honoring BOM and the XML declaration encoding.
@@ -1535,6 +1544,19 @@ fn windows_1252_char(byte: u8) -> char {
 pub fn parse_xml_bytes(bytes: &[u8], options: ParseOptions) -> Result<(Vec<XmlEvent>, Option<String>), XmlError> {
     let (text, encoding) = decode_xml_bytes(bytes)?;
     Ok((parse_xml_text(&text, options)?, encoding))
+}
+
+pub fn parse_xml_bytes_partial(
+    bytes: &[u8],
+    options: ParseOptions,
+) -> (Vec<XmlEvent>, Option<XmlError>, Option<String>) {
+    match decode_xml_bytes(bytes) {
+        Ok((text, encoding)) => {
+            let (events, error) = parse_xml_text_partial(&text, options);
+            (events, error, encoding)
+        }
+        Err(error) => (Vec::new(), Some(error), None),
+    }
 }
 
 #[cfg(test)]

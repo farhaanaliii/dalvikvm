@@ -1,0 +1,14 @@
+defaults ns=false validating=false coalescing=false expand=true comments=false ws=false
+sax defaults ns=false validating=false
+ignoring comments kids=2 text=xy
+coalescing kids=1 text=xyz
+expand off type=5 name=greet text=[]
+expand on text=hello
+ignoring ws kids=1
+keeping ws kids=3 ws flag=true
+unknown feature ParserConfigurationException
+unknown attribute IllegalArgumentException
+reader source=reader
+latin1 text=café encoding=ISO-8859-1
+implementation feature=true core=true unknown=false
+createDocument root=x:root ns=urn:x

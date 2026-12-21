@@ -1,0 +1,21 @@
+root=manifest local=manifest ns=null
+package=com.example
+encoding=UTF-8 version=1.0 standalone=false input=UTF-8
+lookup=http://schemas.android.com/apk/res/android prefix=android
+children=7
+child 0 type=3 name=#text value=[\n  ]
+child 1 type=1 name=uses-sdk value=[null]
+child 2 type=3 name=#text value=[\n  ]
+child 3 type=8 name=#comment value=[ comment ]
+child 4 type=3 name=#text value=[\n  ]
+child 5 type=1 name=application value=[null]
+child 6 type=3 name=#text value=[\n]
+min=21
+attr=android:targetSdkVersion local=targetSdkVersion prefix=android value=34 owner=true specified=true
+root attrs=[package, xmlns:android]
+app text=[text<raw>] label=App & Co
+doctype=root text=hello & bye default=auto specified=false
+entities=1
+ns items=1 all items=1 star=2
+non-ns local=null ns=null attrNS=[]
+instanceof node=true element=true class=org.w3c.dom.Document

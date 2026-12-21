@@ -125,6 +125,7 @@ fn escape_attribute(text: &str, out: &mut String) {
         match c {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\n' => out.push_str("&#10;"),
             '\t' => out.push_str("&#9;"),
@@ -224,6 +225,10 @@ impl Serializer<'_> {
             if node_type(self.vm, child) != DOCUMENT_TYPE_NODE {
                 self.serialize_node(child, 0, &mut Vec::new());
             }
+        }
+
+        if self.indent {
+            self.out.push('\n');
         }
     }
 
@@ -609,7 +614,13 @@ fn parse_to_document(vm: &mut Vm, data: &SourceData) -> Result<u32, String> {
             document_uri: data.system_id.clone(),
             input_encoding,
         })),
-        Err(error) => Err(sax_parse_exception(vm, &error, data.public_id.as_deref(), data.system_id.as_deref())),
+        Err(error) => {
+            if let Some(encoding) = error.message.strip_prefix("unsupported XML encoding ") {
+                Err(format!("java.io.UnsupportedEncodingException: {}", encoding.trim_matches('\'')))
+            } else {
+                Err(sax_parse_exception(vm, &error, data.public_id.as_deref(), data.system_id.as_deref()))
+            }
+        }
     }
 }
 
@@ -743,9 +754,15 @@ fn do_transform(vm: &mut Vm, transformer: u32, source: u32, result: u32) -> Resu
         return Err("java.lang.NullPointerException".to_string());
     }
 
+    let source_class = class_of(vm, source);
     let node = source_document(vm, source)?;
     let result_class = class_of(vm, result);
-    let props = output_properties(vm, transformer);
+    let mut props = output_properties(vm, transformer);
+    if source_class != "javax/xml/transform/dom/DOMSource"
+        && props.get("standalone-explicit").map(|value| value.as_str()) != Some("yes")
+    {
+        props.insert("standalone".to_string(), "omit".to_string());
+    }
 
     match result_class.as_str() {
         "javax/xml/transform/stream/StreamResult" => {
@@ -835,7 +852,7 @@ pub(crate) fn invoke(ctx: &mut NativeCall) -> NativeResult {
             ret_id(alloc(vm, "javax/xml/transform/TransformerFactory"))
         }
         ("javax/xml/transform/TransformerFactory", "newTransformer") => {
-            if args.is_empty() {
+            if args.len() <= 1 {
                 ret_id(alloc(vm, "javax/xml/transform/Transformer"))
             } else {
                 Some(Err(transformer_configuration_exception(vm, "XSLT stylesheet compilation is not supported")))
