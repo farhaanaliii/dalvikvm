@@ -1,0 +1,5 @@
+providers nonempty=true
+sun present=true name=SUN
+missing=null
+setProperty old=null get=test.value
+version positive=true

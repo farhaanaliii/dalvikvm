@@ -9,6 +9,27 @@ use super::call::NativeCall;
 
 mod digest_state;
 
+fn default_provider(ctx: &mut NativeCall) -> u32 {
+    let existing = ctx.vm.get_static_field("Ljava/security/Security;", "defaultProvider");
+    if existing != 0 {
+        return existing as u32;
+    }
+    let name_id = ctx.vm.heap.alloc_string("SUN");
+    let info_id = ctx.vm.heap.alloc_string("SUN security provider");
+    let version_bits = 17.0f64.to_bits();
+    let mut fields = crate::hash::InternalMap::default();
+    fields.insert(crate::vm::FIELD_NAME.to_string(), name_id);
+    fields.insert("info".to_string(), info_id);
+    fields.insert("versionLow".to_string(), version_bits as u32);
+    fields.insert("versionHigh".to_string(), (version_bits >> 32) as u32);
+    let id = ctx.vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name("Ljava/security/Provider;"),
+        fields: fields.into(),
+    });
+    ctx.vm.set_static_field("Ljava/security/Security;", "defaultProvider", id as u64);
+    id
+}
+
 pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     let clean = crate::native::common::clean_class_name(ctx.class);
     match (clean, ctx.method) {
@@ -2177,7 +2198,72 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(key_id as u64)))
         }
 
-        ("java/security/Provider", "<init>") => Some(Ok(None)),
+        ("java/security/Provider", "<init>") => {
+            let this_id = ctx.this();
+            let name_id = ctx.arg(1);
+            let version_bits = if ctx.args.len() > 3 {
+                ctx.arg_u64(2)
+            } else {
+                0
+            };
+            let info_id = if ctx.args.len() > 4 {
+                ctx.arg(4)
+            } else if ctx.args.len() > 2 && ctx.vm.heap.get_string(ctx.arg(2)).is_some() {
+                ctx.arg(2)
+            } else {
+                0
+            };
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                fields.insert(crate::vm::FIELD_NAME.to_string(), name_id);
+                fields.insert("versionLow".to_string(), version_bits as u32);
+                fields.insert("versionHigh".to_string(), (version_bits >> 32) as u32);
+                fields.insert("info".to_string(), info_id);
+            }
+            Some(Ok(None))
+        }
+
+        ("java/security/Provider", "getName") => {
+            Some(Ok(Some(instance_field(ctx.vm, ctx.this(), crate::vm::FIELD_NAME) as u64)))
+        }
+
+        ("java/security/Provider", "getInfo") => {
+            Some(Ok(Some(instance_field(ctx.vm, ctx.this(), "info") as u64)))
+        }
+
+        ("java/security/Provider", "getVersion") => {
+            let this_id = ctx.this();
+            let low = instance_field(ctx.vm, this_id, "versionLow") as u64;
+            let high = instance_field(ctx.vm, this_id, "versionHigh") as u64;
+            Some(Ok(Some(low | (high << 32))))
+        }
+
+        ("java/security/Provider", "getVersionStr") => {
+            let this_id = ctx.this();
+            let low = instance_field(ctx.vm, this_id, "versionLow") as u64;
+            let high = instance_field(ctx.vm, this_id, "versionHigh") as u64;
+            let version = f64::from_bits(low | (high << 32));
+            let id = ctx.vm.heap.alloc_string(&format!("{}", version));
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/security/Security", "getProviders") => {
+            let provider_id = default_provider(ctx);
+            let id = ctx.vm.heap.alloc(DalvikObject::Array {
+                element_type: crate::vm::intern_class_name("Ljava/security/Provider;"),
+                data: ArrayData::Object(vec![provider_id]),
+            });
+            Some(Ok(Some(id as u64)))
+        }
+
+        ("java/security/Security", "getProvider") => {
+            let name = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("").to_string();
+            if name.eq_ignore_ascii_case("SUN") {
+                let provider_id = default_provider(ctx);
+                Some(Ok(Some(provider_id as u64)))
+            } else {
+                Some(Ok(Some(0)))
+            }
+        }
         ("java/security/Provider", crate::vm::METHOD_PUT)
         | ("java/security/Provider", "putAll")
         | ("java/security/Provider", crate::vm::METHOD_GET)

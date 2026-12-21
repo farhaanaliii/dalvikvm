@@ -134,6 +134,11 @@ fn concurrent_behavior() {
 }
 
 #[test]
+fn security_provider_behavior() {
+    check("SecurityProviderBehavior");
+}
+
+#[test]
 fn regex_behavior() {
     check("RegexBehavior");
 }
