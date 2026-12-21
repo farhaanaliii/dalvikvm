@@ -2301,7 +2301,10 @@ pub(crate) fn string_to_char_array<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity:
 
 pub(crate) fn string_length<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
-    let len = vm.heap.string_len_ascii(this_id).map(|meta| meta.0).unwrap_or(0);
+    let len = match vm.heap.string_len_ascii_cached(this_id) {
+        Some(meta) => meta.0,
+        None => vm.heap.string_len_ascii(this_id).map(|meta| meta.0).unwrap_or(0),
+    };
 
     Ok(Some(len as u64))
 
@@ -2310,25 +2313,31 @@ pub(crate) fn string_length<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b cr
 pub(crate) fn string_char_at<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let idx = args.get(1).copied().unwrap_or(0) as i32;
-    if idx > 64 && vm.heap.string_ascii_cached(this_id).is_none() {
-        vm.heap.string_len_ascii(this_id);
+    if idx < 0 {
+        return Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx));
+    }
+
+    let cached = vm.heap.string_len_ascii_cached(this_id);
+    if let Some((len, ascii)) = cached {
+        if idx as u32 >= len {
+            return Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx));
+        }
+
+        if ascii {
+            let s = vm.heap.get_string(this_id).unwrap_or("");
+            return Ok(Some(s.as_bytes()[idx as usize] as u64));
+        }
     }
 
     let s = vm.heap.get_string(this_id).unwrap_or("");
-
-    if idx >= 0 && (idx as usize) < s.len() && (vm.heap.string_ascii_cached(this_id) == Some(true) || s.as_bytes()[..=idx as usize].is_ascii()) {
+    if cached.is_none() && (idx as usize) < s.len() && s.as_bytes()[..=idx as usize].is_ascii() {
         return Ok(Some(s.as_bytes()[idx as usize] as u64));
-    }
-
-    if idx < 0 {
-        return Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx));
     }
 
     match s.encode_utf16().nth(idx as usize) {
         Some(unit) => Ok(Some(unit as u64)),
         None => Err(format!("java.lang.StringIndexOutOfBoundsException: String index out of range: {}", idx)),
     }
-
 }
 
 pub(crate) fn string_code_point_at<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
@@ -2578,12 +2587,6 @@ pub(crate) fn string_equals<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b cr
         return Ok(Some(1));
     }
 
-    if let (Some(a), Some(b)) = (vm.heap.string_len_cached(a_id), vm.heap.string_len_cached(b_id)) {
-        if a != b {
-            return Ok(Some(0));
-        }
-    }
-
     let eq = match (vm.heap.get_string(a_id), vm.heap.get_string(b_id)) {
         (Some(a), Some(b)) => a == b,
         _ => false,
@@ -2595,7 +2598,10 @@ pub(crate) fn string_equals<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b cr
 
 pub(crate) fn string_is_empty<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
-    let empty = vm.heap.get_string(this_id).map(|s| s.is_empty()).unwrap_or(true);
+    let empty = match vm.heap.string_len_cached(this_id) {
+        Some(len) => len == 0,
+        None => vm.heap.get_string(this_id).map(|s| s.is_empty()).unwrap_or(true),
+    };
 
     Ok(Some(if empty { 1 } else { 0 }))
 

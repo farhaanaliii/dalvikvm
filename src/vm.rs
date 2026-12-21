@@ -2760,6 +2760,11 @@ impl Heap {
     }
 
     #[inline(always)]
+    pub fn string_len_ascii_cached(&self, id: ObjectId) -> Option<(u32, bool)> {
+        self.string_meta_slot(id).map(|meta| (meta.0, meta.2))
+    }
+
+    #[inline(always)]
     pub fn string_hash_cached(&self, id: ObjectId) -> Option<i32> {
         self.string_meta_slot(id).filter(|meta| meta.3).map(|meta| meta.1)
     }
