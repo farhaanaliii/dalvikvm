@@ -6624,35 +6624,47 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         | ("java/util/jar/Attributes", "entrySet") => {
             let this_id = ctx.this();
             let dex_receiver = is_dex_map_receiver(ctx.vm, this_id);
-            let pairs: Vec<(u32, u32)> = if dex_receiver {
-                match dex_map_entries(ctx.vm, this_id) {
+            static ENTRY_IDS: std::sync::OnceLock<(&'static str, u32, &'static str, u32)> = std::sync::OnceLock::new();
+            let (entry_class_name, entry_class_id, set_class_name, set_class_id) = *ENTRY_IDS.get_or_init(|| (crate::vm::intern_class_name("Ljava/util/AbstractMap$SimpleEntry;"), crate::vm::intern_class_id("Ljava/util/AbstractMap$SimpleEntry;"), crate::vm::intern_class_name("Ljava/util/HashSet;"), crate::vm::intern_class_id("Ljava/util/HashSet;")));
+            let mut entry_ids = Vec::new();
+
+            if dex_receiver {
+                let pairs = match dex_map_entries(ctx.vm, this_id) {
                     Ok(entries) => entries,
                     Err(e) => return Some(Err(e)),
+                };
+                entry_ids.reserve(pairs.len());
+                for (k, v) in pairs {
+                    entry_ids.push(ctx.vm.heap.alloc_with_class_id(DalvikObject::Instance {
+                        class_name: entry_class_name,
+                        fields: crate::vm::InstanceFields::entry(k, v, this_id),
+                    }, entry_class_id));
                 }
             } else {
                 ctx.vm.ensure_map(this_id);
-                ctx.vm.heap.map_entries(this_id)
-            };
-            let mut entry_ids = Vec::with_capacity(pairs.len());
-
-            for (k, v) in pairs {
-                let eid = ctx.vm.heap.alloc(DalvikObject::Instance {
-                    class_name: crate::vm::intern_class_name("Ljava/util/AbstractMap$SimpleEntry;"),
-                    fields: crate::vm::InstanceFields::entry(k, v, this_id),
-                });
-
-                entry_ids.push(eid);
+                let len = ctx.vm.heap.coll(this_id).map_or(0, |coll| coll.keys.len());
+                entry_ids.reserve(len);
+                for idx in 0..len {
+                    let (k, v) = match ctx.vm.heap.coll(this_id) {
+                        Some(coll) => (coll.keys[idx], coll.vals[idx]),
+                        None => break,
+                    };
+                    entry_ids.push(ctx.vm.heap.alloc_with_class_id(DalvikObject::Instance {
+                        class_name: entry_class_name,
+                        fields: crate::vm::InstanceFields::entry(k, v, this_id),
+                    }, entry_class_id));
+                }
             }
 
             let mut set_fields = crate::hash::InternalMap::default();
             set_fields.insert("map_id".to_string(), this_id);
             set_fields.insert(crate::vm::FIELD_ENTRYSET_VIEW.to_string(), 1);
-            let set_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/util/HashSet;"),
+            let set_id = ctx.vm.heap.alloc_with_class_id(DalvikObject::Instance {
+                class_name: set_class_name,
                 fields: set_fields.into(),
-            });
+            }, set_class_id);
 
-            ctx.vm.set_extend_exact(set_id, &entry_ids);
+            ctx.vm.set_replace_exact_deferred(set_id, entry_ids);
             if !dex_receiver {
                 stamp_view(ctx.vm, set_id, this_id);
             }

@@ -6818,6 +6818,21 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
         self.put_coll(this_id, coll);
     }
 
+    // Replace a set view's elements with entries already known to be
+    // unique, deferring entry hashes and buckets until a lookup needs
+    // them. Iteration and size read elems directly; ensure_set
+    // recomputes the dirty hash prefix before any hash-based path.
+    pub fn set_replace_exact_deferred(&mut self, this_id: ObjectId, elems: Vec<ObjectId>) {
+        if let Some(coll) = self.heap.ensure_coll(this_id, CollKind::Set) {
+            coll.bump_version();
+            coll.elems = elems;
+            coll.buckets.clear();
+            coll.entry_hashes.clear();
+            coll.hashes_dirty = !coll.elems.is_empty();
+            coll.ensured = true;
+        }
+    }
+
     pub fn set_contains(&mut self, this_id: ObjectId, elem_id: ObjectId) -> bool {
         if let Some(found) = self.coll_string_lookup(this_id, elem_id, CollKind::Set) {
             return found.is_some();
