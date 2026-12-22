@@ -147,13 +147,11 @@ pub struct X509CertInfo {
 pub fn read_all_stream_bytes(vm: &Vm, stream_id: u32) -> Vec<u8> {
     let mut current_id = stream_id;
     while let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(current_id) {
-        if !fields.contains_key(crate::vm::FIELD_BUF) {
-            if let Some(&in_id) = fields.get(crate::vm::FIELD_IN) {
-                if in_id != 0 && in_id != current_id {
-                    current_id = in_id;
-                    continue;
-                }
-            }
+        if !fields.contains_key(crate::vm::FIELD_BUF)
+            && let Some(&in_id) = fields.get(crate::vm::FIELD_IN)
+            && in_id != 0 && in_id != current_id {
+            current_id = in_id;
+            continue;
         }
 
         break;
@@ -531,16 +529,14 @@ pub fn extract_dn(bytes: &[u8]) -> Option<String> {
     while i < bytes.len() {
         if bytes[i] == 0x13 || bytes[i] == 0x0c {
             let mut off = i + 1;
-            if let Some(len) = parse_der_len(bytes, &mut off) {
-                if off + len <= bytes.len() {
-                    if let Ok(s) = std::str::from_utf8(&bytes[off..off + len]) {
-                        parts.push(s.to_string());
-                    }
-
-                    i = off + len;
-
-                    continue;
+            if let Some(len) = parse_der_len(bytes, &mut off) && off + len <= bytes.len() {
+                if let Ok(s) = std::str::from_utf8(&bytes[off..off + len]) {
+                    parts.push(s.to_string());
                 }
+
+                i = off + len;
+
+                continue;
             }
         }
 

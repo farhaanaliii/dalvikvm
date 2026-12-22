@@ -91,10 +91,8 @@ fn registered_body_classes_are_registered() {
     let mut classes = BTreeSet::new();
     for line in body.lines() {
         let line = line.trim_start();
-        if let Some(rest) = line.strip_prefix("(\"") {
-            if let Some(name) = rest.split('"').next() {
-                classes.insert(name.to_string());
-            }
+        if let Some(rest) = line.strip_prefix("(\"") && let Some(name) = rest.split('"').next() {
+            classes.insert(name.to_string());
         }
     }
     assert!(classes.len() > 30, "registered body scan found only {}", classes.len());

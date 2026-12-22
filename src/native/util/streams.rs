@@ -189,10 +189,8 @@ pub(super) fn stream_key_equal(vm: &mut Vm, a: u32, b: u32) -> bool {
     }
 
     let both_instances = matches!(vm.heap.get(a), Some(DalvikObject::Instance { .. })) && matches!(vm.heap.get(b), Some(DalvikObject::Instance { .. }));
-    if both_instances {
-        if let Ok(r) = invoke_instance_method(vm, a, crate::vm::METHOD_EQUALS, &[b]) {
-            return r != 0;
-        }
+    if both_instances && let Ok(r) = invoke_instance_method(vm, a, crate::vm::METHOD_EQUALS, &[b]) {
+        return r != 0;
     }
 
     false

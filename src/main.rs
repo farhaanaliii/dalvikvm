@@ -623,13 +623,11 @@ fn run() -> i32 {
     for dex in &vm.dex_files {
         if let Some(def) = dex.find_class(&target_desc) {
             for m in &def.direct_methods {
-                if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
-                    if name == "main" {
-                        if let Some(code) = &m.code {
-                            found_main = Some((Arc::clone(dex), proto.clone(), code.clone()));
-                            break;
-                        }
-                    }
+                if let Some((_, name, proto)) = dex.get_method(m.method_idx)
+                    && name == "main"
+                    && let Some(code) = &m.code {
+                    found_main = Some((Arc::clone(dex), proto.clone(), code.clone()));
+                    break;
                 }
             }
         }

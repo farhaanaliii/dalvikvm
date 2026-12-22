@@ -564,10 +564,8 @@ fn large_prime(vm: &mut Vm, bit_length: i32, certainty: i32, rnd_id: u32) -> Res
     loop {
         let sieve = bit_sieve(&p, search_len, &small_bits);
         let candidate = bit_sieve_retrieve(vm, &sieve, &p, certainty, rnd_id)?;
-        if let Some(c) = &candidate {
-            if c.bits() == bit_length as u64 {
-                return Ok(c.clone());
-            }
+        if let Some(c) = &candidate && c.bits() == bit_length as u64 {
+            return Ok(c.clone());
         }
 
         p += BigInt::from(2 * search_len);

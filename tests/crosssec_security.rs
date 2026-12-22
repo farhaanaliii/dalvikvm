@@ -22,10 +22,8 @@ fn crosssec_run_main(vm: &mut Vm, dex: &Arc<DexFile>, class_desc: &str) -> Strin
     let def = dex.find_class(class_desc).unwrap();
     let mut found = None;
     for method in &def.direct_methods {
-        if let Some((_, name, proto)) = dex.get_method(method.method_idx) {
-            if name == "main" {
-                found = Some((proto.clone(), Arc::clone(method.code.as_ref().unwrap())));
-            }
+        if let Some((_, name, proto)) = dex.get_method(method.method_idx) && name == "main" {
+            found = Some((proto.clone(), Arc::clone(method.code.as_ref().unwrap())));
         }
     }
 

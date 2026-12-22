@@ -49,16 +49,14 @@ pub(super) fn log_print(vm: &Vm, level: char, tag_id: u32, arg2: u32, arg3: Opti
     };
 
     let mut full_msg = msg;
-    if let Some(t_id) = tr_id {
-        if t_id != 0 {
-            let tr_str = format_throwable(vm, t_id);
-            if !tr_str.is_empty() {
-                if !full_msg.is_empty() {
-                    full_msg.push('\n');
-                }
-
-                full_msg.push_str(&tr_str);
+    if let Some(t_id) = tr_id && t_id != 0 {
+        let tr_str = format_throwable(vm, t_id);
+        if !tr_str.is_empty() {
+            if !full_msg.is_empty() {
+                full_msg.push('\n');
             }
+
+            full_msg.push_str(&tr_str);
         }
     }
 

@@ -75,15 +75,12 @@ pub(super) fn locale_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<
                         parse_bundle_properties(ctx.vm, &text, &mut prop_fields);
                         continue;
                     }
-                    if let Ok(file) = std::fs::File::open(entry) {
-                        if let Ok(mut archive) = ::zip::ZipArchive::new(file) {
-                            if let Ok(zf) = archive.by_name(&rel_path) {
-                                if let Some(text) = read_capped_bundle_text(zf, crate::vm::MAX_ZIP_ENTRY_BYTES) {
-                                    parse_bundle_properties(ctx.vm, &text, &mut prop_fields);
-                                }
-                            }
+                    if let Ok(file) = std::fs::File::open(entry)
+                        && let Ok(mut archive) = ::zip::ZipArchive::new(file)
+                        && let Ok(zf) = archive.by_name(&rel_path)
+                        && let Some(text) = read_capped_bundle_text(zf, crate::vm::MAX_ZIP_ENTRY_BYTES) {
+                        parse_bundle_properties(ctx.vm, &text, &mut prop_fields);
                         }
-                    }
                 }
             }
 
