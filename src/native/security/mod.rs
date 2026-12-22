@@ -639,15 +639,14 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 _ => 0,
             };
 
-            if enc_id != 0 {
-                if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(enc_id) {
-                    let mut h: i32 = 0;
-                    for &x in b {
-                        h = h.wrapping_mul(31).wrapping_add(x as i32);
-                    }
-
-                    return Some(Ok(Some(h as u32 as u64)));
+            if enc_id != 0
+                && let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = ctx.vm.heap.get(enc_id) {
+                let mut h: i32 = 0;
+                for &x in b {
+                    h = h.wrapping_mul(31).wrapping_add(x as i32);
                 }
+
+                return Some(Ok(Some(h as u32 as u64)));
             }
             Some(Ok(Some(this_id as u64)))
         }
@@ -671,10 +670,8 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let this_id = ctx.this();
             let enc_id = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
-                    if let Some(&mod_id) = fields.get("modulus") {
-                        if mod_id != 0 {
-                            return Some(Ok(Some(mod_id as u64)));
-                        }
+                    if let Some(&mod_id) = fields.get("modulus") && mod_id != 0 {
+                        return Some(Ok(Some(mod_id as u64)));
                     }
 
                     fields.get(crate::vm::FIELD_ENCODED).copied().unwrap_or(0)
@@ -2370,10 +2367,9 @@ struct CipherArgs {
 // ShortBufferException or IllegalBlockSizeException does not consume
 // the caller's input.
 fn unpack_cipher_args(ctx: &NativeCall, is_final: bool) -> CipherArgs {
-    if ctx.args.len() == 3 {
-        if let Some((input, limit)) = peek_byte_buffer_bytes(ctx.vm, ctx.arg(1)) {
-            return CipherArgs { input, input_buffer: Some((ctx.arg(1), limit)), output: CipherOutput::IntoBuffer(ctx.arg(2)) };
-        }
+    if ctx.args.len() == 3
+        && let Some((input, limit)) = peek_byte_buffer_bytes(ctx.vm, ctx.arg(1)) {
+        return CipherArgs { input, input_buffer: Some((ctx.arg(1), limit)), output: CipherOutput::IntoBuffer(ctx.arg(2)) };
     }
 
     let slice = |off_arg: usize, len_arg: usize| {
@@ -2399,10 +2395,9 @@ fn unpack_cipher_args(ctx: &NativeCall, is_final: bool) -> CipherArgs {
 }
 
 fn commit_byte_buffer_input(vm: &mut crate::vm::Vm, args: &CipherArgs) {
-    if let Some((buffer_id, limit)) = args.input_buffer {
-        if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(buffer_id) {
-            fields.insert(crate::vm::FIELD_POSITION.to_string(), limit);
-        }
+    if let Some((buffer_id, limit)) = args.input_buffer
+        && let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(buffer_id) {
+        fields.insert(crate::vm::FIELD_POSITION.to_string(), limit);
     }
 }
 
@@ -2490,16 +2485,14 @@ fn sr_load(vm: &crate::vm::Vm, id: u32) -> SrState {
     };
 
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(id) {
-        if let Some(&state_id) = fields.get("sr_state") {
-            if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get(state_id) {
-                out.state = Some(to_u8_vec(b));
-            }
+        if let Some(&state_id) = fields.get("sr_state")
+            && let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get(state_id) {
+            out.state = Some(to_u8_vec(b));
         }
 
-        if let Some(&rem_id) = fields.get("sr_rem") {
-            if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get(rem_id) {
-                out.remainder = to_u8_vec(b);
-            }
+        if let Some(&rem_id) = fields.get("sr_rem")
+            && let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = vm.heap.get(rem_id) {
+            out.remainder = to_u8_vec(b);
         }
         out.rem_count = fields.get("sr_rem_count").copied().unwrap_or(0) as usize;
     }
@@ -2964,10 +2957,9 @@ fn extract_key_bytes(heap: &crate::vm::Heap, key_id: u32) -> Vec<u8> {
                     .or_else(|| fields.get(crate::vm::FIELD_KEY))
                     .copied()
                     .unwrap_or(0);
-                if bytes_id != 0 {
-                    if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = heap.get(bytes_id) {
-                        return b.iter().map(|&x| x as u8).collect();
-                    }
+                if bytes_id != 0
+                    && let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = heap.get(bytes_id) {
+                    return b.iter().map(|&x| x as u8).collect();
                 }
 
                 Vec::new()
@@ -2988,10 +2980,9 @@ fn extract_iv_bytes(heap: &crate::vm::Heap, iv_spec_id: u32) -> Vec<u8> {
             DalvikObject::Instance { fields, .. } => {
                 let iv_id = fields.get("iv").copied().unwrap_or(0);
 
-                if iv_id != 0 {
-                    if let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = heap.get(iv_id) {
-                        return b.iter().map(|&x| x as u8).collect();
-                    }
+                if iv_id != 0
+                    && let Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) = heap.get(iv_id) {
+                    return b.iter().map(|&x| x as u8).collect();
                 }
                 Vec::new()
             }

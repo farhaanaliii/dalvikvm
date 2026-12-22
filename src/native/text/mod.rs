@@ -681,10 +681,8 @@ fn df_parse(text: &str) -> Result<NumVal, String> {
 
 fn pattern_of(vm: &Vm, id: u32, default: &str) -> String {
     let pid = field_u32(vm, id, crate::vm::FIELD_PATTERN);
-    if pid != 0 {
-        if let Some(s) = vm.heap.get_string(pid) {
-            return s.to_string();
-        }
+    if pid != 0 && let Some(s) = vm.heap.get_string(pid) {
+        return s.to_string();
     }
 
     default.to_string()
@@ -696,12 +694,10 @@ fn tz_offset_of(vm: &Vm, id: u32) -> i64 {
 
 fn tz_offset_at(vm: &Vm, id: u32, ms: i64) -> i64 {
     let zid = field_u32(vm, id, crate::vm::FIELD_TZ_ID);
-    if zid != 0 {
-        if let Some(zs) = vm.heap.get_string(zid) {
-            if let Some((raw, dst)) = iana_offsets_at(zs, ms) {
-                return (raw + dst) as i64;
-            }
-        }
+    if zid != 0
+        && let Some(zs) = vm.heap.get_string(zid)
+        && let Some((raw, dst)) = iana_offsets_at(zs, ms) {
+        return (raw + dst) as i64;
     }
 
     tz_offset_of(vm, id)
@@ -1431,10 +1427,9 @@ fn is_buffer_form(ctx: &NativeCall) -> bool {
     if ctx.sig_has_param("Ljava/lang/StringBuffer;") {
         return true;
     }
-    if ctx.args.len() >= 4 {
-        if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(ctx.arg(2)) {
-            return class_name.contains("StringBuffer") || class_name.contains("StringBuilder");
-        }
+    if ctx.args.len() >= 4
+        && let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(ctx.arg(2)) {
+        return class_name.contains("StringBuffer") || class_name.contains("StringBuilder");
     }
 
     false
