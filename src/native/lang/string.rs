@@ -1141,7 +1141,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let dst_begin = ctx.arg(4) as usize;
             let chars = builder_units(ctx, this_id);
             if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get_mut(dst_id) {
-                let count = if src_end >= src_begin { src_end - src_begin } else { 0 };
+                let count = src_end.saturating_sub(src_begin);
                 match data {
                     ArrayData::Char(dst) => {
                         for i in 0..count {
