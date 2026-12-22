@@ -91,7 +91,8 @@ impl Vm {
             fields: in_fields.into(),
         });
 
-        for cls in &["Ljava/lang/System;"] {
+        {
+            let cls = &"Ljava/lang/System;";
             set_static(cls, FIELD_OUT, out_id as u64);
             set_static(cls, "err", err_id as u64);
             set_static(cls, FIELD_IN, in_id as u64);
@@ -111,7 +112,8 @@ impl Vm {
             fields: bool_false_fields.into(),
         });
 
-        for cls in &["Ljava/lang/Boolean;"] {
+        {
+            let cls = &"Ljava/lang/Boolean;";
             set_static(cls, "TRUE", bool_true_id as u64);
             set_static(cls, "FALSE", bool_false_id as u64);
         }
