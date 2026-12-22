@@ -4584,32 +4584,32 @@ mod tests {
         let lower_id = vm.heap.alloc_string("get");
         assert!(call(&mut vm, "java/net/HttpURLConnection", "setRequestMethod", "VL", None, false, &[conn, lower_id]).unwrap_err().contains("ProtocolException"));
 
-        let status = call(&mut vm, "java/net/HttpURLConnection", "getHeaderField", "LI", Some("(I)Ljava/lang/String;"), false, &[conn, 0]).unwrap().unwrap();
+        let status = call(&mut vm, "java/net/URLConnection", "getHeaderField", "LI", Some("(I)Ljava/lang/String;"), false, &[conn, 0]).unwrap().unwrap();
         assert_eq!(string_value(&vm, status).as_deref(), Some("HTTP/1.1 200 OK"));
-        let first = call(&mut vm, "java/net/HttpURLConnection", "getHeaderField", "LI", Some("(I)Ljava/lang/String;"), false, &[conn, 1]).unwrap().unwrap();
+        let first = call(&mut vm, "java/net/URLConnection", "getHeaderField", "LI", Some("(I)Ljava/lang/String;"), false, &[conn, 1]).unwrap().unwrap();
         assert_eq!(string_value(&vm, first).as_deref(), Some("text/plain"));
-        assert_eq!(call(&mut vm, "java/net/HttpURLConnection", "getContentLength", "I", None, false, &[conn]).unwrap(), Some(u32::MAX as u64));
-        assert_eq!(call(&mut vm, "java/net/HttpURLConnection", "getContentLengthLong", "J", None, false, &[conn]).unwrap(), Some(u64::MAX));
-        let content_type = call(&mut vm, "java/net/HttpURLConnection", "getContentType", "L", None, false, &[conn]).unwrap().unwrap();
+        assert_eq!(call(&mut vm, "java/net/URLConnection", "getContentLength", "I", None, false, &[conn]).unwrap(), Some(u32::MAX as u64));
+        assert_eq!(call(&mut vm, "java/net/URLConnection", "getContentLengthLong", "J", None, false, &[conn]).unwrap(), Some(u64::MAX));
+        let content_type = call(&mut vm, "java/net/URLConnection", "getContentType", "L", None, false, &[conn]).unwrap().unwrap();
         assert_eq!(string_value(&vm, content_type).as_deref(), Some("text/plain"));
         let key_id = vm.heap.alloc_string("X-Test");
         let value_id = vm.heap.alloc_string("late");
-        assert!(call(&mut vm, "java/net/HttpURLConnection", "setRequestProperty", "VLL", None, false, &[conn, key_id, value_id]).unwrap_err().contains("IllegalStateException"));
-        assert!(call(&mut vm, "java/net/HttpURLConnection", "setDoInput", "VZ", None, false, &[conn, 1]).unwrap_err().contains("IllegalStateException"));
+        assert!(call(&mut vm, "java/net/URLConnection", "setRequestProperty", "VLL", None, false, &[conn, key_id, value_id]).unwrap_err().contains("IllegalStateException"));
+        assert!(call(&mut vm, "java/net/URLConnection", "setDoInput", "VZ", None, false, &[conn, 1]).unwrap_err().contains("IllegalStateException"));
         let method_id = vm.heap.alloc_string("POST");
         assert!(call(&mut vm, "java/net/HttpURLConnection", "setRequestMethod", "VL", None, false, &[conn, method_id]).unwrap_err().contains("ProtocolException"));
 
         let final_url = make_url(&mut vm, &format!("http://127.0.0.1:{}/final", port));
         let no_input = call(&mut vm, "java/net/URL", "openConnection", "L", None, false, &[final_url]).unwrap().unwrap() as u32;
-        call(&mut vm, "java/net/HttpURLConnection", "setDoInput", "VZ", None, false, &[no_input, 0]).unwrap();
-        assert!(call(&mut vm, "java/net/HttpURLConnection", "getInputStream", "L", None, false, &[no_input]).unwrap_err().contains("ProtocolException"));
+        call(&mut vm, "java/net/URLConnection", "setDoInput", "VZ", None, false, &[no_input, 0]).unwrap();
+        assert!(call(&mut vm, "java/net/URLConnection", "getInputStream", "L", None, false, &[no_input]).unwrap_err().contains("ProtocolException"));
 
         let output_conn = call(&mut vm, "java/net/URL", "openConnection", "L", None, false, &[final_url]).unwrap().unwrap() as u32;
-        call(&mut vm, "java/net/HttpURLConnection", "setDoOutput", "VZ", None, false, &[output_conn, 1]).unwrap();
+        call(&mut vm, "java/net/URLConnection", "setDoOutput", "VZ", None, false, &[output_conn, 1]).unwrap();
         let method = call(&mut vm, "java/net/HttpURLConnection", "getRequestMethod", "L", None, false, &[output_conn]).unwrap().unwrap();
         assert_eq!(string_value(&vm, method).as_deref(), Some("POST"));
-        call(&mut vm, "java/net/HttpURLConnection", "connect", "V", None, false, &[output_conn]).unwrap();
-        assert!(call(&mut vm, "java/net/HttpURLConnection", "getOutputStream", "L", None, false, &[output_conn]).unwrap_err().contains("ProtocolException"));
+        call(&mut vm, "java/net/URLConnection", "connect", "V", None, false, &[output_conn]).unwrap();
+        assert!(call(&mut vm, "java/net/URLConnection", "getOutputStream", "L", None, false, &[output_conn]).unwrap_err().contains("ProtocolException"));
 
         server.join().unwrap();
     }
