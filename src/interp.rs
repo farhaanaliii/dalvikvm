@@ -3857,10 +3857,6 @@ struct TargetCall<'a> {
     dex: &'a DexFile,
     caller_pre: &'a crate::opcode::PredecodedCode,
     frame: &'a CallFrame<'a>,
-    target: &'a InlineTarget,
-    actual_class: &'a str,
-    target_method: &'a str,
-    args: CallArgs<'a>,
 }
 
 #[cold]
@@ -4085,80 +4081,6 @@ fn dex_error_redirect(vm: &mut Vm, call: &TargetCall, err: VmError) -> Result<Op
     Err(err)
 }
 
-#[inline]
-fn execute_target<const PROFILING: bool>(vm: &mut Vm, call: &TargetCall) -> Result<Option<usize>, VmError> {
-    match call.target {
-        InlineTarget::Dex(crate::vm::DexTarget { dex: target_dex, code: target_code, proto: target_proto, pre: baked_pre, tiny, layout }) => {
-            if vm.profiling {
-                vm.profiler.dex_invocations += 1;
-                if !tiny.supported {
-                    vm.profiler.tiny_reject[tiny.bucket as usize] += 1;
-                }
-            }
-
-            // SAFETY: BakedPre points into the PredecodedCode inside an Arc<CodeItem> held by the same target, so it outlives this use. Its contents are immutable except atomic cache cells.
-            let target_pre = unsafe { &*baked_pre.0 };
-            if tiny.supported {
-                if let Some(res) = run_tiny_plan(vm, target_dex, target_code, target_pre, tiny, call.actual_class, call.target_method, target_proto, call.args) {
-                    if vm.profiling {
-                        vm.profiler.tiny_inline_hits += 1;
-                    }
-                    match res {
-                        Ok(val) => {
-                            vm.return_val = val;
-                            return Ok(None);
-                        }
-                        Err(err) => return dex_error_redirect(vm, call, err),
-                    }
-                }
-            }
-
-            vm.update_top_pc(call.frame.pc);
-            match execute_method_nested(
-                vm,
-                target_dex,
-                call.actual_class,
-                call.target_method,
-                target_proto,
-                target_code,
-                call.args,
-                target_pre,
-                *layout,
-            ) {
-                Ok(_) => Ok(None),
-                Err(err) => dex_error_redirect(vm, call, err),
-            }
-        }
-
-        InlineTarget::Native(target) => {
-            let proof = target.proof;
-            if proof & crate::vm::PROOF_EXACT_BODY == 0 {
-                vm.update_top_pc(call.frame.pc);
-            }
-            let mut args_buf = [0u32; 5];
-            match if PROFILING {
-                crate::native::invoke_native_target::<true>(vm, target, call.args.as_slice(&mut args_buf))
-            } else if proof & 0xffff == crate::vm::PROOF_UNPROVEN {
-                crate::native::invoke_native(vm, target.class, target.method, target.shorty, target.sig, target.is_static, call.args.as_slice(&mut args_buf))
-            } else {
-                let args = call.args.as_slice(&mut args_buf);
-                match (target.body)(vm, target.identity, args, (proof as u64 & crate::vm::PROOF_RECEIVER_EXACT as u64) << 15) {
-                    Err(e) if e == crate::native::UNIMPLEMENTED => crate::native::native_fallthrough(vm, target.identity, args),
-                    res => res,
-                }
-            } {
-                Ok(res) => {
-                    if let Some(val) = res {
-                        vm.return_val = val;
-                    }
-                    Ok(None)
-                }
-                Err(err) => native_error_target(vm, call, err, false)
-            }
-        }
-    }
-}
-
 #[inline(always)]
 fn invoke_args<'a>(frame: &'a CallFrame, insn: &DecodedInsn, vec: &'a mut Vec<u32>) -> CallArgs<'a> {
     let count = insn.arg_count as usize;
@@ -4200,8 +4122,8 @@ fn mega_store(vm: &mut Vm, pre: &crate::opcode::PredecodedCode, insn_idx: usize,
 
 /// Frameless hit path for cached invokes, stage 2: the flattened
 /// kind/payload descriptor dispatches every target kind directly from the
-/// dispatch site with no InlineTarget enum load, no TargetCall construction
-/// and no execute_target call layer. TargetCall is built only on cold
+/// dispatch site with no InlineTarget enum load and no TargetCall
+/// construction. TargetCall is built only on cold
 /// error paths.
 #[inline(always)]
 fn dispatch_hit<const PROFILING: bool>(vm: &mut Vm, dex: &DexFile, caller_pre: &crate::opcode::PredecodedCode, frame: &CallFrame, kind: u8, payload: usize, actual_class: &str, target_method: &str, args: CallArgs) -> Result<Option<usize>, VmError> {
@@ -4230,8 +4152,7 @@ fn dispatch_hit<const PROFILING: bool>(vm: &mut Vm, dex: &DexFile, caller_pre: &
                             Ok(None)
                         }
                         Err(err) => {
-                            let target = InlineTarget::Dex(target);
-                            dex_error_redirect(vm, &TargetCall { dex, caller_pre, frame, target: &target, actual_class, target_method, args }, err)
+                            dex_error_redirect(vm, &TargetCall { dex, caller_pre, frame }, err)
                         }
                     };
                 }
@@ -4241,8 +4162,7 @@ fn dispatch_hit<const PROFILING: bool>(vm: &mut Vm, dex: &DexFile, caller_pre: &
             match execute_method_nested(vm, target_dex, actual_class, target_method, target_proto, target_code, args, target_pre, *layout) {
                 Ok(_) => Ok(None),
                 Err(err) => {
-                    let target = InlineTarget::Dex(target);
-                    dex_error_redirect(vm, &TargetCall { dex, caller_pre, frame, target: &target, actual_class, target_method, args }, err)
+                    dex_error_redirect(vm, &TargetCall { dex, caller_pre, frame }, err)
                 }
             }
         }
@@ -4273,8 +4193,7 @@ fn dispatch_hit<const PROFILING: bool>(vm: &mut Vm, dex: &DexFile, caller_pre: &
                     Ok(None)
                 }
                 Err(err) => {
-                    let target = InlineTarget::Native(target);
-                    native_error_target(vm, &TargetCall { dex, caller_pre, frame, target: &target, actual_class, target_method, args }, err, false)
+                    native_error_target(vm, &TargetCall { dex, caller_pre, frame }, err, false)
                 }
             }
         }
@@ -4505,10 +4424,10 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
         };
 
         if let Some(ref t) = inline_target {
+            let (kind, payload) = t.kind_payload();
             {
                 // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
                 let cell = unsafe { pre.static_targets.get_unchecked(insn_idx) };
-                let (kind, payload) = t.kind_payload();
                 let _ = cell.store(crate::opcode::StaticEntry {
                     kind,
                     payload,
@@ -4518,8 +4437,7 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
                 });
             }
 
-            let call = TargetCall { dex, caller_pre: pre, frame, target: t, actual_class: target_class, target_method: target_method, args: call_args };
-            return if vm.profiling { execute_target::<true>(vm, &call) } else { execute_target::<false>(vm, &call) };
+            return dispatch_hit::<PROFILING>(vm, dex, pre, frame, kind, payload, target_class, target_method, call_args);
         }
         let trace = vm.format_stack_trace();
         return Err(format!("java.lang.NoSuchMethodError: Method not found: {}.{}\n{}", target_class, target_method, trace).into());
