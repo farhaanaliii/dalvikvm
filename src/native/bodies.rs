@@ -29,6 +29,16 @@ pub(crate) fn check_receiver(vm: &Vm, this_id: u32, classes: &[&str]) -> Result<
     Err("java.lang.IncompatibleClassChangeError".to_string())
 }
 
+// Receiver check for extracted bodies: a receiver-exact proof bit in
+// the call state skips the check entirely.
+#[inline]
+pub(crate) fn check_receiver_unless_exact(vm: &Vm, state: u64, this_id: u32, classes: &[&str]) -> Result<(), String> {
+    if state >> 32 & 1 != 0 {
+        return Ok(());
+    }
+    check_receiver(vm, this_id, classes)
+}
+
 
 
 pub fn registered_body(clean_class: &str, method_name: &str, sig: Option<&str>, is_static: Option<bool>) -> Option<NativeBodyFn> {

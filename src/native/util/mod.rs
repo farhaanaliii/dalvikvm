@@ -4,7 +4,7 @@ pub mod zip;
 
 use crate::interp::{invoke_instance_method, invoke_instance_method_sig};
 use crate::native::invoke_native;
-use super::bodies::{check_receiver, is_unmodifiable_receiver, resolve_view_id, ARRAY_LIST_RECEIVERS, BIT_SET_RECEIVERS, DEQUE_RECEIVERS, LIST_RECEIVERS, MAP_RECEIVERS, SET_RECEIVERS};
+use super::bodies::{check_receiver_unless_exact, is_unmodifiable_receiver, resolve_view_id, ARRAY_LIST_RECEIVERS, BIT_SET_RECEIVERS, DEQUE_RECEIVERS, LIST_RECEIVERS, MAP_RECEIVERS, SET_RECEIVERS};
 use crate::vm::{ArrayData, CollState, DalvikObject, InstanceFields, NativeResource, Vm};
 use super::common::{coll_equals, coll_hash, get_file_path, object_hash, objects_equal};
 use super::call::NativeCall;
@@ -12674,11 +12674,7 @@ fn check_recursive_update(vm: &Vm, raw_id: u32, this_id: u32) -> Option<String> 
 
 pub(crate) fn map_put<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let raw_id = args.first().copied().unwrap_or(0);
-    if !(state >> 32 & 1 != 0) {
-
-        check_receiver(vm, raw_id, MAP_RECEIVERS)?;
-
-    }
+    check_receiver_unless_exact(vm, state, raw_id, MAP_RECEIVERS)?;
     let this_id = resolve_view_id(vm, raw_id);
     if is_unmodifiable(vm, raw_id) || (this_id != raw_id && is_unmodifiable(vm, this_id)) {
         return Err("java.lang.UnsupportedOperationException".to_string());
@@ -12899,11 +12895,7 @@ pub(crate) fn map_compute_if_absent<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity
 
 pub(crate) fn hash_set_add<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let raw_id = args.first().copied().unwrap_or(0);
-    if !(state >> 32 & 1 != 0) {
-
-        check_receiver(vm, raw_id, SET_RECEIVERS)?;
-
-    }
+    check_receiver_unless_exact(vm, state, raw_id, SET_RECEIVERS)?;
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
     if is_unmodifiable(vm, raw_id) || (this_id != raw_id && is_unmodifiable(vm, this_id)) {
@@ -12938,11 +12930,7 @@ pub(crate) fn hash_set_add<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crat
 
 pub(crate) fn hash_set_remove<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let raw_id = args.first().copied().unwrap_or(0);
-    if !(state >> 32 & 1 != 0) {
-
-        check_receiver(vm, raw_id, SET_RECEIVERS)?;
-
-    }
+    check_receiver_unless_exact(vm, state, raw_id, SET_RECEIVERS)?;
     if is_empty_collection(vm, raw_id) {
         return Ok(Some(0));
     }
@@ -12973,11 +12961,7 @@ pub(crate) fn list_append(vm: &mut Vm, this_id: u32, item_id: u32) {
 
 pub(crate) fn array_list_add<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let raw_id = args.first().copied().unwrap_or(0);
-    if !(state >> 32 & 1 != 0) {
-
-        check_receiver(vm, raw_id, ARRAY_LIST_RECEIVERS)?;
-
-    }
+    check_receiver_unless_exact(vm, state, raw_id, ARRAY_LIST_RECEIVERS)?;
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
     if is_unmodifiable(vm, raw_id) || (this_id != raw_id && is_unmodifiable(vm, this_id)) {
@@ -12996,11 +12980,7 @@ pub(crate) fn array_list_add<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b c
 
 pub(crate) fn list_add<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let raw_id = args.first().copied().unwrap_or(0);
-    if !(state >> 32 & 1 != 0) {
-
-        check_receiver(vm, raw_id, DEQUE_RECEIVERS)?;
-
-    }
+    check_receiver_unless_exact(vm, state, raw_id, DEQUE_RECEIVERS)?;
     sync_collection_receiver(vm, raw_id);
     let this_id = resolve_view_id(vm, raw_id);
     if is_unmodifiable(vm, raw_id) || (this_id != raw_id && is_unmodifiable(vm, this_id)) {
@@ -13022,11 +13002,7 @@ pub(crate) fn list_add<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::
 
 pub(crate) fn list_add_last<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
-    if !(state >> 32 & 1 != 0) {
-
-        check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
-
-    }
+    check_receiver_unless_exact(vm, state, this_id, DEQUE_RECEIVERS)?;
     list_append(vm, this_id, args.get(1).copied().unwrap_or(0));
 
     Ok(None)
@@ -13035,11 +13011,7 @@ pub(crate) fn list_add_last<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b cr
 
 pub(crate) fn list_remove_last<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
-    if !(state >> 32 & 1 != 0) {
-
-        check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
-
-    }
+    check_receiver_unless_exact(vm, state, this_id, DEQUE_RECEIVERS)?;
     if let Some(coll) = vm.heap.coll_mut(this_id) {
         coll.bump_version_truncate();
         let v = coll.elems.pop().unwrap_or(0);
@@ -13052,11 +13024,7 @@ pub(crate) fn list_remove_last<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b
 
 pub(crate) fn list_init<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
-    if !(state >> 32 & 1 != 0) {
-
-        check_receiver(vm, this_id, LIST_RECEIVERS)?;
-
-    }
+    check_receiver_unless_exact(vm, state, this_id, LIST_RECEIVERS)?;
     if is_unmodifiable_receiver(vm, this_id) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
@@ -13071,11 +13039,7 @@ pub(crate) fn list_init<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate:
 
 pub(crate) fn map_init<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
-    if !(state >> 32 & 1 != 0) {
-
-        check_receiver(vm, this_id, MAP_RECEIVERS)?;
-
-    }
+    check_receiver_unless_exact(vm, state, this_id, MAP_RECEIVERS)?;
     vm.ensure_map(this_id);
 
     Ok(None)
@@ -13215,11 +13179,7 @@ pub(crate) fn entry_get_value<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b 
 
 pub(crate) fn map_remove<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let raw_id = args.first().copied().unwrap_or(0);
-    if !(state >> 32 & 1 != 0) {
-
-        check_receiver(vm, raw_id, MAP_RECEIVERS)?;
-
-    }
+    check_receiver_unless_exact(vm, state, raw_id, MAP_RECEIVERS)?;
     if is_empty_collection(vm, raw_id) {
         return Ok(Some(0));
     }
@@ -13267,11 +13227,7 @@ pub(crate) fn empty_map<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate:
 
 pub(crate) fn bit_set_init<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
-    if !(state >> 32 & 1 != 0) {
-
-        check_receiver(vm, this_id, BIT_SET_RECEIVERS)?;
-
-    }
+    check_receiver_unless_exact(vm, state, this_id, BIT_SET_RECEIVERS)?;
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
         match fields.extra.get_mut(crate::vm::FIELD_WORDS_LEN) { Some(v) => *v = 0, None => { fields.extra.insert(crate::vm::FIELD_WORDS_LEN.to_string(), 0); } }
     }
@@ -13282,11 +13238,7 @@ pub(crate) fn bit_set_init<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b cra
 
 pub(crate) fn list_clear<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let raw_id = args.first().copied().unwrap_or(0);
-    if !(state >> 32 & 1 != 0) {
-
-        check_receiver(vm, raw_id, LIST_RECEIVERS)?;
-
-    }
+    check_receiver_unless_exact(vm, state, raw_id, LIST_RECEIVERS)?;
     if is_empty_collection(vm, raw_id) {
         return Ok(None);
     }
@@ -13313,11 +13265,7 @@ pub(crate) fn list_clear<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate:
 
 pub(crate) fn list_remove_first<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
-    if !(state >> 32 & 1 != 0) {
-
-        check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
-
-    }
+    check_receiver_unless_exact(vm, state, this_id, DEQUE_RECEIVERS)?;
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
         if let Some(coll) = fields.coll.as_mut() {
             if !coll.elems.is_empty() {
@@ -13333,11 +13281,7 @@ pub(crate) fn list_remove_first<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'
 
 pub(crate) fn set_init<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
-    if !(state >> 32 & 1 != 0) {
-
-        check_receiver(vm, this_id, SET_RECEIVERS)?;
-
-    }
+    check_receiver_unless_exact(vm, state, this_id, SET_RECEIVERS)?;
     if is_unmodifiable_receiver(vm, this_id) {
         return Err("java.lang.UnsupportedOperationException".to_string());
     }
@@ -13526,22 +13470,14 @@ pub(crate) fn deque_poll_last<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b c
 
 pub(crate) fn deque_peek_first<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    if !(state >> 32 & 1 != 0) {
-
-        check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
-
-    }
+    check_receiver_unless_exact(vm, state, this_id, DEQUE_RECEIVERS)?;
     Ok(Some(vm.heap.coll_get(this_id, 0).unwrap_or(0) as u64))
 
 }
 
 pub(crate) fn deque_peek_last<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    if !(state >> 32 & 1 != 0) {
-
-        check_receiver(vm, this_id, DEQUE_RECEIVERS)?;
-
-    }
+    check_receiver_unless_exact(vm, state, this_id, DEQUE_RECEIVERS)?;
     let len = vm.heap.coll_len(this_id).unwrap_or(0);
     if len == 0 {
         return Ok(Some(0));
@@ -13553,11 +13489,7 @@ pub(crate) fn deque_peek_last<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b 
 
 pub(crate) fn bit_set_set<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    if !(state >> 32 & 1 != 0) {
-
-        check_receiver(vm, this_id, BIT_SET_RECEIVERS)?;
-
-    }
+    check_receiver_unless_exact(vm, state, this_id, BIT_SET_RECEIVERS)?;
     let from = args.get(1).copied().unwrap_or(0) as i32;
     if from < 0 {
         return Err("java.lang.IndexOutOfBoundsException".to_string());
@@ -13575,11 +13507,7 @@ pub(crate) fn bit_set_set<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crat
 
 pub(crate) fn bit_set_set_range<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let this_id = resolve_view_id(vm, args.first().copied().unwrap_or(0));
-    if !(state >> 32 & 1 != 0) {
-
-        check_receiver(vm, this_id, BIT_SET_RECEIVERS)?;
-
-    }
+    check_receiver_unless_exact(vm, state, this_id, BIT_SET_RECEIVERS)?;
     let from = args.get(1).copied().unwrap_or(0) as i32;
     let to = args.get(2).copied().unwrap_or(0) as i32;
     if from < 0 || to < from {
