@@ -65,10 +65,11 @@ fn charge_amplification(total: &mut usize, amount: usize, budget: usize, name: &
     Ok(())
 }
 
-fn read_type_list(bytes: &[u8], offset: usize, types_len: usize, name: &str) -> Result<Vec<u16>, String> {
+fn read_type_list(bytes: &[u8], offset: usize, types_len: usize, name: &str, materialized: &mut usize, budget: usize) -> Result<Vec<u16>, String> {
     let mut reader = BinaryReader::at(bytes, offset);
     let count = reader.read_u32()? as usize;
     check_count(count, reader.remaining(), 2, name)?;
+    charge_amplification(materialized, count * 2, budget, name)?;
 
     let mut list = Vec::with_capacity(count);
     for _ in 0..count {
@@ -83,7 +84,8 @@ fn read_type_list(bytes: &[u8], offset: usize, types_len: usize, name: &str) -> 
     Ok(list)
 }
 
-fn read_encoded_fields(reader: &mut BinaryReader, count: u32, fields_len: usize) -> Result<Vec<EncodedField>, String> {
+fn read_encoded_fields(reader: &mut BinaryReader, count: u32, fields_len: usize, materialized: &mut usize, budget: usize) -> Result<Vec<EncodedField>, String> {
+    charge_amplification(materialized, count as usize * 8, budget, "encoded fields")?;
     let mut fields = Vec::new();
     let mut last_idx: u32 = 0;
     for _ in 0..count {
@@ -100,7 +102,8 @@ fn read_encoded_fields(reader: &mut BinaryReader, count: u32, fields_len: usize)
     Ok(fields)
 }
 
-fn read_encoded_methods(bytes: &[u8], reader: &mut BinaryReader, count: u32, methods_len: usize) -> Result<Vec<EncodedMethod>, String> {
+fn read_encoded_methods(bytes: &[u8], reader: &mut BinaryReader, count: u32, methods_len: usize, materialized: &mut usize, budget: usize) -> Result<Vec<EncodedMethod>, String> {
+    charge_amplification(materialized, count as usize * 32, budget, "encoded methods")?;
     let mut methods = Vec::new();
     let mut last_idx: u32 = 0;
     for _ in 0..count {
@@ -113,7 +116,7 @@ fn read_encoded_methods(bytes: &[u8], reader: &mut BinaryReader, count: u32, met
         let flags = reader.read_uleb128()?;
         let code_off = reader.read_uleb128()?;
         let code = if code_off != 0 {
-            Some(Arc::new(DexFile::parse_code_item(bytes, code_off as usize)?))
+            Some(Arc::new(DexFile::parse_code_item(bytes, code_off as usize, materialized, budget)?))
         } else {
             None
         };
@@ -689,7 +692,7 @@ impl DexFile {
             check_index(return_type_idx as usize, types.len(), "proto_id return_type_idx", "types")?;
 
             let parameters = if parameters_off != 0 {
-                read_type_list(bytes, parameters_off, types.len(), "proto parameter")?
+                read_type_list(bytes, parameters_off, types.len(), "proto parameter", &mut materialized, budget)?
             } else {
                 Vec::new()
             };
@@ -781,7 +784,7 @@ impl DexFile {
             }
 
             let interfaces = if interfaces_off != 0 {
-                read_type_list(bytes, interfaces_off, types.len(), "interface")?
+                read_type_list(bytes, interfaces_off, types.len(), "interface", &mut materialized, budget)?
             } else {
                 Vec::new()
             };
@@ -804,10 +807,10 @@ impl DexFile {
                 check_count(direct_methods_size as usize, remaining, 3, "direct methods")?;
                 check_count(virtual_methods_size as usize, remaining, 3, "virtual methods")?;
 
-                static_fields = read_encoded_fields(&mut data_reader, static_fields_size, fields.len())?;
-                instance_fields = read_encoded_fields(&mut data_reader, instance_fields_size, fields.len())?;
-                direct_methods = read_encoded_methods(bytes, &mut data_reader, direct_methods_size, methods.len())?;
-                virtual_methods = read_encoded_methods(bytes, &mut data_reader, virtual_methods_size, methods.len())?;
+                static_fields = read_encoded_fields(&mut data_reader, static_fields_size, fields.len(), &mut materialized, budget)?;
+                instance_fields = read_encoded_fields(&mut data_reader, instance_fields_size, fields.len(), &mut materialized, budget)?;
+                direct_methods = read_encoded_methods(bytes, &mut data_reader, direct_methods_size, methods.len(), &mut materialized, budget)?;
+                virtual_methods = read_encoded_methods(bytes, &mut data_reader, virtual_methods_size, methods.len(), &mut materialized, budget)?;
             }
 
             let (annotations, field_annotations, method_annotations) = if annotations_off != 0 {
@@ -817,6 +820,8 @@ impl DexFile {
                     &strings,
                     &types,
                     &fields,
+                    &mut materialized,
+                    budget,
                 )?
             } else {
                 (Vec::new(), HashMap::new(), HashMap::new())
@@ -845,6 +850,7 @@ impl DexFile {
         for (i, def) in class_defs.iter().enumerate() {
             let str_idx = types.get(def.class_idx as usize).copied().unwrap_or(NO_INDEX) as usize;
             if let Some(name) = strings.get(str_idx) {
+                charge_amplification(&mut materialized, name.len(), budget, "class names")?;
                 if class_map.insert(name.clone(), i).is_some() {
                     return Err(format!("DEX duplicate class definition for {}", name));
                 }
@@ -905,7 +911,7 @@ impl DexFile {
         })
     }
 
-    fn parse_code_item(bytes: &[u8], offset: usize) -> Result<CodeItem, String> {
+    fn parse_code_item(bytes: &[u8], offset: usize, materialized: &mut usize, budget: usize) -> Result<CodeItem, String> {
         let mut reader = BinaryReader::at(bytes, offset);
         let registers_size = reader.read_u16()?;
         let ins_size = reader.read_u16()?;
@@ -916,6 +922,7 @@ impl DexFile {
         let insns_size = reader.read_u32()?;
 
         check_count(insns_size as usize, reader.remaining(), 2, "code insns")?;
+        charge_amplification(materialized, insns_size as usize * 2, budget, "code insns")?;
         let mut insns = Vec::with_capacity(insns_size as usize);
         for _ in 0..insns_size {
             insns.push(reader.read_u16()?);
@@ -930,6 +937,7 @@ impl DexFile {
             }
 
             check_count(tries_size as usize, reader.remaining(), 8, "code tries")?;
+            charge_amplification(materialized, tries_size as usize * 8, budget, "code tries")?;
             tries.reserve(tries_size as usize);
             for _ in 0..tries_size {
                 tries.push(TryItem {
@@ -942,11 +950,13 @@ impl DexFile {
             let handlers_base = reader.pos();
             let handlers_count = reader.read_uleb128()?;
             check_count(handlers_count as usize, reader.remaining(), 1, "catch handlers")?;
+            charge_amplification(materialized, handlers_count as usize * 32, budget, "catch handlers")?;
             for _ in 0..handlers_count {
                 let handler_offset = u16::try_from(reader.pos() - handlers_base).map_err(|_| "DEX catch handler offset exceeds u16".to_string())?;
                 let size = reader.read_sleb128()?;
                 let abs_size = size.unsigned_abs();
                 check_count(abs_size as usize, reader.remaining(), 2, "catch handler pairs")?;
+                charge_amplification(materialized, abs_size as usize * 8, budget, "catch handler pairs")?;
                 let mut pairs = Vec::with_capacity(abs_size as usize);
                 for _ in 0..abs_size {
                     let type_idx = reader.read_uleb128()?;
@@ -1113,15 +1123,18 @@ fn parse_annotation_set(
     strings: &[String],
     types: &[u32],
     fields: &[FieldId],
+    materialized: &mut usize,
+    budget: usize,
 ) -> Result<Vec<EncodedAnnotation>, String> {
     let mut set_reader = BinaryReader::at(bytes, offset);
     let count = set_reader.read_u32()? as usize;
     check_count(count, set_reader.remaining(), 4, "annotation set")?;
+    charge_amplification(materialized, count * 128, budget, "annotations")?;
 
     let mut list = Vec::with_capacity(count);
     for _ in 0..count {
         let item_off = set_reader.read_u32()? as usize;
-        list.push(parse_annotation_item(bytes, item_off, strings, types, fields)?);
+        list.push(parse_annotation_item(bytes, item_off, strings, types, fields, materialized, budget)?);
     }
 
     Ok(list)
@@ -1133,6 +1146,8 @@ fn parse_annotations_directory(
     strings: &[String],
     types: &[u32],
     fields: &[FieldId],
+    materialized: &mut usize,
+    budget: usize,
 ) -> Result<
     (
         Vec<EncodedAnnotation>,
@@ -1149,9 +1164,10 @@ fn parse_annotations_directory(
     check_count(fields_size, reader.remaining(), 8, "field annotations")?;
     check_count(methods_size, reader.remaining(), 8, "method annotations")?;
     check_count(params_size, reader.remaining(), 8, "parameter annotations")?;
+    charge_amplification(materialized, (fields_size + methods_size) * 64, budget, "annotation directory")?;
 
     let class_annotations = if class_ann_off != 0 {
-        parse_annotation_set(bytes, class_ann_off, strings, types, fields)?
+        parse_annotation_set(bytes, class_ann_off, strings, types, fields, materialized, budget)?
     } else {
         Vec::new()
     };
@@ -1166,8 +1182,9 @@ fn parse_annotations_directory(
             String::new()
         };
 
+        charge_amplification(materialized, fname.len(), budget, "annotation directory")?;
         if ann_off != 0 && !fname.is_empty() {
-            let list = parse_annotation_set(bytes, ann_off, strings, types, fields)?;
+            let list = parse_annotation_set(bytes, ann_off, strings, types, fields, materialized, budget)?;
             field_annotations.insert(fname, list);
         }
     }
@@ -1177,7 +1194,7 @@ fn parse_annotations_directory(
         let method_idx = reader.read_u32()?;
         let ann_off = reader.read_u32()? as usize;
         if ann_off != 0 {
-            let list = parse_annotation_set(bytes, ann_off, strings, types, fields)?;
+            let list = parse_annotation_set(bytes, ann_off, strings, types, fields, materialized, budget)?;
             method_annotations.insert(method_idx, list);
         }
     }
@@ -1191,6 +1208,8 @@ fn parse_annotation_item(
     strings: &[String],
     types: &[u32],
     fields: &[FieldId],
+    materialized: &mut usize,
+    budget: usize,
 ) -> Result<EncodedAnnotation, String> {
     let mut reader = BinaryReader::at(bytes, offset);
     let visibility = reader.read_u8()?;
@@ -1202,13 +1221,16 @@ fn parse_annotation_item(
         String::new()
     };
 
+    charge_amplification(materialized, type_name.len(), budget, "annotations")?;
     let num_elements = reader.read_uleb128()? as usize;
     check_count(num_elements, reader.remaining(), 2, "annotation elements")?;
+    charge_amplification(materialized, num_elements * 64, budget, "annotation elements")?;
     let mut elements = HashMap::new();
     for _ in 0..num_elements {
         let name_idx = reader.read_uleb128()? as usize;
         let elem_name = strings.get(name_idx).cloned().unwrap_or_default();
-        let value = parse_encoded_value(&mut reader, strings, types, fields, 0)?;
+        charge_amplification(materialized, elem_name.len(), budget, "annotation elements")?;
+        let value = parse_encoded_value(&mut reader, strings, types, fields, 0, materialized, budget)?;
         elements.insert(elem_name, value);
     }
 
@@ -1225,6 +1247,8 @@ fn parse_encoded_value(
     types: &[u32],
     fields: &[FieldId],
     depth: usize,
+    materialized: &mut usize,
+    budget: usize,
 ) -> Result<AnnotationValue, String> {
     if depth > MAX_ANNOTATION_DEPTH {
         return Err(format!("DEX encoded annotation nesting exceeds depth {}", MAX_ANNOTATION_DEPTH));
@@ -1321,6 +1345,7 @@ fn parse_encoded_value(
                 idx |= byte << (i * 8);
             }
             let s = strings.get(idx as usize).cloned().unwrap_or_default();
+            charge_amplification(materialized, s.len(), budget, "annotation values")?;
             Ok(AnnotationValue::String(s))
         }
 
@@ -1338,6 +1363,7 @@ fn parse_encoded_value(
                 String::new()
             };
 
+            charge_amplification(materialized, t.len(), budget, "annotation values")?;
             Ok(AnnotationValue::Type(t))
         }
 
@@ -1352,6 +1378,7 @@ fn parse_encoded_value(
                 let c_idx = types.get(f.class_idx as usize).copied().unwrap_or(0) as usize;
                 let cname = strings.get(c_idx).cloned().unwrap_or_default();
                 let fname = strings.get(f.name_idx as usize).cloned().unwrap_or_default();
+                charge_amplification(materialized, cname.len() + fname.len(), budget, "annotation values")?;
                 Ok(AnnotationValue::Field(cname, fname))
             } else {
                 Ok(AnnotationValue::Null)
@@ -1369,6 +1396,7 @@ fn parse_encoded_value(
                 let c_idx = types.get(f.class_idx as usize).copied().unwrap_or(0) as usize;
                 let cname = strings.get(c_idx).cloned().unwrap_or_default();
                 let fname = strings.get(f.name_idx as usize).cloned().unwrap_or_default();
+                charge_amplification(materialized, cname.len() + fname.len(), budget, "annotation values")?;
                 Ok(AnnotationValue::Enum(cname, fname))
             } else {
                 Ok(AnnotationValue::Null)
@@ -1385,9 +1413,10 @@ fn parse_encoded_value(
         0x1c => {
             let count = reader.read_uleb128()? as usize;
             check_count(count, reader.remaining(), 1, "encoded array values")?;
+            charge_amplification(materialized, count * 32, budget, "encoded array values")?;
             let mut arr = Vec::with_capacity(count);
             for _ in 0..count {
-                arr.push(parse_encoded_value(reader, strings, types, fields, depth + 1)?);
+                arr.push(parse_encoded_value(reader, strings, types, fields, depth + 1, materialized, budget)?);
             }
             Ok(AnnotationValue::Array(arr))
         }
@@ -1401,13 +1430,16 @@ fn parse_encoded_value(
                 String::new()
             };
 
+            charge_amplification(materialized, type_name.len(), budget, "annotations")?;
             let num_elements = reader.read_uleb128()? as usize;
             check_count(num_elements, reader.remaining(), 2, "annotation elements")?;
+            charge_amplification(materialized, num_elements * 64, budget, "annotation elements")?;
             let mut elements = HashMap::new();
             for _ in 0..num_elements {
                 let name_idx = reader.read_uleb128()? as usize;
                 let elem_name = strings.get(name_idx).cloned().unwrap_or_default();
-                let value = parse_encoded_value(reader, strings, types, fields, depth + 1)?;
+                charge_amplification(materialized, elem_name.len(), budget, "annotation elements")?;
+                let value = parse_encoded_value(reader, strings, types, fields, depth + 1, materialized, budget)?;
                 elements.insert(elem_name, value);
             }
 
