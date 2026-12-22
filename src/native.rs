@@ -845,7 +845,7 @@ pub(crate) fn native_fallthrough(
             if vm.enum_values.contains_key(&desc) {
                 return Err(format!(
                     "java.lang.IllegalArgumentException: No enum constant {}.{}",
-                    clean_class.replace('/', ".").replace('$', "."),
+                    clean_class.replace(['/', '$'], "."),
                     name
                 ));
             }

@@ -1846,7 +1846,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 }
             }
 
-            let pretty = clean_class_name(&class_desc).replace('/', ".").replace('$', ".");
+            let pretty = clean_class_name(&class_desc).replace(['/', '$'], ".");
             Some(Err(format!("java.lang.IllegalArgumentException: No enum constant {}.{}", pretty, name_str)))
         }
 
