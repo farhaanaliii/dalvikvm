@@ -2632,9 +2632,9 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                         }
                     }
 
-                    if matches!(ctx.class_name(), "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") {
+                    if matches!(ctx.class_name(), "java/util/HashSet" | "java/util/LinkedHashSet" | "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") {
                         for val in items_to_add {
-                            if val == 0 {
+                            if val == 0 && matches!(ctx.class_name(), "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") {
                                 return Some(Err("java.lang.NullPointerException".to_string()));
                             }
 

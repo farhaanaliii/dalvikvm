@@ -1,0 +1,6 @@
+set=[46, 1000]
+addDup=false
+addNew=true
+size=3
+wordDup=false
+contains=true

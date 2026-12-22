@@ -622,3 +622,8 @@ fn class_name_method_behavior() {
 fn file_not_found_behavior() {
     check("FileNotFoundBehavior");
 }
+
+#[test]
+fn hash_set_dedupe_behavior() {
+    check("HashSetDedupeBehavior");
+}
