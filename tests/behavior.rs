@@ -507,3 +507,8 @@ fn inet_address_dispatch_behavior() {
 fn url_connection_dispatch_behavior() {
     check("UrlConnectionDispatchBehavior");
 }
+
+#[test]
+fn reference_dispatch_behavior() {
+    check("ReferenceDispatchBehavior");
+}

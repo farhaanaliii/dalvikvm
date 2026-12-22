@@ -1,0 +1,17 @@
+weak get=weak-target enqueued=false enqueue=true isEnqueued=true enqueueAgain=false pollSame=true
+weak cleared get=null
+soft get=soft-target enqueued=false enqueue=true isEnqueued=true pollSame=true
+soft cleared get=null
+phantom get=null enqueued=false enqueue=true isEnqueued=true pollSame=true
+phantom cleared get=null
+noQueue enqueue=false isEnqueued=false
+sub get=sub-target enqueued=false enqueue=true isEnqueued=true pollSame=true
+sub cleared get=null
+subSoft get=soft-target enqueue=true isEnqueued=true
+subSoft cleared get=null
+asReference get=weak-target
+asReference cleared get=null
+names typeName=java.util.List<java.lang.String> viaType=java.util.List<java.lang.String> raw=List
+counts typeName=java.util.Map<java.lang.String, java.lang.Integer>
+keep=weak-target,soft-target,phantom-target,sub-target
+done

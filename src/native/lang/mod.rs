@@ -422,9 +422,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(ctx.ok_void())
         }
 
-        ("java/lang/ref/Reference", crate::vm::METHOD_GET)
-        | ("java/lang/ref/WeakReference", crate::vm::METHOD_GET)
-        | ("java/lang/ref/SoftReference", crate::vm::METHOD_GET) => {
+        ("java/lang/ref/Reference", crate::vm::METHOD_GET) => {
             let this_id = ctx.this();
             if ctx.vm.heap.has_object_flag(this_id, 32) {
                 return Some(ctx.ok_val(0));
@@ -441,10 +439,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
         ("java/lang/ref/PhantomReference", crate::vm::METHOD_GET) => Some(ctx.ok_val(0)),
 
-        ("java/lang/ref/Reference", crate::vm::METHOD_CLEAR)
-        | ("java/lang/ref/WeakReference", crate::vm::METHOD_CLEAR)
-        | ("java/lang/ref/SoftReference", crate::vm::METHOD_CLEAR)
-        | ("java/lang/ref/PhantomReference", crate::vm::METHOD_CLEAR) => {
+        ("java/lang/ref/Reference", crate::vm::METHOD_CLEAR) => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("java/lang/ref/referent".to_string(), 0);
@@ -453,10 +448,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(ctx.ok_void())
         }
 
-        ("java/lang/ref/Reference", "enqueue")
-        | ("java/lang/ref/WeakReference", "enqueue")
-        | ("java/lang/ref/SoftReference", "enqueue")
-        | ("java/lang/ref/PhantomReference", "enqueue") => {
+        ("java/lang/ref/Reference", "enqueue") => {
             let this_id = ctx.this();
             let (queue, enqueued) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => (
@@ -485,10 +477,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             Some(ctx.ok_bool(true))
         }
 
-        ("java/lang/ref/Reference", "isEnqueued")
-        | ("java/lang/ref/WeakReference", "isEnqueued")
-        | ("java/lang/ref/SoftReference", "isEnqueued")
-        | ("java/lang/ref/PhantomReference", "isEnqueued") => {
+        ("java/lang/ref/Reference", "isEnqueued") => {
             let this_id = ctx.this();
             let enqueued = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {

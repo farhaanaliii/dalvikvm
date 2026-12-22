@@ -1443,8 +1443,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/lang/reflect/Type", "getTypeName")
-        | ("java/lang/reflect/ParameterizedType", "getTypeName") => {
+        ("java/lang/reflect/Type", "getTypeName") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
                 if let Some(&tn_id) = fields.get("typeName") {
