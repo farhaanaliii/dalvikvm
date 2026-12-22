@@ -602,3 +602,8 @@ fn sub_list_view_behavior() {
 fn throwable_message_behavior() {
     check("ThrowableMessageBehavior");
 }
+
+#[test]
+fn arrays_range_behavior() {
+    check("ArraysRangeBehavior");
+}

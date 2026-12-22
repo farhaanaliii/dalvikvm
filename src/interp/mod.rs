@@ -883,7 +883,13 @@ fn execute_method_internal<const PROFILING: bool>(
                             _ => throw_catchable!("Ljava/lang/ClassCastException;", "array access on non-array"),
                         };
                         if !checkcast_ok(vm, val, element_type) {
-                            throw_catchable!("Ljava/lang/ArrayStoreException;", &format!("cannot store into array of {}", clean_class_name(element_type).replace('/', ".")));
+                            let value_class = match vm.heap.get(val) {
+                                Some(DalvikObject::Instance { class_name, .. }) => clean_class_name(class_name).replace('/', "."),
+                                Some(DalvikObject::String(_)) => "java.lang.String".to_string(),
+                                Some(DalvikObject::Array { element_type, .. }) => clean_class_name(element_type).replace('/', "."),
+                                _ => "java.lang.Object".to_string(),
+                            };
+                            throw_catchable!("Ljava/lang/ArrayStoreException;", &value_class);
                         }
                     }
 
@@ -2240,7 +2246,13 @@ fn run_tiny_plan_regs<const N: usize>(vm: &mut Vm, dex: &DexFile, code: &CodeIte
                         }
                     };
                     if !checkcast_ok(vm, val, element_type) {
-                        let ex_id = new_exception_id(vm, "Ljava/lang/ArrayStoreException;", &format!("cannot store into array of {}", clean_class_name(element_type).replace('/', ".")));
+                        let value_class = match vm.heap.get(val) {
+                            Some(DalvikObject::Instance { class_name, .. }) => clean_class_name(class_name).replace('/', "."),
+                            Some(DalvikObject::String(_)) => "java.lang.String".to_string(),
+                            Some(DalvikObject::Array { element_type, .. }) => clean_class_name(element_type).replace('/', "."),
+                            _ => "java.lang.Object".to_string(),
+                        };
+                        let ex_id = new_exception_id(vm, "Ljava/lang/ArrayStoreException;", &value_class);
                         return Some(Err(throw_tiny(vm, pre, cur_idx, ex_id, class_name, method_name, code, regs.as_ptr() as usize, N)));
                     }
                 }

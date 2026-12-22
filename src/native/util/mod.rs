@@ -101,6 +101,21 @@ fn compare_objects(vm: &mut Vm, comp_id: u32, a: u32, b: u32) -> std::cmp::Order
     a.cmp(&b)
 }
 
+// JDK Arrays range contract: from > to is IllegalArgumentException,
+// a range outside the array is ArrayIndexOutOfBoundsException. The
+// clamping helpers below only run after this check passes.
+fn check_array_range(from: i32, to: i32, len: usize) -> Option<String> {
+    if from > to {
+        return Some(format!("java.lang.IllegalArgumentException: fromIndex({from}) > toIndex({to})"));
+    }
+
+    if from < 0 || to as usize > len {
+        return Some("java.lang.ArrayIndexOutOfBoundsException".to_string());
+    }
+
+    None
+}
+
 fn array_range(len: usize, from: usize, to: usize) -> std::ops::Range<usize> {
     let start = from.min(len);
     start..to.min(len).max(start)
@@ -6219,11 +6234,26 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
 
         ("java/util/Arrays", "fill") => {
             let arr_id = ctx.arg(0);
+            if arr_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+
             let (from, to, val_idx) = if ctx.args.len() >= 4 {
-                (ctx.arg(1) as usize, ctx.arg(2) as usize, 3)
+                (ctx.arg(1) as i32, ctx.arg(2) as i32, 3)
             } else {
-                (0, usize::MAX, 1)
+                (0, i32::MAX, 1)
             };
+
+            let len = match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data, .. }) => data.len(),
+                _ => 0,
+            };
+            let to = if to == i32::MAX { len as i32 } else { to };
+            if let Some(e) = check_array_range(from, to, len) {
+                return Some(Err(e));
+            }
+
+            let (from, to) = (from as usize, to as usize);
 
             let val = ctx.arg(val_idx);
             let wide = ctx.arg_u64(val_idx);
@@ -6251,12 +6281,23 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             }
 
             let (from, to, comp_id) = match ctx.args.len() {
-                1 => (0, usize::MAX, 0),
-                2 => (0, usize::MAX, ctx.arg(1)),
-                3 => (ctx.arg(1) as usize, ctx.arg(2) as usize, 0),
-                4.. => (ctx.arg(1) as usize, ctx.arg(2) as usize, ctx.arg(3)),
-                _ => (0, usize::MAX, 0),
+                1 => (0, i32::MAX, 0),
+                2 => (0, i32::MAX, ctx.arg(1)),
+                3 => (ctx.arg(1) as i32, ctx.arg(2) as i32, 0),
+                4.. => (ctx.arg(1) as i32, ctx.arg(2) as i32, ctx.arg(3)),
+                _ => (0, i32::MAX, 0),
             };
+
+            let len = match ctx.vm.heap.get(arr_id) {
+                Some(DalvikObject::Array { data, .. }) => data.len(),
+                _ => 0,
+            };
+            let to = if to == i32::MAX { len as i32 } else { to };
+            if let Some(e) = check_array_range(from, to, len) {
+                return Some(Err(e));
+            }
+
+            let (from, to) = (from as usize, to as usize);
 
             if let Some(DalvikObject::Array {
                 data: ArrayData::Object(obj_ids),

@@ -1,0 +1,7 @@
+fillBad=fromIndex(3) > toIndex(2)
+fillNeg=ArrayIndexOutOfBoundsException
+fillOob=ArrayIndexOutOfBoundsException
+fillOk=[1, 9, 9, 4]
+sortBad=fromIndex(3) > toIndex(2)
+sortOob=ArrayIndexOutOfBoundsException
+store=java.lang.Integer
