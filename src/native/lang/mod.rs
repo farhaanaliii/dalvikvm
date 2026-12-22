@@ -301,12 +301,20 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                     desc.replace('/', ".")
                 }
                 Some(DalvikObject::Class(desc)) => {
-                    clean_class_name(desc).replace('/', ".")
+                    let clean = clean_class_name(desc);
+                    match primitive_name(clean) {
+                        Some(name) => name.to_string(),
+                        None => clean.replace('/', "."),
+                    }
                 }
                 _ => "java.lang.Object".to_string(),
             };
 
-            let s = format!("class {}", name);
+            let s = if matches!(name.as_str(), "boolean" | "byte" | "char" | "short" | "int" | "long" | "float" | "double" | "void") || name.starts_with('[') {
+                name
+            } else {
+                format!("class {}", name)
+            };
             let id = ctx.vm.heap.alloc_string(&s);
 
             Some(ctx.ok_val(id as u64))
@@ -556,17 +564,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                     if ctx.method == "getTypeName" {
                         let dims = desc.chars().take_while(|c| *c == '[').count();
                         let elem = clean_class_name(&desc[dims..]).replace('/', ".");
-                        let elem = match elem.as_str() {
-                            "Z" => "boolean".to_string(),
-                            "B" => "byte".to_string(),
-                            "C" => "char".to_string(),
-                            "S" => "short".to_string(),
-                            "I" => "int".to_string(),
-                            "J" => "long".to_string(),
-                            "F" => "float".to_string(),
-                            "D" => "double".to_string(),
-                            _ => elem,
-                        };
+                        let elem = primitive_name(&elem).map(str::to_string).unwrap_or(elem);
 
                         format!("{}{}", elem, "[]".repeat(dims))
                     } else {
@@ -575,7 +573,11 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 }
 
                 Some(DalvikObject::Class(desc)) => {
-                    clean_class_name(desc).replace('/', ".")
+                    let clean = clean_class_name(desc);
+                    match primitive_name(clean) {
+                        Some(name) => name.to_string(),
+                        None => clean.replace('/', "."),
+                    }
                 }
                 _ => "java.lang.Object".to_string(),
             };
@@ -684,8 +686,23 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             // the wrong signature, which is how a reflective probe
             // reached the unimplemented fallthrough.
             if !exact_found {
-                let clean = clean_class_name(&class_desc).to_string();
-                if let Some((is_static, overloads)) = crate::vm::native_method_overloads(&clean, &method_name) {
+                // Inherited native methods resolve through registry
+                // parents, superclass first, like dispatch does.
+                let mut candidates = vec![clean_class_name(&class_desc).to_string()];
+                if !declared_only {
+                    let mut index = 0;
+                    while index < candidates.len() && candidates.len() < 64 {
+                        for parent in crate::native::common::native_parents(&candidates[index].clone()) {
+                            if !candidates.iter().any(|c| c == parent) {
+                                candidates.push(parent.to_string());
+                            }
+                        }
+                        index += 1;
+                    }
+                }
+
+                for clean in &candidates {
+                if let Some((is_static, overloads)) = crate::vm::native_method_overloads(clean, &method_name) {
                     // Console.encoding is private static native in the
                     // JDK; every other table entry here is public.
                     let is_private = clean == "java/io/Console" && method_name == "encoding";
@@ -715,9 +732,13 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                         }
                     }
                 }
+                if exact_found {
+                    break;
+                }
+                }
             }
 
-            if !exact_found && !chain.is_empty() {
+            if !exact_found {
                 let object_method = !declared_only && matches!(method_name.as_str(), crate::vm::METHOD_TO_STRING | crate::vm::METHOD_HASH_CODE | crate::vm::METHOD_EQUALS | "getClass" | "notify" | "notifyAll" | "wait" | "clone");
                 if !object_method {
                     return Some(Err(format!("java.lang.NoSuchMethodException: {}.{}", class_desc, method_name)));
@@ -3108,6 +3129,21 @@ pub(crate) fn system_arraycopy<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate:
     crate::native::common::arraycopy_checked(vm, src_id, src_pos, dst_id, dst_pos, length)?;
     Ok(None)
 
+}
+
+fn primitive_name(desc: &str) -> Option<&'static str> {
+    match desc {
+        "Z" => Some("boolean"),
+        "B" => Some("byte"),
+        "C" => Some("char"),
+        "S" => Some("short"),
+        "I" => Some("int"),
+        "J" => Some("long"),
+        "F" => Some("float"),
+        "D" => Some("double"),
+        "V" => Some("void"),
+        _ => None,
+    }
 }
 
 pub(crate) fn enum_compare_to<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {

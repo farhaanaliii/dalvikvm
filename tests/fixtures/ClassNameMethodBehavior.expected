@@ -1,0 +1,12 @@
+int=int
+long=long
+bool=boolean
+void=void
+comp=int
+arr=[Ljava.lang.String;
+arrType=int[]
+str=java.lang.String
+missing=threw
+missingDecl=threw
+length=length
+toString=toString

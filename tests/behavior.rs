@@ -612,3 +612,8 @@ fn arrays_range_behavior() {
 fn enum_declaring_behavior() {
     check("EnumDeclaringBehavior");
 }
+
+#[test]
+fn class_name_method_behavior() {
+    check("ClassNameMethodBehavior");
+}

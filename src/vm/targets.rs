@@ -225,6 +225,12 @@ pub fn native_method_overloads(clean_class: &str, method_name: &str) -> Option<(
 
         ("java/lang/System", "arraycopy") => (true, &["(Ljava/lang/Object;ILjava/lang/Object;II)V"][..]),
 
+        ("java/lang/Throwable", "addSuppressed") => (false, &["(Ljava/lang/Throwable;)V"][..]),
+        ("java/lang/Throwable", "getSuppressed") => (false, &["()[Ljava/lang/Throwable;"][..]),
+        ("java/lang/Throwable", "getMessage") | ("java/lang/Throwable", "getLocalizedMessage") => (false, &["()Ljava/lang/String;"][..]),
+        ("java/lang/Throwable", "getCause") => (false, &["()Ljava/lang/Throwable;"][..]),
+        ("java/lang/Throwable", "initCause") => (false, &["(Ljava/lang/Throwable;)Ljava/lang/Throwable;"][..]),
+
         ("java/lang/System", "console") => (true, &["()Ljava/io/Console;"][..]),
         ("java/io/Console", "encoding") => (true, &["()Ljava/lang/String;"][..]),
         ("java/io/Console", "charset") => (false, &["()Ljava/nio/charset/Charset;"][..]),
