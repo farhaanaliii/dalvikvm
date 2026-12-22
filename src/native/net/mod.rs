@@ -1832,7 +1832,7 @@ fn decode_charset(bytes: &[u8], charset: TextCharset) -> String {
             } else {
                 (false, bytes)
             };
-            let mut units: Vec<u16> = body.chunks_exact(2).map(|pair| {
+            let mut units: Vec<u16> = body.as_chunks::<2>().0.iter().map(|pair| {
                 if little_endian {
                     u16::from_le_bytes([pair[0], pair[1]])
                 } else {

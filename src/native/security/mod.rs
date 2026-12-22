@@ -2264,7 +2264,7 @@ impl AesCipher {
 fn aes_process_blocks(cipher: &AesCipher, mode: &str, opmode: u32, chain: &mut [u8; 16], data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len());
 
-    for chunk in data.chunks_exact(16) {
+    for chunk in data.as_chunks::<16>().0 {
         let mut block = [0u8; 16];
         block.copy_from_slice(chunk);
 

@@ -140,7 +140,7 @@ fn canonical_charset(name: &str) -> Option<&'static str> {
 
 fn decode_utf16_units(bytes: &[u8], little_endian: bool) -> String {
     let mut units: Vec<u16> = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         units.push(if little_endian { u16::from_le_bytes([pair[0], pair[1]]) } else { u16::from_be_bytes([pair[0], pair[1]]) });
     }
 
@@ -183,7 +183,7 @@ fn decode_bytes(bytes: &[u8], charset_name: &str) -> Result<String, String> {
             };
 
             let mut text = String::new();
-            for quad in body.chunks_exact(4) {
+            for quad in body.as_chunks::<4>().0 {
                 let unit = if little_endian { u32::from_le_bytes([quad[0], quad[1], quad[2], quad[3]]) } else { u32::from_be_bytes([quad[0], quad[1], quad[2], quad[3]]) };
                 text.push(char::from_u32(unit).unwrap_or('\u{fffd}'));
             }
