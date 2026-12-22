@@ -666,3 +666,83 @@ fn zip64_huge_local_offset_entry_read_is_none_not_panic() {
     let _ = std::fs::remove_file(&path);
     assert!(result.is_none());
 }
+
+fn synthetic_dex(class_count: usize) -> Vec<u8> {
+    // Header, string_ids, type_ids, class_defs, then string data.
+    // Each class is LC{i}; with no superclass, interfaces, or class data.
+    let header_size = 112usize;
+    let string_ids_off = header_size;
+    let type_ids_off = string_ids_off + class_count * 4;
+    let class_defs_off = type_ids_off + class_count * 4;
+    let data_off = class_defs_off + class_count * 32;
+    let mut bytes = vec![0u8; data_off];
+    let mut string_offsets = Vec::with_capacity(class_count);
+    for i in 0..class_count {
+        string_offsets.push(bytes.len() as u32);
+        let name = format!("LC{};", i);
+        assert!(name.len() < 128);
+        bytes.push(name.len() as u8);
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.push(0);
+    }
+
+    fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    bytes[0..8].copy_from_slice(b"dex\n035\0");
+    let file_size = bytes.len() as u32;
+    put_u32(&mut bytes, 32, file_size);
+    put_u32(&mut bytes, 36, header_size as u32);
+    put_u32(&mut bytes, 40, 0x1234_5678);
+    put_u32(&mut bytes, 56, class_count as u32);
+    put_u32(&mut bytes, 60, string_ids_off as u32);
+    put_u32(&mut bytes, 64, class_count as u32);
+    put_u32(&mut bytes, 68, type_ids_off as u32);
+    put_u32(&mut bytes, 96, class_count as u32);
+    put_u32(&mut bytes, 100, class_defs_off as u32);
+    let data_size = (bytes.len() - data_off) as u32;
+    put_u32(&mut bytes, 104, data_size);
+    put_u32(&mut bytes, 108, data_off as u32);
+    for (i, string_offset) in string_offsets.iter().enumerate() {
+        put_u32(&mut bytes, string_ids_off + i * 4, *string_offset);
+        put_u32(&mut bytes, type_ids_off + i * 4, i as u32);
+        let def = class_defs_off + i * 32;
+        put_u32(&mut bytes, def, i as u32);
+        put_u32(&mut bytes, def + 8, 0xffff_ffff);
+        put_u32(&mut bytes, def + 16, 0xffff_ffff);
+    }
+
+    let checksum = dalvikvm::dex::adler32(&bytes[12..]);
+    put_u32(&mut bytes, 8, checksum);
+    bytes
+}
+
+#[test]
+fn parallel_class_defs_parse_keeps_order_and_first_error() {
+    // 600 classes crosses the parallel threshold on multi-core hosts
+    // and stays a plain sequential parse on single-core hosts. The
+    // observable contract is identical either way.
+    let bytes = synthetic_dex(600);
+    let dex = dalvikvm::dex::DexFile::parse(&bytes).unwrap();
+    assert_eq!(dex.class_defs.len(), 600);
+    for (i, def) in dex.class_defs.iter().enumerate() {
+        assert_eq!(def.class_idx as usize, i);
+    }
+    assert!(dex.find_class("LC599;").is_some());
+
+    // Small dex files take the sequential path below the threshold.
+    let small = dalvikvm::dex::DexFile::parse(&synthetic_dex(10)).unwrap();
+    assert_eq!(small.class_defs.len(), 10);
+    assert_eq!(small.class_defs[9].class_idx, 9);
+
+    // Two bad class indices: the lower class index error wins,
+    // matching sequential parse order.
+    let mut bad = bytes;
+    let class_defs_off = 112 + 600 * 8;
+    bad[class_defs_off + 10 * 32..class_defs_off + 10 * 32 + 4].copy_from_slice(&9999u32.to_le_bytes());
+    bad[class_defs_off + 500 * 32..class_defs_off + 500 * 32 + 4].copy_from_slice(&8888u32.to_le_bytes());
+    let checksum = dalvikvm::dex::adler32(&bad[12..]);
+    bad[8..12].copy_from_slice(&checksum.to_le_bytes());
+    let err = match dalvikvm::dex::DexFile::parse(&bad) { Ok(_) => panic!("bad dex must fail"), Err(err) => err };
+    assert!(err.contains("class_idx 9999"), "first error by class index must win: {}", err);
+}
