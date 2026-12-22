@@ -1,0 +1,26 @@
+url=http://127.0.0.1:1/path?q=1 method=GET doInput=true doOutput=false connectTimeout=0 readTimeout=0 errorStream=null instanceFollow=true follow=true
+timeouts=1234,5678
+negativeTimeout ex=IllegalArgumentException
+negativeReadTimeout ex=IllegalArgumentException
+methodPut=PUT
+bogusMethod ex=ProtocolException method=PUT
+props=one,two,null
+propReplaced=replaced
+doInputFalse=false
+inputStream ex=ProtocolException
+doInputTrue=true
+outputStream ex=ProtocolException
+doOutputTrue=true outNonNull=true methodAfterOut=POST
+doOutputFalse=false
+instanceFollowFalse=false
+instanceFollowTrue=true
+followFalse=false newInstanceFollow=false
+followTrue=true
+chunked set=true
+fixedAfterChunked ex=IllegalStateException
+fixed set=true
+chunkedAfterFixed ex=IllegalStateException
+fixedLong set=true
+fixedNegative ex=IllegalArgumentException
+disconnected errorStream=null url=http://127.0.0.1:1/path?q=1
+done

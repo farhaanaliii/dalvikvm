@@ -2966,16 +2966,12 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(in_id as u64))
         }
 
-        ("java/net/URLConnection", "getURL")
-        | ("java/net/HttpURLConnection", "getURL")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "getURL") => {
+        ("java/net/URLConnection", "getURL") => {
             let url_id = field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_URL);
             Some(ctx.ok_val(url_id as u64))
         }
 
-        ("java/net/URLConnection", "connect")
-        | ("java/net/HttpURLConnection", "connect")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "connect") => {
+        ("java/net/URLConnection", "connect") => {
             let this_id = ctx.this();
             let is_connected = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("connected").copied().unwrap_or(0),
@@ -2991,8 +2987,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_void())
         }
 
-        ("java/net/HttpURLConnection", "getResponseCode")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "getResponseCode") => {
+        ("java/net/HttpURLConnection", "getResponseCode") => {
             let this_id = ctx.this();
             let (is_conn, code) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -3022,8 +3017,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(final_code as u64))
         }
 
-        ("java/net/HttpURLConnection", "getResponseMessage")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "getResponseMessage") => {
+        ("java/net/HttpURLConnection", "getResponseMessage") => {
             let this_id = ctx.this();
             let (is_conn, msg_id) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => {
@@ -3049,9 +3043,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(final_msg as u64))
         }
 
-        ("java/net/URLConnection", "getInputStream")
-        | ("java/net/HttpURLConnection", "getInputStream")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "getInputStream") => {
+        ("java/net/URLConnection", "getInputStream") => {
             let this_id = ctx.this();
             let do_input = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("doInput").copied().unwrap_or(1),
@@ -3081,8 +3073,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(in_id as u64))
         }
 
-        ("java/net/HttpURLConnection", "getErrorStream")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "getErrorStream") => {
+        ("java/net/HttpURLConnection", "getErrorStream") => {
             let this_id = ctx.this();
             let err_id = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("errorStream").copied().unwrap_or(0),
@@ -3092,9 +3083,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(err_id as u64))
         }
 
-        ("java/net/URLConnection", "getOutputStream")
-        | ("java/net/HttpURLConnection", "getOutputStream")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "getOutputStream") => {
+        ("java/net/URLConnection", "getOutputStream") => {
             let this_id = ctx.this();
             let do_out = field_u32(ctx.vm, this_id, "doOutput") != 0;
             if !do_out {
@@ -3127,8 +3116,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(out_id as u64))
         }
 
-        ("java/net/HttpURLConnection", "setRequestMethod")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "setRequestMethod") => {
+        ("java/net/HttpURLConnection", "setRequestMethod") => {
             let this_id = ctx.this();
             if field_u32(ctx.vm, this_id, "connected") != 0 {
                 return Some(Err("java.net.ProtocolException: Can't reset method: already connected".to_string()));
@@ -3152,8 +3140,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_void())
         }
 
-        ("java/net/HttpURLConnection", "getRequestMethod")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "getRequestMethod") => {
+        ("java/net/HttpURLConnection", "getRequestMethod") => {
             let this_id = ctx.this();
             let mid = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_METHOD).copied().unwrap_or(0),
@@ -3164,11 +3151,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/net/URLConnection", "setRequestProperty")
-        | ("java/net/HttpURLConnection", "setRequestProperty")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "setRequestProperty")
-        | ("java/net/URLConnection", "addRequestProperty")
-        | ("java/net/HttpURLConnection", "addRequestProperty")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "addRequestProperty") => {
+        | ("java/net/URLConnection", "addRequestProperty") => {
             let this_id = ctx.this();
             if field_u32(ctx.vm, this_id, "connected") != 0 {
                 return Some(Err("java.lang.IllegalStateException: Already connected".to_string()));
@@ -3221,9 +3204,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_void())
         }
 
-        ("java/net/URLConnection", "getRequestProperty")
-        | ("java/net/HttpURLConnection", "getRequestProperty")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "getRequestProperty") => {
+        ("java/net/URLConnection", "getRequestProperty") => {
             let this_id = ctx.this();
             if ctx.arg(1) == 0 {
                 return Some(Err("java.lang.NullPointerException: key is null".to_string()));
@@ -3248,11 +3229,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/net/URLConnection", "getHeaderField")
-        | ("java/net/HttpURLConnection", "getHeaderField")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "getHeaderField")
-        | ("java/net/URLConnection", "getHeaderFieldKey")
-        | ("java/net/HttpURLConnection", "getHeaderFieldKey")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "getHeaderFieldKey") => {
+        | ("java/net/URLConnection", "getHeaderFieldKey") => {
             let this_id = ctx.this();
             if let Err(e) = ensure_connected(ctx.vm, this_id) {
                 return Some(Err(e));
@@ -3306,9 +3283,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(0))
         }
 
-        ("java/net/URLConnection", "getContentLength")
-        | ("java/net/HttpURLConnection", "getContentLength")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "getContentLength") => {
+        ("java/net/URLConnection", "getContentLength") => {
             let this_id = ctx.this();
             if let Err(e) = ensure_connected(ctx.vm, this_id) {
                 return Some(Err(e));
@@ -3319,9 +3294,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(len as u32 as u64))
         }
 
-        ("java/net/URLConnection", "getContentLengthLong")
-        | ("java/net/HttpURLConnection", "getContentLengthLong")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "getContentLengthLong") => {
+        ("java/net/URLConnection", "getContentLengthLong") => {
             let this_id = ctx.this();
             if let Err(e) = ensure_connected(ctx.vm, this_id) {
                 return Some(Err(e));
@@ -3331,9 +3304,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(len as u64))
         }
 
-        ("java/net/URLConnection", "getContentType")
-        | ("java/net/HttpURLConnection", "getContentType")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "getContentType") => {
+        ("java/net/URLConnection", "getContentType") => {
             let this_id = ctx.this();
             if let Err(e) = ensure_connected(ctx.vm, this_id) {
                 return Some(Err(e));
@@ -3355,9 +3326,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(0))
         }
 
-        ("java/net/URLConnection", "setDoInput")
-        | ("java/net/HttpURLConnection", "setDoInput")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "setDoInput") => {
+        ("java/net/URLConnection", "setDoInput") => {
             let this_id = ctx.this();
             if field_u32(ctx.vm, this_id, "connected") != 0 {
                 return Some(Err("java.lang.IllegalStateException: Already connected".to_string()));
@@ -3367,9 +3336,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_void())
         }
 
-        ("java/net/URLConnection", "getDoInput")
-        | ("java/net/HttpURLConnection", "getDoInput")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "getDoInput") => {
+        ("java/net/URLConnection", "getDoInput") => {
             let this_id = ctx.this();
             let b = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("doInput").copied().unwrap_or(1),
@@ -3379,9 +3346,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(b != 0))
         }
 
-        ("java/net/URLConnection", "setDoOutput")
-        | ("java/net/HttpURLConnection", "setDoOutput")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "setDoOutput") => {
+        ("java/net/URLConnection", "setDoOutput") => {
             let this_id = ctx.this();
             if field_u32(ctx.vm, this_id, "connected") != 0 {
                 return Some(Err("java.lang.IllegalStateException: Already connected".to_string()));
@@ -3397,9 +3362,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_void())
         }
 
-        ("java/net/URLConnection", "getDoOutput")
-        | ("java/net/HttpURLConnection", "getDoOutput")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "getDoOutput") => {
+        ("java/net/URLConnection", "getDoOutput") => {
             let this_id = ctx.this();
             let b = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("doOutput").copied().unwrap_or(0),
@@ -3409,9 +3372,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(b != 0))
         }
 
-        ("java/net/URLConnection", "setConnectTimeout")
-        | ("java/net/HttpURLConnection", "setConnectTimeout")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "setConnectTimeout") => {
+        ("java/net/URLConnection", "setConnectTimeout") => {
             let this_id = ctx.this();
             let to = match validate_timeout(ctx.arg_i32(1)) {
                 Ok(t) => t,
@@ -3425,9 +3386,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_void())
         }
 
-        ("java/net/URLConnection", "getConnectTimeout")
-        | ("java/net/HttpURLConnection", "getConnectTimeout")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "getConnectTimeout") => {
+        ("java/net/URLConnection", "getConnectTimeout") => {
             let this_id = ctx.this();
             let to = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("connectTimeout").copied().unwrap_or(0),
@@ -3437,9 +3396,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(to as u64))
         }
 
-        ("java/net/URLConnection", "setReadTimeout")
-        | ("java/net/HttpURLConnection", "setReadTimeout")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "setReadTimeout") => {
+        ("java/net/URLConnection", "setReadTimeout") => {
             let this_id = ctx.this();
             let to = match validate_timeout(ctx.arg_i32(1)) {
                 Ok(t) => t,
@@ -3453,9 +3410,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_void())
         }
 
-        ("java/net/URLConnection", "getReadTimeout")
-        | ("java/net/HttpURLConnection", "getReadTimeout")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "getReadTimeout") => {
+        ("java/net/URLConnection", "getReadTimeout") => {
             let this_id = ctx.this();
             let to = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("readTimeout").copied().unwrap_or(0),
@@ -3465,8 +3420,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_val(to as u64))
         }
 
-        ("java/net/HttpURLConnection", "disconnect")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "disconnect") => {
+        ("java/net/HttpURLConnection", "disconnect") => {
             let this_id = ctx.this();
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("connected".to_string(), 0);
@@ -3476,27 +3430,23 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
         ("java/net/HttpURLConnection", "usingProxy") => Some(ctx.ok_bool(false)),
 
-        ("java/net/HttpURLConnection", "setFollowRedirects")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "setFollowRedirects") => {
+        ("java/net/HttpURLConnection", "setFollowRedirects") => {
             FOLLOW_REDIRECTS.store(ctx.arg(0) != 0, Ordering::SeqCst);
             Some(ctx.ok_void())
         }
 
-        ("java/net/HttpURLConnection", "getFollowRedirects")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "getFollowRedirects") => {
+        ("java/net/HttpURLConnection", "getFollowRedirects") => {
             Some(ctx.ok_bool(FOLLOW_REDIRECTS.load(Ordering::SeqCst)))
         }
 
-        ("java/net/HttpURLConnection", "setInstanceFollowRedirects")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "setInstanceFollowRedirects") => {
+        ("java/net/HttpURLConnection", "setInstanceFollowRedirects") => {
             let this_id = ctx.this();
             set_field(ctx.vm, this_id, "followRedirectsSet", 1);
             set_field(ctx.vm, this_id, "followRedirects", ctx.arg(1));
             Some(ctx.ok_void())
         }
 
-        ("java/net/HttpURLConnection", "getInstanceFollowRedirects")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "getInstanceFollowRedirects") => {
+        ("java/net/HttpURLConnection", "getInstanceFollowRedirects") => {
             let this_id = ctx.this();
             let follow = if field_u32(ctx.vm, this_id, "followRedirectsSet") != 0 {
                 field_u32(ctx.vm, this_id, "followRedirects") != 0
@@ -3506,8 +3456,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_bool(follow))
         }
 
-        ("java/net/HttpURLConnection", "setChunkedStreamingMode")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "setChunkedStreamingMode") => {
+        ("java/net/HttpURLConnection", "setChunkedStreamingMode") => {
             let this_id = ctx.this();
             let (connected, fixed_set) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => (
@@ -3535,8 +3484,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_void())
         }
 
-        ("java/net/HttpURLConnection", "setFixedLengthStreamingMode")
-        | ("sun/net/www/protocol/http/HttpURLConnection", "setFixedLengthStreamingMode") => {
+        ("java/net/HttpURLConnection", "setFixedLengthStreamingMode") => {
             let this_id = ctx.this();
             let fixed_length = if ctx.args.len() >= 3 {
                 ctx.arg_u64(1) as i64

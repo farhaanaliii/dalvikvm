@@ -502,3 +502,8 @@ fn map_clear_dispatch_behavior() {
 fn inet_address_dispatch_behavior() {
     check("InetAddressDispatchBehavior");
 }
+
+#[test]
+fn url_connection_dispatch_behavior() {
+    check("UrlConnectionDispatchBehavior");
+}
