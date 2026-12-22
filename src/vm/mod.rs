@@ -2564,7 +2564,7 @@ impl CollState {
                 }
             };
 
-            return ord_of(a).cmp(&ord_of(b)) as i32 * 1;
+            return (ord_of(a).cmp(&ord_of(b)) as i32);
         }
 
         vm.key_compare(self.comparator, a, b)

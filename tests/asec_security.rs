@@ -209,7 +209,7 @@ fn asec_clinit_runs_exactly_once_superclass_first() {
     probe.extend_from_slice(&invoke_static0(touch_idx));
     probe.extend_from_slice(&sget(0, base_count_idx));
     probe.extend_from_slice(&sget(1, sub_count_idx));
-    probe.extend_from_slice(&[0x90 | (0 << 8), 0 | (1 << 8)]); // add-int v0, v0, v1
+    probe.extend_from_slice(&[0x90, ((1 << 8))]); // add-int v0, v0, v1
     probe.push(ret(0));
     builder.add_class("LMain;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![MethodSpec { method_idx: probe_idx, code: CodeSpec::new(2, 0, probe) }]);
 
@@ -227,7 +227,7 @@ fn asec_clinit_failure_then_no_class_def_found() {
     let clinit_idx = builder.method_idx("LBad;", "<clinit>", "V", &[]);
     let touch_idx = builder.method_idx("LBad;", "touch", "V", &[]);
     // div-int v0, v0, v1 with v1 = 0: ArithmeticException in <clinit>.
-    let clinit = vec![const4(0, 1), const4(1, 0), 0x93, 0 | (1 << 8), return_void()];
+    let clinit = vec![const4(0, 1), const4(1, 0), 0x93, ((1 << 8)), return_void()];
     builder.add_class("LBad;", Some("Ljava/lang/Object;"), &[], Vec::new(), vec![
         MethodSpec { method_idx: clinit_idx, code: CodeSpec::new(2, 0, clinit) },
         MethodSpec { method_idx: touch_idx, code: CodeSpec::new(0, 0, vec![return_void()]) },
