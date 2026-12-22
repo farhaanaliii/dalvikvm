@@ -1043,11 +1043,7 @@ impl DexFile {
         let mut current_line = line_start;
         let mut best_line = line_start;
 
-        loop {
-            let opcode = match reader.read_u8() {
-                Ok(op) => op,
-                Err(_) => break,
-            };
+        while let Ok(opcode) = reader.read_u8() {
 
             match opcode {
                 0x00 => break,
