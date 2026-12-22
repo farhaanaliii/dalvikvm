@@ -2611,7 +2611,7 @@ fn sr_engine_next_bytes(st: &mut SrState, n: usize) -> Result<Vec<u8>, String> {
 }
 
 fn sr_next_bits(vm: &mut crate::vm::Vm, id: u32, bits: u32) -> Result<u32, String> {
-    let num_bytes = ((bits + 7) / 8) as usize;
+    let num_bytes = bits.div_ceil(8) as usize;
     let bytes = if sr_uses_os_rng(vm, id) {
         crate::crypto::os_random_bytes(num_bytes)?
     } else {
