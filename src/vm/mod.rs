@@ -3128,6 +3128,7 @@ pub struct Vm {
     pub(crate) reentrant_locks: InternalMap<ObjectId, ReentrantLockState>,
     pub(crate) condition_states: InternalMap<ObjectId, ConditionState>,
     pub(crate) thread_blockers: InternalMap<ObjectId, Arc<crate::threading::Blocker>>,
+    pub(crate) executor_pools: InternalMap<ObjectId, Arc<ExecutorPool>>,
     pub(crate) weak_refs: Vec<ObjectId>,
     pub execution_budget: Option<u64>,
     pub(crate) budget_steps: u64,

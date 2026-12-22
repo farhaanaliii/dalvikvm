@@ -4326,6 +4326,9 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 .vm
                 .heap
                 .alloc(DalvikObject::Native(NativeResource::Stream(elems)));
+            if ctx.method == "parallelStream" {
+                ctx.vm.parallel_streams.insert(id);
+            }
             Some(Ok(Some(id as u64)))
         }
 

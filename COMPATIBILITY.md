@@ -98,8 +98,16 @@ deep where those programs needed it and thin elsewhere:
   update can be overwritten by the outer write), ConcurrentLinkedQueue,
   ConcurrentSkipListSet and ConcurrentSkipListMap, TimeUnit
   conversions, basic Semaphore and ArrayBlockingQueue (blocking
-  acquire/put/take throw instead of blocking), synchronous
-  CompletableFuture and executor helpers, ReentrantLock with
+  acquire/put/take throw instead of blocking), bounded executor
+  pools (fixed, single, cached capped at 128 workers, scheduled,
+  work-stealing and ForkJoinPool including the common pool) whose
+  workers are guest threads serialized by the interpreter lock, so
+  tasks leave the caller thread but never run in parallel with
+  other guest code; FutureTask result, exception cause, cancel,
+  shutdown, shutdownNow, awaitTermination, rejection policies, and
+  delayed schedule are real, while periodic schedule,
+  CompletableFuture stages, and parallel stream operations stay
+  synchronous, ReentrantLock with
   Condition.
 - `javax.lang.model`: SourceVersion constants and valueOf.
 - XML: `javax.xml.parsers` (DocumentBuilderFactory, DocumentBuilder,

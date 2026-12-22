@@ -299,6 +299,15 @@ impl Vm {
         for &id in self.thread_blockers.keys() {
             push!(id, &mut stack, &mut marked);
         }
+        for (&id, pool) in &self.executor_pools {
+            let roots = pool.root_ids();
+            if !roots.is_empty() {
+                push!(id, &mut stack, &mut marked);
+                for root in roots {
+                    push!(root, &mut stack, &mut marked);
+                }
+            }
+        }
         push!(crate::threading::current_thread(), &mut stack, &mut marked);
         // Only guest threads are roots this way. Matching any
         // instance with alive/started fields pinned unrelated
@@ -613,6 +622,7 @@ impl Vm {
             self.reentrant_locks.retain(|id, state| marked.get(*id as usize).copied().unwrap_or(false) || state.owner_key != 0 || !state.waiters.is_empty());
             self.condition_states.retain(|id, state| marked.get(*id as usize).copied().unwrap_or(false) || !state.waiters.is_empty());
             self.thread_blockers.retain(|id, _| marked.get(*id as usize).copied().unwrap_or(false));
+            self.executor_pools.retain(|id, pool| marked.get(*id as usize).copied().unwrap_or(false) || pool.is_active());
         }
         self.gc_mark_buf = marked;
         self.gc_stack_buf = stack;

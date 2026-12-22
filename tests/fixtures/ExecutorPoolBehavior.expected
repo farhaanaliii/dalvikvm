@@ -1,0 +1,39 @@
+single executeOther=true workerOther=true sameWorker=true order=01234 sum=10 runnableResult=res
+single exception=IllegalStateException:boom msg=java.lang.IllegalStateException: boom
+single shutdown=true await=true terminated=true rejected=RejectedExecutionException
+fixed other=true
+fixed await=true
+cached other=true
+cached await=true
+stealing other=true
+stealing await=true
+bounded awaitTimeout=false rejected=RejectedExecutionException queuedDone=false
+bounded queued=9
+bounded await=true terminated=true
+cancel queued=true cancelled=true done=true get=CancellationException
+cancel await=true
+shutdownNow left=1 shutdown=true queuedDone=false queuedCancelled=false
+shutdownNow await=true terminated=true
+timed get=TimeoutException value=1
+timed await=true
+invokeAll cause=IllegalArgumentException second=2 invokeAny cause=IllegalArgumentException invokeAny=5
+invoking await=true
+schedule doneBefore=false value=11
+schedule await=true
+callerRuns same=true queued=3
+callerRuns await=true
+callerRuns afterShutdownRan=false
+forkJoin parallelism=1 other=true
+forkJoin await=true terminated=true
+common other=true
+common shutdown=false submitAfter=3
+cancelRunning noInterrupt=true interruptAfter=false get=CancellationException next=7
+cancelRunning await=true
+executeException replaced=true other=true
+failing await=true
+shutdownNowInterrupt outcome=interrupted left=0 await=true
+futureTask exception=IllegalStateException:direct cancel=true ranAfterCancel=false done=true
+direct executeCalled=true value=42
+zero forkJoin=IllegalArgumentException stealing=IllegalArgumentException
+parallelStream parallel=true sequential=false
+done

@@ -4313,12 +4313,18 @@ fn executor_shutdown_state_is_real() {
     let call = |vm: &mut Vm, method: &str, shorty: &str| invoke_native(vm, "java/util/concurrent/ExecutorService", method, shorty, None, false, &[executor]);
     assert_eq!(call(&mut vm, "isShutdown", "Z").unwrap(), Some(0));
     assert_eq!(call(&mut vm, "isTerminated", "Z").unwrap(), Some(0));
-    assert_eq!(invoke_native(&mut vm, "java/util/concurrent/ExecutorService", "awaitTermination", "ZJL", None, false, &[executor, 1, 0, 0]).unwrap(), Some(0));
+    let mut unit_fields = dalvikvm::hash::InternalMap::default();
+    unit_fields.insert("ordinal".to_string(), 3);
+    let unit = vm.heap.alloc(DalvikObject::Instance {
+        class_name: dalvikvm::vm::intern_class_name("Ljava/util/concurrent/TimeUnit;"),
+        fields: unit_fields.into(),
+    });
+    assert_eq!(invoke_native(&mut vm, "java/util/concurrent/ExecutorService", "awaitTermination", "ZJL", None, false, &[executor, 0, 0, unit]).unwrap(), Some(0));
 
     call(&mut vm, "shutdown", "V").unwrap();
     assert_eq!(call(&mut vm, "isShutdown", "Z").unwrap(), Some(1));
     assert_eq!(call(&mut vm, "isTerminated", "Z").unwrap(), Some(1));
-    assert_eq!(invoke_native(&mut vm, "java/util/concurrent/ExecutorService", "awaitTermination", "ZJL", None, false, &[executor, 1, 0, 0]).unwrap(), Some(1));
+    assert_eq!(invoke_native(&mut vm, "java/util/concurrent/ExecutorService", "awaitTermination", "ZJL", None, false, &[executor, 0, 0, unit]).unwrap(), Some(1));
 
     let task = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljava/lang/Object;"),

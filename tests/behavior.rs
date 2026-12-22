@@ -499,6 +499,11 @@ fn executor_dispatch_behavior() {
 }
 
 #[test]
+fn executor_pool_behavior() {
+    check("ExecutorPoolBehavior");
+}
+
+#[test]
 fn lock_dispatch_behavior() {
     check("LockDispatchBehavior");
 }

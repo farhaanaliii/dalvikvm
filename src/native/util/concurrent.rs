@@ -70,16 +70,420 @@ fn thread_list(ctx: &mut NativeCall, thread_ids: &[u32]) -> u64 {
     id as u64
 }
 
-fn executor_is_shutdown(ctx: &NativeCall) -> bool {
-    match ctx.vm.heap.get(ctx.this()) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_SHUTDOWN).copied().unwrap_or(0) != 0,
-        _ => false,
-    }
-}
-
 fn executor_mark_shutdown(ctx: &mut NativeCall) {
     let this_id = ctx.this();
     set_field(ctx.vm, this_id, crate::vm::FIELD_SHUTDOWN, 1);
+}
+
+// Executor pool helpers. A native pool receiver owns an
+// ExecutorPool in the Vm; submit and invokeAll route through the
+// receiver's execute method so a guest subclass that overrides
+// execute keeps its own semantics, exactly as
+// AbstractExecutorService does in the JDK. Only the native pool
+// classes below get a pool created for them; an abstract executor
+// subclass without an execute implementation stays unimplemented
+// instead of silently gaining a pool it never declared.
+const MAX_CACHED_WORKERS: usize = 128;
+
+fn receiver_clean_class(ctx: &NativeCall) -> String {
+    match ctx.vm.heap.get(ctx.this()) {
+        Some(DalvikObject::Instance { class_name, .. }) => super::super::common::clean_class_name(class_name).to_string(),
+        _ => ctx.class.to_string(),
+    }
+}
+
+fn is_native_pool_class(clean: &str) -> bool {
+    matches!(clean, "java/util/concurrent/ThreadPoolExecutor" | "java/util/concurrent/ScheduledThreadPoolExecutor" | "java/util/concurrent/ForkJoinPool" | "java/util/concurrent/ExecutorService" | "java/util/concurrent/ScheduledExecutorService")
+}
+
+fn pool_for(ctx: &NativeCall) -> Option<std::sync::Arc<crate::vm::ExecutorPool>> {
+    ctx.vm.executor_pools.get(&ctx.this()).cloned()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_pool(ctx: &mut NativeCall, executor_id: u32, core: usize, max: usize, queue_capacity: usize, keep_alive: std::time::Duration, daemon: bool, common: bool, handler: u32) -> std::sync::Arc<crate::vm::ExecutorPool> {
+    if let Some(pool) = ctx.vm.executor_pools.get(&executor_id) {
+        return std::sync::Arc::clone(pool);
+    }
+
+    let pool = crate::vm::ExecutorPool::new(core, max, queue_capacity, keep_alive, daemon, common, handler);
+    ctx.vm.executor_pools.insert(executor_id, std::sync::Arc::clone(&pool));
+    pool
+}
+
+fn ensure_pool(ctx: &mut NativeCall) -> Option<std::sync::Arc<crate::vm::ExecutorPool>> {
+    if let Some(pool) = pool_for(ctx) {
+        return Some(pool);
+    }
+
+    let clean = receiver_clean_class(ctx);
+    if !is_native_pool_class(&clean) {
+        return None;
+    }
+
+    let daemon = clean == "java/util/concurrent/ForkJoinPool";
+    let this_id = ctx.this();
+    Some(create_pool(ctx, this_id, 1, 1, usize::MAX, std::time::Duration::ZERO, daemon, false, 0))
+}
+
+fn make_future_task(vm: &mut crate::vm::Vm, task_id: u32, is_callable: bool, preset_result: Option<u32>) -> u32 {
+    let mut fields = crate::hash::InternalMap::default();
+    fields.insert("task".to_string(), task_id);
+    fields.insert("taskIsCallable".to_string(), if is_callable { 1 } else { 0 });
+    if let Some(result) = preset_result {
+        fields.insert("result".to_string(), result);
+    }
+
+    vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name("Ljava/util/concurrent/FutureTask;"),
+        fields: fields.into(),
+    })
+}
+
+fn exception_text(vm: &crate::vm::Vm, error_id: u32) -> String {
+    match vm.heap.get(error_id) {
+        Some(DalvikObject::Instance { class_name, fields }) => {
+            let name = super::super::common::clean_class_name(class_name).replace('/', ".");
+            let msg_id = fields.get(crate::vm::FIELD_DETAIL_MESSAGE).copied().unwrap_or(0);
+            match vm.heap.get_string(msg_id) {
+                Some(msg) => format!("{}: {}", name, msg),
+                None => name,
+            }
+        }
+        _ => "java.lang.RuntimeException".to_string(),
+    }
+}
+
+// The exception object a failed task threw. Guest throws already
+// materialized one in caught_exception; a native failure only has
+// the error string, so parse its class and message the same way
+// the interpreter materializes a native error for a catch handler.
+fn capture_exception(vm: &mut crate::vm::Vm, error: &str) -> u32 {
+    let first = error.lines().next().unwrap_or("").trim();
+    if let Some(id) = vm.caught_exception.take() {
+        let live = match vm.heap.get(id) {
+            Some(DalvikObject::Instance { class_name, .. }) => first.starts_with(&super::super::common::clean_class_name(class_name).replace('/', ".")),
+            _ => false,
+        };
+        if live {
+            return id;
+        }
+    }
+
+    let (class_name, message) = match first.split_once(':') {
+        Some((class, msg)) if class.contains('.') && class.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '$') => (class.trim(), msg.trim()),
+        _ if first.contains('.') && first.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '$') => (first, ""),
+        _ => ("java.lang.RuntimeException", first),
+    };
+    let mut fields = crate::hash::InternalMap::default();
+    if !message.is_empty() {
+        let msg_id = vm.heap.alloc_string(message);
+        fields.insert(crate::vm::FIELD_DETAIL_MESSAGE.to_string(), msg_id);
+    }
+
+    vm.alloc_instance(&format!("L{};", class_name.replace('.', "/")), fields.into())
+}
+
+fn throw_with_cause(vm: &mut crate::vm::Vm, class_desc: &str, cause_id: u32) -> String {
+    let message = exception_text(vm, cause_id);
+    let msg_id = vm.heap.alloc_string(&message);
+    let mut fields = crate::hash::InternalMap::default();
+    fields.insert("cause".to_string(), cause_id);
+    fields.insert("exception".to_string(), cause_id);
+    fields.insert("causeSet".to_string(), 1);
+    fields.insert(crate::vm::FIELD_DETAIL_MESSAGE.to_string(), msg_id);
+    let ex_id = vm.alloc_instance(class_desc, fields.into());
+    vm.record_exception_trace(ex_id);
+    vm.caught_exception = Some(ex_id);
+    format!("{}: {}", super::super::common::clean_class_name(class_desc).replace('/', "."), message)
+}
+
+fn spawn_worker(vm: &mut crate::vm::Vm, executor_id: u32, pool: &std::sync::Arc<crate::vm::ExecutorPool>) -> Result<(), String> {
+    let (daemon, worker_no) = {
+        let mut inner = pool.inner.lock().unwrap();
+        inner.next_worker += 1;
+        (inner.daemon, inner.next_worker)
+    };
+    let name_id = vm.heap.alloc_string_owned(format!("pool-{}-thread-{}", executor_id, worker_no));
+    let mut fields = crate::hash::InternalMap::default();
+    fields.insert(crate::vm::FIELD_NAME.to_string(), name_id);
+    fields.insert("started".to_string(), 1);
+    fields.insert(crate::vm::FIELD_ALIVE.to_string(), 1);
+    fields.insert("interrupted".to_string(), 0);
+    fields.insert("priority".to_string(), 5);
+    fields.insert("daemon".to_string(), if daemon { 1 } else { 0 });
+    let thread_id = vm.heap.alloc(DalvikObject::Instance {
+        class_name: crate::vm::intern_class_name("Ljava/lang/Thread;"),
+        fields: fields.into(),
+    });
+    vm.pin_root(thread_id);
+    let vm_ptr = vm as *mut crate::vm::Vm as usize;
+    let worker_pool = std::sync::Arc::clone(pool);
+    let spawned = std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn(move || {
+        worker_loop(vm_ptr, executor_id, worker_pool, thread_id);
+    });
+    match spawned {
+        Ok(handle) => {
+            pool.inner.lock().unwrap().worker_threads.push(thread_id);
+            vm.unpin_root(thread_id);
+            crate::threading::register_for(handle, daemon, vm_ptr);
+            Ok(())
+        }
+        Err(e) => {
+            vm.unpin_root(thread_id);
+            let mut inner = pool.inner.lock().unwrap();
+            inner.workers = inner.workers.saturating_sub(1);
+            drop(inner);
+            pool.ready.notify_all();
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(thread_id) {
+                fields.insert(crate::vm::FIELD_ALIVE.to_string(), 0);
+                fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
+            }
+            Err(format!("java.lang.OutOfMemoryError: unable to create new native thread: {}", e))
+        }
+    }
+}
+
+fn mark_worker_dead(vm_ptr: usize, thread_id: u32) {
+    crate::threading::acquire();
+    // SAFETY: the worker holds the GIL here, so only this thread uses the Vm. The Vm outlives the worker: the CLI joins non-daemon workers and exits the process rather than dropping the Vm under daemon workers, and embedders must join_all_threads before dropping it.
+    let vm = unsafe { &mut *(vm_ptr as *mut crate::vm::Vm) };
+    crate::vm::exec_enter(vm);
+    crate::threading::set_current_thread(thread_id);
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(thread_id) {
+        fields.insert(crate::vm::FIELD_ALIVE.to_string(), 0);
+        fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
+    }
+    crate::vm::exec_exit();
+    crate::threading::release();
+    crate::threading::set_current_thread(0);
+}
+
+fn worker_loop(vm_ptr: usize, executor_id: u32, pool: std::sync::Arc<crate::vm::ExecutorPool>, thread_id: u32) {
+    loop {
+        let runnable = {
+            let mut inner = pool.inner.lock().unwrap();
+            inner.idle += 1;
+            let idle_since = std::time::Instant::now();
+            loop {
+                let now = std::time::Instant::now();
+                if inner.queue.front().is_some_and(|task| task.deadline <= now) {
+                    let task = inner.queue.pop_front().unwrap();
+                    inner.idle -= 1;
+                    inner.running.push(task.runnable);
+                    break task.runnable;
+                }
+
+                let excess = inner.workers > inner.core;
+                if inner.queue.is_empty() && (inner.shutdown || (excess && idle_since.elapsed() >= inner.keep_alive)) {
+                    inner.idle -= 1;
+                    inner.workers -= 1;
+                    inner.worker_threads.retain(|&id| id != thread_id);
+                    drop(inner);
+                    pool.ready.notify_all();
+                    mark_worker_dead(vm_ptr, thread_id);
+                    return;
+                }
+
+                let mut wait = inner.queue.front().map(|task| task.deadline.saturating_duration_since(now));
+                if excess && inner.queue.is_empty() {
+                    let remaining = inner.keep_alive.saturating_sub(idle_since.elapsed());
+                    wait = Some(wait.map_or(remaining, |deadline| deadline.min(remaining)));
+                }
+
+                inner = match wait {
+                    Some(timeout) => pool.ready.wait_timeout(inner, timeout).unwrap().0,
+                    None => pool.ready.wait(inner).unwrap(),
+                };
+            }
+        };
+
+        crate::threading::acquire();
+        // SAFETY: the worker holds the GIL for the whole task, so only this thread uses the Vm. The Vm outlives the worker: the CLI joins non-daemon workers and exits the process rather than dropping the Vm under daemon workers, and embedders must join_all_threads before dropping it.
+        let vm = unsafe { &mut *(vm_ptr as *mut crate::vm::Vm) };
+        crate::vm::exec_enter(vm);
+        crate::threading::set_current_thread(thread_id);
+        vm.take_interrupted(thread_id);
+        vm.caught_exception = None;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| invoke_instance_method(vm, runnable, "run", &[])));
+        let uncaught = match result {
+            Ok(Ok(_)) => None,
+            Ok(Err(e)) => Some(e),
+            Err(_) => Some("java.lang.Error: host panic caught, thread terminated".to_string()),
+        };
+        if let Some(error) = &uncaught {
+            let name_id = field_u32(vm, thread_id, crate::vm::FIELD_NAME);
+            let name = vm.heap.get_string(name_id).unwrap_or("pool").to_string();
+            eprintln!("Exception in thread \"{}\" {}", name, error.lines().next().unwrap_or(""));
+            vm.caught_exception = None;
+        }
+
+        // An uncaught task exception kills this worker, as in the
+        // JDK; a replacement spawns when the pool still needs one
+        // for its core size or queued work. A FutureTask captures
+        // its own exception, so only a plain execute task lands here.
+        let replace = {
+            let mut inner = pool.inner.lock().unwrap();
+            if let Some(pos) = inner.running.iter().position(|&id| id == runnable) {
+                inner.running.remove(pos);
+            }
+            if uncaught.is_none() {
+                false
+            } else {
+                inner.workers = inner.workers.saturating_sub(1);
+                inner.worker_threads.retain(|&id| id != thread_id);
+                let replace = !inner.shutdown && (inner.workers < inner.core || !inner.queue.is_empty());
+                if replace {
+                    inner.workers += 1;
+                }
+                replace
+            }
+        };
+        if uncaught.is_some() {
+            if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(thread_id) {
+                fields.insert(crate::vm::FIELD_ALIVE.to_string(), 0);
+                fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
+            }
+            if replace {
+                let _ = spawn_worker(vm, executor_id, &pool);
+            }
+            pool.ready.notify_all();
+        }
+        crate::vm::exec_exit();
+        crate::threading::release();
+        crate::threading::set_current_thread(0);
+        if uncaught.is_some() {
+            return;
+        }
+    }
+}
+
+fn pool_execute(vm: &mut crate::vm::Vm, executor_id: u32, pool: &std::sync::Arc<crate::vm::ExecutorPool>, task_id: u32, deadline: std::time::Instant) -> Result<(), String> {
+    let (spawn, seq, handler) = {
+        let mut inner = pool.inner.lock().unwrap();
+        if inner.shutdown {
+            (false, u64::MAX, inner.handler)
+        } else if inner.workers < inner.core || inner.idle > 0 || inner.queue.len() < inner.queue_capacity || inner.workers < inner.max {
+            let spawn = inner.workers < inner.core || (inner.idle == 0 && inner.queue.len() >= inner.queue_capacity);
+            if spawn {
+                inner.workers += 1;
+            }
+            let seq = inner.next_seq;
+            inner.next_seq += 1;
+            let task = crate::vm::ExecutorTask { runnable: task_id, deadline, seq };
+            let mut pos = inner.queue.len();
+            while pos > 0 {
+                let prev = &inner.queue[pos - 1];
+                if (prev.deadline, prev.seq) <= (task.deadline, task.seq) {
+                    break;
+                }
+                pos -= 1;
+            }
+            inner.queue.insert(pos, task);
+            (spawn, seq, inner.handler)
+        } else {
+            (false, u64::MAX, inner.handler)
+        }
+    };
+
+    if seq == u64::MAX {
+        if handler != 0 {
+            return invoke_instance_method(vm, handler, "rejectedExecution", &[task_id, executor_id]).map(|_| ());
+        }
+        return Err("java.util.concurrent.RejectedExecutionException: task rejected".to_string());
+    }
+
+    if spawn {
+        if let Err(e) = spawn_worker(vm, executor_id, pool) {
+            let mut inner = pool.inner.lock().unwrap();
+            if let Some(pos) = inner.queue.iter().position(|task| task.seq == seq) {
+                inner.queue.remove(pos);
+                return Err(e);
+            }
+        }
+    } else {
+        pool.ready.notify_one();
+    }
+    Ok(())
+}
+
+fn submit_task(ctx: &mut NativeCall, task_id: u32, is_callable: bool, preset_result: Option<u32>) -> Result<u32, String> {
+    if task_id == 0 {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+
+    let executor_id = ctx.this();
+    let future_id = make_future_task(ctx.vm, task_id, is_callable, preset_result);
+    ctx.vm.pin_root(future_id);
+    let result = invoke_instance_method(ctx.vm, executor_id, "execute", &[future_id]);
+    ctx.vm.unpin_root(future_id);
+    result.map(|_| future_id)
+}
+
+fn future_state(vm: &crate::vm::Vm, future_id: u32) -> (bool, bool, u32, u32) {
+    match vm.heap.get(future_id) {
+        Some(DalvikObject::Instance { fields, .. }) => (
+            fields.get(crate::vm::FIELD_DONE).copied().unwrap_or(0) != 0,
+            fields.get("cancelled").copied().unwrap_or(0) != 0,
+            fields.get("result").copied().unwrap_or(0),
+            fields.get("error").copied().unwrap_or(0),
+        ),
+        _ => (true, false, 0, 0),
+    }
+}
+
+fn future_get(ctx: &mut NativeCall, timeout: Option<std::time::Duration>) -> Result<u64, String> {
+    let future_id = ctx.this();
+    let deadline = timeout.map(|duration| std::time::Instant::now() + duration);
+    loop {
+        let (done, cancelled, result, error) = future_state(ctx.vm, future_id);
+        if cancelled {
+            return Err("java.util.concurrent.CancellationException".to_string());
+        }
+        if done {
+            if error != 0 {
+                return Err(throw_with_cause(ctx.vm, "Ljava/util/concurrent/ExecutionException;", error));
+            }
+            return Ok(result as u64);
+        }
+
+        let thread_id = ctx.vm.current_thread_object();
+        if ctx.vm.take_interrupted(thread_id) {
+            return Err("java.lang.InterruptedException".to_string());
+        }
+        let slice = match deadline {
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    return Err("java.util.concurrent.TimeoutException".to_string());
+                }
+                remaining.min(std::time::Duration::from_millis(1))
+            }
+            None => std::time::Duration::from_millis(1),
+        };
+        crate::threading::sleep_releasing(slice);
+    }
+}
+
+fn cancel_future(ctx: &mut NativeCall, future_id: u32, may_interrupt: bool) -> bool {
+    let (done, cancelled, runner) = match ctx.vm.heap.get(future_id) {
+        Some(DalvikObject::Instance { fields, .. }) => (
+            fields.get(crate::vm::FIELD_DONE).copied().unwrap_or(0) != 0,
+            fields.get("cancelled").copied().unwrap_or(0) != 0,
+            fields.get("_runner").copied().unwrap_or(0),
+        ),
+        _ => (true, false, 0),
+    };
+    if done || cancelled {
+        return false;
+    }
+
+    set_field(ctx.vm, future_id, "cancelled", 1);
+    set_field(ctx.vm, future_id, crate::vm::FIELD_DONE, 1);
+    if may_interrupt && runner != 0 {
+        ctx.vm.interrupt_thread(runner);
+    }
+    true
 }
 
 // AtomicInteger, AtomicBoolean, and AtomicLong share one u64 storage
@@ -506,31 +910,110 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/Executors", "newSingleThreadExecutor")
         | ("java/util/concurrent/Executors", "newScheduledThreadPool")
         | ("java/util/concurrent/Executors", "newSingleThreadScheduledExecutor") => {
-            let class_name = if ctx.method.contains("Scheduled") {
-                "Ljava/util/concurrent/ScheduledThreadPoolExecutor;"
-            } else {
-                "Ljava/util/concurrent/ExecutorService;"
+            let explicit = ctx.sig.is_some_and(|sig| sig.starts_with("(I"));
+            let count = if explicit { ctx.arg_i32(0) } else { 0 };
+            let (core, max, queue_capacity, keep_alive, daemon, class_name) = match ctx.method {
+                "newFixedThreadPool" => {
+                    if count <= 0 {
+                        return Some(Err("java.lang.IllegalArgumentException".to_string()));
+                    }
+                    (count as usize, count as usize, usize::MAX, std::time::Duration::ZERO, false, "Ljava/util/concurrent/ExecutorService;")
+                }
+                "newCachedThreadPool" => (0, MAX_CACHED_WORKERS, 0, std::time::Duration::from_secs(60), false, "Ljava/util/concurrent/ExecutorService;"),
+                "newWorkStealingPool" => {
+                    let parallelism = if explicit && count <= 0 { return Some(Err("java.lang.IllegalArgumentException".to_string())); } else if count == 0 { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) } else { count as usize };
+                    (parallelism, parallelism, usize::MAX, std::time::Duration::ZERO, true, "Ljava/util/concurrent/ForkJoinPool;")
+                }
+                "newScheduledThreadPool" => {
+                    if count < 0 {
+                        return Some(Err("java.lang.IllegalArgumentException".to_string()));
+                    }
+                    ((count as usize).max(1), (count as usize).max(1), usize::MAX, std::time::Duration::ZERO, false, "Ljava/util/concurrent/ScheduledThreadPoolExecutor;")
+                }
+                "newSingleThreadScheduledExecutor" => (1, 1, usize::MAX, std::time::Duration::ZERO, false, "Ljava/util/concurrent/ScheduledThreadPoolExecutor;"),
+                _ => (1, 1, usize::MAX, std::time::Duration::ZERO, false, "Ljava/util/concurrent/ExecutorService;"),
             };
-
+            let mut fields = crate::hash::InternalMap::default();
+            if class_name.contains("ForkJoinPool") {
+                fields.insert("_parallelism".to_string(), core as u32);
+            }
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name(class_name),
-                fields: crate::hash::InternalMap::default().into(),
+                fields: fields.into(),
             });
-
+            create_pool(ctx, id, core, max, queue_capacity, keep_alive, daemon, false, 0);
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/concurrent/Executor", "execute") => {
-            if executor_is_shutdown(ctx) {
-                return Some(Err("java.util.concurrent.RejectedExecutionException: executor is shut down".to_string()));
+        ("java/util/concurrent/ThreadPoolExecutor", "<init>") => {
+            let core = ctx.arg_i32(1);
+            let max = ctx.arg_i32(2);
+            let keep_alive = ctx.arg_u64(3) as i64;
+            if core < 0 || max <= 0 || max < core || keep_alive < 0 {
+                return Some(Err("java.lang.IllegalArgumentException".to_string()));
             }
-
-            let task_id = ctx.arg(1);
-            if task_id != 0 && let Err(e) = invoke_instance_method(ctx.vm, task_id, "run", &[]) {
-                return Some(Err(e));
+            let keep_alive = match time_unit_duration(ctx, keep_alive, ctx.arg(5)) {
+                Ok(duration) => duration,
+                Err(e) => return Some(Err(e)),
+            };
+            let queue_id = ctx.arg(6);
+            if queue_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
             }
-
+            let handler_index = if ctx.sig.is_some_and(|sig| sig.contains("ThreadFactory")) { 8 } else { 7 };
+            if ctx.args.len() > 7 && ctx.arg(7) == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let handler = if ctx.args.len() > handler_index { ctx.arg(handler_index) } else { 0 };
+            if ctx.args.len() > handler_index && handler == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let queue_class = match ctx.vm.heap.get(queue_id) {
+                Some(DalvikObject::Instance { class_name, .. }) => super::super::common::clean_class_name(class_name).to_string(),
+                _ => String::new(),
+            };
+            let queue_capacity = if queue_class == "java/util/concurrent/SynchronousQueue" {
+                0
+            } else if matches!(queue_class.as_str(), "java/util/concurrent/ArrayBlockingQueue" | "java/util/concurrent/LinkedBlockingQueue") {
+                let capacity = field_u32(ctx.vm, queue_id, crate::vm::FIELD_CAPACITY) as usize;
+                if capacity == 0 { usize::MAX } else { capacity }
+            } else {
+                usize::MAX
+            };
+            let this_id = ctx.this();
+            create_pool(ctx, this_id, core as usize, max as usize, queue_capacity, keep_alive, false, false, handler);
             Some(Ok(None))
+        }
+
+        ("java/util/concurrent/ScheduledThreadPoolExecutor", "<init>") => {
+            let core = ctx.arg_i32(1);
+            if core < 0 {
+                return Some(Err("java.lang.IllegalArgumentException".to_string()));
+            }
+            let handler_index = if ctx.sig.is_some_and(|sig| sig.contains("ThreadFactory")) { 3 } else { 2 };
+            if ctx.args.len() > 2 && ctx.arg(2) == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let handler = if ctx.args.len() > handler_index { ctx.arg(handler_index) } else { 0 };
+            if ctx.args.len() > handler_index && handler == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let this_id = ctx.this();
+            create_pool(ctx, this_id, (core as usize).max(1), (core as usize).max(1), usize::MAX, std::time::Duration::ZERO, false, false, handler);
+            Some(Ok(None))
+        }
+
+        ("java/util/concurrent/Executor", "execute") => {
+            let task_id = ctx.arg(1);
+            if task_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let pool = ensure_pool(ctx)?;
+            let this_id = ctx.this();
+            match pool_execute(ctx.vm, this_id, &pool, task_id, std::time::Instant::now()) {
+                Ok(()) => Some(Ok(None)),
+                Err(e) => Some(Err(e)),
+            }
         }
 
         ("java/util/concurrent/CompletableFuture", "supplyAsync")
@@ -776,127 +1259,297 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/concurrent/ExecutorService", "invokeAll") => {
-            if executor_is_shutdown(ctx) {
-                return Some(Err("java.util.concurrent.RejectedExecutionException: executor is shut down".to_string()));
+            let collection_id = ctx.arg(1);
+            if collection_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
             }
-
-            let tasks = super::get_collection_items(ctx.vm, ctx.arg(1));
+            let timeout = if ctx.sig.is_some_and(|sig| sig.contains("TimeUnit")) {
+                match time_unit_duration(ctx, ctx.arg_u64(2) as i64, ctx.arg(4)) {
+                    Ok(duration) => Some(duration),
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
+                None
+            };
+            let tasks = super::get_collection_items(ctx.vm, collection_id);
+            if tasks.contains(&0) {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let checkpoint = ctx.vm.pin_checkpoint();
             let mut future_ids = Vec::new();
             for task_id in tasks {
-                let result = match invoke_instance_method(ctx.vm, task_id, "call", &[]) {
-                    Ok(val) => val as u32,
-                    Err(e) => return Some(Err(e)),
-                };
-
-                let mut fields = crate::hash::InternalMap::default();
-                fields.insert("result".to_string(), result);
-                fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
-                future_ids.push(ctx.vm.heap.alloc(DalvikObject::Instance {
-                    class_name: crate::vm::intern_class_name("Ljava/util/concurrent/FutureTask;"),
-                    fields: fields.into(),
-                }));
+                match submit_task(ctx, task_id, true, None) {
+                    Ok(future_id) => {
+                        ctx.vm.pin_root(future_id);
+                        future_ids.push(future_id);
+                    }
+                    Err(e) => {
+                        ctx.vm.unpin_to(checkpoint);
+                        return Some(Err(e));
+                    }
+                }
             }
-
+            let deadline = timeout.map(|duration| std::time::Instant::now() + duration);
+            for &future_id in &future_ids {
+                let remaining = deadline.map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()));
+                let wait_args = [future_id];
+                let mut wait_ctx = ctx.with_args(&wait_args);
+                match future_get(&mut wait_ctx, remaining) {
+                    Ok(_) => {}
+                    Err(e) if e.starts_with("java.util.concurrent.TimeoutException") => {
+                        for &pending in &future_ids {
+                            cancel_future(ctx, pending, true);
+                        }
+                        break;
+                    }
+                    Err(e) if e.starts_with("java.util.concurrent.ExecutionException") => {}
+                    Err(e) => {
+                        for &pending in &future_ids {
+                            cancel_future(ctx, pending, true);
+                        }
+                        ctx.vm.unpin_to(checkpoint);
+                        return Some(Err(e));
+                    }
+                }
+            }
             let mut fields = crate::vm::InstanceFields::default();
             for (index, future_id) in future_ids.iter().enumerate() {
                 fields.set_elem(index, *future_id);
             }
-
             fields.set_coll_len(future_ids.len());
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
                 fields,
             });
-
+            ctx.vm.unpin_to(checkpoint);
             Some(Ok(Some(id as u64)))
         }
 
         ("java/util/concurrent/ExecutorService", "invokeAny") => {
-            if executor_is_shutdown(ctx) {
-                return Some(Err("java.util.concurrent.RejectedExecutionException: executor is shut down".to_string()));
+            let collection_id = ctx.arg(1);
+            if collection_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
             }
-
-            let tasks = super::get_collection_items(ctx.vm, ctx.arg(1));
+            let timeout = if ctx.sig.is_some_and(|sig| sig.contains("TimeUnit")) {
+                match time_unit_duration(ctx, ctx.arg_u64(2) as i64, ctx.arg(4)) {
+                    Ok(duration) => Some(duration),
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
+                None
+            };
+            let tasks = super::get_collection_items(ctx.vm, collection_id);
             if tasks.is_empty() {
                 return Some(Err("java.lang.IllegalArgumentException".to_string()));
             }
+            if tasks.contains(&0) {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let checkpoint = ctx.vm.pin_checkpoint();
+            let mut future_ids = Vec::new();
+            for task_id in tasks {
+                match submit_task(ctx, task_id, true, None) {
+                    Ok(future_id) => {
+                        ctx.vm.pin_root(future_id);
+                        future_ids.push(future_id);
+                    }
+                    Err(e) => {
+                        for &pending in &future_ids {
+                            cancel_future(ctx, pending, true);
+                        }
+                        ctx.vm.unpin_to(checkpoint);
+                        return Some(Err(e));
+                    }
+                }
+            }
+            let deadline = timeout.map(|duration| std::time::Instant::now() + duration);
+            let mut last_error = 0;
+            let outcome = loop {
+                let mut pending = false;
+                let mut found = None;
+                for &future_id in &future_ids {
+                    let (done, cancelled, result, error) = future_state(ctx.vm, future_id);
+                    if cancelled {
+                        continue;
+                    }
+                    if !done {
+                        pending = true;
+                    } else if error != 0 {
+                        last_error = error;
+                    } else {
+                        found = Some(result);
+                        break;
+                    }
+                }
+                if let Some(result) = found {
+                    break Ok(result as u64);
+                }
+                if !pending {
+                    break Err(throw_with_cause(ctx.vm, "Ljava/util/concurrent/ExecutionException;", last_error));
+                }
+                let thread_id = ctx.vm.current_thread_object();
+                if ctx.vm.take_interrupted(thread_id) {
+                    break Err("java.lang.InterruptedException".to_string());
+                }
+                let slice = match deadline {
+                    Some(deadline) => {
+                        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                        if remaining.is_zero() {
+                            break Err("java.util.concurrent.TimeoutException".to_string());
+                        }
+                        remaining.min(std::time::Duration::from_millis(1))
+                    }
+                    None => std::time::Duration::from_millis(1),
+                };
+                crate::threading::sleep_releasing(slice);
+            };
+            for &future_id in &future_ids {
+                cancel_future(ctx, future_id, true);
+            }
+            ctx.vm.unpin_to(checkpoint);
+            Some(outcome.map(Some))
+        }
 
-            match invoke_instance_method(ctx.vm, tasks[0], "call", &[]) {
-                Ok(val) => Some(Ok(Some(val as u32 as u64))),
+        ("java/util/concurrent/ExecutorService", "submit") => {
+            let task_id = ctx.arg(1);
+            let is_callable = ctx.sig.is_some_and(|sig| sig.contains("Callable"));
+            let preset_result = if !is_callable && ctx.args.len() > 2 { Some(ctx.arg(2)) } else { None };
+            match submit_task(ctx, task_id, is_callable, preset_result) {
+                Ok(future_id) => Some(Ok(Some(future_id as u64))),
                 Err(e) => Some(Err(e)),
             }
         }
 
-        ("java/util/concurrent/ExecutorService", "submit")
-        | ("java/util/concurrent/ScheduledExecutorService", "schedule") => {
-            if executor_is_shutdown(ctx) {
-                return Some(Err("java.util.concurrent.RejectedExecutionException: executor is shut down".to_string()));
-            }
-
+        ("java/util/concurrent/ScheduledExecutorService", "schedule") => {
             let task_id = ctx.arg(1);
-            let is_callable = ctx.sig.is_some_and(|s| s.contains("Callable"));
-            let result = if is_callable {
-                match invoke_instance_method(ctx.vm, task_id, "call", &[]) {
-                    Ok(val) => val as u32,
-                    Err(e) => return Some(Err(e)),
-                }
-            } else {
-                if task_id != 0
-                    && let Err(e) = invoke_instance_method(ctx.vm, task_id, "run", &[]) {
-                    return Some(Err(e));
-                }
-
-                0
+            if task_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
+            }
+            let delay = match time_unit_duration(ctx, ctx.arg_u64(2) as i64, ctx.arg(4)) {
+                Ok(duration) => duration,
+                Err(e) => return Some(Err(e)),
             };
-
-            let mut fields = crate::hash::InternalMap::default();
-            fields.insert("result".to_string(), result);
-            fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
-
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/util/concurrent/FutureTask;"),
-                fields: fields.into(),
-            });
-
-            Some(Ok(Some(id as u64)))
+            let pool = ensure_pool(ctx)?;
+            let is_callable = ctx.sig.is_some_and(|sig| sig.contains("Callable"));
+            let future_id = make_future_task(ctx.vm, task_id, is_callable, None);
+            let this_id = ctx.this();
+            ctx.vm.pin_root(future_id);
+            let result = pool_execute(ctx.vm, this_id, &pool, future_id, std::time::Instant::now() + delay);
+            ctx.vm.unpin_root(future_id);
+            match result {
+                Ok(()) => Some(Ok(Some(future_id as u64))),
+                Err(e) => Some(Err(e)),
+            }
         }
 
         ("java/util/concurrent/ExecutorService", "shutdown") => {
-            executor_mark_shutdown(ctx);
+            let pool = ensure_pool(ctx)?;
+            if !pool.inner.lock().unwrap().common {
+                pool.inner.lock().unwrap().shutdown = true;
+                executor_mark_shutdown(ctx);
+                pool.ready.notify_all();
+            }
             Some(Ok(None))
         }
 
         ("java/util/concurrent/ExecutorService", "shutdownNow") => {
-            executor_mark_shutdown(ctx);
-            // Tasks run synchronously on submit, so nothing is ever
-            // queued and the not-commenced list is always empty.
+            let pool = ensure_pool(ctx)?;
+            let queued = {
+                let mut inner = pool.inner.lock().unwrap();
+                if inner.common {
+                    Vec::new()
+                } else {
+                    inner.shutdown = true;
+                    inner.queue.drain(..).map(|task| task.runnable).collect::<Vec<_>>()
+                }
+            };
+            if !pool.inner.lock().unwrap().common {
+                executor_mark_shutdown(ctx);
+                let workers = pool.inner.lock().unwrap().worker_threads.clone();
+                for worker in workers {
+                    ctx.vm.interrupt_thread(worker);
+                }
+                pool.ready.notify_all();
+            }
+            let mut fields = crate::vm::InstanceFields::default();
+            for (index, task_id) in queued.iter().enumerate() {
+                fields.set_elem(index, *task_id);
+            }
+            fields.set_coll_len(queued.len());
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
-                fields: crate::hash::InternalMap::default().into(),
+                fields,
             });
-
             Some(Ok(Some(id as u64)))
         }
 
         ("java/util/concurrent/ExecutorService", "awaitTermination") => {
-            // Synchronous execution leaves no pending tasks, so a shut
-            // down executor is already terminated; one that was never
-            // shut down reports false instead of blocking.
-            Some(Ok(Some(if executor_is_shutdown(ctx) { 1 } else { 0 })))
+            let timeout = match time_unit_duration(ctx, ctx.arg_u64(1) as i64, ctx.arg(3)) {
+                Ok(duration) => duration,
+                Err(e) => return Some(Err(e)),
+            };
+            let pool = ensure_pool(ctx)?;
+            let deadline = std::time::Instant::now() + timeout;
+            loop {
+                if pool.is_terminated() {
+                    return Some(ctx.ok_bool(true));
+                }
+                let thread_id = ctx.vm.current_thread_object();
+                if ctx.vm.take_interrupted(thread_id) {
+                    return Some(Err("java.lang.InterruptedException".to_string()));
+                }
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    return Some(ctx.ok_bool(false));
+                }
+                crate::threading::sleep_releasing(remaining.min(std::time::Duration::from_millis(1)));
+            }
         }
 
-        ("java/util/concurrent/ExecutorService", "isShutdown")
-        | ("java/util/concurrent/ExecutorService", "isTerminated") => {
-            Some(Ok(Some(if executor_is_shutdown(ctx) { 1 } else { 0 })))
+        ("java/util/concurrent/ExecutorService", "isShutdown") => {
+            let pool = ensure_pool(ctx)?;
+            Some(ctx.ok_bool(pool.is_shutdown()))
+        }
+
+        ("java/util/concurrent/ExecutorService", "isTerminated") => {
+            let pool = ensure_pool(ctx)?;
+            Some(ctx.ok_bool(pool.is_terminated()))
         }
 
         ("java/util/concurrent/RejectedExecutionHandler", "rejectedExecution") => {
             let task_id = ctx.arg(1);
-            if task_id != 0 && let Err(e) = invoke_instance_method(ctx.vm, task_id, "run", &[]) {
-                return Some(Err(e));
+            let executor_id = ctx.arg(2);
+            if task_id == 0 || executor_id == 0 {
+                return Some(Err("java.lang.NullPointerException".to_string()));
             }
-
-            Some(Ok(None))
+            let clean = receiver_clean_class(ctx);
+            if clean.ends_with("$AbortPolicy") {
+                return Some(Err("java.util.concurrent.RejectedExecutionException: task rejected".to_string()));
+            }
+            if clean.ends_with("$DiscardPolicy") {
+                return Some(Ok(None));
+            }
+            let executor_shutdown = match ctx.vm.executor_pools.get(&executor_id) {
+                Some(pool) => pool.is_shutdown(),
+                None => field_u32(ctx.vm, executor_id, crate::vm::FIELD_SHUTDOWN) != 0,
+            };
+            if executor_shutdown {
+                return Some(Ok(None));
+            }
+            if clean.ends_with("$DiscardOldestPolicy") {
+                if let Some(pool) = ctx.vm.executor_pools.get(&executor_id).cloned() {
+                    pool.inner.lock().unwrap().queue.pop_front();
+                    return match pool_execute(ctx.vm, executor_id, &pool, task_id, std::time::Instant::now()) {
+                        Ok(()) => Some(Ok(None)),
+                        Err(_) => Some(Ok(None)),
+                    };
+                }
+                return Some(Ok(None));
+            }
+            match invoke_instance_method(ctx.vm, task_id, "run", &[]) {
+                Ok(_) => Some(Ok(None)),
+                Err(e) => Some(Err(e)),
+            }
         }
 
         ("java/util/concurrent/Phaser", "register")
@@ -1268,19 +1921,45 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             if existing != 0 {
                 return Some(Ok(Some(existing)));
             }
+            let parallelism = std::thread::available_parallelism().map(|n| n.get().saturating_sub(1).max(1)).unwrap_or(1);
+            let mut fields = crate::hash::InternalMap::default();
+            fields.insert("_parallelism".to_string(), parallelism as u32);
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/concurrent/ForkJoinPool;"),
-                fields: crate::hash::InternalMap::default().into(),
+                fields: fields.into(),
             });
+            create_pool(ctx, id, parallelism, parallelism, usize::MAX, std::time::Duration::ZERO, true, true, 0);
             ctx.vm.set_static_field("Ljava/util/concurrent/ForkJoinPool;", "commonPool", id as u64);
             Some(Ok(Some(id as u64)))
         }
 
         ("java/util/concurrent/ForkJoinPool", "getParallelism") => {
-            Some(Ok(Some(1)))
+            let parallelism = field_u32(ctx.vm, ctx.this(), "_parallelism");
+            if parallelism != 0 {
+                return Some(Ok(Some(parallelism as u64)));
+            }
+            match pool_for(ctx) {
+                Some(pool) => Some(Ok(Some(pool.inner.lock().unwrap().core as u64))),
+                None => Some(Ok(Some(1))),
+            }
         }
 
-        ("java/util/concurrent/ForkJoinPool", "<init>") => Some(Ok(None)),
+        ("java/util/concurrent/ForkJoinPool", "<init>") => {
+            let explicit = ctx.sig.is_some_and(|sig| sig.starts_with("(I"));
+            let parallelism = if explicit { ctx.arg_i32(1) } else { 0 };
+            if explicit && !(1..=32767).contains(&parallelism) {
+                return Some(Err("java.lang.IllegalArgumentException".to_string()));
+            }
+            let parallelism = if parallelism == 0 {
+                std::thread::available_parallelism().map(|n| n.get().saturating_sub(1).max(1)).unwrap_or(1)
+            } else {
+                parallelism as usize
+            };
+            let this_id = ctx.this();
+            set_field(ctx.vm, this_id, "_parallelism", parallelism as u32);
+            create_pool(ctx, this_id, parallelism, parallelism, usize::MAX, std::time::Duration::ZERO, true, false, 0);
+            Some(Ok(None))
+        }
 
         ("java/util/concurrent/FutureTask", "<init>") => {
             let this_id = ctx.this();
@@ -1302,110 +1981,88 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/concurrent/FutureTask", "run") => {
             let this_id = ctx.this();
-            let (task_id, is_callable, done) = match ctx.vm.heap.get(this_id) {
+            let (task_id, is_callable, done, cancelled, running, preset_result) = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => (
                     fields.get("task").copied().unwrap_or(0),
                     fields.get("taskIsCallable").copied().unwrap_or(0) != 0,
                     fields.get(crate::vm::FIELD_DONE).copied().unwrap_or(0) != 0,
+                    fields.get("cancelled").copied().unwrap_or(0) != 0,
+                    fields.get("_running").copied().unwrap_or(0) != 0,
+                    fields.get("result").copied().unwrap_or(0),
                 ),
-                _ => (0, false, true),
+                _ => (0, false, true, false, false, 0),
             };
-            if done || task_id == 0 {
+            if done || cancelled || running || task_id == 0 {
                 return Some(Ok(None));
             }
+            let runner = ctx.vm.current_thread_object();
+            set_field(ctx.vm, this_id, "_running", 1);
+            set_field(ctx.vm, this_id, "_runner", runner);
+            let saved_exception = ctx.vm.caught_exception.take();
             let outcome = if is_callable {
                 invoke_instance_method(ctx.vm, task_id, "call", &[])
             } else {
-                invoke_instance_method(ctx.vm, task_id, "run", &[]).map(|_| {
-                    match ctx.vm.heap.get(this_id) {
-                        Some(DalvikObject::Instance { fields, .. }) => fields.get("result").copied().unwrap_or(0) as u64,
-                        _ => 0,
-                    }
-                })
+                invoke_instance_method(ctx.vm, task_id, "run", &[]).map(|_| preset_result as u64)
             };
-            match outcome {
-                Ok(value) => {
-                    if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                        fields.insert("result".to_string(), value as u32);
-                        fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
-                    }
-                    Some(Ok(None))
+            let captured = match &outcome {
+                Ok(_) => {
+                    ctx.vm.caught_exception = saved_exception;
+                    0
                 }
                 Err(e) => {
-                    set_field(ctx.vm, this_id, crate::vm::FIELD_DONE, 1);
-                    Some(Err(e))
+                    let error_id = capture_exception(ctx.vm, e);
+                    ctx.vm.caught_exception = saved_exception;
+                    error_id
+                }
+            };
+            set_field(ctx.vm, this_id, "_running", 0);
+            set_field(ctx.vm, this_id, "_runner", 0);
+            if field_u32(ctx.vm, this_id, "cancelled") == 0 {
+                if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
+                    match outcome {
+                        Ok(value) => fields.insert("result".to_string(), value as u32),
+                        Err(_) => fields.insert("error".to_string(), captured),
+                    };
+                    fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
                 }
             }
+            Some(Ok(None))
         }
 
         ("java/util/concurrent/Future", crate::vm::METHOD_GET)
         | ("java/util/concurrent/FutureTask", crate::vm::METHOD_GET) => {
-            let this_id = ctx.this();
-            let (done, cancelled, result, task_id, is_callable) = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => (
-                    fields.get(crate::vm::FIELD_DONE).copied().unwrap_or(0) != 0,
-                    fields.get("cancelled").copied().unwrap_or(0) != 0,
-                    fields.get("result").copied().unwrap_or(0),
-                    fields.get("task").copied().unwrap_or(0),
-                    fields.get("taskIsCallable").copied().unwrap_or(0) != 0,
-                ),
-                _ => (true, false, 0, 0, false),
-            };
-            if cancelled {
-                return Some(Err("java.util.concurrent.CancellationException".to_string()));
-            }
-            if done {
-                return Some(Ok(Some(result as u64)));
-            }
-            if task_id != 0 {
-                // Synchronous execution model: a get on an unrun task
-                // runs it here instead of blocking forever.
-                let outcome = if is_callable {
-                    invoke_instance_method(ctx.vm, task_id, "call", &[])
-                } else {
-                    invoke_instance_method(ctx.vm, task_id, "run", &[]).map(|_| result as u64)
-                };
-                return match outcome {
-                    Ok(value) => {
-                        if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                            fields.insert("result".to_string(), value as u32);
-                            fields.insert(crate::vm::FIELD_DONE.to_string(), 1);
-                        }
-                        Some(Ok(Some(value)))
-                    }
-                    Err(e) => Some(Err(e)),
-                };
-            }
-            Some(Ok(Some(result as u64)))
-        }
-
-        ("java/util/concurrent/Future", "isDone") => {
-            let done = match ctx.vm.heap.get(ctx.this()) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get(crate::vm::FIELD_DONE).copied().unwrap_or(0) != 0
-                        || fields.get("cancelled").copied().unwrap_or(0) != 0
+            let timeout = if ctx.sig.is_some_and(|sig| sig.contains("TimeUnit")) {
+                match time_unit_duration(ctx, ctx.arg_u64(1) as i64, ctx.arg(3)) {
+                    Ok(duration) => Some(duration),
+                    Err(e) => return Some(Err(e)),
                 }
-                _ => true,
+            } else {
+                None
             };
-            Some(Ok(Some(if done { 1 } else { 0 })))
-        }
-
-        ("java/util/concurrent/Future", "cancel") => {
-            let this_id = ctx.this();
-            let done = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_DONE).copied().unwrap_or(0) != 0,
-                _ => true,
-            };
-            if done {
-                return Some(Ok(Some(0)));
+            match future_get(ctx, timeout) {
+                Ok(value) => Some(Ok(Some(value))),
+                Err(e) => Some(Err(e)),
             }
-            set_field(ctx.vm, this_id, "cancelled", 1);
-            Some(Ok(Some(1)))
         }
 
-        ("java/util/concurrent/Future", "isCancelled") => {
+        ("java/util/concurrent/Future", "isDone")
+        | ("java/util/concurrent/FutureTask", "isDone") => {
+            let (done, cancelled, _, _) = future_state(ctx.vm, ctx.this());
+            Some(ctx.ok_bool(done || cancelled))
+        }
+
+        ("java/util/concurrent/Future", "cancel")
+        | ("java/util/concurrent/FutureTask", "cancel") => {
+            let this_id = ctx.this();
+            let may_interrupt = ctx.arg(1) != 0;
+            let cancelled = cancel_future(ctx, this_id, may_interrupt);
+            Some(ctx.ok_bool(cancelled))
+        }
+
+        ("java/util/concurrent/Future", "isCancelled")
+        | ("java/util/concurrent/FutureTask", "isCancelled") => {
             let cancelled = field_u32(ctx.vm, ctx.this(), "cancelled") != 0;
-            Some(Ok(Some(if cancelled { 1 } else { 0 })))
+            Some(ctx.ok_bool(cancelled))
         }
 
         ("java/util/concurrent/CountDownLatch", "<init>") => {
@@ -1509,8 +2166,15 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                     return Some(Ok(Some(1)));
                 }
 
-                if let Some(deadline) = deadline && std::time::Instant::now() >= deadline {
-                    return Some(Ok(Some(0)));
+                let thread_id = ctx.vm.current_thread_object();
+                if ctx.vm.take_interrupted(thread_id) {
+                    return Some(Err("java.lang.InterruptedException".to_string()));
+                }
+
+                if let Some(deadline) = deadline {
+                    if std::time::Instant::now() >= deadline {
+                        return Some(Ok(Some(0)));
+                    }
                 }
 
                 crate::threading::sleep_releasing(std::time::Duration::from_millis(1));

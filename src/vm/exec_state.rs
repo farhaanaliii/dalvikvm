@@ -141,3 +141,98 @@ pub(crate) enum ConditionOutcome {
     Timeout,
     Interrupted,
 }
+
+// Bounded guest executor state, keyed by the executor object's heap
+// id in the Vm like lock state. The queue holds guest Runnable ids
+// (a FutureTask for submit and schedule, the task itself for
+// execute) ordered by deadline then submission sequence, so a
+// single worker drains it FIFO and a scheduled task waits for its
+// deadline. Workers are real host threads serialized by the GIL:
+// they wait on this condvar without the GIL and only take it to run
+// one task, so tasks leave the caller thread but never execute in
+// parallel with other guest code.
+pub(crate) struct ExecutorTask {
+    pub(crate) runnable: ObjectId,
+    pub(crate) deadline: std::time::Instant,
+    pub(crate) seq: u64,
+}
+
+pub(crate) struct ExecutorPoolInner {
+    pub(crate) core: usize,
+    pub(crate) max: usize,
+    pub(crate) queue_capacity: usize,
+    pub(crate) keep_alive: std::time::Duration,
+    pub(crate) queue: VecDeque<ExecutorTask>,
+    pub(crate) workers: usize,
+    pub(crate) idle: usize,
+    pub(crate) running: Vec<ObjectId>,
+    pub(crate) worker_threads: Vec<ObjectId>,
+    pub(crate) shutdown: bool,
+    pub(crate) common: bool,
+    pub(crate) daemon: bool,
+    pub(crate) handler: ObjectId,
+    pub(crate) next_seq: u64,
+    pub(crate) next_worker: u64,
+}
+
+pub(crate) struct ExecutorPool {
+    pub(crate) inner: std::sync::Mutex<ExecutorPoolInner>,
+    pub(crate) ready: std::sync::Condvar,
+}
+
+impl ExecutorPool {
+    pub(crate) fn new(core: usize, max: usize, queue_capacity: usize, keep_alive: std::time::Duration, daemon: bool, common: bool, handler: ObjectId) -> Arc<Self> {
+        Arc::new(Self {
+            inner: std::sync::Mutex::new(ExecutorPoolInner {
+                core,
+                max,
+                queue_capacity,
+                keep_alive,
+                queue: VecDeque::new(),
+                workers: 0,
+                idle: 0,
+                running: Vec::new(),
+                worker_threads: Vec::new(),
+                shutdown: false,
+                common,
+                daemon,
+                handler,
+                next_seq: 0,
+                next_worker: 0,
+            }),
+            ready: std::sync::Condvar::new(),
+        })
+    }
+
+    pub(crate) fn is_shutdown(&self) -> bool {
+        self.inner.lock().unwrap().shutdown
+    }
+
+    pub(crate) fn is_terminated(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.shutdown && inner.workers == 0
+    }
+
+    // A pool with live workers or pending work roots its executor,
+    // queued and running tasks, handler, and worker Thread objects.
+    // A terminated idle pool roots nothing, so its executor can
+    // collect and the sweep drops the state entry with it.
+    pub(crate) fn root_ids(&self) -> Vec<ObjectId> {
+        let inner = self.inner.lock().unwrap();
+        if inner.workers == 0 && inner.queue.is_empty() && inner.running.is_empty() {
+            return Vec::new();
+        }
+
+        let mut ids = Vec::with_capacity(inner.queue.len() + inner.running.len() + inner.worker_threads.len() + 1);
+        ids.extend(inner.queue.iter().map(|task| task.runnable));
+        ids.extend(inner.running.iter().copied());
+        ids.extend(inner.worker_threads.iter().copied());
+        ids.push(inner.handler);
+        ids
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.workers > 0 || !inner.queue.is_empty() || !inner.running.is_empty()
+    }
+}
