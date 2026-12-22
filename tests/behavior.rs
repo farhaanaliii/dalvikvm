@@ -522,3 +522,8 @@ fn security_dispatch_behavior() {
 fn no_such_file_dispatch_behavior() {
     check("NoSuchFileDispatchBehavior");
 }
+
+#[test]
+fn attributes_dispatch_behavior() {
+    check("AttributesDispatchBehavior");
+}

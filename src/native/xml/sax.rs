@@ -1204,8 +1204,7 @@ pub(crate) fn invoke(ctx: &mut NativeCall) -> NativeResult {
         ("org/xml/sax/helpers/DefaultHandler", _) | ("org/xml/sax/ext/DefaultHandler2", _) => {
             invoke_default_handler(ctx, this, &method, &args)
         }
-        ("org/xml/sax/helpers/AttributesImpl", _) | ("org/xml/sax/helpers/Attributes2Impl", _)
-        | ("org/xml/sax/Attributes", _) | ("org/xml/sax/ext/Attributes2", _) => {
+        ("org/xml/sax/helpers/AttributesImpl", _) | ("org/xml/sax/Attributes", _) => {
             invoke_attributes(ctx, this, &method)
         }
         ("org/xml/sax/helpers/NamespaceSupport", _) => invoke_namespace_support(ctx, this, &method, &args),

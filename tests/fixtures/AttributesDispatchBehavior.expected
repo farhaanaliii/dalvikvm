@@ -1,0 +1,10 @@
+impl len=2 uri=urn:a local=label qname=a:label type=CDATA value=one valueNs=one typeNs=CDATA index=0 indexNs=0 missing=-1 oob=null neg=null
+impl set value=changed qname1=ident type1=CDATA uri1=urn:b local1=ident
+asAttributes len=2 qname=a:label value=changed valueNs=changed index=0
+copy len=1 qname=ident origLen=2
+copy cleared len=0
+copy reset len=2 value=changed
+copy setAttribute qname=c:name value=three uri=urn:c
+asAttributes2 len=3 qname0=xmlns:a value0=urn:a qname1=a:label value1=one declared0=false specified0=true specified1=true
+captured len=3 valueNs=null
+done
