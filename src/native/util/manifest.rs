@@ -2,41 +2,36 @@ use super::*;
 pub(super) fn read_all_stream_bytes(vm: &Vm, in_id: u32) -> Vec<u8> {
     let mut target_id = in_id;
     while let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(target_id) {
-        if !fields.contains_key(crate::vm::FIELD_BUF) && !fields.contains_key(crate::vm::FIELD_PATH) {
-            if let Some(&nested) = fields.get(crate::vm::FIELD_IN) {
-                if nested != 0 && nested != target_id {
-                    target_id = nested;
-                    continue;
-                }
-            }
+        if !fields.contains_key(crate::vm::FIELD_BUF) && !fields.contains_key(crate::vm::FIELD_PATH)
+            && let Some(&nested) = fields.get(crate::vm::FIELD_IN)
+            && nested != 0 && nested != target_id {
+            target_id = nested;
+            continue;
         }
         break;
     }
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(target_id) {
-        if let Some(&buf_id) = fields.get(crate::vm::FIELD_BUF) {
-            let pos = fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0) as usize;
-            let count = fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(0) as usize;
-            if let Some(DalvikObject::Array {
-                data: ArrayData::Byte(b),
-                ..
-            }) = vm.heap.get(buf_id)
-            {
-                let end = count.min(b.len());
-                let start = pos.min(end);
-                return b[start..end].iter().map(|&x| x as u8).collect();
-            }
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(target_id)
+        && let Some(&buf_id) = fields.get(crate::vm::FIELD_BUF) {
+        let pos = fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0) as usize;
+        let count = fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(0) as usize;
+        if let Some(DalvikObject::Array {
+            data: ArrayData::Byte(b),
+            ..
+        }) = vm.heap.get(buf_id)
+        {
+            let end = count.min(b.len());
+            let start = pos.min(end);
+            return b[start..end].iter().map(|&x| x as u8).collect();
         }
     }
     let path = get_file_path(vm, target_id).unwrap_or_default();
-    if !path.is_empty() {
-        if let Ok(file) = std::fs::File::open(&path) {
-            use std::io::Read;
-            let mut bytes = Vec::new();
-            if file.take(512 * 1024 * 1024 + 1).read_to_end(&mut bytes).is_ok()
-                && bytes.len() <= 512 * 1024 * 1024
-            {
-                return bytes;
-            }
+    if !path.is_empty() && let Ok(file) = std::fs::File::open(&path) {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        if file.take(512 * 1024 * 1024 + 1).read_to_end(&mut bytes).is_ok()
+            && bytes.len() <= 512 * 1024 * 1024
+        {
+            return bytes;
         }
     }
 
@@ -46,41 +41,38 @@ pub(super) fn read_all_stream_bytes(vm: &Vm, in_id: u32) -> Vec<u8> {
 pub(super) fn write_to_stream(vm: &mut Vm, out_id: u32, data: &[u8]) {
     let mut target_id = out_id;
     while let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(target_id) {
-        if !fields.contains_key(crate::vm::FIELD_BUF) && !fields.contains_key(crate::vm::FIELD_PATH) {
-            if let Some(&nested) = fields.get(crate::vm::FIELD_OUT) {
-                if nested != 0 && nested != target_id {
-                    target_id = nested;
-                    continue;
-                }
-            }
+        if !fields.contains_key(crate::vm::FIELD_BUF) && !fields.contains_key(crate::vm::FIELD_PATH)
+            && let Some(&nested) = fields.get(crate::vm::FIELD_OUT)
+            && nested != 0 && nested != target_id {
+            target_id = nested;
+            continue;
         }
 
         break;
     }
 
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(target_id) {
-        if let Some(&buf_id) = fields.get(crate::vm::FIELD_BUF) {
-            let count = fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(0) as usize;
-            if let Some(DalvikObject::Array {
-                data: ArrayData::Byte(buf),
-                ..
-            }) = vm.heap.get_mut(buf_id)
-            {
-                let required = count + data.len();
-                if required > buf.len() {
-                    let new_cap = (buf.len() * 2).max(required).max(32);
-                    buf.resize(new_cap, 0);
-                }
-
-                for (i, &b) in data.iter().enumerate() {
-                    buf[count + i] = b as i8;
-                }
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(target_id)
+        && let Some(&buf_id) = fields.get(crate::vm::FIELD_BUF) {
+        let count = fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(0) as usize;
+        if let Some(DalvikObject::Array {
+            data: ArrayData::Byte(buf),
+            ..
+        }) = vm.heap.get_mut(buf_id)
+        {
+            let required = count + data.len();
+            if required > buf.len() {
+                let new_cap = (buf.len() * 2).max(required).max(32);
+                buf.resize(new_cap, 0);
             }
 
-            set_field(vm, target_id, crate::vm::FIELD_COUNT, (count + data.len()) as u32);
-
-            return;
+            for (i, &b) in data.iter().enumerate() {
+                buf[count + i] = b as i8;
+            }
         }
+
+        set_field(vm, target_id, crate::vm::FIELD_COUNT, (count + data.len()) as u32);
+
+        return;
     }
 
     let path = get_file_path(vm, target_id).unwrap_or_default();
@@ -357,59 +349,57 @@ pub(super) fn manifest_invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>
         };
 
         let mut out_bytes = Vec::new();
-        if main_attrs != 0 {
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(main_attrs) {
-                let size = fields.coll_len() as u32;
-                let mut main_list = Vec::new();
-                for i in 0..size {
-                    let k_id = fields.key_ref((i) as usize).copied().unwrap_or(0);
-                    let v_id = fields.val_ref((i) as usize).copied().unwrap_or(0);
-                    let k = crate::native::common::string_arg(ctx.vm, k_id);
-                    let v = crate::native::common::string_arg(ctx.vm, v_id);
+        if main_attrs != 0
+            && let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(main_attrs) {
+            let size = fields.coll_len() as u32;
+            let mut main_list = Vec::new();
+            for i in 0..size {
+                let k_id = fields.key_ref((i) as usize).copied().unwrap_or(0);
+                let v_id = fields.val_ref((i) as usize).copied().unwrap_or(0);
+                let k = crate::native::common::string_arg(ctx.vm, k_id);
+                let v = crate::native::common::string_arg(ctx.vm, v_id);
 
-                    if !k.is_empty() {
-                        main_list.push((k, v));
-                    }
+                if !k.is_empty() {
+                    main_list.push((k, v));
                 }
+            }
 
-                if let Some(pos) = main_list.iter().position(|(k, _)| k.eq_ignore_ascii_case("Manifest-Version")) {
-                    let (k, v) = main_list.remove(pos);
-                    write_manifest_line(&mut out_bytes, &format!("{}: {}", k, v));
-                }
+            if let Some(pos) = main_list.iter().position(|(k, _)| k.eq_ignore_ascii_case("Manifest-Version")) {
+                let (k, v) = main_list.remove(pos);
+                write_manifest_line(&mut out_bytes, &format!("{}: {}", k, v));
+            }
 
-                for (k, v) in main_list {
-                    write_manifest_line(&mut out_bytes, &format!("{}: {}", k, v));
-                }
+            for (k, v) in main_list {
+                write_manifest_line(&mut out_bytes, &format!("{}: {}", k, v));
             }
         }
 
         out_bytes.extend_from_slice(b"\r\n");
-        if entries != 0 {
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(entries) {
-                let size = fields.coll_len() as u32;
-                for i in 0..size {
-                    let name_id = fields.key_ref((i) as usize).copied().unwrap_or(0);
-                    let entry_attr_id = fields.val_ref((i) as usize).copied().unwrap_or(0);
-                    let name = crate::native::common::string_arg(ctx.vm, name_id);
+        if entries != 0
+            && let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(entries) {
+            let size = fields.coll_len() as u32;
+            for i in 0..size {
+                let name_id = fields.key_ref((i) as usize).copied().unwrap_or(0);
+                let entry_attr_id = fields.val_ref((i) as usize).copied().unwrap_or(0);
+                let name = crate::native::common::string_arg(ctx.vm, name_id);
 
-                    if !name.is_empty() {
-                        write_manifest_line(&mut out_bytes, &format!("Name: {}", name));
-                        if let Some(DalvikObject::Instance { fields: ef, .. }) = ctx.vm.heap.get(entry_attr_id) {
-                            let esize = ef.coll_len() as u32;
-                            for j in 0..esize {
-                                let ek_id = ef.key_ref((j) as usize).copied().unwrap_or(0);
-                                let ev_id = ef.val_ref((j) as usize).copied().unwrap_or(0);
-                                let ek = crate::native::common::string_arg(ctx.vm, ek_id);
-                                let ev = crate::native::common::string_arg(ctx.vm, ev_id);
+                if !name.is_empty() {
+                    write_manifest_line(&mut out_bytes, &format!("Name: {}", name));
+                    if let Some(DalvikObject::Instance { fields: ef, .. }) = ctx.vm.heap.get(entry_attr_id) {
+                        let esize = ef.coll_len() as u32;
+                        for j in 0..esize {
+                            let ek_id = ef.key_ref((j) as usize).copied().unwrap_or(0);
+                            let ev_id = ef.val_ref((j) as usize).copied().unwrap_or(0);
+                            let ek = crate::native::common::string_arg(ctx.vm, ek_id);
+                            let ev = crate::native::common::string_arg(ctx.vm, ev_id);
 
-                                if !ek.is_empty() {
-                                    write_manifest_line(&mut out_bytes, &format!("{}: {}", ek, ev));
-                                }
+                            if !ek.is_empty() {
+                                write_manifest_line(&mut out_bytes, &format!("{}: {}", ek, ev));
                             }
                         }
-
-                        out_bytes.extend_from_slice(b"\r\n");
                     }
+
+                    out_bytes.extend_from_slice(b"\r\n");
                 }
             }
         }
