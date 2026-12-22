@@ -2175,8 +2175,7 @@ impl Heap {
     }
 
     pub fn alloc_list(&mut self, class_name: &str, elems: &[u32]) -> ObjectId {
-        let mut fields = InstanceFields::default();
-        fields.coll = Some(Box::new(CollState { kind: CollKind::List, elems: elems.to_vec(), ..CollState::default() }));
+        let fields = InstanceFields { coll: Some(Box::new(CollState { kind: CollKind::List, elems: elems.to_vec(), ..CollState::default() })), ..InstanceFields::default() };
         self.alloc(DalvikObject::Instance { class_name: intern_class_name(class_name), fields })
     }
 

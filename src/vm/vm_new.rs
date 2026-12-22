@@ -33,8 +33,7 @@ impl Vm {
         let empty_list_id = heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
             fields: {
-                let mut f = InstanceFields::default();
-                f.coll = Some(Box::new(CollState { kind: CollKind::List, ..CollState::default() }));
+                let mut f = InstanceFields { coll: Some(Box::new(CollState { kind: CollKind::List, ..CollState::default() })), ..InstanceFields::default() };
                 f.insert(FIELD_UNMODIFIABLE.to_string(), 1);
                 f.insert(FIELD_EMPTY.to_string(), 1);
 
@@ -47,8 +46,7 @@ impl Vm {
         let empty_set_id = heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/util/HashSet;"),
             fields: {
-                let mut f = InstanceFields::default();
-                f.coll = Some(Box::new(CollState { kind: CollKind::Set, ..CollState::default() }));
+                let mut f = InstanceFields { coll: Some(Box::new(CollState { kind: CollKind::Set, ..CollState::default() })), ..InstanceFields::default() };
                 f.insert(FIELD_UNMODIFIABLE.to_string(), 1);
                 f.insert(FIELD_EMPTY.to_string(), 1);
 
@@ -61,8 +59,7 @@ impl Vm {
         let empty_map_id = heap.alloc(DalvikObject::Instance {
             class_name: crate::vm::intern_class_name("Ljava/util/HashMap;"),
             fields: {
-                let mut f = InstanceFields::default();
-                f.coll = Some(Box::new(CollState { kind: CollKind::Map, ..CollState::default() }));
+                let mut f = InstanceFields { coll: Some(Box::new(CollState { kind: CollKind::Map, ..CollState::default() })), ..InstanceFields::default() };
                 f.insert(FIELD_UNMODIFIABLE.to_string(), 1);
                 f.insert(FIELD_EMPTY.to_string(), 1);
 
