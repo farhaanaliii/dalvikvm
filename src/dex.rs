@@ -1212,7 +1212,7 @@ fn parse_annotation_item(
     for _ in 0..num_elements {
         let name_idx = reader.read_uleb128()? as usize;
         let elem_name = strings.get(name_idx).cloned().unwrap_or_default();
-        let value = parse_encoded_value(&mut reader, bytes, strings, types, fields, methods, 0)?;
+        let value = parse_encoded_value(&mut reader, strings, types, fields, 0)?;
         elements.insert(elem_name, value);
     }
 
@@ -1225,11 +1225,9 @@ fn parse_annotation_item(
 
 fn parse_encoded_value(
     reader: &mut BinaryReader,
-    bytes: &[u8],
     strings: &[String],
     types: &[u32],
     fields: &[FieldId],
-    methods: &[MethodId],
     depth: usize,
 ) -> Result<AnnotationValue, String> {
     if depth > MAX_ANNOTATION_DEPTH {
@@ -1393,7 +1391,7 @@ fn parse_encoded_value(
             check_count(count, reader.remaining(), 1, "encoded array values")?;
             let mut arr = Vec::with_capacity(count);
             for _ in 0..count {
-                arr.push(parse_encoded_value(reader, bytes, strings, types, fields, methods, depth + 1)?);
+                arr.push(parse_encoded_value(reader, strings, types, fields, depth + 1)?);
             }
             Ok(AnnotationValue::Array(arr))
         }
@@ -1413,7 +1411,7 @@ fn parse_encoded_value(
             for _ in 0..num_elements {
                 let name_idx = reader.read_uleb128()? as usize;
                 let elem_name = strings.get(name_idx).cloned().unwrap_or_default();
-                let value = parse_encoded_value(reader, bytes, strings, types, fields, methods, depth + 1)?;
+                let value = parse_encoded_value(reader, strings, types, fields, depth + 1)?;
                 elements.insert(elem_name, value);
             }
 
