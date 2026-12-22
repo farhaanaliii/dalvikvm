@@ -552,3 +552,8 @@ fn security_field_getter_behavior() {
 fn lang_field_getter_behavior() {
     check("LangFieldGetterBehavior");
 }
+
+#[test]
+fn io_field_getter_behavior() {
+    check("IoFieldGetterBehavior");
+}

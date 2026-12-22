@@ -1,7 +1,7 @@
 pub mod file;
 
 use crate::vm::{ArrayData, DalvikObject, Vm};
-use super::common::{format_arg, get_file_path};
+use super::common::{field_u32, format_arg, get_file_path};
 use super::call::NativeCall;
 
 pub(crate) fn resolve_wrapped_stream(vm: &Vm, this_id: u32) -> (u32, Option<u32>) {
@@ -2337,13 +2337,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         }
 
         ("java/io/DataOutputStream", "size") => {
-            let this_id = ctx.this();
-            let size = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("size").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(Ok(Some(size as u64)))
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "size") as u64)))
         }
 
         ("java/io/PrintStream", "write") => {
@@ -2462,13 +2456,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         }
 
         ("java/io/ByteArrayOutputStream", "size") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let count = fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(0);
-                return Some(Ok(Some(count as u64)));
-            }
-
-            Some(Ok(Some(0)))
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_COUNT) as u64)))
         }
 
         ("java/io/ByteArrayOutputStream", "reset") => {
