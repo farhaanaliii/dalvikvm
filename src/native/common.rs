@@ -1077,9 +1077,7 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
                     (None, None) => break true,
                 };
 
-                let equal = if v1 == v2 {
-                    true
-                } else if (k == "a" || k == "hash" || k == crate::vm::METHOD_HASH_CODE || k == "cachedHashCode") && (v1 == 0 || v2 == 0 || v1 == u32::MAX || v2 == u32::MAX) {
+                let equal = if v1 == v2 || ((k == "a" || k == "hash" || k == crate::vm::METHOD_HASH_CODE || k == "cachedHashCode") && (v1 == 0 || v2 == 0 || v1 == u32::MAX || v2 == u32::MAX)) {
                     true
                 } else {
                     objects_equal_depth(heap, v1, v2, depth + 1)

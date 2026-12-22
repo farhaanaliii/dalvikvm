@@ -2144,9 +2144,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let other = ctx.vm.heap.get_string(other_id).map(|s| s.to_string()).or_else(|| get_file_path(ctx.vm, other_id)).unwrap_or_default();
             let resolved = if other.is_empty() {
                 base.clone()
-            } else if other.starts_with('/') {
-                other.clone()
-            } else if base.is_empty() {
+            } else if other.starts_with('/') || base.is_empty() {
                 other.clone()
             } else if base.ends_with('/') {
                 format!("{}{}", base, other)

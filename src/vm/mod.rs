@@ -1666,9 +1666,7 @@ impl Heap {
     fn derive_class_id(obj: &DalvikObject) -> u32 {
         match &obj {
             DalvikObject::Instance { class_name, .. } => {
-                if class_name.starts_with('L') && class_name.ends_with(';') {
-                    intern_class_id(class_name)
-                } else if class_name.starts_with('[') {
+                if (class_name.starts_with('L') && class_name.ends_with(';')) || class_name.starts_with('[') {
                     intern_class_id(class_name)
                 } else {
                     intern_wrapped_id(b'L', clean_class_name(class_name), Some(b';'), true)

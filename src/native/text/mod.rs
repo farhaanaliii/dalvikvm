@@ -735,8 +735,6 @@ fn number_value(vm: &Vm, id: u32) -> Option<NumVal> {
                 Some(NumVal::Long(((low as u64) | ((high as u64) << 32)) as i64))
             } else if class_name.contains("Integer") || class_name.contains("Short") || class_name.contains("Byte") {
                 Some(NumVal::Long(low as i32 as i64))
-            } else if class_name.contains("BigInteger") || class_name.contains("BigDecimal") {
-                None
             } else {
                 None
             }
