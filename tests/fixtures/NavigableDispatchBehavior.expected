@@ -1,0 +1,20 @@
+treeSet lower=3 floor=5 ceiling=5 higher=7 lowerNone=null higherNone=null
+treeSet head=[1, 3] headIncl=[1, 3, 5] tail=[5, 7] tailExcl=[7] sub=[3, 5] subIncl=[5, 7]
+treeSet descendingSize=4 descendingContains=true descendingDescendingSize=4
+treeSet lower null=NullPointerException
+skipSet lower=3 floor=5 ceiling=5 higher=7 lowerNone=null higherNone=null
+skipSet head=[1, 3] headIncl=[1, 3, 5] tail=[5, 7] tailExcl=[7] sub=[3, 5] subIncl=[5, 7]
+skipSet descendingSize=4 descendingContains=true descendingDescendingSize=4
+skipSet lower null=NullPointerException
+treeMap lowerKey=3 floorKey=3 ceilingKey=5 higherKey=5 lowerNone=null higherNone=null
+treeMap head={1=a, 3=c} headIncl={1=a, 3=c, 5=e} tail={3=c, 5=e} tailExcl={5=e} sub={1=a, 3=c} subIncl={3=c, 5=e}
+treeMap descending={5=e, 3=c, 1=a} descendingDescending={1=a, 3=c, 5=e} comparatorNull=true descendingComparatorNull=false
+treeMap lowerKey null=NullPointerException
+skipMap lowerKey=3 floorKey=3 ceilingKey=5 higherKey=5 lowerNone=null higherNone=null
+skipMap head={1=a, 3=c} headIncl={1=a, 3=c, 5=e} tail={3=c, 5=e} tailExcl={5=e} sub={1=a, 3=c} subIncl={3=c, 5=e}
+skipMap descending={5=e, 3=c, 1=a} descendingDescending={1=a, 3=c, 5=e} comparatorNull=true descendingComparatorNull=false
+skipMap lowerKey null=NullPointerException
+reversedSet=[5, 3, 1] lower=5 higher=1
+reversedMap={3=c, 1=a} comparatorSign=1 descending={1=a, 3=c}
+reversedSkip={3=c, 1=a} comparatorSign=1
+done

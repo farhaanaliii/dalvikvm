@@ -477,3 +477,8 @@ fn lock_dispatch_behavior() {
 fn entry_stream_dispatch_behavior() {
     check("EntryStreamDispatchBehavior");
 }
+
+#[test]
+fn navigable_dispatch_behavior() {
+    check("NavigableDispatchBehavior");
+}

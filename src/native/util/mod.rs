@@ -10542,15 +10542,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(tail as u64)))
         }
 
-        ("java/util/TreeSet", "lower")
-        | ("java/util/TreeSet", "higher")
-        | ("java/util/TreeSet", "floor")
-        | ("java/util/TreeSet", "ceiling")
-        | ("java/util/concurrent/ConcurrentSkipListSet", "lower")
-        | ("java/util/concurrent/ConcurrentSkipListSet", "higher")
-        | ("java/util/concurrent/ConcurrentSkipListSet", "floor")
-        | ("java/util/concurrent/ConcurrentSkipListSet", "ceiling")
-        | ("java/util/NavigableSet", "lower")
+        ("java/util/NavigableSet", "lower")
         | ("java/util/NavigableSet", "higher")
         | ("java/util/NavigableSet", "floor")
         | ("java/util/NavigableSet", "ceiling") => {
@@ -10587,16 +10579,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(result as u64)))
         }
 
-        ("java/util/TreeSet", "headSet")
-        | ("java/util/TreeSet", "tailSet")
-        | ("java/util/TreeSet", "subSet")
-        | ("java/util/concurrent/ConcurrentSkipListSet", "headSet")
-        | ("java/util/concurrent/ConcurrentSkipListSet", "tailSet")
-        | ("java/util/concurrent/ConcurrentSkipListSet", "subSet")
-        | ("java/util/NavigableSet", "headSet")
-        | ("java/util/NavigableSet", "tailSet")
-        | ("java/util/NavigableSet", "subSet")
-        | ("java/util/SortedSet", "headSet")
+        ("java/util/SortedSet", "headSet")
         | ("java/util/SortedSet", "tailSet")
         | ("java/util/SortedSet", "subSet") => {
             let this_id = ctx.this();
@@ -10650,9 +10633,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(subset_id as u64)))
         }
 
-        ("java/util/TreeSet", "descendingSet")
-        | ("java/util/concurrent/ConcurrentSkipListSet", "descendingSet")
-        | ("java/util/NavigableSet", "descendingSet") => {
+        ("java/util/NavigableSet", "descendingSet") => {
             let this_id = ctx.this();
             ctx.vm.ensure_set(this_id);
             let (mut elems, comp_id, class_name) = match (ctx.vm.heap.coll(this_id), ctx.vm.heap.get(this_id)) {
@@ -10679,15 +10660,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(set_id as u64)))
         }
 
-        ("java/util/TreeMap", "lowerKey")
-        | ("java/util/TreeMap", "higherKey")
-        | ("java/util/concurrent/ConcurrentSkipListMap", "higherKey")
-        | ("java/util/TreeMap", "floorKey")
-        | ("java/util/concurrent/ConcurrentSkipListMap", "floorKey")
-        | ("java/util/TreeMap", "ceilingKey")
-        | ("java/util/concurrent/ConcurrentSkipListMap", "ceilingKey")
-        | ("java/util/concurrent/ConcurrentSkipListMap", "lowerKey")
-        | ("java/util/NavigableMap", "lowerKey")
+        ("java/util/NavigableMap", "lowerKey")
         | ("java/util/NavigableMap", "higherKey")
         | ("java/util/NavigableMap", "floorKey")
         | ("java/util/NavigableMap", "ceilingKey") => {
@@ -10724,10 +10697,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(result as u64)))
         }
 
-        ("java/util/TreeMap", "comparator")
-        | ("java/util/concurrent/ConcurrentSkipListMap", "comparator")
-        | ("java/util/NavigableMap", "comparator")
-        | ("java/util/SortedMap", "comparator") => {
+        ("java/util/SortedMap", "comparator") => {
             let this_id = ctx.this();
             let comp_id = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_COMPARATOR).copied().unwrap_or(0),
@@ -10737,9 +10707,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(comp_id as u64)))
         }
 
-        ("java/util/TreeMap", "descendingMap")
-        | ("java/util/concurrent/ConcurrentSkipListMap", "descendingMap")
-        | ("java/util/NavigableMap", "descendingMap") => {
+        ("java/util/NavigableMap", "descendingMap") => {
             let this_id = ctx.this();
             ctx.vm.ensure_map(this_id);
             let (mut pairs, comp_id, class_name) = match (ctx.vm.heap.coll(this_id), ctx.vm.heap.get(this_id)) {
@@ -10803,16 +10771,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(descending_id as u64)))
         }
 
-        ("java/util/TreeMap", "headMap")
-        | ("java/util/TreeMap", "tailMap")
-        | ("java/util/concurrent/ConcurrentSkipListMap", "tailMap")
-        | ("java/util/TreeMap", "subMap")
-        | ("java/util/concurrent/ConcurrentSkipListMap", "subMap")
-        | ("java/util/concurrent/ConcurrentSkipListMap", "headMap")
-        | ("java/util/NavigableMap", "headMap")
-        | ("java/util/NavigableMap", "tailMap")
-        | ("java/util/NavigableMap", "subMap")
-        | ("java/util/SortedMap", "headMap")
+        ("java/util/SortedMap", "headMap")
         | ("java/util/SortedMap", "tailMap")
         | ("java/util/SortedMap", "subMap") => {
             let this_id = ctx.this();
