@@ -159,6 +159,11 @@ fn arrays_consolidation_behavior() {
 }
 
 #[test]
+fn regex_matcher_consolidation_behavior() {
+    check("RegexMatcherConsolidationBehavior");
+}
+
+#[test]
 fn concurrent_behavior() {
     check("ConcurrentBehavior");
 }

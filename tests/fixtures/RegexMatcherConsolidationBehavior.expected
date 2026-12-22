@@ -1,0 +1,57 @@
+find 123-456 123/456 4-11 4-7 8-11 gc=2 hit=false
+find 78-90 78/90 16-21 16-18 19-21 gc=2 hit=true
+find exhausted hit=true
+group after exhausted threw IllegalStateException: No match found
+empty [] 0-0 hit=false
+empty [] 1-1 hit=false
+empty [] 2-2 hit=false
+empty [] 3-3 hit=true
+empty done hit=true
+mixed empty [@0][1@1][@2][2@3][@4]
+alt find=true g0=b g1=null s1=-1 e1=-1 g2=b s2=0 e2=1 gc=2
+opt find=true g2=null s2=-1 gc=2
+named find=true 2023/11
+named unknown threw IllegalArgumentException: No group with name <zz>
+named alt find=true x=null y=b
+group before threw IllegalStateException: No match found
+start before threw IllegalStateException
+end before threw IllegalStateException
+named before threw IllegalStateException: No match found
+fail find=false hit=true
+group after fail threw IllegalStateException: No match found
+group big threw IndexOutOfBoundsException: No group 2
+start big threw IndexOutOfBoundsException: No group 5
+end big threw IndexOutOfBoundsException: No group 2
+find negative threw IndexOutOfBoundsException
+compile null threw NullPointerException
+matcher null threw NullPointerException
+bad pattern threw PatternSyntaxException
+find restart=true g=a at=0
+lookingAt=true 0-2 hit=false
+matches after la=false
+group after failed matches threw IllegalStateException: No match found
+matches=true 0-3 g=abc
+lookingAt digit=false matches digit=false
+cur1=1 matches=false lookingAt=false
+cur find2=true g=2 at=3
+replaceFirst=a<1>b2 group after=1
+replaceAll=a<1>b<2>
+replace named=<a>
+replace empty all=[-a-b-c-]
+replace empty first=[-abc]
+replace no match=abc
+replace escaped=$5\
+quoteReplacement=\$5\\x
+replace bad ref threw IndexOutOfBoundsException: No group 2
+pattern same=true pattern str=a flags=0
+independent i1=2 i2=0
+reset id=true reset input id=true find=true at=2
+gc after reset=2
+group after reset threw IllegalStateException: No match found
+appendTail id=true buf=a<1>b<2>
+appendReplacement before find threw IllegalStateException
+ci matches=true
+dotall matches=true
+multiline count=2
+flags value=34
+stringbuilder find=true g=7 at=1
