@@ -817,7 +817,6 @@ impl DexFile {
                     &strings,
                     &types,
                     &fields,
-                    &methods,
                 )?
             } else {
                 (Vec::new(), HashMap::new(), HashMap::new())
@@ -1114,7 +1113,6 @@ fn parse_annotation_set(
     strings: &[String],
     types: &[u32],
     fields: &[FieldId],
-    methods: &[MethodId],
 ) -> Result<Vec<EncodedAnnotation>, String> {
     let mut set_reader = BinaryReader::at(bytes, offset);
     let count = set_reader.read_u32()? as usize;
@@ -1135,7 +1133,6 @@ fn parse_annotations_directory(
     strings: &[String],
     types: &[u32],
     fields: &[FieldId],
-    methods: &[MethodId],
 ) -> Result<
     (
         Vec<EncodedAnnotation>,
@@ -1154,7 +1151,7 @@ fn parse_annotations_directory(
     check_count(params_size, reader.remaining(), 8, "parameter annotations")?;
 
     let class_annotations = if class_ann_off != 0 {
-        parse_annotation_set(bytes, class_ann_off, strings, types, fields, methods)?
+        parse_annotation_set(bytes, class_ann_off, strings, types, fields)?
     } else {
         Vec::new()
     };
@@ -1170,7 +1167,7 @@ fn parse_annotations_directory(
         };
 
         if ann_off != 0 && !fname.is_empty() {
-            let list = parse_annotation_set(bytes, ann_off, strings, types, fields, methods)?;
+            let list = parse_annotation_set(bytes, ann_off, strings, types, fields)?;
             field_annotations.insert(fname, list);
         }
     }
@@ -1180,7 +1177,7 @@ fn parse_annotations_directory(
         let method_idx = reader.read_u32()?;
         let ann_off = reader.read_u32()? as usize;
         if ann_off != 0 {
-            let list = parse_annotation_set(bytes, ann_off, strings, types, fields, methods)?;
+            let list = parse_annotation_set(bytes, ann_off, strings, types, fields)?;
             method_annotations.insert(method_idx, list);
         }
     }
