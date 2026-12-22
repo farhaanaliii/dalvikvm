@@ -2774,7 +2774,9 @@ impl CollState {
     }
 
     pub fn map_remove_state(&mut self, vm: &mut Vm, key: u32) -> (Option<u32>, Option<usize>) {
-        let result = if let Some(idx) = self.map_find_index(vm, key) {
+        
+
+        if let Some(idx) = self.map_find_index(vm, key) {
             if self.sorted {
                 self.bump_version();
                 let old_val = self.vals[idx];
@@ -2794,9 +2796,7 @@ impl CollState {
             (Some(self.map_remove_at(idx)), Some(idx))
         } else {
             (None, None)
-        };
-
-        result
+        }
     }
 
     pub fn map_clear_state(&mut self) {
@@ -3033,7 +3033,9 @@ impl CollState {
     }
 
     pub fn set_remove_state(&mut self, vm: &mut Vm, elem: u32) -> (bool, Option<usize>) {
-        let result = if let Some(idx) = self.set_find_index(vm, elem) {
+        
+
+        if let Some(idx) = self.set_find_index(vm, elem) {
             if self.sorted {
                 self.bump_version();
                 let old_len = self.elems.len();
@@ -3051,9 +3053,7 @@ impl CollState {
             (true, Some(idx))
         } else {
             (false, None)
-        };
-
-        result
+        }
     }
 
     pub fn set_clear_state(&mut self) {
