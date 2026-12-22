@@ -255,11 +255,11 @@ pub(super) fn throw_cold(vm: &mut Vm, dex: &DexFile, frame: &CallFrame, pre: &cr
     }
 
     let formatted = vm.format_exception(ex_id);
-    return Err(if !formatted.is_empty() {
+    Err(if !formatted.is_empty() {
         formatted
     } else {
         format!("{}: {} at {}.{} (pc {})\n{}", clean_class_name(ex_class).replace('/', "."), msg, frame.class_name, frame.method_name, pc_before, vm.format_stack_trace())
-    }.into());
+    }.into())
 }
 
 #[cold]

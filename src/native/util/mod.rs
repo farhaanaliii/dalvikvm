@@ -1129,13 +1129,13 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             }
         }
 
-        ("android/util/Log", _) | ("java/util/Random", _) => return random_invoke(clean, ctx),
+        ("android/util/Log", _) | ("java/util/Random", _) => random_invoke(clean, ctx),
 
-        ("java/util/regex/Pattern", _) | ("java/util/regex/Matcher", _) => return regex_invoke(clean, ctx),
+        ("java/util/regex/Pattern", _) | ("java/util/regex/Matcher", _) => regex_invoke(clean, ctx),
 
-        ("java/util/UUID", _) => return uuid_invoke(ctx),
+        ("java/util/UUID", _) => uuid_invoke(ctx),
 
-        ("java/util/Calendar", _) | ("java/util/Date", _) | ("java/util/GregorianCalendar", _) | ("java/util/TimeZone", _) => return calendar_invoke(clean, ctx),
+        ("java/util/Calendar", _) | ("java/util/Date", _) | ("java/util/GregorianCalendar", _) | ("java/util/TimeZone", _) => calendar_invoke(clean, ctx),
 
         ("java/util/function/BiPredicate", "test") => {
             let this_id = ctx.this();
@@ -1845,7 +1845,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some({ let delegate_args = [ctx.this(), ctx.arg(1), ctx.arg(2)]; map_put_if_absent(&mut *ctx.vm, ctx.identity, &delegate_args, ctx.state) })
         }
 
-        ("java/util/Optional", _) | ("java/util/OptionalInt", _) | ("java/util/OptionalLong", _) | ("java/util/OptionalDouble", _) => return optional_invoke(clean, ctx),
+        ("java/util/Optional", _) | ("java/util/OptionalInt", _) | ("java/util/OptionalLong", _) | ("java/util/OptionalDouble", _) => optional_invoke(clean, ctx),
 
         ("java/util/Arrays", "copyOfRange") => {
             let arr_id = ctx.this();
@@ -2272,9 +2272,9 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(ctx.ok_bool(equal))
         }
 
-        ("java/util/jar/Attributes", _) | ("java/util/jar/Attributes$Name", _) => return jar_invoke(clean, ctx),
+        ("java/util/jar/Attributes", _) | ("java/util/jar/Attributes$Name", _) => jar_invoke(clean, ctx),
 
-        ("java/util/jar/Manifest", _) => return manifest_invoke(ctx),
+        ("java/util/jar/Manifest", _) => manifest_invoke(ctx),
 
         ("java/util/EnumSet", "of") | ("java/util/EnumSet", "allOf") | ("java/util/EnumSet", "noneOf") | ("java/util/EnumSet", "range") | ("java/util/EnumSet", "complementOf") | ("java/util/EnumSet", "copyOf") => {
             let set_id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -6478,9 +6478,9 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             }
         }
 
-        ("java/util/Locale", _) | ("java/util/ResourceBundle", _) | ("java/util/ResourceBundle$KeyEnumeration", _) => return locale_invoke(clean, ctx),
+        ("java/util/Locale", _) | ("java/util/ResourceBundle", _) | ("java/util/ResourceBundle$KeyEnumeration", _) => locale_invoke(clean, ctx),
 
-        ("java/util/Spliterator", _) | ("java/util/Spliterators", _) | ("java/util/stream/Collectors", _) | ("java/util/stream/DoubleStream", _) | ("java/util/stream/IntStream", _) | ("java/util/stream/LongStream", _) | ("java/util/stream/Stream", _) | ("java/util/stream/StreamSupport", _) => return stream_invoke(clean, ctx),
+        ("java/util/Spliterator", _) | ("java/util/Spliterators", _) | ("java/util/stream/Collectors", _) | ("java/util/stream/DoubleStream", _) | ("java/util/stream/IntStream", _) | ("java/util/stream/LongStream", _) | ("java/util/stream/Stream", _) | ("java/util/stream/StreamSupport", _) => stream_invoke(clean, ctx),
 
         _ => None,
     }

@@ -2127,14 +2127,14 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             pp_fields.insert("error_index".to_string(), u32::MAX);
             let pp_id = ctx.vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name("Ljava/text/ParsePosition;"), fields: pp_fields.into() });
 
-            return match invoke_instance_method(ctx.vm, this_id, "parseObject", &[text_id, pp_id]) {
+            match invoke_instance_method(ctx.vm, this_id, "parseObject", &[text_id, pp_id]) {
                 Ok(v) if v != 0 => Some(ctx.ok_val(v)),
                 Ok(_) => {
                     let text = ctx.vm.heap.get_string(text_id).map(|s| s.to_string()).unwrap_or_default();
                     Some(Err(format!("java.text.ParseException: Unparseable text: \"{}\"", text)))
                 }
                 Err(e) => Some(Err(e)),
-            };
+            }
         }
 
         (_, "parse") => {
