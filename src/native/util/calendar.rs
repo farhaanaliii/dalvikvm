@@ -146,39 +146,35 @@ pub(super) fn tz_parse(id: &str) -> (i32, String) {
         _ => {}
     }
 
-    if let Some(rest) = id.strip_prefix("GMT") {
-        if !rest.is_empty() {
-            let (sign, digits) = if let Some(r) = rest.strip_prefix('+') {
-                (1i64, r)
-            } else if let Some(r) = rest.strip_prefix('-') {
-                (-1i64, r)
-            } else {
-                (1i64, rest)
-            };
+    if let Some(rest) = id.strip_prefix("GMT") && !rest.is_empty() {
+        let (sign, digits) = if let Some(r) = rest.strip_prefix('+') {
+            (1i64, r)
+        } else if let Some(r) = rest.strip_prefix('-') {
+            (-1i64, r)
+        } else {
+            (1i64, rest)
+        };
 
-            if !digits.bytes().all(|b| b.is_ascii_digit() || b == b':') {
-                return (0, "GMT".to_string());
-            }
+        if !digits.bytes().all(|b| b.is_ascii_digit() || b == b':') {
+            return (0, "GMT".to_string());
+        }
 
-            let (hh, mm) = if let Some((h, m)) = digits.split_once(':') {
-                (h.parse::<i64>().unwrap_or(-1), m.parse::<i64>().unwrap_or(-1))
-            } else if digits.len() >= 4 {
-                (digits[..2].parse::<i64>().unwrap_or(-1), digits[2..4].parse::<i64>().unwrap_or(-1))
-            } else {
-                (digits.parse::<i64>().unwrap_or(-1), 0)
-            };
+        let (hh, mm) = if let Some((h, m)) = digits.split_once(':') {
+            (h.parse::<i64>().unwrap_or(-1), m.parse::<i64>().unwrap_or(-1))
+        } else if digits.len() >= 4 {
+            (digits[..2].parse::<i64>().unwrap_or(-1), digits[2..4].parse::<i64>().unwrap_or(-1))
+        } else {
+            (digits.parse::<i64>().unwrap_or(-1), 0)
+        };
 
-            if (0..=23).contains(&hh) && (0..=59).contains(&mm) {
-                let offset = sign.checked_mul(hh * 3600000 + mm * 60000).unwrap_or(0);
-                return (offset as i32, id.to_string());
-            }
+        if (0..=23).contains(&hh) && (0..=59).contains(&mm) {
+            let offset = sign.checked_mul(hh * 3600000 + mm * 60000).unwrap_or(0);
+            return (offset as i32, id.to_string());
         }
     }
 
-    if let Ok(tz) = id.parse::<chrono_tz::Tz>() {
-        if let Some(raw) = iana_raw_offset(tz) {
-            return (raw, id.to_string());
-        }
+    if let Ok(tz) = id.parse::<chrono_tz::Tz>() && let Some(raw) = iana_raw_offset(tz) {
+        return (raw, id.to_string());
     }
 
     (0, "GMT".to_string())
@@ -222,10 +218,8 @@ pub(super) fn cal_tz_id(vm: &Vm, id: u32) -> Option<String> {
 }
 
 pub(super) fn cal_effective_offset(vm: &Vm, id: u32, ms: i64) -> (i64, i64, i64) {
-    if let Some(zid) = cal_tz_id(vm, id) {
-        if let Some((raw, dst)) = iana_offsets_at(&zid, ms) {
-            return ((raw + dst) as i64, raw as i64, dst as i64);
-        }
+    if let Some(zid) = cal_tz_id(vm, id) && let Some((raw, dst)) = iana_offsets_at(&zid, ms) {
+        return ((raw + dst) as i64, raw as i64, dst as i64);
     }
 
     let stored = cal_get_offset(vm, id);
@@ -401,13 +395,11 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
 
             for i in 0..ctx.args.len() {
                 let a = ctx.arg(i);
-                if a != 0 {
-                    if let Some(DalvikObject::Instance { class_name, fields }) = ctx.vm.heap.get(a) {
-                        if class_name.contains("TimeZone") {
-                            tz_offset = fields.get(crate::vm::FIELD_RAW_OFFSET).copied().unwrap_or(0) as i32;
-                            tz_sid = fields.get(crate::vm::FIELD_TZ_ID).copied().unwrap_or(0);
-                        }
-                    }
+                if a != 0
+                    && let Some(DalvikObject::Instance { class_name, fields }) = ctx.vm.heap.get(a)
+                    && class_name.contains("TimeZone") {
+                    tz_offset = fields.get(crate::vm::FIELD_RAW_OFFSET).copied().unwrap_or(0) as i32;
+                    tz_sid = fields.get(crate::vm::FIELD_TZ_ID).copied().unwrap_or(0);
                 }
             }
 
@@ -501,11 +493,10 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
 
         ("java/util/TimeZone", "getDefault") => {
             let stored = ctx.vm.get_static_field("Ljava/util/TimeZone;", "defaultZone") as u32;
-            if stored != 0 {
-                if let Some(crate::vm::DalvikObject::Instance { class_name, fields }) = ctx.vm.heap.get(stored).cloned() {
-                    let id = ctx.vm.heap.alloc(crate::vm::DalvikObject::Instance { class_name, fields });
-                    return Some(ctx.ok_val(id as u64));
-                }
+            if stored != 0
+                && let Some(crate::vm::DalvikObject::Instance { class_name, fields }) = ctx.vm.heap.get(stored).cloned() {
+                let id = ctx.vm.heap.alloc(crate::vm::DalvikObject::Instance { class_name, fields });
+                return Some(ctx.ok_val(id as u64));
             }
 
             let sid = ctx.vm.heap.alloc_string("GMT");
@@ -542,12 +533,10 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
 
         ("java/util/TimeZone", "getOffset") => {
             let this_id = ctx.this();
-            if ctx.sig_is(&["(J)I"]) {
-                if let Some(zid) = cal_tz_id(ctx.vm, this_id) {
-                    if let Some((raw, dst)) = iana_offsets_at(&zid, ctx.arg_u64(1) as i64) {
-                        return Some(ctx.ok_val((raw + dst) as u32 as u64));
-                    }
-                }
+            if ctx.sig_is(&["(J)I"])
+                && let Some(zid) = cal_tz_id(ctx.vm, this_id)
+                && let Some((raw, dst)) = iana_offsets_at(&zid, ctx.arg_u64(1) as i64) {
+                return Some(ctx.ok_val((raw + dst) as u32 as u64));
             }
 
             let off = field_u32(ctx.vm, this_id, crate::vm::FIELD_RAW_OFFSET);
@@ -629,10 +618,9 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
         ("java/util/Calendar", crate::vm::METHOD_GET) | ("java/util/GregorianCalendar", crate::vm::METHOD_GET) => {
             let this_id = ctx.this();
             let field = ctx.arg(1);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&val) = fields.get(&format!("field_{}", field)) {
-                    return Some(ctx.ok_val(val as u64));
-                }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id)
+                && let Some(&val) = fields.get(&format!("field_{}", field)) {
+                return Some(ctx.ok_val(val as u64));
             }
 
             let ms = cal_get_millis(ctx.vm, this_id);
