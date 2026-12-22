@@ -740,7 +740,7 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
                         month = 0;
                         day = 1;
                     }
-                    9 | 10 | 11 => hour = 0,
+                    9..=11 => hour = 0,
                     12 => min = 0,
                     13 => sec = 0,
                     14 => millis = 0,
@@ -774,7 +774,7 @@ pub(super) fn calendar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
                     cal_parts_to_ms(ctx.vm, this_id, y, m0, d, p.hour, p.min, p.sec, p.millis, off)
                 }
                 3 => ms + amount as i64 * 7 * 86400000,
-                5 | 6 | 7 => ms + amount as i64 * 86400000,
+                5..=7 => ms + amount as i64 * 86400000,
                 9 => ms + amount as i64 * 12 * 3600000,
                 10 | 11 => ms + amount as i64 * 3600000,
                 12 => ms + amount as i64 * 60000,
