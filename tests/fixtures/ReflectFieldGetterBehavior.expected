@@ -1,0 +1,15 @@
+fieldName=names
+fieldType=java.util.List
+fieldDeclaring=ReflectFieldGetterBehavior$Holder
+fieldModifiersPublic=true
+genericIsParam=true
+rawTypeName=java.util.List
+countName=count
+countTypeIsInt=true
+countPrivate=true
+methodName=greet
+methodDeclaring=ReflectFieldGetterBehavior$Holder
+methodPublic=true
+ctorDeclaring=ReflectFieldGetterBehavior$Holder
+ctorPublic=true
+ctorParams=2,java.lang.String,true

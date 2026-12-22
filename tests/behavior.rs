@@ -532,3 +532,8 @@ fn attributes_dispatch_behavior() {
 fn net_field_getter_behavior() {
     check("NetFieldGetterBehavior");
 }
+
+#[test]
+fn reflect_field_getter_behavior() {
+    check("ReflectFieldGetterBehavior");
+}

@@ -1,7 +1,7 @@
 use crate::interp::execute_method;
 use crate::native::call::NativeCall;
 use crate::vm::{ArrayData, DalvikObject, Vm};
-use crate::native::common::clean_class_name;
+use crate::native::common::{clean_class_name, field_u32};
 
 fn alloc_reflect_array(vm: &mut Vm, elem_type: &str, dims: &[i32]) -> u32 {
     let length = dims[0] as usize;
@@ -855,23 +855,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/lang/reflect/Field", "getName") => {
-            let this_id = ctx.this();
-            let nid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(nid as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_NAME) as u64))
         }
 
         ("java/lang/reflect/Field", "getType") => {
-            let this_id = ctx.this();
-            let tid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("type").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(tid as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "type") as u64))
         }
 
         ("java/lang/reflect/Field", "getGenericType") => {
@@ -887,23 +875,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/lang/reflect/Field", "getDeclaringClass") => {
-            let this_id = ctx.this();
-            let cid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_DECLARING_CLASS).copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(cid as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_DECLARING_CLASS) as u64))
         }
 
         ("java/lang/reflect/Field", "getModifiers") => {
-            let this_id = ctx.this();
-            let m = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_MODIFIERS).copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(m as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_MODIFIERS) as u64))
         }
 
         ("java/lang/reflect/Field", "setAccessible") | ("java/lang/reflect/Constructor", "setAccessible") | ("java/lang/reflect/Method", "setAccessible") => {
@@ -1117,39 +1093,15 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/lang/reflect/Constructor", "getDeclaringClass") | ("java/lang/reflect/Method", "getDeclaringClass") => {
-            let this_id = ctx.this();
-            let cid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get(crate::vm::FIELD_DECLARING_CLASS).copied().unwrap_or(0)
-                }
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(cid as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_DECLARING_CLASS) as u64))
         }
 
         ("java/lang/reflect/Constructor", "getModifiers") | ("java/lang/reflect/Method", "getModifiers") => {
-            let this_id = ctx.this();
-            let m = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get(crate::vm::FIELD_MODIFIERS).copied().unwrap_or(0)
-                }
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(m as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_MODIFIERS) as u64))
         }
 
         ("java/lang/reflect/Constructor", "getParameterTypes") => {
-            let this_id = ctx.this();
-            let pid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get(crate::vm::FIELD_PARAMETER_TYPES).copied().unwrap_or(0)
-                }
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(pid as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_PARAMETER_TYPES) as u64))
         }
 
         ("java/lang/reflect/Constructor", "getParameterCount") | ("java/lang/reflect/Method", "getParameterCount") => {
@@ -1241,15 +1193,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/lang/reflect/Method", "getName") => {
-            let this_id = ctx.this();
-            let nid = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0)
-                }
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(nid as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_NAME) as u64))
         }
 
         ("java/lang/reflect/Method", "getReturnType") => {
@@ -1463,13 +1407,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/lang/reflect/ParameterizedType", "getRawType") => {
-            let this_id = ctx.this();
-            let raw_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("rawType").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(raw_id as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.this(), "rawType") as u64))
         }
 
         ("java/lang/reflect/ParameterizedType", crate::vm::METHOD_TO_STRING) => {
