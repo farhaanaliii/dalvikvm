@@ -12,13 +12,13 @@ public class ClassNameMethodBehavior {
             String.class.getMethod("noSuchMethodXyz");
             System.out.println("missing=no-throw");
         } catch (NoSuchMethodException e) {
-            System.out.println("missing=threw");
+            System.out.println("missing=" + e.getMessage());
         }
         try {
             String.class.getDeclaredMethod("noSuchMethodXyz");
             System.out.println("missingDecl=no-throw");
         } catch (NoSuchMethodException e) {
-            System.out.println("missingDecl=threw");
+            System.out.println("missingDecl=" + e.getMessage());
         }
         System.out.println("length=" + String.class.getMethod("length").getName());
         System.out.println("toString=" + String.class.getMethod("toString").getName());

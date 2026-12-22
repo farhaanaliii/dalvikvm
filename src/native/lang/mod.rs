@@ -636,6 +636,19 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 _ => None,
             };
 
+            // JDK message shape: binary class name, method, parameter
+            // type names in parentheses.
+            let no_such = {
+                let params = want_params.as_ref().map(|want| want.iter().map(|desc| {
+                    let clean = clean_class_name(desc);
+                    match primitive_name(clean) {
+                        Some(name) => name.to_string(),
+                        None => clean.replace('/', "."),
+                    }
+                }).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+                format!("java.lang.NoSuchMethodException: {}.{}({})", clean_class_name(&class_desc).replace('/', "."), method_name, params)
+            };
+
             let declared_only = ctx.method == "getDeclaredMethod";
             let chain = dex_class_chain(ctx.vm, &class_desc, declared_only);
             let mut ret_desc = "V".to_string();
@@ -707,7 +720,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                     // JDK; every other table entry here is public.
                     let is_private = clean == "java/io/Console" && method_name == "encoding";
                     if is_private && !declared_only {
-                        return Some(Err(format!("java.lang.NoSuchMethodException: {}.{}", class_desc, method_name)));
+                        return Some(Err(no_such.clone()));
                     }
                     if declared_only || !is_private {
                         for sig in overloads {
@@ -741,7 +754,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             if !exact_found {
                 let object_method = !declared_only && matches!(method_name.as_str(), crate::vm::METHOD_TO_STRING | crate::vm::METHOD_HASH_CODE | crate::vm::METHOD_EQUALS | "getClass" | "notify" | "notifyAll" | "wait" | "clone");
                 if !object_method {
-                    return Some(Err(format!("java.lang.NoSuchMethodException: {}.{}", class_desc, method_name)));
+                    return Some(Err(no_such.clone()));
                 }
             }
 
