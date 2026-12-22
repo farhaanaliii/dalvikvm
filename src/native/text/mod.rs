@@ -1630,7 +1630,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 _ => return Some(ctx.ok_val(this_id as u64)),
             };
 
-            let id = ctx.vm.heap.alloc(DalvikObject::Instance { class_name, fields: fields });
+            let id = ctx.vm.heap.alloc(DalvikObject::Instance { class_name, fields });
             Some(ctx.ok_val(id as u64))
         }
 
