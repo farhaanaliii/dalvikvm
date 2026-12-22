@@ -4647,7 +4647,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
 
             let id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/BitSet;"),
-                fields: fields_copy.into(),
+                fields: fields_copy,
             });
 
             Some(Ok(Some(id as u64)))

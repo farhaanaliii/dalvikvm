@@ -149,7 +149,7 @@ pub(super) fn jar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Opt
 
             let new_id = ctx.vm.heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/util/jar/Attributes;"),
-                fields: new_fields.into(),
+                fields: new_fields,
             });
 
             Some(Ok(Some(new_id as u64)))
