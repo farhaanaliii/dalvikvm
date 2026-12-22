@@ -2945,8 +2945,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("java/nio/file/FileSystemException", "getFile")
-        | ("java/nio/file/NoSuchFileException", "getFile") => {
+        ("java/nio/file/FileSystemException", "getFile") => {
             let this_id = ctx.this();
             let file_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id)
             {

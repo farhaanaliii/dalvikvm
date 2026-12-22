@@ -1,0 +1,6 @@
+file=missing.txt other=null reason=null message=missing.txt
+full file=a.txt other=b.txt reason=gone message=a.txt -> b.txt: gone
+asBase file=missing.txt
+sub file=sub.txt message=sub.txt
+caught file=thrown.txt
+done

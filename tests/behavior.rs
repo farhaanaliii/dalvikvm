@@ -517,3 +517,8 @@ fn reference_dispatch_behavior() {
 fn security_dispatch_behavior() {
     check("SecurityDispatchBehavior");
 }
+
+#[test]
+fn no_such_file_dispatch_behavior() {
+    check("NoSuchFileDispatchBehavior");
+}
