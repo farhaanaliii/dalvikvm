@@ -23,7 +23,7 @@ fn make_codec(ctx: &mut NativeCall, class_name: &str, url: u32, pad: u32, mime: 
     fields.insert("pad".to_string(), pad);
     fields.insert("mime".to_string(), mime);
     ctx.vm.heap.alloc(DalvikObject::Instance {
-        class_name: crate::vm::intern_class_name(&class_name),
+        class_name: crate::vm::intern_class_name(class_name),
         fields: fields.into(),
     })
 }

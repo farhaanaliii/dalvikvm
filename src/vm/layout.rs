@@ -49,7 +49,7 @@ impl Vm {
             _ => return,
         };
 
-        let layout = self.layout_for(&class_name);
+        let layout = self.layout_for(class_name);
         if let Some(layout) = layout.filter(|l| !l.name_slots.is_empty()) {
             if let Some(DalvikObject::Instance { fields, .. }) = self.heap.get_mut(id) {
                 fields.attach_layout(layout, layout.num_slots);

@@ -311,12 +311,12 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
         }
     }
 
-    match vm.resolve_method_target(&class_name, &class_name, method_name, signature, Some(false)) {
+    match vm.resolve_method_target(class_name, class_name, method_name, signature, Some(false)) {
         crate::vm::ResolvedMethodTarget::Native(nat_class) => {
             if vm.profiling {
                 vm.profiler.callback_native_calls += 1;
             }
-            let native_target = Box::leak(Box::new(bake_native_expected(vm, nat_class, method_name, "", signature, false, Some((&class_name, this_id)), signature.is_none().then_some(full_args.len() as u32))));
+            let native_target = Box::leak(Box::new(bake_native_expected(vm, nat_class, method_name, "", signature, false, Some((class_name, this_id)), signature.is_none().then_some(full_args.len() as u32))));
             callback_insert(vm, callback_class_id, method_name, signature, crate::vm::CallbackTarget::Native(native_target));
 
             match if vm.profiling { crate::native::invoke_native_target::<true>(vm, native_target, full_args) } else { crate::native::invoke_native_target::<false>(vm, native_target, full_args) } {
@@ -351,7 +351,7 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
                     vm.profiler.callback_dex_calls += 1;
                 }
 
-                return execute_method(vm, &dex, &class_name, method_name, &proto, &code, full_args);
+                return execute_method(vm, &dex, class_name, method_name, &proto, &code, full_args);
             }
         }
 
@@ -369,7 +369,7 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
         visited_classes.push(cname);
         let mut next_super = None;
         for (di, dex) in vm.dex_files.iter().enumerate() {
-            if let Some(def) = dex.find_class(&cname) {
+            if let Some(def) = dex.find_class(cname) {
                 for m in def.direct_methods.iter().chain(def.virtual_methods.iter()) {
                     if let Some((_, name, proto)) = dex.get_method(m.method_idx) {
                         if name == method_name {
@@ -430,7 +430,7 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
                 vm.profiler.callback_dex_calls += 1;
             }
 
-            execute_method(vm, &dex, &target_class, method_name, &proto, &code, full_args)
+            execute_method(vm, &dex, target_class, method_name, &proto, &code, full_args)
         }
         None => {
             let mut cur = Some(class_name);
@@ -441,14 +441,14 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
                     break;
                 }
                 visited_native.push(cname);
-                if crate::native::is_native_class(&cname) {
-                    let clean = crate::native::common::clean_class_name(&cname);
+                if crate::native::is_native_class(cname) {
+                    let clean = crate::native::common::clean_class_name(cname);
 
                     if vm.profiling {
                         vm.profiler.callback_native_calls += 1;
                     }
 
-                    match crate::native::invoke_native(vm, &clean, method_name, "", signature, false, full_args) {
+                    match crate::native::invoke_native(vm, clean, method_name, "", signature, false, full_args) {
                         Ok(Some(v)) => return Ok(v),
                         Ok(None) => {
                             if first {
@@ -462,7 +462,7 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
                 first = false;
                 let mut next = None;
                 for dex in &vm.dex_files {
-                    if let Some(def) = dex.find_class(&cname) {
+                    if let Some(def) = dex.find_class(cname) {
                         if def.superclass_idx != 0 && def.superclass_idx != 0xffffffff {
                             next = dex.get_type_name(def.superclass_idx).map(crate::vm::intern_class_name);
                         }

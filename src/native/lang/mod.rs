@@ -1567,7 +1567,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 _ => (crate::vm::intern_class_name(&format!("L{};", cls)), 0),
             };
 
-            let name = clean_class_name(&class_name).replace('/', ".");
+            let name = clean_class_name(class_name).replace('/', ".");
             let text = match ctx.vm.heap.get_string(msg_id) {
                 Some(msg) => format!("{}: {}", name, msg),
                 None => name,
@@ -2914,7 +2914,7 @@ pub(crate) fn object_get_class<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate:
         _ => crate::vm::intern_class_name("Ljava/lang/Object;"),
     };
 
-    let id = vm.get_or_create_class_object(&class_str);
+    let id = vm.get_or_create_class_object(class_str);
 
     Ok(Some(id as u64))
 

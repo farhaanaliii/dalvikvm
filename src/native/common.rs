@@ -954,7 +954,7 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
 
     match (heap.get(a), heap.get(b)) {
         (Some(DalvikObject::Class(s1)), Some(DalvikObject::Class(s2))) => {
-            clean_class_name(&s1).replace('.', "/") == clean_class_name(&s2).replace('.', "/")
+            clean_class_name(s1).replace('.', "/") == clean_class_name(s2).replace('.', "/")
         }
 
         (Some(DalvikObject::String(s1)), Some(DalvikObject::String(s2))) => s1 == s2,
@@ -1014,8 +1014,8 @@ fn objects_equal_depth(heap: &Heap, a: u32, b: u32, depth: usize) -> bool {
             }
 
             if c1 != c2 {
-                let c1_clean = clean_class_name(&c1);
-                let c2_clean = clean_class_name(&c2);
+                let c1_clean = clean_class_name(c1);
+                let c2_clean = clean_class_name(c2);
                 let same_class = c1_clean.len() == c2_clean.len() && c1_clean.bytes().zip(c2_clean.bytes()).all(|(x, y)| x == y || (matches!(x, b'.' | b'/') && matches!(y, b'.' | b'/')));
 
                 if !same_class {

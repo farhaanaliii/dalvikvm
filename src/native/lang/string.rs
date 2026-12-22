@@ -39,7 +39,7 @@ fn classify_format_arg(vm: &mut crate::vm::Vm, oid: u32) -> FmtArg {
         let value = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0);
         let value_high = fields.get(crate::vm::FIELD_VALUE_HIGH).copied().unwrap_or(0);
 
-        return match clean_class_name(&class_name) {
+        return match clean_class_name(class_name) {
             "java/lang/Integer" => FmtArg::Int(value as i32 as i64, 32),
             "java/lang/Long" => FmtArg::Int((value as u64 | ((value_high as u64) << 32)) as i64, 64),
             "java/lang/Short" => FmtArg::Int(value as u16 as i16 as i64, 16),
@@ -833,7 +833,7 @@ fn builder_object_text(ctx: &mut NativeCall, obj_id: u32, fallback_shorty: &str,
             _ => "",
         };
 
-        let clean_class = clean_class_name(&obj_class).to_string();
+        let clean_class = clean_class_name(obj_class).to_string();
         if let Ok(Some(s_id)) = crate::native::invoke_native(ctx.vm, &clean_class, crate::vm::METHOD_TO_STRING, "L", None, false, &[obj_id]) {
             return ctx.vm.heap.get_string(s_id as u32).unwrap_or("").to_string();
         }
@@ -2706,7 +2706,7 @@ pub(crate) fn set_builder_value(vm: &mut Vm, this_id: u32, new_str_id: u32) {
         _ => None,
     };
 
-    let slot = class_name.and_then(|c| vm.get_or_compute_field_slot(&c, crate::vm::FIELD_VALUE));
+    let slot = class_name.and_then(|c| vm.get_or_compute_field_slot(c, crate::vm::FIELD_VALUE));
 
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(this_id) {
         fields.remove_extra(crate::vm::FIELD_VALUE);

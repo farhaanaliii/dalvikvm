@@ -121,7 +121,7 @@ impl Vm {
 
     pub fn fault_report(&self, dex: &DexFile, frame: &CallFrame, pc: usize) -> String {
         let sig = dex
-            .get_proto_signature(&frame.proto)
+            .get_proto_signature(frame.proto)
             .unwrap_or_default();
         let at = format!(
             "{}.{}{}",

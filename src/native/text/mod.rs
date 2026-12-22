@@ -751,7 +751,7 @@ fn make_number(vm: &mut Vm, v: NumVal) -> u32 {
     let mut fields = crate::hash::InternalMap::default();
     fields.insert(crate::vm::FIELD_VALUE.to_string(), low);
     fields.insert(crate::vm::FIELD_VALUE_HIGH.to_string(), high);
-    vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name(&class_name), fields: fields.into() })
+    vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name(class_name), fields: fields.into() })
 }
 
 fn make_date(vm: &mut Vm, ms: i64) -> u32 {
@@ -778,7 +778,7 @@ fn alloc_with_pattern(ctx: &mut NativeCall, class_name: &str, pattern: &str) -> 
     let pid = ctx.vm.heap.alloc_string(pattern);
     let mut fields = crate::hash::InternalMap::default();
     fields.insert(crate::vm::FIELD_PATTERN.to_string(), pid);
-    ctx.vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name(&class_name), fields: fields.into() })
+    ctx.vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name(class_name), fields: fields.into() })
 }
 
 fn iae(msg: &str) -> String {

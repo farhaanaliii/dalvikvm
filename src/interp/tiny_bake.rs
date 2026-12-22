@@ -229,7 +229,7 @@ pub(super) fn throw_tiny(vm: &mut Vm, pre: &crate::opcode::PredecodedCode, insn_
     let err = if !formatted.is_empty() {
         formatted
     } else {
-        format!("{}: {} at {}.{} (pc {})\n{}", clean_class_name(&ex_class).replace('/', "."), msg, class_name, method_name, pc_before, vm.format_stack_trace())
+        format!("{}: {} at {}.{} (pc {})\n{}", clean_class_name(ex_class).replace('/', "."), msg, class_name, method_name, pc_before, vm.format_stack_trace())
     };
 
     vm.pop_frame();

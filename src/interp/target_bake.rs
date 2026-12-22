@@ -218,7 +218,7 @@ pub(super) fn dex_error_redirect(vm: &mut Vm, call: &TargetCall, err: VmError) -
         _ => crate::vm::intern_class_name("Ljava/lang/Throwable;"),
     };
     let invoke_pc = call.frame.pc;
-    if let Some(target_pc) = find_catch_handler(vm, call.dex, call.frame.code, invoke_pc, &ex_class) {
+    if let Some(target_pc) = find_catch_handler(vm, call.dex, call.frame.code, invoke_pc, ex_class) {
         return Ok(Some(redirect_idx(call.caller_pre, call.frame.code, target_pc)?));
     }
     Err(err)

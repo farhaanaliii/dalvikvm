@@ -250,7 +250,7 @@ pub(super) fn throw_cold(vm: &mut Vm, dex: &DexFile, frame: &CallFrame, pre: &cr
         _ => (crate::vm::intern_class_name("Ljava/lang/Throwable;"), String::new()),
     };
 
-    if let Some(target_pc) = find_catch_handler(vm, dex, frame.code, pc_before, &ex_class) {
+    if let Some(target_pc) = find_catch_handler(vm, dex, frame.code, pc_before, ex_class) {
         return Ok(pre.pc_to_idx.get(target_pc).copied().unwrap_or(u32::MAX) as usize);
     }
 
@@ -258,7 +258,7 @@ pub(super) fn throw_cold(vm: &mut Vm, dex: &DexFile, frame: &CallFrame, pre: &cr
     return Err(if !formatted.is_empty() {
         formatted
     } else {
-        format!("{}: {} at {}.{} (pc {})\n{}", clean_class_name(&ex_class).replace('/', "."), msg, frame.class_name, frame.method_name, pc_before, vm.format_stack_trace())
+        format!("{}: {} at {}.{} (pc {})\n{}", clean_class_name(ex_class).replace('/', "."), msg, frame.class_name, frame.method_name, pc_before, vm.format_stack_trace())
     }.into());
 }
 

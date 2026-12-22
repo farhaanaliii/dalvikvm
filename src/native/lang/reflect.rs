@@ -301,7 +301,7 @@ fn box_result(vm: &mut Vm, ret_desc: &str, raw: u64) -> u64 {
         f.insert(crate::vm::FIELD_VALUE_HIGH.to_string(), (raw >> 32) as u32);
     }
 
-    let boxed = vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name(&class_name), fields: f.into() });
+    let boxed = vm.heap.alloc(DalvikObject::Instance { class_name: crate::vm::intern_class_name(class_name), fields: f.into() });
     boxed as u64
 }
 

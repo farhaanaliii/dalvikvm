@@ -1613,7 +1613,7 @@ impl Heap {
             _ => return None,
         };
 
-        let obj_id = self.get_or_create_class_object(&desc);
+        let obj_id = self.get_or_create_class_object(desc);
         if class_id as usize >= self.class_object_by_id.len() {
             self.class_object_by_id.resize(class_id as usize + 1, 0);
         }
@@ -2388,7 +2388,7 @@ impl Heap {
         fields.insert(FIELD_NAME.to_string(), name_id);
         fields.insert(FIELD_ORDINAL.to_string(), ordinal);
         self.alloc(DalvikObject::Instance {
-            class_name: crate::vm::intern_class_name(&class_name),
+            class_name: crate::vm::intern_class_name(class_name),
             fields: fields.into(),
         })
     }
@@ -4077,8 +4077,8 @@ impl Vm {
             _ => return (false, false, 0),
         };
 
-        let (hash, eq) = self.key_overrides(&class_name);
-        let clean = crate::native::common::clean_class_name(&class_name);
+        let (hash, eq) = self.key_overrides(class_name);
+        let clean = crate::native::common::clean_class_name(class_name);
         let kind = if matches!(clean, "java/util/AbstractMap$SimpleEntry" | "java/util/AbstractMap$SimpleImmutableEntry") {
             1
         } else if matches!(clean, "java/lang/Boolean" | "java/lang/Byte" | "java/lang/Character" | "java/lang/Short" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Float" | "java/lang/Double" | "java/util/jar/Attributes$Name") {

@@ -2630,7 +2630,7 @@ fn test_enum_value_of() {
 
     let const_name = vm.heap.alloc_string("FOO");
     let enum_val_id = vm.heap.alloc(DalvikObject::Instance {
-        class_name: dalvikvm::vm::intern_class_name(&class_desc),
+        class_name: dalvikvm::vm::intern_class_name(class_desc),
         fields: [("name".to_string(), const_name), ("ordinal".to_string(), 0)].into_iter().collect(),
     });
     vm.set_static_field(class_desc, "FOO", enum_val_id as u64);

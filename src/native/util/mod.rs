@@ -2321,7 +2321,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                     let hi = ord_of(ctx.vm, to);
                     if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(from) {
                         let class_name = *class_name;
-                        let class_id = ctx.vm.get_or_create_class_object(&class_name);
+                        let class_id = ctx.vm.get_or_create_class_object(class_name);
                         let constants = match enum_constants(ctx.vm, class_id) {
                             Ok(v) => v,
                             Err(e) => return Some(Err(e)),
@@ -2342,7 +2342,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                     if let Some(&first) = members.first() {
                         if let Some(DalvikObject::Instance { class_name, .. }) = ctx.vm.heap.get(first) {
                             let class_name = *class_name;
-                            let class_id = ctx.vm.get_or_create_class_object(&class_name);
+                            let class_id = ctx.vm.get_or_create_class_object(class_name);
                             let constants = match enum_constants(ctx.vm, class_id) {
                             Ok(v) => v,
                             Err(e) => return Some(Err(e)),
@@ -2490,7 +2490,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                             _ => "",
                         };
 
-                        let clean_class = clean_class_name(&coll_class).to_string();
+                        let clean_class = clean_class_name(coll_class).to_string();
                         let iter_id = match invoke_instance_method(ctx.vm, coll_id, crate::vm::METHOD_ITERATOR, &[]) {
                             Ok(id) => id as u32,
                             Err(_) => match invoke_native(
@@ -2512,7 +2512,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                             _ => "",
                         };
 
-                        let iter_clean = clean_class_name(&iter_class).to_string();
+                        let iter_clean = clean_class_name(iter_class).to_string();
                         loop {
                             let has_next = match invoke_instance_method(ctx.vm, iter_id, crate::vm::METHOD_HAS_NEXT, &[]) {
                                 Ok(v) => v,
@@ -2730,7 +2730,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                     _ => "",
                 };
 
-                let clean_class = clean_class_name(&coll_class).to_string();
+                let clean_class = clean_class_name(coll_class).to_string();
                 let iter_id = match invoke_instance_method(ctx.vm, coll_id, crate::vm::METHOD_ITERATOR, &[]) {
                     Ok(id) => id as u32,
                     Err(_) => match invoke_native(
@@ -2752,7 +2752,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                     _ => "",
                 };
 
-                let iter_clean = clean_class_name(&iter_class).to_string();
+                let iter_clean = clean_class_name(iter_class).to_string();
                 loop {
                     let has_next = match invoke_instance_method(ctx.vm, iter_id, crate::vm::METHOD_HAS_NEXT, &[]) {
                         Ok(v) => v,
@@ -3705,7 +3705,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                         _ => "",
                     };
 
-                    let clean_class = clean_class_name(&pred_class).to_string();
+                    let clean_class = clean_class_name(pred_class).to_string();
                     match invoke_instance_method(ctx.vm, pred_id, "test", &[val]) {
                         Ok(res) => res != 0,
                         Err(_) => match invoke_native(
@@ -3995,7 +3995,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 _ => "",
             };
 
-            if ctx.vm.find_method(&class_name, "listIterator", Some("(I)Ljava/util/ListIterator;")).is_some() {
+            if ctx.vm.find_method(class_name, "listIterator", Some("(I)Ljava/util/ListIterator;")).is_some() {
                 match invoke_instance_method(ctx.vm, this_id, "listIterator", &[start_cursor]) {
                     Ok(v) => return Some(Ok(Some(v))),
                     Err(e) => return Some(Err(e)),

@@ -1103,7 +1103,7 @@ fn execute_method_internal<const PROFILING: bool>(
 
                     // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
                     frame.pc = if insn.vc != u16::MAX { insn.vc as usize } else { (unsafe { *pre.insn_pcs.get_unchecked(insn_idx) }) as usize };
-                    if let Some(redirect_idx) = dispatch_invoke::<PROFILING>(vm, dex, &mut frame, pre, insn_idx, &insn)? {
+                    if let Some(redirect_idx) = dispatch_invoke::<PROFILING>(vm, dex, &mut frame, pre, insn_idx, insn)? {
                         if redirect_idx >= pre.insns.len() {
                             break;
                         }
@@ -2672,7 +2672,7 @@ fn dispatch_invoke<const PROFILING: bool>(
                 vm.profiler.inline_cache_hits += 1;
             }
 
-            return dispatch_hit::<PROFILING>(vm, dex, pre, frame, entry.kind, entry.payload, &entry.target_class, &entry.target_method, call_args);
+            return dispatch_hit::<PROFILING>(vm, dex, pre, frame, entry.kind, entry.payload, entry.target_class, entry.target_method, call_args);
         }
     } else if let Some(this_id) = call_args.get(0).filter(|id| *id != 0) {
         let receiver_word = vm.heap.receiver_word(this_id);
@@ -2688,7 +2688,7 @@ fn dispatch_invoke<const PROFILING: bool>(
                     vm.profiler.inline_cache_hits += 1;
                 }
 
-                return dispatch_hit::<PROFILING>(vm, dex, pre, frame, entry.kind, entry.payload, &entry.actual_class, &entry.target_method, call_args);
+                return dispatch_hit::<PROFILING>(vm, dex, pre, frame, entry.kind, entry.payload, entry.actual_class, entry.target_method, call_args);
             }
             // SAFETY: Predecode builds every per-instruction cache array with exactly insns.len() entries, and insn_idx/cur_idx indexes a decoded instruction.
             if let Some(entry) = unsafe { pre.callsite_caches.get_unchecked(insn_idx) }.lookup(class_id, vm.cache_tag) {
@@ -2699,7 +2699,7 @@ fn dispatch_invoke<const PROFILING: bool>(
                     vm.profiler.inline_cache_hits += 1;
                 }
 
-                return dispatch_hit::<PROFILING>(vm, dex, pre, frame, entry.kind, entry.payload, &entry.actual_class, &entry.target_method, call_args);
+                return dispatch_hit::<PROFILING>(vm, dex, pre, frame, entry.kind, entry.payload, entry.actual_class, entry.target_method, call_args);
             }
             if !vm.mega_cache.is_empty() {
                 let site_key = mega_site_key(pre, insn_idx);
@@ -2711,7 +2711,7 @@ fn dispatch_invoke<const PROFILING: bool>(
                             vm.profiler.method_invocations += 1;
                             vm.profiler.inline_cache_hits += 1;
                         }
-                        return dispatch_hit::<PROFILING>(vm, dex, pre, frame, entry.kind, entry.payload, &entry.actual_class, &entry.target_method, call_args);
+                        return dispatch_hit::<PROFILING>(vm, dex, pre, frame, entry.kind, entry.payload, entry.actual_class, entry.target_method, call_args);
                     }
                 }
             }
@@ -2867,7 +2867,7 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
                 Some(bake_dex_target(vm, d, c, p)?)
             }
             crate::vm::ResolvedMethodTarget::Native(nat_class) => {
-                Some(InlineTarget::Native(Box::leak(Box::new(bake_native(vm, &nat_class, target_method, shorty, target_sig, is_static, None)))))
+                Some(InlineTarget::Native(Box::leak(Box::new(bake_native(vm, nat_class, target_method, shorty, target_sig, is_static, None)))))
             }
             crate::vm::ResolvedMethodTarget::NotFound => None,
         };
@@ -2919,7 +2919,7 @@ fn dispatch_invoke_miss<const PROFILING: bool>(
             Some(bake_dex_target(vm, d, c, p)?)
         }
         crate::vm::ResolvedMethodTarget::Native(nat_class) => {
-            Some(InlineTarget::Native(Box::leak(Box::new(bake_native(vm, &nat_class, target_method, shorty, target_sig, is_static, Some((actual_class, call_args.get(0).unwrap_or(0))))))))
+            Some(InlineTarget::Native(Box::leak(Box::new(bake_native(vm, nat_class, target_method, shorty, target_sig, is_static, Some((actual_class, call_args.get(0).unwrap_or(0))))))))
         }
         crate::vm::ResolvedMethodTarget::NotFound => None,
     };

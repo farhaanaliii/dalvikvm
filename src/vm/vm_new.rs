@@ -256,7 +256,7 @@ impl Vm {
             let mut fields = crate::hash::InternalMap::default();
             fields.insert(FIELD_NAME.to_string(), heap.alloc_string(name));
             let id = heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name(&class),
+                class_name: crate::vm::intern_class_name(class),
                 fields: fields.into(),
             });
             set_static(class, field, id as u64);
@@ -269,7 +269,7 @@ impl Vm {
             ("Ljava/security/spec/PSSParameterSpec;", "DEFAULT"),
         ] {
             let id = heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name(&class),
+                class_name: crate::vm::intern_class_name(class),
                 fields: crate::hash::InternalMap::default().into(),
             });
             set_static(class, field, id as u64);

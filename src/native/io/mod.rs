@@ -203,12 +203,12 @@ pub(crate) fn read_stream_byte(vm: &mut Vm, id: u32) -> Result<Option<i32>, Stri
     let mut cur = id;
     for _ in 0..64 {
         let clean = check_node_open(vm, cur)?;
-        if is_unsupported_stream_class(&clean) {
-            return Err(unsupported_stream_error(&clean));
+        if is_unsupported_stream_class(clean) {
+            return Err(unsupported_stream_error(clean));
         }
 
         if !matches!(vm.heap.get(cur), Some(DalvikObject::Instance { .. })) {
-            return Err(unsupported_stream_error(&clean));
+            return Err(unsupported_stream_error(clean));
         }
         let (buf_id, pos, count, pb, socket_handle, has_buf) = match vm.heap.get(cur) {
             Some(DalvikObject::Instance { fields, .. }) => {
@@ -226,7 +226,7 @@ pub(crate) fn read_stream_byte(vm: &mut Vm, id: u32) -> Result<Option<i32>, Stri
 
                 (fields.get(crate::vm::FIELD_BUF).copied().unwrap_or(0), fields.get(crate::vm::FIELD_POS).copied().unwrap_or(0) as usize, fields.get(crate::vm::FIELD_COUNT).copied().unwrap_or(0) as usize, pb, fields.get(crate::vm::FIELD_SOCKET_HANDLE).copied(), fields.contains_key(crate::vm::FIELD_BUF))
             }
-            _ => return Err(unsupported_stream_error(&clean)),
+            _ => return Err(unsupported_stream_error(clean)),
         };
 
         if let Some((pb_id, pb_pos, byte)) = pb {
@@ -249,7 +249,7 @@ pub(crate) fn read_stream_byte(vm: &mut Vm, id: u32) -> Result<Option<i32>, Stri
 
         if has_buf {
             if buf_id == 0 {
-                return Err(unsupported_stream_error(&clean));
+                return Err(unsupported_stream_error(clean));
             }
             let byte = match vm.heap.get(buf_id) {
                 Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) => {
@@ -260,7 +260,7 @@ pub(crate) fn read_stream_byte(vm: &mut Vm, id: u32) -> Result<Option<i32>, Stri
                         None
                     }
                 }
-                _ => return Err(unsupported_stream_error(&clean)),
+                _ => return Err(unsupported_stream_error(clean)),
             };
 
             return match byte {
@@ -285,11 +285,11 @@ pub(crate) fn read_stream_byte(vm: &mut Vm, id: u32) -> Result<Option<i32>, Stri
                 return Err("java.lang.NullPointerException".to_string());
             }
 
-            return Err(unsupported_stream_error(&clean));
+            return Err(unsupported_stream_error(clean));
         }
 
         if next == cur {
-            return Err(unsupported_stream_error(&clean));
+            return Err(unsupported_stream_error(clean));
         }
 
         cur = next;
@@ -480,8 +480,8 @@ fn write_stream_source(vm: &mut Vm, id: u32, source: WriteSource) -> Result<(), 
     let mut cur = id;
     for _ in 0..64 {
         let clean = check_node_open(vm, cur)?;
-        if is_unsupported_stream_class(&clean) {
-            return Err(unsupported_stream_error(&clean));
+        if is_unsupported_stream_class(clean) {
+            return Err(unsupported_stream_error(clean));
         }
 
         let action = match vm.heap.get(cur) {
@@ -505,7 +505,7 @@ fn write_stream_source(vm: &mut Vm, id: u32, source: WriteSource) -> Result<(), 
                     (3, fields.get(crate::vm::FIELD_OUT).copied().unwrap_or(0))
                 }
             }
-            _ => return Err(unsupported_stream_error(&clean)),
+            _ => return Err(unsupported_stream_error(clean)),
         };
 
         match action {
@@ -601,16 +601,16 @@ fn write_stream_source(vm: &mut Vm, id: u32, source: WriteSource) -> Result<(), 
                         return Err("java.lang.NullPointerException".to_string());
                     }
 
-                    return Err(unsupported_stream_error(&clean));
+                    return Err(unsupported_stream_error(clean));
                 }
 
                 if next == cur {
-                    return Err(unsupported_stream_error(&clean));
+                    return Err(unsupported_stream_error(clean));
                 }
 
                 cur = next;
             }
-            _ => return Err(unsupported_stream_error(&clean)),
+            _ => return Err(unsupported_stream_error(clean)),
         }
     }
 
@@ -625,13 +625,13 @@ fn flush_stream(vm: &mut Vm, id: u32) -> Result<(), String> {
     let mut cur = id;
     for _ in 0..64 {
         let clean = check_node_open(vm, cur)?;
-        if is_unsupported_stream_class(&clean) {
-            return Err(unsupported_stream_error(&clean));
+        if is_unsupported_stream_class(clean) {
+            return Err(unsupported_stream_error(clean));
         }
 
         let (handle, next, has_buf, path, is_err) = match vm.heap.get(cur) {
             Some(DalvikObject::Instance { fields, .. }) => (fields.get(crate::vm::FIELD_SOCKET_HANDLE).copied(), fields.get(crate::vm::FIELD_OUT).copied().unwrap_or(0), fields.contains_key(crate::vm::FIELD_BUF), get_file_path(vm, cur).unwrap_or_default(), fields.get(crate::vm::FIELD_IS_ERR).copied().unwrap_or(0)),
-            _ => return Err(unsupported_stream_error(&clean)),
+            _ => return Err(unsupported_stream_error(clean)),
         };
 
         if let Some(handle) = handle {
@@ -657,7 +657,7 @@ fn flush_stream(vm: &mut Vm, id: u32) -> Result<(), String> {
                 return Ok(());
             }
 
-            return Err(unsupported_stream_error(&clean));
+            return Err(unsupported_stream_error(clean));
         }
 
         cur = next;
@@ -771,8 +771,8 @@ fn deliver_text(vm: &mut Vm, id: u32, text: &str) -> Result<(), String> {
     let mut cur = id;
     for _ in 0..64 {
         let node_clean = check_node_open(vm, cur)?;
-        if is_unsupported_stream_class(&node_clean) {
-            return Err(unsupported_stream_error(&node_clean));
+        if is_unsupported_stream_class(node_clean) {
+            return Err(unsupported_stream_error(node_clean));
         }
         let step = match vm.heap.get(cur) {
             Some(DalvikObject::Instance { class_name, fields }) => {
@@ -859,7 +859,7 @@ fn deliver_text(vm: &mut Vm, id: u32, text: &str) -> Result<(), String> {
 
                         return Ok(());
                     }
-                    _ => return Err(unsupported_stream_error(&node_clean)),
+                    _ => return Err(unsupported_stream_error(node_clean)),
                 }
             }
 
@@ -874,7 +874,7 @@ fn deliver_text(vm: &mut Vm, id: u32, text: &str) -> Result<(), String> {
                 }
 
                 if next == cur {
-                    return Err(unsupported_stream_error(&node_clean));
+                    return Err(unsupported_stream_error(node_clean));
                 }
 
                 cur = next;
@@ -886,7 +886,7 @@ fn deliver_text(vm: &mut Vm, id: u32, text: &str) -> Result<(), String> {
                     return write_stream_bytes(vm, self_id, &bytes);
                 }
 
-                return Err(unsupported_stream_error(&node_clean));
+                return Err(unsupported_stream_error(node_clean));
             }
 
             (5, is_err, _) => {
@@ -902,7 +902,7 @@ fn deliver_text(vm: &mut Vm, id: u32, text: &str) -> Result<(), String> {
 
                 return Ok(());
             }
-            _ => return Err(unsupported_stream_error(&node_clean)),
+            _ => return Err(unsupported_stream_error(node_clean)),
         }
     }
 
@@ -1880,7 +1880,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
         (c, "read") if c.ends_with("InputStream") => {
             let this_id = ctx.this();
-            if is_unsupported_stream_class(c) || is_unsupported_stream_class(&clean_class_name(ctx.vm, this_id)) {
+            if is_unsupported_stream_class(c) || is_unsupported_stream_class(clean_class_name(ctx.vm, this_id)) {
                 return Some(Err(unsupported_stream_error(c)));
             }
 
@@ -2084,7 +2084,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 let id = ctx.vm.heap.alloc(DalvikObject::Array { element_type: crate::vm::intern_class_name("B"), data: ArrayData::Byte(bytes) });
                 return Some(Ok(Some(id as u64)));
             }
-            if is_unsupported_stream_class(c) || is_unsupported_stream_class(&clean_class_name(ctx.vm, this_id)) {
+            if is_unsupported_stream_class(c) || is_unsupported_stream_class(clean_class_name(ctx.vm, this_id)) {
                 return Some(Err(unsupported_stream_error(c)));
             }
 
@@ -2111,7 +2111,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
         (c, "readNBytes") if c.ends_with("InputStream") => {
             let this_id = ctx.this();
-            if is_unsupported_stream_class(c) || is_unsupported_stream_class(&clean_class_name(ctx.vm, this_id)) {
+            if is_unsupported_stream_class(c) || is_unsupported_stream_class(clean_class_name(ctx.vm, this_id)) {
                 return Some(Err(unsupported_stream_error(c)));
             }
 
@@ -3581,7 +3581,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                         Err(e) => Some(Err(e)),
                     };
                 }
-                return Some(Err(unsupported_stream_error(&clean)));
+                return Some(Err(unsupported_stream_error(clean)));
             }
 
             if stream_closed(ctx.vm, this_id) {
