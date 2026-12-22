@@ -7,11 +7,11 @@ fn test_native_class_resolution() {
     let class_obj = vm.heap.alloc(DalvikObject::Class("Ljava/util/HashMap;".to_string()));
 
     // getName
-    let res = invoke_native(&mut vm, "java/lang/Class", "getName", "L", None, false, &[class_obj as u32]).unwrap().unwrap();
+    let res = invoke_native(&mut vm, "java/lang/Class", "getName", "L", None, false, &[class_obj]).unwrap().unwrap();
     assert_eq!(vm.heap.get_string(res as u32), Some("java.util.HashMap"));
 
     // getSimpleName
-    let res = invoke_native(&mut vm, "java/lang/Class", "getSimpleName", "L", None, false, &[class_obj as u32]).unwrap().unwrap();
+    let res = invoke_native(&mut vm, "java/lang/Class", "getSimpleName", "L", None, false, &[class_obj]).unwrap().unwrap();
     assert_eq!(vm.heap.get_string(res as u32), Some("HashMap"));
 }
 
@@ -21,7 +21,7 @@ fn test_native_reflect_array() {
     let class_id = vm.heap.alloc(DalvikObject::Class("Ljava/lang/String;".to_string()));
 
     // Array.newInstance(String.class, 5)
-    let arr_id = invoke_native(&mut vm, "java/lang/reflect/Array", "newInstance", "L", None, true, &[class_id as u32, 5]).unwrap().unwrap() as u32;
+    let arr_id = invoke_native(&mut vm, "java/lang/reflect/Array", "newInstance", "L", None, true, &[class_id, 5]).unwrap().unwrap() as u32;
 
     if let Some(DalvikObject::Array { data: ArrayData::Object(objs), element_type }) = vm.heap.get(arr_id) {
         assert_eq!(&**element_type, "Ljava/lang/String;");
@@ -36,7 +36,7 @@ fn test_native_reflect_array() {
 
     // Array.set(arr, 2, "Test")
     let test_str_id = vm.heap.alloc_string("Test");
-    invoke_native(&mut vm, "java/lang/reflect/Array", "set", "V", None, true, &[arr_id, 2, test_str_id as u32]).unwrap();
+    invoke_native(&mut vm, "java/lang/reflect/Array", "set", "V", None, true, &[arr_id, 2, test_str_id]).unwrap();
 
     // Array.get(arr, 2)
     let res = invoke_native(&mut vm, "java/lang/reflect/Array", "get", "L", None, true, &[arr_id, 2]).unwrap().unwrap() as u32;
@@ -54,7 +54,7 @@ fn test_native_throwable() {
     let msg_id = vm.heap.alloc_string("Something went wrong");
 
     // Throwable.<init>(msg)
-    invoke_native(&mut vm, "java/lang/RuntimeException", "<init>", "V", None, false, &[ex_id as u32, msg_id as u32]).unwrap();
+    invoke_native(&mut vm, "java/lang/RuntimeException", "<init>", "V", None, false, &[ex_id as u32, msg_id]).unwrap();
 
     // Throwable.getMessage()
     let res = invoke_native(&mut vm, "java/lang/Throwable", "getMessage", "L", None, false, &[ex_id as u32]).unwrap().unwrap() as u32;
@@ -73,7 +73,7 @@ fn test_native_enum() {
     let ordinal = 5;
 
     // Enum.<init>(name, ordinal)
-    invoke_native(&mut vm, "java/lang/Enum", "<init>", "V", None, false, &[enum_id as u32, name_id as u32, ordinal]).unwrap();
+    invoke_native(&mut vm, "java/lang/Enum", "<init>", "V", None, false, &[enum_id as u32, name_id, ordinal]).unwrap();
 
     // Enum.name()
     let res = invoke_native(&mut vm, "java/lang/Enum", "name", "L", None, false, &[enum_id as u32]).unwrap().unwrap() as u32;
@@ -110,9 +110,9 @@ fn test_native_reflect_field() {
     let int_type_id = vm.heap.alloc(DalvikObject::Class("I".to_string()));
 
     let mut field_map = dalvikvm::hash::InternalMap::default();
-    field_map.insert("name".to_string(), name_id as u32);
-    field_map.insert("declaringClass".to_string(), class_id as u32);
-    field_map.insert("type".to_string(), int_type_id as u32);
+    field_map.insert("name".to_string(), name_id);
+    field_map.insert("declaringClass".to_string(), class_id);
+    field_map.insert("type".to_string(), int_type_id);
     field_map.insert("modifiers".to_string(), 0x0001); // public
 
     let field_obj = vm.heap.alloc(DalvikObject::Instance {
@@ -148,7 +148,7 @@ fn test_native_reflect_constructor() {
     let class_id = vm.heap.alloc(DalvikObject::Class("Ljava/lang/StringBuilder;".to_string()));
 
     let mut ctor_map = dalvikvm::hash::InternalMap::default();
-    ctor_map.insert("declaringClass".to_string(), class_id as u32);
+    ctor_map.insert("declaringClass".to_string(), class_id);
     ctor_map.insert("modifiers".to_string(), 0x0001); // public
 
     let ctor_obj = vm.heap.alloc(DalvikObject::Instance {
@@ -218,7 +218,7 @@ fn test_native_thread_concurrency() {
 
     // Thread.setName("custom-main")
     let new_name_id = vm.heap.alloc_string("custom-main");
-    invoke_native(&mut vm, "java/lang/Thread", "setName", "V", None, false, &[cur_id, new_name_id as u32]).unwrap();
+    invoke_native(&mut vm, "java/lang/Thread", "setName", "V", None, false, &[cur_id, new_name_id]).unwrap();
     let name_after = invoke_native(&mut vm, "java/lang/Thread", "getName", "L", None, false, &[cur_id]).unwrap().unwrap() as u32;
     assert_eq!(vm.heap.get_string(name_after), Some("custom-main"));
 
@@ -273,7 +273,7 @@ fn test_native_byte_and_short() {
 
     // Byte.parseByte("123")
     let str_123 = vm.heap.alloc_string("123");
-    let parsed_b = invoke_native(&mut vm, "java/lang/Byte", "parseByte", "B", None, true, &[str_123 as u32]).unwrap().unwrap();
+    let parsed_b = invoke_native(&mut vm, "java/lang/Byte", "parseByte", "B", None, true, &[str_123]).unwrap().unwrap();
     assert_eq!(parsed_b, 123);
 
     // Short.valueOf(32000)
@@ -283,7 +283,7 @@ fn test_native_byte_and_short() {
 
     // Short.parseShort("-1500")
     let str_neg = vm.heap.alloc_string("-1500");
-    let parsed_s = invoke_native(&mut vm, "java/lang/Short", "parseShort", "S", None, true, &[str_neg as u32]).unwrap().unwrap();
+    let parsed_s = invoke_native(&mut vm, "java/lang/Short", "parseShort", "S", None, true, &[str_neg]).unwrap().unwrap();
     assert_eq!(parsed_s as i16, -1500);
 
     // Short.reverseBytes
@@ -350,7 +350,7 @@ fn test_native_uuid() {
 
     // Invalid fromString throws IllegalArgumentException
     let bad_str = vm.heap.alloc_string("invalid-uuid-string");
-    let err = invoke_native(&mut vm, "java/util/UUID", "fromString", "L", None, true, &[bad_str as u32]);
+    let err = invoke_native(&mut vm, "java/util/UUID", "fromString", "L", None, true, &[bad_str]);
     assert!(err.is_err());
     assert!(err.unwrap_err().contains("IllegalArgumentException"));
 }
@@ -360,7 +360,7 @@ fn test_native_inet_address() {
     let mut vm = Vm::new();
 
     let loopback_str = vm.heap.alloc_string("127.0.0.1");
-    let addr_id = invoke_native(&mut vm, "java/net/InetAddress", "getByName", "L", None, true, &[loopback_str as u32]).unwrap().unwrap() as u32;
+    let addr_id = invoke_native(&mut vm, "java/net/InetAddress", "getByName", "L", None, true, &[loopback_str]).unwrap().unwrap() as u32;
 
     let ip_id = invoke_native(&mut vm, "java/net/InetAddress", "getHostAddress", "L", None, false, &[addr_id]).unwrap().unwrap() as u32;
     assert_eq!(vm.heap.get_string(ip_id), Some("127.0.0.1"));
@@ -379,7 +379,7 @@ fn test_native_inet_address() {
 
     // UnknownHostException for invalid domain
     let bad_host = vm.heap.alloc_string("256.0.0.1");
-    let err = invoke_native(&mut vm, "java/net/InetAddress", "getByName", "L", None, true, &[bad_host as u32]);
+    let err = invoke_native(&mut vm, "java/net/InetAddress", "getByName", "L", None, true, &[bad_host]);
     assert!(err.is_err());
     assert!(err.unwrap_err().contains("UnknownHostException"));
 }
@@ -389,7 +389,7 @@ fn test_native_inet_address_checks() {
     let mut vm = Vm::new();
     let by_name = |vm: &mut Vm, host: &str| {
         let host_id = vm.heap.alloc_string(host);
-        invoke_native(vm, "java/net/InetAddress", "getByName", "L", None, true, &[host_id as u32]).unwrap().unwrap() as u32
+        invoke_native(vm, "java/net/InetAddress", "getByName", "L", None, true, &[host_id]).unwrap().unwrap() as u32
     };
     let check = |vm: &mut Vm, addr: u32, method: &str| {
         invoke_native(vm, "java/net/InetAddress", method, "Z", None, false, &[addr]).unwrap().unwrap()
@@ -439,7 +439,7 @@ fn test_native_inet_address_checks() {
     assert_eq!(check(&mut vm, null_addr, "isLoopbackAddress"), 1);
 
     let bad = vm.heap.alloc_string("256.0.0.1");
-    assert!(invoke_native(&mut vm, "java/net/InetAddress", "getByName", "L", None, true, &[bad as u32]).is_err());
+    assert!(invoke_native(&mut vm, "java/net/InetAddress", "getByName", "L", None, true, &[bad]).is_err());
 
     let addr_arr = invoke_native(&mut vm, "java/net/InetAddress", "getAddress", "L", None, false, &[plain]).unwrap().unwrap() as u32;
     if let Some(DalvikObject::Array { data: ArrayData::Byte(bytes), .. }) = vm.heap.get_mut(addr_arr) {
@@ -471,7 +471,7 @@ fn test_native_url_and_http_connection() {
         class_name: dalvikvm::vm::intern_class_name("Ljava/net/URL;"),
         fields: dalvikvm::hash::InternalMap::default().into(),
     });
-    invoke_native(&mut vm, "java/net/URL", "<init>", "V", None, false, &[url_id as u32, spec_str as u32]).unwrap();
+    invoke_native(&mut vm, "java/net/URL", "<init>", "V", None, false, &[url_id as u32, spec_str]).unwrap();
 
     let proto_id = invoke_native(&mut vm, "java/net/URL", "getProtocol", "L", None, false, &[url_id as u32]).unwrap().unwrap() as u32;
     assert_eq!(vm.heap.get_string(proto_id), Some("http"));
@@ -501,15 +501,15 @@ fn test_native_url_and_http_connection() {
 
     // setRequestMethod("POST")
     let post_str = vm.heap.alloc_string("POST");
-    invoke_native(&mut vm, "java/net/HttpURLConnection", "setRequestMethod", "V", None, false, &[conn_id, post_str as u32]).unwrap();
+    invoke_native(&mut vm, "java/net/HttpURLConnection", "setRequestMethod", "V", None, false, &[conn_id, post_str]).unwrap();
     let m_id = invoke_native(&mut vm, "java/net/HttpURLConnection", "getRequestMethod", "L", None, false, &[conn_id]).unwrap().unwrap() as u32;
     assert_eq!(vm.heap.get_string(m_id), Some("POST"));
 
     // setRequestProperty / getRequestProperty
     let k_id = vm.heap.alloc_string("Content-Type");
     let v_id = vm.heap.alloc_string("application/json");
-    invoke_native(&mut vm, "java/net/HttpURLConnection", "setRequestProperty", "V", None, false, &[conn_id, k_id as u32, v_id as u32]).unwrap();
-    let got_v_id = invoke_native(&mut vm, "java/net/HttpURLConnection", "getRequestProperty", "L", None, false, &[conn_id, k_id as u32]).unwrap().unwrap() as u32;
+    invoke_native(&mut vm, "java/net/HttpURLConnection", "setRequestProperty", "V", None, false, &[conn_id, k_id, v_id]).unwrap();
+    let got_v_id = invoke_native(&mut vm, "java/net/HttpURLConnection", "getRequestProperty", "L", None, false, &[conn_id, k_id]).unwrap().unwrap() as u32;
     assert_eq!(vm.heap.get_string(got_v_id), Some("application/json"));
 
     // setDoOutput / getDoOutput
@@ -528,7 +528,7 @@ fn test_native_url_and_http_connection() {
         class_name: dalvikvm::vm::intern_class_name("Ljava/net/URL;"),
         fields: dalvikvm::hash::InternalMap::default().into(),
     });
-    let err = invoke_native(&mut vm, "java/net/URL", "<init>", "V", None, false, &[bad_url as u32, bad_spec as u32]);
+    let err = invoke_native(&mut vm, "java/net/URL", "<init>", "V", None, false, &[bad_url as u32, bad_spec]);
     assert!(err.is_err());
     assert!(err.unwrap_err().contains("MalformedURLException"));
 }
@@ -556,7 +556,7 @@ fn test_native_socket_and_server_socket() {
         class_name: dalvikvm::vm::intern_class_name("Ljava/net/Socket;"),
         fields: dalvikvm::hash::InternalMap::default().into(),
     });
-    invoke_native(&mut vm, "java/net/Socket", "<init>", "V", None, false, &[client_id as u32, host_id as u32, port as u32]).unwrap();
+    invoke_native(&mut vm, "java/net/Socket", "<init>", "V", None, false, &[client_id as u32, host_id, port as u32]).unwrap();
 
     let client_conn = invoke_native(&mut vm, "java/net/Socket", "isConnected", "Z", None, false, &[client_id as u32]).unwrap().unwrap();
     assert_eq!(client_conn, 1);
@@ -606,10 +606,10 @@ fn test_native_url_encoder_decoder() {
 
     let raw_str = vm.heap.alloc_string("hello world!");
     let enc_str = vm.heap.alloc_string("UTF-8");
-    let enc_id = invoke_native(&mut vm, "java/net/URLEncoder", "encode", "L", None, true, &[raw_str as u32, enc_str as u32]).unwrap().unwrap() as u32;
+    let enc_id = invoke_native(&mut vm, "java/net/URLEncoder", "encode", "L", None, true, &[raw_str, enc_str]).unwrap().unwrap() as u32;
     assert_eq!(vm.heap.get_string(enc_id), Some("hello+world%21"));
 
-    let dec_id = invoke_native(&mut vm, "java/net/URLDecoder", "decode", "L", None, true, &[enc_id, enc_str as u32]).unwrap().unwrap() as u32;
+    let dec_id = invoke_native(&mut vm, "java/net/URLDecoder", "decode", "L", None, true, &[enc_id, enc_str]).unwrap().unwrap() as u32;
     assert_eq!(vm.heap.get_string(dec_id), Some("hello world!"));
 }
 
@@ -633,7 +633,7 @@ fn test_native_aes_cipher() {
         class_name: dalvikvm::vm::intern_class_name("Ljavax/crypto/spec/SecretKeySpec;"),
         fields: dalvikvm::hash::InternalMap::default().into(),
     });
-    invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "<init>", "V", None, false, &[key_spec as u32, key_arr as u32, algo_str as u32]).unwrap();
+    invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "<init>", "V", None, false, &[key_spec as u32, key_arr as u32, algo_str]).unwrap();
 
     let iv_spec = vm.heap.alloc(DalvikObject::Instance {
         class_name: dalvikvm::vm::intern_class_name("Ljavax/crypto/spec/IvParameterSpec;"),
@@ -642,7 +642,7 @@ fn test_native_aes_cipher() {
     invoke_native(&mut vm, "javax/crypto/spec/IvParameterSpec", "<init>", "V", None, false, &[iv_spec as u32, iv_arr as u32]).unwrap();
 
     let trans_str = vm.heap.alloc_string("AES/CBC/PKCS5Padding");
-    let cipher_id = invoke_native(&mut vm, "javax/crypto/Cipher", "getInstance", "L", None, true, &[trans_str as u32]).unwrap().unwrap() as u32;
+    let cipher_id = invoke_native(&mut vm, "javax/crypto/Cipher", "getInstance", "L", None, true, &[trans_str]).unwrap().unwrap() as u32;
 
     assert_eq!(invoke_native(&mut vm, "javax/crypto/Cipher", "getBlockSize", "I", None, false, &[cipher_id]).unwrap().unwrap(), 16);
 
@@ -718,9 +718,9 @@ fn test_native_hmac() {
         class_name: dalvikvm::vm::intern_class_name("Ljavax/crypto/spec/SecretKeySpec;"),
         fields: dalvikvm::hash::InternalMap::default().into(),
     });
-    invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "<init>", "V", None, false, &[key_spec as u32, key_arr as u32, algo_str as u32]).unwrap();
+    invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "<init>", "V", None, false, &[key_spec as u32, key_arr as u32, algo_str]).unwrap();
 
-    let mac_id = invoke_native(&mut vm, "javax/crypto/Mac", "getInstance", "L", None, true, &[algo_str as u32]).unwrap().unwrap() as u32;
+    let mac_id = invoke_native(&mut vm, "javax/crypto/Mac", "getInstance", "L", None, true, &[algo_str]).unwrap().unwrap() as u32;
 
     let mac_len = invoke_native(&mut vm, "javax/crypto/Mac", "getMacLength", "I", None, false, &[mac_id]).unwrap().unwrap();
     assert_eq!(mac_len, 32);
@@ -758,7 +758,7 @@ fn test_native_crypto_specs_and_keygen() {
         class_name: dalvikvm::vm::intern_class_name("Ljavax/crypto/spec/SecretKeySpec;"),
         fields: dalvikvm::hash::InternalMap::default().into(),
     });
-    invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "<init>", "V", None, false, &[spec_id as u32, key_arr as u32, algo_str as u32]).unwrap();
+    invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "<init>", "V", None, false, &[spec_id as u32, key_arr as u32, algo_str]).unwrap();
 
     let fmt_id = invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "getFormat", "L", None, false, &[spec_id as u32]).unwrap().unwrap() as u32;
     assert_eq!(vm.heap.get_string(fmt_id), Some("RAW"));
@@ -788,7 +788,7 @@ fn test_native_crypto_specs_and_keygen() {
         panic!("expected iv byte array");
     }
 
-    let kg_id = invoke_native(&mut vm, "javax/crypto/KeyGenerator", "getInstance", "L", None, true, &[algo_str as u32]).unwrap().unwrap() as u32;
+    let kg_id = invoke_native(&mut vm, "javax/crypto/KeyGenerator", "getInstance", "L", None, true, &[algo_str]).unwrap().unwrap() as u32;
     invoke_native(&mut vm, "javax/crypto/KeyGenerator", "init", "V", None, false, &[kg_id, 256]).unwrap();
     let gen_key = invoke_native(&mut vm, "javax/crypto/KeyGenerator", "generateKey", "L", None, false, &[kg_id]).unwrap().unwrap() as u32;
     let gen_enc = invoke_native(&mut vm, "javax/crypto/spec/SecretKeySpec", "getEncoded", "L", None, false, &[gen_key]).unwrap().unwrap() as u32;
@@ -806,25 +806,25 @@ fn test_native_android_log() {
     let tag = vm.heap.alloc_string("MyApp");
     let msg = vm.heap.alloc_string("Hello Android Log!");
 
-    let v_res = invoke_native(&mut vm, "android/util/Log", "v", "I", None, true, &[tag as u32, msg as u32]).unwrap().unwrap();
+    let v_res = invoke_native(&mut vm, "android/util/Log", "v", "I", None, true, &[tag, msg]).unwrap().unwrap();
     assert!(v_res > 0);
 
-    let d_res = invoke_native(&mut vm, "android/util/Log", "d", "I", None, true, &[tag as u32, msg as u32]).unwrap().unwrap();
+    let d_res = invoke_native(&mut vm, "android/util/Log", "d", "I", None, true, &[tag, msg]).unwrap().unwrap();
     assert!(d_res > 0);
 
-    let i_res = invoke_native(&mut vm, "android/util/Log", "i", "I", None, true, &[tag as u32, msg as u32]).unwrap().unwrap();
+    let i_res = invoke_native(&mut vm, "android/util/Log", "i", "I", None, true, &[tag, msg]).unwrap().unwrap();
     assert!(i_res > 0);
 
-    let w_res = invoke_native(&mut vm, "android/util/Log", "w", "I", None, true, &[tag as u32, msg as u32]).unwrap().unwrap();
+    let w_res = invoke_native(&mut vm, "android/util/Log", "w", "I", None, true, &[tag, msg]).unwrap().unwrap();
     assert!(w_res > 0);
 
-    let e_res = invoke_native(&mut vm, "android/util/Log", "e", "I", None, true, &[tag as u32, msg as u32]).unwrap().unwrap();
+    let e_res = invoke_native(&mut vm, "android/util/Log", "e", "I", None, true, &[tag, msg]).unwrap().unwrap();
     assert!(e_res > 0);
 
-    let wtf_res = invoke_native(&mut vm, "android/util/Log", "wtf", "I", None, true, &[tag as u32, msg as u32]).unwrap().unwrap();
+    let wtf_res = invoke_native(&mut vm, "android/util/Log", "wtf", "I", None, true, &[tag, msg]).unwrap().unwrap();
     assert!(wtf_res > 0);
 
-    let p_res = invoke_native(&mut vm, "android/util/Log", "println", "I", None, true, &[4, tag as u32, msg as u32]).unwrap().unwrap();
+    let p_res = invoke_native(&mut vm, "android/util/Log", "println", "I", None, true, &[4, tag, msg]).unwrap().unwrap();
     assert!(p_res > 0);
 
     let ex_msg = vm.heap.alloc_string("Something went wrong");
@@ -832,18 +832,18 @@ fn test_native_android_log() {
         class_name: dalvikvm::vm::intern_class_name("Ljava/lang/RuntimeException;"),
         fields: {
             let mut f = dalvikvm::hash::InternalMap::default();
-            f.insert("detailMessage".to_string(), ex_msg as u32);
+            f.insert("detailMessage".to_string(), ex_msg);
             f.into()
         },
     });
 
-    let e_ex_res = invoke_native(&mut vm, "android/util/Log", "e", "I", None, true, &[tag as u32, msg as u32, ex_id as u32]).unwrap().unwrap();
+    let e_ex_res = invoke_native(&mut vm, "android/util/Log", "e", "I", None, true, &[tag, msg, ex_id as u32]).unwrap().unwrap();
     assert!(e_ex_res > 0);
 
-    let w_tr_res = invoke_native(&mut vm, "android/util/Log", "w", "I", None, true, &[tag as u32, ex_id as u32]).unwrap().unwrap();
+    let w_tr_res = invoke_native(&mut vm, "android/util/Log", "w", "I", None, true, &[tag, ex_id as u32]).unwrap().unwrap();
     assert!(w_tr_res > 0);
 
-    let is_loggable = invoke_native(&mut vm, "android/util/Log", "isLoggable", "Z", None, true, &[tag as u32, 3]).unwrap().unwrap();
+    let is_loggable = invoke_native(&mut vm, "android/util/Log", "isLoggable", "Z", None, true, &[tag, 3]).unwrap().unwrap();
     assert_eq!(is_loggable, 1);
 
     let trace_str_id = invoke_native(&mut vm, "android/util/Log", "getStackTraceString", "L", None, true, &[ex_id as u32]).unwrap().unwrap() as u32;

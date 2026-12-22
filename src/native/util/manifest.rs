@@ -222,8 +222,8 @@ pub(super) fn manifest_invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>
                 let main_len = main_ids.len() as u32;
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(attr_id) {
                     for (i, (kid, vid)) in main_ids.into_iter().enumerate() {
-                        fields.set_key((i) as usize, kid);
-                        fields.set_val((i) as usize, vid);
+                        fields.set_key((i), kid);
+                        fields.set_val((i), vid);
                     }
 
                     fields.set_coll_len((main_len) as usize);
@@ -243,8 +243,8 @@ pub(super) fn manifest_invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>
                     let mut f = crate::vm::InstanceFields::default();
                     f.set_coll_len((sub_ids.len() as u32) as usize);
                     for (i, (kid, vid)) in sub_ids.into_iter().enumerate() {
-                        f.set_key((i) as usize, kid);
-                        f.set_val((i) as usize, vid);
+                        f.set_key((i), kid);
+                        f.set_val((i), vid);
                     }
 
                     let sub_attr_id = ctx.vm.heap.alloc(DalvikObject::Instance {
@@ -258,8 +258,8 @@ pub(super) fn manifest_invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>
                 let entry_len = entry_objs.len() as u32;
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(entries_id) {
                     for (i, (name_id, sub_attr_id)) in entry_objs.into_iter().enumerate() {
-                        fields.set_key((i) as usize, name_id);
-                        fields.set_val((i) as usize, sub_attr_id);
+                        fields.set_key((i), name_id);
+                        fields.set_val((i), sub_attr_id);
                     }
 
                     fields.set_coll_len((entry_len) as usize);
@@ -291,12 +291,12 @@ pub(super) fn manifest_invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>
             let entries = fields.get("entries").copied().unwrap_or(0);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(main_attrs) {
                 fields.clear();
-                fields.set_coll_len((0) as usize);
+                fields.set_coll_len(0_usize);
             }
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(entries) {
                 fields.clear();
-                fields.set_coll_len((0) as usize);
+                fields.set_coll_len(0_usize);
             }
         }
 

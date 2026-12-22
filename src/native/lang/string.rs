@@ -880,7 +880,7 @@ fn char_sequence_units(ctx: &mut NativeCall, obj_id: u32) -> Vec<u16> {
     }
     if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get(obj_id) {
         match data {
-            ArrayData::Char(c) => return c.iter().map(|&ch| ch as u16).collect(),
+            ArrayData::Char(c) => return c.iter().map(|&ch| ch).collect(),
             ArrayData::Short(s) => return s.iter().map(|&ch| ch as u16).collect(),
             _ => {}
         }

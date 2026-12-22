@@ -2398,7 +2398,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let mut fields = crate::vm::InstanceFields::default();
             for (i, line) in lines.iter().enumerate() {
                 let line_id = ctx.vm.heap.alloc_string(line);
-                fields.set_elem((i) as usize, line_id);
+                fields.set_elem((i), line_id);
             }
 
             fields.set_coll_len((lines.len() as u32) as usize);

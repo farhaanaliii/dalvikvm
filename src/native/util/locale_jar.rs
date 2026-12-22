@@ -126,7 +126,7 @@ pub(super) fn jar_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<Opt
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.set_coll_len((0) as usize);
+                fields.set_coll_len(0_usize);
             }
 
             if other_id != 0 {

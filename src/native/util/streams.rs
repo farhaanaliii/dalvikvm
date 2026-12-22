@@ -207,7 +207,7 @@ pub(super) fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> 
     if collector_class == "Ljava/util/stream/Collectors$ToList;" {
         let mut fields = crate::vm::InstanceFields::default();
         for (i, eid) in elems.iter().enumerate() {
-            fields.set_elem((i) as usize, *eid);
+            fields.set_elem((i), *eid);
         }
 
         fields.set_coll_len((elems.len() as u32) as usize);
@@ -383,7 +383,7 @@ pub(super) fn apply_collector(vm: &mut Vm, collector_id: u32, elems: &[u32]) -> 
 
     let mut fields = crate::vm::InstanceFields::default();
     for (i, eid) in unique.iter().enumerate() {
-        fields.set_elem((i) as usize, *eid);
+        fields.set_elem((i), *eid);
     }
 
     fields.set_coll_len((unique.len() as u32) as usize);

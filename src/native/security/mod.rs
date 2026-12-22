@@ -423,7 +423,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             });
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(list_id) {
-                fields.set_coll_len((1) as usize);
+                fields.set_coll_len(1_usize);
                 fields.set_elem(0, cert_id);
             }
             Some(Ok(Some(list_id as u64)))

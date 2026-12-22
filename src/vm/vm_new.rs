@@ -187,7 +187,7 @@ impl Vm {
 
             let mut fields = crate::hash::InternalMap::default();
             fields.insert("precision".to_string(), precision);
-            fields.insert("roundingMode".to_string(), mode_id as u32);
+            fields.insert("roundingMode".to_string(), mode_id);
             let id = heap.alloc(DalvikObject::Instance {
                 class_name: crate::vm::intern_class_name("Ljava/math/MathContext;"),
                 fields: fields.into(),

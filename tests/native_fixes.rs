@@ -56,7 +56,7 @@ fn test_string_get_chars_and_alternate_constructor() {
         "VII[CI",
         None,
         false,
-        &[str_id as u32, 0, 5, dst_arr as u32, 0],
+        &[str_id, 0, 5, dst_arr as u32, 0],
     );
     assert!(res.is_ok());
 
