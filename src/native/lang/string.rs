@@ -953,7 +953,7 @@ fn offset_by_code_points(units: &[u16], index: i32, offset: i32) -> Result<i32, 
     } else {
         let mut remaining = -offset;
         while remaining > 0 {
-            if pos <= 0 {
+            if pos == 0 {
                 return Err(());
             }
             pos -= 1;

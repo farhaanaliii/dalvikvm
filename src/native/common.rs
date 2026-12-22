@@ -126,7 +126,7 @@ fn n5bits(i: i32) -> i32 {
 
 fn estimate_dec_exp(fract_norm: u64, bin_exp: i32) -> i32 {
     let d2 = f64::from_bits(0x3ff0000000000000 | (fract_norm & ((1u64 << 52) - 1)));
-    let d = (d2 - 1.5) * 0.289529654 + 0.176091259 + (bin_exp as f64) * 0.301029995663981;
+    let d = (d2 - 1.5) * 0.289529654 + 0.176091259 + (bin_exp as f64) * std::f64::consts::LOG10_2;
     let dbits = d.to_bits();
     let exponent = ((dbits >> 52) & 0x7ff) as i32 - 1023;
     let negative = (dbits >> 63) & 1 == 1;
