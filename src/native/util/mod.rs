@@ -15,21 +15,10 @@ use crate::native::common::clean_class_name;
 // already drifted (clear omitted AbstractMap, so that receiver fell
 // through to the unimplemented fallback).
 const MAP_CLASSES: &[&str] = &[
-    "java/security/Provider",
     "java/util/Properties",
-    "java/util/Hashtable",
     "java/util/Map",
     "java/util/AbstractMap",
     "java/util/SortedMap",
-    "java/util/NavigableMap",
-    "java/util/HashMap",
-    "java/util/LinkedHashMap",
-    "java/util/TreeMap",
-    "java/util/concurrent/ConcurrentSkipListMap",
-    "java/util/EnumMap",
-    "java/util/IdentityHashMap",
-    "java/util/WeakHashMap",
-    "java/util/concurrent/ConcurrentHashMap",
     "java/util/jar/Attributes",
 ];
 

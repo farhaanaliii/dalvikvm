@@ -492,3 +492,8 @@ fn comparator_dispatch_behavior() {
 fn collection_map_to_string_behavior() {
     check("CollectionMapToStringBehavior");
 }
+
+#[test]
+fn map_clear_dispatch_behavior() {
+    check("MapClearDispatchBehavior");
+}

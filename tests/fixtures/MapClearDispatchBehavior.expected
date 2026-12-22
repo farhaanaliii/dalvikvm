@@ -1,0 +1,31 @@
+hashMap emptyBefore=false size=1
+hashMap emptyAfter=true size=0
+linkedHashMap emptyBefore=false size=1
+linkedHashMap emptyAfter=true size=0
+treeMap emptyBefore=false size=1
+treeMap emptyAfter=true size=0
+skipMap emptyBefore=false size=1
+skipMap emptyAfter=true size=0
+hashtable emptyBefore=false size=1
+hashtable emptyAfter=true size=0
+identityHashMap emptyBefore=false size=1
+identityHashMap emptyAfter=true size=0
+weakHashMap emptyBefore=false size=1
+weakHashMap emptyAfter=true size=0
+concurrentHashMap emptyBefore=false size=1
+concurrentHashMap emptyAfter=true size=0
+enumMap emptyBefore=false size=1
+enumMap emptyAfter=true size=0
+properties emptyBefore=false size=1
+properties emptyAfter=true size=0
+attributes emptyBefore=false size=1
+attributes emptyAfter=true size=0
+provider emptyBefore=false value=1
+provider valueAfterClear=null
+descending emptyBefore=false size=2
+descending emptyAfter=true originalEmpty=true originalSize=0
+headMap emptyBefore=false size=1
+headMap emptyAfter=true
+unmodifiable clear=UnsupportedOperationException empty=false backingSize=1
+emptyMap clear=accepted empty=true
+done
