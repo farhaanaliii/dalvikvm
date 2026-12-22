@@ -300,13 +300,13 @@ pub fn preempt_checkpoint() {
     }
 
     let now = Instant::now();
-    let slice_expired = SLICE_START.with(|cell| cell.get().map_or(true, |start| now.duration_since(start) >= Duration::from_millis(2)));
+    let slice_expired = SLICE_START.with(|cell| cell.get().is_none_or(|start| now.duration_since(start) >= Duration::from_millis(2)));
     if !slice_expired {
         return;
     }
 
     let checked_recently = LAST_PREEMPT_CHECK.with(|cell| {
-        let recent = cell.get().map_or(false, |last| now.duration_since(last) < Duration::from_micros(250));
+        let recent = cell.get().is_some_and(|last| now.duration_since(last) < Duration::from_micros(250));
         if !recent {
             cell.set(Some(now));
         }
@@ -440,12 +440,12 @@ pub fn register(handle: JoinHandle<()>, daemon: bool) {
 
 pub fn register_for(handle: JoinHandle<()>, daemon: bool, vm_key: usize) {
     let mut threads = spawned().lock().unwrap();
-    threads.retain(|thread| thread.handle.as_ref().map_or(false, |handle| !handle.is_finished()));
+    threads.retain(|thread| thread.handle.as_ref().is_some_and(|handle| !handle.is_finished()));
     threads.push(SpawnedThread { daemon, vm_key, handle: Some(handle) });
 }
 
 pub fn has_spawned_threads() -> bool {
-    spawned().lock().unwrap().iter().any(|thread| thread.handle.as_ref().map_or(false, |handle| !handle.is_finished()))
+    spawned().lock().unwrap().iter().any(|thread| thread.handle.as_ref().is_some_and(|handle| !handle.is_finished()))
 }
 
 pub fn has_live_threads() -> bool {
@@ -459,7 +459,7 @@ fn join_matching(mut matches: impl FnMut(&SpawnedThread) -> bool) {
             let mut taken = None;
             let current = std::thread::current().id();
             for thread in threads.iter_mut() {
-                let is_self = thread.handle.as_ref().map_or(false, |handle| handle.thread().id() == current);
+                let is_self = thread.handle.as_ref().is_some_and(|handle| handle.thread().id() == current);
                 if matches(thread) && thread.handle.is_some() && !is_self {
                     taken = thread.handle.take();
                     break;

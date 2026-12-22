@@ -554,7 +554,7 @@ impl Vm {
 
                 seen_ifaces.push(desc.clone());
                 let clean = crate::native::common::clean_class_name(&desc).to_string();
-                if NATIVE_INTERFACE_DEFAULTS.iter().any(|(iface, name, sig)| *iface == clean && *name == method_name && signature.map_or(true, |s| s == *sig)) {
+                if NATIVE_INTERFACE_DEFAULTS.iter().any(|(iface, name, sig)| *iface == clean && *name == method_name && signature.is_none_or(|s| s == *sig)) {
                     let res = ResolvedMethodTarget::Native(intern_class_name(&desc));
                     cache_insert!(res.clone());
                     return res;

@@ -104,7 +104,7 @@ impl Vm {
 
     pub(crate) fn field_slot_is_ref(&mut self, class_name: &str, slot: u32) -> bool {
         match self.layout_for(class_name) {
-            Some(layout) => layout.ref_mask.get((slot / 64) as usize).map_or(false, |word| word & (1u64 << (slot % 64)) != 0),
+            Some(layout) => layout.ref_mask.get((slot / 64) as usize).is_some_and(|word| word & (1u64 << (slot % 64)) != 0),
             None => false,
         }
     }
@@ -269,7 +269,7 @@ impl Vm {
             }
 
             if !class_found {
-                if self.static_fields.get(desc.as_ref()).map_or(false, |m| m.contains_key(field_name)) {
+                if self.static_fields.get(desc.as_ref()).is_some_and(|m| m.contains_key(field_name)) {
                     return Some(desc.into_owned());
                 }
 

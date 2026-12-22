@@ -141,7 +141,7 @@ impl<'a, 'b> NativeCall<'a, 'b> {
 
     #[inline]
     pub fn sig_is(&self, sigs: &[&str]) -> bool {
-        self.sig.map_or(false, |sig| sigs.contains(&sig))
+        self.sig.is_some_and(|sig| sigs.contains(&sig))
     }
 
     // True when a parameter descriptor exactly equals desc. Unlike a

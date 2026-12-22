@@ -280,7 +280,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/lang/Double", crate::vm::METHOD_VALUE_OF) => {
-            let (low, high) = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
+            let (low, high) = if ctx.sig.is_some_and(|s| s.starts_with("(Ljava/lang/String;")) {
                 let s = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("");
                 match parse_java_double(s) {
                     Some(v) => (v.to_bits() as u32, (v.to_bits() >> 32) as u32),
@@ -347,7 +347,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/lang/Float", crate::vm::METHOD_VALUE_OF) => {
-            let bits = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
+            let bits = if ctx.sig.is_some_and(|s| s.starts_with("(Ljava/lang/String;")) {
                 let s = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("");
                 match parse_java_float(s) {
                     Some(v) => v.to_bits(),
@@ -400,7 +400,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         ("java/lang/Float", "floatValue") => Some(wrapper_value(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
 
         ("java/lang/Integer", crate::vm::METHOD_VALUE_OF) => {
-            let val = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
+            let val = if ctx.sig.is_some_and(|s| s.starts_with("(Ljava/lang/String;")) {
                 let (s, radix) = match parse_int_input(ctx) {
                     Ok(v) => v,
                     Err(e) => return Some(Err(e)),
@@ -749,7 +749,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/lang/Long", crate::vm::METHOD_VALUE_OF) => {
-            let (low, high) = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
+            let (low, high) = if ctx.sig.is_some_and(|s| s.starts_with("(Ljava/lang/String;")) {
                 let (s, radix) = match parse_int_input(ctx) {
                     Ok(v) => v,
                     Err(e) => return Some(Err(e)),
@@ -812,7 +812,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/lang/Boolean", crate::vm::METHOD_VALUE_OF) => {
-            let val = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
+            let val = if ctx.sig.is_some_and(|s| s.starts_with("(Ljava/lang/String;")) {
                 let s = ctx.vm.heap.get_string(ctx.arg(0)).unwrap_or("");
                 if s.eq_ignore_ascii_case("true") { 1 } else { 0 }
             } else if ctx.arg(0) != 0 { 1 } else { 0 };
@@ -853,7 +853,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         ("java/lang/Byte", crate::vm::METHOD_VALUE_OF) => {
             let arg0 = ctx.arg(0);
 
-            let b = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
+            let b = if ctx.sig.is_some_and(|s| s.starts_with("(Ljava/lang/String;")) {
                 let (s, radix) = match parse_int_input(ctx) {
                     Ok(v) => v,
                     Err(e) => return Some(Err(e)),
@@ -913,7 +913,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         ("java/lang/Short", crate::vm::METHOD_VALUE_OF) => {
             let arg0 = ctx.arg(0);
 
-            let s_val = if ctx.sig.map_or(false, |s| s.starts_with("(Ljava/lang/String;")) {
+            let s_val = if ctx.sig.is_some_and(|s| s.starts_with("(Ljava/lang/String;")) {
                 let (s, radix) = match parse_int_input(ctx) {
                     Ok(v) => v,
                     Err(e) => return Some(Err(e)),
@@ -989,21 +989,21 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/Character", "isLetter") => {
             let cp = ctx.arg(0);
-            let b = char::from_u32(cp).map_or(false, |c| c.is_alphabetic());
+            let b = char::from_u32(cp).is_some_and(|c| c.is_alphabetic());
 
             Some(ctx.ok_bool(b))
         }
 
         ("java/lang/Character", "isLetterOrDigit") => {
             let cp = ctx.arg(0);
-            let b = char::from_u32(cp).map_or(false, |c| c.is_alphanumeric());
+            let b = char::from_u32(cp).is_some_and(|c| c.is_alphanumeric());
 
             Some(ctx.ok_bool(b))
         }
 
         ("java/lang/Character", "isWhitespace") => {
             let cp = ctx.arg(0);
-            let b = char::from_u32(cp).map_or(false, |c| {
+            let b = char::from_u32(cp).is_some_and(|c| {
                 c.is_whitespace() || (c >= '\u{001C}' && c <= '\u{001F}')
             });
 
@@ -1030,14 +1030,14 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/lang/Character", "isUpperCase") => {
             let cp = ctx.arg(0);
-            let b = char::from_u32(cp).map_or(false, |c| c.is_uppercase());
+            let b = char::from_u32(cp).is_some_and(|c| c.is_uppercase());
 
             Some(ctx.ok_bool(b))
         }
 
         ("java/lang/Character", "isLowerCase") => {
             let cp = ctx.arg(0);
-            let b = char::from_u32(cp).map_or(false, |c| c.is_lowercase());
+            let b = char::from_u32(cp).is_some_and(|c| c.is_lowercase());
 
             Some(ctx.ok_bool(b))
         }
@@ -1127,7 +1127,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/lang/Character", "codePointBefore")
         | ("java/lang/Character", "codePointCount")
         | ("java/lang/Character", "offsetByCodePoints") => {
-            let units: Vec<u16> = if ctx.sig.map_or(false, |sig| sig.contains("[C")) {
+            let units: Vec<u16> = if ctx.sig.is_some_and(|sig| sig.contains("[C")) {
                 match ctx.vm.heap.get(ctx.arg(0)) {
                     Some(DalvikObject::Array { data: crate::vm::ArrayData::Char(chars), .. }) => chars.clone(),
                     _ => return Some(Err("java.lang.NullPointerException".to_string())),
@@ -1691,7 +1691,7 @@ pub(crate) fn character_is_digit<'b>(_vm: &mut crate::vm::Vm, _identity: &'b cra
     let b = if cp <= 127 {
         (cp as u8).is_ascii_digit()
     } else {
-        char::from_u32(cp).map_or(false, |c| c.is_numeric())
+        char::from_u32(cp).is_some_and(|c| c.is_numeric())
     };
 
     Ok(Some(if b { 1 } else { 0 }))
@@ -1703,7 +1703,7 @@ pub(crate) fn character_is_whitespace<'b>(_vm: &mut crate::vm::Vm, _identity: &'
     let b = if cp <= 127 {
         (cp as u8).is_ascii_whitespace()
     } else {
-        char::from_u32(cp).map_or(false, |c| c.is_whitespace())
+        char::from_u32(cp).is_some_and(|c| c.is_whitespace())
     };
 
     Ok(Some(if b { 1 } else { 0 }))

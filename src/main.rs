@@ -297,7 +297,7 @@ fn load_dex_from_path(path_str: &str, verbose: bool) -> Result<Vec<Arc<DexFile>>
         for entry in fs::read_dir(path).map_err(|e| format!("Failed to read directory '{}': {}", path_str, e))? {
             let entry = entry.map_err(|e| e.to_string())?;
             let p = entry.path();
-            if p.is_file() && p.extension().map_or(false, |ext| ext.eq_ignore_ascii_case("dex")) {
+            if p.is_file() && p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dex")) {
                 if result.len() >= MAX_DEX_ENTRIES {
                     return Err(format!("Directory '{}' has over {} dex files", path_str, MAX_DEX_ENTRIES));
                 }

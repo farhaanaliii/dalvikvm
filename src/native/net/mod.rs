@@ -61,13 +61,13 @@ fn lookup_listener(vm: &Vm, handle: u32) -> Option<Arc<Mutex<TcpListener>>> {
 
 fn close_socket_handle_for(vm: &Vm, handle: u32) {
     if let Ok(mut map) = SOCKETS.lock() {
-        if map.get(&handle).map_or(false, |(owner, _)| *owner == vm_key(vm)) {
+        if map.get(&handle).is_some_and(|(owner, _)| *owner == vm_key(vm)) {
             map.remove(&handle);
         }
     }
 
     if let Ok(mut map) = LISTENERS.lock() {
-        if map.get(&handle).map_or(false, |(owner, _)| *owner == vm_key(vm)) {
+        if map.get(&handle).is_some_and(|(owner, _)| *owner == vm_key(vm)) {
             map.remove(&handle);
         }
     }
@@ -1618,8 +1618,8 @@ fn parse_uri(raw: &str) -> Result<ParsedUri, String> {
         Some(idx) => (&rest[..idx], Some(rest[idx + 1..].to_string())),
         None => (rest, None),
     };
-    if query.as_deref().map_or(false, |q| q.contains('[') || q.contains(']'))
-        || parsed.fragment.as_deref().map_or(false, |f| f.contains('[') || f.contains(']')) {
+    if query.as_deref().is_some_and(|q| q.contains('[') || q.contains(']'))
+        || parsed.fragment.as_deref().is_some_and(|f| f.contains('[') || f.contains(']')) {
         return Err(uri_error("Illegal character in query or fragment", raw));
     }
 
@@ -1637,9 +1637,9 @@ fn parse_uri(raw: &str) -> Result<ParsedUri, String> {
                 && host_port.starts_with('[')
                 && host_port.matches('[').count() == 1
                 && host_port.matches(']').count() == 1
-                && host_port.find(']').map_or(false, |close| {
+                && host_port.find(']').is_some_and(|close| {
                     let tail = &host_port[close + 1..];
-                    tail.is_empty() || tail.strip_prefix(':').map_or(false, |port| port.bytes().all(|b| b.is_ascii_digit()))
+                    tail.is_empty() || tail.strip_prefix(':').is_some_and(|port| port.bytes().all(|b| b.is_ascii_digit()))
                 });
             if !bracket_ok {
                 return Err(uri_error("Illegal character in authority", raw));
@@ -2217,7 +2217,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             } else if ctx.args.len() >= 3 {
                 let first_arg = ctx.arg(1);
                 let inet_arg = matches!(ctx.vm.heap.get(first_arg), Some(DalvikObject::Instance { class_name, .. }) if class_name.contains("InetAddress"));
-                let sig_is_inet = ctx.sig.map_or(false, |sig| sig.starts_with("(Ljava/net/InetAddress;"));
+                let sig_is_inet = ctx.sig.is_some_and(|sig| sig.starts_with("(Ljava/net/InetAddress;"));
                 if inet_arg || sig_is_inet {
                     let addr_id = if first_arg == 0 {
                         alloc_inet_address(ctx.vm, "", IpAddr::V4(Ipv4Addr::UNSPECIFIED))
@@ -2648,7 +2648,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                     Ok(parsed) => parsed,
                     Err(e) => return Some(Err(e)),
                 }
-            } else if ctx.args.len() == 3 || (ctx.args.len() == 4 && (first_is_url || ctx.arg(1) == 0 && ctx.sig.map_or(false, |sig| sig.starts_with("(Ljava/net/URL;")))) {
+            } else if ctx.args.len() == 3 || (ctx.args.len() == 4 && (first_is_url || ctx.arg(1) == 0 && ctx.sig.is_some_and(|sig| sig.starts_with("(Ljava/net/URL;")))) {
                 if ctx.arg(2) == 0 {
                     return Some(Err("java.lang.NullPointerException".to_string()));
                 }
@@ -3108,7 +3108,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                         let count = fields.get("req_hdr_count").copied().unwrap_or(0).min(MAX_REQUEST_HEADERS);
                         (0..count).find(|&i| {
                             let kid = fields.get(&format!("req_hdr_k_{}", i)).copied().unwrap_or(0);
-                            ctx.vm.heap.get_string(kid).map_or(false, |k| k.eq_ignore_ascii_case(&key))
+                            ctx.vm.heap.get_string(kid).is_some_and(|k| k.eq_ignore_ascii_case(&key))
                         })
                     }
                     _ => None,
@@ -3170,7 +3170,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
 
             let by_index = ctx.method == "getHeaderFieldKey"
-                || ctx.sig.map_or(false, |sig| sig.starts_with("(I)"))
+                || ctx.sig.is_some_and(|sig| sig.starts_with("(I)"))
                 || ctx.shorty == "LI"
                 || (ctx.arg(1) != 0 && ctx.vm.heap.get_string(ctx.arg(1)).is_none());
             if by_index {

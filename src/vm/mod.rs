@@ -1253,7 +1253,7 @@ impl InstanceFields {
     #[inline]
     pub fn contains_key(&self, name: &str) -> bool {
         if let Some((kind, idx)) = coll_index(name) {
-            return self.coll_vec(kind).map_or(false, |v| idx < v.len());
+            return self.coll_vec(kind).is_some_and(|v| idx < v.len());
         }
         if self.layout_slot(name).is_some() {
             return true;
@@ -2118,11 +2118,11 @@ impl Heap {
     }
 
     pub fn coll_is_map(&self, id: ObjectId) -> bool {
-        self.coll(id).map_or(false, |c| c.kind == CollKind::Map)
+        self.coll(id).is_some_and(|c| c.kind == CollKind::Map)
     }
 
     pub fn coll_is_set(&self, id: ObjectId) -> bool {
-        self.coll(id).map_or(false, |c| c.kind == CollKind::Set)
+        self.coll(id).is_some_and(|c| c.kind == CollKind::Set)
     }
 
     #[inline(always)]
@@ -2811,7 +2811,7 @@ impl CollState {
 
 impl CollState {
     fn expensive_coll_key(vm: &Vm, id: u32) -> bool {
-        vm.heap.coll(id).map_or(false, |coll| coll.len() > 1024)
+        vm.heap.coll(id).is_some_and(|coll| coll.len() > 1024)
     }
 
     #[inline(always)]
@@ -3188,7 +3188,7 @@ impl Vm {
 
                     return;
                 }
-                None if self.monitor_waiters.get(&id).map_or(true, |queue| queue.front().map_or(true, |front| *front == key)) => {
+                None if self.monitor_waiters.get(&id).is_none_or(|queue| queue.front().is_none_or(|front| *front == key)) => {
                     if let Some(queue) = self.monitor_waiters.get_mut(&id) {
                         queue.pop_front();
                         if queue.is_empty() {
@@ -3480,7 +3480,7 @@ impl Vm {
         }
 
         let queued = state.waiters.iter().any(|(waiter_key, _)| *waiter_key == key);
-        let head = state.waiters.front().map_or(true, |(waiter_key, _)| *waiter_key == key);
+        let head = state.waiters.front().is_none_or(|(waiter_key, _)| *waiter_key == key);
         if !head && !(barging && !queued) {
             return Ok(false);
         }
@@ -3507,7 +3507,7 @@ impl Vm {
     }
 
     fn lock_is_fair_state(&self, id: ObjectId) -> bool {
-        self.reentrant_locks.get(&id).map_or(false, |state| state.fair)
+        self.reentrant_locks.get(&id).is_some_and(|state| state.fair)
     }
 
     // Shared acquisition loop. An interruptible acquisition checks
@@ -3582,7 +3582,7 @@ impl Vm {
     }
 
     pub fn lock_is_locked(&self, id: ObjectId) -> bool {
-        self.reentrant_locks.get(&id).map_or(false, |state| state.owner_key != 0)
+        self.reentrant_locks.get(&id).is_some_and(|state| state.owner_key != 0)
     }
 
     pub fn lock_is_fair(&self, id: ObjectId) -> bool {
@@ -3605,7 +3605,7 @@ impl Vm {
     }
 
     pub fn lock_has_queued_thread(&self, id: ObjectId, thread: ObjectId) -> bool {
-        self.reentrant_locks.get(&id).map_or(false, |state| state.waiters.iter().any(|(_, waiter)| *waiter == thread))
+        self.reentrant_locks.get(&id).is_some_and(|state| state.waiters.iter().any(|(_, waiter)| *waiter == thread))
     }
 
     // Embedder budget abort cleanup, mirroring release_monitors: the

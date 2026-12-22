@@ -77,7 +77,7 @@ pub(super) fn alloc_new_array(vm: &mut Vm, entry: &crate::opcode::AllocEntry, le
         6 | 8 => 8,
         _ => 4,
     };
-    if len.checked_mul(elem_bytes).map_or(true, |bytes| bytes > vm.effective_max_heap_bytes()) {
+    if len.checked_mul(elem_bytes).is_none_or(|bytes| bytes > vm.effective_max_heap_bytes()) {
         return Err(("Ljava/lang/OutOfMemoryError;", "Java heap space".to_string()));
     }
 

@@ -393,9 +393,9 @@ pub(crate) fn receiver_matches_native_class(vm: &Vm, clean_class: &str, this_id:
 // Direct-call embedders omit a trailing varargs array; guest dex
 // always passes it. Extra or missing non-array args still fail.
 fn varargs_omitted(sig: &str) -> bool {
-    sig.rsplit('(').next().map_or(false, |params| {
+    sig.rsplit('(').next().is_some_and(|params| {
         let params = params.split(')').next().unwrap_or("");
-        params.rfind('[').map_or(false, |i| params[i..].ends_with(';') || params.len() - i == 2)
+        params.rfind('[').is_some_and(|i| params[i..].ends_with(';') || params.len() - i == 2)
     })
 }
 
@@ -661,7 +661,7 @@ fn ancestor_body_result(vm: &mut Vm, identity: &NativeIdentity, args: &[u32]) ->
         // fallthrough resolves that against the identity class.
         if ancestor == "java/lang/Enum"
             && identity.method == "valueOf"
-            && identity.sig.map_or(false, |sig| sig.starts_with("(Ljava/lang/String;)"))
+            && identity.sig.is_some_and(|sig| sig.starts_with("(Ljava/lang/String;)"))
         {
             continue;
         }
@@ -695,7 +695,7 @@ const UNIMPLEMENTED_ALLOWLIST: &[(&str, &str, &str, bool)] = &[];
 fn unimplemented_error(vm: &mut Vm, identity: &NativeIdentity) -> Result<Option<u64>, String> {
     vm.report_unimplemented_native(identity.class, identity.method, identity.sig, identity.shorty);
 
-    let allowlisted = identity.sig.map_or(false, |sig| {
+    let allowlisted = identity.sig.is_some_and(|sig| {
         UNIMPLEMENTED_ALLOWLIST.iter().any(|(class, method, allow_sig, is_static)| {
             *class == identity.class && *method == identity.method && *allow_sig == sig && *is_static == identity.is_static
         })
@@ -829,7 +829,7 @@ pub(crate) fn native_fallthrough(
             unimplemented_error(vm, identity)
         }
 
-        "valueOf" if identity.sig.map_or(false, |sig| sig.starts_with("(Ljava/lang/String;)")) => {
+        "valueOf" if identity.sig.is_some_and(|sig| sig.starts_with("(Ljava/lang/String;)")) => {
             // Synthetic enum valueOf(String) on a seeded JDK enum:
             // resolve the constant on the identity class itself.
             let name_id = args.first().copied().unwrap_or(0);

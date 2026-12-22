@@ -244,7 +244,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/Semaphore", "acquireUninterruptibly")
         | ("java/util/concurrent/Semaphore", "tryAcquire") => {
             let this_id = ctx.this();
-            let requested = if ctx.args.len() > 1 && ctx.sig.map_or(false, |sig| sig.starts_with("(I")) {
+            let requested = if ctx.args.len() > 1 && ctx.sig.is_some_and(|sig| sig.starts_with("(I")) {
                 ctx.arg_i32(1)
             } else {
                 1
@@ -839,7 +839,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
 
             let task_id = ctx.arg(1);
-            let is_callable = ctx.sig.map_or(false, |s| s.contains("Callable"));
+            let is_callable = ctx.sig.is_some_and(|s| s.contains("Callable"));
             let result = if is_callable {
                 match invoke_instance_method(ctx.vm, task_id, "call", &[]) {
                     Ok(val) => val as u32,
@@ -1296,7 +1296,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             if task_id == 0 {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
-            let is_callable = ctx.sig.map_or(false, |sig| sig.contains("Callable"));
+            let is_callable = ctx.sig.is_some_and(|sig| sig.contains("Callable"));
             let preset_result = if ctx.args.len() > 2 { Some(ctx.arg(2)) } else { None };
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert("task".to_string(), task_id);
@@ -1453,7 +1453,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/concurrent/locks/LockSupport", "parkNanos") => {
-            let nanos = if ctx.sig.map_or(false, |sig| sig.contains("Object")) { ctx.arg_u64(1) as i64 } else if ctx.args.len() >= 2 { ctx.arg_u64(0) as i64 } else { 0 };
+            let nanos = if ctx.sig.is_some_and(|sig| sig.contains("Object")) { ctx.arg_u64(1) as i64 } else if ctx.args.len() >= 2 { ctx.arg_u64(0) as i64 } else { 0 };
             if nanos > 0 {
                 crate::threading::sleep_releasing(std::time::Duration::from_nanos(nanos as u64));
             } else {
@@ -1464,7 +1464,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/concurrent/locks/LockSupport", "parkUntil") => {
-            let deadline_ms = if ctx.sig.map_or(false, |sig| sig.contains("Object")) { ctx.arg_u64(1) as i64 } else if ctx.args.len() >= 2 { ctx.arg_u64(0) as i64 } else { 0 };
+            let deadline_ms = if ctx.sig.is_some_and(|sig| sig.contains("Object")) { ctx.arg_u64(1) as i64 } else if ctx.args.len() >= 2 { ctx.arg_u64(0) as i64 } else { 0 };
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis() as i64)
@@ -1483,7 +1483,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/concurrent/CountDownLatch", "await") => {
             let this_id = ctx.this();
-            let deadline = if ctx.sig.map_or(false, |s| s.contains("TimeUnit")) {
+            let deadline = if ctx.sig.is_some_and(|s| s.contains("TimeUnit")) {
                 let timeout = ctx.arg_u64(1) as i64;
                 let unit_id = ctx.arg(3);
                 let ordinal = match ctx.vm.heap.get(unit_id) {

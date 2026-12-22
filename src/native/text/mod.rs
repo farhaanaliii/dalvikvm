@@ -482,7 +482,7 @@ fn parse_df_pattern(pat: &str) -> DfPattern {
         None => (None, None),
     };
 
-    let multiplier = if prefix.contains('%') || suffix.contains('%') || neg_prefix.as_deref().map_or(false, |p| p.contains('%')) {
+    let multiplier = if prefix.contains('%') || suffix.contains('%') || neg_prefix.as_deref().is_some_and(|p| p.contains('%')) {
         100
     } else if prefix.contains('‰') || suffix.contains('‰') {
         1000
@@ -1636,7 +1636,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/text/ChoiceFormat", "<init>") => {
             let this_id = ctx.this();
-            if ctx.sig.map_or(false, |sg| sg.starts_with("([D")) {
+            if ctx.sig.is_some_and(|sg| sg.starts_with("([D")) {
                 let limits = match ctx.vm.heap.get(ctx.arg(1)) {
                     Some(DalvikObject::Array { data: ArrayData::Double(v), .. }) => v.clone(),
                     _ => Vec::new(),
@@ -1727,7 +1727,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/text/FieldPosition", "<init>") => {
             let this_id = ctx.this();
-            if ctx.sig.map_or(false, |sg| sg.contains("Field")) {
+            if ctx.sig.is_some_and(|sg| sg.contains("Field")) {
                 let attr = ctx.arg(1);
                 let f = match ctx.vm.heap.get(attr) {
                     Some(DalvikObject::Instance { fields, .. }) => fields.get("field").copied().unwrap_or(0),
@@ -1990,9 +1990,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
             if is_cf {
                 let segs = cf_load(ctx.vm, this_id);
-                let (value, buffer) = if ctx.sig.map_or(false, |sg| sg.starts_with("(D")) {
+                let (value, buffer) = if ctx.sig.is_some_and(|sg| sg.starts_with("(D")) {
                     (f64::from_bits(ctx.arg_u64(1)), if is_buffer_form(ctx) { ctx.arg(3) } else { 0 })
-                } else if ctx.sig.map_or(false, |sg| sg.starts_with("(J")) {
+                } else if ctx.sig.is_some_and(|sg| sg.starts_with("(J")) {
                     (ctx.arg_u64(1) as i64 as f64, if is_buffer_form(ctx) { ctx.arg(3) } else { 0 })
                 } else {
                     match number_value(ctx.vm, ctx.arg(1)) {
@@ -2041,11 +2041,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 if grouping_stored != 0 {
                     pat.grouping = grouping_stored == 2 && pat.grouping;
                 }
-                let s = if ctx.sig.map_or(false, |s| s.starts_with("(D")) {
+                let s = if ctx.sig.is_some_and(|s| s.starts_with("(D")) {
                     df_format_double(&pat, f64::from_bits(ctx.arg_u64(1)))
-                } else if ctx.sig.map_or(false, |s| s.starts_with("(F")) {
+                } else if ctx.sig.is_some_and(|s| s.starts_with("(F")) {
                     df_format_double(&pat, f32::from_bits(ctx.arg(1)) as f64)
-                } else if ctx.sig.map_or(false, |s| s.starts_with("(J")) {
+                } else if ctx.sig.is_some_and(|s| s.starts_with("(J")) {
                     df_format_long(&pat, ctx.arg_u64(1) as i64)
                 } else {
                     match number_value(ctx.vm, ctx.arg(1)) {
@@ -2076,7 +2076,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 return None;
             }
 
-            if ctx.sig.map_or(false, |sg| sg.contains("ParsePosition")) || ctx.args.len() >= 3 {
+            if ctx.sig.is_some_and(|sg| sg.contains("ParsePosition")) || ctx.args.len() >= 3 {
                 let text = ctx.string_arg(1);
                 let pp = ctx.arg(2);
                 if is_sdf {

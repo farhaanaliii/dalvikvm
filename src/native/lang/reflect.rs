@@ -724,7 +724,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
 
             let total: Option<usize> = dims.iter().try_fold(1usize, |acc, dim| acc.checked_mul(*dim as usize));
-            if total.map_or(true, |total| total > ctx.vm.effective_max_heap_bytes() / 4) {
+            if total.is_none_or(|total| total > ctx.vm.effective_max_heap_bytes() / 4) {
                 return Some(Err("java.lang.OutOfMemoryError: Java heap space".to_string()));
             }
 

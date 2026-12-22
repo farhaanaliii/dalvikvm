@@ -407,7 +407,7 @@ pub(crate) fn walk_hierarchy(vm: &Vm, start: &str, walk: HierarchyWalk, mut visi
         let dex_def = vm.dex_files.iter().find_map(|dex| dex.find_class(&desc).map(|def| (&**dex, def)));
 
         if walk.check_seen_first {
-            if seen.contains(&cur) || walk.limit.map_or(false, |limit| seen.len() > limit) {
+            if seen.contains(&cur) || walk.limit.is_some_and(|limit| seen.len() > limit) {
                 continue;
             }
 
@@ -420,7 +420,7 @@ pub(crate) fn walk_hierarchy(vm: &Vm, start: &str, walk: HierarchyWalk, mut visi
                 return true;
             }
 
-            if seen.contains(&cur) || walk.limit.map_or(false, |limit| seen.len() > limit) {
+            if seen.contains(&cur) || walk.limit.is_some_and(|limit| seen.len() > limit) {
                 continue;
             }
 

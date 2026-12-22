@@ -232,7 +232,7 @@ pub(super) fn regex_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<O
             };
 
             if limit == 0 {
-                while parts.last().map_or(false, |s| s.is_empty()) {
+                while parts.last().is_some_and(|s| s.is_empty()) {
                     parts.pop();
                 }
             }

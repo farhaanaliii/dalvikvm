@@ -2809,7 +2809,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             let mut char_buffer_pos = 0u32;
             let (dst_id, off, len) = if ctx.args.len() == 1 {
                 (0, 0, 1)
-            } else if ctx.sig.map_or(false, |sig| sig.contains("CharBuffer")) {
+            } else if ctx.sig.is_some_and(|sig| sig.contains("CharBuffer")) {
                 let buffer_id = ctx.arg(1);
                 let (hb, offset, pos, lim) = match ctx.vm.heap.get(buffer_id) {
                     Some(DalvikObject::Instance { fields, .. }) => (
@@ -3257,7 +3257,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             let mut char_buffer_pos = 0u32;
             let (dst_id, off, len) = if ctx.args.len() == 1 {
                 (0, 0, 1)
-            } else if ctx.sig.map_or(false, |sig| sig.contains("CharBuffer")) {
+            } else if ctx.sig.is_some_and(|sig| sig.contains("CharBuffer")) {
                 let buffer_id = ctx.arg(1);
                 let (hb, offset, pos, lim) = match ctx.vm.heap.get(buffer_id) {
                     Some(DalvikObject::Instance { fields, .. }) => (
@@ -3435,7 +3435,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                         Err(e) => Some(Err(e)),
                     };
                 }
-                if ctx.sig.map_or(false, |sig| sig.contains("CharBuffer")) {
+                if ctx.sig.is_some_and(|sig| sig.contains("CharBuffer")) {
                     let buffer_id = ctx.arg(1);
                     let (hb, offset, pos, lim) = match ctx.vm.heap.get(buffer_id) {
                         Some(DalvikObject::Instance { fields, .. }) => (
@@ -3592,7 +3592,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             let mut char_buffer_pos = 0u32;
             let (dst_id, off, len) = if ctx.args.len() == 1 {
                 (0, 0, 1)
-            } else if ctx.sig.map_or(false, |sig| sig.contains("CharBuffer")) {
+            } else if ctx.sig.is_some_and(|sig| sig.contains("CharBuffer")) {
                 let buffer_id = ctx.arg(1);
                 let (hb, offset, pos, lim) = match ctx.vm.heap.get(buffer_id) {
                     Some(DalvikObject::Instance { fields, .. }) => (

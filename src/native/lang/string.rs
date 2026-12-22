@@ -2424,12 +2424,12 @@ pub(crate) fn string_starts_with<'b>(vm: &mut crate::vm::Vm, _identity: &'b crat
             if offset < 0 {
                 false
             } else if vm.heap.string_ascii_cached(this_id).unwrap_or_else(|| s.is_ascii()) && vm.heap.string_ascii_cached(prefix_id).unwrap_or_else(|| pre.is_ascii()) {
-                s.get(offset as usize..).map_or(false, |tail| tail.starts_with(pre))
+                s.get(offset as usize..).is_some_and(|tail| tail.starts_with(pre))
             } else {
                 let units: Vec<u16> = s.encode_utf16().collect();
                 let pre_units: Vec<u16> = pre.encode_utf16().collect();
 
-                units.get(offset as usize..).map_or(false, |tail| tail.starts_with(&pre_units))
+                units.get(offset as usize..).is_some_and(|tail| tail.starts_with(&pre_units))
             }
         }
 

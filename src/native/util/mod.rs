@@ -594,7 +594,7 @@ fn list_search(vm: &mut Vm, this_id: u32, target_id: u32, reverse: bool) -> Opti
                 Some(DalvikObject::String(s)) => {
                     let bytes = s.as_bytes();
                     bytes.len() == target_bytes.len()
-                        && target_suffix.map_or(true, |suffix| u64::from_ne_bytes(bytes[bytes.len() - 8..].try_into().unwrap()) == suffix)
+                        && target_suffix.is_none_or(|suffix| u64::from_ne_bytes(bytes[bytes.len() - 8..].try_into().unwrap()) == suffix)
                         && s.as_str() == target
                 }
                 _ => vm.heap.get_string(val) == Some(target),
@@ -657,7 +657,7 @@ fn view_stamp_matches(vm: &Vm, this_id: u32, map_id: u32) -> bool {
         return false;
     };
 
-    vm.heap.coll(this_id).map_or(false, |coll| coll.synced_map == map_id && coll.synced_version == map_coll.version)
+    vm.heap.coll(this_id).is_some_and(|coll| coll.synced_map == map_id && coll.synced_version == map_coll.version)
 }
 
 fn same_id_set(a: &[u32], b: &[u32]) -> bool {
@@ -804,7 +804,7 @@ fn keyset_sync_from_backing(vm: &mut Vm, this_id: u32, map_id: u32) {
     vm.ensure_map(map_id);
 
     let keys = vm.heap.coll(map_id).map(|coll| coll.keys.clone()).unwrap_or_default();
-    if vm.heap.coll(this_id).map_or(false, |coll| same_id_set(&coll.elems, &keys)) {
+    if vm.heap.coll(this_id).is_some_and(|coll| same_id_set(&coll.elems, &keys)) {
         stamp_view(vm, this_id, map_id);
         return;
     }
@@ -871,12 +871,12 @@ fn map_view_sync(vm: &mut Vm, this_id: u32) {
 
     if kind == 0 {
         let vals: Vec<u32> = pairs.iter().map(|&(_, v)| v).collect();
-        if !vm.heap.coll(this_id).map_or(false, |c| c.elems == vals) {
+        if !vm.heap.coll(this_id).is_some_and(|c| c.elems == vals) {
             vm.heap.coll_replace(this_id, &vals);
         }
     } else if kind == 1 {
         let keys: Vec<u32> = pairs.iter().map(|&(k, _)| k).collect();
-        if !vm.heap.coll(this_id).map_or(false, |coll| same_id_set(&coll.elems, &keys)) {
+        if !vm.heap.coll(this_id).is_some_and(|coll| same_id_set(&coll.elems, &keys)) {
             vm.set_clear(this_id);
             vm.set_extend_exact(this_id, &keys);
         }
@@ -2423,7 +2423,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             let is_set = ctx.class_name().contains("Set") || ctx.vm.heap.coll_is_set(this_id);
             if is_set {
                 let added = ctx.vm.set_add(this_id, item_id);
-                if matches!(ctx.class_name(), "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") && !ctx.vm.heap.coll(this_id).map_or(false, |coll| coll.sorted) {
+                if matches!(ctx.class_name(), "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") && !ctx.vm.heap.coll(this_id).is_some_and(|coll| coll.sorted) {
                     let comp_id = field_u32(ctx.vm, this_id, crate::vm::FIELD_COMPARATOR);
 
                     if let Err(e) = sort_list(ctx.vm, this_id, comp_id) {
@@ -2825,7 +2825,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                     }
                 }
 
-                if matches!(ctx.class_name(), "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") && !ctx.vm.heap.coll(this_id).map_or(false, |coll| coll.sorted) {
+                if matches!(ctx.class_name(), "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") && !ctx.vm.heap.coll(this_id).is_some_and(|coll| coll.sorted) {
                     let comp_id = field_u32(ctx.vm, this_id, crate::vm::FIELD_COMPARATOR);
 
                     if let Err(e) = sort_list(ctx.vm, this_id, comp_id) {
@@ -3626,7 +3626,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 let size = fields.coll_len() as u32;
                 for i in 0..size {
                     if let Some(&val) = fields.elem_ref((i) as usize) {
-                        let listed = listed_by_hash.get(&object_hash(ctx.vm, val)).map_or(false, |items| items.iter().any(|&item| val == item || objects_equal(ctx.vm, val, item)));
+                        let listed = listed_by_hash.get(&object_hash(ctx.vm, val)).is_some_and(|items| items.iter().any(|&item| val == item || objects_equal(ctx.vm, val, item)));
                         let remove = if ctx.method == "retainAll" { !listed } else { listed };
                         if remove {
                             changed = true;
@@ -5547,7 +5547,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
         }
 
         ("java/util/Comparator", "reverseOrder") | ("java/util/Collections", "reverseOrder") => {
-            let wrapped = if ctx.sig.map_or(false, |sig| sig.contains("Comparator")) { ctx.arg(0) } else { 0 };
+            let wrapped = if ctx.sig.is_some_and(|sig| sig.contains("Comparator")) { ctx.arg(0) } else { 0 };
             let mut fields = crate::hash::InternalMap::default();
             if wrapped != 0 {
                 fields.insert(crate::vm::FIELD_FIRST.to_string(), wrapped);
@@ -6063,7 +6063,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
 
             let obj_id = ctx.arg(0);
             if obj_id == 0 {
-                if ctx.sig.map_or(false, |s| s.contains("Supplier")) {
+                if ctx.sig.is_some_and(|s| s.contains("Supplier")) {
                     return Some(Err("java.lang.NullPointerException".to_string()));
                 }
 
@@ -7249,7 +7249,7 @@ pub(crate) fn hash_set_add<'b>(vm: &mut crate::vm::Vm, identity: &'b crate::nati
     }
 
     let added = vm.set_add(this_id, elem_id);
-    if matches!(declaring, "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") && !vm.heap.coll(this_id).map_or(false, |coll| coll.sorted) {
+    if matches!(declaring, "java/util/TreeSet" | "java/util/concurrent/ConcurrentSkipListSet") && !vm.heap.coll(this_id).is_some_and(|coll| coll.sorted) {
         let comp_id = field_u32(vm, this_id, crate::vm::FIELD_COMPARATOR);
         sort_list(vm, this_id, comp_id)?;
     }

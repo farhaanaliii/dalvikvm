@@ -39,7 +39,7 @@ pub(super) fn callback_insert(vm: &mut Vm, class_id: u32, method_name: &str, sig
     }
 
     let key = callback_key(class_id, method_name, signature);
-    if vm.callback_cache.get(&key).map_or(false, |entries| entries.len() >= 8 || entries.iter().any(|entry| entry.class_id == class_id && &*entry.method == method_name && entry.signature.as_deref() == signature)) {
+    if vm.callback_cache.get(&key).is_some_and(|entries| entries.len() >= 8 || entries.iter().any(|entry| entry.class_id == class_id && &*entry.method == method_name && entry.signature.as_deref() == signature)) {
         return;
     }
 

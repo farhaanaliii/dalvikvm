@@ -677,7 +677,7 @@ pub(super) fn stream_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<
         ("java/util/stream/StreamSupport", "stream") => {
             let spliterator_id = ctx.arg(0);
             // Supplier overload: stream(Supplier, characteristics, parallel)
-            let spliterator_id = if ctx.sig.map_or(false, |sig| sig.starts_with("(Ljava/util/function/Supplier;")) {
+            let spliterator_id = if ctx.sig.is_some_and(|sig| sig.starts_with("(Ljava/util/function/Supplier;")) {
                 match invoke_instance_method(ctx.vm, spliterator_id, crate::vm::METHOD_GET, &[]) {
                     Ok(id) => id as u32,
                     Err(e) => return Some(Err(e)),
