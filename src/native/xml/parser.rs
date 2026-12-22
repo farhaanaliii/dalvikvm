@@ -4,7 +4,8 @@
 // Malformed input is an XmlError with line and column, never a
 // panic. Entity expansion and element nesting are bounded.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 pub const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 pub const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
@@ -106,11 +107,12 @@ struct Parser {
     line: i32,
     column: i32,
     options: ParseOptions,
-    entities: HashMap<String, EntityKind>,
+    entities: Rc<HashMap<String, EntityKind>>,
     entity_order: Vec<String>,
     notations: Vec<XmlNotationDecl>,
-    parameter_entities: HashMap<String, String>,
+    parameter_entities: Rc<HashMap<String, String>>,
     attlist_defaults: Vec<AttlistDefault>,
+    attlist_by_element: HashMap<String, Vec<usize>>,
     has_external_subset: bool,
     entity_expansions: usize,
     expanded_chars: usize,
@@ -407,8 +409,8 @@ impl Parser {
         // Replacement text is re-scanned for nested references.
         entity_stack.push(name.to_string());
         let mut sub = Parser::fragment(&replacement, self.options);
-        sub.entities = self.entities.clone();
-        sub.parameter_entities = self.parameter_entities.clone();
+        sub.entities = Rc::clone(&self.entities);
+        sub.parameter_entities = Rc::clone(&self.parameter_entities);
         let mut text = String::new();
         let result = sub.read_entity_text_into(&mut text, entity_stack);
         self.entity_expansions += sub.entity_expansions;
@@ -450,11 +452,12 @@ impl Parser {
             line: 1,
             column: 1,
             options,
-            entities: HashMap::new(),
+            entities: Rc::new(HashMap::new()),
             entity_order: Vec::new(),
             notations: Vec::new(),
-            parameter_entities: HashMap::new(),
+            parameter_entities: Rc::new(HashMap::new()),
             attlist_defaults: Vec::new(),
+            attlist_by_element: HashMap::new(),
             has_external_subset: false,
             entity_expansions: 0,
             expanded_chars: 0,
@@ -835,11 +838,8 @@ impl Parser {
     // Parameter entity replacement is spliced into the input stream
     // at the current position, as XML requires between declarations.
     fn splice_input(&mut self, replacement: &str) {
-        let text = format!(" {} ", replacement);
-        let inserted: Vec<char> = text.chars().collect();
-        let tail: Vec<char> = self.chars.drain(self.pos..).collect();
-        self.chars.extend(inserted);
-        self.chars.extend(tail);
+        let inserted: Vec<char> = std::iter::once(' ').chain(replacement.chars()).chain(std::iter::once(' ')).collect();
+        self.chars.splice(self.pos..self.pos, inserted);
     }
 
     fn read_until_gt(&mut self) -> Result<String, XmlError> {
@@ -887,10 +887,10 @@ impl Parser {
             self.expect(">")?;
 
             if is_parameter {
-                self.parameter_entities.entry(name).or_insert(value);
+                Rc::make_mut(&mut self.parameter_entities).entry(name).or_insert(value);
             } else if !self.entities.contains_key(&name) {
                 self.entity_order.push(name.clone());
-                self.entities.insert(name, EntityKind::Internal(value));
+                Rc::make_mut(&mut self.entities).insert(name, EntityKind::Internal(value));
             }
 
             return Ok(());
@@ -921,10 +921,10 @@ impl Parser {
 
         if is_parameter {
             // External parameter entities are never fetched.
-            self.parameter_entities.entry(name).or_default();
+            Rc::make_mut(&mut self.parameter_entities).entry(name).or_default();
         } else if !self.entities.contains_key(&name) {
             self.entity_order.push(name.clone());
-            self.entities.insert(name, EntityKind::External { public_id, system_id, notation });
+            Rc::make_mut(&mut self.entities).insert(name, EntityKind::External { public_id, system_id, notation });
         }
 
         Ok(())
@@ -1003,6 +1003,11 @@ impl Parser {
         Ok(())
     }
 
+    fn push_attlist_default(&mut self, default: AttlistDefault) {
+        self.attlist_by_element.entry(default.element.clone()).or_default().push(self.attlist_defaults.len());
+        self.attlist_defaults.push(default);
+    }
+
     fn parse_attlist_decl(&mut self) -> Result<(), XmlError> {
         self.skip_whitespace();
         let element = self.read_name()?;
@@ -1042,7 +1047,7 @@ impl Parser {
 
             sub.skip_whitespace();
             if sub.eat("#REQUIRED") || sub.eat("#IMPLIED") {
-                self.attlist_defaults.push(AttlistDefault { element: element.clone(), qname, value: None, is_id, attr_type: attr_type.clone() });
+                self.push_attlist_default(AttlistDefault { element: element.clone(), qname, value: None, is_id, attr_type: attr_type.clone() });
                 continue;
             }
 
@@ -1053,9 +1058,9 @@ impl Parser {
             if sub.peek() == Some('"') || sub.peek() == Some('\'') {
                 let mut stack = Vec::new();
                 let value = sub.read_attribute_value(&mut stack).unwrap_or_default();
-                self.attlist_defaults.push(AttlistDefault { element: element.clone(), qname, value: Some(value), is_id, attr_type: attr_type.clone() });
+                self.push_attlist_default(AttlistDefault { element: element.clone(), qname, value: Some(value), is_id, attr_type: attr_type.clone() });
             } else {
-                self.attlist_defaults.push(AttlistDefault { element: element.clone(), qname, value: None, is_id, attr_type: attr_type.clone() });
+                self.push_attlist_default(AttlistDefault { element: element.clone(), qname, value: None, is_id, attr_type: attr_type.clone() });
             }
         }
     }
@@ -1087,6 +1092,7 @@ impl Parser {
         let qname = self.read_name()?;
 
         let mut raw_attributes: Vec<(String, String, i32, i32, bool)> = Vec::new();
+        let mut seen_attributes: HashSet<String> = HashSet::new();
         let mut bindings: Vec<(String, String)> = Vec::new();
         let empty;
 
@@ -1110,7 +1116,7 @@ impl Parser {
             let (attr_line, attr_column) = (self.line, self.column);
             let attr_name = self.read_name()?;
 
-            if raw_attributes.iter().any(|(name, _, _, _, _)| name == &attr_name) {
+            if !seen_attributes.insert(attr_name.clone()) {
                 return Err(self.error_at(format!("duplicate attribute '{}'", attr_name), attr_line, attr_column));
             }
 
@@ -1150,34 +1156,45 @@ impl Parser {
             raw_attributes.push((attr_name, value, attr_line, attr_column, true));
         }
 
-        // DTD attribute defaults for attributes not specified.
-        for default in self.attlist_defaults.clone() {
-            if default.element == qname
-                && let Some(value) = &default.value
-                && !raw_attributes.iter().any(|(name, _, _, _, _)| name == &default.qname)
+        // DTD attribute defaults for attributes not specified, via the
+        // per-element index so a large DTD is not rescanned per element.
+        let default_indices: &[usize] = self.attlist_by_element.get(&qname).map(Vec::as_slice).unwrap_or(&[]);
+        let mut default_meta: HashMap<&str, (bool, &str)> = HashMap::new();
+        let mut applicable_defaults: Vec<(String, String)> = Vec::new();
+        for &index in default_indices {
+            let default = &self.attlist_defaults[index];
+            let meta = default_meta.entry(default.qname.as_str()).or_insert((false, default.attr_type.as_str()));
+            meta.0 |= default.is_id;
+            if let Some(value) = &default.value
+                && seen_attributes.insert(default.qname.clone())
             {
-                raw_attributes.push((default.qname.clone(), value.clone(), tag_line, tag_column, false));
+                applicable_defaults.push((default.qname.clone(), value.clone()));
             }
+        }
+
+        for (name, value) in applicable_defaults {
+            seen_attributes.insert(name.clone());
+            raw_attributes.push((name, value, tag_line, tag_column, false));
         }
 
         stack.push(OpenElement { qname: qname.clone(), prefix: None, local_name: None, namespace_uri: None, bindings });
         let (prefix, local_name, namespace_uri) = self.resolve_name(stack, &qname, false, tag_line, tag_column)?;
 
         let mut attributes: Vec<XmlAttribute> = Vec::new();
+        let mut seen_namespaced: HashSet<(String, String)> = HashSet::new();
         for (attr_name, value, attr_line, attr_column, specified) in raw_attributes {
             let (attr_prefix, attr_local, attr_uri) = self.resolve_name(stack, &attr_name, true, attr_line, attr_column)?;
 
             if let (Some(uri), Some(local)) = (&attr_uri, &attr_local)
-                && attributes.iter().any(|a: &XmlAttribute| a.namespace_uri.as_ref() == Some(uri) && a.local_name.as_ref() == Some(local))
+                && !seen_namespaced.insert((uri.clone(), local.clone()))
             {
                 return Err(self.error_at(format!("duplicate attribute '{}' in namespace '{}'", local, uri), attr_line, attr_column));
             }
 
-            let is_id = self.attlist_defaults.iter().any(|d| d.element == qname && d.qname == attr_name && d.is_id);
-            let attr_type = self.attlist_defaults.iter()
-                .find(|d| d.element == qname && d.qname == attr_name)
-                .map(|d| d.attr_type.clone())
-                .unwrap_or_else(|| "CDATA".to_string());
+            let (is_id, attr_type) = match default_meta.get(attr_name.as_str()) {
+                Some(&(is_id, attr_type)) => (is_id, attr_type.to_string()),
+                None => (false, "CDATA".to_string()),
+            };
             attributes.push(XmlAttribute {
                 qname: attr_name,
                 prefix: attr_prefix,
@@ -1619,6 +1636,58 @@ mod tests {
         }
         xml.push_str(&format!("]><r>&{};</r>", prev));
         assert!(parse_xml_text(&xml, ns_options()).is_err());
+    }
+
+    #[test]
+    fn many_attributes_and_defaults_stay_linear() {
+        // 50000 unique attributes timed out past 5 s with the quadratic
+        // duplicate scans; 1000 ATTLIST defaults over 1000 elements timed
+        // out cloning and rescanning the whole DTD per element.
+        let mut xml = String::from("<r");
+        for i in 0..50000 {
+            xml.push_str(&format!(" a{i}='v'"));
+        }
+        xml.push_str("/>");
+        let events = parse_xml_text(&xml, ns_options()).expect("many attributes parse");
+        let attrs = events.iter().find_map(|e| match e {
+            XmlEvent::StartElement { attributes, .. } => Some(attributes.len()),
+            _ => None,
+        });
+        assert_eq!(attrs, Some(50000));
+
+        let mut xml = String::from("<!DOCTYPE r [");
+        for i in 0..200 {
+            xml.push_str(&format!("<!ATTLIST e a{i} CDATA 'v{i}'>"));
+        }
+        xml.push_str("]><r>");
+        for _ in 0..200 {
+            xml.push_str("<e/>");
+        }
+        xml.push_str("</r>");
+        let events = parse_xml_text(&xml, ns_options()).expect("attlist defaults parse");
+        let defaulted = events.iter().filter(|e| matches!(e, XmlEvent::StartElement { qname, attributes, .. } if qname == "e" && attributes.len() == 200)).count();
+        assert_eq!(defaulted, 200);
+    }
+
+    #[test]
+    fn many_entities_attribute_references_parse() {
+        // Each attribute entity reference used to clone the whole entity
+        // map: 10000 entities with 10000 references timed out past 5 s.
+        let mut xml = String::from("<!DOCTYPE r [");
+        for i in 0..2000 {
+            xml.push_str(&format!("<!ENTITY e{i} 'v'>"));
+        }
+        xml.push_str("]><r");
+        for i in 0..2000 {
+            xml.push_str(&format!(" a{i}='&e0;'"));
+        }
+        xml.push_str("/>");
+        let events = parse_xml_text(&xml, ns_options()).expect("entity references parse");
+        let attrs = events.iter().find_map(|e| match e {
+            XmlEvent::StartElement { attributes, .. } => Some(attributes.len()),
+            _ => None,
+        });
+        assert_eq!(attrs, Some(2000));
     }
 
     #[test]
