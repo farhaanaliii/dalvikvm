@@ -5846,7 +5846,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 ctx.args.to_vec()
             };
 
-            if elems.iter().any(|&e| e == 0) {
+            if elems.contains(&0) {
                 return Some(Err("java.lang.NullPointerException".to_string()));
             }
 

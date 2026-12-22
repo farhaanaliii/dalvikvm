@@ -2564,7 +2564,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 }
 
                 let elems = iterable_elements(ctx.vm, iterable_id);
-                if elems.iter().any(|&eid| eid == 0) {
+                if elems.contains(&0) {
                     return Some(Err(npe()));
                 }
 
