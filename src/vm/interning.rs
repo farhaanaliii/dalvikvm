@@ -70,12 +70,12 @@ pub fn unmodifiable_list_class_id() -> u32 {
 
 pub fn iterator_class_name() -> &'static str {
     static NAME: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    *NAME.get_or_init(|| intern_class_name("Ljava/util/Iterator;"))
+    NAME.get_or_init(|| intern_class_name("Ljava/util/Iterator;"))
 }
 
 pub fn unmodifiable_list_class_name() -> &'static str {
     static NAME: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    *NAME.get_or_init(|| intern_class_name("Ljava/util/Collections$UnmodifiableList;"))
+    NAME.get_or_init(|| intern_class_name("Ljava/util/Collections$UnmodifiableList;"))
 }
 
 pub fn string_class_id() -> u32 {
