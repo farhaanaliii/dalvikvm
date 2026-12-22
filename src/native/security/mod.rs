@@ -1377,7 +1377,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 cipher_reset_state(ctx.vm, this_id);
                 return Some(Err("javax.crypto.BadPaddingException: Given final block not properly padded".to_string()));
             }
-            if (opmode == 2 || !padded) && combined.len() % 16 != 0 {
+            if (opmode == 2 || !padded) && !combined.len().is_multiple_of(16) {
                 // IllegalBlockSize keeps the held bytes and does not
                 // consume the doFinal input, matching the JDK: the
                 // caller can top up to a block boundary and retry.
@@ -2304,7 +2304,7 @@ fn pkcs7_pad(data: &[u8], block_size: usize) -> Vec<u8> {
 }
 
 fn pkcs7_unpad(data: &[u8], block_size: usize) -> Result<Vec<u8>, String> {
-    if data.is_empty() || data.len() % block_size != 0 {
+    if data.is_empty() || !data.len().is_multiple_of(block_size) {
         return Err("javax.crypto.IllegalBlockSizeException: Input length not multiple of block size".to_string());
     }
 

@@ -152,7 +152,7 @@ fn sdf_format(pattern: &str, ms: i64, offset: i64) -> String {
 
                 'a' => out.push_str(if p.hour < 12 { "AM" } else { "PM" }),
                 'H' => out.push_str(&pad_num(p.hour, count)),
-                'h' => out.push_str(&pad_num(if p.hour % 12 == 0 { 12 } else { p.hour % 12 }, count)),
+                'h' => out.push_str(&pad_num(if p.hour.is_multiple_of(12) { 12 } else { p.hour % 12 }, count)),
                 'k' => out.push_str(&pad_num(if p.hour == 0 { 24 } else { p.hour }, count)),
                 'K' => out.push_str(&pad_num(p.hour % 12, count)),
                 'm' => out.push_str(&pad_num(p.min, count)),
