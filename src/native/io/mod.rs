@@ -2495,7 +2495,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             };
 
             let charset_name = if ctx.args.len() > 1 {
-                ctx.vm.heap.get_string(ctx.arg(1)).map(|s| canonical_encoding(s)).unwrap_or_else(|| "UTF8".to_string())
+                ctx.vm.heap.get_string(ctx.arg(1)).map(canonical_encoding).unwrap_or_else(|| "UTF8".to_string())
             } else {
                 "UTF8".to_string()
             };
@@ -2742,7 +2742,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             }
 
             let charset_name = if ctx.args.len() > 2 {
-                ctx.vm.heap.get_string(ctx.arg(2)).map(|s| canonical_encoding(s)).unwrap_or_else(|| "UTF8".to_string())
+                ctx.vm.heap.get_string(ctx.arg(2)).map(canonical_encoding).unwrap_or_else(|| "UTF8".to_string())
             } else {
                 "UTF8".to_string()
             };
@@ -2924,7 +2924,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
             }
 
             let charset_name = if ctx.args.len() > 2 {
-                ctx.vm.heap.get_string(ctx.arg(2)).map(|s| canonical_encoding(s)).unwrap_or_else(|| "UTF8".to_string())
+                ctx.vm.heap.get_string(ctx.arg(2)).map(canonical_encoding).unwrap_or_else(|| "UTF8".to_string())
             } else {
                 "UTF8".to_string()
             };

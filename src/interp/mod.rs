@@ -564,7 +564,7 @@ fn execute_method_internal<const PROFILING: bool>(
                         7 => ArrayData::Float((0..count).map(|i| f32::from_bits(arg(i))).collect()),
                         6 => ArrayData::Long((0..count / 2).map(|i| (arg(2 * i) as u64 | ((arg(2 * i + 1) as u64) << 32)) as i64).collect()),
                         8 => ArrayData::Double((0..count / 2).map(|i| f64::from_bits(arg(2 * i) as u64 | ((arg(2 * i + 1) as u64) << 32))).collect()),
-                        _ => ArrayData::Object((0..count).map(|i| arg(i)).collect()),
+                        _ => ArrayData::Object((0..count).map(arg).collect()),
                     };
 
                     let id = vm.heap.alloc_with_class_id(DalvikObject::Array {
