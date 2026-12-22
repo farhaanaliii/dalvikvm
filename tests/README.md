@@ -64,3 +64,9 @@ dex bytecode, and the tracking/dedup contract for unimplemented natives.
 `scripts/regenerate_fixtures.py` regenerates `.dex` / `.expected` pairs
 from the `.java` sources in `tests/fixtures/`. It is for fixture authors
 only; the test suite never invokes it.
+
+`scripts/differential_fuzz.py` is the seeded differential harness for
+authors: generated Java programs run on a JDK and on dalvikvm and diffed,
+plus a hostile mutated dex/XML mode. It needs `JDK_HOME`,
+`ANDROID_BUILD_TOOLS`, and `DALVIKVM_BIN` in the environment, so it is
+not part of `cargo test` or CI.
