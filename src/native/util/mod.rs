@@ -3529,11 +3529,11 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                         let size = fields.coll_len() as u32 as usize;
                         let removed = fields.elem_ref(idx).copied().unwrap_or(0);
                         for j in idx..size.saturating_sub(1) {
-                            let next = fields.elem_ref((j + 1)).copied().unwrap_or(0);
+                            let next = fields.elem_ref(j + 1).copied().unwrap_or(0);
                             fields.set_elem(j, next);
                         }
 
-                        fields.remove_elem((size - 1));
+                        fields.remove_elem(size - 1);
                         fields.set_coll_len((size.saturating_sub(1) as u32) as usize);
                         Some(removed)
                     }
@@ -5017,7 +5017,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 let size = fields.coll_len() as u32 as usize;
                 for i in 0..size / 2 {
                     let a = fields.elem_ref(i).copied().unwrap_or(0);
-                    let b = fields.elem_ref((size - 1 - i)).copied().unwrap_or(0);
+                    let b = fields.elem_ref(size - 1 - i).copied().unwrap_or(0);
                     fields.set_elem(i, b);
                     fields.set_elem((size - 1 - i), a);
                 }
@@ -5125,7 +5125,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                         fields.set_elem((i - 1), next);
                     }
 
-                    fields.remove_elem((size - 1));
+                    fields.remove_elem(size - 1);
                     fields.set_coll_len(((size - 1) as u32) as usize);
                     return Some(Ok(Some(head as u64)));
                 }
