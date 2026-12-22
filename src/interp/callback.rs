@@ -22,15 +22,15 @@ pub(super) fn callback_cache_idx(class_id: u32, method_name: &str) -> usize {
 
 pub(super) fn callback_lookup(vm: &Vm, class_id: u32, method_name: &str, signature: Option<&str>) -> Option<&'static crate::vm::CallbackTarget> {
     if let Some(entry) = &vm.callback_slots[callback_cache_idx(class_id, method_name)] {
-        if entry.class_id == class_id && std::ptr::eq(entry.method, method_name) && entry.signature.as_deref() == signature {
+        if entry.class_id == class_id && std::ptr::eq(entry.method, method_name) && entry.signature == signature {
             return Some(entry.target);
         }
-        if entry.class_id == class_id && entry.method == method_name && entry.signature.as_deref() == signature {
+        if entry.class_id == class_id && entry.method == method_name && entry.signature == signature {
             return Some(entry.target);
         }
     }
     let key = callback_key(class_id, method_name, signature);
-    vm.callback_cache.get(&key)?.iter().find(|entry| entry.class_id == class_id && entry.method == method_name && entry.signature.as_deref() == signature).map(|entry| entry.target)
+    vm.callback_cache.get(&key)?.iter().find(|entry| entry.class_id == class_id && entry.method == method_name && entry.signature == signature).map(|entry| entry.target)
 }
 
 pub(super) fn callback_insert(vm: &mut Vm, class_id: u32, method_name: &str, signature: Option<&str>, target: crate::vm::CallbackTarget) {
@@ -39,7 +39,7 @@ pub(super) fn callback_insert(vm: &mut Vm, class_id: u32, method_name: &str, sig
     }
 
     let key = callback_key(class_id, method_name, signature);
-    if vm.callback_cache.get(&key).is_some_and(|entries| entries.len() >= 8 || entries.iter().any(|entry| entry.class_id == class_id && entry.method == method_name && entry.signature.as_deref() == signature)) {
+    if vm.callback_cache.get(&key).is_some_and(|entries| entries.len() >= 8 || entries.iter().any(|entry| entry.class_id == class_id && entry.method == method_name && entry.signature == signature)) {
         return;
     }
 
@@ -376,7 +376,7 @@ pub(crate) fn invoke_instance_method_sig_vm_error(
                             name_matches += 1;
 
                             let matches = match signature {
-                                Some(sig) => dex.get_proto_signature(proto).as_deref() == Some(sig),
+                                Some(sig) => dex.get_proto_signature(proto) == Some(sig),
                                 None => {
                                     let param_slots = proto.parameters.iter().map(|&t| match dex.get_type_name(t as u32) { Some("J") | Some("D") => 2, _ => 1 }).sum::<usize>();
                                     param_slots + 1 == expected_arity
