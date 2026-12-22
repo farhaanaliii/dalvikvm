@@ -1,0 +1,14 @@
+threadPool execute=8 callable=42 invokeAll=1,2 invokeAny=5 shutdown=false terminated=false await=false
+threadPool afterShutdown shutdown=true await=true terminated=true rejected=RejectedExecutionException
+scheduledPool execute=8 callable=42 invokeAll=1,2 invokeAny=5 shutdown=false terminated=false await=false
+scheduledPool afterShutdown shutdown=true await=true terminated=true rejected=RejectedExecutionException
+forkJoin execute=8 callable=42 invokeAll=1,2 invokeAny=5 shutdown=false terminated=false await=false
+forkJoin afterShutdown shutdown=true await=true terminated=true rejected=RejectedExecutionException
+direct execute=8 callable=42 invokeAll=1,2 invokeAny=5 shutdown=false terminated=false await=false
+direct afterShutdown shutdown=true await=true terminated=true rejected=skipped
+fixedFactory execute=8 callable=42 invokeAll=1,2 invokeAny=5 shutdown=false terminated=false await=false
+fixedFactory afterShutdown shutdown=true await=true terminated=true rejected=RejectedExecutionException
+schedule callable=11 runnable=12
+shutdownNow size=0 shutdown=true await=true
+threadPool shutdownNow size=0 shutdown=true await=true terminated=true
+done

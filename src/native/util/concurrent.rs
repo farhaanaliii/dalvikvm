@@ -801,12 +801,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/concurrent/Executor", "execute")
-        | ("java/util/concurrent/ExecutorService", "execute")
-        | ("java/util/concurrent/AbstractExecutorService", "execute")
-        | ("java/util/concurrent/ThreadPoolExecutor", "execute")
-        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "execute")
-        | ("java/util/concurrent/ForkJoinPool", "execute") => {
+        ("java/util/concurrent/Executor", "execute") => {
             if executor_is_shutdown(ctx) {
                 return Some(Err("java.util.concurrent.RejectedExecutionException: executor is shut down".to_string()));
             }
@@ -1077,10 +1072,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/concurrent/ExecutorService", "invokeAll")
-        | ("java/util/concurrent/AbstractExecutorService", "invokeAll")
-        | ("java/util/concurrent/ThreadPoolExecutor", "invokeAll")
-        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "invokeAll") => {
+        ("java/util/concurrent/ExecutorService", "invokeAll") => {
             if executor_is_shutdown(ctx) {
                 return Some(Err("java.util.concurrent.RejectedExecutionException: executor is shut down".to_string()));
             }
@@ -1116,10 +1108,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/concurrent/ExecutorService", "invokeAny")
-        | ("java/util/concurrent/AbstractExecutorService", "invokeAny")
-        | ("java/util/concurrent/ThreadPoolExecutor", "invokeAny")
-        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "invokeAny") => {
+        ("java/util/concurrent/ExecutorService", "invokeAny") => {
             if executor_is_shutdown(ctx) {
                 return Some(Err("java.util.concurrent.RejectedExecutionException: executor is shut down".to_string()));
             }
@@ -1136,12 +1125,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/concurrent/ExecutorService", "submit")
-        | ("java/util/concurrent/AbstractExecutorService", "submit")
-        | ("java/util/concurrent/ThreadPoolExecutor", "submit")
-        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "submit")
-        | ("java/util/concurrent/ForkJoinPool", "submit")
-        | ("java/util/concurrent/ScheduledExecutorService", "schedule")
-        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "schedule") => {
+        | ("java/util/concurrent/ScheduledExecutorService", "schedule") => {
             if executor_is_shutdown(ctx) {
                 return Some(Err("java.util.concurrent.RejectedExecutionException: executor is shut down".to_string()));
             }
@@ -1175,20 +1159,12 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/concurrent/ExecutorService", "shutdown")
-        | ("java/util/concurrent/AbstractExecutorService", "shutdown")
-        | ("java/util/concurrent/ThreadPoolExecutor", "shutdown")
-        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "shutdown")
-        | ("java/util/concurrent/ForkJoinPool", "shutdown")
-        | ("java/util/concurrent/ScheduledExecutorService", "shutdown") => {
+        ("java/util/concurrent/ExecutorService", "shutdown") => {
             executor_mark_shutdown(ctx);
             Some(Ok(None))
         }
 
-        ("java/util/concurrent/ExecutorService", "shutdownNow")
-        | ("java/util/concurrent/AbstractExecutorService", "shutdownNow")
-        | ("java/util/concurrent/ThreadPoolExecutor", "shutdownNow")
-        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "shutdownNow") => {
+        ("java/util/concurrent/ExecutorService", "shutdownNow") => {
             executor_mark_shutdown(ctx);
             // Tasks run synchronously on submit, so nothing is ever
             // queued and the not-commenced list is always empty.
@@ -1200,12 +1176,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/concurrent/ExecutorService", "awaitTermination")
-        | ("java/util/concurrent/AbstractExecutorService", "awaitTermination")
-        | ("java/util/concurrent/ThreadPoolExecutor", "awaitTermination")
-        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "awaitTermination")
-        | ("java/util/concurrent/ForkJoinPool", "awaitTermination")
-        | ("java/util/concurrent/ScheduledExecutorService", "awaitTermination") => {
+        ("java/util/concurrent/ExecutorService", "awaitTermination") => {
             // Synchronous execution leaves no pending tasks, so a shut
             // down executor is already terminated; one that was never
             // shut down reports false instead of blocking.
@@ -1213,15 +1184,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/concurrent/ExecutorService", "isShutdown")
-        | ("java/util/concurrent/AbstractExecutorService", "isShutdown")
-        | ("java/util/concurrent/ThreadPoolExecutor", "isShutdown")
-        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "isShutdown")
-        | ("java/util/concurrent/ExecutorService", "isTerminated")
-        | ("java/util/concurrent/AbstractExecutorService", "isTerminated")
-        | ("java/util/concurrent/ThreadPoolExecutor", "isTerminated")
-        | ("java/util/concurrent/ScheduledThreadPoolExecutor", "isTerminated")
-        | ("java/util/concurrent/ForkJoinPool", "isShutdown")
-        | ("java/util/concurrent/ForkJoinPool", "isTerminated") => {
+        | ("java/util/concurrent/ExecutorService", "isTerminated") => {
             Some(Ok(Some(if executor_is_shutdown(ctx) { 1 } else { 0 })))
         }
 

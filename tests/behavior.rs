@@ -462,3 +462,8 @@ fn xml_error_behavior() {
 fn xml_factory_behavior() {
     check("XmlFactoryBehavior");
 }
+
+#[test]
+fn executor_dispatch_behavior() {
+    check("ExecutorDispatchBehavior");
+}
