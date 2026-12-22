@@ -393,9 +393,9 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
     let opcode = Opcode::from_u8(op_byte)
         .ok_or_else(|| format!("Unknown opcode: 0x{:02x} at pc {}", op_byte, pc))?;
 
-    let aa = ((unit0 >> 8) & 0xff);
-    let a = ((unit0 >> 8) & 0x0f);
-    let b = ((unit0 >> 12) & 0x0f);
+    let aa = (unit0 >> 8) & 0xff;
+    let a = (unit0 >> 8) & 0x0f;
+    let b = (unit0 >> 12) & 0x0f;
 
     match opcode {
         Opcode::Nop => Ok(DecodedInsn::new(opcode, 1, 0, 0, 0)),
@@ -673,8 +673,8 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
         | Opcode::DivDouble
         | Opcode::RemDouble => {
             let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")?;
-            let vb = (unit1 & 0xff);
-            let vc = ((unit1 >> 8) & 0xff);
+            let vb = unit1 & 0xff;
+            let vc = (unit1 >> 8) & 0xff;
             Ok(DecodedInsn::new(opcode, 2, aa, vb, vc))
         }
 
@@ -702,7 +702,7 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
         | Opcode::ShrIntLit8
         | Opcode::UshrIntLit8 => {
             let unit1 = *insns.get(pc + 1).ok_or("Incomplete instruction")?;
-            let vb = (unit1 & 0xff);
+            let vb = unit1 & 0xff;
             let lit = ((unit1 >> 8) as u8 as i8) as i64;
             Ok(DecodedInsn::new(opcode, 2, aa, vb, 0).with_lit(lit))
         }
@@ -717,10 +717,10 @@ pub fn decode_insn(insns: &[u16], pc: usize) -> Result<DecodedInsn, String> {
             let unit2 = *insns.get(pc + 2).ok_or("Incomplete instruction")?;
             let count = ((unit0 >> 12) & 0x0f) as u8;
 
-            let c = (unit2 & 0x0f);
-            let d = ((unit2 >> 4) & 0x0f);
-            let e = ((unit2 >> 8) & 0x0f);
-            let f = ((unit2 >> 12) & 0x0f);
+            let c = unit2 & 0x0f;
+            let d = (unit2 >> 4) & 0x0f;
+            let e = (unit2 >> 8) & 0x0f;
+            let f = (unit2 >> 12) & 0x0f;
             let g = a;
 
             Ok(DecodedInsn::new(opcode, 3, count as u16, 0, 0)

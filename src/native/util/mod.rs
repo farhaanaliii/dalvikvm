@@ -2152,7 +2152,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
 
             let mut sfields = crate::vm::InstanceFields::default();
             for (n, v) in vals.iter().enumerate() {
-                sfields.set_elem((n), *v);
+                sfields.set_elem(n, *v);
             }
 
             sfields.set_coll_len((vals.len() as u32) as usize);
@@ -2846,20 +2846,20 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 if let Some(idx) = insert_idx {
                     let idx = idx.min(size);
                     for i in (idx..size).rev() {
-                        if let Some(&v) = fields.elem_ref((i)) {
-                            fields.set_elem(((i + k)), v);
+                        if let Some(&v) = fields.elem_ref(i) {
+                            fields.set_elem((i + k), v);
                         }
                     }
 
                     for (i, val) in items_to_add.into_iter().enumerate() {
-                        fields.set_elem(((idx + i)), val);
+                        fields.set_elem((idx + i), val);
                     }
 
                     fields.set_coll_len(((size + k) as u32) as usize);
                 } else {
                     let mut cur = size;
                     for val in items_to_add {
-                        fields.set_elem((cur), val);
+                        fields.set_elem(cur, val);
                         cur += 1;
                     }
 
@@ -3113,7 +3113,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
 
                 if actual_from < actual_to {
                     for i in actual_from..actual_to {
-                        if let Some(&val) = fields.elem_ref((i)) {
+                        if let Some(&val) = fields.elem_ref(i) {
                             sub_fields.set_elem((sub_len) as usize, val);
                             sub_len += 1;
                         }
@@ -3509,7 +3509,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                     remove_idx = Some(idx);
                 } else {
                     for i in 0..size {
-                        elems.push(fields.elem_ref((i)).copied().unwrap_or(0));
+                        elems.push(fields.elem_ref(i).copied().unwrap_or(0));
                     }
                 }
             }
@@ -3527,13 +3527,13 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 let removed = match ctx.vm.heap.get_mut(this_id) {
                     Some(DalvikObject::Instance { fields, .. }) => {
                         let size = fields.coll_len() as u32 as usize;
-                        let removed = fields.elem_ref((idx)).copied().unwrap_or(0);
+                        let removed = fields.elem_ref(idx).copied().unwrap_or(0);
                         for j in idx..size.saturating_sub(1) {
-                            let next = fields.elem_ref(((j + 1))).copied().unwrap_or(0);
-                            fields.set_elem((j), next);
+                            let next = fields.elem_ref((j + 1)).copied().unwrap_or(0);
+                            fields.set_elem(j, next);
                         }
 
-                        fields.remove_elem(((size - 1)));
+                        fields.remove_elem((size - 1));
                         fields.set_coll_len((size.saturating_sub(1) as u32) as usize);
                         Some(removed)
                     }
@@ -3641,11 +3641,11 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                     let old_size = fields.coll_len() as u32 as usize;
                     for (i, &val) in kept.iter().enumerate() {
-                        fields.set_elem((i), val);
+                        fields.set_elem(i, val);
                     }
 
                     for i in kept.len()..old_size {
-                        fields.remove_elem((i));
+                        fields.remove_elem(i);
                     }
 
                     fields.set_coll_len((kept.len() as u32) as usize);
@@ -3736,11 +3736,11 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                     let old_size = fields.coll_len() as u32 as usize;
                     for (i, &val) in kept.iter().enumerate() {
-                        fields.set_elem((i), val);
+                        fields.set_elem(i, val);
                     }
 
                     for i in kept.len()..old_size {
-                        fields.remove_elem((i));
+                        fields.remove_elem(i);
                     }
 
                     fields.set_coll_len((kept.len() as u32) as usize);
@@ -4320,7 +4320,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
 
             let mut coll_fields = crate::vm::InstanceFields::default();
             for (i, &eid) in elems.iter().enumerate() {
-                coll_fields.set_elem((i), eid);
+                coll_fields.set_elem(i, eid);
             }
 
             coll_fields.set_coll_len((elems.len() as u32) as usize);
@@ -4990,7 +4990,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             let mut fields = crate::vm::InstanceFields::default();
 
             for i in 0..n {
-                fields.set_elem((i), obj_id);
+                fields.set_elem(i, obj_id);
             }
 
             fields.set_coll_len((n as u32) as usize);
@@ -5016,10 +5016,10 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(list_id) {
                 let size = fields.coll_len() as u32 as usize;
                 for i in 0..size / 2 {
-                    let a = fields.elem_ref((i)).copied().unwrap_or(0);
-                    let b = fields.elem_ref(((size - 1 - i))).copied().unwrap_or(0);
-                    fields.set_elem((i), b);
-                    fields.set_elem(((size - 1 - i)), a);
+                    let a = fields.elem_ref(i).copied().unwrap_or(0);
+                    let b = fields.elem_ref((size - 1 - i)).copied().unwrap_or(0);
+                    fields.set_elem(i, b);
+                    fields.set_elem((size - 1 - i), a);
                 }
             }
 
@@ -5105,7 +5105,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 for (i, &val) in items.iter().enumerate() {
-                    fields.set_elem((i), val);
+                    fields.set_elem(i, val);
                 }
 
                 fields.set_coll_len((items.len() as u32) as usize);
@@ -5121,11 +5121,11 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 if size > 0 {
                     let head = fields.elem_ref(0).copied().unwrap_or(0);
                     for i in 1..size {
-                        let next = fields.elem_ref((i)).copied().unwrap_or(0);
-                        fields.set_elem(((i - 1)), next);
+                        let next = fields.elem_ref(i).copied().unwrap_or(0);
+                        fields.set_elem((i - 1), next);
                     }
 
-                    fields.remove_elem(((size - 1)));
+                    fields.remove_elem((size - 1));
                     fields.set_coll_len(((size - 1) as u32) as usize);
                     return Some(Ok(Some(head as u64)));
                 }
@@ -5852,7 +5852,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
 
             let mut fields = crate::vm::InstanceFields::default();
             for (i, &val) in elems.iter().enumerate() {
-                fields.set_elem((i), val);
+                fields.set_elem(i, val);
             }
 
             fields.set_coll_len((elems.len() as u32) as usize);
