@@ -537,3 +537,8 @@ fn net_field_getter_behavior() {
 fn reflect_field_getter_behavior() {
     check("ReflectFieldGetterBehavior");
 }
+
+#[test]
+fn security_field_getter_behavior() {
+    check("SecurityFieldGetterBehavior");
+}

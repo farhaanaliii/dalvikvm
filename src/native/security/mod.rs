@@ -4,7 +4,7 @@ use rsa::pkcs8::DecodePublicKey;
 use rsa::traits::PublicKeyParts;
 
 use crate::vm::{ArrayData, DalvikObject, NativeResource};
-use super::common::{to_i8_vec, to_u8_vec};
+use super::common::{field_u32, to_i8_vec, to_u8_vec};
 use super::call::NativeCall;
 
 mod digest_state;
@@ -67,15 +67,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/security/interfaces/RSAPrivateKey", "getEncoded") => {
-            let this_id = ctx.this();
-            let key_bytes_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("keyBytes").copied().unwrap_or(0)
-                }
-                _ => 0,
-            };
-
-            Some(Ok(Some(key_bytes_id as u64)))
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "keyBytes") as u64)))
         }
 
         ("java/security/KeyFactory", "generatePrivate") => {
@@ -146,13 +138,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/security/Signature", "getAlgorithm") => {
-            let this_id = ctx.this();
-            let alg_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("algorithm").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(Ok(Some(alg_id as u64)))
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "algorithm") as u64)))
         }
 
         ("java/security/Signature", "initSign") => {
@@ -193,7 +179,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/security/Signature", "update") => {
             let this_id = ctx.this();
-            if instance_field(ctx.vm, this_id, "privateKey") == 0 && instance_field(ctx.vm, this_id, "publicKey") == 0 {
+            if field_u32(ctx.vm, this_id, "privateKey") == 0 && field_u32(ctx.vm, this_id, "publicKey") == 0 {
                 return Some(Err("java.security.SignatureException: object not initialized for signing or verification".to_string()));
             }
 
@@ -232,7 +218,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 Some(algo) => algo,
                 None => return Some(Err(no_such_algorithm(&algo))),
             };
-            let buf_id = instance_field(ctx.vm, this_id, "data");
+            let buf_id = field_u32(ctx.vm, this_id, "data");
             let stored = read_byte_array(ctx.vm, buf_id);
             let mut state = match digest_state::DigestState::load(digest_algo, &stored) {
                 Ok(state) => state,
@@ -248,11 +234,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/security/Signature", "sign") => {
             let this_id = ctx.this();
-            let key_bytes_id = instance_field(ctx.vm, this_id, "privateKey");
+            let key_bytes_id = field_u32(ctx.vm, this_id, "privateKey");
             if key_bytes_id == 0 {
                 return Some(Err("java.security.SignatureException: object not initialized for signing".to_string()));
             }
-            let data_buf_id = instance_field(ctx.vm, this_id, "data");
+            let data_buf_id = field_u32(ctx.vm, this_id, "data");
             let algo = instance_string_field(ctx.vm, this_id, "algorithm");
             let digest_algo = match signature_digest_algo(&algo) {
                 Some(algo) => algo,
@@ -309,11 +295,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         ("java/security/Signature", "verify") => {
             let this_id = ctx.this();
             let sig_arr_id = ctx.arg(1);
-            let pubkey_id = instance_field(ctx.vm, this_id, "publicKey");
+            let pubkey_id = field_u32(ctx.vm, this_id, "publicKey");
             if pubkey_id == 0 {
                 return Some(Err("java.security.SignatureException: object not initialized for verification".to_string()));
             }
-            let data_buf_id = instance_field(ctx.vm, this_id, "data");
+            let data_buf_id = field_u32(ctx.vm, this_id, "data");
             let algo = instance_string_field(ctx.vm, this_id, "algorithm");
             let digest_algo = match signature_digest_algo(&algo) {
                 Some(algo) => algo,
@@ -446,15 +432,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         ("java/security/cert/Certificate", "getEncoded")
         | ("javax/security/auth/x500/X500Principal", "getEncoded")
         | ("java/security/PublicKey", "getEncoded") => {
-            let this_id = ctx.this();
-            let enc_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get(crate::vm::FIELD_ENCODED).copied().unwrap_or(0)
-                }
-                _ => 0,
-            };
-
-            Some(Ok(Some(enc_id as u64)))
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_ENCODED) as u64)))
         }
 
         ("java/security/cert/Certificate", "getType") => {
@@ -463,41 +441,17 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/security/cert/Certificate", "getPublicKey") => {
-            let this_id = ctx.this();
-            let pk_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("publicKey").copied().unwrap_or(0)
-                }
-                _ => 0,
-            };
-
-            Some(Ok(Some(pk_id as u64)))
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "publicKey") as u64)))
         }
 
         ("java/security/cert/X509Certificate", "getSubjectDN")
         | ("java/security/cert/X509Certificate", "getSubjectX500Principal") => {
-            let this_id = ctx.this();
-            let sdn = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("subjectDN").copied().unwrap_or(0)
-                }
-                _ => 0,
-            };
-
-            Some(Ok(Some(sdn as u64)))
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "subjectDN") as u64)))
         }
 
         ("java/security/cert/X509Certificate", "getIssuerDN")
         | ("java/security/cert/X509Certificate", "getIssuerX500Principal") => {
-            let this_id = ctx.this();
-            let idn = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("issuerDN").copied().unwrap_or(0)
-                }
-                _ => 0,
-            };
-
-            Some(Ok(Some(idn as u64)))
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "issuerDN") as u64)))
         }
 
         ("java/security/cert/X509Certificate", "getSigAlgName") => {
@@ -523,15 +477,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/security/cert/X509Certificate", "getSerialNumber") => {
-            let this_id = ctx.this();
-            let sn = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("serialNumber").copied().unwrap_or(0)
-                }
-                _ => 0,
-            };
-
-            Some(Ok(Some(sn as u64)))
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "serialNumber") as u64)))
         }
 
         ("java/security/cert/Certificate", "verify") => {
@@ -707,15 +653,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/security/Principal", "getName") => {
-            let this_id = ctx.this();
-            let name_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0)
-                }
-                _ => 0,
-            };
-
-            Some(Ok(Some(name_id as u64)))
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_NAME) as u64)))
         }
 
         ("java/security/PublicKey", "getAlgorithm") => {
@@ -1259,13 +1197,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/security/SecureRandom", "getAlgorithm") | ("javax/crypto/spec/SecretKeySpec", "getAlgorithm") => {
-            let this_id = ctx.this();
-            let algo_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("algorithm").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(Ok(Some(algo_id as u64)))
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "algorithm") as u64)))
         }
 
         ("java/security/SecureRandom", "generateSeed") => {
@@ -1351,7 +1283,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 0
             };
             let chain_id = alloc_byte_array(ctx.vm, &final_iv);
-            let buf_id = instance_field(ctx.vm, this_id, "buffer");
+            let buf_id = field_u32(ctx.vm, this_id, "buffer");
             write_byte_array(ctx.vm, buf_id, &[]);
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -1365,7 +1297,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("javax/crypto/Cipher", "update") => {
             let this_id = ctx.this();
-            let opmode = instance_field(ctx.vm, this_id, "opmode");
+            let opmode = field_u32(ctx.vm, this_id, "opmode");
             if opmode != 1 && opmode != 2 {
                 return Some(Err("java.lang.IllegalStateException: Cipher not initialized".to_string()));
             }
@@ -1375,7 +1307,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 Ok(t) => t,
                 Err(e) => return Some(Err(e)),
             };
-            let key_id = instance_field(ctx.vm, this_id, crate::vm::FIELD_KEY);
+            let key_id = field_u32(ctx.vm, this_id, crate::vm::FIELD_KEY);
             let key_bytes = extract_key_bytes(&ctx.vm.heap, key_id);
             let cipher = match AesCipher::new(&key_bytes) {
                 Ok(cipher) => cipher,
@@ -1383,7 +1315,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             };
 
             let args = unpack_cipher_args(ctx, false);
-            let buf_id = instance_field(ctx.vm, this_id, "buffer");
+            let buf_id = field_u32(ctx.vm, this_id, "buffer");
             let held = read_byte_array(ctx.vm, buf_id);
             let total = held.len() + args.input.len();
             let padded = !trans.padding.eq_ignore_ascii_case("NoPadding");
@@ -1409,7 +1341,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let out = aes_process_blocks(&cipher, &trans.mode, opmode, &mut chain, &combined[..process_len]);
 
             write_byte_array(ctx.vm, buf_id, &new_held);
-            let chain_id = instance_field(ctx.vm, this_id, "chain");
+            let chain_id = field_u32(ctx.vm, this_id, "chain");
             write_byte_array(ctx.vm, chain_id, &chain);
             commit_byte_buffer_input(ctx.vm, &args);
             Some(Ok(Some(write_cipher_output(ctx.vm, &args.output, &out))))
@@ -1417,7 +1349,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("javax/crypto/Cipher", "doFinal") => {
             let this_id = ctx.this();
-            let opmode = instance_field(ctx.vm, this_id, "opmode");
+            let opmode = field_u32(ctx.vm, this_id, "opmode");
             if opmode != 1 && opmode != 2 {
                 return Some(Err("java.lang.IllegalStateException: Cipher not initialized".to_string()));
             }
@@ -1427,7 +1359,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 Ok(t) => t,
                 Err(e) => return Some(Err(e)),
             };
-            let key_id = instance_field(ctx.vm, this_id, crate::vm::FIELD_KEY);
+            let key_id = field_u32(ctx.vm, this_id, crate::vm::FIELD_KEY);
             let key_bytes = extract_key_bytes(&ctx.vm.heap, key_id);
             let cipher = match AesCipher::new(&key_bytes) {
                 Ok(cipher) => cipher,
@@ -1435,7 +1367,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             };
 
             let args = unpack_cipher_args(ctx, true);
-            let buf_id = instance_field(ctx.vm, this_id, "buffer");
+            let buf_id = field_u32(ctx.vm, this_id, "buffer");
             let held = read_byte_array(ctx.vm, buf_id);
             let mut combined = held;
             combined.extend_from_slice(&args.input);
@@ -1486,7 +1418,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("javax/crypto/Cipher", "getIV") => {
             let this_id = ctx.this();
-            let iv_id = instance_field(ctx.vm, this_id, "iv");
+            let iv_id = field_u32(ctx.vm, this_id, "iv");
             if iv_id == 0 {
                 return Some(Ok(Some(0)));
             }
@@ -1499,14 +1431,14 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         ("javax/crypto/Cipher", "getBlockSize") => Some(Ok(Some(16))),
         ("javax/crypto/Cipher", "getAlgorithm") => {
             let this_id = ctx.this();
-            let trans_id = instance_field(ctx.vm, this_id, "transformation");
+            let trans_id = field_u32(ctx.vm, this_id, "transformation");
 
             Some(Ok(Some(trans_id as u64)))
         }
 
         ("javax/crypto/Cipher", "getOutputSize") => {
             let this_id = ctx.this();
-            let opmode = instance_field(ctx.vm, this_id, "opmode");
+            let opmode = field_u32(ctx.vm, this_id, "opmode");
             if opmode != 1 && opmode != 2 {
                 return Some(Err("java.lang.IllegalStateException: Cipher not initialized".to_string()));
             }
@@ -1520,7 +1452,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 Ok(t) => t,
                 Err(e) => return Some(Err(e)),
             };
-            let buf_id = instance_field(ctx.vm, this_id, "buffer");
+            let buf_id = field_u32(ctx.vm, this_id, "buffer");
             let total = input_len as usize + read_byte_array(ctx.vm, buf_id).len();
             let padded = !trans.padding.eq_ignore_ascii_case("NoPadding");
             let out_size = if opmode == 1 && padded {
@@ -1571,7 +1503,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 Err(e) => return Some(Err(e)),
             };
 
-            let buf_id = instance_field(ctx.vm, this_id, "buffer");
+            let buf_id = field_u32(ctx.vm, this_id, "buffer");
             write_byte_array(ctx.vm, buf_id, &state);
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
                 fields.insert(crate::vm::FIELD_KEY.to_string(), key_id);
@@ -1581,7 +1513,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("javax/crypto/Mac", "update") => {
             let this_id = ctx.this();
-            if instance_field(ctx.vm, this_id, crate::vm::FIELD_KEY) == 0 {
+            if field_u32(ctx.vm, this_id, crate::vm::FIELD_KEY) == 0 {
                 return Some(Err("java.lang.IllegalStateException: Mac not initialized".to_string()));
             }
 
@@ -1611,7 +1543,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 Some(algo) => algo,
                 None => return Some(Err(no_such_algorithm(&algo))),
             };
-            let buf_id = instance_field(ctx.vm, this_id, "buffer");
+            let buf_id = field_u32(ctx.vm, this_id, "buffer");
             let stored = read_byte_array(ctx.vm, buf_id);
             let mut state = match digest_state::DigestState::load(digest_algo, &stored) {
                 Ok(state) => state,
@@ -1627,7 +1559,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("javax/crypto/Mac", "doFinal") => {
             let this_id = ctx.this();
-            let key_id = instance_field(ctx.vm, this_id, crate::vm::FIELD_KEY);
+            let key_id = field_u32(ctx.vm, this_id, crate::vm::FIELD_KEY);
             if key_id == 0 {
                 return Some(Err("java.lang.IllegalStateException: Mac not initialized".to_string()));
             }
@@ -1637,7 +1569,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 Some(algo) => algo,
                 None => return Some(Err(no_such_algorithm(&algo))),
             };
-            let buf_id = instance_field(ctx.vm, this_id, "buffer");
+            let buf_id = field_u32(ctx.vm, this_id, "buffer");
 
             let (extra_bytes, out_spec) = if ctx.args.len() == 2 {
                 let arg1 = ctx.arg(1);
@@ -1724,15 +1656,15 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("javax/crypto/Mac", "getAlgorithm") | ("javax/crypto/KeyGenerator", "getAlgorithm") => {
             let this_id = ctx.this();
-            let algo_id = instance_field(ctx.vm, this_id, "algorithm");
+            let algo_id = field_u32(ctx.vm, this_id, "algorithm");
 
             Some(Ok(Some(algo_id as u64)))
         }
 
         ("javax/crypto/Mac", "reset") => {
             let this_id = ctx.this();
-            let key_id = instance_field(ctx.vm, this_id, crate::vm::FIELD_KEY);
-            let buf_id = instance_field(ctx.vm, this_id, "buffer");
+            let key_id = field_u32(ctx.vm, this_id, crate::vm::FIELD_KEY);
+            let buf_id = field_u32(ctx.vm, this_id, "buffer");
 
             if key_id == 0 {
                 write_byte_array(ctx.vm, buf_id, &[]);
@@ -1752,9 +1684,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("javax/crypto/Mac", "clone") => {
             let this_id = ctx.this();
-            let algo_id = instance_field(ctx.vm, this_id, "algorithm");
-            let key_id = instance_field(ctx.vm, this_id, crate::vm::FIELD_KEY);
-            let buf_id = instance_field(ctx.vm, this_id, "buffer");
+            let algo_id = field_u32(ctx.vm, this_id, "algorithm");
+            let key_id = field_u32(ctx.vm, this_id, crate::vm::FIELD_KEY);
+            let buf_id = field_u32(ctx.vm, this_id, "buffer");
             let stored = read_byte_array(ctx.vm, buf_id);
 
             let cloned_buf = ctx.vm.heap.alloc(DalvikObject::Array {
@@ -2120,11 +2052,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("javax/crypto/spec/PBEKeySpec", "getPassword") => {
             let this_id = ctx.this();
-            if instance_field(ctx.vm, this_id, "cleared") != 0 {
+            if field_u32(ctx.vm, this_id, "cleared") != 0 {
                 return Some(Err("java.lang.IllegalStateException: password has been cleared".to_string()));
             }
 
-            let p_id = instance_field(ctx.vm, this_id, "password");
+            let p_id = field_u32(ctx.vm, this_id, "password");
             let chars: Vec<u16> = match ctx.vm.heap.get(p_id) {
                 Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) => c.clone(),
                 _ => Vec::new(),
@@ -2139,7 +2071,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("javax/crypto/spec/PBEKeySpec", "getSalt") => {
             let this_id = ctx.this();
-            let s_id = instance_field(ctx.vm, this_id, "salt");
+            let s_id = field_u32(ctx.vm, this_id, "salt");
             if s_id == 0 {
                 return Some(Ok(Some(0)));
             }
@@ -2151,21 +2083,21 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("javax/crypto/spec/PBEKeySpec", "getIterationCount") => {
             let this_id = ctx.this();
-            let count = instance_field(ctx.vm, this_id, "iterationCount");
+            let count = field_u32(ctx.vm, this_id, "iterationCount");
 
             Some(Ok(Some(count as u64)))
         }
 
         ("javax/crypto/spec/PBEKeySpec", "getKeyLength") => {
             let this_id = ctx.this();
-            let len = instance_field(ctx.vm, this_id, "keyLength");
+            let len = field_u32(ctx.vm, this_id, "keyLength");
 
             Some(Ok(Some(len as u64)))
         }
 
         ("javax/crypto/spec/PBEKeySpec", "clearPassword") => {
             let this_id = ctx.this();
-            let p_id = instance_field(ctx.vm, this_id, "password");
+            let p_id = field_u32(ctx.vm, this_id, "password");
             if let Some(DalvikObject::Array { data: ArrayData::Char(c), .. }) = ctx.vm.heap.get_mut(p_id) {
                 for ch in c.iter_mut() {
                     *ch = 0;
@@ -2179,13 +2111,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("javax/crypto/spec/DESKeySpec", "getKey") | ("javax/crypto/spec/DESedeKeySpec", "getKey") => {
-            let this_id = ctx.this();
-            let key_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("keyBytes").copied().unwrap_or(0),
-                _ => 0,
-            };
-
-            Some(Ok(Some(key_id as u64)))
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "keyBytes") as u64)))
         }
 
         ("java/security/Provider", "<init>") => {
@@ -2213,24 +2139,24 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/security/Provider", "getName") => {
-            Some(Ok(Some(instance_field(ctx.vm, ctx.this(), crate::vm::FIELD_NAME) as u64)))
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_NAME) as u64)))
         }
 
         ("java/security/Provider", "getInfo") => {
-            Some(Ok(Some(instance_field(ctx.vm, ctx.this(), "info") as u64)))
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "info") as u64)))
         }
 
         ("java/security/Provider", "getVersion") => {
             let this_id = ctx.this();
-            let low = instance_field(ctx.vm, this_id, "versionLow") as u64;
-            let high = instance_field(ctx.vm, this_id, "versionHigh") as u64;
+            let low = field_u32(ctx.vm, this_id, "versionLow") as u64;
+            let high = field_u32(ctx.vm, this_id, "versionHigh") as u64;
             Some(Ok(Some(low | (high << 32))))
         }
 
         ("java/security/Provider", "getVersionStr") => {
             let this_id = ctx.this();
-            let low = instance_field(ctx.vm, this_id, "versionLow") as u64;
-            let high = instance_field(ctx.vm, this_id, "versionHigh") as u64;
+            let low = field_u32(ctx.vm, this_id, "versionLow") as u64;
+            let high = field_u32(ctx.vm, this_id, "versionHigh") as u64;
             let version = f64::from_bits(low | (high << 32));
             let id = ctx.vm.heap.alloc_string(&format!("{}", version));
             Some(Ok(Some(id as u64)))
@@ -2402,11 +2328,11 @@ fn pkcs7_unpad(data: &[u8], block_size: usize) -> Result<Vec<u8>, String> {
 }
 
 fn cipher_chain(vm: &crate::vm::Vm, this_id: u32) -> [u8; 16] {
-    let chain_id = instance_field(vm, this_id, "chain");
+    let chain_id = field_u32(vm, this_id, "chain");
     let stored = if chain_id != 0 {
         read_byte_array(vm, chain_id)
     } else {
-        read_byte_array(vm, instance_field(vm, this_id, "iv"))
+        read_byte_array(vm, field_u32(vm, this_id, "iv"))
     };
 
     let mut chain = [0u8; 16];
@@ -2417,11 +2343,11 @@ fn cipher_chain(vm: &crate::vm::Vm, this_id: u32) -> [u8; 16] {
 }
 
 fn cipher_reset_state(vm: &mut crate::vm::Vm, this_id: u32) {
-    let buf_id = instance_field(vm, this_id, "buffer");
+    let buf_id = field_u32(vm, this_id, "buffer");
     write_byte_array(vm, buf_id, &[]);
 
-    let iv = read_byte_array(vm, instance_field(vm, this_id, "iv"));
-    let chain_id = instance_field(vm, this_id, "chain");
+    let iv = read_byte_array(vm, field_u32(vm, this_id, "iv"));
+    let chain_id = field_u32(vm, this_id, "chain");
     if chain_id != 0 {
         write_byte_array(vm, chain_id, &iv);
     } else {
@@ -2888,15 +2814,8 @@ fn cert_info_from_object(vm: &crate::vm::Vm, cert_id: u32) -> Option<crate::cryp
     crate::crypto::parse_x509_cert(&der)
 }
 
-fn instance_field(vm: &crate::vm::Vm, id: u32, name: &str) -> u32 {
-    match vm.heap.get(id) {
-        Some(DalvikObject::Instance { fields, .. }) => fields.get(name).copied().unwrap_or(0),
-        _ => 0,
-    }
-}
-
 fn instance_string_field(vm: &crate::vm::Vm, id: u32, name: &str) -> String {
-    let value_id = instance_field(vm, id, name);
+    let value_id = field_u32(vm, id, name);
     vm.heap.get_string(value_id).unwrap_or("").to_string()
 }
 

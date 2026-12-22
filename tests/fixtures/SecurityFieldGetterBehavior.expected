@@ -1,0 +1,5 @@
+sigAlg=SHA256withRSA
+randomAlg=SHA1PRNG
+secretAlg=AES
+desKeyLen=8
+principalName=CN=Test
