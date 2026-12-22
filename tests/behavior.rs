@@ -5,7 +5,12 @@ fn check(name: &str) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures");
     let expected = std::fs::read_to_string(dir.join(format!("{name}.expected"))).unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_dalvikvm")).arg("-cp").arg(dir.join(format!("{name}.dex"))).arg(name).output().unwrap();
+    // Fixtures that write relative files must not write into the repo
+    // root: run every fixture with a private temp dir as cwd.
+    let work = std::env::temp_dir().join(format!("dalvikvm-behavior-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dalvikvm")).current_dir(&work).arg("-cp").arg(dir.join(format!("{name}.dex"))).arg(name).output().unwrap();
+    let _ = std::fs::remove_dir_all(&work);
     assert!(output.status.success(), "{name} exited with {}", output.status);
 
     let actual = String::from_utf8(output.stdout).unwrap().replace("\r\n", "\n");
