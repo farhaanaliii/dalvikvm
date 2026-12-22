@@ -482,3 +482,8 @@ fn entry_stream_dispatch_behavior() {
 fn navigable_dispatch_behavior() {
     check("NavigableDispatchBehavior");
 }
+
+#[test]
+fn comparator_dispatch_behavior() {
+    check("ComparatorDispatchBehavior");
+}

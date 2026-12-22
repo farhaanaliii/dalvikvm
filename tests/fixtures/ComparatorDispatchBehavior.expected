@@ -1,0 +1,9 @@
+comparing=-1 reversed=1 then=1 thenFirst=-1
+natural=-1 reversed=1 then=-1
+reverse=1 reversed=-1 then=1
+thenComparing=1 reversed=-1 thenAgain=1 thenAgainFirst=-1
+nullsFirst=-1,1,-1 reversed=1,1 then=-1,-1
+nullsLast=1,-1 reversed=-1,1 then=-1,-1
+sorted=[a, b, aa, bb]
+sortedReversedLengths=[aa, bb, a, b]
+done

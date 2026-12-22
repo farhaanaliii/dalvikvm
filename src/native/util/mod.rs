@@ -10944,12 +10944,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(comp_id as u64)))
         }
 
-        ("java/util/Comparator", "reversed")
-        | ("java/util/Comparator$Comparing", "reversed")
-        | ("java/util/Comparator$NaturalOrder", "reversed")
-        | ("java/util/Comparator$ReverseOrder", "reversed")
-        | ("java/util/Comparator$ThenComparing", "reversed")
-        | ("java/util/Comparator$NullComparator", "reversed") => {
+        ("java/util/Comparator", "reversed") => {
             let this_id = ctx.this();
             let this_class = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { class_name, .. }) => *class_name,
@@ -11165,12 +11160,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(res as u32 as u64)))
         }
 
-        ("java/util/Comparator", "thenComparing")
-        | ("java/util/Comparator$Comparing", "thenComparing")
-        | ("java/util/Comparator$NaturalOrder", "thenComparing")
-        | ("java/util/Comparator$ReverseOrder", "thenComparing")
-        | ("java/util/Comparator$ThenComparing", "thenComparing")
-        | ("java/util/Comparator$NullComparator", "thenComparing") => {
+        ("java/util/Comparator", "thenComparing") => {
             let this_id = ctx.this();
             let other_arg = ctx.arg(1);
             let mut fields = crate::hash::InternalMap::default();
