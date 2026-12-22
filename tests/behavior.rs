@@ -557,3 +557,8 @@ fn lang_field_getter_behavior() {
 fn io_field_getter_behavior() {
     check("IoFieldGetterBehavior");
 }
+
+#[test]
+fn math_field_getter_behavior() {
+    check("MathFieldGetterBehavior");
+}

@@ -1,6 +1,7 @@
 use num_bigint::{BigInt, Sign};
 use num_traits::ToPrimitive;
 use crate::native::call::NativeCall;
+use crate::native::common::field_u32;
 use crate::vm::{ArrayData, DalvikObject, Vm};
 
 fn get_bytes(vm: &Vm, arr_id: u32) -> Vec<u8> {
@@ -1956,19 +1957,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/math/RoundingMode", crate::vm::METHOD_TO_STRING) | ("java/math/RoundingMode", "name") => {
-            let name_id = match ctx.vm.heap.get(ctx.this()) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0),
-                _ => 0,
-            };
-            Some(Ok(Some(name_id as u64)))
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_NAME) as u64)))
         }
 
         ("java/math/RoundingMode", "ordinal") => {
-            let ordinal = match ctx.vm.heap.get(ctx.this()) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_ORDINAL).copied().unwrap_or(0),
-                _ => 0,
-            };
-            Some(Ok(Some(ordinal as u64)))
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_ORDINAL) as u64)))
         }
 
         ("java/math/MathContext", "<init>") => {
@@ -2016,11 +2009,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/math/MathContext", "getRoundingMode") => {
-            let id = match ctx.vm.heap.get(ctx.this()) {
-                Some(DalvikObject::Instance { fields, .. }) => fields.get("roundingMode").copied().unwrap_or(0),
-                _ => 0,
-            };
-            Some(Ok(Some(id as u64)))
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "roundingMode") as u64)))
         }
 
         ("java/math/MathContext", crate::vm::METHOD_TO_STRING) => {
