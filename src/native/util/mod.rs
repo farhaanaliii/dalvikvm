@@ -959,6 +959,58 @@ fn write_descending_view(vm: &mut Vm, view_id: u32) {
     }
 }
 
+
+// A subList view is backed by its parent list: refresh the window
+// from the parent before each operation and write mutations back
+// after, the same shape as the descending-map view above. The
+// stored length is the window size at last sync, so a write-back
+// splices exactly that segment of the parent.
+fn sublist_owner(vm: &Vm, id: u32) -> Option<(u32, usize, usize)> {
+    match vm.heap.get(id) {
+        Some(DalvikObject::Instance { fields, .. }) => {
+            let owner = fields.get("sublist_owner").copied().unwrap_or(0);
+            if owner == 0 {
+                None
+            } else {
+                Some((owner, fields.get("sublist_from").copied().unwrap_or(0) as usize, fields.get("sublist_len").copied().unwrap_or(0) as usize))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn sync_sublist_view(vm: &mut Vm, view_id: u32) {
+    let Some((owner, from, _)) = sublist_owner(vm, view_id) else {
+        return;
+    };
+
+    sync_sublist_view(vm, owner);
+    let parent = vm.heap.coll_elems(owner).unwrap_or_default();
+    let window: Vec<u32> = parent.iter().skip(from).take(sublist_owner(vm, view_id).map(|(_, _, len)| len).unwrap_or(0)).copied().collect();
+
+    vm.heap.coll_replace(view_id, &window);
+}
+
+fn write_sublist_view(vm: &mut Vm, view_id: u32, owner: u32, from: usize, old_len: usize) {
+
+    let window = vm.heap.coll_elems(view_id).unwrap_or_default();
+    let mut parent = vm.heap.coll_elems(owner).unwrap_or_default();
+    let start = from.min(parent.len());
+    let end = (from + old_len).min(parent.len());
+
+    parent.splice(start..end, window.iter().copied());
+    vm.heap.coll_replace(owner, &parent);
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get_mut(view_id) {
+        fields.insert("sublist_owner".to_string(), owner);
+        fields.insert("sublist_from".to_string(), from as u32);
+        fields.insert("sublist_len".to_string(), window.len() as u32);
+    }
+
+    if let Some((grand, gfrom, glen)) = sublist_owner(vm, owner) {
+        write_sublist_view(vm, owner, grand, gfrom, glen);
+    }
+}
+
 pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, String>> {
     let raw_id = ctx.raw_this();
     let is_descending_view = !ctx.is_static && descending_view_owner(ctx.vm, raw_id).is_some();
@@ -967,7 +1019,20 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         sync_descending_view(ctx.vm, raw_id);
     }
 
+    // Capture the window before the operation: clear wipes extra
+    // fields, including the owner link the write-back needs.
+    let sublist = if ctx.is_static { None } else { sublist_owner(ctx.vm, raw_id) };
+    if sublist.is_some() {
+        sync_sublist_view(ctx.vm, raw_id);
+    }
+
     let result = invoke_inner(ctx, sub);
+
+    if let Some((owner, from, old_len)) = sublist {
+        if matches!(ctx.method, "set" | "add" | "addAll" | "remove" | "removeAll" | "retainAll" | "removeIf" | "clear" | "sort" | "replaceAll") {
+            write_sublist_view(ctx.vm, raw_id, owner, from, old_len);
+        }
+    }
 
     if is_descending_view && matches!(ctx.method, "put" | "putAll" | "putIfAbsent" | "remove" | "clear" | "replace" | "replaceAll" | "compute" | "computeIfAbsent" | "computeIfPresent" | "merge" | "pollFirstEntry" | "pollLastEntry") {
         write_descending_view(ctx.vm, raw_id);
@@ -3099,33 +3164,43 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
         | ("java/util/LinkedList", "subList")
         | ("java/util/AbstractList", "subList") => {
             let this_id = ctx.this();
-            let from = ctx.arg(1) as usize;
-            let to = ctx.arg(2) as usize;
+            let from = ctx.arg(1) as i32;
+            let to = ctx.arg(2) as i32;
+            let size = match ctx.vm.heap.get(this_id) {
+                Some(DalvikObject::Instance { fields, .. }) => fields.coll_len() as i32,
+                _ => 0,
+            };
+
+            if from < 0 || to > size {
+                return Some(Err("java.lang.IndexOutOfBoundsException".to_string()));
+            }
+
+            if from > to {
+                return Some(Err(format!("java.lang.IllegalArgumentException: fromIndex({from}) > toIndex({to})")));
+            }
+
             let mut sub_fields = crate::vm::InstanceFields::default();
             let mut sub_len = 0u32;
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let size = fields.coll_len() as u32 as usize;
-                let actual_from = from.min(size);
-                let actual_to = to.min(size);
-
-                if actual_from < actual_to {
-                    for i in actual_from..actual_to {
-                        if let Some(&val) = fields.elem_ref(i) {
-                            sub_fields.set_elem((sub_len) as usize, val);
-                            sub_len += 1;
-                        }
+                for i in from..to {
+                    if let Some(&val) = fields.elem_ref(i as usize) {
+                        sub_fields.set_elem((sub_len) as usize, val);
+                        sub_len += 1;
                     }
                 }
             }
 
             sub_fields.set_coll_len((sub_len) as usize);
+            sub_fields.insert("sublist_owner".to_string(), this_id);
+            sub_fields.insert("sublist_from".to_string(), from as u32);
+            sub_fields.insert("sublist_len".to_string(), sub_len);
             if is_unmodifiable(ctx.vm, ctx.raw_this()) {
                 sub_fields.insert(crate::vm::FIELD_UNMODIFIABLE.to_string(), 1);
             }
 
             let sub_id = ctx.vm.heap.alloc(DalvikObject::Instance {
-                class_name: crate::vm::intern_class_name("Ljava/util/ArrayList;"),
+                class_name: crate::vm::intern_class_name("Ljava/util/AbstractList$SubList;"),
                 fields: sub_fields,
             });
 

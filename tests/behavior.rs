@@ -592,3 +592,8 @@ fn math_field_getter_behavior() {
 fn util_field_access_behavior() {
     check("UtilFieldAccessBehavior");
 }
+
+#[test]
+fn sub_list_view_behavior() {
+    check("SubListViewBehavior");
+}
