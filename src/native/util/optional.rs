@@ -39,24 +39,22 @@ pub(super) fn make_optional_double(vm: &mut Vm, val: Option<f64>) -> u32 {
 }
 
 pub(super) fn optional_long_value(vm: &Vm, id: u32) -> Option<i64> {
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(id) {
-        if fields.get("present").copied().unwrap_or(0) != 0 {
-            let low = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64;
-            let high = fields.get(crate::vm::FIELD_VALUE_HIGH).copied().unwrap_or(0) as u64;
-            return Some((low | (high << 32)) as i64);
-        }
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(id)
+        && fields.get("present").copied().unwrap_or(0) != 0 {
+        let low = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64;
+        let high = fields.get(crate::vm::FIELD_VALUE_HIGH).copied().unwrap_or(0) as u64;
+        return Some((low | (high << 32)) as i64);
     }
 
     None
 }
 
 pub(super) fn optional_double_value(vm: &Vm, id: u32) -> Option<f64> {
-    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(id) {
-        if fields.get("present").copied().unwrap_or(0) != 0 {
-            let low = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64;
-            let high = fields.get(crate::vm::FIELD_VALUE_HIGH).copied().unwrap_or(0) as u64;
-            return Some(f64::from_bits(low | (high << 32)));
-        }
+    if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(id)
+        && fields.get("present").copied().unwrap_or(0) != 0 {
+        let low = fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64;
+        let high = fields.get(crate::vm::FIELD_VALUE_HIGH).copied().unwrap_or(0) as u64;
+        return Some(f64::from_bits(low | (high << 32)));
     }
 
     None
@@ -121,10 +119,9 @@ pub(super) fn optional_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
                 (0, 0)
             };
 
-            if present != 0 && consumer_id != 0 {
-                if let Err(e) = invoke_instance_method(ctx.vm, consumer_id, crate::vm::METHOD_ACCEPT, &[val]) {
-                    return Some(Err(e));
-                }
+            if present != 0 && consumer_id != 0
+                && let Err(e) = invoke_instance_method(ctx.vm, consumer_id, crate::vm::METHOD_ACCEPT, &[val]) {
+                return Some(Err(e));
             }
 
             Some(Ok(None))
@@ -142,10 +139,9 @@ pub(super) fn optional_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
         ("java/util/Optional", "orElse") => {
             let this_id = ctx.this();
             let other_id = ctx.arg(1);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if fields.get("present").copied().unwrap_or(0) != 0 {
-                    return Some(Ok(Some(fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64)));
-                }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id)
+                && fields.get("present").copied().unwrap_or(0) != 0 {
+                return Some(Ok(Some(fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64)));
             }
 
             Some(Ok(Some(other_id as u64)))
@@ -226,10 +222,9 @@ pub(super) fn optional_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
         ("java/util/Optional", "orElseGet") => {
             let this_id = ctx.this();
             let supplier_id = ctx.arg(1);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if fields.get("present").copied().unwrap_or(0) != 0 {
-                    return Some(Ok(Some(fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64)));
-                }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id)
+                && fields.get("present").copied().unwrap_or(0) != 0 {
+                return Some(Ok(Some(fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64)));
             }
 
             let res = match invoke_instance_method(ctx.vm, supplier_id, crate::vm::METHOD_GET, &[]) {
@@ -242,10 +237,9 @@ pub(super) fn optional_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
 
         ("java/util/Optional", "orElseThrow") => {
             let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if fields.get("present").copied().unwrap_or(0) != 0 {
-                    return Some(Ok(Some(fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64)));
-                }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id)
+                && fields.get("present").copied().unwrap_or(0) != 0 {
+                return Some(Ok(Some(fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64)));
             }
 
             if ctx.sig.unwrap_or("").contains("Supplier") {
@@ -300,10 +294,9 @@ pub(super) fn optional_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
         ("java/util/OptionalInt", "orElse") => {
             let this_id = ctx.this();
             let other = ctx.arg(1);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if fields.get("present").copied().unwrap_or(0) != 0 {
-                    return Some(Ok(Some(fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64)));
-                }
+            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id)
+                && fields.get("present").copied().unwrap_or(0) != 0 {
+                return Some(Ok(Some(fields.get(crate::vm::FIELD_VALUE).copied().unwrap_or(0) as u64)));
             }
 
             Some(Ok(Some(other as u64)))
@@ -338,12 +331,10 @@ pub(super) fn optional_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
         ("java/util/OptionalLong", "ifPresent") => {
             let this_id = ctx.this();
             let consumer_id = ctx.arg(1);
-            if let Some(v) = optional_long_value(ctx.vm, this_id) {
-                if consumer_id != 0 {
-                    let bits = v as u64;
-                    if let Err(e) = invoke_instance_method(ctx.vm, consumer_id, crate::vm::METHOD_ACCEPT, &[bits as u32, (bits >> 32) as u32]) {
-                        return Some(Err(e));
-                    }
+            if let Some(v) = optional_long_value(ctx.vm, this_id) && consumer_id != 0 {
+                let bits = v as u64;
+                if let Err(e) = invoke_instance_method(ctx.vm, consumer_id, crate::vm::METHOD_ACCEPT, &[bits as u32, (bits >> 32) as u32]) {
+                    return Some(Err(e));
                 }
             }
 
@@ -379,12 +370,10 @@ pub(super) fn optional_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Resul
         ("java/util/OptionalDouble", "ifPresent") => {
             let this_id = ctx.this();
             let consumer_id = ctx.arg(1);
-            if let Some(v) = optional_double_value(ctx.vm, this_id) {
-                if consumer_id != 0 {
-                    let bits = v.to_bits();
-                    if let Err(e) = invoke_instance_method(ctx.vm, consumer_id, crate::vm::METHOD_ACCEPT, &[bits as u32, (bits >> 32) as u32]) {
-                        return Some(Err(e));
-                    }
+            if let Some(v) = optional_double_value(ctx.vm, this_id) && consumer_id != 0 {
+                let bits = v.to_bits();
+                if let Err(e) = invoke_instance_method(ctx.vm, consumer_id, crate::vm::METHOD_ACCEPT, &[bits as u32, (bits >> 32) as u32]) {
+                    return Some(Err(e));
                 }
             }
 
