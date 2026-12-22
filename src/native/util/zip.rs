@@ -6,13 +6,18 @@ use crate::vm::{ArrayData, DalvikObject, NativeResource};
 
 use super::super::common::{field_u32, get_file_path, get_file_path_id, set_field, to_i8_vec};
 use super::super::call::NativeCall;
+use super::{civil_from_days, days_from_civil};
 
 const MAX_ZIP_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_ZIP_ENTRIES: usize = 1_000_000;
 
+fn insert_entry_long(fields: &mut crate::hash::InternalMap<String, u32>, low_key: &str, high_key: &str, value: u64) {
+    fields.insert(low_key.to_string(), value as u32);
+    fields.insert(high_key.to_string(), (value >> 32) as u32);
+}
+
 fn insert_entry_time(fields: &mut crate::hash::InternalMap<String, u32>, mod_time_ms: i64) {
-    fields.insert(crate::vm::FIELD_TIME_LOW.to_string(), mod_time_ms as u64 as u32);
-    fields.insert(crate::vm::FIELD_TIME_HIGH.to_string(), ((mod_time_ms as u64) >> 32) as u32);
+    insert_entry_long(fields, crate::vm::FIELD_TIME_LOW, crate::vm::FIELD_TIME_HIGH, mod_time_ms as u64);
 }
 
 fn zip_closed(ctx: &NativeCall, id: u32) -> bool {
@@ -51,16 +56,10 @@ fn set_entry_long(ctx: &mut NativeCall, id: u32, low_key: &str, high_key: &str, 
 // zone. Convert as UTC here so the value is at least the stored wall
 // time, never a fabricated zero.
 fn dos_to_epoch_millis(dt: zip::DateTime) -> i64 {
-    let (y, mo, d) = (dt.year() as i64, dt.month() as i64, dt.day() as i64);
-    let days = {
-        let y_adj = if mo <= 2 { y - 1 } else { y };
-        let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
-        let yoe = y_adj - era * 400;
-        let mp = (mo + 9) % 12;
-        let doy = (153 * mp + 2) / 5 + d - 1;
-        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-        era * 146097 + doe - 719468
-    };
+    // DOS month is 1-based, days_from_civil takes a 0-based month;
+    // normalize so a raw month outside 1..=12 keeps its old meaning.
+    let month0 = dt.month() as i32 - 1;
+    let days = days_from_civil(dt.year() as i32 + month0.div_euclid(12), month0.rem_euclid(12) as u32, dt.day() as u32);
     let secs = days * 86400 + dt.hour() as i64 * 3600 + dt.minute() as i64 * 60 + dt.second() as i64;
     secs * 1000
 }
@@ -135,17 +134,9 @@ fn zip_dos_time(millis: i64) -> zip::DateTime {
     let days = secs.div_euclid(86400);
     let tod = secs.rem_euclid(86400);
     let (hour, minute, second) = ((tod / 3600) as u8, ((tod % 3600) / 60) as u8, (tod % 60) as u8);
-    let z = days + 719468;
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
-    let year = if month <= 2 { y + 1 } else { y };
-    zip::DateTime::from_date_and_time(year.clamp(1980, 2107) as u16, month, day, hour, minute, second)
+    // civil_from_days returns a 0-based month, DOS month is 1-based.
+    let (year, month0, day) = civil_from_days(days);
+    zip::DateTime::from_date_and_time(year.clamp(1980, 2107) as u16, month0 as u8 + 1, day as u8, hour, minute, second)
         .unwrap_or_default()
 }
 
@@ -202,16 +193,57 @@ fn zip_entry_object(ctx: &mut NativeCall, name: &str, size: u64, method: i32, ti
     let mut fields = crate::hash::InternalMap::default();
     fields.insert(crate::vm::FIELD_NAME.to_string(), name_id);
     fields.insert("is_dir".to_string(), if name.ends_with('/') { 1 } else { 0 });
-    fields.insert("size_low".to_string(), size as u32);
-    fields.insert("size_high".to_string(), (size >> 32) as u32);
+    insert_entry_long(&mut fields, "size_low", "size_high", size);
     fields.insert(crate::vm::FIELD_METHOD.to_string(), method as u32);
-    fields.insert("crc_low".to_string(), crc as u32);
-    fields.insert("crc_high".to_string(), (crc >> 32) as u32);
+    insert_entry_long(&mut fields, "crc_low", "crc_high", crc);
     insert_entry_time(&mut fields, time);
     ctx.vm.heap.alloc(DalvikObject::Instance {
         class_name: crate::vm::intern_class_name("Ljava/util/zip/ZipEntry;"),
         fields: fields.into(),
     })
+}
+
+// Byte array argument at slot 1 with optional offset/length at
+// slots 2/3: setInput, deflate and inflate share the exact check
+// order (whole-array length, byte-array check, range check).
+fn zip_array_range(ctx: &NativeCall) -> Result<(u32, usize, usize), String> {
+    let arr_id = ctx.arg(1);
+    let (off, len) = if ctx.args.len() >= 4 {
+        (ctx.arg(2), ctx.arg(3))
+    } else {
+        let l = ctx.vm.heap.get(arr_id).map(|o| match o {
+            DalvikObject::Array { data, .. } => data.len() as u32,
+            _ => 0,
+        }).unwrap_or(0);
+        (0, l)
+    };
+    let total = match ctx.vm.heap.get(arr_id) {
+        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
+        _ => return Err("java.lang.NullPointerException".to_string()),
+    };
+    let (off, len) = check_zip_range(off, len, total)?;
+    Ok((arr_id, off, len))
+}
+
+fn zip_input_bytes(ctx: &NativeCall, in_arr_id: u32, in_off: usize, in_len: usize) -> Vec<u8> {
+    if in_arr_id == 0 || in_off >= in_len {
+        return Vec::new();
+    }
+    match ctx.vm.heap.get(in_arr_id) {
+        Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
+            let end = in_len.min(b.len());
+            let start = in_off.min(end);
+            b[start..end].iter().map(|&x| x as u8).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn zip_advance(ctx: &mut NativeCall, this_id: u32, in_off: usize, consumed: usize, is_stream_end: bool) {
+    set_field(ctx.vm, this_id, "in_off", (in_off + consumed) as u32);
+    if is_stream_end {
+        set_field(ctx.vm, this_id, "finished", 1);
+    }
 }
 
 pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
@@ -230,12 +262,13 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("java/util/zip/ZipOutputStream", "setMethod") => {
+        ("java/util/zip/ZipOutputStream", "setMethod") | ("java/util/zip/ZipEntry", "setMethod") => {
             let method = ctx.arg_i32(1);
             if method != 0 && method != 8 {
                 return Some(Err("java.lang.IllegalArgumentException: invalid compression method".to_string()));
             }
-            set_field(ctx.vm, ctx.this(), "zipMethod", method as u32);
+            let field = if ctx.class.ends_with("ZipEntry") { crate::vm::FIELD_METHOD } else { "zipMethod" };
+            set_field(ctx.vm, ctx.this(), field, method as u32);
             Some(Ok(None))
         }
 
@@ -248,8 +281,9 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("java/util/zip/ZipOutputStream", "setComment") => {
-            set_field(ctx.vm, ctx.this(), "zipComment", ctx.arg(1));
+        ("java/util/zip/ZipOutputStream", "setComment") | ("java/util/zip/ZipEntry", "setComment") => {
+            let field = if ctx.class.ends_with("ZipEntry") { "comment" } else { "zipComment" };
+            set_field(ctx.vm, ctx.this(), field, ctx.arg(1));
             Some(Ok(None))
         }
 
@@ -361,18 +395,12 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/util/zip/ZipOutputStream", "finish") => {
             let this_id = ctx.this();
-            match zip_finish(ctx, this_id) {
-                Ok(()) => Some(Ok(None)),
-                Err(e) => Some(Err(e)),
-            }
+            Some(zip_finish(ctx, this_id).map(|()| None))
         }
 
         ("java/util/zip/ZipOutputStream", "flush") => {
             let out_id = field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_OUT);
-            match crate::interp::invoke_instance_method_sig(ctx.vm, out_id, "flush", &[], Some("()V")) {
-                Ok(_) => Some(Ok(None)),
-                Err(e) => Some(Err(e)),
-            }
+            Some(crate::interp::invoke_instance_method_sig(ctx.vm, out_id, "flush", &[], Some("()V")).map(|_| None))
         }
 
         ("java/util/zip/ZipOutputStream", crate::vm::METHOD_CLOSE) => {
@@ -385,10 +413,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
             set_field(ctx.vm, this_id, crate::vm::FIELD_CLOSED, 1);
             let out_id = field_u32(ctx.vm, this_id, crate::vm::FIELD_OUT);
-            match crate::interp::invoke_instance_method_sig(ctx.vm, out_id, "close", &[], Some("()V")) {
-                Ok(_) => Some(Ok(None)),
-                Err(e) => Some(Err(e)),
-            }
+            Some(crate::interp::invoke_instance_method_sig(ctx.vm, out_id, "close", &[], Some("()V")).map(|_| None))
         }
 
         ("java/util/zip/ZipInputStream", "<init>") => {
@@ -553,10 +578,8 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
 
             let path_id = ctx.vm.heap.alloc_string(&path_str);
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert(crate::vm::FIELD_PATH.to_string(), path_id);
-                fields.insert(crate::vm::FIELD_CLOSED.to_string(), 0);
-            }
+            set_field(ctx.vm, this_id, crate::vm::FIELD_PATH, path_id);
+            set_field(ctx.vm, this_id, crate::vm::FIELD_CLOSED, 0);
 
             Some(Ok(None))
         }
@@ -593,17 +616,13 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 let mut f = crate::hash::InternalMap::default();
                 f.insert(crate::vm::FIELD_NAME.to_string(), name_id);
                 f.insert("is_dir".to_string(), if is_dir { 1 } else { 0 });
-                f.insert("size_low".to_string(), size as u32);
-                f.insert("size_high".to_string(), (size >> 32) as u32);
+                insert_entry_long(&mut f, "size_low", "size_high", size);
                 insert_entry_time(&mut f, mod_time_ms);
                 if let Some((time, method, crc, compressed)) = archive_meta {
-                    f.insert(crate::vm::FIELD_TIME_LOW.to_string(), time as u32);
-                    f.insert(crate::vm::FIELD_TIME_HIGH.to_string(), ((time as u64) >> 32) as u32);
+                    insert_entry_time(&mut f, time);
                     f.insert(crate::vm::FIELD_METHOD.to_string(), method as u32);
-                    f.insert("crc_low".to_string(), crc as u32);
-                    f.insert("crc_high".to_string(), (crc >> 32) as u32);
-                    f.insert("csize_low".to_string(), compressed as u32);
-                    f.insert("csize_high".to_string(), (compressed >> 32) as u32);
+                    insert_entry_long(&mut f, "crc_low", "crc_high", crc);
+                    insert_entry_long(&mut f, "csize_low", "csize_high", compressed);
                 }
 
                 if let Some(path_id) = get_file_path_id(ctx.vm, this_id) {
@@ -712,8 +731,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                     f.insert("is_dir".to_string(), if is_dir { 1 } else { 0 });
                     f.insert(crate::vm::FIELD_PATH.to_string(), path_id);
                     if let Some((_, size, mod_time_ms)) = ctx.vm.zip_entry_meta(&path_str, name) {
-                        f.insert("size_low".to_string(), size as u32);
-                        f.insert("size_high".to_string(), (size >> 32) as u32);
+                        insert_entry_long(&mut f, "size_low", "size_high", size);
                         insert_entry_time(&mut f, mod_time_ms);
                     }
 
@@ -790,13 +808,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/zip/ZipFile", "getName") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let path_id = fields.get(crate::vm::FIELD_PATH).copied().unwrap_or(0);
-                return Some(Ok(Some(path_id as u64)));
-            }
-
-            Some(Ok(Some(0)))
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_PATH) as u64)))
         }
 
         ("java/util/zip/ZipFile", crate::vm::METHOD_CLOSE) => {
@@ -835,39 +847,22 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/zip/ZipEntry", "getName") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let name_id = fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0);
-                return Some(Ok(Some(name_id as u64)));
-            }
-
-            Some(Ok(Some(0)))
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_NAME) as u64)))
         }
 
         ("java/util/zip/ZipEntry", "isDirectory") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let is_dir = fields.get("is_dir").copied().unwrap_or(0);
-                return Some(Ok(Some(is_dir as u64)));
-            }
-
-            Some(Ok(Some(0)))
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "is_dir") as u64)))
         }
 
-        ("java/util/zip/ZipEntry", "getSize") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                if let Some(&low) = fields.get("size_low") {
-                    let high = fields.get("size_high").copied().unwrap_or(0) as u64;
-                    return Some(Ok(Some((low as u64) | (high << 32))));
-                }
-            }
-
-            Some(Ok(Some(0xffffffffffffffff)))
-        }
-
-        ("java/util/zip/ZipEntry", "getTime") => {
-            Some(Ok(Some(entry_long(ctx, ctx.this(), crate::vm::FIELD_TIME_LOW, crate::vm::FIELD_TIME_HIGH))))
+        ("java/util/zip/ZipEntry", "getSize") | ("java/util/zip/ZipEntry", "getTime")
+        | ("java/util/zip/ZipEntry", "getCrc") | ("java/util/zip/ZipEntry", "getCompressedSize") => {
+            let (low, high) = match ctx.method {
+                "getSize" => ("size_low", "size_high"),
+                "getTime" => (crate::vm::FIELD_TIME_LOW, crate::vm::FIELD_TIME_HIGH),
+                "getCrc" => ("crc_low", "crc_high"),
+                _ => ("csize_low", "csize_high"),
+            };
+            Some(Ok(Some(entry_long(ctx, ctx.this(), low, high))))
         }
 
         ("java/util/zip/ZipEntry", "setTime") => {
@@ -886,82 +881,31 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/util/zip/ZipEntry", "setMethod") => {
-            let method = ctx.arg_i32(1);
-            if method != 0 && method != 8 {
-                return Some(Err("java.lang.IllegalArgumentException: invalid compression method".to_string()));
-            }
-            let this_id = ctx.this();
-            set_field(ctx.vm, this_id, crate::vm::FIELD_METHOD, method as u32);
-            Some(Ok(None))
-        }
-
-        ("java/util/zip/ZipEntry", "getCrc") => {
-            Some(Ok(Some(entry_long(ctx, ctx.this(), "crc_low", "crc_high"))))
-        }
-
-        ("java/util/zip/ZipEntry", "setCrc") => {
+        ("java/util/zip/ZipEntry", "setCrc") | ("java/util/zip/ZipEntry", "setSize")
+        | ("java/util/zip/ZipEntry", "setCompressedSize") => {
+            let (low, high, max, message) = match ctx.method {
+                "setCrc" => ("crc_low", "crc_high", 0xffff_ffffi64, "invalid entry CRC-32"),
+                "setSize" => ("size_low", "size_high", i64::MAX, "invalid entry size"),
+                _ => ("csize_low", "csize_high", i64::MAX, "invalid entry compressed size"),
+            };
             let value = ctx.arg_u64(1) as i64;
-            if value < 0 || value > 0xffff_ffff {
-                return Some(Err("java.lang.IllegalArgumentException: invalid entry CRC-32".to_string()));
+            if value < 0 || value > max {
+                return Some(Err(format!("java.lang.IllegalArgumentException: {}", message)));
             }
-            set_entry_long(ctx, ctx.this(), "crc_low", "crc_high", value as u64);
-            Some(Ok(None))
-        }
-
-        ("java/util/zip/ZipEntry", "setSize") => {
-            let value = ctx.arg_u64(1) as i64;
-            if value < 0 {
-                return Some(Err("java.lang.IllegalArgumentException: invalid entry size".to_string()));
-            }
-            set_entry_long(ctx, ctx.this(), "size_low", "size_high", value as u64);
-            Some(Ok(None))
-        }
-
-        ("java/util/zip/ZipEntry", "getCompressedSize") => {
-            Some(Ok(Some(entry_long(ctx, ctx.this(), "csize_low", "csize_high"))))
-        }
-
-        ("java/util/zip/ZipEntry", "setCompressedSize") => {
-            let value = ctx.arg_u64(1) as i64;
-            if value < 0 {
-                return Some(Err("java.lang.IllegalArgumentException: invalid entry compressed size".to_string()));
-            }
-            set_entry_long(ctx, ctx.this(), "csize_low", "csize_high", value as u64);
+            set_entry_long(ctx, ctx.this(), low, high, value as u64);
             Some(Ok(None))
         }
 
         ("java/util/zip/ZipEntry", "getComment") => {
-            let this_id = ctx.this();
-            match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    Some(Ok(Some(fields.get("comment").copied().unwrap_or(0) as u64)))
-                }
-                _ => Some(Ok(Some(0))),
-            }
-        }
-
-        ("java/util/zip/ZipEntry", "setComment") => {
-            let this_id = ctx.this();
-            let comment_id = ctx.arg(1);
-            set_field(ctx.vm, this_id, "comment", comment_id);
-            Some(Ok(None))
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "comment") as u64)))
         }
 
         ("java/util/zip/ZipEntry", "getExtra") => {
-            let this_id = ctx.this();
-            match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    Some(Ok(Some(fields.get("extra").copied().unwrap_or(0) as u64)))
-                }
-                _ => Some(Ok(Some(0))),
-            }
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "extra") as u64)))
         }
 
         ("java/util/zip/ZipEntry", "setExtra") => {
-            let this_id = ctx.this();
-            let extra_id = ctx.arg(1);
-            set_field(ctx.vm, this_id, "extra", extra_id);
+            set_field(ctx.vm, ctx.this(), "extra", ctx.arg(1));
             Some(Ok(None))
         }
 
@@ -1023,10 +967,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/zip/CRC32", "update") => {
-            let this_id = ctx.this();
-            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("native").copied().unwrap_or(0)
-            } else { 0 };
+            let native_id = field_u32(ctx.vm, ctx.this(), "native");
 
             let mut hasher = match ctx.vm.heap.get(native_id) {
                 Some(DalvikObject::Native(NativeResource::Crc32(hasher))) => hasher.clone(),
@@ -1047,10 +988,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/zip/CRC32", "getValue") => {
-            let this_id = ctx.this();
-            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("native").copied().unwrap_or(0)
-            } else { 0 };
+            let native_id = field_u32(ctx.vm, ctx.this(), "native");
 
             let val = if let Some(DalvikObject::Native(NativeResource::Crc32(hasher))) = ctx.vm.heap.get(native_id) {
                 hasher.clone().finalize() as u64
@@ -1060,10 +998,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/zip/CRC32", "reset") => {
-            let this_id = ctx.this();
-            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("native").copied().unwrap_or(0)
-            } else { 0 };
+            let native_id = field_u32(ctx.vm, ctx.this(), "native");
 
             if let Some(DalvikObject::Native(NativeResource::Crc32(hasher))) = ctx.vm.heap.get_mut(native_id) {
                 *hasher = crc32fast::Hasher::new();
@@ -1073,12 +1008,8 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/zip/Adler32", "<init>") | ("java/util/zip/Adler32", "reset") => {
-            let this_id = ctx.this();
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("a".to_string(), 1);
-                fields.insert("b".to_string(), 0);
-            }
-
+            set_field(ctx.vm, ctx.this(), "a", 1);
+            set_field(ctx.vm, ctx.this(), "b", 0);
             Some(Ok(None))
         }
 
@@ -1134,48 +1065,25 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let comp = Compress::new(compression, zlib_header);
             let native_id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Deflater(Arc::new(Mutex::new(comp)))));
 
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("native".to_string(), native_id);
-                fields.insert("finished".to_string(), 0);
-                fields.insert("finish".to_string(), 0);
-                fields.insert("in_off".to_string(), 0);
-                fields.insert("in_len".to_string(), 0);
-                fields.insert("input".to_string(), 0);
-            }
+            set_field(ctx.vm, this_id, "native", native_id);
+            set_field(ctx.vm, this_id, "finished", 0);
+            set_field(ctx.vm, this_id, "finish", 0);
+            set_field(ctx.vm, this_id, "in_off", 0);
+            set_field(ctx.vm, this_id, "in_len", 0);
+            set_field(ctx.vm, this_id, "input", 0);
 
             Some(Ok(None))
         }
 
         ("java/util/zip/Deflater", "setInput") | ("java/util/zip/Inflater", "setInput") => {
             let this_id = ctx.this();
-            let arr_id = ctx.arg(1);
-            let (off, len) = if ctx.args.len() >= 4 {
-                (ctx.arg(2), ctx.arg(3))
-            } else {
-                let l = ctx.vm.heap.get(arr_id).map(|o| match o {
-                    DalvikObject::Array { data, .. } => data.len() as u32,
-                    _ => 0,
-                }).unwrap_or(0);
-
-                (0, l)
-            };
-
-            let total = match ctx.vm.heap.get(arr_id) {
-                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
-                _ => return Some(Err("java.lang.NullPointerException".to_string())),
-            };
-
-            let (off_usize, len_usize) = match check_zip_range(off, len, total) {
-                Ok(v) => v,
+            let (arr_id, off, len) = match zip_array_range(ctx) {
+                Ok(range) => range,
                 Err(e) => return Some(Err(e)),
             };
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("input".to_string(), arr_id);
-                fields.insert("in_off".to_string(), off_usize as u32);
-                fields.insert("in_len".to_string(), (off_usize + len_usize) as u32);
-            }
-
+            set_field(ctx.vm, this_id, "input", arr_id);
+            set_field(ctx.vm, this_id, "in_off", off as u32);
+            set_field(ctx.vm, this_id, "in_len", (off + len) as u32);
             Some(Ok(None))
         }
 
@@ -1187,86 +1095,37 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         }
 
         ("java/util/zip/Deflater", "finished") | ("java/util/zip/Inflater", "finished") => {
-            let this_id = ctx.this();
-            let finished = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("finished").copied().unwrap_or(0)
-            } else { 0 };
-
-            Some(Ok(Some(finished as u64)))
+            Some(Ok(Some(field_u32(ctx.vm, ctx.this(), "finished") as u64)))
         }
 
         ("java/util/zip/Deflater", "needsInput") | ("java/util/zip/Inflater", "needsInput") => {
             let this_id = ctx.this();
-            let needs = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                let in_off = fields.get("in_off").copied().unwrap_or(0);
-                let in_len = fields.get("in_len").copied().unwrap_or(0);
-                let finished = fields.get("finished").copied().unwrap_or(0);
-
-                if in_off >= in_len && finished == 0 { 1 } else { 0 }
-            } else { 1 };
-
-            Some(Ok(Some(needs as u64)))
+            let in_off = field_u32(ctx.vm, this_id, "in_off");
+            let in_len = field_u32(ctx.vm, this_id, "in_len");
+            let finished = field_u32(ctx.vm, this_id, "finished");
+            Some(Ok(Some(if in_off >= in_len && finished == 0 { 1 } else { 0 })))
         }
 
         ("java/util/zip/Deflater", "deflate") => {
             let this_id = ctx.this();
-            let out_arr_id = ctx.arg(1);
-            let (out_off, out_len) = if ctx.args.len() >= 4 {
-                (ctx.arg(2) as usize, ctx.arg(3) as usize)
-            } else {
-                let l = ctx.vm.heap.get(out_arr_id).map(|o| match o {
-                    DalvikObject::Array { data, .. } => data.len(),
-                    _ => 0,
-                }).unwrap_or(0);
-
-                (0, l)
-            };
-
-            let out_total = match ctx.vm.heap.get(out_arr_id) {
-                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
-                _ => return Some(Err("java.lang.NullPointerException".to_string())),
-            };
-
-            let (out_off, out_len) = match check_zip_range(out_off as u32, out_len as u32, out_total) {
-                Ok(v) => v,
+            let (out_arr_id, out_off, out_len) = match zip_array_range(ctx) {
+                Ok(range) => range,
                 Err(e) => return Some(Err(e)),
             };
-
-            let (native_id, in_arr_id, in_off, in_len, finish, finished) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                (
-                    fields.get("native").copied().unwrap_or(0),
-                    fields.get("input").copied().unwrap_or(0),
-                    fields.get("in_off").copied().unwrap_or(0) as usize,
-                    fields.get("in_len").copied().unwrap_or(0) as usize,
-                    fields.get("finish").copied().unwrap_or(0) != 0,
-                    fields.get("finished").copied().unwrap_or(0) != 0,
-                )
-            } else {
-                return Some(Ok(Some(0)));
-            };
-
-            if finished {
+            let native_id = field_u32(ctx.vm, this_id, "native");
+            let in_arr_id = field_u32(ctx.vm, this_id, "input");
+            let in_off = field_u32(ctx.vm, this_id, "in_off") as usize;
+            let in_len = field_u32(ctx.vm, this_id, "in_len") as usize;
+            let finish = field_u32(ctx.vm, this_id, "finish") != 0;
+            if field_u32(ctx.vm, this_id, "finished") != 0 {
                 return Some(Ok(Some(0)));
             }
-
             let compressor_arc = if let Some(DalvikObject::Native(NativeResource::Deflater(arc))) = ctx.vm.heap.get(native_id) {
                 Arc::clone(arc)
             } else {
                 return Some(Ok(Some(0)));
             };
-
-            let input_bytes = if in_arr_id != 0 && in_off < in_len {
-                match ctx.vm.heap.get(in_arr_id) {
-                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
-                        let end = in_len.min(b.len());
-                        let start = in_off.min(end);
-                        b[start..end].iter().map(|&x| x as u8).collect::<Vec<u8>>()
-                    }
-                    _ => Vec::new(),
-                }
-            } else {
-                Vec::new()
-            };
+            let input_bytes = zip_input_bytes(ctx, in_arr_id, in_off, in_len);
 
             let flush_mode = if finish {
                 FlushCompress::Finish
@@ -1299,99 +1158,57 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let bytes_consumed = (comp.total_in() - in_before) as usize;
             let bytes_written = (comp.total_out() - out_before) as usize;
 
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("in_off".to_string(), (in_off + bytes_consumed) as u32);
-                if is_stream_end {
-                    fields.insert("finished".to_string(), 1);
-                }
-            }
+            zip_advance(ctx, this_id, in_off, bytes_consumed, is_stream_end);
 
             Some(Ok(Some(bytes_written as u64)))
         }
 
-        ("java/util/zip/Deflater", "reset") => {
+        ("java/util/zip/Deflater", "reset") | ("java/util/zip/Deflater", "end")
+        | ("java/util/zip/Inflater", "reset") | ("java/util/zip/Inflater", "end") => {
             let this_id = ctx.this();
-            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("native").copied().unwrap_or(0)
-            } else { 0 };
-
-            if let Some(DalvikObject::Native(NativeResource::Deflater(arc))) = ctx.vm.heap.get(native_id) {
-                arc.lock().unwrap().reset();
+            let native_id = field_u32(ctx.vm, this_id, "native");
+            let is_deflater = ctx.class.ends_with("Deflater");
+            if is_deflater {
+                if let Some(DalvikObject::Native(NativeResource::Deflater(arc))) = ctx.vm.heap.get(native_id) {
+                    arc.lock().unwrap().reset();
+                }
+            } else {
+                let nowrap = field_u32(ctx.vm, this_id, "nowrap") != 0;
+                if let Some(DalvikObject::Native(NativeResource::Inflater(arc))) = ctx.vm.heap.get(native_id) {
+                    arc.lock().unwrap().reset(!nowrap);
+                }
             }
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("in_off".to_string(), 0);
-                fields.insert("in_len".to_string(), 0);
-                fields.insert("finish".to_string(), 0);
-                fields.insert("finished".to_string(), 0);
+            if ctx.method == "reset" {
+                set_field(ctx.vm, this_id, "in_off", 0);
+                set_field(ctx.vm, this_id, "in_len", 0);
+                if is_deflater {
+                    set_field(ctx.vm, this_id, "finish", 0);
+                }
+                set_field(ctx.vm, this_id, "finished", 0);
             }
-
             Some(Ok(None))
         }
 
-        ("java/util/zip/Deflater", "end") => {
-            let this_id = ctx.this();
-            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("native").copied().unwrap_or(0)
-            } else { 0 };
-
-            if let Some(DalvikObject::Native(NativeResource::Deflater(arc))) = ctx.vm.heap.get(native_id) {
-                arc.lock().unwrap().reset();
-            }
-
-            Some(Ok(None))
-        }
-
-        ("java/util/zip/Deflater", "getBytesRead") => {
-            let this_id = ctx.this();
-            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("native").copied().unwrap_or(0)
-            } else { 0 };
-
-            let r = if let Some(DalvikObject::Native(NativeResource::Deflater(arc))) = ctx.vm.heap.get(native_id) {
-                arc.lock().unwrap().total_in()
-            } else { 0 };
-
-            Some(Ok(Some(r)))
-        }
-
-        ("java/util/zip/Deflater", "getBytesWritten") => {
-            let this_id = ctx.this();
-            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("native").copied().unwrap_or(0)
-            } else { 0 };
-
-            let w = if let Some(DalvikObject::Native(NativeResource::Deflater(arc))) = ctx.vm.heap.get(native_id) {
-                arc.lock().unwrap().total_out()
-            } else { 0 };
-
-            Some(Ok(Some(w)))
-        }
-
-        ("java/util/zip/Deflater", "getTotalIn") => {
-            let this_id = ctx.this();
-            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("native").copied().unwrap_or(0)
-            } else { 0 };
-
-            let r = if let Some(DalvikObject::Native(NativeResource::Deflater(arc))) = ctx.vm.heap.get(native_id) {
-                (arc.lock().unwrap().total_in() & 0xffffffff) as u32
-            } else { 0 };
-
-            Some(Ok(Some(r as u64)))
-        }
-
-        ("java/util/zip/Deflater", "getTotalOut") => {
-            let this_id = ctx.this();
-            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("native").copied().unwrap_or(0)
-            } else { 0 };
-
-            let w = if let Some(DalvikObject::Native(NativeResource::Deflater(arc))) = ctx.vm.heap.get(native_id) {
-                (arc.lock().unwrap().total_out() & 0xffffffff) as u32
-            } else { 0 };
-
-            Some(Ok(Some(w as u64)))
+        ("java/util/zip/Deflater", "getBytesRead") | ("java/util/zip/Deflater", "getBytesWritten")
+        | ("java/util/zip/Deflater", "getTotalIn") | ("java/util/zip/Deflater", "getTotalOut")
+        | ("java/util/zip/Inflater", "getBytesRead") | ("java/util/zip/Inflater", "getBytesWritten")
+        | ("java/util/zip/Inflater", "getTotalIn") | ("java/util/zip/Inflater", "getTotalOut") => {
+            let native_id = field_u32(ctx.vm, ctx.this(), "native");
+            let read = ctx.method == "getBytesRead" || ctx.method == "getTotalIn";
+            let total = match ctx.vm.heap.get(native_id) {
+                Some(DalvikObject::Native(NativeResource::Deflater(arc))) if ctx.class.ends_with("Deflater") => {
+                    let comp = arc.lock().unwrap();
+                    if read { comp.total_in() } else { comp.total_out() }
+                }
+                Some(DalvikObject::Native(NativeResource::Inflater(arc))) if ctx.class.ends_with("Inflater") => {
+                    let decomp = arc.lock().unwrap();
+                    if read { decomp.total_in() } else { decomp.total_out() }
+                }
+                _ => 0,
+            };
+            // getTotalIn/Out mask to 32 bits, getBytesRead/Written do not.
+            let total = if ctx.method.starts_with("getTotal") { total & 0xffffffff } else { total };
+            Some(Ok(Some(total)))
         }
 
         ("java/util/zip/Inflater", "<init>") => {
@@ -1401,76 +1218,35 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let decomp = Decompress::new(zlib_header);
             let native_id = ctx.vm.heap.alloc(DalvikObject::Native(NativeResource::Inflater(Arc::new(Mutex::new(decomp)))));
 
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("native".to_string(), native_id);
-                fields.insert("finished".to_string(), 0);
-                fields.insert("in_off".to_string(), 0);
-                fields.insert("in_len".to_string(), 0);
-                fields.insert("input".to_string(), 0);
-                fields.insert("nowrap".to_string(), if nowrap { 1 } else { 0 });
-            }
+            set_field(ctx.vm, this_id, "native", native_id);
+            set_field(ctx.vm, this_id, "finished", 0);
+            set_field(ctx.vm, this_id, "in_off", 0);
+            set_field(ctx.vm, this_id, "in_len", 0);
+            set_field(ctx.vm, this_id, "input", 0);
+            set_field(ctx.vm, this_id, "nowrap", if nowrap { 1 } else { 0 });
 
             Some(Ok(None))
         }
 
         ("java/util/zip/Inflater", "inflate") => {
             let this_id = ctx.this();
-            let out_arr_id = ctx.arg(1);
-            let (out_off, out_len) = if ctx.args.len() >= 4 {
-                (ctx.arg(2) as usize, ctx.arg(3) as usize)
-            } else {
-                let l = ctx.vm.heap.get(out_arr_id).map(|o| match o {
-                    DalvikObject::Array { data, .. } => data.len(),
-                    _ => 0,
-                }).unwrap_or(0);
-
-                (0, l)
-            };
-
-            let out_total = match ctx.vm.heap.get(out_arr_id) {
-                Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => b.len(),
-                _ => return Some(Err("java.lang.NullPointerException".to_string())),
-            };
-
-            let (out_off, out_len) = match check_zip_range(out_off as u32, out_len as u32, out_total) {
-                Ok(v) => v,
+            let (out_arr_id, out_off, out_len) = match zip_array_range(ctx) {
+                Ok(range) => range,
                 Err(e) => return Some(Err(e)),
             };
-
-            let (native_id, in_arr_id, in_off, in_len, finished) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                (
-                    fields.get("native").copied().unwrap_or(0),
-                    fields.get("input").copied().unwrap_or(0),
-                    fields.get("in_off").copied().unwrap_or(0) as usize,
-                    fields.get("in_len").copied().unwrap_or(0) as usize,
-                    fields.get("finished").copied().unwrap_or(0) != 0,
-                )
-            } else {
-                return Some(Ok(Some(0)));
-            };
-
-            if finished {
+            let native_id = field_u32(ctx.vm, this_id, "native");
+            let in_arr_id = field_u32(ctx.vm, this_id, "input");
+            let in_off = field_u32(ctx.vm, this_id, "in_off") as usize;
+            let in_len = field_u32(ctx.vm, this_id, "in_len") as usize;
+            if field_u32(ctx.vm, this_id, "finished") != 0 {
                 return Some(Ok(Some(0)));
             }
-
             let decompressor_arc = if let Some(DalvikObject::Native(NativeResource::Inflater(arc))) = ctx.vm.heap.get(native_id) {
                 Arc::clone(arc)
             } else {
                 return Some(Ok(Some(0)));
             };
-
-            let input_bytes = if in_arr_id != 0 && in_off < in_len {
-                match ctx.vm.heap.get(in_arr_id) {
-                    Some(DalvikObject::Array { data: ArrayData::Byte(b), .. }) => {
-                        let end = in_len.min(b.len());
-                        let start = in_off.min(end);
-                        b[start..end].iter().map(|&x| x as u8).collect::<Vec<u8>>()
-                    }
-                    _ => Vec::new(),
-                }
-            } else {
-                Vec::new()
-            };
+            let input_bytes = zip_input_bytes(ctx, in_arr_id, in_off, in_len);
 
             let mut decomp = decompressor_arc.lock().unwrap();
             let in_before = decomp.total_in();
@@ -1495,106 +1271,12 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let bytes_consumed = (decomp.total_in() - in_before) as usize;
             let bytes_written = (decomp.total_out() - out_before) as usize;
 
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("in_off".to_string(), (in_off + bytes_consumed) as u32);
-                if is_stream_end {
-                    fields.insert("finished".to_string(), 1);
-                }
-            }
+            zip_advance(ctx, this_id, in_off, bytes_consumed, is_stream_end);
 
             Some(Ok(Some(bytes_written as u64)))
-        }
-
-        ("java/util/zip/Inflater", "reset") => {
-            let this_id = ctx.this();
-            let (native_id, nowrap) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                (
-                    fields.get("native").copied().unwrap_or(0),
-                    fields.get("nowrap").copied().unwrap_or(0) != 0,
-                )
-            } else { (0, false) };
-
-            if let Some(DalvikObject::Native(NativeResource::Inflater(arc))) = ctx.vm.heap.get(native_id) {
-                arc.lock().unwrap().reset(!nowrap);
-            }
-
-            if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
-                fields.insert("in_off".to_string(), 0);
-                fields.insert("in_len".to_string(), 0);
-                fields.insert("finished".to_string(), 0);
-            }
-
-            Some(Ok(None))
-        }
-
-        ("java/util/zip/Inflater", "end") => {
-            let this_id = ctx.this();
-            let (native_id, nowrap) = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                (
-                    fields.get("native").copied().unwrap_or(0),
-                    fields.get("nowrap").copied().unwrap_or(0) != 0,
-                )
-            } else { (0, false) };
-
-            if let Some(DalvikObject::Native(NativeResource::Inflater(arc))) = ctx.vm.heap.get(native_id) {
-                arc.lock().unwrap().reset(!nowrap);
-            }
-
-            Some(Ok(None))
-        }
-
-        ("java/util/zip/Inflater", "getBytesRead") => {
-            let this_id = ctx.this();
-            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("native").copied().unwrap_or(0)
-            } else { 0 };
-
-            let r = if let Some(DalvikObject::Native(NativeResource::Inflater(arc))) = ctx.vm.heap.get(native_id) {
-                arc.lock().unwrap().total_in()
-            } else { 0 };
-
-            Some(Ok(Some(r)))
-        }
-
-        ("java/util/zip/Inflater", "getBytesWritten") => {
-            let this_id = ctx.this();
-            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("native").copied().unwrap_or(0)
-            } else { 0 };
-
-            let w = if let Some(DalvikObject::Native(NativeResource::Inflater(arc))) = ctx.vm.heap.get(native_id) {
-                arc.lock().unwrap().total_out()
-            } else { 0 };
-
-            Some(Ok(Some(w)))
-        }
-
-        ("java/util/zip/Inflater", "getTotalIn") => {
-            let this_id = ctx.this();
-            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("native").copied().unwrap_or(0)
-            } else { 0 };
-
-            let r = if let Some(DalvikObject::Native(NativeResource::Inflater(arc))) = ctx.vm.heap.get(native_id) {
-                (arc.lock().unwrap().total_in() & 0xffffffff) as u32
-            } else { 0 };
-
-            Some(Ok(Some(r as u64)))
-        }
-
-        ("java/util/zip/Inflater", "getTotalOut") => {
-            let this_id = ctx.this();
-            let native_id = if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get(this_id) {
-                fields.get("native").copied().unwrap_or(0)
-            } else { 0 };
-
-            let w = if let Some(DalvikObject::Native(NativeResource::Inflater(arc))) = ctx.vm.heap.get(native_id) {
-                (arc.lock().unwrap().total_out() & 0xffffffff) as u32
-            } else { 0 };
-
-            Some(Ok(Some(w as u64)))
         }
 
         _ => None,
     }
 }
+

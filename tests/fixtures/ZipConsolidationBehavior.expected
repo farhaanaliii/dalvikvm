@@ -1,0 +1,74 @@
+defaults size=-1 time=-1 crc=-1 csize=-1 method=-1 comment=null extra=null dir=false name=dir/file.txt str=dir/file.txt
+set size=0 csize=123456789012 crc=4294967295 time=1700000000000 method=0 comment=hi extra=[1, 2, 3]
+copy name=dir/file.txt size=0 crc=4294967295 comment=hi sameNameObj=true
+setCrcNeg java.lang.IllegalArgumentException
+setCrcBig java.lang.IllegalArgumentException
+setSizeNeg java.lang.IllegalArgumentException: invalid entry size
+setMethodBad java.lang.IllegalArgumentException: invalid compression method
+entryNull java.lang.NullPointerException
+commentNull=null extraNull=null
+subentry name=sub:x.txt size=5 base=sub:x.txt
+crc init=0
+crc val=1740299608
+crc resetEmpty=0
+adler init=1
+adler val=428344426
+adler resetHello=103547413
+crc interleave 3251335684 1954722916
+crcUpdateRange IndexOutOfBounds family
+crcUpdateNegOff IndexOutOfBounds family
+def nowrap=false needs=false fin=false read=0 written=0 tin=0 tout=0
+def partial n=2 read=1000 written=2 tin=1000 tout=2 needs=true fin=false
+def done writtenEqComp=true read=1000 tin=1000 toutEqWritten=true fin=true
+inf partial m=100 read=13 written=100 tin=13 tout=100 needs=false fin=false
+inf done eq=true readEqComp=true written=1000 tinEqRead=true tout=1000 fin=true
+def nowrap=true needs=false fin=false read=0 written=0 tin=0 tout=0
+def partial n=0 read=1000 written=0 tin=1000 tout=0 needs=true fin=false
+def done writtenEqComp=true read=1000 tin=1000 toutEqWritten=true fin=true
+inf partial m=100 read=11 written=100 tin=11 tout=100 needs=false fin=false
+inf done eq=true readEqComp=true written=1000 tinEqRead=true tout=1000 fin=true
+resetBefore n>0=true read=17 fin=true
+resetAfter read=0 written=0 tin=0 tout=0 fin=false needs=true
+resetReuse nowrap=world fin=true
+infReset read=0 written=0 fin=false needs=true
+infResetReuse=world
+mutateAfterSetInput=Hello
+subdeflater n>0=true read=3
+syncFlush n>0=true read=11 written=15 fin=false
+syncFlushRound=hello hello fin=true
+defSetInputNull java.lang.NullPointerException
+defSetInputRange IndexOutOfBounds family
+defSetInputNeg IndexOutOfBounds family
+infSetInputNull java.lang.NullPointerException
+deflateNullOut java.lang.NullPointerException
+deflateBadRange IndexOutOfBounds family
+inflateNullOut java.lang.NullPointerException
+inflateBadRange IndexOutOfBounds family
+dos in=315532800000 out=315532800000 method=8
+dos in=1709166896000 out=1709166896000 method=8
+dos in=1700000001000 out=1700000000000 method=8
+dos in=4102444800000 out=4102444800000 method=8
+dos in=951782400000 out=951782400000 method=8
+dos in=1735689600000 out=1735689600000 method=8
+dos in=1735689599000 out=1735689598000 method=8
+zosNull java.lang.NullPointerException
+zisNull java.lang.NullPointerException
+putNull java.lang.NullPointerException
+zosSetMethodBad java.lang.IllegalArgumentException: invalid compression method
+zosSetLevelBad java.lang.IllegalArgumentException: invalid compression level
+zosSetLevelNeg java.lang.IllegalArgumentException: invalid compression level
+storedMissing java.util.zip.ZipException
+zi entry=a.txt read1=101
+zi readRest=2 ll readEof=-1
+zi next=null
+ziNextAfterClose java.io.IOException: Stream closed
+zipfile size=2 nameEnds=true
+enum a.txt size=3 time=1700000000000 dir=false
+enum dir/b.txt size=4 time=1709166896000 dir=false
+getEntry name=a.txt sameObj=true size=3 time=1700000000000
+getEntryMissing=null
+zfStream=AAA
+zfClosedGetEntry java.lang.IllegalStateException: zip file closed
+zfClosedSize java.lang.IllegalStateException: zip file closed
+zfClosedEntries java.lang.IllegalStateException: zip file closed
+zfClosedNameEnds=true

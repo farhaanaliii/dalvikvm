@@ -164,6 +164,11 @@ fn regex_matcher_consolidation_behavior() {
 }
 
 #[test]
+fn zip_consolidation_behavior() {
+    check("ZipConsolidationBehavior");
+}
+
+#[test]
 fn concurrent_behavior() {
     check("ConcurrentBehavior");
 }
