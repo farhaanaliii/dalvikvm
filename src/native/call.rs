@@ -101,13 +101,6 @@ impl<'a, 'b> NativeCall<'a, 'b> {
     }
 
     #[inline(always)]
-    pub fn set_receiver_exact(&mut self, exact: bool) {
-        if exact {
-            self.state |= 1 << 32;
-        }
-    }
-
-    #[inline(always)]
     pub fn set_view_target(&mut self, target: u32) {
         self.state = (self.state & !0xffff_ffff) | target as u64;
     }
