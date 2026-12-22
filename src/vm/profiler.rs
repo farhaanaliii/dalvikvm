@@ -1,5 +1,5 @@
 use super::*;
-thread_local! { pub static DIAG_COUNTERS: [std::cell::Cell<u64>; 20] = [const { std::cell::Cell::new(0) }; 20]; }
+thread_local! { pub static DIAG_COUNTERS: [std::cell::Cell<u64>; 20] = const { [const { std::cell::Cell::new(0) }; 20] }; }
 pub const DIAG_OBJECTS_EQUAL: usize = 0;
 pub const DIAG_OBJECT_HASH: usize = 1;
 pub const DIAG_KEY_HASH: usize = 2;
