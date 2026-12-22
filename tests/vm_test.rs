@@ -594,3 +594,75 @@ fn vm_error_fault_report_attaches_once_and_displays_once() {
     assert!(!shown.contains("second report"));
     assert_eq!(err.message(), "java.lang.RuntimeException: --- dalvikvm fault report ---");
 }
+
+// Hostile zip central directories: truncated zip64 extra fields and
+// overflowing offsets must return None, never panic.
+fn hostile_zip(extra: &[u8], size: u32, comp: u32, local_off: u32) -> Vec<u8> {
+    let name = b"a.txt";
+    let mut cd = Vec::new();
+    cd.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+    cd.extend_from_slice(&45u16.to_le_bytes());
+    cd.extend_from_slice(&45u16.to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&0u32.to_le_bytes());
+    cd.extend_from_slice(&0u32.to_le_bytes());
+    cd.extend_from_slice(&comp.to_le_bytes());
+    cd.extend_from_slice(&size.to_le_bytes());
+    cd.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    cd.extend_from_slice(&(extra.len() as u16).to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&0u16.to_le_bytes());
+    cd.extend_from_slice(&0u32.to_le_bytes());
+    cd.extend_from_slice(&local_off.to_le_bytes());
+    cd.extend_from_slice(name);
+    cd.extend_from_slice(extra);
+    let mut out = cd.clone();
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&(cd.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[test]
+fn zip64_truncated_extra_is_none_not_panic() {
+    // Zip64 extra tag with no payload while size/comp/local are sentinels.
+    let mut extra = Vec::new();
+    extra.extend_from_slice(&1u16.to_le_bytes());
+    extra.extend_from_slice(&0u16.to_le_bytes());
+    let bytes = hostile_zip(&extra, u32::MAX, u32::MAX, u32::MAX);
+    assert!(dalvikvm::vm::parse_zip_dir(&bytes).is_none());
+
+    // Extra field length running past the central directory entry.
+    let mut extra = Vec::new();
+    extra.extend_from_slice(&1u16.to_le_bytes());
+    extra.extend_from_slice(&0xffffu16.to_le_bytes());
+    let bytes = hostile_zip(&extra, u32::MAX, u32::MAX, u32::MAX);
+    assert!(dalvikvm::vm::parse_zip_dir(&bytes).is_none());
+}
+
+#[test]
+fn zip64_huge_local_offset_entry_read_is_none_not_panic() {
+    let mut extra = Vec::new();
+    extra.extend_from_slice(&1u16.to_le_bytes());
+    extra.extend_from_slice(&24u16.to_le_bytes());
+    extra.extend_from_slice(&10u64.to_le_bytes());
+    extra.extend_from_slice(&10u64.to_le_bytes());
+    extra.extend_from_slice(&0xffff_ffff_ffff_fff0u64.to_le_bytes());
+    let bytes = hostile_zip(&extra, u32::MAX, u32::MAX, u32::MAX);
+    let dir = dalvikvm::vm::parse_zip_dir(&bytes).expect("directory parses");
+    assert_eq!(dir.order().len(), 1);
+
+    let path = std::env::temp_dir().join(format!("hostile2-zip-{}", std::process::id()));
+    std::fs::write(&path, &bytes).expect("write hostile zip");
+    let mut vm = Vm::new();
+    let result = vm.read_zip_entry(path.to_str().expect("utf8 path"), "a.txt");
+    let _ = std::fs::remove_file(&path);
+    assert!(result.is_none());
+}

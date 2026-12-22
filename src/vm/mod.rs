@@ -1445,6 +1445,7 @@ pub const WEAK_REF_FLAG: u8 = 8;
 pub const SOFT_REF_FLAG: u8 = 16;
 pub const MAX_ZIP_CACHE_ENTRIES: usize = 32;
 pub const MAX_ZIP_CACHE_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_ZIP_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
 
 // Sizes model a Java heap, not the Rust representation: an object
 // header plus one word per field, a backing array header plus one
@@ -4871,17 +4872,21 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
         let dir = self.get_zip_dir(path)?;
         let meta = dir.entries.get(name)?;
         let (method, comp_size, size, local_offset) = (meta.method, meta.comp_size, meta.size, meta.local_offset);
+        if size > MAX_ZIP_ENTRY_BYTES || comp_size > MAX_ZIP_ENTRY_BYTES {
+            return None;
+        }
+
         let bytes = self.get_zip_bytes(path)?;
         let b = bytes.as_ref();
-        let lo = local_offset as usize;
-        if lo + 30 > b.len() || b[lo..lo + 4] != [0x50, 0x4b, 0x03, 0x04] {
+        let lo = usize::try_from(local_offset).ok()?;
+        if lo.checked_add(30).is_none_or(|end| end > b.len()) || b[lo..lo + 4] != [0x50, 0x4b, 0x03, 0x04] {
             return None;
         }
 
         let name_len = u16::from_le_bytes([b[lo + 26], b[lo + 27]]) as usize;
         let extra_len = u16::from_le_bytes([b[lo + 28], b[lo + 29]]) as usize;
-        let start = lo + 30 + name_len + extra_len;
-        let end = start.checked_add(comp_size as usize)?;
+        let start = lo.checked_add(30)?.checked_add(name_len)?.checked_add(extra_len)?;
+        let end = start.checked_add(usize::try_from(comp_size).ok()?)?;
         if end > b.len() {
             return None;
         }
@@ -4893,7 +4898,7 @@ crate::interp::invoke_instance_method(self, a, METHOD_COMPARE_TO, &[b]).map(|v| 
                 let mut out = Vec::with_capacity((size as usize).min(MAX_ZIP_CACHE_BYTES));
                 let dec = flate2::read::DeflateDecoder::new(comp);
                 use std::io::Read;
-                dec.take(size.saturating_add(1)).read_to_end(&mut out).ok()?;
+                dec.take(size.min(MAX_ZIP_ENTRY_BYTES) + 1).read_to_end(&mut out).ok()?;
 
                 if out.len() as u64 == size { Some(out) } else { None }
             }

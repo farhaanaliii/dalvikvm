@@ -8,7 +8,7 @@ use super::super::common::{field_u32, file_not_found, get_file_path, get_file_pa
 use super::super::call::NativeCall;
 use super::{civil_from_days, days_from_civil};
 
-const MAX_ZIP_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_ZIP_ENTRY_BYTES: u64 = crate::vm::MAX_ZIP_ENTRY_BYTES;
 const MAX_ZIP_ENTRIES: usize = 1_000_000;
 
 fn insert_entry_long(fields: &mut crate::hash::InternalMap<String, u32>, low_key: &str, high_key: &str, value: u64) {
@@ -425,7 +425,12 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             let mut bytes = Vec::new();
             loop {
                 match crate::native::io::read_stream_byte(ctx.vm, in_id) {
-                    Ok(Some(b)) if b >= 0 => bytes.push(b as u8),
+                    Ok(Some(b)) if b >= 0 => {
+                        bytes.push(b as u8);
+                        if bytes.len() as u64 > MAX_ZIP_ENTRY_BYTES {
+                            return Some(Err("java.lang.OutOfMemoryError: zip stream too large".to_string()));
+                        }
+                    }
                     Ok(_) => break,
                     Err(e) => return Some(Err(e)),
                 }
@@ -437,6 +442,11 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                     Ok(archive) => archive,
                     Err(e) => return Some(Err(format!("java.util.zip.ZipException: {}", e))),
                 };
+                if archive.len() > MAX_ZIP_ENTRIES {
+                    return Some(Err("java.util.zip.ZipException: too many entries".to_string()));
+                }
+
+                let mut total_expanded: u64 = 0;
                 for index in 0..archive.len() {
                     use std::io::Read;
                     let mut file = match archive.by_index(index) {
@@ -444,8 +454,13 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                         Err(e) => return Some(Err(format!("java.util.zip.ZipException: {}", e))),
                     };
                     let mut data = Vec::new();
-                    if let Err(e) = file.read_to_end(&mut data) {
+                    if let Err(e) = file.by_ref().take(MAX_ZIP_ENTRY_BYTES + 1).read_to_end(&mut data) {
                         return Some(Err(format!("java.io.IOException: {}", e)));
+                    }
+
+                    total_expanded = total_expanded.saturating_add(data.len() as u64);
+                    if data.len() as u64 > MAX_ZIP_ENTRY_BYTES || total_expanded > MAX_ZIP_ENTRY_BYTES {
+                        return Some(Err("java.lang.OutOfMemoryError: zip entry too large".to_string()));
                     }
                     let method = match file.compression() {
                         zip::CompressionMethod::Stored => 0,

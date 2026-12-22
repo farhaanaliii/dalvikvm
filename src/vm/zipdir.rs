@@ -71,7 +71,10 @@ pub fn parse_zip_dir(bytes: &[u8]) -> Option<ZipDir> {
 
     let rd16 = |b: &[u8], o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
     let rd32 = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
-    let rd64 = |b: &[u8], o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+    let rd64 = |b: &[u8], o: usize| -> Option<u64> {
+        let end = o.checked_add(8)?;
+        Some(u64::from_le_bytes(b.get(o..end)?.try_into().unwrap()))
+    };
     let tail_start = len.saturating_sub(65557);
     let mut eocd = None;
     let mut i = len - 22;
@@ -101,19 +104,19 @@ pub fn parse_zip_dir(bytes: &[u8]) -> Option<ZipDir> {
             return None;
         }
 
-        let z64 = rd64(bytes, loc + 8) as usize;
-        if z64 + 56 > len || bytes[z64..z64 + 4] != [0x50, 0x4b, 0x06, 0x06] {
+        let z64 = usize::try_from(rd64(bytes, loc + 8)?).ok()?;
+        if z64.checked_add(56).is_none_or(|end| end > len) || bytes[z64..z64 + 4] != [0x50, 0x4b, 0x06, 0x06] {
             return None;
         }
 
-        total = rd64(bytes, z64 + 32);
-        cd_offset = rd64(bytes, z64 + 48);
+        total = rd64(bytes, z64 + 32)?;
+        cd_offset = rd64(bytes, z64 + 48)?;
     }
 
     let mut dir = ZipDir::default();
-    let mut p = cd_offset as usize;
+    let mut p = usize::try_from(cd_offset).ok()?;
     for _ in 0..total {
-        if p + 46 > len || bytes[p..p + 4] != [0x50, 0x4b, 0x01, 0x02] {
+        if p.checked_add(46).is_none_or(|end| end > len) || bytes[p..p + 4] != [0x50, 0x4b, 0x01, 0x02] {
             return None;
         }
 
@@ -131,7 +134,8 @@ pub fn parse_zip_dir(bytes: &[u8]) -> Option<ZipDir> {
         let comment_len = rd16(bytes, p + 32) as usize;
         let mut local_offset = rd32(bytes, p + 42) as u64;
         let name_start = p + 46;
-        if name_start + name_len + extra_len + comment_len > len {
+        let entry_end = name_start.checked_add(name_len)?.checked_add(extra_len)?.checked_add(comment_len)?;
+        if entry_end > len {
             return None;
         }
 
@@ -145,24 +149,38 @@ pub fn parse_zip_dir(bytes: &[u8]) -> Option<ZipDir> {
             while q + 4 <= extra_end {
                 let tag = rd16(bytes, q);
                 let sz = rd16(bytes, q + 2) as usize;
+                let field_end = q + 4 + sz;
+                if field_end > extra_end {
+                    return None;
+                }
+
                 if tag == 0x0001 {
                     let mut r = q + 4;
                     if size == 0xFFFF_FFFF {
-                        size = rd64(bytes, r);
+                        if r + 8 > field_end {
+                            return None;
+                        }
+                        size = rd64(bytes, r)?;
                         r += 8;
                     }
                     if comp_size == 0xFFFF_FFFF {
-                        comp_size = rd64(bytes, r);
+                        if r + 8 > field_end {
+                            return None;
+                        }
+                        comp_size = rd64(bytes, r)?;
                         r += 8;
                     }
                     if local_offset == 0xFFFF_FFFF {
-                        local_offset = rd64(bytes, r);
+                        if r + 8 > field_end {
+                            return None;
+                        }
+                        local_offset = rd64(bytes, r)?;
                     }
                     ok = true;
                     break;
                 }
 
-                q += 4 + sz;
+                q = field_end;
             }
 
             if !ok {
@@ -172,7 +190,7 @@ pub fn parse_zip_dir(bytes: &[u8]) -> Option<ZipDir> {
 
         dir.order.push(name.clone());
         dir.entries.insert(name, ZipEntryMeta { local_offset, method, comp_size, size, mod_time_ms });
-        p = name_start + name_len + extra_len + comment_len;
+        p = entry_end;
     }
 
     Some(dir)

@@ -863,7 +863,9 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                         if let Ok(mut zf) = archive.by_name(&clean_res) {
                             use std::io::Read;
                             let mut buf = Vec::new();
-                            if zf.read_to_end(&mut buf).is_ok() {
+                            if zf.by_ref().take(crate::vm::MAX_ZIP_ENTRY_BYTES + 1).read_to_end(&mut buf).is_ok()
+                                && buf.len() as u64 <= crate::vm::MAX_ZIP_ENTRY_BYTES
+                            {
                                 found_bytes = Some(buf);
                                 break;
                             }
@@ -875,7 +877,9 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                             if let Ok(mut zf) = archive.by_name(&clean_res) {
                                 use std::io::Read;
                                 let mut buf = Vec::new();
-                                if zf.read_to_end(&mut buf).is_ok() {
+                                if zf.by_ref().take(crate::vm::MAX_ZIP_ENTRY_BYTES + 1).read_to_end(&mut buf).is_ok()
+                                    && buf.len() as u64 <= crate::vm::MAX_ZIP_ENTRY_BYTES
+                                {
                                     found_bytes = Some(buf);
                                     break;
                                 }
