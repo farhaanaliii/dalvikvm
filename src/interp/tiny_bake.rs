@@ -113,7 +113,7 @@ pub(super) fn bake_tiny_plan(vm: &mut Vm, dex: &DexFile, code: &CodeItem, pre: &
     }
 
     let supported = pre.insns.iter().all(|insn| tiny_opcode_supported(insn.opcode));
-    let branches_ok = pre.insns.iter().enumerate().all(|(_i, insn)| {
+    let branches_ok = pre.insns.iter().all(|insn| {
         if matches!(insn.opcode, Opcode::IgetIfEqz | Opcode::IgetIfNez | Opcode::SgetIfEqz | Opcode::SgetIfNez) {
             return (insn.literal as usize) < pre.insns.len();
         }
