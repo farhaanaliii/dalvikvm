@@ -1168,12 +1168,20 @@ impl Parser {
             if let Some(value) = &default.value
                 && seen_attributes.insert(default.qname.clone())
             {
+                // Default attributes are expansion like entities: a small
+                // DTD can stamp the same defaults onto every element, so
+                // charge the materialized name and value against the
+                // expanded size limit before cloning them.
+                self.expanded_chars = self.expanded_chars.saturating_add(default.qname.len() + value.len());
+                if self.expanded_chars > MAX_EXPANDED_CHARS {
+                    return Err(self.error("attribute default expansion size limit exceeded"));
+                }
+
                 applicable_defaults.push((default.qname.clone(), value.clone()));
             }
         }
 
         for (name, value) in applicable_defaults {
-            seen_attributes.insert(name.clone());
             raw_attributes.push((name, value, tag_line, tag_column, false));
         }
 
@@ -1667,6 +1675,23 @@ mod tests {
         let events = parse_xml_text(&xml, ns_options()).expect("attlist defaults parse");
         let defaulted = events.iter().filter(|e| matches!(e, XmlEvent::StartElement { qname, attributes, .. } if qname == "e" && attributes.len() == 200)).count();
         assert_eq!(defaulted, 200);
+    }
+
+    #[test]
+    fn attlist_default_expansion_is_bounded() {
+        // 5000 defaults over 5000 elements is 25M materialized default
+        // attributes from a 178 KB document; it must error cleanly.
+        let mut xml = String::from("<!DOCTYPE r [");
+        for i in 0..5000 {
+            xml.push_str(&format!("<!ATTLIST e a{i} CDATA 'v{i}'>"));
+        }
+        xml.push_str("]><r>");
+        for _ in 0..5000 {
+            xml.push_str("<e/>");
+        }
+        xml.push_str("</r>");
+        let err = parse_xml_text(&xml, ns_options()).expect_err("default expansion must be bounded");
+        assert!(err.message.contains("attribute default expansion"), "unexpected error: {}", err.message);
     }
 
     #[test]
