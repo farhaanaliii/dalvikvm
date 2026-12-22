@@ -32,6 +32,7 @@ pub struct BakedPre(pub(crate) *const crate::opcode::PredecodedCode);
 // alongside it in every target that carries one. The pointee is immutable
 // except for atomic cache cells, and execution is serialized by the GIL.
 unsafe impl Send for BakedPre {}
+// SAFETY: same invariant as Send above; shared access only reads immutable data and atomic cache cells.
 unsafe impl Sync for BakedPre {}
 
 #[derive(Clone, Copy)]

@@ -121,6 +121,7 @@ impl Vm {
         if self.profiling {
             eprintln!("budget abort stack (top last):");
             for frame in self.call_stack.iter().rev().take(25) {
+                // SAFETY: info points to a FrameInfo owned by the executing method activation, which outlives this call-stack frame.
                 let info = unsafe { &*frame.info };
                 eprintln!("  {}.{} pc={}", info.class_name(), info.method_name(), frame.pc);
             }

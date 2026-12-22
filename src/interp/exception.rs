@@ -370,6 +370,7 @@ pub(crate) fn is_type_compatible(vm: &Vm, actual: &str, target: &str) -> bool {
             if bytes.len() >= 8 {
                 // SAFETY: len >= 8, so the head word and the tail word ending at len are both inside the slice.
                 let head = unsafe { u64::from_le(bytes.as_ptr().cast::<u64>().read_unaligned()) };
+                // SAFETY: len >= 8, so the tail word ending at len is inside the slice.
                 let tail = unsafe { u64::from_le(bytes.as_ptr().add(bytes.len() - 8).cast::<u64>().read_unaligned()) };
                 return (head ^ tail.rotate_left(23)) ^ (bytes.len() as u64).wrapping_mul(0x9e3779b97f4a7c15);
             }

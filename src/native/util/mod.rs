@@ -1015,7 +1015,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
         other => (other, false),
     };
 
-    // The grouped arms match on the canonical collection class, so
+    // SAFETY: the grouped arms match on the canonical collection class, so
     // swap in a local identity carrying it. The local lives until
     // invoke returns and every arm runs inside that scope.
     let mut identity = *ctx.identity;
