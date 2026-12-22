@@ -1786,6 +1786,8 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
         ("java/lang/Enum", crate::vm::METHOD_COMPARE_TO) | ("javax/lang/model/SourceVersion", crate::vm::METHOD_COMPARE_TO) => Some(enum_compare_to(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
 
+        ("java/lang/Enum", "getDeclaringClass") => Some(enum_declaring_class(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
+
         ("java/lang/Enum", crate::vm::METHOD_VALUE_OF) => {
             let class_id = ctx.arg(0);
             let name_id = ctx.arg(1);
@@ -1810,7 +1812,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
                 }
             }
 
-            let pretty = clean_class_name(&class_desc).replace('/', ".");
+            let pretty = clean_class_name(&class_desc).replace('/', ".").replace('$', ".");
             Some(Err(format!("java.lang.IllegalArgumentException: No enum constant {}.{}", pretty, name_str)))
         }
 
@@ -3145,4 +3147,33 @@ pub(crate) fn enum_ordinal<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::nat
 
     Ok(Some(ord as u64))
 
+}
+
+pub(crate) fn enum_declaring_class<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+    let this_id = args.first().copied().unwrap_or(0);
+    if this_id == 0 {
+        return Err("java.lang.NullPointerException".to_string());
+    }
+
+    // JDK rule: the enum class itself, unless the constant has a
+    // constant-specific body, whose anonymous subclass superclass is
+    // the enum class.
+    let class_name = match vm.heap.get(this_id) {
+        Some(DalvikObject::Instance { class_name, .. }) => clean_class_name(class_name).to_string(),
+        _ => return Err("java.lang.IllegalArgumentException".to_string()),
+    };
+
+    let desc = format!("L{};", class_name);
+    let superclass = vm.dex_files.iter().find_map(|dex| {
+        let def = dex.find_class(&desc)?;
+        dex.get_type_name(def.superclass_idx).map(|name| clean_class_name(name).to_string())
+    }).or_else(|| crate::native::common::native_parents(&class_name).first().map(|parent| parent.to_string()));
+
+    let declaring = match superclass.as_deref() {
+        Some("java/lang/Enum") | None => class_name,
+        Some(parent) => parent.to_string(),
+    };
+
+    let id = vm.get_or_create_class_object(crate::vm::intern_class_name(&format!("L{};", declaring)));
+    Ok(Some(id as u64))
 }

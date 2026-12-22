@@ -55,6 +55,7 @@ pub fn registered_body(clean_class: &str, method_name: &str, sig: Option<&str>, 
 
         ("java/lang/Enum", crate::vm::METHOD_COMPARE_TO) if sig == Some("(Ljava/lang/Enum;)I") => Some((false, super::lang::enum_compare_to)),
         ("java/lang/Enum", "ordinal") if sig == Some("()I") => Some((false, super::lang::enum_ordinal)),
+        ("java/lang/Enum", "getDeclaringClass") if sig == Some("()Ljava/lang/Class;") => Some((false, super::lang::enum_declaring_class)),
         ("java/lang/Enum", "name") | ("java/lang/Enum", crate::vm::METHOD_TO_STRING) if sig == Some("()Ljava/lang/String;") => Some((false, super::lang::enum_name)),
 
         ("java/lang/Math", "min") if sig == Some("(II)I") => Some((true, super::lang::math_min_int)),

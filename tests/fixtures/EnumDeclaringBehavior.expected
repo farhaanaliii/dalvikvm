@@ -1,0 +1,6 @@
+redDecl=EnumDeclaringBehavior$Color
+greenDecl=EnumDeclaringBehavior$Color
+greenClass=EnumDeclaringBehavior$Color$1
+same=true
+bad=No enum constant EnumDeclaringBehavior.Color.PURPLE
+bad2=No enum constant EnumDeclaringBehavior.Color.PURPLE

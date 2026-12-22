@@ -607,3 +607,8 @@ fn throwable_message_behavior() {
 fn arrays_range_behavior() {
     check("ArraysRangeBehavior");
 }
+
+#[test]
+fn enum_declaring_behavior() {
+    check("EnumDeclaringBehavior");
+}
