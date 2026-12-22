@@ -6,12 +6,12 @@
 
 use crate::interp::{invoke_instance_method_sig, is_instance_of};
 use crate::native::call::NativeCall;
-use crate::native::common::{field_u32, get_file_path, set_field, string_arg};
-use crate::vm::{intern_class_name, ArrayData, DalvikObject, InstanceFields, Vm};
+use crate::native::common::{field_u32, get_file_path, set_field};
+use crate::vm::{intern_class_name, ArrayData, DalvikObject, Vm};
 
 use super::dom::{build_document, class_of, new_document, set_string_field, string_field};
 use super::parser::{decode_with_encoding, parse_xml_bytes_partial, parse_xml_text, parse_xml_text_partial, ParseOptions, XmlAttribute, XmlError, XmlEvent};
-use super::{preset_exception, DomBuildOptions};
+use super::{alloc, arg, arg_string, preset_exception, ret_bool, ret_id, ret_int, ret_string, DomBuildOptions, NativeResult};
 
 const F_PUBLIC: &str = "xmlPublicId";
 const F_SYSTEM: &str = "xmlSystemId";
@@ -37,46 +37,6 @@ const F_DECL_HANDLER: &str = "xmlDeclHandler";
 const F_PARENT_READER: &str = "xmlParentReader";
 const F_READER: &str = "xmlReader";
 const F_ATTR_COUNT: &str = "xmlAttrCount";
-
-type NativeResult = Option<Result<Option<u64>, String>>;
-
-fn ret_id(id: u32) -> NativeResult {
-    Some(Ok(Some(id as u64)))
-}
-
-fn ret_bool(value: bool) -> NativeResult {
-    Some(Ok(Some(u64::from(value))))
-}
-
-fn ret_int(value: i32) -> NativeResult {
-    Some(Ok(Some(value as u32 as u64)))
-}
-
-fn ret_string(vm: &mut Vm, value: Option<String>) -> NativeResult {
-    match value {
-        Some(text) => {
-            let id = vm.heap.alloc_string(&text);
-            Some(Ok(Some(id as u64)))
-        }
-        None => Some(Ok(Some(0))),
-    }
-}
-
-fn arg(args: &[u32], index: usize) -> u32 {
-    args.get(index).copied().unwrap_or(0)
-}
-
-fn arg_string(vm: &Vm, args: &[u32], index: usize) -> Option<String> {
-    if arg(args, index) == 0 {
-        None
-    } else {
-        Some(string_arg(vm, arg(args, index)))
-    }
-}
-
-fn alloc(vm: &mut Vm, class: &str) -> u32 {
-    vm.alloc_instance(&format!("L{};", class), InstanceFields::default())
-}
 
 pub(crate) fn sax_parse_exception(vm: &mut Vm, error: &XmlError, public_id: Option<&str>, system_id: Option<&str>) -> String {
     let public = public_id.map(|s| vm.heap.alloc_string(s)).unwrap_or(0);

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use crate::interp::invoke_instance_method_sig;
 use crate::native::call::NativeCall;
 use crate::native::common::{field_u32, get_file_path, set_field, string_arg};
-use crate::vm::{intern_class_name, ArrayData, DalvikObject, InstanceFields, Vm};
+use crate::vm::{intern_class_name, ArrayData, DalvikObject, Vm};
 
 use super::dom::{
     attributes, build_document, children, class_of, clone_node, document_element, new_document, node_type,
@@ -18,7 +18,7 @@ use super::dom::{
 };
 use super::parser::{parse_xml_bytes, parse_xml_text, ParseOptions, XmlEvent};
 use super::sax::{sax_parse_exception, SourceData};
-use super::{preset_exception, DomBuildOptions};
+use super::{alloc, arg, arg_string, preset_exception, ret_bool, ret_id, ret_string, DomBuildOptions, NativeResult};
 
 const F_NODE: &str = "xmlTransformNode";
 const F_SYSTEM: &str = "xmlSystemId";
@@ -31,42 +31,6 @@ const F_INPUT_SOURCE: &str = "xmlInputSource";
 const F_ERROR_LISTENER: &str = "xmlErrorListener";
 const F_URI_RESOLVER: &str = "xmlUriResolver";
 const F_LOCATOR: &str = "xmlLocator";
-
-type NativeResult = Option<Result<Option<u64>, String>>;
-
-fn ret_id(id: u32) -> NativeResult {
-    Some(Ok(Some(id as u64)))
-}
-
-fn ret_bool(value: bool) -> NativeResult {
-    Some(Ok(Some(u64::from(value))))
-}
-
-fn ret_string(vm: &mut Vm, value: Option<String>) -> NativeResult {
-    match value {
-        Some(text) => {
-            let id = vm.heap.alloc_string(&text);
-            Some(Ok(Some(id as u64)))
-        }
-        None => Some(Ok(Some(0))),
-    }
-}
-
-fn arg(args: &[u32], index: usize) -> u32 {
-    args.get(index).copied().unwrap_or(0)
-}
-
-fn arg_string(vm: &Vm, args: &[u32], index: usize) -> Option<String> {
-    if arg(args, index) == 0 {
-        None
-    } else {
-        Some(string_arg(vm, arg(args, index)))
-    }
-}
-
-fn alloc(vm: &mut Vm, class: &str) -> u32 {
-    vm.alloc_instance(&format!("L{};", class), InstanceFields::default())
-}
 
 fn transformer_exception(vm: &mut Vm, message: &str) -> String {
     preset_exception(vm, "Ljavax/xml/transform/TransformerException;", &[], message);

@@ -11,7 +11,7 @@ use crate::native::common::{field_u32, set_field};
 use crate::vm::{intern_class_name, ArrayData, DalvikObject, InstanceFields, Vm};
 
 use super::parser::{split_qname, valid_qname, valid_xml_name, XmlEvent, XMLNS_NAMESPACE, XML_NAMESPACE};
-use super::{preset_exception, DomBuildOptions};
+use super::{arg, arg_string, preset_exception, ret_bool, ret_id, ret_int, ret_string, DomBuildOptions, NativeResult};
 
 pub(crate) const ELEMENT_NODE: i32 = 1;
 pub(crate) const ATTRIBUTE_NODE: i32 = 2;
@@ -1143,44 +1143,8 @@ fn remove_attribute_node(vm: &mut Vm, element: u32, attr: u32) -> Result<u32, St
     Ok(attr)
 }
 
-type NativeResult = Option<Result<Option<u64>, String>>;
-
-fn ret_id(id: u32) -> NativeResult {
-    Some(Ok(Some(id as u64)))
-}
-
-fn ret_bool(value: bool) -> NativeResult {
-    Some(Ok(Some(u64::from(value))))
-}
-
-fn ret_int(value: i32) -> NativeResult {
-    Some(Ok(Some(value as u32 as u64)))
-}
-
-fn ret_string(vm: &mut Vm, value: Option<String>) -> NativeResult {
-    match value {
-        Some(text) => {
-            let id = vm.heap.alloc_string(&text);
-            Some(Ok(Some(id as u64)))
-        }
-        None => Some(Ok(Some(0))),
-    }
-}
-
-fn arg(args: &[u32], index: usize) -> u32 {
-    args.get(index).copied().unwrap_or(0)
-}
-
 fn arg_i32(args: &[u32], index: usize) -> i32 {
     arg(args, index) as i32
-}
-
-fn arg_string(vm: &Vm, args: &[u32], index: usize) -> Option<String> {
-    if arg(args, index) == 0 {
-        None
-    } else {
-        Some(crate::native::common::string_arg(vm, arg(args, index)))
-    }
 }
 
 fn base_uri(vm: &Vm, node: u32) -> Option<String> {

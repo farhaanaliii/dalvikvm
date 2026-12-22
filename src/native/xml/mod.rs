@@ -10,7 +10,7 @@ pub mod transform;
 pub use parser::{parse_xml_bytes, parse_xml_bytes_partial, parse_xml_text, parse_xml_text_partial, ParseOptions, XmlAttribute, XmlError, XmlEvent};
 
 use crate::native::call::NativeCall;
-use crate::native::common::set_field;
+use crate::native::common::{set_field, string_arg};
 use crate::vm::{InstanceFields, Vm};
 
 pub struct DomBuildOptions {
@@ -35,6 +35,48 @@ pub(crate) fn preset_exception(vm: &mut Vm, class_desc: &str, fields: &[(&str, u
     let message_id = vm.heap.alloc_string(message);
     set_field(vm, id, "detailMessage", message_id);
     vm.caught_exception = Some(id);
+}
+
+
+// Shared result and argument helpers for the XML package bodies.
+pub(crate) type NativeResult = Option<Result<Option<u64>, String>>;
+
+pub(crate) fn ret_id(id: u32) -> NativeResult {
+    Some(Ok(Some(id as u64)))
+}
+
+pub(crate) fn ret_bool(value: bool) -> NativeResult {
+    Some(Ok(Some(u64::from(value))))
+}
+
+pub(crate) fn ret_int(value: i32) -> NativeResult {
+    Some(Ok(Some(value as u32 as u64)))
+}
+
+pub(crate) fn ret_string(vm: &mut Vm, value: Option<String>) -> NativeResult {
+    match value {
+        Some(text) => {
+            let id = vm.heap.alloc_string(&text);
+            Some(Ok(Some(id as u64)))
+        }
+        None => Some(Ok(Some(0))),
+    }
+}
+
+pub(crate) fn arg(args: &[u32], index: usize) -> u32 {
+    args.get(index).copied().unwrap_or(0)
+}
+
+pub(crate) fn arg_string(vm: &Vm, args: &[u32], index: usize) -> Option<String> {
+    if arg(args, index) == 0 {
+        None
+    } else {
+        Some(string_arg(vm, arg(args, index)))
+    }
+}
+
+pub(crate) fn alloc(vm: &mut Vm, class: &str) -> u32 {
+    vm.alloc_instance(&format!("L{};", class), InstanceFields::default())
 }
 
 const EXCEPTION_CLASSES: &[&str] = &[
