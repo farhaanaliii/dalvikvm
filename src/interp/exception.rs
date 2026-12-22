@@ -40,9 +40,15 @@ pub(super) fn throw_pending_oom(
 }
 
 pub(super) fn new_exception_id(vm: &mut Vm, ex_desc: &str, message: &str) -> u32 {
-    let msg_id = vm.heap.alloc_string(message);
+    // An empty internal message means no message: getMessage must
+    // return null, as a no-arg Throwable constructor leaves it. A
+    // guest constructor called with "" stores that string itself
+    // and never passes through here.
     let mut fields = crate::hash::InternalMap::default();
-    fields.insert(crate::vm::FIELD_DETAIL_MESSAGE.to_string(), msg_id);
+    if !message.is_empty() {
+        let msg_id = vm.heap.alloc_string(message);
+        fields.insert(crate::vm::FIELD_DETAIL_MESSAGE.to_string(), msg_id);
+    }
     vm.alloc_instance(ex_desc, fields.into())
 }
 

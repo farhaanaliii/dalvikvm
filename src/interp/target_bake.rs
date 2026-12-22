@@ -43,9 +43,13 @@ pub(super) fn native_error_target(vm: &mut Vm, call: &TargetCall, err: String, r
     let ex_id = match live {
         Some(id) => id,
         None => {
-            let msg_id = vm.heap.alloc_string(msg);
+            // No message after the class name means a null detail
+            // message, not an empty string.
             let mut fields = crate::hash::InternalMap::default();
-            fields.insert(crate::vm::FIELD_DETAIL_MESSAGE.to_string(), msg_id);
+            if !msg.is_empty() {
+                let msg_id = vm.heap.alloc_string(msg);
+                fields.insert(crate::vm::FIELD_DETAIL_MESSAGE.to_string(), msg_id);
+            }
             vm.alloc_instance(&dex_name, fields.into())
         }
     };

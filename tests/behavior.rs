@@ -597,3 +597,8 @@ fn util_field_access_behavior() {
 fn sub_list_view_behavior() {
     check("SubListViewBehavior");
 }
+
+#[test]
+fn throwable_message_behavior() {
+    check("ThrowableMessageBehavior");
+}

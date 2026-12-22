@@ -609,6 +609,7 @@ static NATIVE_CLASSES: &[NativeClass] = &[
     NativeClass { name: "java/util/concurrent/Semaphore", parents: &["java/lang/Object", "java/io/Serializable"], hash: registry_hash("java/util/concurrent/Semaphore") },
     NativeClass { name: "java/lang/LinkageError", parents: &["java/lang/Error"], hash: registry_hash("java/lang/LinkageError") },
     NativeClass { name: "javax/xml/parsers/DocumentBuilder", parents: &["java/lang/Object"], hash: registry_hash("javax/xml/parsers/DocumentBuilder") },
+    NativeClass { name: "java/util/regex/PatternSyntaxException", parents: &["java/lang/IllegalArgumentException"], hash: registry_hash("java/util/regex/PatternSyntaxException") },
     NativeClass { name: "java/io/DataOutput", parents: &[], hash: registry_hash("java/io/DataOutput") },
     NativeClass { name: "java/lang/CloneNotSupportedException", parents: &["java/lang/Exception"], hash: registry_hash("java/lang/CloneNotSupportedException") },
     NativeClass { name: "java/util/Queue", parents: &["java/util/Collection"], hash: registry_hash("java/util/Queue") },

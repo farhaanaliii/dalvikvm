@@ -1,0 +1,8 @@
+noArg=null
+emptyArg=[]
+withArg=boom
+iterRemove=null
+unmod=null
+pattern=java.util.regex.PatternSyntaxException
+patternMsgNull=false
+patternToStringHasClass=true
