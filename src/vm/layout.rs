@@ -187,8 +187,8 @@ impl Vm {
 
             for (fname, is_wide, is_ref) in declared_fields {
                 let key = format!("{}#{}", name, fname);
-                if !slot_map.contains_key(&key) {
-                    slot_map.insert(key, current_slot);
+                if let std::collections::hash_map::Entry::Vacant(e) = slot_map.entry(key) {
+                    e.insert(current_slot);
                     let width = if is_wide { 2 } else { 1 };
                     if slot_names.len() <= (current_slot + width - 1) as usize {
                         slot_names.resize((current_slot + width) as usize, "");
