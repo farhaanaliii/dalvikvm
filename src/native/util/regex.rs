@@ -1,7 +1,7 @@
 use super::*;
-pub(super) fn build_java_regex(pattern: &str, flags: u32) -> Result<regex::Regex, String> {
+pub(super) fn build_java_regex(pattern: &str, flags: u32) -> Result<::regex::Regex, String> {
     let translated = crate::native::common::java_regex_translate(pattern);
-    let mut builder = regex::RegexBuilder::new(&translated);
+    let mut builder = ::regex::RegexBuilder::new(&translated);
     builder.case_insensitive((flags & 0x02) != 0);
     builder.multi_line((flags & 0x08) != 0);
     builder.dot_matches_new_line((flags & 0x20) != 0);
@@ -21,7 +21,7 @@ pub(super) fn append_to_buffer(vm: &mut Vm, sb_id: u32, addition: &str) {
 pub(super) fn get_matcher_regex_and_text(
     vm: &Vm,
     matcher_id: u32,
-) -> Result<(regex::Regex, String), String> {
+) -> Result<(::regex::Regex, String), String> {
     let (pattern_id, text_id) = match vm.heap.get(matcher_id) {
         Some(DalvikObject::Instance { fields, .. }) => (
             fields.get(crate::vm::FIELD_PATTERN).copied().unwrap_or(0),
@@ -47,7 +47,7 @@ pub(super) fn get_matcher_regex_and_text(
 pub(super) fn store_match(
     vm: &mut Vm,
     this_id: u32,
-    caps: &regex::Captures,
+    caps: &::regex::Captures,
     offset: usize,
     cursor: Option<u32>,
     hit_end: Option<u32>,
@@ -181,7 +181,7 @@ pub(super) fn regex_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<O
             let text = ctx.string_arg(1);
             let anchored = format!("^(?:{})$", crate::native::common::java_regex_translate(&regex_str));
 
-            match regex::Regex::new(&anchored) {
+            match ::regex::Regex::new(&anchored) {
                 Ok(re) => Some(ctx.ok_bool(re.is_match(&text))),
                 Err(e) => Some(Err(format!("java.util.regex.PatternSyntaxException: {}", e))),
             }
@@ -216,7 +216,7 @@ pub(super) fn regex_invoke(clean: &str, ctx: &mut NativeCall) -> Option<Result<O
             };
 
             let translated = crate::native::common::java_regex_translate(&pattern_str);
-            let mut builder = regex::RegexBuilder::new(&translated);
+            let mut builder = ::regex::RegexBuilder::new(&translated);
             builder.case_insensitive((flags & 0x02) != 0);
             let re = match builder.build() {
                 Ok(r) => r,
