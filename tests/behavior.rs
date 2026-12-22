@@ -547,3 +547,8 @@ fn reflect_field_getter_behavior() {
 fn security_field_getter_behavior() {
     check("SecurityFieldGetterBehavior");
 }
+
+#[test]
+fn lang_field_getter_behavior() {
+    check("LangFieldGetterBehavior");
+}

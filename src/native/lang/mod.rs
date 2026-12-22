@@ -4,7 +4,7 @@ pub mod reflect;
 pub mod string;
 
 use crate::interp::invoke_instance_method;
-use crate::native::common::to_i8_vec;
+use crate::native::common::{field_u32, to_i8_vec};
 use crate::native::call::NativeCall;
 use crate::vm::{ArrayData, DalvikObject, Vm};
 use crate::native::common::clean_class_name;
@@ -246,15 +246,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         ("java/lang/Object", "<init>") | ("java/lang/Object", "<clinit>") => Some(object_init(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state)),
 
         ("java/lang/Package", "getName") => {
-            let this_id = ctx.arg(0);
-            let name_id = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0)
-                }
-                _ => 0,
-            };
-
-            Some(ctx.ok_val(name_id as u64))
+            Some(ctx.ok_val(field_u32(ctx.vm, ctx.arg(0), crate::vm::FIELD_NAME) as u64))
         }
 
         ("java/lang/Package", "getPackage") => {
@@ -478,15 +470,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         }
 
         ("java/lang/ref/Reference", "isEnqueued") => {
-            let this_id = ctx.this();
-            let enqueued = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("java/lang/ref/enqueued").copied().unwrap_or(0)
-                }
-                _ => 0,
-            };
-
-            Some(ctx.ok_bool(enqueued != 0))
+            Some(ctx.ok_bool(field_u32(ctx.vm, ctx.this(), "java/lang/ref/enqueued") != 0))
         }
 
         ("java/lang/ref/ReferenceQueue", "<init>") => Some(ctx.ok_void()),
@@ -2125,15 +2109,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         }
 
         ("java/lang/Thread", "isDaemon") => {
-            let this_id = ctx.this();
-            let d = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get("daemon").copied().unwrap_or(0)
-                }
-                _ => 0,
-            };
-
-            Some(ctx.ok_bool(d != 0))
+            Some(ctx.ok_bool(field_u32(ctx.vm, ctx.this(), "daemon") != 0))
         }
 
         ("java/lang/Thread", "setDaemon") => {
@@ -2292,15 +2268,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
         }
 
         ("java/lang/Thread", "isAlive") => {
-            let this_id = ctx.this();
-            let alive = match ctx.vm.heap.get(this_id) {
-                Some(DalvikObject::Instance { fields, .. }) => {
-                    fields.get(crate::vm::FIELD_ALIVE).copied().unwrap_or(0)
-                }
-                _ => 0,
-            };
-
-            Some(ctx.ok_bool(alive != 0))
+            Some(ctx.ok_bool(field_u32(ctx.vm, ctx.this(), crate::vm::FIELD_ALIVE) != 0))
         }
 
         ("java/lang/Thread", "join") => {

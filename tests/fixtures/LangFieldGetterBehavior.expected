@@ -1,0 +1,9 @@
+package=java.lang
+enqueued=false
+referentSame=true
+daemonBefore=false
+daemonAfter=true
+aliveBefore=false
+aliveAfterJoin=false
+mainDaemon=false
+mainAlive=true
