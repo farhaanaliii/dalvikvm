@@ -154,6 +154,11 @@ fn atomics_consolidation_behavior() {
 }
 
 #[test]
+fn arrays_consolidation_behavior() {
+    check("ArraysConsolidationBehavior");
+}
+
+#[test]
 fn concurrent_behavior() {
     check("ConcurrentBehavior");
 }

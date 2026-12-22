@@ -767,24 +767,29 @@ pub fn objects_deep_equal(vm: &Vm, a: u32, b: u32) -> bool {
     objects_equal(vm, a, b)
 }
 
-pub fn object_deep_hash(vm: &Vm, id: u32) -> u32 {
-    if id == 0 {
+pub fn array_hash(vm: &Vm, id: u32, deep: bool) -> u32 {
+    let Some(DalvikObject::Array { data, .. }) = vm.heap.get(id) else {
         return 0;
-    }
+    };
 
+    (match data {
+        ArrayData::Byte(b) => b.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v as i32)),
+        ArrayData::Char(c) => c.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v as i32)),
+        ArrayData::Short(s) => s.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v as i32)),
+        ArrayData::Int(i) => i.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v)),
+        ArrayData::Long(l) => l.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add((v ^ ((v as u64 >> 32) as i64)) as i32)),
+        ArrayData::Boolean(b) => b.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(if v != 0 { 1231 } else { 1237 })),
+        ArrayData::Float(f) => f.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(java_float_bits(v) as i32)),
+        ArrayData::Double(d) => d.iter().fold(1i32, |r, &v| { let bits = java_double_bits(v); r.wrapping_mul(31).wrapping_add((bits ^ (bits >> 32)) as i32) }),
+        ArrayData::Object(objs) => objs.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(if deep { object_deep_hash(vm, v) } else { object_hash(vm, v) } as i32)),
+    }) as u32
+}
+
+pub fn object_deep_hash(vm: &Vm, id: u32) -> u32 {
     match vm.heap.get(id) {
-        Some(DalvikObject::Array { data, .. }) => match data {
-            ArrayData::Byte(b) => b.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v as i32)) as u32,
-            ArrayData::Char(c) => c.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v as i32)) as u32,
-            ArrayData::Short(s) => s.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v as i32)) as u32,
-            ArrayData::Int(i) => i.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v)) as u32,
-            ArrayData::Long(l) => l.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add((v ^ ((v as u64 >> 32) as i64)) as i32)) as u32,
-            ArrayData::Boolean(b) => b.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(if v != 0 { 1231 } else { 1237 })) as u32,
-            ArrayData::Float(f) => f.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(java_float_bits(v) as i32)) as u32,
-            ArrayData::Double(d) => d.iter().fold(1i32, |r, &v| { let bits = java_double_bits(v); r.wrapping_mul(31).wrapping_add((bits ^ (bits >> 32)) as i32) }) as u32,
-            ArrayData::Object(objs) => objs.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(object_deep_hash(vm, v) as i32)) as u32,
-        },
-        _ => object_hash(vm, id),
+        Some(DalvikObject::Array { .. }) => array_hash(vm, id, true),
+        _ if id != 0 => object_hash(vm, id),
+        _ => 0,
     }
 }
 

@@ -214,6 +214,21 @@ fn compare_objects(vm: &mut Vm, comp_id: u32, a: u32, b: u32) -> std::cmp::Order
     a.cmp(&b)
 }
 
+fn array_range(len: usize, from: usize, to: usize) -> std::ops::Range<usize> {
+    let start = from.min(len);
+    start..to.min(len).max(start)
+}
+
+fn fill_slice<T: Copy>(values: &mut [T], from: usize, to: usize, val: T) {
+    let range = array_range(values.len(), from, to);
+    values[range].fill(val);
+}
+
+fn sort_slice_by<T, F: FnMut(&T, &T) -> std::cmp::Ordering>(values: &mut [T], from: usize, to: usize, cmp: F) {
+    let range = array_range(values.len(), from, to);
+    values[range].sort_unstable_by(cmp);
+}
+
 fn merge_sort_objects(vm: &mut Vm, comp_id: u32, arr: &mut [u32]) {
     let len = arr.len();
     if len <= 1 {
@@ -10831,106 +10846,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
         }
 
         ("java/util/Arrays", "deepHashCode") => {
-            if ctx.method == crate::vm::METHOD_HASH_CODE && matches!(ctx.sig, None | Some("([Ljava/lang/Object;)I") | Some("([Z)I") | Some("([B)I") | Some("([C)I") | Some("([S)I") | Some("([I)I") | Some("([J)I") | Some("([F)I") | Some("([D)I")) {
-                return Some(arrays_hash_code(&mut *ctx.vm, ctx.identity, ctx.args, ctx.state));
-            }
-
-            let arr_id = ctx.this();
-            if arr_id == 0 {
-                return Some(Ok(Some(0)));
-            }
-
-            let hash = match ctx.vm.heap.get(arr_id) {
-                Some(DalvikObject::Array { data, .. }) => match data {
-                    ArrayData::Byte(b) => {
-                        let mut res: i32 = 1;
-                        for &v in b {
-                            res = res.wrapping_mul(31).wrapping_add(v as i32);
-                        }
-
-                        res as u32
-                    }
-                    ArrayData::Char(c) => {
-                        let mut res: i32 = 1;
-                        for &v in c {
-                            res = res.wrapping_mul(31).wrapping_add(v as i32);
-                        }
-
-                        res as u32
-                    }
-                    ArrayData::Short(s) => {
-                        let mut res: i32 = 1;
-                        for &v in s {
-                            res = res.wrapping_mul(31).wrapping_add(v as i32);
-                        }
-
-                        res as u32
-                    }
-                    ArrayData::Int(ints) => {
-                        let mut res: i32 = 1;
-                        for &v in ints {
-                            res = res.wrapping_mul(31).wrapping_add(v);
-                        }
-
-                        res as u32
-                    }
-                    ArrayData::Long(l) => {
-                        let mut res: i32 = 1;
-                        for &v in l {
-                            let elem_hash = (v ^ ((v as u64 >> 32) as i64)) as i32;
-                            res = res.wrapping_mul(31).wrapping_add(elem_hash);
-                        }
-
-                        res as u32
-                    }
-
-                    ArrayData::Boolean(bools) => {
-                        let mut res: i32 = 1;
-                        for &v in bools {
-                            res = res.wrapping_mul(31).wrapping_add(if v != 0 { 1231 } else { 1237 });
-                        }
-
-                        res as u32
-                    }
-                    ArrayData::Float(f) => {
-                        let mut res: i32 = 1;
-                        for &v in f {
-                            res = res.wrapping_mul(31).wrapping_add(crate::native::common::java_float_bits(v) as i32);
-                        }
-
-                        res as u32
-                    }
-                    ArrayData::Double(d) => {
-                        let mut res: i32 = 1;
-                        for &v in d {
-                            let bits = crate::native::common::java_double_bits(v);
-                            let elem_hash = (bits ^ (bits >> 32)) as i32;
-                            res = res.wrapping_mul(31).wrapping_add(elem_hash);
-                        }
-
-                        res as u32
-                    }
-
-                    ArrayData::Object(objs) => {
-                        let mut res: i32 = 1;
-                        for &v in objs {
-                            let h = if ctx.method == "deepHashCode" {
-                                crate::native::common::object_deep_hash(ctx.vm, v)
-                            } else {
-                                crate::native::common::object_hash(ctx.vm, v)
-                            };
-
-                            res = res.wrapping_mul(31).wrapping_add(h as i32);
-                        }
-
-                        res as u32
-                    }
-                },
-
-                _ => 0,
-            };
-
-            Some(Ok(Some(hash as u64)))
+            Some(Ok(Some(crate::native::common::array_hash(ctx.vm, ctx.this(), true) as u64)))
         }
 
         ("java/util/Arrays", "fill") => {
@@ -10945,60 +10861,15 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             let wide = ctx.arg_u64(val_idx);
             if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get_mut(arr_id) {
                 match data {
-                    ArrayData::Byte(v) => {
-                        let end = to.min(v.len());
-                        if from < end {
-                            v[from..end].fill(val as i8);
-                        }
-                    }
-                    ArrayData::Boolean(v) => {
-                        let end = to.min(v.len());
-                        if from < end {
-                            v[from..end].fill(val as u8);
-                        }
-                    }
-                    ArrayData::Char(v) => {
-                        let end = to.min(v.len());
-                        if from < end {
-                            v[from..end].fill(val as u16);
-                        }
-                    }
-                    ArrayData::Short(v) => {
-                        let end = to.min(v.len());
-                        if from < end {
-                            v[from..end].fill(val as i16);
-                        }
-                    }
-                    ArrayData::Int(v) => {
-                        let end = to.min(v.len());
-                        if from < end {
-                            v[from..end].fill(val as i32);
-                        }
-                    }
-                    ArrayData::Long(v) => {
-                        let end = to.min(v.len());
-                        if from < end {
-                            v[from..end].fill(wide as i64);
-                        }
-                    }
-                    ArrayData::Float(v) => {
-                        let end = to.min(v.len());
-                        if from < end {
-                            v[from..end].fill(f32::from_bits(val));
-                        }
-                    }
-                    ArrayData::Double(v) => {
-                        let end = to.min(v.len());
-                        if from < end {
-                            v[from..end].fill(f64::from_bits(wide));
-                        }
-                    }
-                    ArrayData::Object(v) => {
-                        let end = to.min(v.len());
-                        if from < end {
-                            v[from..end].fill(val);
-                        }
-                    }
+                    ArrayData::Byte(v) => fill_slice(v, from, to, val as i8),
+                    ArrayData::Boolean(v) => fill_slice(v, from, to, val as u8),
+                    ArrayData::Char(v) => fill_slice(v, from, to, val as u16),
+                    ArrayData::Short(v) => fill_slice(v, from, to, val as i16),
+                    ArrayData::Int(v) => fill_slice(v, from, to, val as i32),
+                    ArrayData::Long(v) => fill_slice(v, from, to, wide as i64),
+                    ArrayData::Float(v) => fill_slice(v, from, to, f32::from_bits(val)),
+                    ArrayData::Double(v) => fill_slice(v, from, to, f64::from_bits(wide)),
+                    ArrayData::Object(v) => fill_slice(v, from, to, val),
                 }
             }
 
@@ -11024,19 +10895,16 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 ..
             }) = ctx.vm.heap.get(arr_id)
             {
-                let len = obj_ids.len();
-                let start = from.min(len);
-                let end = to.min(len);
-
-                if start < end {
-                    let mut slice = obj_ids[start..end].to_vec();
+                let range = array_range(obj_ids.len(), from, to);
+                if !range.is_empty() {
+                    let mut slice = obj_ids[range.clone()].to_vec();
                     merge_sort_objects(ctx.vm, comp_id, &mut slice);
                     if let Some(DalvikObject::Array {
                         data: ArrayData::Object(target),
                         ..
                     }) = ctx.vm.heap.get_mut(arr_id)
                     {
-                        target[start..end].copy_from_slice(&slice);
+                        target[range].copy_from_slice(&slice);
                     }
                 }
 
@@ -11045,55 +10913,13 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
 
             if let Some(DalvikObject::Array { data, .. }) = ctx.vm.heap.get_mut(arr_id) {
                 match data {
-                    ArrayData::Int(v) => {
-                        let start = from.min(v.len());
-                        let end = to.min(v.len());
-                        if start < end {
-                            v[start..end].sort_unstable();
-                        }
-                    }
-                    ArrayData::Byte(v) => {
-                        let start = from.min(v.len());
-                        let end = to.min(v.len());
-                        if start < end {
-                            v[start..end].sort_unstable();
-                        }
-                    }
-                    ArrayData::Char(v) => {
-                        let start = from.min(v.len());
-                        let end = to.min(v.len());
-                        if start < end {
-                            v[start..end].sort_unstable();
-                        }
-                    }
-                    ArrayData::Short(v) => {
-                        let start = from.min(v.len());
-                        let end = to.min(v.len());
-                        if start < end {
-                            v[start..end].sort_unstable();
-                        }
-                    }
-                    ArrayData::Long(v) => {
-                        let start = from.min(v.len());
-                        let end = to.min(v.len());
-                        if start < end {
-                            v[start..end].sort_unstable();
-                        }
-                    }
-                    ArrayData::Float(v) => {
-                        let start = from.min(v.len());
-                        let end = to.min(v.len());
-                        if start < end {
-                            v[start..end].sort_unstable_by(|a, b| crate::native::common::java_float_cmp(*a, *b));
-                        }
-                    }
-                    ArrayData::Double(v) => {
-                        let start = from.min(v.len());
-                        let end = to.min(v.len());
-                        if start < end {
-                            v[start..end].sort_unstable_by(|a, b| crate::native::common::java_double_cmp(*a, *b));
-                        }
-                    }
+                    ArrayData::Int(v) => sort_slice_by(v, from, to, Ord::cmp),
+                    ArrayData::Byte(v) => sort_slice_by(v, from, to, Ord::cmp),
+                    ArrayData::Char(v) => sort_slice_by(v, from, to, Ord::cmp),
+                    ArrayData::Short(v) => sort_slice_by(v, from, to, Ord::cmp),
+                    ArrayData::Long(v) => sort_slice_by(v, from, to, Ord::cmp),
+                    ArrayData::Float(v) => sort_slice_by(v, from, to, |a, b| crate::native::common::java_float_cmp(*a, *b)),
+                    ArrayData::Double(v) => sort_slice_by(v, from, to, |a, b| crate::native::common::java_double_cmp(*a, *b)),
                     _ => {}
                 }
             }
@@ -12531,27 +12357,7 @@ pub(crate) fn objects_hash_code<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'
 
 pub(crate) fn arrays_hash_code<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let arr_id = args.first().copied().unwrap_or(0);
-    if arr_id == 0 {
-        return Ok(Some(0));
-    }
-
-    let hash = match vm.heap.get(arr_id) {
-        Some(DalvikObject::Array { data, .. }) => match data {
-            ArrayData::Byte(b) => b.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v as i32)),
-            ArrayData::Char(c) => c.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v as i32)),
-            ArrayData::Short(s) => s.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v as i32)),
-            ArrayData::Int(ints) => ints.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(v)),
-            ArrayData::Long(l) => l.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add((v ^ ((v as u64 >> 32) as i64)) as i32)),
-            ArrayData::Boolean(bools) => bools.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(if v != 0 { 1231 } else { 1237 })),
-            ArrayData::Float(f) => f.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(crate::native::common::java_float_bits(v) as i32)),
-            ArrayData::Double(d) => d.iter().fold(1i32, |r, &v| { let bits = crate::native::common::java_double_bits(v); r.wrapping_mul(31).wrapping_add((bits ^ (bits >> 32)) as i32) }),
-            ArrayData::Object(objs) => objs.iter().fold(1i32, |r, &v| r.wrapping_mul(31).wrapping_add(crate::native::common::object_hash(vm, v) as i32)),
-        },
-        _ => 0,
-    };
-
-    Ok(Some(hash as u32 as u64))
-
+    Ok(Some(crate::native::common::array_hash(vm, arr_id, false) as u64))
 }
 
 pub(crate) fn arrays_equals<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
