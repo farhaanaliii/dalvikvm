@@ -2847,12 +2847,12 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                     let idx = idx.min(size);
                     for i in (idx..size).rev() {
                         if let Some(&v) = fields.elem_ref(i) {
-                            fields.set_elem((i + k), v);
+                            fields.set_elem(i + k, v);
                         }
                     }
 
                     for (i, val) in items_to_add.into_iter().enumerate() {
-                        fields.set_elem((idx + i), val);
+                        fields.set_elem(idx + i, val);
                     }
 
                     fields.set_coll_len(((size + k) as u32) as usize);
@@ -5019,7 +5019,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                     let a = fields.elem_ref(i).copied().unwrap_or(0);
                     let b = fields.elem_ref(size - 1 - i).copied().unwrap_or(0);
                     fields.set_elem(i, b);
-                    fields.set_elem((size - 1 - i), a);
+                    fields.set_elem(size - 1 - i, a);
                 }
             }
 
@@ -5122,7 +5122,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                     let head = fields.elem_ref(0).copied().unwrap_or(0);
                     for i in 1..size {
                         let next = fields.elem_ref(i).copied().unwrap_or(0);
-                        fields.set_elem((i - 1), next);
+                        fields.set_elem(i - 1, next);
                     }
 
                     fields.remove_elem(size - 1);
