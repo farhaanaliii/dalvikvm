@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::native::common::clean_class_name;
 
 pub fn adler32_update(a: u32, b: u32, data: &[u8]) -> (u32, u32) {
@@ -56,16 +57,26 @@ fn amplification_budget(file_size: usize) -> usize {
     file_size.saturating_mul(32).saturating_add(16 * 1024 * 1024)
 }
 
-fn charge_amplification(total: &mut usize, amount: usize, budget: usize, name: &str) -> Result<(), String> {
-    *total = total.checked_add(amount).ok_or_else(|| format!("DEX {} size overflow", name))?;
-    if *total > budget {
+fn charge_amplification(total: &AtomicUsize, amount: usize, budget: usize, name: &str) -> Result<(), String> {
+    let mut current = total.load(Ordering::Relaxed);
+    loop {
+        let next = current.checked_add(amount).ok_or_else(|| format!("DEX {} size overflow", name))?;
+        match total.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => {
+                current = next;
+                break;
+            }
+            Err(actual) => current = actual,
+        }
+    }
+    if current > budget {
         return Err(format!("DEX {} materialized size exceeds amplification budget {}", name, budget));
     }
 
     Ok(())
 }
 
-fn read_type_list(bytes: &[u8], offset: usize, types_len: usize, name: &str, materialized: &mut usize, budget: usize) -> Result<Vec<u16>, String> {
+fn read_type_list(bytes: &[u8], offset: usize, types_len: usize, name: &str, materialized: &AtomicUsize, budget: usize) -> Result<Vec<u16>, String> {
     let mut reader = BinaryReader::at(bytes, offset);
     let count = reader.read_u32()? as usize;
     check_count(count, reader.remaining(), 2, name)?;
@@ -84,7 +95,7 @@ fn read_type_list(bytes: &[u8], offset: usize, types_len: usize, name: &str, mat
     Ok(list)
 }
 
-fn read_encoded_fields(reader: &mut BinaryReader, count: u32, fields_len: usize, materialized: &mut usize, budget: usize) -> Result<Vec<EncodedField>, String> {
+fn read_encoded_fields(reader: &mut BinaryReader, count: u32, fields_len: usize, materialized: &AtomicUsize, budget: usize) -> Result<Vec<EncodedField>, String> {
     charge_amplification(materialized, count as usize * 8, budget, "encoded fields")?;
     let mut fields = Vec::new();
     let mut last_idx: u32 = 0;
@@ -102,7 +113,7 @@ fn read_encoded_fields(reader: &mut BinaryReader, count: u32, fields_len: usize,
     Ok(fields)
 }
 
-fn read_encoded_methods(bytes: &[u8], reader: &mut BinaryReader, count: u32, methods_len: usize, materialized: &mut usize, budget: usize) -> Result<Vec<EncodedMethod>, String> {
+fn read_encoded_methods(bytes: &[u8], reader: &mut BinaryReader, count: u32, methods_len: usize, materialized: &AtomicUsize, budget: usize) -> Result<Vec<EncodedMethod>, String> {
     charge_amplification(materialized, count as usize * 32, budget, "encoded methods")?;
     let mut methods = Vec::new();
     let mut last_idx: u32 = 0;
@@ -549,6 +560,127 @@ pub struct DexFile {
     pub(crate) static_field_slots: Box<[VmKeyedCell]>,
 }
 
+// Class defs parse independently from immutable dex bytes and the
+// already parsed string, type, field, and method tables. Above the
+// threshold they parse on bounded scoped workers with stride
+// assignment for balance, then merge in class index order. The
+// first error by class index wins, exactly as the sequential loop
+// reported it. Small dex files stay sequential and spawn nothing.
+const PARALLEL_CLASS_DEFS_MIN: usize = 512;
+const PARALLEL_CLASS_DEFS_MAX_WORKERS: usize = 4;
+
+fn parse_class_defs(bytes: &[u8], class_defs_off: u32, class_defs_size: u32, strings: &[String], types: &[u32], fields: &[FieldId], methods: &[MethodId], materialized: &AtomicUsize, budget: usize) -> Result<Vec<ClassDef>, String> {
+    let count = class_defs_size as usize;
+    let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(PARALLEL_CLASS_DEFS_MAX_WORKERS).min(count.max(1));
+    if count < PARALLEL_CLASS_DEFS_MIN || workers <= 1 {
+        return (0..count).map(|i| parse_class_def(bytes, class_defs_off, i, strings, types, fields, methods, materialized, budget)).collect();
+    }
+
+    let mut slots: Vec<Vec<Option<Result<ClassDef, String>>>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers).map(|worker| {
+            scope.spawn(move || {
+                (worker..count).step_by(workers)
+                    .map(|i| Some(parse_class_def(bytes, class_defs_off, i, strings, types, fields, methods, materialized, budget)))
+                    .collect::<Vec<_>>()
+            })
+        }).collect();
+
+        handles.into_iter().map(|handle| match handle.join() {
+            Ok(results) => results,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }).collect()
+    });
+
+    (0..count).map(|i| slots[i % workers][i / workers].take().expect("class def result slot filled by its worker")).collect()
+}
+
+fn parse_class_def(bytes: &[u8], class_defs_off: u32, i: usize, strings: &[String], types: &[u32], fields: &[FieldId], methods: &[MethodId], materialized: &AtomicUsize, budget: usize) -> Result<ClassDef, String> {
+    let offset_pos = class_defs_off as usize + i * 32;
+    let mut def_reader = BinaryReader::at(bytes, offset_pos);
+    let class_idx = def_reader.read_u32()?;
+    let access_flags = def_reader.read_u32()?;
+    let superclass_idx = def_reader.read_u32()?;
+    let interfaces_off = def_reader.read_u32()? as usize;
+    let source_file_idx = def_reader.read_u32()?;
+    let annotations_off = def_reader.read_u32()?;
+    let class_data_off = def_reader.read_u32()? as usize;
+    let static_values_off = def_reader.read_u32()?;
+
+    if class_idx as usize >= types.len() {
+        return Err(format!("DEX class_def class_idx {} out of bounds ({} types)", class_idx, types.len()));
+    }
+
+    if superclass_idx != NO_INDEX && superclass_idx as usize >= types.len() {
+        return Err(format!("DEX class_def superclass_idx {} out of bounds ({} types)", superclass_idx, types.len()));
+    }
+
+    if source_file_idx != NO_INDEX && source_file_idx as usize >= strings.len() {
+        return Err(format!("DEX class_def source_file_idx {} out of bounds ({} strings)", source_file_idx, strings.len()));
+    }
+
+    let interfaces = if interfaces_off != 0 {
+        read_type_list(bytes, interfaces_off, types.len(), "interface", materialized, budget)?
+    } else {
+        Vec::new()
+    };
+
+    let mut static_fields = Vec::new();
+    let mut instance_fields = Vec::new();
+    let mut direct_methods = Vec::new();
+    let mut virtual_methods = Vec::new();
+
+    if class_data_off != 0 {
+        let mut data_reader = BinaryReader::at(bytes, class_data_off);
+        let static_fields_size = data_reader.read_uleb128()?;
+        let instance_fields_size = data_reader.read_uleb128()?;
+        let direct_methods_size = data_reader.read_uleb128()?;
+        let virtual_methods_size = data_reader.read_uleb128()?;
+
+        let remaining = data_reader.remaining();
+        check_count(static_fields_size as usize, remaining, 2, "static fields")?;
+        check_count(instance_fields_size as usize, remaining, 2, "instance fields")?;
+        check_count(direct_methods_size as usize, remaining, 3, "direct methods")?;
+        check_count(virtual_methods_size as usize, remaining, 3, "virtual methods")?;
+
+        static_fields = read_encoded_fields(&mut data_reader, static_fields_size, fields.len(), materialized, budget)?;
+        instance_fields = read_encoded_fields(&mut data_reader, instance_fields_size, fields.len(), materialized, budget)?;
+        direct_methods = read_encoded_methods(bytes, &mut data_reader, direct_methods_size, methods.len(), materialized, budget)?;
+        virtual_methods = read_encoded_methods(bytes, &mut data_reader, virtual_methods_size, methods.len(), materialized, budget)?;
+    }
+
+    let (annotations, field_annotations, method_annotations) = if annotations_off != 0 {
+        parse_annotations_directory(
+            bytes,
+            annotations_off as usize,
+            strings,
+            types,
+            fields,
+            materialized,
+            budget,
+        )?
+    } else {
+        (Vec::new(), HashMap::new(), HashMap::new())
+    };
+
+    Ok(ClassDef {
+        class_idx,
+        access_flags,
+        superclass_idx,
+        interfaces,
+        source_file_idx,
+        annotations_off,
+        class_data_off: class_data_off as u32,
+        static_values_off,
+        static_fields,
+        instance_fields,
+        direct_methods,
+        virtual_methods,
+        annotations,
+        field_annotations,
+        method_annotations,
+    })
+}
+
 impl DexFile {
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() < 112 {
@@ -658,7 +790,7 @@ impl DexFile {
         check_table(bytes, class_defs_off, class_defs_size, 32, "class_defs")?;
 
         let budget = amplification_budget(bytes.len());
-        let mut materialized = 0usize;
+        let materialized = AtomicUsize::new(0);
 
         let mut strings = Vec::with_capacity(string_ids_size as usize);
         for i in 0..string_ids_size {
@@ -667,7 +799,7 @@ impl DexFile {
             let str_off = off_reader.read_u32()? as usize;
             let mut str_reader = BinaryReader::at(bytes, str_off);
             let string = str_reader.read_mutf8()?;
-            charge_amplification(&mut materialized, string.len(), budget, "strings")?;
+            charge_amplification(&materialized, string.len(), budget, "strings")?;
             strings.push(string);
         }
 
@@ -692,7 +824,7 @@ impl DexFile {
             check_index(return_type_idx as usize, types.len(), "proto_id return_type_idx", "types")?;
 
             let parameters = if parameters_off != 0 {
-                read_type_list(bytes, parameters_off, types.len(), "proto parameter", &mut materialized, budget)?
+                read_type_list(bytes, parameters_off, types.len(), "proto parameter", &materialized, budget)?
             } else {
                 Vec::new()
             };
@@ -709,7 +841,7 @@ impl DexFile {
                 .checked_add(ret.len())
                 .and_then(|n| parameters.iter().try_fold(n, |acc, &p_idx| acc.checked_add(get_type(p_idx as u32).len())))
                 .ok_or_else(|| "DEX proto signature size overflow".to_string())?;
-            charge_amplification(&mut materialized, signature_len, budget, "proto signatures")?;
+            charge_amplification(&materialized, signature_len, budget, "proto signatures")?;
 
             let mut signature = String::with_capacity(signature_len);
             signature.push('(');
@@ -758,99 +890,13 @@ impl DexFile {
             methods.push(method);
         }
 
-        let mut class_defs = Vec::with_capacity(class_defs_size as usize);
-        for i in 0..class_defs_size {
-            let offset_pos = class_defs_off as usize + i as usize * 32;
-            let mut def_reader = BinaryReader::at(bytes, offset_pos);
-            let class_idx = def_reader.read_u32()?;
-            let access_flags = def_reader.read_u32()?;
-            let superclass_idx = def_reader.read_u32()?;
-            let interfaces_off = def_reader.read_u32()? as usize;
-            let source_file_idx = def_reader.read_u32()?;
-            let annotations_off = def_reader.read_u32()?;
-            let class_data_off = def_reader.read_u32()? as usize;
-            let static_values_off = def_reader.read_u32()?;
-
-            if class_idx as usize >= types.len() {
-                return Err(format!("DEX class_def class_idx {} out of bounds ({} types)", class_idx, types.len()));
-            }
-
-            if superclass_idx != NO_INDEX && superclass_idx as usize >= types.len() {
-                return Err(format!("DEX class_def superclass_idx {} out of bounds ({} types)", superclass_idx, types.len()));
-            }
-
-            if source_file_idx != NO_INDEX && source_file_idx as usize >= strings.len() {
-                return Err(format!("DEX class_def source_file_idx {} out of bounds ({} strings)", source_file_idx, strings.len()));
-            }
-
-            let interfaces = if interfaces_off != 0 {
-                read_type_list(bytes, interfaces_off, types.len(), "interface", &mut materialized, budget)?
-            } else {
-                Vec::new()
-            };
-
-            let mut static_fields = Vec::new();
-            let mut instance_fields = Vec::new();
-            let mut direct_methods = Vec::new();
-            let mut virtual_methods = Vec::new();
-
-            if class_data_off != 0 {
-                let mut data_reader = BinaryReader::at(bytes, class_data_off);
-                let static_fields_size = data_reader.read_uleb128()?;
-                let instance_fields_size = data_reader.read_uleb128()?;
-                let direct_methods_size = data_reader.read_uleb128()?;
-                let virtual_methods_size = data_reader.read_uleb128()?;
-
-                let remaining = data_reader.remaining();
-                check_count(static_fields_size as usize, remaining, 2, "static fields")?;
-                check_count(instance_fields_size as usize, remaining, 2, "instance fields")?;
-                check_count(direct_methods_size as usize, remaining, 3, "direct methods")?;
-                check_count(virtual_methods_size as usize, remaining, 3, "virtual methods")?;
-
-                static_fields = read_encoded_fields(&mut data_reader, static_fields_size, fields.len(), &mut materialized, budget)?;
-                instance_fields = read_encoded_fields(&mut data_reader, instance_fields_size, fields.len(), &mut materialized, budget)?;
-                direct_methods = read_encoded_methods(bytes, &mut data_reader, direct_methods_size, methods.len(), &mut materialized, budget)?;
-                virtual_methods = read_encoded_methods(bytes, &mut data_reader, virtual_methods_size, methods.len(), &mut materialized, budget)?;
-            }
-
-            let (annotations, field_annotations, method_annotations) = if annotations_off != 0 {
-                parse_annotations_directory(
-                    bytes,
-                    annotations_off as usize,
-                    &strings,
-                    &types,
-                    &fields,
-                    &mut materialized,
-                    budget,
-                )?
-            } else {
-                (Vec::new(), HashMap::new(), HashMap::new())
-            };
-
-            class_defs.push(ClassDef {
-                class_idx,
-                access_flags,
-                superclass_idx,
-                interfaces,
-                source_file_idx,
-                annotations_off,
-                class_data_off: class_data_off as u32,
-                static_values_off,
-                static_fields,
-                instance_fields,
-                direct_methods,
-                virtual_methods,
-                annotations,
-                field_annotations,
-                method_annotations,
-            });
-        }
+        let class_defs = parse_class_defs(bytes, class_defs_off, class_defs_size, &strings, &types, &fields, &methods, &materialized, budget)?;
 
         let mut class_map = HashMap::new();
         for (i, def) in class_defs.iter().enumerate() {
             let str_idx = types.get(def.class_idx as usize).copied().unwrap_or(NO_INDEX) as usize;
             if let Some(name) = strings.get(str_idx) {
-                charge_amplification(&mut materialized, name.len(), budget, "class names")?;
+                charge_amplification(&materialized, name.len(), budget, "class names")?;
                 if class_map.insert(name.clone(), i).is_some() {
                     return Err(format!("DEX duplicate class definition for {}", name));
                 }
@@ -860,7 +906,7 @@ impl DexFile {
         let mut type_names = Vec::with_capacity(types.len());
         for &str_idx in &types {
             let name = strings.get(str_idx as usize).cloned().unwrap_or_default();
-            charge_amplification(&mut materialized, name.len(), budget, "type names")?;
+            charge_amplification(&materialized, name.len(), budget, "type names")?;
             type_names.push(name);
         }
 
@@ -869,7 +915,7 @@ impl DexFile {
             let class_name = type_names.get(f.class_idx as usize).cloned().unwrap_or_default();
             let type_name = type_names.get(f.type_idx as usize).cloned().unwrap_or_default();
             let name = strings.get(f.name_idx as usize).cloned().unwrap_or_default();
-            charge_amplification(&mut materialized, class_name.len() + type_name.len() + name.len(), budget, "resolved fields")?;
+            charge_amplification(&materialized, class_name.len() + type_name.len() + name.len(), budget, "resolved fields")?;
             resolved_fields.push(ResolvedField { class_name, type_name, name });
         }
 
@@ -877,7 +923,7 @@ impl DexFile {
         for m in &methods {
             let class_name = type_names.get(m.class_idx as usize).cloned().unwrap_or_default();
             let name = strings.get(m.name_idx as usize).cloned().unwrap_or_default();
-            charge_amplification(&mut materialized, class_name.len() + name.len(), budget, "resolved methods")?;
+            charge_amplification(&materialized, class_name.len() + name.len(), budget, "resolved methods")?;
             resolved_methods.push(ResolvedMethod { class_name, name, proto_idx: m.proto_idx as usize });
         }
 
@@ -911,7 +957,7 @@ impl DexFile {
         })
     }
 
-    fn parse_code_item(bytes: &[u8], offset: usize, materialized: &mut usize, budget: usize) -> Result<CodeItem, String> {
+    fn parse_code_item(bytes: &[u8], offset: usize, materialized: &AtomicUsize, budget: usize) -> Result<CodeItem, String> {
         let mut reader = BinaryReader::at(bytes, offset);
         let registers_size = reader.read_u16()?;
         let ins_size = reader.read_u16()?;
@@ -1123,7 +1169,7 @@ fn parse_annotation_set(
     strings: &[String],
     types: &[u32],
     fields: &[FieldId],
-    materialized: &mut usize,
+    materialized: &AtomicUsize,
     budget: usize,
 ) -> Result<Vec<EncodedAnnotation>, String> {
     let mut set_reader = BinaryReader::at(bytes, offset);
@@ -1146,7 +1192,7 @@ fn parse_annotations_directory(
     strings: &[String],
     types: &[u32],
     fields: &[FieldId],
-    materialized: &mut usize,
+    materialized: &AtomicUsize,
     budget: usize,
 ) -> Result<
     (
@@ -1208,7 +1254,7 @@ fn parse_annotation_item(
     strings: &[String],
     types: &[u32],
     fields: &[FieldId],
-    materialized: &mut usize,
+    materialized: &AtomicUsize,
     budget: usize,
 ) -> Result<EncodedAnnotation, String> {
     let mut reader = BinaryReader::at(bytes, offset);
@@ -1247,7 +1293,7 @@ fn parse_encoded_value(
     types: &[u32],
     fields: &[FieldId],
     depth: usize,
-    materialized: &mut usize,
+    materialized: &AtomicUsize,
     budget: usize,
 ) -> Result<AnnotationValue, String> {
     if depth > MAX_ANNOTATION_DEPTH {
