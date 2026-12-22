@@ -1004,7 +1004,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         ("java/lang/Character", "isWhitespace") => {
             let cp = ctx.arg(0);
             let b = char::from_u32(cp).is_some_and(|c| {
-                c.is_whitespace() || (c >= '\u{001C}' && c <= '\u{001F}')
+                c.is_whitespace() || ('\u{001C}'..='\u{001F}').contains(&c)
             });
 
             Some(ctx.ok_bool(b))

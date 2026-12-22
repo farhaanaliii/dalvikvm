@@ -1673,7 +1673,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
         ("java/math/BigDecimal", "pow") => {
             let n = ctx.arg_i32(1);
-            if n < -999_999_999 || n > 999_999_999 {
+            if !(-999_999_999..=999_999_999).contains(&n) {
                 return Some(Err("java.lang.ArithmeticException".to_string()));
             }
             let (u, s) = load_bigdecimal(ctx.vm, ctx.this());

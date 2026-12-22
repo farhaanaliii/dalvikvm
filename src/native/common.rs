@@ -225,7 +225,7 @@ fn floating_decimal_digits(sig: u64, k: i32, n_sig_bits: i32) -> (String, i32) {
         digits.push(q);
     }
 
-    if dec_exp < -3 || dec_exp >= 8 {
+    if !(-3..8).contains(&dec_exp) {
         low = false;
         high = false;
     }
