@@ -148,6 +148,26 @@ pub(crate) fn children(vm: &Vm, id: u32) -> Vec<u32> {
     id_list_field(vm, id, F_CHILDREN)
 }
 
+fn last_child(vm: &Vm, id: u32) -> Option<u32> {
+    let array_id = field_u32(vm, id, F_CHILDREN);
+    match vm.heap.get(array_id) {
+        Some(DalvikObject::Array { data: ArrayData::Object(ids), .. }) => ids.last().copied(),
+        _ => None,
+    }
+}
+
+// Append in place: cloning the child list on every append makes building
+// a document with N siblings copy O(N^2) ids.
+fn push_child(vm: &mut Vm, parent: u32, child: u32) {
+    let array_id = field_u32(vm, parent, F_CHILDREN);
+    if let Some(DalvikObject::Array { data: ArrayData::Object(ids), .. }) = vm.heap.get_mut(array_id) {
+        ids.push(child);
+        return;
+    }
+
+    set_children(vm, parent, &[child]);
+}
+
 fn set_children(vm: &mut Vm, id: u32, ids: &[u32]) {
     set_id_list_field(vm, id, F_CHILDREN, ids);
 }
@@ -442,8 +462,27 @@ pub(crate) fn append_child(vm: &mut Vm, parent: u32, child: u32) -> Result<u32, 
         check_insert(vm, parent, child)?;
     }
 
-    let index = children(vm, parent).len();
-    insert_at(vm, parent, child, index);
+    detach(vm, child);
+    if node_type(vm, child) == DOCUMENT_FRAGMENT_NODE {
+        let fragment_kids = children(vm, child);
+        set_children(vm, child, &[]);
+        for kid in fragment_kids {
+            set_field(vm, kid, F_PARENT, parent);
+            push_child(vm, parent, kid);
+        }
+
+        return Ok(child);
+    }
+
+    push_child(vm, parent, child);
+    set_field(vm, child, F_PARENT, parent);
+    if node_type(vm, child) == DOCUMENT_TYPE_NODE && node_type(vm, parent) == DOCUMENT_NODE {
+        set_field(vm, parent, F_DOCTYPE, child);
+        if owner_document(vm, child) == 0 {
+            set_field(vm, child, F_OWNER_DOC, parent);
+        }
+    }
+
     Ok(child)
 }
 
@@ -895,7 +934,7 @@ pub fn build_document(vm: &mut Vm, events: &[XmlEvent], options: &DomBuildOption
 
     let mut stack: Vec<u32> = vec![doc];
     let mut element_only_parents: Vec<bool> = vec![false];
-    let mut element_decls: Vec<(String, String)> = Vec::new();
+    let mut element_only_names: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for event in events {
         match event {
@@ -908,7 +947,10 @@ pub fn build_document(vm: &mut Vm, events: &[XmlEvent], options: &DomBuildOption
                 set_field(vm, doc, F_STANDALONE, u32::from(*standalone));
             }
             XmlEvent::Doctype { name, public_id, system_id, internal_subset, element_decls: decls, entities, notations, .. } => {
-                element_decls = decls.clone();
+                element_only_names = decls.iter()
+                    .filter(|(_, model)| model.contains('(') && !model.contains("#PCDATA"))
+                    .map(|(name, _)| name.clone())
+                    .collect();
                 let doctype = new_document_type(vm, name, public_id.as_deref(), system_id.as_deref(), doc);
                 set_string_field(vm, doctype, F_SUBSET, internal_subset.as_deref());
 
@@ -959,9 +1001,7 @@ pub fn build_document(vm: &mut Vm, events: &[XmlEvent], options: &DomBuildOption
                 let _ = append_child(vm, parent, element);
                 stack.push(element);
 
-                let element_only = element_decls.iter().any(|(name, model)| {
-                    name == qname && model.contains('(') && !model.contains("#PCDATA")
-                });
+                let element_only = element_only_names.contains(qname);
                 element_only_parents.push(element_only);
             }
             XmlEvent::EndElement { .. } => {
@@ -1015,8 +1055,7 @@ pub fn build_document(vm: &mut Vm, events: &[XmlEvent], options: &DomBuildOption
 }
 
 fn append_text(vm: &mut Vm, doc: u32, parent: u32, data: &str, element_content_whitespace: bool) {
-    let kids = children(vm, parent);
-    if let Some(&last) = kids.last()
+    if let Some(last) = last_child(vm, parent)
         && node_type(vm, last) == TEXT_NODE
     {
         let combined = format!("{}{}", string_field(vm, last, F_VALUE).unwrap_or_default(), data);
@@ -2268,6 +2307,21 @@ mod tests {
         assert_ne!(clone, root);
         assert_eq!(children(&vm, clone).len(), 1);
         assert_ne!(children(&vm, clone)[0], app);
+    }
+
+    #[test]
+    fn dom_many_siblings_build() {
+        // Appending used to clone the whole child list per sibling, so a
+        // document with many siblings copied O(N^2) child ids.
+        let mut vm = Vm::new();
+        let mut xml = String::from("<r>");
+        for _ in 0..20000 {
+            xml.push_str("<e>x</e>");
+        }
+        xml.push_str("</r>");
+        let doc = build(&mut vm, &xml);
+        let root = document_element(&vm, doc);
+        assert_eq!(children(&vm, root).len(), 20000);
     }
 
     #[test]

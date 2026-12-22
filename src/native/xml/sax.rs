@@ -690,7 +690,7 @@ fn set_locator(vm: &mut Vm, run: &SaxRun, line: i32, column: i32) {
 fn dispatch_events(vm: &mut Vm, run: &SaxRun, events: &[XmlEvent], options: ParseOptions) -> Result<(), String> {
     let mut element_stack: Vec<String> = Vec::new();
     let mut decl_stack: Vec<Vec<String>> = Vec::new();
-    let mut element_decls: Vec<(String, String)> = Vec::new();
+    let mut element_only_names: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for event in events {
         match event {
@@ -700,7 +700,10 @@ fn dispatch_events(vm: &mut Vm, run: &SaxRun, events: &[XmlEvent], options: Pars
                 call_handler(vm, run.content_handler, "startDocument", &[], "()V")?;
             }
             XmlEvent::Doctype { name, public_id, system_id, element_decls: decls, entities, notations, .. } => {
-                element_decls = decls.clone();
+                element_only_names = decls.iter()
+                    .filter(|(_, model)| model.contains('(') && !model.contains("#PCDATA"))
+                    .map(|(name, _)| name.clone())
+                    .collect();
 
                 if run.lexical_handler != 0 {
                     let name_id = string_id(vm, Some(name));
@@ -820,9 +823,7 @@ fn dispatch_events(vm: &mut Vm, run: &SaxRun, events: &[XmlEvent], options: Pars
             XmlEvent::Text { data, cdata, line, column } => {
                 set_locator(vm, run, *line, *column);
                 let whitespace_only = data.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r'));
-                let parent_element_only = element_stack.last().is_some_and(|parent| {
-                    element_decls.iter().any(|(name, model)| name == parent && model.contains('(') && !model.contains("#PCDATA"))
-                });
+                let parent_element_only = element_stack.last().is_some_and(|parent| element_only_names.contains(parent));
 
                 if *cdata && run.lexical_handler != 0 {
                     call_handler(vm, run.lexical_handler, "startCDATA", &[], "()V")?;
