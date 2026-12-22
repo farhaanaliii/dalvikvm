@@ -1,7 +1,7 @@
 pub mod file;
 
 use crate::vm::{ArrayData, DalvikObject, Vm};
-use super::common::{field_u32, format_arg, get_file_path};
+use super::common::{field_u32, file_not_found, format_arg, get_file_path};
 use super::call::NativeCall;
 
 pub(crate) fn resolve_wrapped_stream(vm: &Vm, this_id: u32) -> (u32, Option<u32>) {
@@ -2793,7 +2793,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
                     Some(Ok(None))
                 }
-                Err(_) => Some(Err(format!("java.io.FileNotFoundException: {}", path_str))),
+                Err(e) => Some(Err(file_not_found(&path_str, &e))),
             }
         }
 
@@ -2952,7 +2952,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
             let opened = std::fs::OpenOptions::new().write(true).create(true).append(append).truncate(!append).open(&path_str);
             if let Err(e) = opened {
-                return Some(Err(format!("java.io.FileNotFoundException: {} ({})", path_str, e)));
+                return Some(Err(file_not_found(&path_str, &e)));
             }
 
             let path_id = ctx.vm.heap.alloc_string(&path_str);
@@ -3001,7 +3001,7 @@ pub fn invoke(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Strin
 
             if let Some(path_str) = path_str {
                 if let Err(e) = std::fs::File::create(&path_str) {
-                    return Some(Err(format!("java.io.FileNotFoundException: {} ({})", path_str, e)));
+                    return Some(Err(file_not_found(&path_str, &e)));
                 }
 
                 let path_id = ctx.vm.heap.alloc_string(&path_str);

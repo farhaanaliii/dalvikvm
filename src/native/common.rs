@@ -75,6 +75,18 @@ pub fn clean_class_name(s: &str) -> &str {
     s.strip_suffix(';').unwrap_or(s)
 }
 
+// JDK FileNotFoundException message: path plus the OS reason in
+// parentheses, without Rust's trailing os error code.
+pub fn file_not_found(path: &str, error: &std::io::Error) -> String {
+    let reason = error.to_string();
+    let reason = match reason.rfind(" (os error ") {
+        Some(index) => &reason[..index],
+        None => &reason,
+    };
+
+    format!("java.io.FileNotFoundException: {} ({})", path, reason)
+}
+
 pub fn get_file_path(vm: &Vm, this_id: u32) -> Option<String> {
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
         if let Some(&path_id) = fields.get(crate::vm::FIELD_PATH) {

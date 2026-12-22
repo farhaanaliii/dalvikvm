@@ -4,7 +4,7 @@ use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, 
 
 use crate::vm::{ArrayData, DalvikObject, NativeResource};
 
-use super::super::common::{field_u32, get_file_path, get_file_path_id, set_field, to_i8_vec};
+use super::super::common::{field_u32, file_not_found, get_file_path, get_file_path_id, set_field, to_i8_vec};
 use super::super::call::NativeCall;
 use super::{civil_from_days, days_from_civil};
 
@@ -570,7 +570,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             match std::fs::metadata(&path_str) {
                 Ok(m) if m.is_file() => {}
                 Ok(_) => return Some(Err(format!("java.util.zip.ZipException: {}", path_str))),
-                Err(e) => return Some(Err(format!("java.io.FileNotFoundException: {} ({})", path_str, e))),
+                Err(e) => return Some(Err(file_not_found(&path_str, &e))),
             }
 
             if ctx.vm.open_zip_archive(&path_str).is_none() {

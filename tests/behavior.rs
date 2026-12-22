@@ -617,3 +617,8 @@ fn enum_declaring_behavior() {
 fn class_name_method_behavior() {
     check("ClassNameMethodBehavior");
 }
+
+#[test]
+fn file_not_found_behavior() {
+    check("FileNotFoundBehavior");
+}

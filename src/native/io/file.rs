@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::vm::{ArrayData, DalvikObject};
-use super::super::common::{field_u32 as vm_field_u32, get_file_path, set_field as vm_set_field, to_i8_vec};
+use super::super::common::{field_u32 as vm_field_u32, file_not_found, get_file_path, set_field as vm_set_field, to_i8_vec};
 use super::super::call::NativeCall;
 
 const MAX_SLURP_BYTES: u64 = 512 * 1024 * 1024;
@@ -312,7 +312,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                 Ok(file) => {
                     ctx.vm.open_files.insert(this_id, file);
                 }
-                Err(e) => return Some(Err(format!("java.io.FileNotFoundException: {} ({})", path_str, e))),
+                Err(e) => return Some(Err(file_not_found(&path_str, &e))),
             }
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
@@ -620,8 +620,8 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
                     fields.insert(crate::vm::FIELD_COUNT.to_string(), len as u32);
                     fields.insert(crate::vm::FIELD_CLOSED.to_string(), 0);
                 }
-            } else {
-                return Some(Err(format!("java.io.FileNotFoundException: {}", path_str)));
+            } else if let Err(e) = slurp {
+                return Some(Err(file_not_found(&path_str, &e)));
             }
 
             Some(Ok(None))
@@ -651,7 +651,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 
             let opened = std::fs::OpenOptions::new().write(true).create(true).append(append).truncate(!append).open(&path_str);
             if let Err(e) = opened {
-                return Some(Err(format!("java.io.FileNotFoundException: {} ({})", path_str, e)));
+                return Some(Err(file_not_found(&path_str, &e)));
             }
 
             if let Some(DalvikObject::Instance { fields, .. }) = ctx.vm.heap.get_mut(this_id) {
