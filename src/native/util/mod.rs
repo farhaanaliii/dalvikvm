@@ -2288,10 +2288,8 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
                 "of" => {
                     for &a in ctx.args.iter() {
                         match ctx.vm.heap.get(a) {
-                            Some(DalvikObject::Array { data, .. }) => {
-                                if let crate::vm::ArrayData::Object(items) = data {
-                                    elems.extend(items.iter().copied());
-                                }
+                            Some(DalvikObject::Array { data: crate::vm::ArrayData::Object(items), .. }) => {
+                                elems.extend(items.iter().copied());
                             }
                             Some(DalvikObject::Instance { .. }) => elems.push(a),
                             _ => {}
@@ -6496,10 +6494,8 @@ pub fn enum_constants(vm: &mut Vm, class_id: u32) -> Result<Vec<u32>, String> {
     crate::interp::ensure_class_initialized(vm, &class_desc)?;
     let values_id = vm.get_static_field(&class_desc, "$VALUES") as u32;
     if values_id != 0 {
-        if let Some(DalvikObject::Array { data, .. }) = vm.heap.get(values_id) {
-            if let crate::vm::ArrayData::Object(items) = data {
-                return Ok(items.iter().copied().filter(|&id| id != 0).collect());
-            }
+        if let Some(DalvikObject::Array { data: crate::vm::ArrayData::Object(items), .. }) = vm.heap.get(values_id) {
+            return Ok(items.iter().copied().filter(|&id| id != 0).collect());
         }
     }
 
