@@ -467,3 +467,8 @@ fn xml_factory_behavior() {
 fn executor_dispatch_behavior() {
     check("ExecutorDispatchBehavior");
 }
+
+#[test]
+fn lock_dispatch_behavior() {
+    check("LockDispatchBehavior");
+}

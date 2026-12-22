@@ -1188,8 +1188,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(if executor_is_shutdown(ctx) { 1 } else { 0 })))
         }
 
-        ("java/util/concurrent/ThreadPoolExecutor$CallerRunsPolicy", "rejectedExecution")
-        | ("java/util/concurrent/RejectedExecutionHandler", "rejectedExecution") => {
+        ("java/util/concurrent/RejectedExecutionHandler", "rejectedExecution") => {
             let task_id = ctx.arg(1);
             if task_id != 0 {
                 if let Err(e) = invoke_instance_method(ctx.vm, task_id, "run", &[]) {
@@ -1206,9 +1205,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
         | ("java/util/concurrent/Phaser", "arrive") => Some(Ok(Some(0))),
 
         ("java/util/concurrent/locks/ReadWriteLock", "readLock")
-        | ("java/util/concurrent/locks/ReadWriteLock", "writeLock")
-        | ("java/util/concurrent/locks/ReentrantReadWriteLock", "readLock")
-        | ("java/util/concurrent/locks/ReentrantReadWriteLock", "writeLock") => {
+        | ("java/util/concurrent/locks/ReadWriteLock", "writeLock") => {
             // The same view object every call, so lock/unlock pairs
             // on the view exclude and release through the real Lock
             // semantics below instead of a fresh object per call.
@@ -1250,8 +1247,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(None))
         }
 
-        ("java/util/concurrent/locks/ReentrantLock", "lock")
-        | ("java/util/concurrent/locks/Lock", "lock") => {
+        ("java/util/concurrent/locks/Lock", "lock") => {
             let this_id = match lock_receiver(ctx) {
                 Ok(id) => id,
                 Err(e) => return Some(Err(e)),
@@ -1263,8 +1259,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/util/concurrent/locks/ReentrantLock", "lockInterruptibly")
-        | ("java/util/concurrent/locks/Lock", "lockInterruptibly") => {
+        ("java/util/concurrent/locks/Lock", "lockInterruptibly") => {
             let this_id = match lock_receiver(ctx) {
                 Ok(id) => id,
                 Err(e) => return Some(Err(e)),
@@ -1276,8 +1271,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             }
         }
 
-        ("java/util/concurrent/locks/ReentrantLock", "tryLock")
-        | ("java/util/concurrent/locks/Lock", "tryLock") => {
+        ("java/util/concurrent/locks/Lock", "tryLock") => {
             let this_id = match lock_receiver(ctx) {
                 Ok(id) => id,
                 Err(e) => return Some(Err(e)),
@@ -1302,8 +1296,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             })
         }
 
-        ("java/util/concurrent/locks/ReentrantLock", "unlock")
-        | ("java/util/concurrent/locks/Lock", "unlock") => {
+        ("java/util/concurrent/locks/Lock", "unlock") => {
             let this_id = match lock_receiver(ctx) {
                 Ok(id) => id,
                 Err(e) => return Some(Err(e)),
@@ -1315,8 +1308,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             })
         }
 
-        ("java/util/concurrent/locks/ReentrantLock", "newCondition")
-        | ("java/util/concurrent/locks/Lock", "newCondition") => {
+        ("java/util/concurrent/locks/Lock", "newCondition") => {
             let this_id = match lock_receiver(ctx) {
                 Ok(id) => id,
                 Err(e) => return Some(Err(e)),
@@ -1467,8 +1459,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(ctx.ok_string(&text))
         }
 
-        ("java/util/concurrent/locks/Condition", "await")
-        | ("java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject", "await") => {
+        ("java/util/concurrent/locks/Condition", "await") => {
             let this_id = match lock_receiver(ctx) {
                 Ok(id) => id,
                 Err(e) => return Some(Err(e)),
@@ -1496,8 +1487,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             })
         }
 
-        ("java/util/concurrent/locks/Condition", "awaitUninterruptibly")
-        | ("java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject", "awaitUninterruptibly") => {
+        ("java/util/concurrent/locks/Condition", "awaitUninterruptibly") => {
             let this_id = match lock_receiver(ctx) {
                 Ok(id) => id,
                 Err(e) => return Some(Err(e)),
@@ -1509,8 +1499,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             })
         }
 
-        ("java/util/concurrent/locks/Condition", "awaitNanos")
-        | ("java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject", "awaitNanos") => {
+        ("java/util/concurrent/locks/Condition", "awaitNanos") => {
             let this_id = match lock_receiver(ctx) {
                 Ok(id) => id,
                 Err(e) => return Some(Err(e)),
@@ -1526,8 +1515,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             })
         }
 
-        ("java/util/concurrent/locks/Condition", "awaitUntil")
-        | ("java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject", "awaitUntil") => {
+        ("java/util/concurrent/locks/Condition", "awaitUntil") => {
             let this_id = match lock_receiver(ctx) {
                 Ok(id) => id,
                 Err(e) => return Some(Err(e)),
@@ -1559,8 +1547,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             })
         }
 
-        ("java/util/concurrent/locks/Condition", "signal")
-        | ("java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject", "signal") => {
+        ("java/util/concurrent/locks/Condition", "signal") => {
             let this_id = match lock_receiver(ctx) {
                 Ok(id) => id,
                 Err(e) => return Some(Err(e)),
@@ -1572,8 +1559,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             })
         }
 
-        ("java/util/concurrent/locks/Condition", "signalAll")
-        | ("java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject", "signalAll") => {
+        ("java/util/concurrent/locks/Condition", "signalAll") => {
             let this_id = match lock_receiver(ctx) {
                 Ok(id) => id,
                 Err(e) => return Some(Err(e)),
@@ -1703,8 +1689,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(result as u64)))
         }
 
-        ("java/util/concurrent/Future", "isDone")
-        | ("java/util/concurrent/FutureTask", "isDone") => {
+        ("java/util/concurrent/Future", "isDone") => {
             let done = match ctx.vm.heap.get(ctx.this()) {
                 Some(DalvikObject::Instance { fields, .. }) => {
                     fields.get(crate::vm::FIELD_DONE).copied().unwrap_or(0) != 0
@@ -1715,8 +1700,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(if done { 1 } else { 0 })))
         }
 
-        ("java/util/concurrent/Future", "cancel")
-        | ("java/util/concurrent/FutureTask", "cancel") => {
+        ("java/util/concurrent/Future", "cancel") => {
             let this_id = ctx.this();
             let done = match ctx.vm.heap.get(this_id) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_DONE).copied().unwrap_or(0) != 0,
@@ -1731,8 +1715,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
             Some(Ok(Some(1)))
         }
 
-        ("java/util/concurrent/Future", "isCancelled")
-        | ("java/util/concurrent/FutureTask", "isCancelled") => {
+        ("java/util/concurrent/Future", "isCancelled") => {
             let cancelled = match ctx.vm.heap.get(ctx.this()) {
                 Some(DalvikObject::Instance { fields, .. }) => fields.get("cancelled").copied().unwrap_or(0) != 0,
                 _ => false,

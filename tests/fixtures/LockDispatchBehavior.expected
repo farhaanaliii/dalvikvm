@@ -1,0 +1,21 @@
+tryLock free=true
+tryLock reentrant=true timed=true held=true count=3
+after unlock held=false locked=false
+lockInterruptibly held=true
+lock held=true
+unlock unheld=IllegalMonitorStateException
+read identity=true write identity=true distinct=true
+read lock unlock ok
+write lock unlock ok
+await timeout=false
+awaitNanos expired=true
+awaitUntil timeout=false
+awaitUntil null=NullPointerException
+signal no waiters ok
+await signalled=true
+awaitUninterruptibly signalled=true
+task before done=false cancelled=false
+task cancel=true done=true cancelled=true
+task ran done=true cancelled=false get=3 cancel after=false
+callerRuns ran=9
+done
