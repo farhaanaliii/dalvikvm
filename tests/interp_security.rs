@@ -380,7 +380,7 @@ fn interpsec_pending_oom_guest_catchable() {
     // return 1; catch (OutOfMemoryError) { return 7; }
     let mut insns = Vec::new();
     insns.extend_from_slice(&const16(0, 2000));
-    insns.extend_from_slice(&[0xd8, ((0xff << 8))]);
+    insns.extend_from_slice(&[0xd8, (0xff << 8)]);
     insns.extend_from_slice(&[0x3c, (-2i16) as u16]);
     insns.extend_from_slice(&[const4(1, 1), ret(1), move_ex(1), const4(1, 7), ret(1)]);
     let code = CodeSpec::new(2, 0, insns).catching(0, 8, "Ljava/lang/OutOfMemoryError;", 8);
