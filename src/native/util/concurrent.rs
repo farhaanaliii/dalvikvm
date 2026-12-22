@@ -1534,7 +1534,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 // Registered native bodies: registration resolves each declaring
 // identity to exactly one of these through the one native route.
 
-pub(crate) fn atomic_reference_get<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn atomic_reference_get<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let val = match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => fields.value_field(),
@@ -1545,7 +1545,7 @@ pub(crate) fn atomic_reference_get<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity:
 
 }
 
-pub(crate) fn atomic_reference_set<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn atomic_reference_set<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, ATOMIC_REFERENCE_RECEIVERS)?;
     let val = args.get(1).copied().unwrap_or(0);
@@ -1557,7 +1557,7 @@ pub(crate) fn atomic_reference_set<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity:
 
 }
 
-pub(crate) fn atomic_reference_get_and_set<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn atomic_reference_get_and_set<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, ATOMIC_REFERENCE_RECEIVERS)?;
     let val = args.get(1).copied().unwrap_or(0);
@@ -1572,7 +1572,7 @@ pub(crate) fn atomic_reference_get_and_set<'a, 'b>(vm: &'a mut crate::vm::Vm, _i
 
 }
 
-pub(crate) fn atomic_reference_compare_and_set<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn atomic_reference_compare_and_set<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, ATOMIC_REFERENCE_RECEIVERS)?;
     let expect = args.get(1).copied().unwrap_or(0);

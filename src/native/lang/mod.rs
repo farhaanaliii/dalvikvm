@@ -2874,7 +2874,7 @@ fn class_assignable(vm: &Vm, from: &str, to: &str) -> bool {
 // Registered native bodies: registration resolves each declaring
 // identity to exactly one of these through the one native route.
 
-pub(crate) fn object_equals<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn object_equals<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a = args.first().copied().unwrap_or(0);
     if a == 0 {
         return Err("java.lang.NullPointerException".to_string());
@@ -2886,17 +2886,17 @@ pub(crate) fn object_equals<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b c
 
 }
 
-pub(crate) fn object_hash_code<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn object_hash_code<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(Some(args.first().copied().unwrap_or(0) as u64))
 
 }
 
-pub(crate) fn object_init<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, _args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn object_init<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, _args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(None)
 
 }
 
-pub(crate) fn object_get_class<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn object_get_class<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     if this_id == 0 {
         return Err("java.lang.NullPointerException".to_string());
@@ -2920,7 +2920,7 @@ pub(crate) fn object_get_class<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b
 
 }
 
-pub(crate) fn math_min_int<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn math_min_int<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a = args.first().copied().unwrap_or(0) as i32;
     let b = args.get(1).copied().unwrap_or(0) as i32;
 
@@ -2928,7 +2928,7 @@ pub(crate) fn math_min_int<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b cr
 
 }
 
-pub(crate) fn math_max_int<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn math_max_int<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a = args.first().copied().unwrap_or(0) as i32;
     let b = args.get(1).copied().unwrap_or(0) as i32;
 
@@ -2936,7 +2936,7 @@ pub(crate) fn math_max_int<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b cr
 
 }
 
-pub(crate) fn math_abs_int<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn math_abs_int<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a = args.first().copied().unwrap_or(0) as i32;
     Ok(Some(a.wrapping_abs() as u32 as u64))
 
@@ -2997,22 +2997,22 @@ pub(crate) fn java_max_f32(a: f32, b: f32) -> f32 {
     if a > b { a } else { b }
 }
 
-pub(crate) fn math_min_long<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn math_min_long<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(Some(arg_i64(args, 0).min(arg_i64(args, 2)) as u64))
 
 }
 
-pub(crate) fn math_max_long<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn math_max_long<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(Some(arg_i64(args, 0).max(arg_i64(args, 2)) as u64))
 
 }
 
-pub(crate) fn math_abs_long<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn math_abs_long<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(Some(arg_i64(args, 0).wrapping_abs() as u64))
 
 }
 
-pub(crate) fn math_min_float<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn math_min_float<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a = f32::from_bits(args.first().copied().unwrap_or(0));
     let b = f32::from_bits(args.get(1).copied().unwrap_or(0));
 
@@ -3020,7 +3020,7 @@ pub(crate) fn math_min_float<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b 
 
 }
 
-pub(crate) fn math_max_float<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn math_max_float<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a = f32::from_bits(args.first().copied().unwrap_or(0));
     let b = f32::from_bits(args.get(1).copied().unwrap_or(0));
 
@@ -3028,43 +3028,43 @@ pub(crate) fn math_max_float<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b 
 
 }
 
-pub(crate) fn math_abs_float<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn math_abs_float<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a = f32::from_bits(args.first().copied().unwrap_or(0));
     Ok(Some(a.abs().to_bits() as u64))
 
 }
 
-pub(crate) fn math_min_double<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn math_min_double<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(Some(java_min_f64(arg_f64(args, 0), arg_f64(args, 2)).to_bits()))
 
 }
 
-pub(crate) fn math_max_double<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn math_max_double<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(Some(java_max_f64(arg_f64(args, 0), arg_f64(args, 2)).to_bits()))
 
 }
 
-pub(crate) fn math_abs_double<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn math_abs_double<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(Some(arg_f64(args, 0).abs().to_bits()))
 
 }
 
-pub(crate) fn math_sqrt<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn math_sqrt<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(Some(arg_f64(args, 0).sqrt().to_bits()))
 
 }
 
-pub(crate) fn math_ceil<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn math_ceil<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(Some(arg_f64(args, 0).ceil().to_bits()))
 
 }
 
-pub(crate) fn math_floor<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn math_floor<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(Some(arg_f64(args, 0).floor().to_bits()))
 
 }
 
-pub(crate) fn math_round_float<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn math_round_float<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a = f32::from_bits(args.first().copied().unwrap_or(0));
     let res = if a.is_nan() { 0i32 } else { (a + 0.5f32).floor() as i32 };
 
@@ -3072,7 +3072,7 @@ pub(crate) fn math_round_float<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'
 
 }
 
-pub(crate) fn math_round_double<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn math_round_double<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a = arg_f64(args, 0);
     let res = if a.is_nan() { 0i64 } else { (a + 0.5f64).floor() as i64 };
 
@@ -3080,24 +3080,24 @@ pub(crate) fn math_round_double<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &
 
 }
 
-pub(crate) fn system_identity_hash_code<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn system_identity_hash_code<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Ok(Some(args.first().copied().unwrap_or(0) as u64))
 
 }
 
-pub(crate) fn system_current_time_millis<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, _args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn system_current_time_millis<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, _args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
     Ok(Some(ms))
 
 }
 
-pub(crate) fn system_nano_time<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, _args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn system_nano_time<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, _args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
     Ok(Some(ns))
 
 }
 
-pub(crate) fn system_arraycopy<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn system_arraycopy<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let src_id = args.first().copied().unwrap_or(0);
     let src_pos = args.get(1).copied().unwrap_or(0) as usize;
     let dst_id = args.get(2).copied().unwrap_or(0);
@@ -3109,7 +3109,7 @@ pub(crate) fn system_arraycopy<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b
 
 }
 
-pub(crate) fn enum_compare_to<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn enum_compare_to<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a_id = args.first().copied().unwrap_or(0);
     let b_id = args.get(1).copied().unwrap_or(0);
     let a_ord = match vm.heap.get(a_id) {
@@ -3126,7 +3126,7 @@ pub(crate) fn enum_compare_to<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b 
 
 }
 
-pub(crate) fn enum_name<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn enum_name<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let name = match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_NAME).copied().unwrap_or(0),
@@ -3137,7 +3137,7 @@ pub(crate) fn enum_name<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate:
 
 }
 
-pub(crate) fn enum_ordinal<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn enum_ordinal<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let ord = match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => fields.get(crate::vm::FIELD_ORDINAL).copied().unwrap_or(0),

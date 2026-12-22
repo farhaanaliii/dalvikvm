@@ -3630,7 +3630,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
     }
 }
 
-pub(crate) fn byte_buffer_put_byte<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn byte_buffer_put_byte<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let state = match buf_state(vm, this_id) {
         Some(state) => state,
@@ -3655,7 +3655,7 @@ pub(crate) fn byte_buffer_put_byte<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity:
 
 }
 
-pub(crate) fn byte_buffer_put_byte_absolute<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn byte_buffer_put_byte_absolute<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let state = match buf_state(vm, this_id) {
         Some(state) => state,
@@ -3679,7 +3679,7 @@ pub(crate) fn byte_buffer_put_byte_absolute<'a, 'b>(vm: &'a mut crate::vm::Vm, _
 
 }
 
-pub(crate) fn byte_buffer_put_width<'a, 'b, const WIDTH: u32, const ABSOLUTE: bool>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn byte_buffer_put_width<'b, const WIDTH: u32, const ABSOLUTE: bool>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let state = match buf_state(vm, this_id) {
         Some(state) => state,
@@ -3724,7 +3724,7 @@ pub(crate) fn byte_buffer_put_width<'a, 'b, const WIDTH: u32, const ABSOLUTE: bo
 
 }
 
-pub(crate) fn short_buffer_put<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn short_buffer_put<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let state = match buf_state(vm, this_id) {
         Some(state) => state,
@@ -3742,7 +3742,7 @@ pub(crate) fn short_buffer_put<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b
 
 }
 
-pub(crate) fn short_buffer_put_absolute<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn short_buffer_put_absolute<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let state = match buf_state(vm, this_id) {
         Some(state) => state,
@@ -3759,7 +3759,7 @@ pub(crate) fn short_buffer_put_absolute<'a, 'b>(vm: &'a mut crate::vm::Vm, _iden
 
 }
 
-pub(crate) fn buffer_remaining<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn buffer_remaining<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
         let pos = fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0);
@@ -3771,14 +3771,14 @@ pub(crate) fn buffer_remaining<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b
 
 }
 
-pub(crate) fn buffer_has_remaining<'a, 'b>(vm: &'a mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn buffer_has_remaining<'b>(vm: &mut crate::vm::Vm, identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
         let mut call_owned = crate::native::call::NativeCall::with_state(vm, identity, args, state);
         let call = &mut call_owned;
     Ok(Some(if buffer_remaining(&mut *call.vm, call.identity, call.args, call.state)? == Some(0) { 0 } else { 1 }))
 
 }
 
-pub(crate) fn buffer_capacity<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn buffer_capacity<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
         return Ok(Some(fields.get(crate::vm::FIELD_CAPACITY).copied().unwrap_or(0) as u64));
@@ -3788,7 +3788,7 @@ pub(crate) fn buffer_capacity<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b 
 
 }
 
-pub(crate) fn buffer_position<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn buffer_position<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
         return Ok(Some(fields.get(crate::vm::FIELD_POSITION).copied().unwrap_or(0) as u64));
@@ -3798,7 +3798,7 @@ pub(crate) fn buffer_position<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b 
 
 }
 
-pub(crate) fn buffer_limit<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn buffer_limit<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     if let Some(DalvikObject::Instance { fields, .. }) = vm.heap.get(this_id) {
         return Ok(Some(fields.get(crate::vm::FIELD_LIMIT).copied().unwrap_or(0) as u64));

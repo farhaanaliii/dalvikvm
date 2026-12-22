@@ -18,103 +18,103 @@ pub use call::{NativeBodyFn, NativeCall, NativeIdentity, UNIMPLEMENTED};
 
 use crate::vm::{ArrayData, DalvikObject, Vm};
 
-fn lang_body<'a, 'b>(vm: &'a mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+fn lang_body<'b>(vm: &mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let mut call_owned = NativeCall::with_state(vm, identity, args, state);
     let call = &mut call_owned;
     (lang::invoke(call, 0).or_else(|| if call.class == "java/lang/Iterable" { util::invoke(call, 0) } else { None })).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn lang_reflect_body<'a, 'b>(vm: &'a mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+fn lang_reflect_body<'b>(vm: &mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let mut call_owned = NativeCall::with_state(vm, identity, args, state);
     let call = &mut call_owned;
     (lang::invoke(call, 1)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn lang_string_body<'a, 'b>(vm: &'a mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+fn lang_string_body<'b>(vm: &mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let mut call_owned = NativeCall::with_state(vm, identity, args, state);
     let call = &mut call_owned;
     (lang::invoke(call, 2)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn lang_primitives_body<'a, 'b>(vm: &'a mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+fn lang_primitives_body<'b>(vm: &mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let mut call_owned = NativeCall::with_state(vm, identity, args, state);
     let call = &mut call_owned;
     (lang::invoke(call, 3)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn util_body<'a, 'b>(vm: &'a mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+fn util_body<'b>(vm: &mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let mut call_owned = NativeCall::with_state(vm, identity, args, state);
     let call = &mut call_owned;
     (util::invoke(call, 0)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn util_base64_body<'a, 'b>(vm: &'a mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+fn util_base64_body<'b>(vm: &mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let mut call_owned = NativeCall::with_state(vm, identity, args, state);
     let call = &mut call_owned;
     (util::invoke(call, 1)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn util_zip_body<'a, 'b>(vm: &'a mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+fn util_zip_body<'b>(vm: &mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let mut call_owned = NativeCall::with_state(vm, identity, args, state);
     let call = &mut call_owned;
     (util::invoke(call, 2)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn util_concurrent_body<'a, 'b>(vm: &'a mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+fn util_concurrent_body<'b>(vm: &mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let mut call_owned = NativeCall::with_state(vm, identity, args, state);
     let call = &mut call_owned;
     (util::invoke(call, 3)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn io_body<'a, 'b>(vm: &'a mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+fn io_body<'b>(vm: &mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let mut call_owned = NativeCall::with_state(vm, identity, args, state);
     let call = &mut call_owned;
     (io::invoke(call, 0)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn io_file_body<'a, 'b>(vm: &'a mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+fn io_file_body<'b>(vm: &mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let mut call_owned = NativeCall::with_state(vm, identity, args, state);
     let call = &mut call_owned;
     (io::invoke(call, 1)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn nio_body<'a, 'b>(vm: &'a mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+fn nio_body<'b>(vm: &mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let mut call_owned = NativeCall::with_state(vm, identity, args, state);
     let call = &mut call_owned;
     (nio::invoke(call)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn security_body<'a, 'b>(vm: &'a mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+fn security_body<'b>(vm: &mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let mut call_owned = NativeCall::with_state(vm, identity, args, state);
     let call = &mut call_owned;
     (security::invoke(call)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn net_body<'a, 'b>(vm: &'a mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+fn net_body<'b>(vm: &mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let mut call_owned = NativeCall::with_state(vm, identity, args, state);
     let call = &mut call_owned;
     (net::invoke(call)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn text_body<'a, 'b>(vm: &'a mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+fn text_body<'b>(vm: &mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let mut call_owned = NativeCall::with_state(vm, identity, args, state);
     let call = &mut call_owned;
     (text::invoke(call)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn math_body<'a, 'b>(vm: &'a mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+fn math_body<'b>(vm: &mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let mut call_owned = NativeCall::with_state(vm, identity, args, state);
     let call = &mut call_owned;
     (math::invoke(call)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn xml_body<'a, 'b>(vm: &'a mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
+fn xml_body<'b>(vm: &mut Vm, identity: &'b NativeIdentity<'b>, args: &'b [u32], state: u64) -> Result<Option<u64>, String> {
     let mut call_owned = NativeCall::with_state(vm, identity, args, state);
     let call = &mut call_owned;
     (xml::invoke(call)).unwrap_or_else(|| Err(UNIMPLEMENTED.to_string()))
 }
 
-fn unimplemented_body<'a, 'b>(_vm: &'a mut Vm, _identity: &'b NativeIdentity<'b>, _args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+fn unimplemented_body<'b>(_vm: &mut Vm, _identity: &'b NativeIdentity<'b>, _args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     Err(UNIMPLEMENTED.to_string())
 }
 

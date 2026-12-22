@@ -2326,7 +2326,7 @@ pub fn invoke(ctx: &mut NativeCall) -> Option<Result<Option<u64>, String>> {
 // Registered native bodies: registration resolves each declaring
 // identity to exactly one of these through the one native route.
 
-pub(crate) fn string_to_char_array<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_to_char_array<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let chars: Vec<u16> = vm.heap.get_string(this_id).unwrap_or("").encode_utf16().collect();
     let arr_id = vm.heap.alloc(DalvikObject::Array {
@@ -2338,7 +2338,7 @@ pub(crate) fn string_to_char_array<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity:
 
 }
 
-pub(crate) fn string_length<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_length<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let len = match vm.heap.string_len_ascii_cached(this_id) {
         Some(meta) => meta.0,
@@ -2349,7 +2349,7 @@ pub(crate) fn string_length<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b cr
 
 }
 
-pub(crate) fn string_char_at<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_char_at<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let idx = args.get(1).copied().unwrap_or(0) as i32;
     if idx > 64 && vm.heap.string_ascii_cached(this_id).is_none() {
@@ -2373,7 +2373,7 @@ pub(crate) fn string_char_at<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b c
 
 }
 
-pub(crate) fn string_code_point_at<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_code_point_at<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let idx = args.get(1).copied().unwrap_or(0) as i32;
     if idx > 64 && vm.heap.string_ascii_cached(this_id).is_none() {
@@ -2409,7 +2409,7 @@ pub(crate) fn string_code_point_at<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity:
 
 }
 
-pub(crate) fn string_starts_with<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_starts_with<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let prefix_id = args.get(1).copied().unwrap_or(0);
     let offset = args.get(2).copied().unwrap_or(0) as i32;
@@ -2474,7 +2474,7 @@ pub(crate) fn byte_index_for_utf16(s: &str, utf16_idx: i32, ascii: bool) -> Opti
     if count == utf16_idx as usize { Some(s.len()) } else { None }
 }
 
-pub(crate) fn string_index_of<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_index_of<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let ascii = vm.heap.string_ascii_cached(this_id);
     let s = vm.heap.get_string(this_id).unwrap_or("");
@@ -2498,7 +2498,7 @@ pub(crate) fn string_index_of<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b 
 
 }
 
-pub(crate) fn string_last_index_of<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_last_index_of<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let ascii = vm.heap.string_ascii_cached(this_id);
     let s = vm.heap.get_string(this_id).unwrap_or("");
@@ -2527,7 +2527,7 @@ pub(crate) fn string_last_index_of<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity:
 
 }
 
-pub(crate) fn string_contains<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_contains<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let target_id = args.get(1).copied().unwrap_or(0);
     let found = match (vm.heap.get_string(this_id), vm.heap.get_string(target_id)) {
@@ -2539,7 +2539,7 @@ pub(crate) fn string_contains<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b 
 
 }
 
-pub(crate) fn string_compare_to<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_compare_to<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a_id = args.first().copied().unwrap_or(0);
     let b_id = args.get(1).copied().unwrap_or(0);
     let a_ascii = vm.heap.string_len_ascii(a_id).map(|m| m.1).unwrap_or(false);
@@ -2586,7 +2586,7 @@ pub(crate) fn string_compare_to<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'
 
 }
 
-pub(crate) fn string_equals_ignore_case<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_equals_ignore_case<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a_id = args.first().copied().unwrap_or(0);
     let b_id = args.get(1).copied().unwrap_or(0);
     let eq = match (vm.heap.get_string(a_id), vm.heap.get_string(b_id)) {
@@ -2598,7 +2598,7 @@ pub(crate) fn string_equals_ignore_case<'a, 'b>(vm: &'a mut crate::vm::Vm, _iden
 
 }
 
-pub(crate) fn string_ends_with<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_ends_with<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let suffix_id = args.get(1).copied().unwrap_or(0);
     let matches = match (
@@ -2613,7 +2613,7 @@ pub(crate) fn string_ends_with<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b
 
 }
 
-pub(crate) fn string_equals<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_equals<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let a_id = args.first().copied().unwrap_or(0);
     let b_id = args.get(1).copied().unwrap_or(0);
     if a_id == b_id {
@@ -2635,7 +2635,7 @@ pub(crate) fn string_equals<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b cr
 
 }
 
-pub(crate) fn string_is_empty<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_is_empty<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let empty = match vm.heap.string_len_cached(this_id) {
         Some(len) => len == 0,
@@ -2646,7 +2646,7 @@ pub(crate) fn string_is_empty<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b 
 
 }
 
-pub(crate) fn string_hash_code<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_hash_code<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let h = vm.heap.string_meta(this_id).map(|meta| meta.1 as u32).unwrap_or(0);
 
@@ -2654,13 +2654,13 @@ pub(crate) fn string_hash_code<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b
 
 }
 
-pub(crate) fn string_to_string<'a, 'b>(_vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_to_string<'b>(_vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     Ok(Some(this_id as u64))
 
 }
 
-pub(crate) fn string_builder_length<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_builder_length<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let str_id = match vm.heap.get(this_id) {
         Some(DalvikObject::Instance { fields, .. }) => fields.value_field(),
@@ -2673,7 +2673,7 @@ pub(crate) fn string_builder_length<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity
 
 }
 
-pub(crate) fn string_builder_to_string<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_builder_to_string<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let value_id = builder_value_id(vm, this_id);
     let result_id = match vm.heap.alloc_string_clone(value_id) {
@@ -2722,7 +2722,7 @@ pub(crate) fn set_builder_value(vm: &mut Vm, this_id: u32, new_str_id: u32) {
     }
 }
 
-pub(crate) fn string_builder_append_string<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_builder_append_string<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, BUILDER_RECEIVERS)?;
     if this_id == 0 {
@@ -2755,7 +2755,7 @@ pub(crate) fn string_builder_append_string<'a, 'b>(vm: &'a mut crate::vm::Vm, _i
 
 }
 
-pub(crate) fn string_builder_append_char<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_builder_append_char<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, BUILDER_RECEIVERS)?;
     if this_id == 0 {
@@ -2796,7 +2796,7 @@ pub(crate) fn append_builder_text(vm: &mut Vm, this_id: u32, text: &str) -> Resu
     Ok(Some(this_id as u64))
 }
 
-pub(crate) fn string_builder_append_int<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_builder_append_int<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, BUILDER_RECEIVERS)?;
     let value = args.get(1).copied().unwrap_or(0) as i32;
@@ -2807,7 +2807,7 @@ pub(crate) fn string_builder_append_int<'a, 'b>(vm: &'a mut crate::vm::Vm, _iden
 
 }
 
-pub(crate) fn string_builder_append_long<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_builder_append_long<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, BUILDER_RECEIVERS)?;
     let low = args.get(1).copied().unwrap_or(0) as u64;
@@ -2820,7 +2820,7 @@ pub(crate) fn string_builder_append_long<'a, 'b>(vm: &'a mut crate::vm::Vm, _ide
 
 }
 
-pub(crate) fn string_builder_append_bool<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_builder_append_bool<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     check_receiver(vm, this_id, BUILDER_RECEIVERS)?;
     let value = args.get(1).copied().unwrap_or(0) != 0;
@@ -2850,7 +2850,7 @@ pub(crate) fn format_int(value: i64, buf: &mut [u8]) -> &str {
     std::str::from_utf8(&buf[pos..]).unwrap_or("0")
 }
 
-pub(crate) fn string_index_of_char<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_index_of_char<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let ascii = vm.heap.string_ascii_cached(this_id);
     let s = vm.heap.get_string(this_id).unwrap_or("");
@@ -2869,7 +2869,7 @@ pub(crate) fn string_index_of_char<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity:
 
 }
 
-pub(crate) fn string_last_index_of_char<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_last_index_of_char<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     let ascii = vm.heap.string_ascii_cached(this_id);
     let s = vm.heap.get_string(this_id).unwrap_or("");
@@ -2893,7 +2893,7 @@ pub(crate) fn string_last_index_of_char<'a, 'b>(vm: &'a mut crate::vm::Vm, _iden
 
 }
 
-pub(crate) fn string_substring<'a, 'b>(vm: &'a mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
+pub(crate) fn string_substring<'b>(vm: &mut crate::vm::Vm, _identity: &'b crate::native::call::NativeIdentity<'b>, args: &'b [u32], _state: u64) -> Result<Option<u64>, String> {
     let this_id = args.first().copied().unwrap_or(0);
     if this_id == 0 {
         return Err("java.lang.NullPointerException".to_string());
