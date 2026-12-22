@@ -112,7 +112,6 @@ src/native/          class-library natives, split by Java package:
                      streaming digest state
 src/threading.rs     guest threads: the GIL, register arenas, spawn/join
 src/crypto.rs        hash/cipher primitives behind java.security/javax.crypto
-src/embedded_texts.rs  embedded resource texts (timezone/locale data)
 src/hash.rs     the hash map type used on hot paths
 tests/behavior.rs    end-to-end fixtures diffed against JDK output
 tests/fixtures/      <Name>Behavior.java + .dex + .expected triples
@@ -437,28 +436,37 @@ interpreter -> either dex bytecode or a resolved native target.
 ## Code size
 
 Baseline: `src` was 76,402 Rust lines before the unimplemented-native
-audit growth. Until `src` is back below 76,402, these rules bind every
-change; the baseline itself only moves by maintainer decision.
+audit growth. The baseline gate below is temporary: it binds only
+until `src` is back below 76,402, then it ends. The baseline itself
+only moves by maintainer decision. Reporting, no-duplication, and
+body-budget rules in this section are permanent and stay after the
+gate ends.
 
-- Every commit report states src insertions, src deletions, net src
-  change, and the new src total. Count Rust lines under `src/` only.
-- No net src growth until src is below 76,402. The only exception is a
-  maintainer-approved correctness fix, and its report carries the
-  offset plan that brings the growth back.
-- Any series over +500 net src lines needs a plain reason, an offset,
-  and a maintainer call before integration while src is above baseline.
-- No per-subclass duplication. Inherited behavior resolves to the
-  declaring ancestor body, receiver unchanged. One body, one route
+- Permanent: every commit report states src insertions, src
+  deletions, net src change, and the new src total. Count Rust lines
+  under `src/` only.
+- Temporary baseline gate: no net src growth until src is below
+  76,402. The only exception is a maintainer-approved correctness
+  fix, and its report carries the offset plan that brings the growth
+  back. This gate ends once src is below baseline.
+- Temporary baseline gate: any series over +500 net src lines needs a
+  plain reason, an offset, and a maintainer call before integration
+  while src is above baseline.
+- Permanent, no duplication: no per-subclass duplication. Inherited
+  behavior resolves to the declaring ancestor body, receiver
+  unchanged. One body, one route
   (see Natives above; this is the size consequence of that rule).
-- Delete dead, duplicated, and superseded bodies before adding new
-  ones in the same family. Shared or table-driven shape first,
+- Permanent, no duplication: delete dead, duplicated, and
+  superseded bodies before adding new ones in the same family.
+  Shared or table-driven shape first,
   copy-paste arms last.
 - Giant-file splits must end net zero or net negative, apart from
   named unavoidable module declarations. Moving lines alone is not
   reduction, and a split still needs its own justification and A/B
   (see Repository map).
-- Every new native family needs proven need, a JDK-diffed fixture,
-  and a body budget before coding: estimated lines, shared code
+- Permanent body budget: every new native family needs proven
+  need, a JDK-diffed fixture, and a body budget before coding:
+  estimated lines, shared code
   reused, lines deleted or avoided. The report compares estimate
   against actual.
 - Unproven identity candidates are not a shopping list. Only proven
