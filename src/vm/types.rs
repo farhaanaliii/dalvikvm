@@ -154,13 +154,13 @@ pub(crate) fn java_string_hash(s: &str) -> i32 {
     if s.is_ascii() {
         let bytes = s.as_bytes();
         let mut acc = 0i32;
-        let mut chunks = bytes.chunks_exact(4);
+        let (chunks, remainder) = bytes.as_chunks::<4>();
 
-        for chunk in &mut chunks {
+        for chunk in chunks {
             acc = acc.wrapping_mul(923521).wrapping_add((chunk[0] as i32).wrapping_mul(29791)).wrapping_add((chunk[1] as i32).wrapping_mul(961)).wrapping_add((chunk[2] as i32).wrapping_mul(31)).wrapping_add(chunk[3] as i32);
         }
 
-        chunks.remainder().iter().fold(acc, |acc, &b| acc.wrapping_mul(31).wrapping_add(b as i32))
+        remainder.iter().fold(acc, |acc, &b| acc.wrapping_mul(31).wrapping_add(b as i32))
     } else {
         s.encode_utf16().fold(0i32, |acc, unit| acc.wrapping_mul(31).wrapping_add(unit as i32))
     }

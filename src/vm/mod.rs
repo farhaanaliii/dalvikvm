@@ -2227,14 +2227,14 @@ impl Heap {
         let bytes = s.as_bytes();
         let mut or_acc = 0u8;
         let mut hash = 0i32;
-        let mut chunks = bytes.chunks_exact(4);
+        let (chunks, remainder) = bytes.as_chunks::<4>();
 
-        for chunk in &mut chunks {
+        for chunk in chunks {
             or_acc |= chunk[0] | chunk[1] | chunk[2] | chunk[3];
             hash = hash.wrapping_mul(923521).wrapping_add((chunk[0] as i32).wrapping_mul(29791)).wrapping_add((chunk[1] as i32).wrapping_mul(961)).wrapping_add((chunk[2] as i32).wrapping_mul(31)).wrapping_add(chunk[3] as i32);
         }
 
-        for &byte in chunks.remainder() {
+        for &byte in remainder {
             or_acc |= byte;
             hash = hash.wrapping_mul(31).wrapping_add(byte as i32);
         }
