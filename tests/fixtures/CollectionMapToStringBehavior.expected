@@ -1,0 +1,27 @@
+arrayList=[a, b]
+linkedList=[a, b]
+vector=[a, b]
+stack=[a, b]
+arrayDeque=[a, b]
+hashSet=[a]
+linkedHashSet=[b, a]
+treeSet=[a, b]
+skipSet=[a, b]
+priorityQueue=[a, b]
+customList=[a, b]
+customSet=[a, b]
+emptyList=[] emptySet=[]
+hashMap={a=1} keySet=[a] values=[1] entrySet=[a=1]
+linkedHashMap={b=2, a=1}
+treeMap={a=1, b=2} keySet=[a, b] descendingMap={b=2, a=1} descendingKeySet=[b, a]
+skipMap={a=1, b=2}
+hashtable={a=1}
+properties={a=1}
+enumMap={MON=1, TUE=2}
+identityHashMap={a=1}
+weakHashMap={a=1}
+concurrentHashMap={a=1}
+emptyMap={}
+selfList=[a, (this Collection)]
+selfMap={self=(this Map)}
+done

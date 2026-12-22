@@ -487,3 +487,8 @@ fn navigable_dispatch_behavior() {
 fn comparator_dispatch_behavior() {
     check("ComparatorDispatchBehavior");
 }
+
+#[test]
+fn collection_map_to_string_behavior() {
+    check("CollectionMapToStringBehavior");
+}

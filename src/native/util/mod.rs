@@ -11299,19 +11299,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             }
         }
 
-        ("java/util/ArrayList", crate::vm::METHOD_TO_STRING)
-        | ("java/util/LinkedList", crate::vm::METHOD_TO_STRING)
-        | ("java/util/Vector", crate::vm::METHOD_TO_STRING)
-        | ("java/util/Stack", crate::vm::METHOD_TO_STRING)
-        | ("java/util/ArrayDeque", crate::vm::METHOD_TO_STRING)
-        | ("java/util/HashSet", crate::vm::METHOD_TO_STRING)
-        | ("java/util/LinkedHashSet", crate::vm::METHOD_TO_STRING)
-        | ("java/util/TreeSet", crate::vm::METHOD_TO_STRING)
-        | ("java/util/concurrent/ConcurrentSkipListSet", crate::vm::METHOD_TO_STRING)
-        | ("java/util/PriorityQueue", crate::vm::METHOD_TO_STRING)
-        | ("java/util/AbstractCollection", crate::vm::METHOD_TO_STRING)
-        | ("java/util/AbstractList", crate::vm::METHOD_TO_STRING)
-        | ("java/util/AbstractSet", crate::vm::METHOD_TO_STRING)
+        ("java/util/AbstractCollection", crate::vm::METHOD_TO_STRING)
         | ("java/util/Collection", crate::vm::METHOD_TO_STRING)
         | ("java/util/List", crate::vm::METHOD_TO_STRING)
         | ("java/util/Set", crate::vm::METHOD_TO_STRING) => {
@@ -11340,18 +11328,7 @@ fn invoke_inner(ctx: &mut NativeCall, sub: u8) -> Option<Result<Option<u64>, Str
             Some(Ok(Some(id as u64)))
         }
 
-        ("java/util/HashMap", crate::vm::METHOD_TO_STRING)
-        | ("java/util/LinkedHashMap", crate::vm::METHOD_TO_STRING)
-        | ("java/util/TreeMap", crate::vm::METHOD_TO_STRING)
-        | ("java/util/concurrent/ConcurrentSkipListMap", crate::vm::METHOD_TO_STRING)
-        | ("java/util/Hashtable", crate::vm::METHOD_TO_STRING)
-        | ("java/util/Properties", crate::vm::METHOD_TO_STRING)
-        | ("java/util/EnumMap", crate::vm::METHOD_TO_STRING)
-        | ("java/util/IdentityHashMap", crate::vm::METHOD_TO_STRING)
-        | ("java/util/WeakHashMap", crate::vm::METHOD_TO_STRING)
-        | ("java/util/concurrent/ConcurrentHashMap", crate::vm::METHOD_TO_STRING)
-        | ("java/util/AbstractMap", crate::vm::METHOD_TO_STRING)
-        | ("java/util/Map", crate::vm::METHOD_TO_STRING) => {
+        ("java/util/Map", crate::vm::METHOD_TO_STRING) => {
             let this_id = ctx.this();
             let entries = map_entries(ctx.vm, this_id);
             let mut out = String::from("{");
