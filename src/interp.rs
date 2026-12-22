@@ -2898,7 +2898,6 @@ fn tiny_reject_bucket(code: &CodeItem, pre: &crate::opcode::PredecodedCode, need
         }
 
         groups |= match insn.opcode {
-            Opcode::DivInt | Opcode::RemInt | Opcode::DivLong | Opcode::RemLong | Opcode::DivInt2Addr | Opcode::RemInt2Addr | Opcode::DivLong2Addr | Opcode::RemLong2Addr | Opcode::DivIntLit16 | Opcode::RemIntLit16 | Opcode::DivIntLit8 | Opcode::RemIntLit8 => 2,
             Opcode::NewInstance | Opcode::NewArray | Opcode::FilledNewArray | Opcode::FilledNewArrayRange => 4,
             Opcode::MonitorEnter | Opcode::MonitorExit | Opcode::Throw | Opcode::MoveException => 16,
             Opcode::PackedSwitch | Opcode::SparseSwitch | Opcode::FillArrayData => 32,
@@ -2917,7 +2916,6 @@ fn tiny_reject_bucket(code: &CodeItem, pre: &crate::opcode::PredecodedCode, need
     }
 
     match groups {
-        2 => 6,
         4 => 7,
         16 => 9,
         32 => 10,
