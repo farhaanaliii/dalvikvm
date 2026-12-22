@@ -1123,7 +1123,7 @@ fn parse_annotation_set(
     let mut list = Vec::with_capacity(count);
     for _ in 0..count {
         let item_off = set_reader.read_u32()? as usize;
-        list.push(parse_annotation_item(bytes, item_off, strings, types, fields, methods)?);
+        list.push(parse_annotation_item(bytes, item_off, strings, types, fields)?);
     }
 
     Ok(list)
@@ -1194,7 +1194,6 @@ fn parse_annotation_item(
     strings: &[String],
     types: &[u32],
     fields: &[FieldId],
-    methods: &[MethodId],
 ) -> Result<EncodedAnnotation, String> {
     let mut reader = BinaryReader::at(bytes, offset);
     let visibility = reader.read_u8()?;
